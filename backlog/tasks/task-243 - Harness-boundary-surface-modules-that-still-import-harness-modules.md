@@ -1,11 +1,11 @@
 ---
 id: TASK-243
 title: 'Harness boundary: surface modules that still import harness modules'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12 10:29'
-updated_date: '2026-12-12 10:47'
+updated_date: '2026-12-12 11:10'
 labels:
   - architecture
   - harness
@@ -22,9 +22,9 @@ Found in TASK-210.10. Some surface modules still reach harness internals at runt
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each listed module reaches the harness only through the harness interface (descriptor features or hooks)
-- [ ] #2 test_harness_reach walks from these surface packages and fails when such an import comes back
-- [ ] #3 The 'wake:' source prefix comes from one harness-owned function or field, not SQL text in surface modules
+- [x] #1 Each listed module reaches the harness only through the harness interface (descriptor features or hooks)
+- [x] #2 test_harness_reach walks from these surface packages and fails when such an import comes back
+- [x] #3 The 'wake:' source prefix comes from one harness-owned function or field, not SQL text in surface modules
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,3 +53,9 @@ Build on branch boundary (2026-12-12):
 - test_harness_reach.py walks from pins, inspection, tools, knowledge and manage (BOUNDARY_PARTS). Only the recorded edge harness.kinds -> machine.check stays.
 - Still open outside the criteria: envs/component.py imports code.records at run time (lazy import). No walk reaches it now.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+harness/turns.py holds the turn row format (wake: prefix, LIKE pattern, source key, helpers); router, link, chat, pipeline history and code retention take it as an SQL parameter. pins uses Feature.INBOX instead of MACHINE.owns. The conversation and tree tools moved into code/. The pacer moved to common/pace.py. manage/reader takes a BacktestReader handle. Inspection uses TraceView hooks (code/inspect_view.py, machine/inspect_view.py) bound in app.py. test_harness_reach walks from pins, inspection, tools, knowledge and manage, and fails when an old import comes back (shown). No behaviour change. Full check passed at 1dbc1a12 (7923 app).
+<!-- SECTION:FINAL_SUMMARY:END -->
