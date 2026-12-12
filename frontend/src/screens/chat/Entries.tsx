@@ -40,6 +40,12 @@ const FAILURE: Record<string, string> = {
   provider_error: "the model provider returned an error",
 };
 
+/** Who answered a system row, by its path. Other paths: "Agent turn". */
+const ANSWERED_BY: Record<string, string> = {
+  rule: "Answered by a rule",
+  machine: "Answered by the machine",
+};
+
 /** Limits for "Show more" (characters, lines). */
 const REPLY_CUT = [2500, 40] as const;
 const MESSAGE_CUT = [1500, 20] as const;
@@ -245,9 +251,7 @@ function SystemRow({ message }: { message: ChatMessage }) {
           <ToolCalls calls={message.tool_calls} />
           <Reply message={message} />
           <div className="chat-meta">
-            <span>
-              {message.path === "rule" ? "Answered by a rule" : "Agent turn"}
-            </span>
+            <span>{ANSWERED_BY[message.path ?? ""] ?? "Agent turn"}</span>
             <span>{formatUsd(message.cost_usd)}</span>
             <InvocationLink invocationId={message.invocation_id}>
               Trace

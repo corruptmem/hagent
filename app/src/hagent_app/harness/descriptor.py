@@ -53,6 +53,10 @@ class Feature(StrEnum):
     DECLARATIONS = "declarations"
     # The agent can pin facts (``pins/``).
     PINS = "pins"
+    # A chat message goes into the inbox of the agent as one item, and the
+    # agent reads it when it wants (TASK-210.16). The message takes message
+    # options, not a model choice.
+    INBOX = "inbox"
     # A new agent gets a private knowledge store.
     PRIVATE_STORE = "private_store"
     # The agent can be a sub-agent (task-51.5).

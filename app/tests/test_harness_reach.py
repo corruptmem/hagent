@@ -231,3 +231,82 @@ def test_the_walk_follows_only_imports_that_run(tmp_path: Path) -> None:
         ("one", "pkg.surface.late", "pkg.two.d"),
         ("one", "pkg.deep", "pkg.two.f"),
     }
+
+
+# TASK-210.10 (#6): the surface parts that deliver to the conversation of
+# an agent. They reach the conversation of a harness only through the
+# harness interface: hooks that the app binds, and the features of the
+# descriptor. No module that they load imports a harness package.
+CONVERSATION_PARTS = ("scheduler", "chat", "link")
+
+
+def surface_reach(
+    root: Path, package: str, parts: Iterable[str], harnesses: Iterable[str]
+) -> set[tuple[str, str]]:
+    """The edges ``(surface module, harness module)`` that the modules of
+    the surface packages ``parts`` reach. The walk goes on through surface
+    modules only and stops at ``app.py`` and ``__main__.py``."""
+    names = tuple(harnesses)
+    modules = _modules(root, package)
+    stops = {f"{package}.{s}" for s in STOPS}
+    prefixes = tuple(f"{package}.{p}" for p in parts)
+
+    def is_harness(module: str) -> bool:
+        parts_of = module.split(".")
+        return len(parts_of) > 1 and parts_of[1] in names
+
+    starts = [
+        m for m in modules if any(m == p or m.startswith(p + ".") for p in prefixes)
+    ]
+    seen = set(starts)
+    queue = deque(starts)
+    edges: set[tuple[str, str]] = set()
+    while queue:
+        module = queue.popleft()
+        for target in _imports(modules, module):
+            if is_harness(target):
+                edges.add((module, target))
+                continue
+            if target in seen or target in stops:
+                continue
+            seen.add(target)
+            queue.append(target)
+    return {
+        (m, t)
+        for m, t in edges
+        if not any(m == m2 and t2.startswith(t + ".") for m2, t2 in edges)
+    }
+
+
+def test_the_conversation_parts_load_no_harness_module() -> None:
+    """The recorded edges (``RECORDED``) stay allowed, with their reasons."""
+    recorded = {(module, target) for _own, module, target in RECORDED}
+    reached = surface_reach(ROOT, PACKAGE, CONVERSATION_PARTS, HARNESSES)
+    found = sorted(reached - recorded)
+    assert found == [], "a conversation part loads a harness module: " + ", ".join(
+        " -> ".join(edge) for edge in found
+    )
+
+
+def test_the_surface_walk_reports_a_harness_import(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "__init__.py": "",
+            "one/__init__.py": "",
+            "one/a.py": "",
+            "chat/__init__.py": "",
+            "chat/api.py": (
+                "from typing import TYPE_CHECKING\n"
+                "import pkg.common.x\n"
+                "if TYPE_CHECKING:\n"
+                "    import pkg.one.a\n"
+            ),
+            "common/__init__.py": "",
+            "common/x.py": "from pkg.one import a\n",
+            "app.py": "import pkg.one.a\n",
+        },
+    )
+    assert surface_reach(tmp_path, "pkg", ("chat",), ("one",)) == {
+        ("pkg.common.x", "pkg.one.a")
+    }

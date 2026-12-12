@@ -94,7 +94,8 @@ function toUi(message) { window.parent.postMessage(message, UI); }
 function withPolicy(html) {
   const meta = '<meta http-equiv="Content-Security-Policy" content="' +
     CSP.replace(/"/g, "&quot;") + '">';
-  const at = html.search(/<head[^>]*>/i);
+  // Not <header>: a policy in the body has no effect.
+  const at = html.search(/<head(\\s[^>]*)?>/i);
   if (at < 0) return meta + html;
   const end = html.indexOf(">", at) + 1;
   return html.slice(0, end) + meta + html.slice(end);

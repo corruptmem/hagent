@@ -1,10 +1,11 @@
 ---
 id: TASK-210.10
 title: 'Machine channel: pins, interrupts, stored views and the conversation refactor'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-09 10:24'
-updated_date: '2026-12-10 01:39'
+updated_date: '2026-12-12 10:08'
 labels:
   - machine
   - frontend
@@ -34,10 +35,39 @@ Follow-up of TASK-210.5. TASK-210.5 delivered chat over AG-UI, agent-started run
 - [ ] #9 The remaining items of the TASK-210.5 review are fixed, each with a test where it changes behaviour: (a) machine/origins.py: the head regex /<head[^>]*>/i also matches <header>; use /<head(\s[^>]*)?>/i. (b) machine/config.py origin_host: the comment 'the address guard applies' is wrong (origins.py builds a bare web.Application); fix the comment or bind origin_host to the UI publish address in the docs. (c) machine/ports.py delete_all has no caller: remove it. delete_port (ui.py) removes the row but leaves the Incus proxy device and its socket: remove both. (d) machine/agui.py stream_lines: buffer += chunk with find from the start is quadratic for a 4 MiB line in small chunks; use a bytearray and a scan offset. (e) frontend Entries.tsx (SystemRow) shows 'Agent turn' for path machine. (f) Cancellation of a machine run (RUN_ERROR cancelled, shielded record) has no test: add one with the fake agent. (g) Decide on a CI browser test for scripts/view-isolation (manual check today). (h) Retention for machine_runs of live agents (only deleted agents are pruned now), and the HTML of stored views (AC #3) must fall under the same retention
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. #9a: head regex /<head(\s[^>]*)?>/i in machine/origins.py, with a test.
+2. #9c: remove ports.delete_all.
+3. #9e: SystemRow meta label for path machine, with a vitest.
+4. #6: move MODEL_KEY to a neutral module; replace MACHINE.owns in chat with a feature check; a test that scheduler, chat and link load no harness package.
+5. #7: per-kind recheck in DescriptorRegistry, POST api/harnesses/{kind}/check in a thread; a harness with no bound runtime stays unavailable with restart_needed; Settings button for an unavailable harness. Docs and api.md.
+6. Checks, screenshots, changes/TASK-210.10.md, report.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 TASK-210.5 fix round (review S1-S5, B1, B2) left the nits above for this task: the head regex, the origin_host comment, delete_all and the proxy device of a deleted port, the quadratic stream_lines, the SystemRow label, a cancellation test, the CI browser test decision and retention for live machine agents. Done in 210.5: stop() clears origins, a duplicate run ID gives bad_request, the missing idle read timeout is a documented choice, WebRTC and the Pydantic AI version are notes in design 9.1.
 
 2026-12-10: ADR 2026-12-10 (split the machine channel) removes AG-UI. AC #1 (pins), AC #2 (interrupts) and AC #5 (busy retry) move to TASK-210.16 or no longer apply. AC #3/#4 (MCP Apps views) wait for a later decision on the view carrier. AC #9 items on machine/agui.py and the AG-UI run view no longer apply once TASK-210.16 removes that code. AC #6, #7, #8 and the other AC #9 items still apply.
+
+2026-12-12 triage (TASK-210.10 builder). Each criterion against the code of main 39d7f38f.
+
+- #1 pins: done. TASK-210.16 (ff6d238e) added GET /pins and DELETE /pins/<id> (machine/message_routes.py). MACHINE has Feature.PINS. The channel gives 501 only for /outputs now (LATER_PATHS).
+- #2 AG-UI interrupt: obsolete. ADR 2026-12-10 (split the machine channel) removed AG-UI. A question with choices shows as a pin (TASK-210.16 AC #3).
+- #3 stored view HTML and #4 view CSP domains: wait for the operator decision on rich views (TASK-210.20, decision D5). Not built.
+- #5 busy retry: obsolete. A chat message to a machine agent is an inbox item (chat/component.py _send_machine). It does not fail on machine_busy. A full inbox gives inbox_full 409.
+- #6 harness reach: still open. The scheduler uses the ConversationSink hook and imports no harness. The link imports no harness. chat/component.py imports hagent_app.code.message_model (MODEL_KEY) and calls MACHINE.owns, a kind check in the surface. test_harness_reach walks only from harness packages, so it does not see these edges.
+- #7 check again: still open. DescriptorRegistry.check runs at start only.
+- #8 machine tabs: done. ffee8388 (TASK-210.7) set tabs=("machine",). TASK-231.10 replaced the tabs with machine panels.
+- #9a head regex: still open. The view code stays until TASK-210.20 (D5).
+- #9b origin_host comment: done. TASK-210.6 added admission() in machine/origins.py: each request passes the address check of the Ingress guard.
+- #9c: delete_port removes the row and the proxy device (machine/ui.py). ports.delete_all has no caller: still open.
+- #9d quadratic buffer: done. ff6d238e moved stream_lines to machine/sse.py with a bytearray and a scan offset. machine/agui.py is gone.
+- #9e SystemRow label: still open. Entries.tsx shows 'Agent turn' for path machine.
+- #9f cancel test: the AG-UI run is obsolete. test_machine_chat.py test_an_operator_cancel_ends_a_queued_item covers the cancel of a queued and a leased inbox item.
+- #9g CI browser test for scripts/view-isolation: operator decision, tied to TASK-210.20.
+- #9h retention: done. Migration 20261210025627 dropped machine_runs. pipeline/retention.py prunes the machine inbox, the messages and the requests. No stored view HTML exists.
 <!-- SECTION:NOTES:END -->

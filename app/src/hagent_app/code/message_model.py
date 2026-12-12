@@ -33,9 +33,8 @@ from typing import Any
 
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
+from hagent_app.chat.queries import MODEL_KEY
 from hagent_app.code.wakes import Wake
-
-MODEL_KEY = "model"
 
 
 def message_model(message: Mapping[str, Any]) -> dict[str, Any] | None:
