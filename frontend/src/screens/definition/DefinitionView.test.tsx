@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Agent, AgentDefinition, SettingsResponse } from "../../api/types";
 import { leafPaths } from "../../definition";
-import { DEFINITION_FIELDS } from "../../help";
+import { DEFINITION_FIELDS, RUNTIME_FIELDS } from "../../help";
 import {
   AGENT_ID,
   DEFAULTS,
@@ -174,6 +174,12 @@ describe("definition view", () => {
     expect(row("on_failure.mode")).toHaveTextContent("fixed");
     expect(row("on_failure.value")).toHaveTextContent("safe");
     expect(row("on_failure")).toBeNull();
+    // Each row has the help of its own field as its tooltip (TASK-242 I1).
+    for (const path of ["concurrency.queue_size", "models.chat"]) {
+      const help = (RUNTIME_FIELDS[path] ?? DEFINITION_FIELDS[path])?.help;
+      expect(help, path).toBeTruthy();
+      expect(row(path)?.querySelector("dt")).toHaveAttribute("title", help);
+    }
   });
 
   it("shows the app default of the tool-result threshold and the seed hint", async () => {

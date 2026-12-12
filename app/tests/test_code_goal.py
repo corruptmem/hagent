@@ -458,6 +458,8 @@ async def test_a_stall_asks_the_operator_once(tmp_path: Path) -> None:
     ]
     assert goal.history[-1].event == "escalated"
     assert ESCALATE_GAP.format(turns=1) in state.prompt_text()
+    # TASK-242: the pause never holds the agent back from the operator.
+    assert "A request of the operator in the chat still comes first." in (ESCALATE_GAP)
     # The escalated goal files no second question.
     paused = await _state(tmp_path, link, stall_turns=1, turn=2)
     assert await paused.verify(ctx) is None  # type: ignore[arg-type]

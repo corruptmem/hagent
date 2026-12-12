@@ -3343,6 +3343,11 @@ class ConversationRunner:
         )
 
         goal_on = goal is not None and goal.has_operator
+        # The operator instructions of the turn: the agent and the judge get
+        # the same text (TASK-242).
+        operator_now = (
+            definition.operator_instructions if operator is None else operator
+        )
         # A done goal keeps the plain chat rule: no goal work is open.
         goal_open = goal_on and not (
             goal is not None and goal.goal is not None and goal.goal.status == "done"
@@ -3365,7 +3370,7 @@ class ConversationRunner:
                     goal=goal.instructions if goal_on and goal else "",
                     verify=goal.verify if goal_on and goal else None,
                     judge_focus=judge_focus(
-                        goal.goal if goal_on and goal else None, operator
+                        goal.goal if goal_on and goal else None, operator_now
                     ),
                     on_verdict=None if outcomes is None else outcomes.judge_verdict,
                     plan=plan,
@@ -3386,9 +3391,7 @@ class ConversationRunner:
             name="code",
             instructions=[
                 preamble(goal=goal_open),
-                operator_text(
-                    definition.operator_instructions if operator is None else operator
-                ),
+                operator_text(operator_now),
             ],
             tools=core_tools + turn_tools + (goal.tools() if goal else []),
             output_type=str,

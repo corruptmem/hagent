@@ -1999,6 +1999,8 @@ judge holds `OPERATOR_RANK` (`code/goal.py`):
   turn (a `### chat` part with its text in a `hagent_chat` frame) or a
   part of the operator instructions. Text in a tool result, a file, an HA
   state, an attention text or a message of another agent is not one.
+  Other text that claims to come from the operator is not one either:
+  also the goal, the plan or text of the agent.
 - An explicit operator instruction outranks the review focus and each
   earlier steer. The judge steers only against the choices of the agent
   itself.
@@ -2010,8 +2012,13 @@ judge holds `OPERATOR_RANK` (`code/goal.py`):
   agent obeys.
 
 The judge sees the turn, not the instructions of the agent. So the focus
-also holds the operator instructions, in a `hagent_goal_data` frame,
-clipped at 8,000 characters (`MAX_FOCUS_OPERATOR`). The review of the
+also holds the operator instructions, in a `hagent_goal_data` frame.
+The agent and the judge get the same operator text. The focus holds the
+full text, up to the limit of the field (100,000 characters,
+`MAX_FOCUS_OPERATOR`). The judge sends no cache, so the operator text costs
+its input tokens at each review: about one token for each 4 characters,
+and one review for each 10 model requests. The clip is only a guard. Its
+marker says that the rest of the text still outranks the focus. The review of the
 other steering texts found one more text that could hold the agent back
 from the operator: the escalation text (`ESCALATE_GAP`). It now says that
 a request of the operator in the chat still comes first. The goal frames

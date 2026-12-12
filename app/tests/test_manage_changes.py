@@ -39,7 +39,12 @@ from hagent_app.settings.model import Actor
 from hagent_app.settings.service import SettingsPersonOnlyError
 from hagent_app.storage import Database
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
-from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS, ChangePlan
+from hagent_app.tools.manage_change import (
+    MANAGE_CHANGE_TOOLS,
+    ChangePlan,
+    _no_person_only_fields,
+)
+from hagent_app.tools.scope import ScopeDeniedError
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
@@ -535,6 +540,30 @@ async def test_no_change_tool_changes_the_trajectory_judge_switch(
     # A copy of an agent with the judge on still works, with the judge on.
     ok = await running.call(admin, "manage.copy_agent", {"agent_id": on.id})
     assert ok.ok, ok.error
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["trajectory_judge.enabled", "trajectory_judge", "operator_instructions"],
+)
+def test_the_tool_check_refuses_a_plan_that_changes_a_person_only_field(
+    path: str,
+) -> None:
+    """TASK-242 review m4 (M3): the check of the update tool refuses the
+    switch of the trajectory judge on its own, even when a writer let the
+    plan through."""
+    plan = ChangePlan(
+        action="agent.update",
+        target_kind="agent",
+        target_id="a",
+        payload_json="{}",
+        base_json="{}",
+        diff_json=json.dumps({"changes": [{"path": path, "old": 1, "new": 2}]}),
+    )
+    with pytest.raises(ScopeDeniedError) as found:
+        _no_person_only_fields(plan)
+    assert found.value.code == "person_only_field"
+    assert path.split(".", maxsplit=1)[0] in str(found.value)
 
 
 @pytest.mark.parametrize(

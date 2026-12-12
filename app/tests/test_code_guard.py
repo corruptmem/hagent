@@ -267,6 +267,10 @@ def test_the_core_does_not_hold_the_trajectory_judge_switch(enabled: bool) -> No
             data = definition_data(base, {**core, **extra})
             loaded = parse_definition(json.dumps(data))
             assert loaded.trajectory_judge.enabled is enabled, extra
+    # Review m4 (M2): the parse drops an old capabilities table itself, so
+    # the old flag never reaches the definition model.
+    data = definition_data(base, {**core, "capabilities": {"trajectory_judge": False}})
+    assert "capabilities" not in data
     end = block.index(CORE_END)
     for table in (
         "[core.capabilities]\ntrajectory_judge = true\n",

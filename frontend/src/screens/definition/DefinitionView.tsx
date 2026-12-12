@@ -129,7 +129,7 @@ function RuntimeSettings({ runtime }: { runtime: AgentRuntime }) {
             const entry = RUNTIME_FIELDS[path] ?? DEFINITION_FIELDS[path];
             return (
               <div key={path} data-runtime-path={path}>
-                <dt title={JUDGE_SWITCH.help}>
+                <dt title={entry?.help}>
                   {entry?.label || entry?.name || path}
                 </dt>
                 <dd>
