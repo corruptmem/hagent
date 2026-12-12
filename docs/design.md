@@ -2297,6 +2297,8 @@ with their prices. It is read only and costs nothing.
     changes the HA names of the entities. A runaway bound of 50 devices
     for each agent applies. It is not a core field.
   - `guardrails.max_outputs` limits the number of outputs (default 100).
+    `guardrails.max_output_changes` limits the value changes in 60 s
+    (default 120, TASK-241.5).
     A sub-agent has no outputs, because it has no HA entities. An agent
     with the concurrency `parallel` has none either.
   - The app stores each value, the time of its last change and the time of
@@ -2312,7 +2314,8 @@ with their prices. It is read only and costs nothing.
   - After an app restart or an HA restart, the app sends the stored
     values. The integration uses no HA restore. While the link is down,
     each entity is unavailable.
-  - Each agent changes at most 120 output values in 60 s. A write past
+  - Each agent changes at most `guardrails.max_output_changes` output
+    values in 60 s (default 120, 0 to 2000). A write past
     this bound fails with `rate_limited`. A confirmation does not count.
     A rule write past the bound ends the invocation with the error
     `rate_limited`, with no fallback turn.

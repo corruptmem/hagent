@@ -163,6 +163,10 @@ def test_a_wider_reach_is_flagged(old: dict[str, Any], new: dict[str, Any]) -> N
     [
         ({"guardrails": {"max_outputs": 5}}, {"guardrails": {"max_outputs": 50}}),
         (
+            {"guardrails": {"max_output_changes": 120}},
+            {"guardrails": {"max_output_changes": 600}},
+        ),
+        (
             {"guardrails": {"output_keys": ["k"]}},
             {"guardrails": {"output_keys": ["k", "j"]}},
         ),

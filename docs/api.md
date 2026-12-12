@@ -147,6 +147,7 @@ every default value.
 | `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget still applies. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
 | `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself makes in the last 24 hours: author `agent`, and `agent:<its own ID>` for its `manage` item tools on itself. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
 | `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools or in `agent.toml` (see "Managed outputs"). The declared inputs of a code agent count too: the outputs and the inputs together have at most this number (see "agent.toml"). 0 refuses each new output and each input. |
+| `guardrails.max_output_changes` | integer | 120 | 0 to 2000. TASK-241.5. The most output values that the agent changes in 60 s, with each write path together: the `self` tools, `output.set`, rule writes, the code library and the machine `/outputs` routes. A write past the bound fails with `rate_limited` and stores nothing. A confirmation of an unchanged value does not count. 0 refuses each change. The bound is a runaway guard only: set it far above the legitimate rate. A machine agent that runs more than one code-agent repository has one bound for all of them. |
 | `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or a declared input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`, and the check of `agent.toml` refuses another input key. |
 | `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor` and `binary_sensor` for outputs, `button`, `select`, `number`, `text` and `switch` for the declared inputs of a code agent. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`, and the check of `agent.toml` refuses an input on another platform. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. A value of 1 or more needs `budget.daily_usd`: the spend of the sub-agents counts toward it. |
@@ -5161,8 +5162,8 @@ invocation, so a key resolves among the outputs of the calling agent only.
 A key of another agent is `unknown_output`. The tool checks every value
 before it stores one: a call with one bad value stores none.
 
-Each agent changes at most 120 values in 60 s, with `output.set` and rule
-writes together. A call past this bound fails with `rate_limited` and
+Each agent changes at most `guardrails.max_output_changes` values in
+60 s (default 120), with `output.set` and rule writes together. A call past this bound fails with `rate_limited` and
 stores nothing. A confirmation does not count. Write a value only when it
 changes. Only a committed change counts: a write that fails stores nothing
 and uses none of the bound.

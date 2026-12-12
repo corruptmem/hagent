@@ -42,7 +42,8 @@ TEXTS: Mapping[str, str] = {
     ),
     "DELETE /outputs/<key>": "Delete an output and its HA entity.",
     "POST /outputs/<key>/value": (
-        "Publish a value: {value, attributes}. At most 120 changes in 60 s."
+        "Publish a value: {value, attributes}. At most"
+        " guardrails.max_output_changes changes in 60 s (default 120)."
     ),
     "POST /outputs/values": (
         "Publish many values in one write: {values, attributes}. A bad value"

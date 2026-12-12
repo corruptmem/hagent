@@ -417,10 +417,10 @@ async def test_value_changes_have_a_rate_bound_for_each_agent(
     confirmation does not count. The bound is per agent."""
     now = [0.0]
     async with _start(tmp_path) as env:
-        outputs = OutputsComponent(max_changes=3, window=60, clock=lambda: now[0])
+        outputs = OutputsComponent(window=60, clock=lambda: now[0])
         outputs.bind(env.h.db)
-        agent = await env.agent(name="Fast")
-        other = await env.agent(name="Other")
+        agent = await env.agent(name="Fast", guardrails__max_output_changes=3)
+        other = await env.agent(name="Other", guardrails__max_output_changes=3)
         for owner in (agent, other):
             for spec in (ROOM, TEMP_OUT):
                 await outputs.create(owner.id, "output", OutputSpec(**spec).to_data())
@@ -445,6 +445,45 @@ async def test_value_changes_have_a_rate_bound_for_each_agent(
         assert (await outputs.link_outputs(agent.id))[0]["value"] == "c"
 
 
+async def test_the_rate_bound_is_the_guardrail_of_each_agent(
+    tmp_path: Path,
+) -> None:
+    """TASK-241.5: guardrails.max_output_changes sets the bound of each
+    agent. The default is 120. A raised bound lets more changes through, and
+    a lowered bound refuses earlier. The message names the field."""
+    now = [0.0]
+    async with _start(tmp_path) as env:
+        outputs = OutputsComponent(window=60, clock=lambda: now[0])
+        outputs.bind(env.h.db)
+        default = await env.agent(name="Default")
+        raised = await env.agent(name="Raised", guardrails__max_output_changes=200)
+        lowered = await env.agent(name="Lowered", guardrails__max_output_changes=2)
+        assert default.definition.guardrails.max_output_changes == 120
+        for owner in (default, raised, lowered):
+            await outputs.create(owner.id, "output", OutputSpec(**TEMP_OUT).to_data())
+
+        async def change(agent_id: str, times: int) -> None:
+            for i in range(times):
+                await outputs.set_values(agent_id, {"temp": i}, context_id="c")
+
+        await change(default.id, 120)
+        with pytest.raises(StoreError) as err:
+            await outputs.set_values(default.id, {"temp": -1}, context_id="c")
+        assert err.value.code == "rate_limited"
+        assert "at most 120" in err.value.message
+        assert "guardrails.max_output_changes" in err.value.message
+
+        await change(raised.id, 200)
+        with pytest.raises(StoreError) as err:
+            await outputs.set_values(raised.id, {"temp": -1}, context_id="c")
+        assert "at most 200" in err.value.message
+
+        await change(lowered.id, 2)
+        with pytest.raises(StoreError) as err:
+            await outputs.set_values(lowered.id, {"temp": -1}, context_id="c")
+        assert "at most 2" in err.value.message
+
+
 async def test_a_failed_write_uses_no_quota_and_idle_agents_go(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -452,10 +491,10 @@ async def test_a_failed_write_uses_no_quota_and_idle_agents_go(
     an agent with no change inside the window."""
     now = [0.0]
     async with _start(tmp_path) as env:
-        outputs = OutputsComponent(max_changes=1, window=60, clock=lambda: now[0])
+        outputs = OutputsComponent(window=60, clock=lambda: now[0])
         outputs.bind(env.h.db)
-        agent = await env.agent(name="Fast")
-        other = await env.agent(name="Other")
+        agent = await env.agent(name="Fast", guardrails__max_output_changes=1)
+        other = await env.agent(name="Other", guardrails__max_output_changes=1)
         for owner in (agent, other):
             await outputs.create(owner.id, "output", OutputSpec(**ROOM).to_data())
         real = store_module.set_value
@@ -534,10 +573,8 @@ async def test_an_update_with_the_same_spec_after_a_delete_is_not_found(
 
 
 async def test_output_set_reports_the_rate_bound(env: Env) -> None:
-    agent = await env.agent()
+    agent = await env.agent(guardrails__max_output_changes=1)
     await _create(env, agent, ROOM)
-    component: OutputsComponent = env.outputs
-    component._max_changes = 1
     assert (await _tool(env, agent, "output.set", {"values": {"room": "a"}})).ok
     result = await _tool(env, agent, "output.set", {"values": {"room": "b"}})
     assert result.error_code == "rate_limited"
@@ -589,11 +626,9 @@ async def test_a_rate_limited_rule_write_ends_the_invocation(
     with ``rate_limited``. The next handler and the fallback do not run, and
     the rollback does not count it. Bound 0 fails the first write; bound 1
     fails the second write of a rule with two writes."""
-    agent = await env.agent()
+    agent = await env.agent(guardrails__max_output_changes=bound)
     await _create(env, agent, ZONE)
     await _create(env, agent, ROOM)
-    component: OutputsComponent = env.outputs
-    component._max_changes = bound
     first = await env.rule(
         agent,
         activate=True,

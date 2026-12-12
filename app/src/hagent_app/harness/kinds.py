@@ -161,6 +161,9 @@ MACHINE_SHOWN_FIELDS = (
     "inputs.entities",
     "inputs.devices",
     "outputs",
+    # The ``/outputs`` routes refuse a value change past this bound
+    # (TASK-241.5).
+    "guardrails.max_output_changes",
     # The attached skills go into ``/hagent/skills`` (TASK-210.21).
     "skills",
     # The peer checks read the limits of the receiver. ``peers.send_to``

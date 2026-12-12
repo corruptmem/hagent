@@ -171,6 +171,7 @@ _REACH_LIMITS = (
     ("peers", "max_per_hour"),
     ("budget", "daily_usd"),
     ("guardrails", "max_outputs"),
+    ("guardrails", "max_output_changes"),
     ("guardrails", "max_model_calls"),
     ("guardrails", "sub_agent_depth"),
     ("guardrails", "max_chain_depth"),

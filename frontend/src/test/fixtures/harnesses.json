@@ -171,6 +171,7 @@
         "inputs.entities",
         "inputs.devices",
         "outputs",
+        "guardrails.max_output_changes",
         "skills",
         "peers.accept_from",
         "peers.max_depth",

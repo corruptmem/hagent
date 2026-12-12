@@ -67,7 +67,7 @@ class Env:
 async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with harness(tmp_path) as h, short_dir() as folder:
         assert h.outputs is not None
-        outputs = OutputsComponent(h.outputs.events, max_changes=3)
+        outputs = OutputsComponent(h.outputs.events)
         outputs.bind(h.db)
 
         async def facts(_agent_id: str) -> dict[str, Any] | None:
@@ -272,9 +272,13 @@ async def test_a_value_of_an_unknown_output_is_not_found(env: Env) -> None:
     assert (status, _error(body)) == (404, "not_found")
 
 
+# A low bound of value changes in 60 s (guardrails.max_output_changes,
+# TASK-241.5), so that a test reaches it with a few writes.
+LOW_RATE = 3
+
+
 async def test_the_value_rate_bound(env: Env) -> None:
-    # The fixture allows 3 changes in the window (the app allows 120 in 60 s).
-    agent = await env.agent()
+    agent = await env.agent(guardrails__max_output_changes=LOW_RATE)
     await env.call(agent, "PUT", "/outputs/power", POWER)
     for value in (1, 2, 3):
         status, _, _ = await env.call(
@@ -295,6 +299,25 @@ async def test_the_value_rate_bound(env: Env) -> None:
     assert link["value"] == 3
 
 
+@pytest.mark.parametrize("bound", [2, 130])
+async def test_the_value_rate_bound_is_the_guardrail(env: Env, bound: int) -> None:
+    """TASK-241.5: the routes use guardrails.max_output_changes of the agent.
+    A lowered bound (2) refuses before the default of 120, and a raised
+    bound (130) lets more than 120 changes through."""
+    agent = await env.agent(guardrails__max_output_changes=bound)
+    await env.call(agent, "PUT", "/outputs/power", POWER)
+    for value in range(bound):
+        status, _, _ = await env.call(
+            agent, "POST", "/outputs/power/value", {"value": value}
+        )
+        assert status == 200
+    status, body, _ = await env.call(
+        agent, "POST", "/outputs/power/value", {"value": -1}
+    )
+    assert (status, _error(body)) == (429, "rate_limited")
+    assert f"at most {bound} " in body["error"]["message"]
+
+
 async def test_retry_after_is_the_real_wait(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -302,7 +325,7 @@ async def test_retry_after_is_the_real_wait(
     the window of 60 s, not always 60."""
     now = [1000.0]
     monkeypatch.setattr(env.outputs, "_clock", lambda: now[0])
-    agent = await env.agent()
+    agent = await env.agent(guardrails__max_output_changes=LOW_RATE)
     await env.call(agent, "PUT", "/outputs/power", POWER)
     for value in (1, 2, 3):
         await env.call(agent, "POST", "/outputs/power/value", {"value": value})
@@ -371,7 +394,7 @@ async def test_many_values_with_a_bad_value_store_nothing(
 
 
 async def test_many_values_past_the_rate_bound_store_nothing(env: Env) -> None:
-    agent = await env.agent()
+    agent = await env.agent(guardrails__max_output_changes=LOW_RATE)
     for key in ("a", "b", "c", "d"):
         await env.call(agent, "PUT", f"/outputs/{key}", POWER)
     status, found, _ = await env.call(

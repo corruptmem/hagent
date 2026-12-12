@@ -21,6 +21,8 @@ import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
 from hagent_app.machine.harness import MACHINE_ASSIST_UNSUPPORTED
+from hagent_app.outputs.component import OutputsComponent
+from hagent_app.outputs.spec import OutputSpec
 from hagent_app.peers.service import PeerError
 from hagent_app.pins.component import PinsComponent
 from hagent_app.providers import ConfigKeySource, Meter, PriceTable, ProvidersConfig
@@ -34,6 +36,7 @@ from hagent_app.router.component import (
 )
 from hagent_app.router.models import InvocationResult
 from hagent_app.skills.service import SkillLibrary
+from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.home import DEV_BEDROOM
 from helpers.wait import wait_until
@@ -315,6 +318,29 @@ async def _notify_critical(env: Env) -> Pair:
     return found[0], found[1]
 
 
+async def _output_changes(env: Env) -> Pair:
+    """The value changes that the outputs store of the ``/outputs`` routes
+    accepts in 60 s: the bound of ``guardrails.max_output_changes``
+    (TASK-241.5)."""
+    outputs = OutputsComponent()
+    outputs.bind(env.h.db)
+    spec = OutputSpec(key="power", name="Power", platform="sensor", unit="kW")
+    found = []
+    for bound in (1, 2):
+        agent = await env.h.agent(kind="machine", guardrails__max_output_changes=bound)
+        await outputs.create(agent.id, "output", spec.to_data())
+        accepted = 0
+        for value in range(3):
+            try:
+                await outputs.set_values(agent.id, {"power": value}, context_id="c")
+            except StoreError as err:
+                assert err.code == "rate_limited"
+            else:
+                accepted += 1
+        found.append(accepted)
+    return found[0], found[1]
+
+
 async def _skills(env: Env) -> Pair:
     """The skills that ``/hagent/skills.json`` lists (TASK-210.21)."""
     library = SkillLibrary(env.h.db)
@@ -363,6 +389,7 @@ PROBES: dict[str, Probe] = {
     "inputs.entities": _pair({}, {"inputs__entities": ["light.hall"]}, _scope("read")),
     "inputs.devices": _pair({}, {"inputs__devices": [DEV_BEDROOM]}, _scope("read")),
     "outputs": _pair({}, {"outputs": ["input_boolean.guest"]}, _scope("outputs")),
+    "guardrails.max_output_changes": _output_changes,
     "skills": _skills,
     "peers.accept_from": _accept_from,
     "peers.max_depth": _peer_limit("max_depth", 1),

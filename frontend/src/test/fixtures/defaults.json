@@ -39,6 +39,7 @@
         "max_new_cost_usd": 0.01
       },
       "max_outputs": 100,
+      "max_output_changes": 120,
       "output_keys": [],
       "output_platforms": []
     },

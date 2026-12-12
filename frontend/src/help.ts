@@ -117,6 +117,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Maximum managed outputs",
     help: "The most managed outputs that the agent defines itself. A managed output is an HA sensor or binary sensor under the device of the agent. The agent creates, changes and deletes it with its self tools, and sets its value. hagent refuses a new output past the limit. 0 refuses every new output. 0 to 500.",
   },
+  "guardrails.max_output_changes": {
+    label: "Maximum output value changes per minute",
+    help: "The most managed output values that the agent changes in 60 seconds, from all its write paths together. hagent refuses a write past the limit, and the write stores nothing. A write of an unchanged value does not count. The limit only stops a runaway agent: set it far above the normal rate. 0 refuses every change. 0 to 2000.",
+  },
   "guardrails.output_keys": {
     label: "Allowed output keys (JSON)",
     help: "The keys that a new managed output may have, as a JSON list of patterns. * matches any characters and ? one character. An empty list (the default) permits each key. hagent refuses a new output whose key matches no pattern, from the self tools and from agent.toml.",

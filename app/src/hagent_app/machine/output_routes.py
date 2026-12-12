@@ -10,7 +10,8 @@ the rules are the same for each harness:
   never from the path or the body. A key of another agent is an unknown
   key, so a call cannot reach the output of another agent;
 - at most ``guardrails.max_outputs`` outputs and 50 devices;
-- at most 120 value changes in 60 s (a confirmation does not count);
+- at most ``guardrails.max_output_changes`` value changes in 60 s (a
+  confirmation does not count);
 - the 1 MiB bound of the outputs list in the link;
 - a device that an output names cannot go (``device_in_use``).
 
