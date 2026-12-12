@@ -23,6 +23,13 @@ must put the event on its own queue or start its own task.
 HA sends the ``state_changed`` event of a service call before the call
 result (task-2). ``call_service`` returns the result context, so that the
 caller can link the events to the call with ``OwnWriteTracker``.
+
+A frame of ``frames.LARGE_FRAME`` characters or more gets a parse in pieces
+(``frames.loads``), so that the event loop runs during the parse (TASK-188).
+The reader reads no other frame until the parse is complete, so the events
+and the results keep their order. The events of a later frame wait for that
+time. Each such frame gives one log line with its size and its command type,
+so that a slow frame names its source.
 """
 
 from __future__ import annotations
@@ -31,13 +38,15 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import aiohttp
 
 from hagent_app import json_text
+from hagent_app.ha import frames
 
 _LOG = logging.getLogger(__name__)
 
@@ -77,6 +86,21 @@ class HACommandError(HAError):
 
 class HATooLargeError(HAError):
     """The command is too large for HA. The client did not send it."""
+
+
+class HAResultTooLargeError(HATooLargeError):
+    """The answer is too large for the app (``ha.paging``). Ask for less."""
+
+
+@dataclass(slots=True)
+class _Pending:
+    """A command that waits for its result."""
+
+    future: asyncio.Future[Any]
+    # The command type, for the log line of a large frame.
+    kind: str
+    # The characters of the result frame.
+    size: int = field(default=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,7 +169,7 @@ class HAClient:
         self._task: asyncio.Task[None] | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._next_id = 1
-        self._pending: dict[int, asyncio.Future[Any]] = {}
+        self._pending: dict[int, _Pending] = {}
         self._subs: list[Subscription] = []
         self._by_ha_id: dict[int, Subscription] = {}
         self._connect_listeners: list[Listener] = []
@@ -202,6 +226,13 @@ class HAClient:
         command that HA does not read, and ``TimeoutError`` if no reply
         arrives in time.
         """
+        result, _size = await self.command_sized(message)
+        return result
+
+    async def command_sized(self, message: Mapping[str, Any]) -> tuple[Any, int]:
+        """Like ``command``. Also return the characters of the result frame,
+        so that a caller that reads in pages (``ha.paging``) can set the size
+        of the next page."""
         ws = self._ws
         if ws is None or ws.closed:
             msg = "not connected to HA"
@@ -220,11 +251,12 @@ class HAClient:
             raise HATooLargeError(msg)
         self._next_id += 1
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-        self._pending[msg_id] = future
+        pending = _Pending(future, str(message.get("type")))
+        self._pending[msg_id] = pending
         try:
             await ws.send_frame(data, aiohttp.WSMsgType.TEXT)
             async with asyncio.timeout(self._timeout):
-                return await future
+                return await future, pending.size
         except (aiohttp.ClientError, ConnectionError) as err:
             msg = f"send failed: {err}"
             raise HAConnectionError(msg) from err
@@ -453,15 +485,52 @@ class HAClient:
                     _LOG.warning("WebSocket error: %s", ws.exception())
                     break
                 continue
+            text: str = frame.data
+            size = len(text)
             try:
-                data = json.loads(frame.data)
+                if size < frames.LARGE_FRAME:
+                    data = json.loads(text)
+                else:
+                    data = await self._large(text)
             except json.JSONDecodeError:
                 _LOG.warning("HA sent a frame that is not JSON")
                 continue
             for message in data if isinstance(data, list) else [data]:
-                self._dispatch(message)
+                self._dispatch(message, size)
 
-    def _dispatch(self, message: dict[str, Any]) -> None:
+    async def _large(self, text: str) -> Any:
+        """Parse a large frame in pieces and log its size and its source."""
+        start = time.monotonic()
+        data = None
+        try:
+            data = await frames.loads(text)
+        finally:
+            _LOG.warning(
+                "HA sent a large frame: %d characters, %s, parsed in pieces in %.2f s",
+                len(text),
+                self._source(data),
+                time.monotonic() - start,
+            )
+        return data
+
+    def _source(self, data: Any) -> str:
+        """The command type or the event type of a parsed frame."""
+        if isinstance(data, list):
+            if not data:
+                return "an empty list"
+            return f"{self._source(data[0])} and {len(data) - 1} more messages"
+        if not isinstance(data, dict):
+            return "no message"
+        msg_id = data.get("id")
+        if data.get("type") == "event":
+            event = data.get("event")
+            kind = event.get("event_type") if isinstance(event, dict) else None
+            return f"event {str(kind)[:100]} (id {msg_id})"
+        pending = self._pending.get(msg_id) if isinstance(msg_id, int) else None
+        kind = pending.kind if pending is not None else "an unknown command"
+        return f"result of {kind[:100]} (id {msg_id})"
+
+    def _dispatch(self, message: dict[str, Any], size: int = 0) -> None:
         kind = message.get("type")
         msg_id = message.get("id")
         if kind == "event":
@@ -475,14 +544,15 @@ class HAClient:
             return
         if kind != "result" or not isinstance(msg_id, int):
             return
-        future = self._pending.get(msg_id)
-        if future is None or future.done():
+        pending = self._pending.get(msg_id)
+        if pending is None or pending.future.done():
             return
+        pending.size = size
         if message.get("success"):
-            future.set_result(message.get("result"))
+            pending.future.set_result(message.get("result"))
         else:
             error = message.get("error") or {}
-            future.set_exception(
+            pending.future.set_exception(
                 HACommandError(
                     str(error.get("code", "unknown")),
                     str(error.get("message", "")),
@@ -490,9 +560,11 @@ class HAClient:
             )
 
     def _fail_pending(self) -> None:
-        for future in self._pending.values():
-            if not future.done():
-                future.set_exception(HAConnectionError("connection to HA closed"))
+        for pending in self._pending.values():
+            if not pending.future.done():
+                pending.future.set_exception(
+                    HAConnectionError("connection to HA closed")
+                )
         self._pending.clear()
 
 

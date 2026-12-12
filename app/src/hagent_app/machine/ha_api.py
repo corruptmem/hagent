@@ -32,11 +32,12 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from hagent_app.ha import paging
 from hagent_app.ha.client import HAError, HATooLargeError
 from hagent_app.machine.grants import HAView
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
@@ -60,6 +61,10 @@ if TYPE_CHECKING:
     from hagent_app.tools.scope import ResolvedScope
 
 _LOG = logging.getLogger(__name__)
+
+# A paged read of ``ha.paging``.
+type _PagedRead = Callable[..., Awaitable[Any]]
+_PAGED_HINT = "ask for a shorter period or for fewer entities"
 
 # Runaway limit of design-machine section 6: HA calls in a window.
 HA_CALLS = 600
@@ -335,8 +340,16 @@ class HAGateway:
         row = await audit.begin(call)
         await audit.finish(row, "ok")
 
-    async def _command(self, message: Mapping[str, Any]) -> Any:
+    async def _command(
+        self, message: Mapping[str, Any], read: _PagedRead | None = None
+    ) -> Any:
+        """Send one command, or a paged read (``ha.paging``) of it."""
         try:
+            if read is not None:
+                # The answer goes back in one HTTP answer: INLINE_TOTAL.
+                return await read(
+                    self._s.ha, message, limit=paging.INLINE_TOTAL, hint=_PAGED_HINT
+                )
             return await self._s.ha.command(message)
         except HATooLargeError as err:
             raise HAFailure("too_large", str(err)) from None
@@ -459,16 +472,22 @@ class HAGateway:
         }
         if end is not None:
             command["end_time"] = end
-        raw = await self._command(command)
+        raw = await self._command(command, paging.history)
         if not isinstance(raw, Mapping):
             return []
         asked = set(ids)
-        out: list[list[dict[str, Any]]] = []
-        for entity_id, rows in raw.items():
-            if str(entity_id) not in asked or not isinstance(rows, list):
-                continue
-            out.append([_history_row(str(entity_id), r) for r in rows])
-        return out
+
+        def convert() -> list[list[dict[str, Any]]]:
+            out: list[list[dict[str, Any]]] = []
+            for entity_id, rows in raw.items():
+                if str(entity_id) not in asked or not isinstance(rows, list):
+                    continue
+                out.append([_history_row(str(entity_id), r) for r in rows])
+            return out
+
+        # 4 MiB of history is 120,000 rows: 0.57 s of work (TASK-188). The
+        # thread lets the event loop run.
+        return await asyncio.to_thread(convert)
 
     async def logbook(
         self, agent_id: str, start: str, end: str | None, entity_ids: list[str] | None
@@ -486,18 +505,30 @@ class HAGateway:
             command["end_time"] = end
         if entity_ids is not None:
             ids = sorted({e for e in entity_ids if read.contains(e)})
+        elif not read.all:
+            # HA filters, so that the answer holds no entity outside the scope
+            # (TASK-188). The filter below stays for each row. A listed entity
+            # that HA no longer has stays in the filter: its old rows count.
+            # With a filter, HA reads only the event types of the integrations
+            # of the entities (design-machine 5.2).
+            ids = sorted(read.entity_set(s.entity_id for s in self._s.states))
+        else:
+            ids = None
+        if ids is not None:
             if not ids:
                 return []
             command["entity_ids"] = ids
-        raw = await self._command(command)
+        raw = await self._command(command, paging.logbook)
         rows = raw if isinstance(raw, list) else []
-        return [
-            _logbook_row(row, read)
-            for row in rows
-            if isinstance(row, Mapping)
-            and isinstance(row.get("entity_id"), str)
-            and read.contains(row["entity_id"])
-        ]
+        return await asyncio.to_thread(
+            lambda: [
+                _logbook_row(row, read)
+                for row in rows
+                if isinstance(row, Mapping)
+                and isinstance(row.get("entity_id"), str)
+                and read.contains(row["entity_id"])
+            ]
+        )
 
     async def registry_list(self, agent_id: str, which: str) -> list[dict[str, Any]]:
         """A registry list (``entity``, ``device`` or ``area``) with the

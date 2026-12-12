@@ -22,6 +22,10 @@ WebSocket API that the app uses:
   ``recorder/statistics_during_period``. They return an entry for each
   entity in ``states``, so that a test can see a reply that names more
   entities than the request;
+- a time window for the answers of ``history/history_during_period``,
+  ``recorder/statistics_during_period`` and ``logbook/get_events``, also
+  from a handler, as HA selects the rows (``_in_window``). The app reads
+  these in pages (``ha.paging``);
 - other commands, through ``FakeHA.handlers``.
 
 ``FakeHA.commands`` records every command that a client sends after
@@ -303,6 +307,7 @@ class FakeHA:
         except FakeCommandError as err:
             await self._error(conn, msg_id, err.code, err.message)
             return
+        result = _in_window(msg, result)
         await conn.ws.send_json(
             {"id": msg_id, "type": "result", "success": True, "result": result}
         )
@@ -377,6 +382,64 @@ class FakeHA:
                 "error": {"code": code, "message": message},
             }
         )
+
+
+def _seconds(value: Any) -> float | None:
+    """A time of a request or a row in seconds: ISO text, seconds or ms."""
+    if isinstance(value, str):
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=UTC)
+        return stamp.timestamp()
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return value / 1000 if value > 10_000_000_000 else float(value)
+    return None
+
+
+def _in_window(msg: Message, result: Any) -> Any:
+    """The rows of the time window of the request, as HA selects them.
+
+    - History: a row with ``lu`` in ``start < lu < end``. A row with no
+      ``lu`` or an earlier ``lu`` is a state at the start time. The answer
+      holds the last of those only with ``include_start_time_state``.
+    - Logbook: a row with ``when`` in ``start < when < end``. A row with no
+      ``when`` is in each window.
+    - Statistics: a row with ``start`` in ``start <= start < end``. A row
+      with no ``start`` is in each window.
+    """
+    kind = msg.get("type")
+    low = _seconds(msg.get("start_time"))
+    high = _seconds(msg.get("end_time")) or float("inf")
+    if low is None:
+        return result
+    if kind == "history/history_during_period" and isinstance(result, dict):
+        out = {}
+        for entity_id, rows in result.items():
+            before = [r for r in rows if (_seconds(r.get("lu")) or 0.0) <= low]
+            kept = [r for r in rows if low < (_seconds(r.get("lu")) or 0.0) < high]
+            if before and msg.get("include_start_time_state", True):
+                kept.insert(0, before[-1])
+            if kept:
+                out[entity_id] = kept
+        return out
+    if kind == "logbook/get_events" and isinstance(result, list):
+        return [
+            r
+            for r in result
+            if (when := _seconds(r.get("when"))) is None or low < when < high
+        ]
+    if kind == "recorder/statistics_during_period" and isinstance(result, dict):
+        out = {}
+        for key, rows in result.items():
+            kept = [
+                r
+                for r in rows
+                if (start := _seconds(r.get("start"))) is None or low <= start < high
+            ]
+            if kept:
+                out[key] = kept
+        return out
+    return result
 
 
 def _subscribe(conn: _Conn, msg: Message) -> None:

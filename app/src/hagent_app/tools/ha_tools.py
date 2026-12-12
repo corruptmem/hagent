@@ -8,6 +8,7 @@ entities in the read scope. ``ha.call_service`` needs ``control``,
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, JsonValue, StringConstraints
 
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.ha import paging
 from hagent_app.ha.client import HAClient
 from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.admin import CHANGE_COMMANDS, READ_COMMANDS
@@ -43,6 +45,7 @@ from hagent_app.tools.scope import (
 from hagent_app.tools.shadow_overlay import EMPTY, Overlay, overlay_for
 from hagent_app.workspace.output import (
     OUTPUT_FILE_HELP,
+    Encoded,
     WorkspacePath,
     check_output,
     encode_rows,
@@ -366,6 +369,17 @@ async def _check_output(
     await check_output(ctx, env, output_file, ("csv", "json"))
 
 
+def _read_limit(output_file: str | None) -> dict[str, Any]:
+    """The limit of a paged read: an answer in the tool result is useful only
+    up to a few MiB (``paging.INLINE_TOTAL``)."""
+    if output_file is not None:
+        return {"limit": paging.MAX_TOTAL}
+    return {
+        "limit": paging.INLINE_TOTAL,
+        "hint": "give output_file, or ask for a shorter period or fewer entities",
+    }
+
+
 class HistoryArgs(Args):
     """Arguments of ``ha.get_history``."""
 
@@ -415,19 +429,24 @@ class GetHistory(_ReadTool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         command, output_file = prepared.payload
-        result = await env.ha.command(command)
+        # In pages, so that no HA frame is large (TASK-188).
+        result = await paging.history(env.ha, command, **_read_limit(output_file))
         # Filter before the write: the file holds permitted entities only.
         allowed = _filter_keys(result, set(prepared.entities))
         if output_file is None:
             return allowed
         fmt = output_format(output_file, ("csv", "json"))
-        rows = history_rows(allowed)
-        encoded = encode_rows(
-            rows,
-            fmt,
-            first=("entity_id", "state", "last_changed", "last_updated"),
-            time_keys=("last_changed",),
-        )
+
+        def encode() -> Encoded:
+            return encode_rows(
+                history_rows(allowed),
+                fmt,
+                first=("entity_id", "state", "last_changed", "last_updated"),
+                time_keys=("last_changed",),
+            )
+
+        # Up to a million rows: the thread lets the event loop run (TASK-188).
+        encoded = await asyncio.to_thread(encode)
         summary = await write_output(ctx, env, output_file, encoded)
         summary["entities"] = sorted(allowed)
         return summary
@@ -483,15 +502,21 @@ class GetStatistics(_ReadTool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         command, output_file = prepared.payload
-        result = await env.ha.command(command)
+        result = await paging.statistics(env.ha, command, **_read_limit(output_file))
         allowed = _filter_keys(result, set(prepared.entities))
         if output_file is None:
             return allowed
         fmt = output_format(output_file, ("csv", "json"))
-        rows = statistics_rows(allowed)
-        encoded = encode_rows(
-            rows, fmt, first=("statistic_id", "start", "end"), time_keys=("start",)
-        )
+
+        def encode() -> Encoded:
+            return encode_rows(
+                statistics_rows(allowed),
+                fmt,
+                first=("statistic_id", "start", "end"),
+                time_keys=("start",),
+            )
+
+        encoded = await asyncio.to_thread(encode)
         summary = await write_output(ctx, env, output_file, encoded)
         summary["statistics"] = sorted(allowed)
         return summary

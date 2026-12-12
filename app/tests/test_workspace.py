@@ -29,6 +29,7 @@ from hagent_app.workspace import (
     Workspaces,
     WorkspacesComponent,
     check_path,
+    output,
 )
 from hagent_app.workspace import component as component_module
 from hagent_app.workspace import files as files_module
@@ -332,7 +333,7 @@ async def test_history_output_file_holds_only_permitted_entities(h: Harness) -> 
     assert "lock.front" not in content
     assert list(csv.reader(io.StringIO(content)))[1][:2] == ["light.hall", "on"]
     # The audit request names the output file; the HA command does not.
-    [command] = h.ha.commands_of("history/history_during_period")
+    command = h.ha.commands_of("history/history_during_period")[0]
     assert "output_file" not in command
 
 
@@ -383,7 +384,8 @@ async def test_a_dry_run_writes_no_file(h: Harness) -> None:
 
 
 async def test_an_output_over_the_quota_fails_and_writes_nothing(h: Harness) -> None:
-    big = [{"s": "x" * 1000, "lu": float(i)} for i in range(2000)]
+    # After the start (2026-11-01T00:00:00Z), so in the first page.
+    big = [{"s": "x" * 1000, "lu": 1_793_491_201.0 + i} for i in range(2000)]
     h.ha.handlers["history/history_during_period"] = lambda _ha, _m: {"light.hall": big}
     agent = await h.agent(**WS, **READ_HALL)
     result = await h.call(
@@ -400,8 +402,40 @@ async def test_an_output_over_the_quota_fails_and_writes_nothing(h: Harness) -> 
     assert h.workspace_files() == []
 
 
+async def test_a_history_above_the_inline_limit_needs_an_output_file(
+    h: Harness,
+) -> None:
+    """TASK-188: an answer of more than 4 MiB is of no use in the tool result
+    (the channel of a code agent carries 4 MiB). With an output file it
+    works."""
+    # In the first page (one hour): the fake does not drop repeated states.
+    big = [{"s": "x" * 1000, "lu": 1_793_491_201.0 + i / 2} for i in range(5000)]
+    h.ha.handlers["history/history_during_period"] = lambda _ha, _m: {"light.hall": big}
+    agent = await h.agent(**WS, **READ_HALL, workspace__quota_mb=10)
+    args = {"entity_ids": ["light.hall"], "start": "2026-11-01T00:00:00Z"}
+    result = await h.call(agent, "ha.get_history", args)
+    assert not result.ok
+    assert result.error_code == "too_large"
+    assert "give output_file" in (result.error or "")
+    result = await h.call(agent, "ha.get_history", {**args, "output_file": "h.csv"})
+    assert result.ok, result.error
+    assert result.data["rows"] == 5000
+
+
+def test_json_rows_encode_as_json_dumps(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(output, "_JSON_CHUNK", 7)
+    rows = [
+        {"entity_id": f"sensor.{i}", "state": "é ☃ 😀 \u0000", "n": i, "x": None}
+        for i in range(100)
+    ] + [{"nested": {"a": [1, {"b": "c"}]}, "f": 1.5, "t": True}]
+    expected = json.dumps(rows, ensure_ascii=False, indent=1).encode()
+    assert output.encode_rows(rows, "json").data == expected
+    assert output.encode_rows([], "json").data == b"[]"
+
+
 async def test_definition_quota_overrides_the_default(h: Harness) -> None:
-    big = [{"s": "x" * 1000, "lu": float(i)} for i in range(2000)]
+    # After the start (2026-11-01T00:00:00Z), so in the first page.
+    big = [{"s": "x" * 1000, "lu": 1_793_491_201.0 + i} for i in range(2000)]
     h.ha.handlers["history/history_during_period"] = lambda _ha, _m: {"light.hall": big}
     agent = await h.agent(**WS, **READ_HALL, workspace__quota_mb=5)
     result = await h.call(

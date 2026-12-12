@@ -181,8 +181,10 @@ async def test_history_holds_only_the_read_scope(env: Env) -> None:
     )
     assert status == 200
     assert sorted(rows[0]["entity_id"] for rows in body) == KITCHEN_IDS
-    [command] = env.h.ha.commands_of("history/history_during_period")
-    assert command["entity_ids"] == KITCHEN_IDS
+    # The app reads the period in pages (TASK-188): each page has the scope.
+    pages = env.h.ha.commands_of("history/history_during_period")
+    assert pages
+    assert all(page["entity_ids"] == KITCHEN_IDS for page in pages)
     status, body, _ = await env.call(
         "GET",
         "/ha/api/history/period/2026-12-09T00:00:00Z"
@@ -207,17 +209,65 @@ async def test_history_and_logbook_without_a_time_start_one_day_ago(
     assert status == 200
     status, _, _ = await env.call("GET", "/ha/api/logbook")
     assert status == 200
-    [history] = env.h.ha.commands_of("history/history_during_period")
-    [logbook] = env.h.ha.commands_of("logbook/get_events")
+    # The first page starts at the start of the period.
+    history = env.h.ha.commands_of("history/history_during_period")[0]
+    logbook = env.h.ha.commands_of("logbook/get_events")[0]
     for command in (history, logbook):
         start = datetime.fromisoformat(command["start_time"])
         assert before < start < datetime.now(UTC) - timedelta(hours=23)
 
 
+async def test_a_logbook_with_no_filter_asks_ha_only_for_the_scope(
+    env: Env,
+) -> None:
+    """TASK-188: HA filters the logbook by the scope, so that the answer does
+    not hold the events of the whole home. A scope of all entities sends no
+    filter."""
+    env.h.ha.handlers["logbook/get_events"] = lambda _ha, _msg: []
+    status, _, _ = await env.call("GET", "/ha/api/logbook/2026-12-09T00:00:00Z")
+    assert status == 200
+    pages = env.h.ha.commands_of("logbook/get_events")
+    assert pages
+    assert all(page["entity_ids"] == KITCHEN_IDS for page in pages)
+    # An entity that the scope lists by ID stays in the filter when HA no
+    # longer has it: its old rows count (review m1).
+    await env.rescope(
+        {"level": "read", "scope": {"entities": ["light.kitchen", "light.gone"]}}
+    )
+    env.h.ha.commands.clear()
+    status, _, _ = await env.call("GET", "/ha/api/logbook/2026-12-09T00:00:00Z")
+    assert status == 200
+    pages = env.h.ha.commands_of("logbook/get_events")
+    assert pages
+    assert all(page["entity_ids"] == ["light.gone", "light.kitchen"] for page in pages)
+    await env.rescope({"level": "read", "scope": {"all": True}})
+    env.h.ha.commands.clear()
+    status, _, _ = await env.call("GET", "/ha/api/logbook/2026-12-09T00:00:00Z")
+    assert status == 200
+    pages = env.h.ha.commands_of("logbook/get_events")
+    assert pages
+    assert all("entity_ids" not in page for page in pages)
+
+
+async def test_a_history_above_the_inline_limit_is_refused(env: Env) -> None:
+    """TASK-188: the answer goes back in one HTTP answer, so the app reads at
+    most 4 MiB of HA frames for it."""
+    big = [{"s": "x" * 1000, "lu": 1_796_774_401.0 + i} for i in range(5000)]
+    env.h.ha.handlers["history/history_during_period"] = lambda _ha, _m: {
+        "light.kitchen": big
+    }
+    status, body, _ = await env.call(
+        "GET", "/ha/api/history/period/2026-12-09T00:00:00Z"
+    )
+    assert status == 413
+    assert "shorter period" in json.dumps(body)
+
+
 async def test_the_logbook_hides_a_cause_outside_the_scope(env: Env) -> None:
     """S3: a logbook row names its cause in the context_* keys. A cause
     outside the read scope, and each user ID, never reach the machine."""
-    when = 1765238400.0
+    # 2026-12-09T01:00:00Z: the edge of the first page of the logbook.
+    when = 1796778000.0
     cause = {
         "context_entity_id": "binary_sensor.front_door",
         "context_entity_id_name": "Front Door",

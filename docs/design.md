@@ -160,6 +160,27 @@ hagent has two parts: an app and an integration.
 - It connects to HA Core through the Supervisor proxy, with the
   `SUPERVISOR_TOKEN` that the Supervisor supplies. It uses the HA WebSocket
   API for state, events and service calls.
+- It keeps each HA WebSocket frame small, because the parse of one frame
+  holds the event loop (TASK-188). A frame is one WebSocket message: HA
+  sends the full answer of a command in one frame. The parse of a frame of
+  50 MB held the loop for 1.1 s, and the live app stalled for 2.89 s on one
+  frame. Three rules apply:
+  - The app reads history, statistics and the logbook in pages: the same
+    command for short time windows, one after the other (`ha/paging.py`).
+    Each page aims at 512 KiB. HA has no paged form of these commands. The
+    joined pages are equal to the answer of one command, with one
+    exception: in a logbook read with no entity filter, a row just after a
+    page edge can lack its cause fields (`context_*`). HA fills them only
+    from the rows of the same command.
+  - A read stops with the error `too_large` above a limit. An answer that
+    goes back in a tool result or to a machine can have at most 4 MiB of
+    frames. A read into a workspace file can have at most 32 MiB. A read
+    can have at most 256 pages.
+  - The client parses a frame of 1 MiB or more in pieces of about 5 ms
+    (`ha/frames.py`). The loop runs between the pieces. One log line gives
+    the size and the command type or event type of each such frame, so
+    that a slow frame names its source. Other commands, for example
+    `get_states` and the registry lists, still come in one frame each.
 - It keeps agent definitions, agent state, knowledge stores and history in
   SQLite, in the app data directory. HA backups include this directory.
   The app uses a hot backup: the app runs on during a backup. The backup
@@ -3028,6 +3049,13 @@ file only after the scope check, and writes the file only in `run`. So a
 denied call writes no file and never reaches HA or the store. The file of
 `ha.get_history` and `ha.get_statistics` holds only the permitted entities,
 as the normal result does. A test invocation writes no file.
+
+**Size.** `ha.get_history` and `ha.get_statistics` read HA in pages
+(section 6). Without an output file, the answer can have at most 4 MiB of
+HA frames. The channel of a code agent carries at most 4 MiB, so a larger
+result is of no use. The error then names `output_file`. With an output
+file, the limit is 32 MiB. A worker thread writes the rows of the file,
+because a million rows held the event loop for 5 to 6 s.
 
 **Path rules.** The workspace is the boundary, and its content can be
 hostile: later, sandboxed code can put symlinks, pipes or devices into it.

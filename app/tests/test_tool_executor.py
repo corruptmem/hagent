@@ -1935,8 +1935,10 @@ async def test_history_reply_is_limited_to_the_checked_entities(h: Harness) -> N
         {"entity_ids": ["light.hall"], "start": "2026-11-01T00:00:00Z"},
     )
     assert result.ok, result.error
-    [command] = h.ha.ha_commands()
-    assert command["entity_ids"] == ["light.hall"]
+    # The tool reads the period in pages (TASK-188).
+    pages = h.ha.ha_commands()
+    assert pages
+    assert all(page["entity_ids"] == ["light.hall"] for page in pages)
     # FakeHA replies with every entity. The tool drops the others.
     assert set(result.data) == {"light.hall"}
 

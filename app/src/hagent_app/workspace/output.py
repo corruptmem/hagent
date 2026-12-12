@@ -60,6 +60,8 @@ OUTPUT_FILE_RETIRED_MESSAGE = (
 )
 # The most rows that one CSV or JSON output can hold.
 MAX_ROWS = 1_000_000
+# The pieces of JSON text that ``_json_list`` joins at a time.
+_JSON_CHUNK = 4096
 
 
 def output_format(path: str, allowed: Sequence[Format]) -> Format:
@@ -195,7 +197,7 @@ def encode_rows(
             writer.writerow([_cell(row.get(c)) for c in columns])
         data = buffer.getvalue().encode()
     else:
-        data = json.dumps(list(rows), ensure_ascii=False, indent=1).encode()
+        data = _json_list(rows)
     return Encoded(
         data,
         {
@@ -205,6 +207,25 @@ def encode_rows(
             "time_range": _time_range(rows, time_keys),
         },
     )
+
+
+def _json_list(rows: Sequence[Mapping[str, Any]]) -> bytes:
+    """``json.dumps(list(rows), ensure_ascii=False, indent=1).encode()``.
+
+    The join of one large text holds the interpreter lock: a million rows held
+    the event loop for 1.2 s in a worker thread (TASK-188). This function
+    joins and encodes small parts, so the lock changes threads between them.
+    """
+    encoder = json.JSONEncoder(ensure_ascii=False, indent=1)
+    parts: list[bytes] = []
+    chunk: list[str] = []
+    for piece in encoder.iterencode(list(rows)):
+        chunk.append(piece)
+        if len(chunk) >= _JSON_CHUNK:
+            parts.append("".join(chunk).encode())
+            chunk.clear()
+    parts.append("".join(chunk).encode())
+    return b"".join(parts)
 
 
 def encode_document(data: Any) -> Encoded:
