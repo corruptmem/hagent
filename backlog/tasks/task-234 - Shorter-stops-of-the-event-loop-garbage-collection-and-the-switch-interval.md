@@ -1,11 +1,11 @@
 ---
 id: TASK-234
 title: 'Shorter stops of the event loop: garbage collection and the switch interval'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 20:31'
-updated_date: '2026-12-12 09:51'
+updated_date: '2026-12-12 10:04'
 labels:
   - performance
 dependencies: []
@@ -21,8 +21,8 @@ Found in TASK-210.35. A full garbage collection of the app stops the event loop 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A measurement shows the longest delay, the memory and the CPU time with and without each setting, with the number of objects of a real install
-- [ ] #2 Each setting that the app uses has a comment with its measured reason, and the others are not in the code
+- [x] #1 A measurement shows the longest delay, the memory and the CPU time with and without each setting, with the number of objects of a real install
+- [x] #2 Each setting that the app uses has a comment with its measured reason, and the others are not in the code
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -68,4 +68,12 @@ Correction: reference counting still frees a frozen object. Only a frozen object
 Calls served per phase (median, 5 runs): ha99k none 149, freeze 156, switch 138, both 155; otel none 61, freeze 59, switch 56, both 61. The ranges overlap. In ha99k and otel the app used 15 s of CPU in 15 s, so the CPU time cannot show a small cost of the switch interval.
 Leak probe (scratchpad, not committed): start the app with 2,000 entities, collect and freeze, then 0, 10 or 20 HA restarts with a reload of the entity registry each; then gc.unfreeze() and gc.collect(). Found 0, 36 and 36 garbage objects. The kept garbage does not grow with each restart.
 Cost of the freeze: the gc.collect() before it stops the loop once at the start, 300 to 400 ms on the development host. On slower hardware this can pass the stall threshold of the loop watch (500 ms).
+
+2026-12-12 VM release (d25ad868): after start max lag 249 ms (the gc.collect before the freeze), 0 stalls. Lead fix: the FakeApp of test_token_safety takes the after_start hook.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+scripts/loop_stops.py measures loop lag, GC, CPU and RSS with the real App on FakeHA (4,000 entities, 10 agents with 3,000 runs, code turns with 400-message histories, 40 events/s; 585-613k live objects), in three phases (base, 99,000-value HA calls, 8 MiB traces), 5 runs per case. gc.freeze() after the start: longest lag base 130 -> 19 ms, ha99k 173 -> 64 ms. sys.setswitchinterval(0.001): p99 in ha99k 53 -> 17 ms, otel 41 -> 20 ms. Both kept in __main__.py with their measured reasons; RSS unchanged. Costs: one 300-400 ms stop at each start (gc.collect before the freeze), and a possible small throughput cost that the benchmark could not see. Table in design.md 6.4. Full check passed at d25ad868; released to the VM (max lag 249 ms at start, 0 stalls).
+<!-- SECTION:FINAL_SUMMARY:END -->
