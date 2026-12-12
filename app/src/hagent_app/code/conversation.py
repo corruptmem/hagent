@@ -1640,6 +1640,9 @@ _SHAPE_EXCLUDED = frozenset(
         "workspace",
         "tool_results",
         "sandbox",
+        # The judge (TASK-242) adds no tool and no instruction to the
+        # request of the agent: its steers go into the history.
+        "trajectory_judge",
         # Removed fields (TASK-82.1): no dump holds them. The capabilities
         # are fixed (``code/fixed.py``).
         "worker",
