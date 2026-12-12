@@ -1,11 +1,11 @@
 ---
 id: TASK-228
 title: 'Brain branch squash: runaway-only bounds, back-off, and an off-host copy'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 23:32'
-updated_date: '2026-12-12 09:11'
+updated_date: '2026-12-12 09:25'
 labels:
   - code-agents
 dependencies:
@@ -26,10 +26,10 @@ From the TASK-200 part 2 review (2026-12-09).
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A failed squash backs off and does not retry on every maintenance pass (test)
-- [ ] #2 No commit-count trigger deletes history below a runaway bound (test)
-- [ ] #3 The brain branch is pushed to the agent remote when one is configured (test)
-- [ ] #4 A cancelled git command is waited for before the repository lock is released (test)
+- [x] #1 A failed squash backs off and does not retry on every maintenance pass (test)
+- [x] #2 No commit-count trigger deletes history below a runaway bound (test)
+- [x] #3 The brain branch is pushed to the agent remote when one is configured (test)
+- [x] #4 A cancelled git command is waited for before the repository lock is released (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -68,3 +68,9 @@ Second review fixes (2026-12-12):
 - N4: the squash waits while a remote with push on has not got the brain head, up to 3 GiB (SQUASH_HARD_BYTES, 1.5 x the bound). Above the cap it squashes anyway; the event brain_squashed has unpushed: true and the log says so.
 - N5: no code change. The design text states the trade of the 30-second reap limit.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Squash: own time limit (600 s; backup pause wait 630 s); a failed squash backs off (1 h doubling to 7 days, state in hagent-squash.json with fsync) and a retry only repacks, keeping the commit count of the first squash. The commit-count trigger is gone; only the 2 GiB byte bound starts a squash, and it waits for the remote to have the brain head up to a 3 GiB hard cap (then squashes with unpushed: true). Brain push: to the agent remote with the gates of main (public check, allow_public, push secret, redaction), to brain-<root12> (a new name per squash or after a refused non-fast-forward push; never forced), own back-off, 30 min limit, outside the repository lock and the write gate; the root lookup runs outside the lock; the hourly pass never waits for a push; push off clears the fields; the Code tab footer shows a failed push in one line. Docs and the allow_public text say the run history goes to the remote. Git: _reap waits after a kill on cancel and timeout, bounded to 30 s, and keeps a cancellation. Two reviews; all findings fixed, each with a test. Full check passed at 4f583bad (7840 app, frontend 1070, machine-agent 244); released to the VM.
+<!-- SECTION:FINAL_SUMMARY:END -->

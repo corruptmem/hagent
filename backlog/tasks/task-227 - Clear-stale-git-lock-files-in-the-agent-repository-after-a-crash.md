@@ -1,11 +1,11 @@
 ---
 id: TASK-227
 title: Clear stale git lock files in the agent repository after a crash
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 23:23'
-updated_date: '2026-12-12 08:54'
+updated_date: '2026-12-12 09:25'
 labels:
   - code-agents
 dependencies: []
@@ -21,7 +21,7 @@ From the TASK-200 part 2 build. A crash during update-ref of main can leave refs
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A stale main.lock left by a crash does not block the next agent or app commit (test)
+- [x] #1 A stale main.lock left by a crash does not block the next agent or app commit (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -44,3 +44,9 @@ Built on branch brain-bounds (2026-12-12). Not reviewed yet. No criterion is che
 
 Review fix B1 (2026-12-12): the sync looks for stale lock files first, outside the write gate. It enters the gate only when a file exists. So a turn start does not wait for a backup pause. The brain clear uses the same rule. A test pauses the gate and syncs with no stale file.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+repos/stale.py shares the stale-lock clean-up between the brain and the agent repository. RepoService.sync removes stale git lock files (index.lock, HEAD.lock, config.lock, packed-refs.lock, refs/heads/main.lock; regular files only, never links) under the repository lock; it looks first outside the backup gate and enters it only when a file exists, so a turn start never waits for a backup. Git processes outside the lock take no lock (GIT_OPTIONAL_LOCKS=0, tested). Tests: a stale main.lock blocks neither the next agent commit nor the next app commit. Full check passed at 4f583bad; released to the VM.
+<!-- SECTION:FINAL_SUMMARY:END -->
