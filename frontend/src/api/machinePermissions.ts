@@ -38,6 +38,36 @@ export interface MachineSubscription {
   next_due_at: string | null;
 }
 
+/** One agent of `peers.accept_from` (TASK-210.44). `state` is "ok" when a
+ * message can arrive now, else the code of the peer rules. */
+export interface PeerSource {
+  agent_id: string;
+  name: string | null;
+  kind: string | null;
+  state: string;
+  last_at: string | null;
+  count_24h: number;
+}
+
+/** One webhook port with its opt-in state (TASK-210.44). */
+export interface WebhookSource {
+  name: string;
+  title: string | null;
+  methods: string[];
+  path: string;
+  state: "active" | "waiting_opt_in" | "refused";
+  last_at: string | null;
+  count_24h: number;
+}
+
+/** The answer of the panel. An older app has only `items`. */
+export interface MachineSubscriptions {
+  items: MachineSubscription[];
+  peers?: PeerSource[];
+  peer_delivery?: "a2a" | "inbox";
+  webhooks?: WebhookSource[];
+}
+
 const base = (agentId: string) =>
   `api/agents/${encodeURIComponent(agentId)}/machine/subscriptions`;
 
@@ -48,12 +78,7 @@ export const machineSubscriptionsQuery = (agentId: string) =>
   queryOptions({
     queryKey: machineSubscriptionsKey(agentId),
     queryFn: ({ signal }) =>
-      request<{ items: MachineSubscription[] }>(
-        "GET",
-        base(agentId),
-        undefined,
-        signal,
-      ),
+      request<MachineSubscriptions>("GET", base(agentId), undefined, signal),
     refetchInterval: 30_000,
   });
 

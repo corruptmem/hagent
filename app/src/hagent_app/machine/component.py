@@ -352,6 +352,7 @@ class MachineComponent:
                 socket_of=machines.port_path,
                 ensure=self.ensure,
                 submit=lambda: self.submit,
+                held=self.held,
             )
         )
         self.versions = MachineVersions(
@@ -588,7 +589,7 @@ class MachineComponent:
         if self.inbox is None or self.messages is None or self._config is None:
             return None
         seconds = self._config.invocation_seconds
-        return Delivery(self.inbox, self.messages, lambda: seconds)
+        return Delivery(self.inbox, self.messages, lambda: seconds, peer_port=self.a2a)
 
     # ------------------------------------------------- chat (TASK-210.16)
 

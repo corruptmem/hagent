@@ -4593,11 +4593,13 @@ the caller needs an address of `ingress.allowed_addresses`.
 TASK-210.28. The /subscriptions panel shows each trigger that wakes a machine
 agent. A **wake** is a run of a time trigger that went to the router, or an HA
 event that went to the agent. Only the operator has these routes. The channel
-of the agent has no route that changes a trigger. Operator messages, peer
-messages and the wakes of the app need no trigger, so they are not in the list.
+of the agent has no route that changes a trigger. Operator messages and the
+wakes of the app need no trigger, so they are not in the list. Since
+TASK-210.44, the answer also lists two wake sources that need no trigger: peer
+messages and webhook ports.
 
 `GET api/agents/{id}/machine/subscriptions` returns the triggers of the agent,
-oldest first:
+oldest first (`items`), and the peer and webhook rows:
 
 ```json
 {"items": [
@@ -4611,7 +4613,14 @@ oldest first:
                   "received_at": "2026-12-11T07:40:00+00:00",
                   "outcome": "delivered", "detail": null,
                   "invocation_id": "<32 hex>"},
-   "next_due_at": null}]}
+   "next_due_at": null}],
+ "peers": [
+  {"agent_id": "<agent ID>", "name": "Heating", "kind": "pipeline",
+   "state": "ok", "last_at": "2026-12-11T07:40:00+00:00", "count_24h": 3}],
+ "peer_delivery": "a2a",
+ "webhooks": [
+  {"name": "door", "title": "Door bell", "methods": ["POST"], "path": "/in",
+   "state": "active", "last_at": null, "count_24h": 0}]}
 ```
 
 - `trigger` is the trigger block of design-machine section 3.6 (the form of
@@ -4623,6 +4632,27 @@ oldest first:
   say why the agent got no wake (TASK-233): HA refused the event type, the
   scope does not permit the event, or the app did not know the registries.
 - `next_due_at` is the next run of a time trigger that is on, else `null`.
+- `peers` has one row for each agent in `peers.accept_from` of the agent, in
+  the order of the list. `name` and `kind` are `null` for an agent that no
+  longer exists. `state` is `ok` when a message can arrive now. Else it is the
+  code of the peer rules: `peer_not_allowed` (the sender does not list this
+  agent in `peers.send_to`), `peer_not_found`, `peer_sub_agent`, `peer_off`
+  (the sender or this agent is off) or `tool_off` (the core of a code or
+  pipeline sender turns off the peer tool group). `last_at` and `count_24h`
+  count the messages of the sender in the last 24 hours, as the hourly limit
+  of the pair counts them: the peer invocations and the A2A sends of a machine
+  sender to the `a2a` port. `last_at` is `null` when no message came in the
+  last 24 hours, also when an older one exists.
+- `peer_delivery` says how a peer message arrives: `a2a` (A2A `SendMessage`
+  on the `a2a` port of the agent) or `inbox` (an inbox item of the kind
+  `peer`). A machine that the operator stopped gets an inbox item, also with
+  an `a2a` port. Design-machine section 5.5 gives the rules.
+- `webhooks` has one row for each port of the mode `webhook`. `state` is
+  `active`, `waiting_opt_in` or `refused` (design-machine section 5.6).
+  `last_at` and `count_24h` count the webhook calls that the app forwarded in
+  the last 24 hours (`last_at` is `null` when there was none). A refused call
+  has no record, so it does not count. The opt-in switch is on
+  the /status panel (`PUT api/agents/{id}/machine/ports/{name}/opt-in`).
 
 `PUT api/agents/{id}/machine/subscriptions/{item_id}/enabled` pauses a trigger
 or turns it on again. Body: `{"enabled": true | false}`. Response: `{"id",
