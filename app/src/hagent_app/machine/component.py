@@ -37,7 +37,10 @@ from hagent_app.agents import store as agent_store
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
-from hagent_app.machine import egress_log, states
+from hagent_app.ingress.config import IngressConfig
+from hagent_app.ingress.guard import parse_networks
+from hagent_app.ingress.origin import ui_hosts
+from hagent_app.machine import egress_log, ports, states
 from hagent_app.machine.a2a import A2a, A2aParts, Submit
 from hagent_app.machine.bodies import Total
 from hagent_app.machine.browse import BrowseError, MachineFiles
@@ -63,7 +66,7 @@ from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.options import Options, OptionsError
-from hagent_app.machine.origins import OriginError, SandboxOrigins
+from hagent_app.machine.origins import OriginError, SandboxOrigins, admission
 from hagent_app.machine.pool import (
     QGROUP_STATUS,
     PoolProblem,
@@ -327,7 +330,13 @@ class MachineComponent:
         self.requests = Requests(
             ctx.db, self._reader, self.messages, self.inbox, self.ha.view
         )
-        self.origins = SandboxOrigins(ctx.db, config)
+        ingress = ctx.config.section("ingress", IngressConfig)
+        self.origins = SandboxOrigins(
+            ctx.db,
+            config,
+            admit=admission(parse_networks(ingress.allowed_addresses), ui_hosts(ctx)),
+            port_of=self._origin_target,
+        )
         self.a2a = A2a(
             A2aParts(
                 db=ctx.db,
@@ -1050,6 +1059,18 @@ class MachineComponent:
             _LOG.info(
                 "forwarded the ports of agent %s again: %s", agent_id, ", ".join(modes)
             )
+
+    async def _origin_target(
+        self, agent_id: str, name: str
+    ) -> tuple[str, ports.Port] | None:
+        """The socket and the row of the ui or api port ``name`` of the agent,
+        for its sandbox origin (TASK-210.6)."""
+        if self._db is None or self.machines is None:
+            return None
+        found = await self._db.run(lambda c: ports.named(c, agent_id, name))
+        if found is None or found.mode not in {"ui", "api"}:
+            return None
+        return self.machines.port_path(agent_id, found.key), found
 
     async def _open_origin(self, agent_id: str) -> None:
         """Open the sandbox origin of the agent after a declaration of a ui or

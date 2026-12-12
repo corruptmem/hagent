@@ -15,13 +15,15 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, cast
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.http.server import HttpServer
 from hagent_app.ingress import IngressGuard
-from hagent_app.ingress.origin import API_PREFIX
+from hagent_app.ingress.guard import parse_networks
+from hagent_app.ingress.origin import API_PREFIX, UiHosts
 from hagent_app.link.component import LinkComponent
 from hagent_app.machine import hooks as hooks_module
 from hagent_app.machine.allowlist import (
@@ -32,6 +34,7 @@ from hagent_app.machine.allowlist import (
 )
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.lifecycle import machine_name
+from hagent_app.machine.origins import admission
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 
@@ -523,3 +526,92 @@ async def test_the_status_gives_the_link_of_a_ui_port(
     origin = env.machine.origins.ports()[agent.id]
     assert port["url"] == f"http://127.0.0.1:{origin}/graph/home"
     assert port["state"] == "active"
+
+
+# ------------------------------------------------------ the sandbox origin
+
+
+async def _origin(env: Env, agent: Agent) -> str:
+    assert env.machine.origins is not None
+    return f"http://127.0.0.1:{env.machine.origins.ports()[agent.id]}"
+
+
+async def test_the_sandbox_origin_serves_the_ui_and_api_ports(
+    env: Env, upstream: Upstream
+) -> None:
+    agent = await env.machine_agent()
+    for name, mode in (("graph", "ui"), ("data", "api")):
+        status, _ = await env.call(
+            agent.id, "PUT", f"/ports/{name}", {"port": upstream.port, "mode": mode}
+        )
+        assert status == 201
+    origin = await _origin(env, agent)
+    async with aiohttp.ClientSession() as session:
+        async with session.get(
+            f"{origin}/graph/a/b?c=1", headers={"Cookie": "ui=secret"}
+        ) as response:
+            assert response.status == 200
+            assert response.headers["X-Content-Type-Options"] == "nosniff"
+            assert "Set-Cookie" not in response.headers
+            assert "Clear-Site-Data" not in response.headers
+        async with session.post(f"{origin}/data", data=b"body") as response:
+            assert response.status == 200
+    (first, second) = upstream.requests
+    assert first[:2] == ("GET", "/a/b?c=1")
+    assert "Cookie" not in first[3]
+    assert second[:3] == ("POST", "/", b"body")
+
+
+async def test_the_sandbox_origin_serves_no_other_port(
+    env: Env, upstream: Upstream
+) -> None:
+    agent = await env.machine_agent()
+    other = await env.machine_agent()
+    for name, mode in (("hook", "webhook"), ("calls", "a2a"), ("views", "mcp")):
+        status, _ = await env.call(
+            agent.id, "PUT", f"/ports/{name}", {"port": upstream.port, "mode": mode}
+        )
+        assert status == 201
+    await env.call(
+        agent.id, "PUT", "/ports/graph", {"port": upstream.port, "mode": "ui"}
+    )
+    await env.call(
+        other.id, "PUT", "/ports/mine", {"port": upstream.port, "mode": "ui"}
+    )
+    origin = await _origin(env, agent)
+    async with aiohttp.ClientSession() as session:
+        for path in ("/hook/", "/calls/", "/views/", "/mine/", "/nothing/", "/"):
+            async with session.post(f"{origin}{path}", data=b"x") as response:
+                assert response.status == 404, path
+    assert upstream.requests == []
+
+
+async def test_the_sandbox_origin_checks_the_host_and_the_address(
+    env: Env, upstream: Upstream
+) -> None:
+    agent = await env.machine_agent()
+    await env.call(
+        agent.id, "PUT", "/ports/graph", {"port": upstream.port, "mode": "ui"}
+    )
+    origin = await _origin(env, agent)
+    async with aiohttp.ClientSession() as session:
+        # A rebound host name.
+        async with session.get(
+            f"{origin}/graph/", headers={"Host": "evil.example"}
+        ) as response:
+            assert response.status == 403
+        assert env.machine.origins is not None
+        env.machine.origins.admit = admission(
+            parse_networks(["192.0.2.0/24"]), UiHosts(frozenset(), app_install=False)
+        )
+        async with session.get(f"{origin}/graph/") as response:
+            assert response.status == 403
+    assert upstream.requests == []
+
+
+async def test_a_port_cannot_take_the_name_of_the_proxy_page(env: Env) -> None:
+    agent = await env.machine_agent()
+    status, found = await env.call(
+        agent.id, "PUT", "/ports/view-proxy", {"port": 8080, "mode": "ui"}
+    )
+    assert (status, found["error"]["code"]) == (400, "bad_request")

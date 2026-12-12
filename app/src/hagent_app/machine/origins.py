@@ -6,8 +6,9 @@ machine settings (``origin_port_first`` to ``origin_port_last``). The
 browser sees each port as an origin of its own, so the content of one
 agent can never read the UI of hagent or the content of another agent.
 
-The listener serves one page now: the MCP Apps sandbox proxy (the outer
-frame of the double frame). The proxy page runs on the origin of the
+The listener serves the ``ui`` and ``api`` ports of its agent at
+``/<name>/...`` (TASK-210.6, ``port_proxy.py``), and the MCP Apps sandbox
+proxy (the outer frame of the double frame). The proxy page runs on the origin of the
 agent with ``allow-same-origin``, as MCP Apps requires. It puts the HTML
 of a view into an inner frame with ``sandbox="allow-scripts"`` and no
 ``allow-same-origin``: the view has an opaque origin. The inner frame
@@ -23,8 +24,16 @@ a foreign page cannot frame the proxy, and the proxy accepts messages only
 from the UI origin of the token (``frame-ancestors`` and a check of
 ``event.origin``).
 
-The listener serves nothing else: no API, no file. The Ingress guard does
-not apply to it, so it must never serve data of the app.
+The listener serves nothing else: no API, no file of the app. Each request
+passes two checks first (TASK-210.6, design-machine section 8):
+
+- the address check of the Ingress guard (``ingress.allowed_addresses``);
+- a ``Host`` check: the host name must be a host of the UI or a loopback
+  name, so that DNS rebinding cannot give a foreign page the origin of an
+  agent.
+
+Only the operator reaches a ``ui`` or ``api`` port: other agents use A2A, and
+the channel has no route to a sandbox origin.
 """
 
 from __future__ import annotations
@@ -39,11 +48,16 @@ import re
 import secrets
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from aiohttp import web
+
+from hagent_app.ingress.guard import Network, address_allowed
+from hagent_app.ingress.origin import LOOPBACK_NAMES, UiHosts, host_name
+from hagent_app.machine import port_proxy
+from hagent_app.machine.ports import NAME, Port
 
 if TYPE_CHECKING:
     from hagent_app.machine.config import MachineConfig
@@ -114,6 +128,25 @@ window.addEventListener("message", (event) => {
 toUi({ jsonrpc: "2.0", method: "ui/notifications/sandbox-proxy-ready", params: {} });
 </script></body></html>
 """
+
+
+# The body of a request to a ui or api port.
+MAX_PORT_BODY = 8 * 1024 * 1024
+# The headers of each answer of a ui or api port.
+PORT_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+}
+
+# The check of a request: a refusal text, or ``None``.
+type Admit = Callable[[web.Request], str | None]
+# The socket and the port row of a ui or api port, or ``None``.
+type PortOf = Callable[[str, str], Awaitable[tuple[str, Port] | None]]
+
+
+async def _no_port(_agent_id: str, _name: str) -> tuple[str, Port] | None:
+    return None
 
 
 class OriginError(Exception):
@@ -207,11 +240,21 @@ class SandboxOrigins:
     """The listeners of the sandbox origins, one for each machine agent."""
 
     def __init__(
-        self, db: Database, config: MachineConfig, tokens: Tokens | None = None
+        self,
+        db: Database,
+        config: MachineConfig,
+        tokens: Tokens | None = None,
+        *,
+        admit: Admit | None = None,
+        port_of: PortOf = _no_port,
     ) -> None:
         self._db = db
         self._config = config
         self.tokens = tokens or Tokens()
+        # No check given: refuse each request, so that a listener never
+        # serves without the checks.
+        self.admit: Admit = admit or (lambda _r: "the checks are not ready")
+        self.port_of = port_of
         self._runners: dict[str, web.AppRunner] = {}
         self._lock = asyncio.Lock()
 
@@ -276,7 +319,12 @@ class SandboxOrigins:
         self, agent_id: str
     ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
         async def handle(request: web.Request) -> web.StreamResponse:
-            if request.method != "GET" or request.path != PROXY_PATH:
+            refusal = self.admit(request)
+            if refusal is not None:
+                return web.Response(status=403, text=refusal, headers=_NOT_FOUND)
+            if request.path != PROXY_PATH:
+                return await self._port(request, agent_id)
+            if request.method != "GET":
                 return web.Response(status=404, text="not found", headers=_NOT_FOUND)
             token = self.tokens.check(request.query.get("t", ""))
             if token is None or token.agent_id != agent_id:
@@ -286,6 +334,51 @@ class SandboxOrigins:
             )
 
         return handle
+
+    async def _port(self, request: web.Request, agent_id: str) -> web.StreamResponse:
+        """Forward a request of ``/<name>/...`` to the ui or api port
+        ``<name>`` of the agent."""
+        name = request.path.removeprefix("/").partition("/")[0]
+        found = await self.port_of(agent_id, name) if NAME.match(name) else None
+        if found is None:
+            return web.Response(status=404, text="not found", headers=_NOT_FOUND)
+        sock, port = found
+        raw = request.rel_url.raw_path.removeprefix("/").partition("/")[2]
+        query = request.rel_url.raw_query_string
+        path = "/" + raw
+        try:
+            body = await port_proxy.read_body(request, MAX_PORT_BODY)
+        except port_proxy.BodyTooLargeError:
+            return web.Response(status=413, text="too large", headers=_NOT_FOUND)
+        try:
+            return await port_proxy.forward(
+                request,
+                sock,
+                port.port,
+                f"{path}?{query}" if query else path,
+                body,
+                extra=PORT_HEADERS,
+            )
+        except port_proxy.PortDownError:
+            return web.Response(
+                status=502, text="the port does not answer", headers=_NOT_FOUND
+            )
+
+
+def admission(networks: Sequence[Network], hosts: UiHosts) -> Admit:
+    """The checks of each request to a sandbox origin: the address check of
+    the Ingress guard, and the host name of a UI host."""
+    names = {host_name(h) for h in hosts.hosts}
+
+    def admit(request: web.Request) -> str | None:
+        if not address_allowed(request.remote, networks):
+            return "the address is not allowed"
+        name = host_name(request.headers.get("Host", ""))
+        if name not in names and name not in LOOPBACK_NAMES:
+            return "the host is not a host of the UI"
+        return None
+
+    return admit
 
 
 def _allocate(conn: sqlite3.Connection, agent_id: str, config: MachineConfig) -> int:

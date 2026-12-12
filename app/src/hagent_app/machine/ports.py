@@ -51,6 +51,8 @@ MAX_PORT = 65535
 # The channel and the egress proxy use these ports in the machine.
 RESERVED_PORTS = frozenset({3128, 3180})
 MAX_PORTS = 16
+# The sandbox origin serves its own page at this path.
+RESERVED_NAMES = frozenset({"view-proxy"})
 MAX_TITLE = 120
 MAX_PATH = 256
 # The modes that the outer shell forwards.
@@ -180,8 +182,11 @@ def _methods(mode: str, body: Mapping[str, Any]) -> tuple[str, ...]:
 
 def parse(name: str, body: Any) -> Port:
     """Check one declaration. Raise ``PortError``."""
-    if not NAME.match(name):
-        msg = "a port name has 1 to 32 characters a-z, 0-9 and '-'"
+    if not NAME.match(name) or name in RESERVED_NAMES:
+        msg = (
+            "a port name has 1 to 32 characters a-z, 0-9 and '-', and is not"
+            " 'view-proxy'"
+        )
         raise PortError("bad_request", msg)
     if not isinstance(body, Mapping):
         raise PortError("bad_request", "the body must be a JSON object")

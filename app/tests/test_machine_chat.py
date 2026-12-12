@@ -57,7 +57,7 @@ from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.pipeline.retention import prune_machine_batch
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
-from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.fake_incus import FakeIncus, fake_incus, free_range, short_dir
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, polls, wait_until
@@ -172,7 +172,18 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             ha_url=h.ha.url,
             ha_token=h.ha.token,
             data_dir=tmp_path,
-            options={"machine": {"incus_socket": fake.socket, "root_dir": str(root)}},
+            options={
+                "machine": {
+                    "incus_socket": fake.socket,
+                    "root_dir": str(root),
+                    # A free range: tests run side by side (TASK-210.6).
+                    "origin_host": "127.0.0.1",
+                    "origin_port_first": (first := free_range()),
+                    "origin_port_last": first + 7,
+                },
+                # The sandbox origins check the address (TASK-210.6).
+                "ingress": {"allowed_addresses": ["127.0.0.1"]},
+            },
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")

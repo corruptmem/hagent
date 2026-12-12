@@ -147,7 +147,9 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
                     "origin_host": "127.0.0.1",
                     "origin_port_first": first,
                     "origin_port_last": first + 7,
-                }
+                },
+                # The sandbox origins check the address (TASK-210.6).
+                "ingress": {"allowed_addresses": ["127.0.0.1"]},
             },
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)

@@ -68,7 +68,7 @@ API_PREFIX = "/api/"
 _SUPERVISOR = parse_networks([SUPERVISOR_ADDRESS])
 
 
-def _host_name(host: str) -> str:
+def host_name(host: str) -> str:
     """The name part of a ``Host`` value, without the port."""
     host = host.lower()
     if host.startswith("["):
@@ -107,7 +107,7 @@ class UiHosts:
 
     def allows(self, host: str) -> bool:
         host = host.lower()
-        return host in self.hosts or _host_name(host) in LOOPBACK_NAMES
+        return host in self.hosts or host_name(host) in LOOPBACK_NAMES
 
 
 def ui_hosts(ctx: AppContext) -> UiHosts:

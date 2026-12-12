@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import copy
 import os
+import socket
 import tempfile
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -644,3 +645,23 @@ async def fake_incus(folder: Path) -> AsyncIterator[FakeIncus]:
     finally:
         fake.close_forwarders()
         await runner.cleanup()
+
+
+def free_range(size: int = 8) -> int:
+    """The first port of a range of free ports on 127.0.0.1, for the sandbox
+    origins of a test."""
+    for _ in range(50):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            first = int(s.getsockname()[1])
+        if first + size > 65535:
+            continue
+        try:
+            for port in range(first, first + size):
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+        return first
+    msg = "no free port range"
+    raise AssertionError(msg)
