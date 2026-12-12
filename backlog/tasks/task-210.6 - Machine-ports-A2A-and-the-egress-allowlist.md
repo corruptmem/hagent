@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-12 00:58'
+updated_date: '2026-12-12 01:56'
 labels:
   - machine
   - security
@@ -67,4 +67,18 @@ Spec TASK-210.2 (docs/design-machine.md, sections 5.5, 7.3, 8, 10): ports add re
 - Incus run on the VM: the socket of a port device has uid 0, gid 0 and mode 644. Root in the machine is an unprivileged user of the host, so the machine cannot connect to the socket. The test now expects this. design-machine section 18.15 has the facts. Machine agents run only on the standalone install, where the app runs as root.
 - Egress: on the main HTTP port and the sandbox origin ports, an IP literal of the list opens nothing more. The address must be public and not in a network of the host. The rule refuses each private address on these ports, not only the addresses of the host: the app cannot know each of its own addresses. Other ports work as before. design-machine section 10.2 has the rule.
 - Merged main (two backlog commits, no conflict).
+
+2026-12-12 fix round 2 (review of 0729ced3; commits 53f8fad4 to the docs commit):
+- B1: a new agent gets a sandbox origin port that no agent had, then the port freed longest ago (table machine_origin_freed, filled by a trigger at each delete). ui and api answers get Cache-Control: no-store. Service-Worker: script gets 403. Service-Worker-Allowed is dropped. Section 8 states that localStorage outlives an agent.
+- I1: the card, get and cancel never start a machine; they answer machine_busy at once. Only a send or a stream starts it, after the rate check.
+- I2: each forwarded A2A call has Hagent-Sender: <agent ID>, set after the drop of the sender's Hagent-* headers.
+- I3: test of the hourly limit for a pipeline receiver.
+- M1: task IDs . and .. are refused; the forward sends the path encoded.
+- M2: a port that leaves webhook loses its opt-in.
+- M3: webhook answers keep a list of headers; Location only as a same-origin path.
+- M4: the ports of ingress.ui_origins are protected egress ports.
+- M5: at most 16 open forwards for each port (429); a webhook call ends after 60 s.
+- M6: a request that is not GET, HEAD or OPTIONS with a foreign Origin gets 403 on ui and api ports. Section 8 says an api port must still check Origin.
+- M7: each mutation of the review fails a test, and each fix of this round too (23 mutations).
+- Incus test changed: test_the_channel_round_trip expects 404 for POST /a2a/x.
 <!-- SECTION:NOTES:END -->
