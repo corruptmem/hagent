@@ -8,6 +8,7 @@ client library and two repositories.
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import threading
 import time
@@ -1210,3 +1211,38 @@ def test_pins_are_kept_apart_by_repository() -> None:
     assert "DELETE" not in [m for m, *_ in http.calls]
     assert transport.call("self.unpin", {"pin_id": "p1"})["ok"] is True
     assert transport.mark("look") == "[a] look"
+
+
+def test_child_skips_a_plain_hagent_folder_in_the_start_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service starts in ``/``, which holds the metadata folder
+    ``/hagent``. ``python -m`` puts the start folder on the path. The child
+    must not take that plain folder (a namespace package) for the client
+    library."""
+    start = tmp_path / "start"
+    (start / "hagent").mkdir(parents=True)
+    monkeypatch.chdir(start)
+    others = [p for p in sys.path if not p.endswith("/client")]
+    monkeypatch.setattr(sys, "path", [str(start), *others])
+    monkeypatch.delitem(sys.modules, "hagent", raising=False)
+    stub = tmp_path / "client" / "hagent"
+    stub.mkdir(parents=True)
+    (stub / "__init__.py").write_text("REAL = True\n")
+    code = "def handle(invocation):\n    return {}\n"
+    toml = 'entry = "runner_ns:handle"\n'
+    root = _repo(tmp_path, "ns", "runner_ns", toml, code)
+    raw = {
+        "runner": {"client": str(stub.parent), "state": str(tmp_path / "var")},
+        "repo": [{"name": "ns", "path": str(root), "python": "py"}],
+    }
+    config = config_module.parse(raw)
+    http = FakeHttp(
+        {
+            "GET /self": {"agent_id": "a" * 32},
+            "GET /ha/api/config": {"time_zone": "UTC"},
+        }
+    )
+    Child(config, config.repo("ns"), http).prepare()
+    assert getattr(sys.modules["hagent"], "REAL", False) is True
+    assert str(start) not in sys.path

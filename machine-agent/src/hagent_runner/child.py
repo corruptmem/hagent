@@ -64,6 +64,21 @@ from hagent_runner.triggers import (
 from hagent_runner.ws import HaSocket
 
 _LOG = logging.getLogger("hagent_runner")
+
+
+def _try_import(name: str) -> object | None:
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        return None
+
+
+def _is_client(module: object | None) -> bool:
+    """A real package has a file. A namespace package (a plain folder) has
+    none."""
+    return module is not None and getattr(module, "__file__", None) is not None
+
+
 RESULT_KEYS = frozenset({"outputs", "response", "attention", "log"})
 INBOX_WAIT = 60
 INBOX_LEASE = 600
@@ -270,11 +285,19 @@ class Child:
         src = str(self.repo.path / "src")
         if src not in sys.path:
             sys.path.insert(0, src)
-        try:
-            importlib.import_module("hagent")
-        except ImportError:
+        # ``python -m`` puts the start folder on the path. The service starts
+        # in ``/``, and ``/hagent`` is the metadata folder of the machine: a
+        # folder with no ``__init__.py`` imports as an empty namespace
+        # package. So the start folder goes, and a namespace package does not
+        # count as the client library.
+        start = str(Path.cwd())
+        sys.path[:] = [p for p in sys.path if p not in ("", start) or p == src]
+        if not _is_client(_try_import("hagent")):
+            sys.modules.pop("hagent", None)
             sys.path.append(str(self.config.client))
-            importlib.import_module("hagent")
+            if not _is_client(importlib.import_module("hagent")):
+                msg = f"no client library hagent in {self.config.client}"
+                raise ImportError(msg)
         self.transport.install()
         os.chdir(self.repo.path)
         module_name, _, name = self.spec.entry.partition(":")
