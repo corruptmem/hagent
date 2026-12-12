@@ -41,6 +41,7 @@ from hagent_app.machine.browse_api import BrowseApi
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import Machines, machine_name
+from hagent_app.machine.sftp import SftpClient
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.jump_clock import jump_clock
 from helpers.wait import WAIT_SECONDS, wait_until
@@ -1086,3 +1087,171 @@ def test_the_channel_of_the_agent_has_no_file_route() -> None:
         # only the HEADERS of browse_api, and the channel does not serve it.
         "subscriptions_api.py",
     }
+
+
+# ------------------------------------------------------------ stop and restart
+
+
+@pytest.mark.parametrize("how", ["stop", "filter restart"])
+async def test_a_stop_ends_the_reads_of_the_machine_first(
+    env: Env, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """TASK-239: an open SFTP session keeps the machine busy, and Incus kills
+    it only after 30 s. So each stop ends the reads first, and a read in the
+    stop gets the state ``stopping``. The restart of a start that loads the
+    seccomp filter does the same."""
+    env.machines.stopping = env.files.stopping
+
+    env.disk.add(b"/srv/big", sparse(64 * 1024**2))
+    env.disk.add(b"/srv/x", text("x"))
+
+    def hang(kind: int, path: bytes) -> None:
+        if kind == 3 and path == b"/srv/x":
+            env.disk.nodes[path] = FIFO
+
+    env.disk.before = hang
+    events: list[str] = []
+    abort = SftpClient.abort
+
+    def aborted(client: SftpClient) -> None:
+        events.append("abort")
+        abort(client)
+
+    monkeypatch.setattr(SftpClient, "abort", aborted)
+    refused: list[BrowseError] = []
+    stop = env.machines._stop_locked
+
+    async def stopped(paths: Any, *, force: bool) -> None:
+        events.append("stop")
+        with pytest.raises(BrowseError) as caught:
+            await env.files.view(AGENT, "/srv")
+        refused.append(caught.value)
+        await stop(paths, force=force)
+
+    monkeypatch.setattr(env.machines, "_stop_locked", stopped)
+    view = asyncio.create_task(env.view(b"/srv/x"))
+    async with _paused(env, b"/srv/big") as reader:
+        # The view waits at its open, and the head of the download is out.
+        await wait_until(lambda: sorted(env.disk.opened()) == [b"/srv/big", b"/srv/x"])
+        assert b" 200 " in await reader.readuntil(b"\r\n\r\n")
+        if how == "stop":
+            await env.machines.stop(AGENT)
+        else:
+            name = machine_name(env.machines.config, AGENT)
+            env.fake.instances[name]["config"].pop("raw.seccomp")
+            assert (await env.machines.start(AGENT)).started
+        assert events == ["abort", "abort", "stop"]
+        status, body = await view
+        assert (status, body["error"]["details"]) == (409, {"state": "stopping"})
+        # The browser sees a failed download, not a short file.
+        got = 0
+        with contextlib.suppress(ConnectionError):
+            while data := await reader.read(1 << 20):
+                got += len(data)
+        assert got < 64 * 1024**2
+    assert [(e.code, e.details) for e in refused] == [
+        ("machine_not_running", {"state": "stopping"})
+    ]
+    await wait_until(lambda: env.files.places() == 0 and env.disk.live == 0)
+    assert not env.files._open
+    assert not env.files._stopping
+    if how == "filter restart":
+        # After the restart, the browser reads again.
+        env.disk.before = lambda _k, _p: None
+        assert (await env.view(b"/srv"))[0] == 200
+
+
+class _Fake:
+    """A connection of a fake Incus that records its abort."""
+
+    def __init__(self) -> None:
+        self.aborted = False
+
+    def abort(self) -> None:
+        self.aborted = True
+
+
+def _gated_files() -> tuple[MachineFiles, asyncio.Event, asyncio.Event, list[str]]:
+    """A browser whose SFTP open waits for ``gate``. ``entered`` is set when
+    the open waits. ``calls`` names each call to the machines."""
+    gate, entered = asyncio.Event(), asyncio.Event()
+    calls: list[str] = []
+
+    @asynccontextmanager
+    async def files(_name: str, _paths: Any) -> AsyncIterator[_Fake]:
+        entered.set()
+        await gate.wait()
+        yield _Fake()
+
+    async def find(_agent_id: str) -> Any:
+        calls.append("find")
+        return SimpleNamespace(name="m", paths=None)
+
+    async def state(_agent_id: str) -> str:
+        calls.append("state")
+        return "running"
+
+    async def starting(_agent_id: str) -> bool:
+        return False
+
+    files_ = MachineFiles(
+        cast("IncusClient", SimpleNamespace(files=files)),
+        cast("Machines", SimpleNamespace(find=find, state=state)),
+        starting,
+    )
+    return files_, gate, entered, calls
+
+
+async def test_a_read_that_opens_after_a_whole_stop_is_refused() -> None:
+    """Review I1: a read waits in the SFTP open while a stop begins and ends.
+    The stop did not see the read, so the read must not go on after it."""
+    files, gate, entered, _calls = _gated_files()
+    got: list[Any] = []
+
+    async def read() -> None:
+        async with files._connect(AGENT) as sftp:
+            got.append(sftp)
+
+    task = asyncio.create_task(read())
+    await entered.wait()
+    with files.stopping(AGENT):
+        pass  # the stop of the machine runs here and ends
+    gate.set()
+    with pytest.raises(BrowseError) as caught:
+        await task
+    assert (caught.value.code, caught.value.details) == (
+        "machine_not_running",
+        {"state": "stopping"},
+    )
+    assert not got
+    assert not files._open
+
+
+async def test_a_read_in_a_stop_asks_the_machine_nothing() -> None:
+    """A read that starts while a stop runs fails at once: it reads no state
+    and opens no SFTP session."""
+    files, gate, entered, calls = _gated_files()
+    gate.set()
+    with files.stopping(AGENT), pytest.raises(BrowseError) as caught:
+        await files.view(AGENT, "/srv")
+    assert caught.value.details == {"state": "stopping"}
+    assert calls == []
+    assert not entered.is_set()
+
+
+async def test_a_download_that_a_stop_ended_names_the_stop(env: Env) -> None:
+    """The error of an ended download reaches the connection, so the
+    operator sees the state ``stopping``, not "no connection"."""
+    env.disk.add(b"/srv/big", sparse(64 * 1024**2))
+    with pytest.raises(BrowseError) as caught:
+        async with env.files.download(AGENT, "/srv/big") as found:
+            await anext(found.chunks)
+            with env.files.stopping(AGENT):
+                pass
+            async for _ in found.chunks:
+                pass
+    assert (caught.value.code, caught.value.details) == (
+        "machine_not_running",
+        {"state": "stopping"},
+    )
+    await wait_until(lambda: env.files.places() == 0 and env.disk.live == 0)

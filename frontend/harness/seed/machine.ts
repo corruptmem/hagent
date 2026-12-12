@@ -24,12 +24,15 @@ import type {
   MachineState,
   MachineStateRecord,
 } from "../../src/api/machineState";
-import type { MachineSubscription } from "../../src/api/machinePermissions";
+import type {
+  MachineSubscription,
+  MachineSubscriptions,
+} from "../../src/api/machinePermissions";
 import type { ManagedDevice, OutputState } from "../../src/api/outputs";
 import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/harnesses/machine/MachineVersions";
-import { MACHINE } from "./agents";
+import { LIGHTING, MACHINE } from "./agents";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
 /** The fields of a seed port that most ports share (TASK-210.6). */
@@ -734,6 +737,8 @@ export function machineTrace(id: string): MachineTrace | undefined {
 const VERSIONS: MachineVersions = {
   disk_used_bytes: 2.1e9,
   disk_cap_bytes: 10e9,
+  disk_kept_bytes: 0.05e9,
+  cap_full: false,
   broken_mounted: null,
   versions: [
     {
@@ -1083,7 +1088,27 @@ export function machineAnswer(
     case "turns":
       return { agent_id: MACHINE, ...turns(query) };
     case "versions":
-      return VERSIONS;
+      // `?fault=cap-full`: the versions that the cap keeps fill it (TASK-237).
+      return new URLSearchParams(location.search).get("fault") === "cap-full"
+        ? {
+            ...VERSIONS,
+            disk_used_bytes: 10.15e9,
+            disk_kept_bytes: 10.15e9,
+            cap_full: true,
+            versions: [
+              {
+                id: "definition-20261130t090000z-dddddd",
+                time: ago(3 * HOUR),
+                label: "before definition version 12",
+                reason: "definition_change",
+                bytes: 10.1e9,
+                broken: false,
+                mounted: false,
+              },
+              ...VERSIONS.versions,
+            ],
+          }
+        : VERSIONS;
     case "state":
       return machineState();
     case "states":
@@ -1123,7 +1148,7 @@ export function machineAnswer(
         limit_bytes: 50_000_000,
       };
     case "subscriptions":
-      return { items: SUBSCRIPTIONS };
+      return WAKE_SOURCES;
     case "logs":
       return machineLog(query);
     case "fs":
@@ -1213,6 +1238,42 @@ const SUBSCRIPTIONS: MachineSubscription[] = [
     next_due_at: null,
   },
 ];
+
+/** The whole answer of the /subscriptions panel: the triggers, the peers of
+ * `peers.accept_from` and the webhook ports (TASK-210.44). */
+const WAKE_SOURCES: MachineSubscriptions = {
+  items: SUBSCRIPTIONS,
+  peer_delivery: "inbox",
+  peers: [
+    {
+      agent_id: LIGHTING,
+      name: "Lighting",
+      kind: "pipeline",
+      state: "ok",
+      last_at: ago(3 * HOUR),
+      count_24h: 2,
+    },
+    {
+      agent_id: hexId(0xa001, 9),
+      name: null,
+      kind: null,
+      state: "peer_not_found",
+      last_at: null,
+      count_24h: 0,
+    },
+  ],
+  webhooks: [
+    {
+      name: "events",
+      title: null,
+      methods: ["POST"],
+      path: "/events",
+      state: "waiting_opt_in",
+      last_at: null,
+      count_24h: 0,
+    },
+  ],
+};
 
 function output(
   key: string,

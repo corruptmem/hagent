@@ -32,6 +32,7 @@ import os
 import re
 import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -251,6 +252,13 @@ class Machines:
         self._egress_checked: set[str] = set()
         # The app calls it when the machine of an agent went off.
         self.stopped: Callable[[str], None] | None = None
+        # The app holds it around each stop and restart of the machine of an
+        # agent (TASK-239): it ends the reads of the file browser first, and
+        # refuses new ones until the stop is done. An open SFTP session keeps
+        # the machine busy, and Incus kills it only after 30 s.
+        self.stopping: Callable[[str], AbstractContextManager[None]] = lambda _id: (
+            contextlib.nullcontext()
+        )
         # The limits of the machine of an agent (TASK-210.30): the definition
         # field ``machine.limits`` under the settings. The app binds it; the
         # default gives the settings.
@@ -477,7 +485,8 @@ class Machines:
         self._egress_checked.discard(paths.machine)
         with caused("app", FILTER_RESTART):
             async with self._step(agent_id, "stop"):
-                await self._stop_locked(paths, force=False)
+                with self.stopping(agent_id):
+                    await self._stop_locked(paths, force=False)
                 if self.stopped is not None:
                     self.stopped(agent_id)
                 await self._look(agent_id, "stop")
@@ -583,7 +592,8 @@ class Machines:
         paths = self.paths(agent_id)
         self._egress_checked.discard(paths.machine)
         async with self._lock(paths.machine):
-            await self._stop_locked(paths, force=force)
+            with self.stopping(agent_id):
+                await self._stop_locked(paths, force=force)
 
     async def _stop_locked(self, paths: MachinePaths, *, force: bool) -> None:
         """The stop of ``_stop_machine``. The caller holds the lock."""

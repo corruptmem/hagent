@@ -38,6 +38,10 @@ export interface MachineVersions {
   versions: MachineVersion[];
   disk_used_bytes: number;
   disk_cap_bytes: number;
+  /** The disk use that the cap cannot remove (TASK-237). */
+  disk_kept_bytes: number;
+  /** The kept versions fill the cap: no new version fits. */
+  cap_full: boolean;
   broken_mounted: string | null;
 }
 
@@ -119,6 +123,13 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
           Disk use: {formatBytes(data.disk_used_bytes)} of{" "}
           {formatBytes(data.disk_cap_bytes)} ({share.toFixed(0)}%)
         </p>
+        {data.cap_full ? (
+          <p role="alert">
+            <StatusChip tone="warning">Cap full</StatusChip> No new version
+            fits: {formatBytes(data.disk_kept_bytes)} are versions that the cap
+            keeps. Delete definition-change or broken versions to make room.
+          </p>
+        ) : null}
         {data.broken_mounted ? (
           <p>
             <StatusChip tone="warning">/mnt/broken</StatusChip>{" "}

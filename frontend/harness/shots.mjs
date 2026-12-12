@@ -337,6 +337,10 @@ const SCREENS = [
     `agents/${MACHINE}/chat?view=files&fault=files`,
   ],
   [
+    "machine-panel-versions-cap-full",
+    `agents/${MACHINE}/chat?view=versions&fault=cap-full`,
+  ],
+  [
     "machine-panel-budget-all",
     `agents/${MACHINE}/chat?view=budget&fault=budget`,
   ],

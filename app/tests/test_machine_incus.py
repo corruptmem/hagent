@@ -53,6 +53,8 @@ It covers:
   FIFO, a sparse file of 1 TB and a directory with 100,000 entries end
   inside the limits. A stop of the machine ends a view and a download, and a
   view never holds the disk of a machine that stops.
+- TASK-239: a stop during a download ends the SFTP session first, so the
+  stop takes less than 10 s.
 - TASK-210.9: a stop by the app, a stop by a program on the host, a power-off
   inside the machine, a restart inside it and an OOM kill each give one state
   record with its cause.
@@ -104,6 +106,7 @@ import subprocess
 import tarfile
 import tempfile
 import textwrap
+import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -1858,29 +1861,39 @@ async def test_a_file_that_changes_during_the_read_stays_in_the_machine(  # noqa
 
 
 async def test_a_stop_during_a_download_ends_both(live: Live) -> None:
+    """TASK-239: the stop ends the SFTP session first. Without that, the
+    session keeps the machine busy, and Incus kills it after 30 s (31 s on the
+    VM on 2026-12-11)."""
     files = _browser(live)
+    live.machines.stopping = files.stopping
     try:
         code, _, err = await sh(
             live, "mkdir -p /srv/d && head -c 200M /dev/urandom > /srv/d/big"
         )
         assert code == 0, err
-        with pytest.raises(BrowseError):
+        with pytest.raises(BrowseError) as caught:
             async with files.download(AGENT, "/srv/d/big") as found:
                 await anext(found.chunks)
+                began = time.monotonic()
                 async with asyncio.timeout(60):
                     await live.machines.stop(AGENT)
+                took = time.monotonic() - began
                 async for _ in found.chunks:
                     pass
+        assert took < 10, f"the stop took {took:.1f} s"
+        assert caught.value.details == {"state": "stopping"}
         assert files.places() == 0
         assert await live.machines.state(AGENT) == "stopped"
-        # Incus still holds the machine: its first start fails. The app starts
-        # it again, and not without ``/hagent``.
+        # After a stop that cut an SFTP session, Incus can still hold the
+        # machine, and the first start fails. The app then starts it again,
+        # and not without ``/hagent``.
         result = await live.machines.start(AGENT)
         await _wait_running(live)
         assert result.started
         devices = (await live.incus.instance(live.machine.name))["devices"]
         assert META_DEVICE in devices
     finally:
+        live.machines.stopping = lambda _id: contextlib.nullcontext()
         await live.machines.start(AGENT)
         await _wait_running(live)
         await sh(live, "rm -rf /srv/d")

@@ -18,6 +18,9 @@ The machine is hostile: root in it makes each file, name and link. So:
   requests. Views and downloads have their own places, so a long download
   stops no view. No request takes the lock of the agent or of the machine.
 - A machine that does not run gives its state. The app does not start it.
+- A stop or a restart of the machine ends its open reads first, and refuses
+  new ones until the stop is done (``stopping``, TASK-239). An open SFTP
+  session keeps the machine busy: Incus then kills it only after 30 s.
 
 A **path token** is a path as text: each byte that is not UTF-8 is ``%XX``,
 and ``%`` is ``%25``. A file name of Linux has no character set, and JSON has
@@ -216,6 +219,15 @@ class MachineFiles:
         self._limits = limits or Limits()
         self._views: Counter[str] = Counter()
         self._downloads: Counter[str] = Counter()
+        # The open SFTP connections of each agent, and the agents whose
+        # machine stops now (TASK-239).
+        self._open: dict[str, set[SftpClient]] = {}
+        self._stopping: Counter[str] = Counter()
+        # The number of stops of each agent that began. A read that began
+        # before a stop and opens after it compares this number (review I1).
+        self._stop_count: Counter[str] = Counter()
+        # The open connections that a stop ended.
+        self._ended: set[SftpClient] = set()
 
     @property
     def stall_seconds(self) -> float:
@@ -278,6 +290,23 @@ class MachineFiles:
                     found, attrs.size, self._chunks(sftp, handle, attrs.size)
                 )
 
+    @contextlib.contextmanager
+    def stopping(self, agent_id: str) -> Iterator[None]:
+        """Hold it around a stop of the machine of the agent
+        (``Machines.stopping``). It ends each open read of the machine, and
+        refuses new reads until the block ends."""
+        self._stopping[agent_id] += 1
+        self._stop_count[agent_id] += 1
+        try:
+            for sftp in list(self._open.get(agent_id, ())):
+                self._ended.add(sftp)
+                sftp.abort()
+            yield
+        finally:
+            self._stopping[agent_id] -= 1
+            if not self._stopping[agent_id]:
+                del self._stopping[agent_id]
+
     # ------------------------------------------------------------ steps
 
     def places(self) -> int:
@@ -308,6 +337,11 @@ class MachineFiles:
     @asynccontextmanager
     async def _connect(self, agent_id: str) -> AsyncIterator[SftpClient]:
         """Connect to the machine of the agent if it runs."""
+        if self._stopping[agent_id]:
+            raise _stops()
+        # A stop that begins from here on ends this read: also a stop that
+        # begins and ends while the open waits (review I1).
+        began = self._stop_count[agent_id]
         machine = await self._machines.find(agent_id)
         state: str = (
             "missing" if machine is None else await self._machines.state(agent_id)
@@ -319,7 +353,24 @@ class MachineFiles:
                 "machine_not_running", "the machine does not run", {"state": state}
             )
         async with self._incus.files(machine.name, machine.paths) as sftp:
-            yield sftp
+            if self._stop_count[agent_id] != began:
+                raise _stops()
+            clients = self._open.setdefault(agent_id, set())
+            clients.add(sftp)
+            try:
+                yield sftp
+            except (SftpProtocolError, EOFError, OSError, ClientError) as err:
+                # A stop ended the connection: say so, not "no connection".
+                # Each stop ends each registered connection, so only an ended
+                # one can fail for a stop.
+                if sftp in self._ended:
+                    raise _stops() from err
+                raise
+            finally:
+                self._ended.discard(sftp)
+                clients.discard(sftp)
+                if not clients:
+                    del self._open[agent_id]
 
     async def _walk(self, sftp: SftpClient, path: bytes) -> tuple[bytes, Attrs]:
         """Follow each link of ``path``. Return the path with no link, and
@@ -456,6 +507,13 @@ class MachineFiles:
             yield part
 
 
+def _stops() -> BrowseError:
+    """The error of a read of a machine that stops now."""
+    return BrowseError(
+        "machine_not_running", "the machine stops now", {"state": "stopping"}
+    )
+
+
 # The bytes of a large file that show its type.
 READ_HEAD = 4 * KIB
 
@@ -491,7 +549,11 @@ async def _connected(
         sftp = await connection.__aenter__()
     try:
         yield sftp
-    finally:
+    except BaseException as err:
+        # The connection sees the error, as in an ``async with`` block.
+        if not await connection.__aexit__(type(err), err, err.__traceback__):
+            raise
+    else:
         await connection.__aexit__(None, None, None)
 
 

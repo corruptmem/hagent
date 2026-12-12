@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
+from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
 from hagent_app.machine.inbox import ANSWERS, Inbox, InboxError, Item
 from hagent_app.router.models import PEER_KEY
 
@@ -105,6 +106,23 @@ class MachineRuntime(Protocol):
         ...
 
 
+class PeerPort(Protocol):
+    """The A2A service as the harness uses it (``a2a.A2a``)."""
+
+    async def has_port(self, agent: Agent) -> bool:
+        """True when a peer message goes to the ``a2a`` port: the agent has
+        one, and the operator did not stop its machine."""
+        ...
+
+    async def deliver(
+        self, receiver: Agent, peer: PeerMessage, release: Callable[[], None]
+    ) -> Delivered | None:
+        """Send the message to the ``a2a`` port, or return ``None`` when the
+        agent has no ``a2a`` port now. Call ``release`` when the message holds
+        its place in the order of its sender. Raise ``A2aError``."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class Delivery:
     """The services of the delivery through the inbox."""
@@ -112,6 +130,8 @@ class Delivery:
     inbox: Inbox
     messages: Messages
     invocation_seconds: Callable[[], int] = lambda: DEFAULT_INVOCATION_SECONDS
+    # Peer messages to the ``a2a`` port of the receiver (TASK-210.44).
+    peer_port: PeerPort | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,7 +341,7 @@ class MachineHarness(BaseHarness):
             return
         await delivery.inbox.cancel(run.agent.id, run.invocation_id)
 
-    async def run(  # noqa: PLR0911, PLR0912 - one end for each item state
+    async def run(  # noqa: PLR0911, PLR0912, PLR0915 - one end for each item state
         self, run: HarnessRun
     ) -> InvocationResult:
         agent = run.agent
@@ -338,6 +358,10 @@ class MachineHarness(BaseHarness):
                 f"A machine agent does not take {request.source} invocations.",
             )
         item = await delivery.inbox.of_invocation(run.invocation_id)
+        if item is None and spec.kind == "peer":
+            sent = await self._to_port(run, delivery.peer_port)
+            if sent is not None:
+                return sent
         if item is None:
             deadline = None
             if spec.deadline:
@@ -443,6 +467,35 @@ class MachineHarness(BaseHarness):
             reply = await delivery.messages.reply_text(agent.id, item.id)
             return await run.finish("ok", path=PATH, result=reply)
         return await run.finish("ok", path=PATH, result=None)
+
+    async def _to_port(
+        self, run: HarnessRun, port: PeerPort | None
+    ) -> InvocationResult | None:
+        """Send a peer message to the ``a2a`` port of the agent as A2A
+        ``SendMessage`` (design-machine section 5.5, TASK-210.44). Return
+        ``None`` when the agent has no ``a2a`` port: the message is then an
+        inbox item. A failure ends the invocation and never falls back to the
+        inbox, so that a message never arrives two times."""
+        if port is None or not await port.has_port(run.agent):
+            return None
+        block = run.request.caller.get(PEER_KEY)
+        sender_id = block.get("agent_id") if isinstance(block, Mapping) else None
+        if not isinstance(sender_id, str):
+            return await run.refuse("peer_not_found", "the message names no sender")
+        peer = PeerMessage(sender_id, run.invocation_id, run.request.text or "")
+        # The port can need 60 s to come up: ``deliver`` frees the lane when
+        # the message holds its place in the order of its sender.
+        try:
+            sent = await port.deliver(run.agent, peer, run.release)
+        except A2aError as err:
+            return await run.finish(
+                "error", path=PATH, error_code=err.code, error=err.message
+            )
+        if sent is None:
+            # The port went away before the send: nothing reached it, so the
+            # message is an inbox item.
+            return None
+        return await run.finish("ok", path=PATH, result={"a2a": sent.task})
 
     def _start(self, agent_id: str) -> asyncio.Task[None]:
         """Start the machine in its own task. The end of an invocation never

@@ -26,6 +26,8 @@ function machineApp(found: Omit<MachineProblems, "last_read">) {
     [`${BASE}/versions`]: {
       disk_used_bytes: 0,
       disk_cap_bytes: 0,
+      disk_kept_bytes: 0,
+      cap_full: false,
       broken_mounted: null,
       versions: [],
     },

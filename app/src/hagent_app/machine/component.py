@@ -290,6 +290,8 @@ class MachineComponent:
         )
         machines = self.machines
         self.browse = MachineFiles(self._incus, machines, self._starting)
+        # Each stop and restart ends the reads of the file browser first.
+        machines.stopping = self.browse.stopping
         self.records = machines.records = StateRecords(
             ctx.db,
             machines.listing,
@@ -350,6 +352,7 @@ class MachineComponent:
                 socket_of=machines.port_path,
                 ensure=self.ensure,
                 submit=lambda: self.submit,
+                held=self.held,
             )
         )
         self.versions = MachineVersions(
@@ -586,7 +589,7 @@ class MachineComponent:
         if self.inbox is None or self.messages is None or self._config is None:
             return None
         seconds = self._config.invocation_seconds
-        return Delivery(self.inbox, self.messages, lambda: seconds)
+        return Delivery(self.inbox, self.messages, lambda: seconds, peer_port=self.a2a)
 
     # ------------------------------------------------- chat (TASK-210.16)
 
