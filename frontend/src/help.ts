@@ -1217,7 +1217,7 @@ export const INSTALLATION_DEFAULT = "Installation default";
 
 export const INTROS = {
   definition: {
-    all: "Here you change only the on/off state, the operator instructions, the library skills and the trajectory judge.",
+    all: "Here you change only the on/off state and the operator settings.",
   },
   versions: {
     all: "Each change of the definition makes a version.",

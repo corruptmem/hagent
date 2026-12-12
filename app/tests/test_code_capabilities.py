@@ -30,11 +30,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.runtime import AgentRuntime
 from hagent_app.code import capabilities as caps
 from hagent_app.code.capabilities import (
     DEFAULT_EFFORT,
@@ -1160,8 +1160,20 @@ def test_the_judge_focus_clips_long_operator_instructions() -> None:
 def test_the_operator_switch_turns_the_judge_off_for_one_agent() -> None:
     """TASK-242 AC2: ``trajectory_judge.enabled`` false drops the
     ``TrajectoryJudge`` of the turn. The other flags stay fixed."""
-    off = SimpleNamespace(trajectory_judge=SimpleNamespace(enabled=False))
-    on = SimpleNamespace(trajectory_judge=SimpleNamespace(enabled=True))
+
+    def code(enabled: bool) -> AgentDefinition:
+        data = definition(kind="code", trajectory_judge={"enabled": enabled})
+        stored = AgentDefinition.model_validate(data)
+        # The turn reads ``Agent.effective``: the runtime settings of
+        # agent.toml applied to the definition. They keep the switch.
+        runtime = AgentRuntime.from_data(
+            {"models.chat": {"provider": "openai", "model": "gpt-5-mini"}}
+        )
+        assert runtime.values
+        return runtime.apply(stored)
+
+    off, on = code(False), code(True)
+    assert not off.trajectory_judge.enabled
     flags = turn_flags("an-agent", off)
     assert flags == CAPABILITIES.model_copy(update={"trajectory_judge": False})
     assert "TrajectoryJudge" not in _names(turn_capabilities(_parts(flags)))
