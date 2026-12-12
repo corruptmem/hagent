@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 10:24'
-updated_date: '2026-12-12 10:26'
+updated_date: '2026-12-12 10:36'
 labels:
   - machine
   - frontend
@@ -24,14 +24,14 @@ Follow-up of TASK-210.5. TASK-210.5 delivered chat over AG-UI, agent-started run
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The channel path /ui/pins works (it gives 501 with TASK-210.10 now). Pins of a machine agent show in the chat and the pins screen, as for the other harnesses
-- [ ] #2 An AG-UI interrupt (RUN_FINISHED outcome interrupt) shows as a pin. The operator answer resumes the run with RunAgentInput.resume (test)
+- [x] #1 The channel path /ui/pins works (it gives 501 with TASK-210.10 now). Pins of a machine agent show in the chat and the pins screen, as for the other harnesses
+- [x] #2 An AG-UI interrupt (RUN_FINISHED outcome interrupt) shows as a pin. The operator answer resumes the run with RunAgentInput.resume (test)
 - [ ] #3 The app stores the HTML of an MCP Apps view with the run record. A view of an old run shows when the mcp port is gone (test)
 - [ ] #4 The view policy adds the domains that a view declares (_meta.ui.csp), within a limit (test)
-- [ ] #5 A chat message to a busy machine (machine_busy) waits and retries with a backoff instead of failing at once (test)
-- [ ] #6 The scheduler, the chat API and the link reach the conversation feature only through the harness interface. test_harness_reach covers it
-- [ ] #7 Settings has a 'check again' action for the availability check of a harness
-- [ ] #8 A machine agent has its own tabs below the Code tab (for example ports and machine state). Today the Code tab of a machine agent opens the definition view, because the machine descriptor has no tabs
+- [x] #5 A chat message to a busy machine (machine_busy) waits and retries with a backoff instead of failing at once (test)
+- [x] #6 The scheduler, the chat API and the link reach the conversation feature only through the harness interface. test_harness_reach covers it
+- [x] #7 Settings has a 'check again' action for the availability check of a harness
+- [x] #8 A machine agent has its own tabs below the Code tab (for example ports and machine state). Today the Code tab of a machine agent opens the definition view, because the machine descriptor has no tabs
 - [ ] #9 The remaining items of the TASK-210.5 review are fixed, each with a test where it changes behaviour: (a) machine/origins.py: the head regex /<head[^>]*>/i also matches <header>; use /<head(\s[^>]*)?>/i. (b) machine/config.py origin_host: the comment 'the address guard applies' is wrong (origins.py builds a bare web.Application); fix the comment or bind origin_host to the UI publish address in the docs. (c) machine/ports.py delete_all has no caller: remove it. delete_port (ui.py) removes the row but leaves the Incus proxy device and its socket: remove both. (d) machine/agui.py stream_lines: buffer += chunk with find from the start is quadratic for a 4 MiB line in small chunks; use a bytearray and a scan offset. (e) frontend Entries.tsx (SystemRow) shows 'Agent turn' for path machine. (f) Cancellation of a machine run (RUN_ERROR cancelled, shielded record) has no test: add one with the fake agent. (g) Decide on a CI browser test for scripts/view-isolation (manual check today). (h) Retention for machine_runs of live agents (only deleted agents are pruned now), and the HTML of stored views (AC #3) must fall under the same retention
 <!-- AC:END -->
 
@@ -80,4 +80,6 @@ TASK-210.5 fix round (review S1-S5, B1, B2) left the nits above for this task: t
 - #7: POST api/harnesses/{kind}/check runs the check of one harness in a thread (DescriptorRegistry.recheck and record). A passing check for a harness with no bound runtime gives restart_needed. Settings shows 'Unavailable', the reason and 'Check again' on the pages of an unavailable agent type (HarnessStatus.tsx). Tests: test_harnesses_api.py, Settings.test.tsx. Docs: api.md, design.md 6.3, design-machine.md 14. Screenshot harness: ?fault=unavailable.
 - Not built: pins/component.py still calls MACHINE.owns (outside the #6 scope). Several surface modules still import code or pipeline modules (inspection, tools, knowledge, manage, diagnostics). The 'wake:%' source prefix of code turn rows is a string in the router, link and chat SQL.
 - Checks: touched pytest files and the six structure tests (685 tests) pass, ruff, ruff format, strict mypy on the changed files, npm run check (1075 tests). No machine lifecycle code changed, so no Incus test is needed.
+
+2026-12-12: merged (81536778), full check passed at 18136c1a (7852 app, frontend 1075), released to the VM: POST api/harnesses/machine/check gives 200 available; code gives 400 'this harness has no check' (expected: no prerequisite check). #2 and #5 are obsolete (AG-UI removed; chat is an inbox item), #1 and #8 were done by TASK-210.16 and TASK-210.7/231.10, #6 and #7 built here. Open: #3, #4 and #9g wait on the rich-views decision (TASK-210.20); the rest of #9 is done. Follow-up TASK-243 (surface imports of harness modules).
 <!-- SECTION:NOTES:END -->
