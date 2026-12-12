@@ -240,7 +240,8 @@ the surface may do for an agent of the harness. Examples: `repository`
 (the agent has a git repository), `worker` (the agent code runs on a
 worker), `conversation` (a chat message goes into one persistent
 conversation, and a held chat message survives a restart), `pins`,
-`private_store`, `shadow_mode` and `parallel`. The module
+`private_store`, `shadow_mode`, `parallel` and `inbox` (a chat message
+becomes an item of the inbox of the agent, TASK-210.10). The module
 `harness/descriptor.py` lists each feature. The descriptor registry holds
 the descriptors by kind. The module `harness/kinds.py` registers the two
 built-in descriptors.
@@ -291,7 +292,7 @@ and the definition view from them. Each harness has its own folder in
 fails on a kind check outside these folders.
 
 **Availability.** A descriptor can name a prerequisite check. The app
-runs each check once at start, with its configuration, before the
+runs each check at start, with its configuration, before the
 components start. A harness with a failed check is **unavailable**: the
 route reports it with a reason, the UI shows it disabled, and the router
 refuses each invocation of its agents with `harness_unavailable` and the
@@ -303,6 +304,14 @@ its runtime only when its check passed (`MachineComponent`), because
 without Incus it has nothing to run. The router reads the reason of the
 check before it looks for a runtime, so an unbound machine agent gets the
 reason of the check.
+
+The operator can run the check of one harness again: the action "Check
+again" on the Settings page of an unavailable agent type
+(`POST api/harnesses/{kind}/check`, TASK-210.10). The check runs in a
+thread. Only a start binds a runtime, so a check that passes for a
+harness with no bound runtime keeps the harness unavailable with the
+reason `restart_needed`. The router then never takes work that it has no
+runtime for.
 
 **Runtime protocol.** The router is the part of the surface that runs
 invocations. It holds one runtime registry (`router.harnesses`). It binds
@@ -413,6 +422,80 @@ harness, and the output overview reads the declarations of a code agent.
 A test
 (`tests/test_harness_fake.py`) registers a fake third harness and runs an
 agent of it through the surface: wake, chat and stop.
+
+### 6.4 Interpreter settings of the app process
+
+The app runs on one event loop. A **loop stop** is a time in which the loop
+runs no callback. Two causes in CPython make long stops (TASK-234):
+
+- The **garbage collection** (GC) of the old objects. The GC visits each
+  object that can hold a reference cycle. After the start, the app holds
+  about 600,000 such objects. A collection of them stops the loop for about
+  120 ms.
+- The **switch interval**. A thread that holds the interpreter lock (GIL)
+  gives it to a waiting thread only after this time. The default is 5 ms.
+  A thread that parses a large body can take the lock from the loop
+  several times in one turn of the loop.
+
+`__main__.py` sets two settings:
+
+- `sys.setswitchinterval(0.001)` at the start of the process.
+- `gc.collect()` and then `gc.freeze()` after the start, when the state
+  cache has the first HA states. A frozen object goes to the permanent
+  generation. No later collection visits it. Reference counting still
+  frees a frozen object. Only a frozen object that later becomes part of a
+  garbage cycle stays until the end of the process. The collect before the
+  freeze frees the garbage cycles of the start. It stops the loop once, for
+  300 to 400 ms on the development host. On slower hardware this one stop
+  can pass the stall threshold of the loop watch (500 ms) and log a stall at
+  each start.
+
+`scripts/loop_stops.py` is the benchmark. It starts the real app against
+the fake HA of the tests. The **load** has 4,000 entities with registries,
+40 `state_changed` events per second, 10 agents with 3,000 run records each,
+API reads of the run records each 0.5 s, and a turn each 3 s that parses a
+chat history of 400 messages. Each run has three phases of 15 s: the load
+alone (`base`), plus HA calls with 99,000 empty lists (`ha99k`), and plus
+JSON traces with 8 MiB of text (`otel`). The app holds 584,600 objects
+after the start (471,200 from the imports) and 612,900 under load. The
+**lag** is how much later than due a 10 ms timer of the loop runs.
+
+Result on the development host (Python 3.14.3, 5 runs of each case, a
+fresh process for each run, cases in turn). Each cell gives the median and
+the range:
+
+| Case | Phase | Longest lag (ms) | p99 lag (ms) | Longest GC (ms) | CPU (s) |
+|---|---|---|---|---|---|
+| none | base | 130 (114-256) | 2.2 (2.2-5.4) | 119 (109-239) | 1.0 |
+| none | ha99k | 173 (148-272) | 53 (46-105) | 150 (138-270) | 15.5 |
+| none | otel | 89 (76-230) | 41 (38-47) | 0 (0-16) | 15.2 |
+| freeze | base | 19 (14-24) | 2.2 (2.2-2.5) | 8 (5-8) | 0.9 |
+| freeze | ha99k | 64 (52-86) | 40 (34-44) | 19 (18-31) | 15.4 |
+| freeze | otel | 74 (59-113) | 39 (37-56) | 15 (14-28) | 15.1 |
+| switch | base | 135 (123-168) | 2.3 (2.1-3.9) | 125 (119-163) | 1.0 |
+| switch | ha99k | 164 (142-230) | 17 (13-19) | 164 (141-184) | 15.5 |
+| switch | otel | 80 (53-146) | 20 (15-23) | 3 (0-121) | 15.3 |
+| both | base | 17 (14-25) | 2.3 (2.2-3.0) | 6 (5-7) | 0.9 |
+| both | ha99k | 61 (36-82) | 14 (13-15) | 28 (21-28) | 15.5 |
+| both | otel | 70 (62-117) | 19 (17-22) | 11 (0-18) | 15.3 |
+
+The RSS at the end was 296 to 313 MiB for each case. The case `none` ran
+first in each round, so its higher median (310 MiB) is not an effect of a
+setting. The freeze shortens the longest lag. The switch interval shortens
+the p99 lag when a thread parses. The app served the same number of calls
+in each case (median 138 to 156 HA calls and 56 to 61 traces in 15 s, with
+overlapping ranges). In `ha99k` and `otel` the app was busy all the time
+(15 s of CPU in 15 s), so the CPU time cannot show a small cost of more
+lock changes.
+
+A probe started the app, froze the heap, and then made 10 or 20 HA
+restarts with a reload of the entity registry each. After `gc.unfreeze()`,
+a collection found 36 garbage objects in both runs. So the freeze keeps the
+garbage of the first connection once, and the kept garbage does not grow
+with each restart. The longest
+lag of `otel` (about 70 ms with both settings) comes from the parse of the
+trace, not from the GC. The benchmark has no scope check and no audit row
+for the HA calls, as in the probe of TASK-210.35.
 
 ## 7. Ownership of data
 

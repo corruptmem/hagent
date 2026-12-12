@@ -83,6 +83,40 @@ async def test_run_stops_on_event(fake_ha: FakeHA, tmp_path: Path) -> None:
     assert app.ctx is None
 
 
+async def test_run_calls_after_start_with_the_context(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    stop = asyncio.Event()
+    seen: list[AppContext] = []
+
+    async def after_start(ctx: AppContext, given: asyncio.Event) -> None:
+        assert given is stop
+        seen.append(ctx)
+
+    app = App(_config(fake_ha, tmp_path), [])
+    task = asyncio.create_task(app.run(stop, after_start=after_start))
+    await wait_until(lambda: bool(seen))
+    assert seen[0] is app.ctx
+    stop.set()
+    await asyncio.wait_for(task, WAIT_SECONDS)
+    assert len(seen) == 1
+
+
+async def test_run_skips_after_start_after_a_stop_during_the_start(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    stop = asyncio.Event()
+    stop.set()
+    seen: list[AppContext] = []
+
+    async def after_start(ctx: AppContext, _stop: asyncio.Event) -> None:
+        seen.append(ctx)
+
+    app = App(_config(fake_ha, tmp_path), [])
+    await asyncio.wait_for(app.run(stop, after_start=after_start), WAIT_SECONDS)
+    assert seen == []
+
+
 async def test_app_context_repr_hides_secrets(fake_ha: FakeHA, tmp_path: Path) -> None:
     key = "sk-key-SENTINEL"
     config = Config(

@@ -456,6 +456,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The output overview reads the required outputs through the harness of
     # each agent (TASK-220).
     outputs.harnesses = router.harnesses
+    # "Check again" of a harness asks whether its runtime is bound
+    # (TASK-210.10).
+    agents.bind_harness_runs(lambda kind: kind in router.harnesses.kinds())
     router.code = code
     sub_agents.service.router = router
     # The forks of the self.fork tool and of fork handlers (task-58).
@@ -917,10 +920,21 @@ class App:
         if timed_out or took >= SLOW_STOP_SECONDS:
             slow.append(f"{name} {took:.1f} s")
 
-    async def run(self, stop: asyncio.Event) -> None:
-        """Start the app, wait for ``stop``, then stop the app."""
+    async def run(
+        self,
+        stop: asyncio.Event,
+        after_start: Callable[[AppContext, asyncio.Event], Awaitable[None]]
+        | None = None,
+    ) -> None:
+        """Start the app, wait for ``stop``, then stop the app.
+
+        ``after_start`` runs once after the start, unless the stop signal
+        came during the start.
+        """
         try:
-            await self.start(stop)
+            ctx = await self.start(stop)
+            if after_start is not None and not stop.is_set():
+                await after_start(ctx, stop)
             await stop.wait()
         finally:
             await self.stop()

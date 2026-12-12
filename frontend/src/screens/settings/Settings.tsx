@@ -8,6 +8,7 @@ import { findHarness, useHarnesses } from "../../harnesses/descriptors";
 import { Appearance } from "./general/Appearance";
 import { FIRST_PAGE, GENERAL_PAGES, needsDescriptor, pagesOf } from "./pages";
 import { ResetAllDialog } from "./ResetAll";
+import { HarnessStatus } from "./HarnessStatus";
 import { GENERAL, scopeView } from "./scopes";
 import { Sidebar, type SettingsGroup } from "./Sidebar";
 import { ViewContext } from "./usePatch";
@@ -96,6 +97,7 @@ export function Settings() {
           <ErrorMessage
             error={settings.error ?? (waiting ? harnesses.error : null)}
           />
+          {group?.harness ? <HarnessStatus harness={group.harness} /> : null}
           {appearance ? (
             // The browser keeps the theme: the page needs no API data.
             <Appearance />

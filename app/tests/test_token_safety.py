@@ -105,7 +105,8 @@ def test_the_app_removes_the_token_from_its_environment(
         def __init__(self, config: Config) -> None:
             seen["token"] = config.ha_token
 
-        async def run(self, _stop: asyncio.Event) -> None:
+        async def run(self, _stop: asyncio.Event, after_start: object = None) -> None:
+            del after_start
             seen["environ"] = dict(os.environ)
 
     monkeypatch.setattr(app_main, "App", FakeApp)

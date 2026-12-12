@@ -139,12 +139,23 @@ function catalogueOf(provider: string | null) {
 
 // The fixture is an HA app install, which has no machines. The harness
 // shows a standalone install, so that the machine agent runs.
-const harnesses = {
-  ...harnessFixture,
-  harnesses: harnessFixture.harnesses.map((h) =>
-    h.available ? h : { ...h, available: true, unavailable_reason: null },
-  ),
-};
+// `?fault=unavailable` (TASK-210.10) keeps the reason of the fixture, and
+// "Check again" then answers `restart_needed`.
+const RESTART_NEEDED =
+  "restart_needed: The check passes now. Restart the app to start the harness.";
+let checkedAgain = false;
+
+function harnessList() {
+  return {
+    ...harnessFixture,
+    harnesses: harnessFixture.harnesses.map((h) => {
+      if (h.available) return h;
+      if (FAULT !== "unavailable")
+        return { ...h, available: true, unavailable_reason: null };
+      return checkedAgain ? { ...h, unavailable_reason: RESTART_NEEDED } : h;
+    }),
+  };
+}
 
 // Two open pins of each agent: a question of the agent to the operator.
 function pinOf(agentId: string, n: 1 | 2) {
@@ -546,7 +557,7 @@ const GET: Route[] = [
   ],
   [/^api\/machine\/new$/, () => ok(MACHINE_NEW)],
   [/^api\/settings$/, () => ok(SETTINGS)],
-  [/^api\/harnesses$/, () => ok(harnesses)],
+  [/^api\/harnesses$/, () => ok(harnessList())],
   [/^api\/sandbox$/, () => ok(SANDBOX)],
   [/^api\/machine\/pool$/, () => ok(machinePool(FAULT === "pool"))],
   [/^api\/diagnostics$/, () => ok(DIAGNOSTICS)],
@@ -644,6 +655,12 @@ export function answer(
           status: 409,
           body: { error: { code: "conflict", message: "no decision to undo" } },
         };
+  }
+  // "Check again" of an agent type (TASK-210.10).
+  const check = /^api\/harnesses\/(\w+)\/check$/.exec(path);
+  if (method === "POST" && check) {
+    checkedAgain = true;
+    return ok(harnessList().harnesses.find((h) => h.kind === check[1]));
   }
   if (method !== "GET") {
     // Writes do nothing. The harness only takes screenshots.

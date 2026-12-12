@@ -340,14 +340,6 @@ def delete(conn: sqlite3.Connection, agent_id: str, name: str) -> bool:
     return cur.rowcount > 0
 
 
-def delete_all(conn: sqlite3.Connection, agent_id: str) -> None:
-    """Remove each declaration, each opt-in and the sandbox origin of the
-    agent."""
-    conn.execute("DELETE FROM machine_ports WHERE agent_id = ?", (agent_id,))
-    conn.execute("DELETE FROM machine_port_optins WHERE agent_id = ?", (agent_id,))
-    conn.execute("DELETE FROM machine_origins WHERE agent_id = ?", (agent_id,))
-
-
 # ----------------------------------------------------------- opt-in
 
 

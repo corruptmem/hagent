@@ -146,6 +146,11 @@ class AgentsComponent:
         self.definition_check.shared_skills = names
         self._api.installed_skills = listed
 
+    def bind_harness_runs(self, runs: Callable[[str], bool]) -> None:
+        """Tell "check again" whether a runtime of a kind is bound
+        (TASK-210.10)."""
+        self._api.harness_runs = runs
+
     def service(self) -> AgentService:
         """The running service. Raise ``ApiError`` 503 before start."""
         if self._service is None:
@@ -170,6 +175,7 @@ class AgentsComponent:
         library lacks the default set (TASK-115): each save of a code agent
         that selects a missing skill then fails."""
         check_library()
+        self._api.config = ctx.config
         self._service = AgentService(
             ctx.db,
             self._events,

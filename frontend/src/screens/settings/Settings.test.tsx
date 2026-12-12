@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { keys } from "../../api/queries";
 import type { ConfirmedEstimate, SettingsResponse } from "../../api/types";
-import { fakeApi, type Call } from "../../test/fakeApi";
+import { fakeApi, HARNESSES, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { settingsBody, SETTINGS_WITHOUT_UI } from "../../test/settings";
 
@@ -322,6 +322,47 @@ describe("settings", () => {
       .map((a) => a.getAttribute("href"));
     expect(links).toContain("/settings/machine/budget");
     expect(links).not.toContain("/settings/machine/knowledge");
+  });
+
+  it("shows an unavailable agent type and checks it again", async () => {
+    // TASK-210.10 (#7): the check passes now, so the status goes away.
+    let checked = false;
+    const available = {
+      ...HARNESSES,
+      harnesses: HARNESSES.harnesses.map((h) =>
+        h.available ? h : { ...h, available: true, unavailable_reason: null },
+      ),
+    };
+    const api = settingsApi((call) => {
+      if (
+        call.method === "POST" &&
+        call.path === "/api/harnesses/machine/check"
+      ) {
+        checked = true;
+        return ok(available.harnesses.find((h) => h.kind === "machine"));
+      }
+      if (call.method === "GET" && call.path === "/api/harnesses" && checked)
+        return ok(available);
+      return undefined;
+    });
+    await openSettings("machine", "budget");
+    const button = await screen.findByRole("button", { name: "Check again" });
+    const status = must(button.closest<HTMLElement>(".harness-status"));
+    expect(status).toHaveTextContent("Unavailable");
+    expect(status).toHaveTextContent("Machines need a standalone install");
+    await userEvent.click(button);
+    await waitFor(() => {
+      expect(screen.queryByText("Check again")).toBeNull();
+    });
+    expect(
+      api.calls.filter((c) => c.path === "/api/harnesses/machine/check"),
+    ).toHaveLength(1);
+  });
+
+  it("shows no status for an available agent type", async () => {
+    settingsApi();
+    await openSettings("code", "budget");
+    expect(screen.queryByText("Check again")).toBeNull();
   });
 
   it("saves the refused networks of machine agents, one on each line", async () => {

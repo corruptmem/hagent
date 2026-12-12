@@ -209,6 +209,24 @@ def test_the_proxy_page_puts_the_view_in_an_opaque_frame() -> None:
     assert "connect-src" not in VIEW_CSP
 
 
+def test_the_proxy_page_puts_the_policy_after_head_not_header() -> None:
+    """TASK-210.10 (9a): the policy goes after the ``<head>`` tag. A
+    ``<header>`` in the body is not the head: a policy there has no effect.
+    The JavaScript pattern of the page has the same meaning in Python."""
+    page = proxy_page("http://hagent.lan")
+    found = re.search(r"html\.search\(/(.+?)/i\)", page)
+    assert found is not None
+    head = re.compile(found.group(1), re.IGNORECASE)
+    assert head.search("<header>x</header>") is None
+    assert head.search("<HEADER class='a'>") is None
+    assert head.search("<head>") is not None
+    assert head.search('<HEAD lang="en">') is not None
+    page_html = "<html><body><header>t</header></body><head></head></html>"
+    match = head.search(page_html)
+    assert match is not None
+    assert match.group(0) == "<head>"
+
+
 # ------------------------------------------------------------ origins
 
 

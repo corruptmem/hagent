@@ -26,11 +26,9 @@ from hagent_app.agents import Agent, AgentReader
 from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
 from hagent_app.chat.model_choice import Choice, ModelChoiceCheck
-from hagent_app.code.message_model import MODEL_KEY
 from hagent_app.common.errors import TurnsUnavailableError
 from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
 from hagent_app.harness.descriptor import Feature, has
-from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import BudgetWait, OperatorTurn, current_operator
@@ -195,7 +193,7 @@ class ChatComponent:
         the inbox item.
         """
         agent = await self.enabled_agent(agent_id)
-        if MACHINE.owns(agent.definition):
+        if has(agent.definition, Feature.INBOX):
             return await self._send_machine(agent, text, reply_to, choice, machine)
         caller: dict[str, Any] = {"chat": True}
         if reply_to is not None:
@@ -209,7 +207,7 @@ class ChatComponent:
                 kind=agent.definition.kind,
             )
             if stored is not None:
-                caller[MODEL_KEY] = stored
+                caller[queries.MODEL_KEY] = stored
         request = InvocationRequest(
             agent_id,
             queries.CHAT_SOURCE,

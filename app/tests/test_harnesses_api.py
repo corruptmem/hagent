@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import (
     CHECK_FAILED,
     DESCRIPTORS,
+    RESTART_NEEDED,
     DescriptorRegistry,
     HarnessDescriptor,
 )
@@ -129,6 +131,86 @@ def test_a_prerequisite_check_that_raises_marks_only_its_harness() -> None:
     registry.check(None)
     assert registry.unavailable_reason("broken") == CHECK_FAILED
     assert registry.unavailable_reason("fine") is None
+
+
+async def test_check_again_runs_the_check_of_one_harness_in_a_thread(
+    api: Api,  # noqa: F811
+) -> None:
+    """TASK-210.10 (#7): "check again" runs the check of the harness again,
+    away from the event loop, and the route reports the new result."""
+    reasons: list[str | None] = ["incus_access: No Incus socket."]
+    threads: list[threading.Thread] = []
+
+    def check(_config: object) -> str | None:
+        threads.append(threading.current_thread())
+        return reasons[-1]
+
+    fake = HarnessDescriptor(kind="fake", title="Fake", prerequisite=check)
+    DESCRIPTORS.register(fake)
+    try:
+        DESCRIPTORS.check(None)
+        reasons.append(None)
+        status, data = await api.call("POST", "/api/harnesses/fake/check")
+        assert status == 200, data
+        assert data["kind"] == "fake"
+        assert (data["available"], data["unavailable_reason"]) == (True, None)
+        assert threads[-1] is not threading.main_thread()
+        # The next check fails: the harness is unavailable again.
+        reasons.append("incus_access: The socket does not answer.")
+        status, data = await api.call("POST", "/api/harnesses/fake/check")
+        assert status == 200
+        assert data["available"] is False
+        assert data["unavailable_reason"] == reasons[-1]
+        _, listed = await api.call("GET", "/api/harnesses")
+        by_kind = {h["kind"]: h for h in listed["harnesses"]}
+        assert by_kind["fake"]["unavailable_reason"] == reasons[-1]
+    finally:
+        DESCRIPTORS.unregister(fake.kind)
+        DESCRIPTORS.check(None)
+
+
+async def test_check_again_refuses_an_unknown_kind_and_a_harness_with_no_check(
+    api: Api,  # noqa: F811
+) -> None:
+    status, data = await api.call("POST", "/api/harnesses/nothing/check")
+    assert (status, data["error"]["code"]) == (404, "not_found")
+    status, data = await api.call("POST", "/api/harnesses/code/check")
+    assert (status, data["error"]["code"]) == (400, "bad_request")
+
+
+def test_a_passing_check_with_no_runtime_needs_a_restart() -> None:
+    """Only a start binds a runtime. A check that passes later keeps the
+    harness unavailable until the restart, so the router never takes work
+    that it has no runtime for."""
+    registry = DescriptorRegistry()
+    registry.register(
+        HarnessDescriptor(kind="late", title="L", prerequisite=lambda _c: None)
+    )
+    registry.mark_unavailable("late", "incus_unreachable: The API failed.")
+    reason = registry.recheck("late", None)
+    assert reason is None
+    assert registry.record("late", reason, runs=False) == RESTART_NEEDED
+    assert registry.unavailable_reason("late") == RESTART_NEEDED
+    assert registry.record("late", reason, runs=True) is None
+    assert registry.unavailable_reason("late") is None
+
+
+def test_check_again_touches_only_its_own_harness() -> None:
+    def broken(_config: object) -> str | None:
+        raise RuntimeError
+
+    registry = DescriptorRegistry()
+    registry.register(HarnessDescriptor(kind="broken", title="B", prerequisite=broken))
+    registry.register(
+        HarnessDescriptor(kind="other", title="O", prerequisite=lambda _c: None)
+    )
+    registry.mark_unavailable("other", "incus_unreachable: The API failed.")
+    reason = registry.recheck("broken", None)
+    assert reason == CHECK_FAILED
+    registry.record("broken", reason, runs=True)
+    assert registry.unavailable_reason("broken") == CHECK_FAILED
+    # The mark of the other harness stays (``check`` would clear it).
+    assert registry.unavailable_reason("other") == "incus_unreachable: The API failed."
 
 
 def test_the_default_kind_has_the_lowest_order() -> None:

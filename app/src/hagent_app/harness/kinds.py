@@ -199,13 +199,14 @@ def _machine_prerequisite(config: Any) -> str | None:
 # The machine harness (ADR 2026-12-08 "Add a sandbox harness with a minimal
 # outer shell", design-machine): an Incus system container that runs its
 # own agent. The app is the outer shell. It sets no ``conversation``
-# feature: the chat goes through the inbox (TASK-210.16). The agent posts
+# feature: the chat goes through the inbox (feature ``inbox``, TASK-210.16,
+# TASK-210.10). The agent posts
 # messages and pins them with the pin store of code agents, so it has the
 # feature ``pins``: the pin routes, the notices and the HA sensor.
 MACHINE = HarnessDescriptor(
     kind="machine",
     title="Machine",
-    features=frozenset({Feature.PINS}),
+    features=frozenset({Feature.PINS, Feature.INBOX}),
     # The machine has no agent.toml (TASK-82.2). It keeps the runtime
     # settings that the surface applies to it in its definition: the
     # router reads ``concurrency`` and ``on_failure`` for each agent. The
