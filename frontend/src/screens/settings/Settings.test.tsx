@@ -124,6 +124,7 @@ const PAGE_NAMES: Record<string, RegExp> = Object.fromEntries(
     "workspaces",
     "sandbox",
     "retention",
+    "network",
   ].map((id) => [id, new RegExp(`^${id}$`, "i")]),
 );
 
@@ -321,6 +322,30 @@ describe("settings", () => {
       .map((a) => a.getAttribute("href"));
     expect(links).toContain("/settings/machine/budget");
     expect(links).not.toContain("/settings/machine/knowledge");
+  });
+
+  it("saves the refused networks of machine agents, one on each line", async () => {
+    // TASK-210.40.
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings("machine", "network");
+    const field = screen.getByRole("textbox", { name: "Refused networks" });
+    expect(field).toHaveValue("");
+    await userEvent.type(field, " 203.0.113.7/32 {enter}{enter}2001:db8::/48");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save: Refused networks" }),
+    );
+    await waitFor(() => {
+      expect(patches(api)).toEqual([
+        {
+          "machine.egress_refused_networks": [
+            "203.0.113.7/32",
+            "2001:db8::/48",
+          ],
+        },
+      ]);
+    });
   });
 
   it("shows the prompt texts in use, saves one and reverts the other", async () => {
@@ -1142,6 +1167,7 @@ describe("settings sidebar", () => {
       "Models",
       "Skills",
       "Retention",
+      "Network",
     ]);
     await userEvent.click(
       within(screen.getByRole("group", { name: "Code agents" })).getByRole(

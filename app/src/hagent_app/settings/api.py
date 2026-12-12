@@ -180,6 +180,7 @@ def _harness_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "code_retention": dict(DEFAULT_CODE_RETENTION),
         "pipeline_retention": dict(DEFAULT_PIPELINE_RETENTION),
         "trace_limits": dict(DEFAULT_TRACE_LIMITS),
+        "egress_refused_networks": [],
         "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
         "job_models": {
             job: dict(value) if isinstance(value, dict) else value

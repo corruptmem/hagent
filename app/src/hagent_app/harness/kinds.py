@@ -236,7 +236,13 @@ MACHINE = HarnessDescriptor(
     # TASK-210.30: the skills of a new machine agent. A machine agent loads
     # only installed skills (``machine/metadata.py``), so the default set of
     # the library skills of code agents does not apply: the default is none.
-    settings=("allowed_models", "library_skills_default", "trace_limits"),
+    # TASK-210.40: the networks of the home that the egress proxy refuses.
+    settings=(
+        "allowed_models",
+        "library_skills_default",
+        "trace_limits",
+        "egress_refused_networks",
+    ),
     setting_defaults={"library_skills_default": ()},
     # The Code tab of a machine agent shows its machine: the versions,
     # the revert and /mnt/broken (TASK-210.7).

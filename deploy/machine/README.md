@@ -311,6 +311,29 @@ guardrail.
 | `held_mib` | 128 to 512, from the memory of the host | The memory that the open channel requests of all agents hold together. The default is a sixth of the memory above 1 GiB. A lower memory limit of the app container counts as the memory of the host. One agent can hold half of it. Past a limit, a request gets `rate_limited`. The app can use about 400 MiB more for a short time. |
 | `egress_day_gib` | 1 | The web traffic of one machine in a budget day, both directions together (runaway limit). Past it, the egress proxy answers 429 until the next day. |
 
+### Refused networks of the egress proxy
+
+The egress proxy refuses private addresses and the networks of the sandbox
+host. Some networks of the home look public to the app. Add them in the UI:
+Settings, Machine agents, Network. The setting
+`machine.egress_refused_networks` holds one network on each line, in CIDR form
+(address and prefix length). The proxy refuses each address in them for each
+machine agent, also for a listed name. A change applies at once, and it closes
+the open connections to such an address. An IP address on the list of an
+agent still opens that one address.
+
+Find the networks on a device in the home network:
+
+| Network | How to find it | Example entry |
+|---|---|---|
+| The public IPv4 address of the router | The status page of the router, or a "what is my IP" service. On a dynamic line, change the entry when the address changes. | `203.0.113.7/32` |
+| The other IPv6 networks of the home | The delegated prefix on the status page of the router. `ip -6 addr` on a device shows the `/64` of its network. | `2001:db8:1200::/56` |
+| An own NAT64 prefix | `dig AAAA ipv4only.arpa`. An answer with a prefix other than `64:ff9b::` shows it. If the host of hagent itself uses DNS64 with this prefix, the entry refuses each name that has only IPv4 addresses. | `2001:db8:64::/96` |
+
+The IPv6 forms of an IPv4 address with a standard prefix (IPv4-mapped
+`::ffff:0:0/96`, NAT64 `64:ff9b::/96`) need no entry: the proxy refuses them
+always. Design-machine section 10.2 gives the details.
+
 ## 8. Check the install
 
 Open Settings in the UI: the New agent button shows Machine as the

@@ -153,6 +153,7 @@ function settings(): SettingsResponse {
         agent_mib: 256,
         install_mib: 2048,
       },
+      egress_refused_networks: [],
       database_warning_mb: 4096,
       sandbox_memory_guard: { min_available_mb: 256, pressure_percent: 20 },
       sandbox_min_free_disk_mb: 1024,
@@ -269,6 +270,7 @@ describe("help text of the settings screen", () => {
           "workspaces",
           "sandbox",
           "retention",
+          "network",
         ],
       ]),
     ];

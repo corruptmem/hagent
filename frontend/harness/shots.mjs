@@ -152,7 +152,7 @@ const SCREENS = [
       "sandbox",
       "retention",
     ],
-    machine: ["budget", "models"],
+    machine: ["budget", "models", "network"],
   }).flatMap(([kind, pages]) =>
     pages.map((page) => [
       `settings-${kind}-${page}`,

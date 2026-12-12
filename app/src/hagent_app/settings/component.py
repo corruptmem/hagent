@@ -31,6 +31,7 @@ from aiohttp import web
 
 from hagent_app.agents.definition import DefaultJob, ModelRef
 from hagent_app.agents.prompts import PromptName
+from hagent_app.common.egress_hosts import HostError, IPNetwork, parse_network
 from hagent_app.harness.descriptor import (
     BUDGET_SETTINGS,
     DESCRIPTORS,
@@ -315,6 +316,10 @@ class HarnessSettings:
     def __init__(self, component: SettingsComponent, kind: str) -> None:
         self._component = component
         self.kind = kind
+        # The last parsed ``egress_refused_networks``: the proxy reads it at
+        # each check.
+        self._networks_key: tuple[bool, tuple[str, ...]] = (True, ())
+        self._networks: tuple[IPNetwork, ...] = ()
 
     def _names(self) -> tuple[str, ...]:
         try:
@@ -435,6 +440,38 @@ class HarnessSettings:
                 if name in values and isinstance(value, int):
                     values[name] = value
         return values
+
+    def egress_refused_networks(self) -> tuple[IPNetwork, ...]:
+        """The ``egress_refused_networks`` setting (TASK-210.40): the stored
+        networks, else none. A save checks each network, so a bad stored
+        network is rare. The read drops it, keeps the others and logs one
+        warning for each change of the stored value."""
+        stored = self.stored("egress_refused_networks")
+        if stored is None:
+            return ()
+        listed = isinstance(stored, list)
+        key = tuple(str(t) for t in stored) if listed else (repr(stored),)
+        if (listed, key) != self._networks_key:
+            found: list[IPNetwork] = []
+            dropped = 0
+            for text in key if listed else ():
+                try:
+                    found.append(parse_network(text))
+                except HostError:
+                    dropped += 1
+            if not listed:
+                _LOG.warning(
+                    "the setting egress_refused_networks is not a list: "
+                    "the egress proxy refuses no more networks"
+                )
+            elif dropped:
+                _LOG.warning(
+                    "the setting egress_refused_networks has %d bad networks: "
+                    "the egress proxy ignores them",
+                    dropped,
+                )
+            self._networks_key, self._networks = (listed, key), tuple(found)
+        return self._networks
 
     def trace_limits(self) -> dict[str, int]:
         """The ``trace_limits`` setting (TASK-210.18): each field of the

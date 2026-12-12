@@ -19,6 +19,7 @@ import {
   WorkspacesPage,
 } from "./agentTypes/Limits";
 import { ModelsPage } from "./agentTypes/Models";
+import { NetworkPage } from "./agentTypes/Network";
 import { PromptsPage } from "./agentTypes/Prompts";
 import { SkillsPage } from "./agentTypes/Skills";
 import { Appearance } from "./general/Appearance";
@@ -125,6 +126,13 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     title: "Retention",
     Content: RetentionPage,
     settings: ["code_retention", "pipeline_retention", "trace_limits"],
+  },
+  // TASK-210.40: the refused networks of the egress proxy.
+  {
+    id: "network",
+    title: "Network",
+    Content: NetworkPage,
+    settings: ["egress_refused_networks"],
   },
 ];
 

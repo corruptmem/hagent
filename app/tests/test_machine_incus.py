@@ -71,6 +71,8 @@ It covers:
   program on port 3128 does not stop the machine. Incus tells the networks of
   the host. The test needs no internet: the resolver is a fake, and each
   connection goes to a local server.
+- TASK-210.40: a listed name that resolves into a refused network of the
+  setting gets 403, and a change of the setting closes an open tunnel.
 - TASK-210.6: a port device with ``bind=host`` forwards a socket in the host
   directory of the machine to the loopback of the machine. Another host user
   cannot reach the socket. Root in the machine cannot delete or replace it,
@@ -118,8 +120,9 @@ import httpx2
 import pytest
 import pytest_asyncio
 from hagent_app.agents import AgentDefinition
-from hagent_app.common.egress_hosts import IPAddress
+from hagent_app.common.egress_hosts import IPAddress, IPNetwork
 from hagent_app.machine import egress as egress_module
+from hagent_app.machine import egress_log
 from hagent_app.machine.allowlist import (
     EGRESS_DEVICE,
     META_DEVICE,
@@ -2571,6 +2574,8 @@ class Out:
     egress: Egress
     agent_id: str
     connects: list[tuple[str, int]]
+    # The refused networks of the setting (TASK-210.40).
+    refused: list[IPNetwork]
 
 
 @asynccontextmanager
@@ -2578,6 +2583,7 @@ async def _egress(live: Live) -> AsyncIterator[Out]:
     """Serve the egress socket of the shared machine with the list
     ``a.example:80``. The list comes from an agent of the fake home."""
     connects: list[tuple[str, int]] = []
+    refused: list[IPNetwork] = []
 
     async def answer(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -2603,6 +2609,7 @@ async def _egress(live: Live) -> AsyncIterator[Out]:
         HostNetworks(live.incus.host_networks),
         lambda: "2026-12-11",
         protected=frozenset({8099}),
+        refused=lambda: tuple(refused),
         lookup=lambda _name: [ipaddress.ip_address(PUBLIC)],
         connect=connect,
     )
@@ -2610,7 +2617,7 @@ async def _egress(live: Live) -> AsyncIterator[Out]:
         agent.id, Path(live.machine.paths.egress_socket), live.machine.idmap_base
     )
     try:
-        yield Out(egress, agent.id, connects)
+        yield Out(egress, agent.id, connects, refused)
     finally:
         await egress.close_all()
         server.close()
@@ -2691,6 +2698,43 @@ async def test_the_egress_proxy_is_the_only_way_out(live: Live) -> None:
             assert not {"open", "refused"} & set(found), (made, found)
         await sh(live, "ip link del out0")
         assert len(out.connects) == count
+
+
+async def test_a_refused_network_of_the_setting(live: Live) -> None:
+    """TASK-210.40 AC #1: a listed name that resolves into a refused network
+    gets 403, and an open tunnel to it closes after a change of the setting."""
+    async with _egress(live) as out:
+        script = (
+            "import socket; s = socket.create_connection(('127.0.0.1', 3128));"
+            " s.sendall(b'CONNECT a.example:80 HTTP/1.1\\r\\n\\r\\n');"
+            " print(s.recv(12), flush=True); s.settimeout(60);"
+            " [None for _ in iter(lambda: s.recv(100), b'')]; print('closed')"
+        )
+        waits = asyncio.create_task(sh(live, f'{PYTHON} -c "{script}"'))
+        async with asyncio.timeout(60):
+            flows = out.egress._sites[out.agent_id].flows
+            while not any(f.answered for f in flows):  # noqa: ASYNC110 - polls
+                await asyncio.sleep(0.05)
+        out.refused[:] = [ipaddress.ip_network("8.8.8.0/24")]
+        await out.egress.refuse_again()
+        code, text, err = await waits
+        assert code == 0, err
+        assert text.split("\n")[:2] == ["b'HTTP/1.1 200'", "closed"]
+        # A new request: the check after the DNS answer refuses it.
+        count = len(out.connects)
+        _, text, _ = await sh(live, f"curl -s -m 30 -x {PROXY} http://a.example/")
+        assert text == "egress_denied: a.example (its address is refused)\n"
+        assert len(out.connects) == count
+        await out.egress.flush()
+        rows = await live.ha.db.run(lambda c: egress_log.records(c, out.agent_id, 50))
+        assert {(r["result"], r["host"]) for r in rows} >= {
+            ("closed", "a.example"),
+            ("address", "a.example"),
+        }
+        # Without the network, the name works again at once.
+        out.refused.clear()
+        await out.egress.refuse_again()
+        assert await _web(live) == "web!"
 
 
 async def _host_addresses() -> list[ipaddress.IPv4Interface | ipaddress.IPv6Interface]:

@@ -14,6 +14,9 @@ Safety. The program in the machine is hostile:
   name one time, checks each address, and connects to a checked address, never
   to the name. So a later change of the DNS answer has no effect.
 - One address that is not permitted refuses the whole name.
+- The operator can refuse more networks (the setting ``egress_refused_networks``,
+  TASK-210.40). Each check reads the setting, and ``refuse_again`` closes the
+  open connections after a change.
 - One connection to a host carries one request or one tunnel. The proxy writes
   each request again from its checked parts (``egress_http.py``).
 - No log and no record has a path, a query or a header.
@@ -84,6 +87,7 @@ type Side = tuple[Wire, asyncio.StreamWriter]
 type Lookup = Callable[[str], Collection[IPAddress]]
 type Connect = Callable[[IPAddress, int, int], Awaitable[Stream]]
 type Networks = Callable[[], Awaitable[Collection[IPNetwork] | None]]
+type Refused = Callable[[], Collection[IPNetwork]]
 
 _OK = 200
 _SWITCH = 101
@@ -212,7 +216,9 @@ class _Flow:
     result: Result = "failed"
     sent: int = 0
     received: int = 0
-    # The address of the connection, and the networks that its check refused.
+    # The address of the connection, and the networks of the host that its
+    # check refused. The refused networks of the setting are not here: each
+    # check reads them again.
     address: IPAddress | None = None
     networks: Collection[IPNetwork] = ()
     # The ports of hagent itself (``Egress.protected``).
@@ -232,12 +238,19 @@ class _Flow:
             self.received,
         )
 
-    def permitted(self, entries: Collection[Entry]) -> bool:
-        """The list covers the target, and the address of the connection."""
+    def permitted(
+        self, entries: Collection[Entry], refused: Collection[IPNetwork]
+    ) -> bool:
+        """The list covers the target, and the address of the connection.
+        ``refused``: the refused networks of the setting now."""
         return covers(entries, self.host, self.port) and (
             self.address is None
             or may_connect(
-                self.address, self.port, entries, self.networks, self.protected
+                self.address,
+                self.port,
+                entries,
+                [*self.networks, *refused],
+                self.protected,
             )
         )
 
@@ -361,7 +374,10 @@ class Egress:
     range of the sandbox origins. On these ports an IP literal of the list opens
     nothing: the address must be public and not in a network of the host. So a
     machine cannot reach the management API or a sandbox origin through the
-    proxy (TASK-210.6). It has no default, so that no caller drops it."""
+    proxy (TASK-210.6). It has no default, so that no caller drops it.
+
+    ``refused`` gives the refused networks of the setting (TASK-210.40). Each
+    check reads it. It has no default either."""
 
     def __init__(  # noqa: PLR0913 - the parts that a test replaces
         self,
@@ -371,11 +387,13 @@ class Egress:
         limits: EgressLimits | None = None,
         *,
         protected: Container[int],
+        refused: Refused,
         lookup: Lookup = lookup,
         connect: Connect = connect,
     ) -> None:
         self._db = db
         self.protected = protected
+        self._refused = refused
         self._networks = networks
         self._today = today
         self.limits = limits or EgressLimits()
@@ -470,9 +488,25 @@ class Egress:
         site.generation += 1
         site.entries = None
         entries = await self._entries(site)
+        refused = self._refused()
         for flow in list(site.flows):
-            if not flow.permitted(entries):
+            if not flow.permitted(entries, refused):
                 flow.close()
+
+    async def refuse_again(self) -> None:
+        """The refused networks of the setting changed: close each connection
+        of each agent to an address that they refuse now (TASK-210.40).
+
+        A flow during its connect checks again after it, because the
+        generation of its site changed (``_check_again``)."""
+        for site in list(self._sites.values()):
+            site.generation += 1
+        for site in list(self._sites.values()):
+            entries = await self._entries(site)
+            refused = self._refused()
+            for flow in list(site.flows):
+                if not flow.permitted(entries, refused):
+                    flow.close()
 
     async def _entries(self, site: _Site) -> tuple[Entry, ...]:
         """The allowlist of the agent. A read that fails gives an empty list, and
@@ -709,8 +743,10 @@ class Egress:
         while generation != site.generation:
             generation = site.generation
             entries = await self._entries(site)
-            if not flow.permitted(entries):
+            if not covers(entries, flow.host, flow.port):
                 raise self._denied(flow, "not_listed")
+            if not flow.permitted(entries, self._refused()):
+                raise self._denied(flow, "address", " (its address is refused)")
 
     @staticmethod
     def _denied(flow: _Flow, result: Result, why: str = "") -> _EndError:
@@ -726,11 +762,14 @@ class Egress:
             # The list names this address. It works also before the first read
             # of the networks of the host.
             return [host]
-        flow.networks = networks = await self._networks() or ()
-        if not networks:
+        flow.networks = host_networks = await self._networks() or ()
+        if not host_networks:
             raise _EndError(
                 503, "failed", "egress_failed: the app does not know its host yet"
             )
+        # The refused networks of the setting count only with the networks of
+        # the host: without these, the 503 above applies (TASK-210.40).
+        networks = [*host_networks, *self._refused()]
         if not isinstance(host, str):
             # A port of hagent itself: the literal must pass the address check.
             if not may_connect(host, port, entries, networks, self.protected):
@@ -750,7 +789,7 @@ class Egress:
         if not all(
             may_connect(a, port, entries, networks, self.protected) for a in found
         ):
-            raise self._denied(flow, "address", " (its address is not public)")
+            raise self._denied(flow, "address", " (its address is refused)")
         return list(found)
 
     async def _resolve(self, site: _Site, name: str) -> Collection[IPAddress]:

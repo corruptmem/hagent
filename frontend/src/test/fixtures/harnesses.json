@@ -193,7 +193,8 @@
         "agent_daily_budget_usd",
         "allowed_models",
         "library_skills_default",
-        "trace_limits"
+        "trace_limits",
+        "egress_refused_networks"
       ],
       "available": false,
       "unavailable_reason": "app_install: Machines need a standalone install, not an HA app."

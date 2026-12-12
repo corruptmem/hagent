@@ -34,6 +34,7 @@ from aiohttp import web
 from hagent_app import __version__
 from hagent_app.agents import AgentReader
 from hagent_app.agents import store as agent_store
+from hagent_app.common.egress_hosts import IPNetwork
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
@@ -120,6 +121,8 @@ if TYPE_CHECKING:
     from hagent_app.tools.executor import ToolExecutor
 
 _LOG = logging.getLogger(__name__)
+# The scoped name of the refused networks of the egress proxy (TASK-210.40).
+REFUSED_NETWORKS = "machine.egress_refused_networks"
 
 # The time between two log checks of the machine pool.
 POOL_CHECK_SECONDS = 3600.0
@@ -155,12 +158,13 @@ class MachineComponent:
 
     name = "machine"
 
-    def __init__(  # noqa: PLR0913 - the services of the app
+    def __init__(  # noqa: PLR0913, PLR0915 - the services and the state of the app
         self,
         harnesses: HarnessRuntimes,
         *,
         default_budget: Callable[[], float] | None = None,
         trace_limits: Callable[[], Mapping[str, int]] | None = None,
+        refused_networks: Callable[[], Collection[IPNetwork]] = tuple,
         providers: ProvidersComponent | None = None,
         tools: ToolsComponent | None = None,
         events: ChangeEvents | None = None,
@@ -213,6 +217,8 @@ class MachineComponent:
         # The app binds it; without it a message sends no notice.
         self.pins: PinHooks | None = None
         self._trace_limits = trace_limits
+        # The refused networks of the egress proxy (TASK-210.40).
+        self._refused_networks = refused_networks
         self.traces: Traces | None = None
         self.ui: MachineUi | None = None
         self.origins: SandboxOrigins | None = None
@@ -441,7 +447,19 @@ class MachineComponent:
             self._today,
             EgressLimits(day_bytes=config.egress_day_gib * 1024**3),
             protected=frozenset(protected),
+            refused=self._refused_networks,
         )
+
+    def settings_changed(self, names: Collection[str]) -> None:
+        """A settings listener. A change of ``egress_refused_networks`` closes
+        the open connections to an address that the setting refuses now
+        (TASK-210.40). New connections read the setting at once."""
+        egress = self.egress
+        if egress is None or REFUSED_NETWORKS not in names:
+            return
+        task = asyncio.create_task(egress.refuse_again(), name="egress-refuse")
+        self._after.add(task)
+        task.add_done_callback(self._after.discard)
 
     async def stop(self) -> None:
         self._harnesses.unbind(MACHINE.kind)
