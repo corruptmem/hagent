@@ -2887,7 +2887,7 @@ network, not in the machine:
 |---|---|---|
 | The public IPv4 address of the router | The status page of the router, or a "what is my IP" service. When the provider changes the address (a dynamic line), change the entry too. | `203.0.113.7/32` |
 | The other IPv6 networks of the home | The router lists the delegated prefix. `ip -6 addr` on a device of each network shows its `/64`. List the whole delegated prefix, for example the `/56`. Change the entry when the provider changes the prefix. | `2001:db8:1200::/56` |
-| An own NAT64 prefix | `dig AAAA ipv4only.arpa` on a device of the home (RFC 7050). An answer with another prefix than `64:ff9b::` shows the prefix, normally a `/96`. | `2001:db8:64::/96` |
+| An own NAT64 prefix | `dig AAAA ipv4only.arpa` on a device of the home (RFC 7050). An answer with another prefix than `64:ff9b::` shows the prefix, normally a `/96`. If the host of hagent itself uses DNS64 with this prefix, the entry refuses each name that has only IPv4 addresses. | `2001:db8:64::/96` |
 | A public network of a service of the home | The configuration of that service, for example a VPN. | its CIDR |
 
 **What the check does not know.** The operator must know these limits before they

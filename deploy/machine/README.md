@@ -328,7 +328,7 @@ Find the networks on a device in the home network:
 |---|---|---|
 | The public IPv4 address of the router | The status page of the router, or a "what is my IP" service. On a dynamic line, change the entry when the address changes. | `203.0.113.7/32` |
 | The other IPv6 networks of the home | The delegated prefix on the status page of the router. `ip -6 addr` on a device shows the `/64` of its network. | `2001:db8:1200::/56` |
-| An own NAT64 prefix | `dig AAAA ipv4only.arpa`. An answer with a prefix other than `64:ff9b::` shows it. | `2001:db8:64::/96` |
+| An own NAT64 prefix | `dig AAAA ipv4only.arpa`. An answer with a prefix other than `64:ff9b::` shows it. If the host of hagent itself uses DNS64 with this prefix, the entry refuses each name that has only IPv4 addresses. | `2001:db8:64::/96` |
 
 The IPv6 forms of an IPv4 address with a standard prefix (IPv4-mapped
 `::ffff:0:0/96`, NAT64 `64:ff9b::/96`) need no entry: the proxy refuses them

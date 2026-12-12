@@ -9,6 +9,7 @@ closes the open connections to a refused address (``test_machine_egress.py``).
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from ipaddress import ip_network
@@ -23,6 +24,7 @@ from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.interface import HarnessRuntimes
 from hagent_app.machine.component import REFUSED_NETWORKS, MachineComponent
 from hagent_app.settings import SettingsComponent
+from hagent_app.settings.component import HarnessSettings
 from hagent_app.settings.model import (
     Actor,
     SettingsPatchError,
@@ -98,6 +100,52 @@ async def test_only_the_operator_changes_the_setting(tmp_path: Path) -> None:
         assert machine.egress_refused_networks() == (ip_network("203.0.113.0/24"),)
         # Another harness has no such setting.
         assert settings.harness("code").stored("egress_refused_networks") is None
+
+
+async def test_a_change_between_two_lists_is_read(tmp_path: Path) -> None:
+    """The memory copy follows a change from one list to another."""
+    async with _settings(tmp_path) as settings:
+        service = settings.service()
+        machine = settings.harness("machine")
+        await service.update({REFUSED_NETWORKS: ["203.0.113.0/24"]}, PERSON)
+        assert machine.egress_refused_networks() == (ip_network("203.0.113.0/24"),)
+        await service.update({REFUSED_NETWORKS: ["198.51.100.0/24"]}, PERSON)
+        assert machine.egress_refused_networks() == (ip_network("198.51.100.0/24"),)
+
+
+class _Stored:
+    """A settings component with one stored value, which no save checked."""
+
+    def __init__(self, value: object) -> None:
+        self.value = value
+
+    def stored(self, name: str) -> object:
+        return self.value if name == REFUSED_NETWORKS else None
+
+
+def test_a_bad_stored_value_logs_one_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = _Stored(["203.0.113.0/24", "bad"])
+    machine = HarnessSettings(store, "machine")  # type: ignore[arg-type]
+    with caplog.at_level(logging.WARNING, "hagent_app.settings.component"):
+        for _ in range(3):
+            assert machine.egress_refused_networks() == (ip_network("203.0.113.0/24"),)
+        assert [r.getMessage() for r in caplog.records] == [
+            "the setting egress_refused_networks has 1 bad networks: "
+            "the egress proxy ignores them"
+        ]
+        caplog.clear()
+        store.value = "203.0.113.0/24"
+        assert machine.egress_refused_networks() == ()
+        assert machine.egress_refused_networks() == ()
+        assert len(caplog.records) == 1
+        assert "not a list" in caplog.records[0].getMessage()
+        caplog.clear()
+        # A good list again: no warning.
+        store.value = ["198.51.100.0/24"]
+        assert machine.egress_refused_networks() == (ip_network("198.51.100.0/24"),)
+        assert caplog.records == []
 
 
 class _Proxy:

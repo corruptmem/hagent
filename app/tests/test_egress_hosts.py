@@ -255,6 +255,7 @@ def test_a_refused_network_has_one_form(text: str, form: str) -> None:
         "2001:db8::1/48",
         "[2001:db8::]/48",
         "fe80::/64%eth0",
+        "2001:db8::%1/48",
         "127.1/32",
         "\u0661.0.0.0/8",
     ],

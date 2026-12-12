@@ -22,7 +22,6 @@ Other areas use these things:
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import logging
 from collections.abc import Callable, Mapping
@@ -319,7 +318,7 @@ class HarnessSettings:
         self.kind = kind
         # The last parsed ``egress_refused_networks``: the proxy reads it at
         # each check.
-        self._networks_key: tuple[str, ...] = ()
+        self._networks_key: tuple[bool, tuple[str, ...]] = (True, ())
         self._networks: tuple[IPNetwork, ...] = ()
 
     def _names(self) -> tuple[str, ...]:
@@ -445,17 +444,33 @@ class HarnessSettings:
     def egress_refused_networks(self) -> tuple[IPNetwork, ...]:
         """The ``egress_refused_networks`` setting (TASK-210.40): the stored
         networks, else none. A save checks each network, so a bad stored
-        network is rare. The read drops it and keeps the others."""
+        network is rare. The read drops it, keeps the others and logs one
+        warning for each change of the stored value."""
         stored = self.stored("egress_refused_networks")
-        if not isinstance(stored, list):
+        if stored is None:
             return ()
-        key = tuple(str(t) for t in stored)
-        if key != self._networks_key:
+        listed = isinstance(stored, list)
+        key = tuple(str(t) for t in stored) if listed else (repr(stored),)
+        if (listed, key) != self._networks_key:
             found: list[IPNetwork] = []
-            for text in key:
-                with contextlib.suppress(HostError):
+            dropped = 0
+            for text in key if listed else ():
+                try:
                     found.append(parse_network(text))
-            self._networks_key, self._networks = key, tuple(found)
+                except HostError:
+                    dropped += 1
+            if not listed:
+                _LOG.warning(
+                    "the setting egress_refused_networks is not a list: "
+                    "the egress proxy refuses no more networks"
+                )
+            elif dropped:
+                _LOG.warning(
+                    "the setting egress_refused_networks has %d bad networks: "
+                    "the egress proxy ignores them",
+                    dropped,
+                )
+            self._networks_key, self._networks = (listed, key), tuple(found)
         return self._networks
 
     def trace_limits(self) -> dict[str, int]:

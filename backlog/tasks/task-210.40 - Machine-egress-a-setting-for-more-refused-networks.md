@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 16:30'
-updated_date: '2026-12-12 05:37'
+updated_date: '2026-12-12 06:59'
 labels:
   - machine
   - security
@@ -52,4 +52,11 @@ Build (branch egress-nets):
 - UI: Settings, Machine agents, Network: one text field, one network on each line.
 - Docs: design-machine 10.2, 10.5, 10.6, deploy/machine/README.md, docs/api.md, changes/TASK-210.40.md.
 - Tests: test_egress_hosts, test_egress_refused_networks, test_machine_egress, a real Incus test (test_a_refused_network_of_the_setting), frontend Settings and help tests.
+
+Fix round (review verdict: merge, 8 findings):
+- Merged main.
+- Added tests P1 to P5: a list change that removes the literal of a refused address, and of a host address; a change between two non-empty lists; the scoped network 2001:db8::%1/48; the record address after a change during a connect. Mutants M5, M18, M11, M14 and M20 now fail.
+- UI labels: address is "Refused: the address is not permitted"; closed is "Closed by a change of the list or the refused networks, or a stop".
+- The read of the setting logs one warning for each change of the stored value when it drops a bad network or the value is not a list.
+- Design 10.2 and deploy/machine/README.md: one sentence on DNS64 with an own NAT64 prefix.
 <!-- SECTION:NOTES:END -->

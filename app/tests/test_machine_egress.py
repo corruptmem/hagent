@@ -805,6 +805,8 @@ async def test_a_refused_network_during_the_connect(rig: Rig) -> None:
     rig.web.gate.set()
     assert (await stream[0].read()).startswith(b"HTTP/1.1 403 ")
     stream[1].close()
+    # The check after the connect records the address, not the list.
+    assert await rig.results(agent) == [("address", "a.example", 443)]
 
 
 # ------------------------------------------------------- changes of the list
@@ -838,6 +840,34 @@ async def test_a_change_closes_the_connections_to_a_removed_host(rig: Rig) -> No
         stream[1].close()
     closed = {h for r, h, _ in await rig.results(agent) if r == "closed"}
     assert closed == {"a.example", "y.b.example"}
+
+
+async def test_a_list_change_removes_the_literal_of_a_refused_address(
+    rig: Rig,
+) -> None:
+    """TASK-210.40: a literal let a name into a refused network. A change of
+    the list that removes the literal closes the tunnel."""
+    rig.refused[:] = [ip_network("8.8.8.0/24")]
+    agent = await rig.agent("a.example:443", f"{PUBLIC}:443")
+    stream = await rig.tunnel(agent, "a.example:443")
+    await rig.allow(agent, "a.example:443")
+    assert await _ended(stream)
+    stream[1].close()
+
+
+async def test_a_list_change_removes_the_literal_of_a_host_address(
+    rig: Rig,
+) -> None:
+    """A literal let a name into a network of the host (a public address, so
+    only the host networks refuse it). A change of the list that removes the
+    literal closes the tunnel."""
+    host = "2600:1:2:3::5"
+    rig.web.names["y.example"] = [host]
+    agent = await rig.agent("y.example:443", f"[{host}]:443")
+    stream = await rig.tunnel(agent, "y.example:443")
+    await rig.allow(agent, "y.example:443")
+    assert await _ended(stream)
+    stream[1].close()
 
 
 async def test_a_change_during_the_connect(rig: Rig) -> None:

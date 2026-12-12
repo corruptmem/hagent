@@ -20,10 +20,13 @@ import { Loading } from "../../components/ui";
 const RESULT: Record<MachineWebRequest["result"], [string, string]> = {
   allowed: ["Allowed", "ok"],
   open: ["Still open", "ok"],
-  closed: ["Closed by a change of the list or a stop", "off"],
+  closed: [
+    "Closed by a change of the list or the refused networks, or a stop",
+    "off",
+  ],
   failed: ["No connection", "off"],
   not_listed: ["Not on the list", "bad"],
-  address: ["Refused: the address is not public", "bad"],
+  address: ["Refused: the address is not permitted", "bad"],
   many_addresses: ["Refused: the name has too many addresses", "bad"],
   limit: ["Refused: the limit of the day is used up", "bad"],
   busy: ["Refused: too many open connections", "bad"],
