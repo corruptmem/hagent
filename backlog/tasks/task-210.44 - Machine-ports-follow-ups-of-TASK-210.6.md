@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 03:49'
-updated_date: '2026-12-12 03:51'
+updated_date: '2026-12-12 04:11'
 labels:
   - machine
 dependencies: []
@@ -26,3 +26,22 @@ Parts that TASK-210.6 left out: (1) the /subscriptions panel has no rows for pee
 - [ ] #2 A peer message to a machine agent with an a2a port arrives as SendMessage on the port (test)
 - [ ] #3 Each other item is built or closed with a reason in the notes
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. /subscriptions: add peers (accept_from rows with state, delivery, wakes) and webhooks (ports with opt-in state and calls) to the API and the panel, as status rows.
+2. Peer message of a code or pipeline agent to a machine with an a2a port: the machine harness calls A2a.deliver (SendMessage on the port, Hagent-Sender from the app-written peer block). No port: inbox item. Tests for the send, the inbox case and the refusals.
+3. Close WebSocket upgrades, description and the webhook rate with reasons.
+4. Docs, change fragment, report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-12 build (branch ports-follow, commit e2b02501):
+- AC 1: GET api/agents/{id}/machine/subscriptions has peers, peer_delivery and webhooks. A peer row is each agent of peers.accept_from, with state ok or the code of the peer rules. Its count is the count of the hourly limit of the pair. A webhook row is each webhook port, with its methods, path, opt-in state and forwarded calls. The panel shows them as status rows with no switch. Screenshots: briefs/build-210.44-shots/ (1440 and 390 px, dark; no overflow, no small targets).
+- AC 2: the machine harness sends a peer invocation to the a2a port of the receiver (A2a.deliver). The checks: the peer service checks both peer lists, the depth and the hourly limit before the submit. The router checks the link at the start. deliver checks the sender and the link again. Hagent-Sender and hagent.sender come from the peer block that only the app writes. The machine starts only as a send does. The body has returnImmediately true. The result keeps only the task ID and the task state. A failure ends the invocation (machine_busy or upstream_error) and does not fall back to the inbox. The call record has counted 0, because the invocation row counts. No a2a port: an inbox item, as before. Tests: app/tests/test_machine_peer_port.py. A refused message reaches no port and no inbox, starts no machine and makes no record.
+- AC 3: WebSocket upgrades closed. SSE works, and an upgrade is a GET, so the Origin check does not apply. A build needs an exact Origin, the gate for the life of the socket and frame and idle limits. design-machine 18.16 gives the rules. description closed: the definition has no description field, and instructions must not go to a peer machine. Webhook rate in memory closed: a restart lets at most 60 more calls pass in one minute, and a caller cannot make the app restart. Not a real risk.
+- No Incus test changed.
+<!-- SECTION:NOTES:END -->
