@@ -236,6 +236,49 @@ def test_the_core_does_not_hold_the_mode() -> None:
     )
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_core_does_not_hold_the_trajectory_judge_switch(enabled: bool) -> None:
+    """TASK-242 AC2 and AC3: the switch of the trajectory judge is an
+    operator record. The core of agent.toml does not hold it. A switch key
+    or an old ``capabilities.trajectory_judge`` flag that the agent writes
+    into the core changes nothing, and the change has no flag."""
+    base = parse_definition(
+        json.dumps(
+            definition(
+                kind="code",
+                operator_instructions="x",
+                trajectory_judge={"enabled": enabled},
+            )
+        )
+    )
+    block = core_block(base)
+    assert "trajectory_judge" not in block
+    core = core_of(block.encode())
+    assert core is not None
+    for written in (True, False):
+        for extra in (
+            {"trajectory_judge": {"enabled": written}},
+            {"capabilities": {"trajectory_judge": written}},
+            {
+                "trajectory_judge": {"enabled": written},
+                "capabilities": {"trajectory_judge": written},
+            },
+        ):
+            data = definition_data(base, {**core, **extra})
+            loaded = parse_definition(json.dumps(data))
+            assert loaded.trajectory_judge.enabled is enabled, extra
+    end = block.index(CORE_END)
+    for table in (
+        "[core.capabilities]\ntrajectory_judge = true\n",
+        "[core.capabilities]\ntrajectory_judge = false\n",
+        "[core.trajectory_judge]\nenabled = true\n",
+        "[core.trajectory_judge]\nenabled = false\n",
+    ):
+        old = block.encode()
+        new = (block[:end] + table + block[end:]).encode()
+        assert guard.flags(Change(AGENT_TOML, old, new), base) == (), table
+
+
 def test_an_old_judge_table_has_no_flag() -> None:
     """TASK-159: the app ignores a [judge] table of an older agent.toml."""
     old = Change(AGENT_TOML, _toml(), _toml(judge='[judge]\nquestions = ["q?"]'))
@@ -316,12 +359,12 @@ class Env:
             ),
         )
 
-    async def agent(self) -> Agent:
+    async def agent(self, **changes: Any) -> Agent:
         async with self.session.post(
             self.base + "/api/agents",
             json={
                 "definition": definition(
-                    kind="code", operator_instructions="Keep the heating on."
+                    kind="code", operator_instructions="Keep the heating on.", **changes
                 )
             },
         ) as resp:
@@ -827,6 +870,43 @@ async def test_an_ignored_core_table_makes_no_new_version(env: Env) -> None:
     assert "core" not in record.flags
     await env.repos.idle()
     assert (await env.reread(agent)).version == agent.version
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_agent_toml_never_changes_the_trajectory_judge_switch(
+    env: Env, enabled: bool
+) -> None:
+    """TASK-242 AC2 and AC3: an agent that writes the switch or the old flag
+    of 0.6.0 into ``[core]`` of its agent.toml changes no switch. The guard
+    accepts the file, and the app writes no new definition version."""
+    agent = await env.agent(trajectory_judge={"enabled": enabled})
+    assert agent.definition.trajectory_judge.enabled is enabled
+    path = env.service.paths(agent.id).tree / AGENT_TOML
+    text = path.read_text()
+    end = text.index(CORE_END)
+    flag = "false" if enabled else "true"
+    tables = (
+        f"[core.capabilities]\ntrajectory_judge = {flag}\n\n"
+        f"[core.trajectory_judge]\nenabled = {flag}\n"
+    )
+    path.write_text(text[:end] + tables + text[end:])
+    checker = env.checker()
+    [record] = await checker.check(agent, source="command")
+    assert record.accepted, record
+    assert "core" not in record.flags
+    await env.repos.idle()
+    now = await env.reread(agent)
+    assert now.version == agent.version
+    assert now.definition.trajectory_judge.enabled is enabled
+    # A real core change in the same file keeps the switch too.
+    text = path.read_text()
+    path.write_text(text.replace("max_per_hour = 12", "max_per_hour = 11"))
+    [record] = await checker.check(now, source="command")
+    assert record.accepted, record
+    later = await env.reread(agent)
+    assert later.version == now.version + 1
+    assert later.definition.peers.max_per_hour == 11
+    assert later.definition.trajectory_judge.enabled is enabled
 
 
 def test_wanted_requirements_refuses_a_url_and_the_client_library() -> None:

@@ -30,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -48,8 +49,19 @@ from hagent_app.code.capabilities import (
     turn_capabilities,
 )
 from hagent_app.code.conversation import model_tool_name
-from hagent_app.code.fixed import CAPABILITIES, Capabilities, capabilities_of
-from hagent_app.code.goal import LIVE_FOCUS, GoalFile, judge_focus
+from hagent_app.code.fixed import (
+    CAPABILITIES,
+    Capabilities,
+    capabilities_of,
+    turn_flags,
+)
+from hagent_app.code.goal import (
+    LIVE_FOCUS,
+    MAX_FOCUS_OPERATOR,
+    OPERATOR_RANK,
+    GoalFile,
+    judge_focus,
+)
 from hagent_app.code.outcomes import OutcomeRecorder
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.meter import current_purpose
@@ -1101,14 +1113,62 @@ def test_the_judge_has_one_focus_in_each_mode() -> None:
     """Review S1, TASK-146: the focus states live mode and never tells the
     judge to avoid caution. Shadow mode is invisible to the agent, so the
     judge, which steers the agent, gets the same focus in shadow mode."""
-    assert judge_focus(None) == LIVE_FOCUS
+    assert judge_focus(None).startswith(LIVE_FOCUS)
     assert "The agent is in live mode" in LIVE_FOCUS
     assert "hagent invoke" in LIVE_FOCUS
     assert "caution" not in LIVE_FOCUS
     assert "shadow" not in LIVE_FOCUS
     focus = judge_focus(GoalFile(text="Keep the house warm"))
     assert "Keep the house warm" in focus
-    assert focus.endswith(LIVE_FOCUS)
+    assert focus.endswith(judge_focus(None))
+
+
+@pytest.mark.parametrize("goal", [None, GoalFile(text="Keep the house warm")])
+def test_each_judge_focus_puts_the_operator_first(goal: GoalFile | None) -> None:
+    """TASK-242 AC1: each focus, with and without a goal, states that an
+    explicit operator instruction (in the chat of the turn or in the
+    operator instructions) outranks a steer, and that the judge never tells
+    the agent to refuse or disobey the operator, also for a mechanism of
+    hagent such as the judge itself."""
+    focus = judge_focus(goal, "Report the heating each morning.")
+    assert OPERATOR_RANK in focus
+    rank = OPERATOR_RANK
+    assert "`### chat` message of the operator" in rank
+    assert "a part of the operator instructions" in rank
+    assert "outranks your review focus and each earlier steer" in rank
+    assert "never against an operator instruction" in rank
+    assert "Never tell the agent to refuse, delay or work around" in rank
+    assert "that it cannot obey" in rank
+    assert "this review, the goal verifier, the goal or the plan" in rank
+    assert "name the risk to the operator while it obeys" in rank
+    # Text that the agent or the home controls is no operator instruction.
+    assert "tool result" in rank
+    assert "message of another agent" in rank
+    # The judge sees the operator instructions, in a data frame.
+    assert "Report the heating each morning." in focus
+    assert "<hagent_goal_data" in focus
+
+
+def test_the_judge_focus_clips_long_operator_instructions() -> None:
+    long_text = "x" * (MAX_FOCUS_OPERATOR + 50)
+    focus = judge_focus(None, long_text)
+    assert "x" * MAX_FOCUS_OPERATOR + " [clipped]" in focus
+    assert "x" * (MAX_FOCUS_OPERATOR + 1) not in focus
+    assert "The agent has no operator instructions." in judge_focus(None, "  ")
+
+
+def test_the_operator_switch_turns_the_judge_off_for_one_agent() -> None:
+    """TASK-242 AC2: ``trajectory_judge.enabled`` false drops the
+    ``TrajectoryJudge`` of the turn. The other flags stay fixed."""
+    off = SimpleNamespace(trajectory_judge=SimpleNamespace(enabled=False))
+    on = SimpleNamespace(trajectory_judge=SimpleNamespace(enabled=True))
+    flags = turn_flags("an-agent", off)
+    assert flags == CAPABILITIES.model_copy(update={"trajectory_judge": False})
+    assert "TrajectoryJudge" not in _names(turn_capabilities(_parts(flags)))
+    assert turn_flags("an-agent", on) == CAPABILITIES
+    assert "TrajectoryJudge" in _names(
+        turn_capabilities(_parts(turn_flags("an-agent", on)))
+    )
 
 
 def test_every_capability_but_refine_output_is_on_for_each_code_turn() -> None:

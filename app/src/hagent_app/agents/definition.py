@@ -1108,6 +1108,19 @@ class MachineFields(_Model):
     limits: MachineLimits = MachineLimits()
 
 
+class TrajectoryJudgeSwitch(_Model):
+    """The operator switch of the trajectory judge of a code agent
+    (TASK-242). The trajectory judge is the harness ``TrajectoryJudge``: a
+    side model that reviews the turn and can steer the agent.
+
+    ``enabled`` is on by default. Only a person changes it: the field is
+    not in the ``[core]`` table of ``agent.toml`` (``repos/render.py``,
+    ``NOT_IN_CORE``), and the manage tools refuse a change of it
+    (``PERSON_ONLY_FIELDS``, ``manage/writer.py``)."""
+
+    enabled: bool = True
+
+
 # The modes of a code agent (design-code-first section 16). ``live`` carries
 # out each write. ``shadow`` runs the code on real invocations and records
 # each write, but carries out none.
@@ -1166,6 +1179,11 @@ class AgentDefinition(_Model):
     worker: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
     turns: TurnLimits = TurnLimits()
     capabilities: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
+    # TASK-242: the operator switch of the trajectory judge. A migration
+    # mapped the old flag ``capabilities.trajectory_judge`` to it once
+    # (``20261212045621_trajectory_judge_switch.sql``). The model does not
+    # map the old flag: an agent could send it.
+    trajectory_judge: TrajectoryJudgeSwitch = TrajectoryJudgeSwitch()
     skills: Annotated[tuple[SkillRef, ...], Field(max_length=MAX_SKILL_REFS)] = ()
     # The library skills of a code agent (TASK-115): names of skills in the
     # skill library of the app. Each turn loads them read-only. ``None`` at
@@ -1269,6 +1287,8 @@ class AgentDefinition(_Model):
             machine.pop("egress", None)
         if isinstance(machine, dict) and not DESCRIPTORS.takes(self, "machine.limits"):
             machine.pop("limits", None)
+        if not DESCRIPTORS.takes(self, "trajectory_judge.enabled"):
+            data.pop("trajectory_judge", None)
         for path in RUNTIME_FIELDS:
             if DESCRIPTORS.takes(self, path):
                 continue
@@ -1324,6 +1344,11 @@ class AgentDefinition(_Model):
             raise ValueError(msg)
         if self.machine.limits.custom and not DESCRIPTORS.takes(self, "machine.limits"):
             msg = _not_a_field("machine.limits", self.kind)
+            raise ValueError(msg)
+        if not self.trajectory_judge.enabled and not DESCRIPTORS.takes(
+            self, "trajectory_judge.enabled"
+        ):
+            msg = _not_a_field("trajectory_judge.enabled", self.kind)
             raise ValueError(msg)
         if self.mode == "shadow" and not DESCRIPTORS.has(self, Feature.SHADOW_MODE):
             msg = (

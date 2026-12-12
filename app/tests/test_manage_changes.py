@@ -468,6 +468,75 @@ async def test_no_change_tool_sets_the_limits_of_a_machine(running: Running) -> 
     assert await running.changes() == []
 
 
+async def test_no_change_tool_changes_the_trajectory_judge_switch(
+    running: Running,
+) -> None:
+    """TASK-242 AC2: ``trajectory_judge.enabled`` belongs to a person. An
+    agent with the manage group cannot turn the judge off or on in another
+    agent, cannot make a new agent with the judge off, and cannot copy an
+    agent with the judge off. The old flag ``capabilities.trajectory_judge``
+    of a patch changes nothing."""
+    admin = await running.admin()
+    on = await running.agent(name="On", kind="code")
+    off = await running.agent(
+        name="Off", kind="code", trajectory_judge={"enabled": False}
+    )
+    assert on.definition.trajectory_judge.enabled
+    assert not off.definition.trajectory_judge.enabled
+    to_on = {"agent_id": on.id, "base_version": on.version}
+    to_off = {"agent_id": off.id, "base_version": off.version}
+    calls: list[tuple[str, dict[str, Any]]] = [
+        (
+            "manage.create_agent",
+            {
+                "definition": {
+                    "name": "New",
+                    "kind": "code",
+                    "trajectory_judge": {"enabled": False},
+                }
+            },
+        ),
+        ("manage.copy_agent", {"agent_id": off.id}),
+        (
+            "manage.update_agent",
+            {**to_on, "changes": {"trajectory_judge": {"enabled": False}}},
+        ),
+        (
+            "manage.update_agent",
+            {**to_off, "changes": {"trajectory_judge": {"enabled": True}}},
+        ),
+        ("manage.update_agent", {**to_off, "changes": {"trajectory_judge": None}}),
+    ]
+    for tool, args in calls:
+        result = await running.call(admin, tool, args)
+        assert result.error_code == "person_only_field", (tool, args, result)
+        assert "trajectory_judge" in (result.error or "")
+    # The old flag in a patch maps to nothing: the switch stays as it is.
+    patches: list[tuple[Agent, dict[str, Any]]] = [
+        (on, {"capabilities": {"trajectory_judge": False}}),
+        (on, {"trajectory_judge": None, "capabilities": {"trajectory_judge": False}}),
+        (off, {"capabilities": {"trajectory_judge": True}}),
+    ]
+    for i, (agent, changes) in enumerate(patches):
+        current = await running.agents.get(agent.id)
+        result = await running.call(
+            admin,
+            "manage.update_agent",
+            {
+                "agent_id": agent.id,
+                "base_version": current.version,
+                "changes": {**changes, "instructions": f"Change {i}."},
+            },
+        )
+        assert result.ok, (changes, result)
+    assert (await running.agents.get(on.id)).definition.trajectory_judge.enabled
+    assert not (await running.agents.get(off.id)).definition.trajectory_judge.enabled
+    assert len(await running.agents.list_agents()) == 3
+    # A copy of an agent with the judge on still works, with the judge on.
+    ok = await running.call(admin, "manage.copy_agent", {"agent_id": on.id})
+    assert ok.ok, ok.error
+
+
 @pytest.mark.parametrize(
     ("changes", "field"),
     [
