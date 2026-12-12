@@ -743,9 +743,13 @@ environment of the agent, and runs each invocation in a warm worker (see
   a day at the quiet hour. Above 2 GiB, the app replaces the branch
   `brain` with one commit of its last tree, removes the old objects, and
   records the event `brain_squashed`. `detail` holds `commits`,
-  `before_bytes`, `after_bytes` and `limit_bytes` (events before TASK-228
-  also hold `limit_commits`). A turn that only the old commits held is
-  then lost on this host; a remote keeps it (see the push state). No
+  `before_bytes`, `after_bytes`, `limit_bytes` and `unpushed` (events
+  before TASK-228 also hold `limit_commits`). A turn that only the old
+  commits held is then lost on this host; a remote keeps it when the app
+  pushed it (see the push state). With a remote that has push on, the
+  squash waits while the remote has not got the brain head, up to 3 GiB.
+  Above that cap it runs anyway, and `unpushed` is `true`: the remote did
+  not get all of the history. No
   commit count starts a squash. The squash has a time limit of 600
   seconds. A failed squash records no event. The next try waits one hour,
   and the wait doubles with each failure in a row up to 7 days.

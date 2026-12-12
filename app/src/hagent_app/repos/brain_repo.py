@@ -84,6 +84,10 @@ BRAIN_SQUASHED = "brain_squashed"
 # The bound of the squash, far above normal use: a turn adds one commit and
 # the new run files.
 SQUASH_BYTES = 2 * 1024 * 1024 * 1024
+# The hard cap of a deferred squash: while a remote with push on has not
+# got the brain head, the squash waits, up to this size. Above it, the
+# squash runs anyway, and its event says that history was lost.
+SQUASH_HARD_BYTES = SQUASH_BYTES * 3 // 2
 # The time limit of the repack of a squash. It holds the repository lock:
 # a turn of the agent waits. A squash is a rare runaway event, so a long
 # wait is better than a squash that never ends.
@@ -158,11 +162,14 @@ def clear_stale(brain_dir: Path) -> list[str]:
 
 @dataclass(frozen=True, slots=True)
 class Squash:
-    """The facts of one squash: the commits and the bytes before and after."""
+    """The facts of one squash: the commits and the bytes before and after.
+    ``unpushed`` is True when the remote did not have the brain head: the
+    squash removed history that the remote never got."""
 
     commits: int
     before_bytes: int
     after_bytes: int
+    unpushed: bool = False
 
     def detail(self) -> dict[str, Any]:
         """The ``detail`` of the repository event ``brain_squashed``."""
@@ -171,12 +178,15 @@ class Squash:
             "before_bytes": self.before_bytes,
             "after_bytes": self.after_bytes,
             "limit_bytes": SQUASH_BYTES,
+            "unpushed": self.unpushed,
         }
 
 
-def squash_due(size: int) -> bool:
-    """True when the brain repository of ``size`` bytes needs a squash."""
-    return size > SQUASH_BYTES
+def squash_due(size: int, *, behind: bool = False) -> bool:
+    """True when the brain repository of ``size`` bytes needs a squash.
+    ``behind``: a remote with push on has not got the brain head. The
+    squash then waits for the push, up to ``SQUASH_HARD_BYTES``."""
+    return size > (SQUASH_HARD_BYTES if behind else SQUASH_BYTES)
 
 
 @dataclass(frozen=True, slots=True)

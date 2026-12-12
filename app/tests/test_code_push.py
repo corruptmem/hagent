@@ -20,6 +20,7 @@ the ``file`` protocol, which the app refuses. The hosts in the URLs are
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import shutil
 import stat
@@ -37,6 +38,7 @@ from hagent_app.app import App
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.repos import ReposComponent, RepoService, brain, brain_repo
+from hagent_app.repos import push as push_module
 from hagent_app.repos.git import APP, Git, GitError
 from hagent_app.repos.push import (
     NO_SECRET,
@@ -447,6 +449,177 @@ async def test_the_brain_push_sends_the_head_read_under_the_lock(
     state = await pusher.state(agent_id)
     assert state is not None
     assert state.brain_pushed == later[0]
+
+
+def _hold_brain_pushes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Each push of the brain repository waits for ``release``. ``started``
+    is set when one waits."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    real = Git.push
+
+    async def held(self: Git, url: str, **kwargs: Any) -> None:
+        if self.bare:
+            started.set()
+            await release.wait()
+        await real(self, url, **kwargs)
+
+    monkeypatch.setattr(Git, "push", held)
+    return started, release
+
+
+async def test_the_hourly_pass_does_not_wait_for_a_brain_push(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N1: while a long brain push runs, the hourly pass skips the
+    due public check and returns at once. The next pass runs the check."""
+    agent_id, _ = await _brain_rig(rig)
+    pusher = rig.pusher()
+    await _brain_commit(rig, agent_id, 1)
+    started, release = _hold_brain_pushes(monkeypatch)
+    task = asyncio.create_task(pusher.push(agent_id))
+    try:
+        async with asyncio.timeout(10):
+            await started.wait()
+        checked = rig.clock.now
+        rig.clock.now = checked + timedelta(days=2)
+        async with asyncio.timeout(2):
+            await pusher.maintain(agent_id)
+        assert not task.done()
+    finally:
+        release.set()
+    async with asyncio.timeout(30):
+        await task
+        await pusher.idle()
+    state = await pusher.state(agent_id)
+    assert state is not None
+    assert state.checked_at == checked.isoformat()
+    async with asyncio.timeout(30):
+        await pusher.maintain(agent_id)
+        await pusher.idle()
+    state = await pusher.state(agent_id)
+    assert state is not None
+    assert state.checked_at == rig.clock.now.isoformat()
+
+
+async def test_push_off_clears_the_brain_push_fields(rig: Rig) -> None:
+    """Review N2: with push off or no remote, the hourly pass clears the
+    brain push fields. The storage route then shows no old brain error."""
+    agent_id, bare = await _brain_rig(rig)
+    pusher = rig.pusher()
+    await _brain_commit(rig, agent_id, 1)
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert state.brain_pushed is not None
+    git_dir = rig.service.paths(agent_id).git_dir
+    url = bare.as_uri()
+    for remote in (RemoteConfig(url, push=False), None):
+        store_state(git_dir, state.but(brain_error="old error", brain_failures=2))
+        if remote is None:
+            del rig.sources.remotes[agent_id]
+        else:
+            rig.sources.remotes[agent_id] = remote
+        await pusher.maintain(agent_id)
+        cleared = await rig.service.push_state(agent_id)
+        assert cleared is not None
+        assert (
+            cleared.brain_ref,
+            cleared.brain_pushed,
+            cleared.brain_error,
+            cleared.brain_failures,
+            cleared.brain_retry_at,
+        ) == (None, None, None, 0, None)
+        assert cleared.pushed == state.pushed
+        async with rig.session.get(
+            f"{rig.base}/api/agents/{agent_id}/code/storage"
+        ) as resp:
+            push = (await resp.json())["push"]
+        assert push is not None
+        assert push["brain_error"] is None
+
+
+async def test_the_root_lookup_runs_outside_the_repository_lock(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N3: the root lookup walks the whole brain branch. It runs
+    outside the repository lock, so turns do not wait for it."""
+    agent_id, bare = await _brain_rig(rig)
+    pusher = rig.pusher()
+    first = await _brain_commit(rig, agent_id, 1)
+    real = push_module._root
+    held: list[bool] = []
+
+    async def spy(git: Git, head: str) -> str | None:
+        held.append(rig.service.lock(agent_id).locked())
+        return await real(git, head)
+
+    monkeypatch.setattr(push_module, "_root", spy)
+    await pusher.push(agent_id)
+    assert held == [False]
+    assert _ref_of(bare, _brain_name(first)) == first
+
+
+async def _squash_pass(
+    rig: Rig, pusher: RemotePusher, monkeypatch: pytest.MonkeyPatch, agent_id: str
+) -> list[dict[str, Any]]:
+    """One maintenance pass of the component with ``pusher``. Return the
+    ``brain_squashed`` events."""
+    monkeypatch.setattr(rig.repos, "_pusher", pusher)
+    await rig.repos.maintain()
+    await pusher.idle()
+    return [
+        e
+        for e in await rig.service.events(agent_id)
+        if e["kind"] == brain_repo.BRAIN_SQUASHED
+    ]
+
+
+async def test_the_squash_waits_for_the_brain_push(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N4: above the bound, the squash waits while a remote with
+    push on has not got the brain head. Above the hard cap it squashes
+    anyway, and the event has ``unpushed``. With the head on the remote,
+    the squash runs at the bound, and the event has no ``unpushed``."""
+    agent_id, _ = await _brain_rig(rig)
+    pusher = rig.pusher()
+    await _brain_commit(rig, agent_id, 1)
+    second = await _brain_commit(rig, agent_id, 2)
+    monkeypatch.setattr(brain_repo, "SQUASH_BYTES", 1)
+    monkeypatch.setattr(brain_repo, "SQUASH_HARD_BYTES", 1 << 40)
+    calls: list[str] = []
+    _fail_brain_pushes(monkeypatch, calls)
+    assert await pusher.brain_behind(agent_id)
+    assert await _squash_pass(rig, pusher, monkeypatch, agent_id) == []
+    assert await rig.service.brain_head(agent_id) == second
+
+    # Above the hard cap: the squash runs, and the event says so.
+    monkeypatch.setattr(brain_repo, "SQUASH_HARD_BYTES", 1)
+    squashed = await _squash_pass(rig, pusher, monkeypatch, agent_id)
+    assert [e["detail"]["unpushed"] for e in squashed] == [True]
+    root = await rig.service.brain_head(agent_id)
+    assert root != second
+
+
+async def test_the_squash_runs_when_the_remote_has_the_brain_head(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N4: with the brain head on the remote, the squash does not
+    wait for the hard cap."""
+    agent_id, bare = await _brain_rig(rig)
+    pusher = rig.pusher()
+    first = await _brain_commit(rig, agent_id, 1)
+    second = await _brain_commit(rig, agent_id, 2)
+    await pusher.push(agent_id)
+    assert _ref_of(bare, _brain_name(first)) == second
+    assert not await pusher.brain_behind(agent_id)
+    monkeypatch.setattr(brain_repo, "SQUASH_BYTES", 1)
+    monkeypatch.setattr(brain_repo, "SQUASH_HARD_BYTES", 1 << 40)
+    squashed = await _squash_pass(rig, pusher, monkeypatch, agent_id)
+    assert [e["detail"]["unpushed"] for e in squashed] == [False]
+    assert await rig.service.brain_head(agent_id) != second
 
 
 async def test_the_brain_push_backs_off(

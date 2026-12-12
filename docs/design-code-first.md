@@ -355,7 +355,12 @@ file during the commit cannot change what the commit holds.
   read command of the app takes no optional lock (`GIT_OPTIONAL_LOCKS=0`),
   so `git status` outside the repository lock never holds `index.lock`.
   A cancelled git command is killed and waited for before the caller
-  releases the lock (TASK-228), so no live git holds a lock file then. It also runs `git init`
+  releases the lock (TASK-228), so no live git holds a lock file then.
+  The wait lasts at most 30 seconds (`REAP_SECONDS`). A git in an
+  uninterruptible sleep (a stuck file system) can outlive it. The app
+  accepts this trade: a stop of the app must not hang, and the old git
+  can then finish one rename of a lock file that a later sync removed as
+  stale. It also runs `git init`
   again on a repository that lacks `HEAD`, `config`, `objects` or `refs`.
   The commit runs on the ok
   path and on the error path of a turn, before the reload point. A failed
@@ -439,6 +444,15 @@ file during the commit cannot change what the commit holds.
     after about 35 days. A run that only the old commits held is then lost
     on this host; a run that `main` or the remote holds stays.
     `history_commit` of an older turn then names a commit that is gone.
+  - **Squash waits for the push** (TASK-228). With a remote that has push
+    on, the squash waits while the remote has not got the brain head
+    (`RemotePusher.brain_behind`): a remote that is down, a back-off, or
+    a first long push. The wait has a hard cap of 3 GiB, 1.5 times the
+    bound (`SQUASH_HARD_BYTES`). Above the cap the squash runs anyway.
+    The event `brain_squashed` then has `unpushed: true`, and the log
+    says that the remote did not get all of the history. A public remote
+    without `allow_public` gets no brain branch, so the squash does not
+    wait for it.
   - **Squash time limit and back-off** (TASK-228). The repack of a squash
     has its own time limit, 600 seconds (`SQUASH_SECONDS`). The normal
     repack limit (120 seconds) is too short for 2 GiB. A failed squash
@@ -463,8 +477,10 @@ file during the commit cannot change what the commit holds.
     pass, so at a bounded rate. It never forces. The remote branch is
     `brain-<first 12 hex of the root commit>` (`brain_repo.remote_ref`).
     A squash makes a new root commit, so the name changes with the
-    branch itself, and no state file can lose it. The remote keeps the
-    full history of each earlier branch. When the remote refuses a push
+    branch itself, and no state file can lose it. The remote keeps each
+    earlier branch with the history that the app pushed before the
+    squash. A squash above the hard cap can remove commits that the
+    remote never got (see above). When the remote refuses a push
     as no fast-forward (for example after a restore of an older backup),
     the push goes to `brain-<root>-<first 12 hex of the head>`. The push
     sends the head that the app read under the repository lock. A failure
@@ -474,8 +490,12 @@ file during the commit cannot change what the commit holds.
     change the retry of `main`. One brain push has a time limit of 30
     minutes (`BRAIN_PUSH_SECONDS`): the first push sends the whole
     history, up to 2 GiB. The push holds no repository lock and no write
-    gate, so only the next push of the agent waits. The app creates no
-    new remote.
+    gate, so only the next push of the agent waits. The hourly pass does
+    not wait for a running push: it skips the public check and tries it
+    in the next pass. The lookup of the root commit walks the whole
+    branch, so it runs outside the repository lock. With push off or no
+    remote, the hourly pass clears the brain push fields, and the footer
+    shows no old error. The app creates no new remote.
 - **Written content** (TASK-66.2 review N2). Before the sync writes a
   protected file, it records the SHA-256 of the bytes in
   `hagent-written.json` in the git directory. A tree file with that content
@@ -4786,7 +4806,9 @@ pushes yet.
   remote. A failure sets `brain_error` in the state, logs a warning and
   shows in the Code tab footer. It does not block a turn and does not
   start the retry of `main`. The brain push has its own back-off
-  (`brain_failures`, `brain_retry_at`).
+  (`brain_failures`, `brain_retry_at`). With push off or no remote, the
+  hourly pass clears these fields. The squash of the brain waits for the
+  brain push, up to a hard cap (section 5.3).
 
 Open decisions of the operator:
 

@@ -1151,7 +1151,7 @@ class RepoService:
         return record
 
     async def maintain_brain(
-        self, agent_id: str, now: datetime, *, quiet: bool
+        self, agent_id: str, now: datetime, *, quiet: bool, behind: bool = False
     ) -> RepackRecord | None:
         """Repack the brain repository of ``agent_id`` when it is due, as
         ``repack_due`` says for ``main``: after ``REPACK_COMMITS`` new brain
@@ -1161,7 +1161,10 @@ class RepoService:
         Above the squash bound (``brain_repo.squash_due``), it first
         replaces the brain branch with one commit of its last tree, then
         drops the old objects within ``brain_repo.SQUASH_SECONDS``, and
-        records the repository event ``brain_squashed``. A failed squash
+        records the repository event ``brain_squashed``. With ``behind`` (a
+        remote with push on has not got the brain head), the squash waits for
+        the push up to ``brain_repo.SQUASH_HARD_BYTES``. Above that cap it
+        runs anyway, and the event has ``unpushed``. A failed squash
         (a ``GitError``, or an ``OSError`` of a state write) records no
         event: it stores its error and the time of the next try in the
         squash state (``brain_repo.SquashState``). Until that time, the
@@ -1184,7 +1187,19 @@ class RepoService:
             commits = await _new_commits(git, None, head)
             before = await asyncio.to_thread(git_size, paths.brain_dir)
             state = await asyncio.to_thread(brain_repo.read_squash, paths.brain_dir)
-            squash = brain_repo.squash_due(before) and not state.waits(now)
+            over = brain_repo.squash_due(before) and not state.waits(now)
+            # A squash that moved the branch (``pending``) always ends.
+            squash = over and (
+                state.pending > 0 or brain_repo.squash_due(before, behind=behind)
+            )
+            if over and not squash:
+                _LOG.info(
+                    "code agent %s: the brain squash waits for the push to the "
+                    "remote (%d bytes, hard cap %d)",
+                    agent_id,
+                    before,
+                    brain_repo.SQUASH_HARD_BYTES,
+                )
             seen = (
                 commits
                 if record is None
@@ -1225,13 +1240,17 @@ class RepoService:
                     brain_repo.store_squash, paths.brain_dir, brain_repo.SquashState()
                 )
         if squash:
-            facts = brain_repo.Squash(state.pending or commits, before, after)
+            facts = brain_repo.Squash(
+                state.pending or commits, before, after, unpushed=behind
+            )
             _LOG.warning(
-                "code agent %s: squashed the brain branch (%d commits, %d to %d bytes)",
+                "code agent %s: squashed the brain branch (%d commits, %d to %d "
+                "bytes)%s",
                 agent_id,
-                commits,
+                facts.commits,
                 before,
                 after,
+                "; the remote did not get all of this history" if behind else "",
             )
             await self._record_event(
                 agent_id, brain_repo.BRAIN_SQUASHED, brain.BRAIN_DIR, facts.detail()

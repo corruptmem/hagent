@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 23:32'
-updated_date: '2026-12-12 08:54'
+updated_date: '2026-12-12 09:11'
 labels:
   - code-agents
 dependencies:
@@ -60,4 +60,11 @@ Review fixes (2026-12-12):
 - M4: the docs and the allow_public text say that the run history goes to the remote too.
 - M6: changes/TASK-228.md says that the 50,000-commit bound of TASK-200 is gone.
 - Tests: each listed mutation (b to m, I1 to I4, M2, M3) fails at least one test.
+
+Second review fixes (2026-12-12):
+- N1: the hourly pass does not wait for a running push. It skips the due public check while the pusher lock of the agent is held, and runs it in the next pass.
+- N2: with push off or no remote, the hourly pass clears the brain push fields. The footer then shows no old error.
+- N3: the root lookup of the brain push runs outside the repository lock, on the head that the pass read under the lock.
+- N4: the squash waits while a remote with push on has not got the brain head, up to 3 GiB (SQUASH_HARD_BYTES, 1.5 x the bound). Above the cap it squashes anyway; the event brain_squashed has unpushed: true and the log says so.
+- N5: no code change. The design text states the trade of the 30-second reap limit.
 <!-- SECTION:NOTES:END -->
