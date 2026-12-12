@@ -2435,6 +2435,16 @@ async def test_a_long_chat_stays_below_the_history_size(settings: Settings) -> N
         assert found[-1] == f"Message {index // 2}"
         assert len(found) == len(set(found))
     assert "Message 0" not in found
+    # The bound keeps each tool result with its tool call: no kept history
+    # starts with an orphan tool result.
+    for seen in model.seen:
+        calls: set[str] = set()
+        for message in seen:
+            for part in message.parts:
+                if isinstance(part, ToolCallPart):
+                    calls.add(part.tool_call_id)
+                elif isinstance(part, ToolReturnPart):
+                    assert part.tool_call_id in calls
     saved = (settings.state / "threads" / "chat.json").stat().st_size
     assert saved < 60_000
 

@@ -1,10 +1,10 @@
 ---
 id: TASK-210.11
 title: 'Machine default agent: bound the thread history and retry the port declaration'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-09 23:17'
-updated_date: '2026-12-10 14:39'
+updated_date: '2026-12-12 06:53'
 labels:
   - machine
 dependencies: []
@@ -31,4 +31,6 @@ From the TASK-210.8 review. L2: the default agent sends the full thread history 
 2026-12-10: TASK-210.19 rewrites the default agent without AG-UI and covers this task where it still applies.
 
 2026-12-10: TASK-210.19 built AC 1 (HAGENT_AGENT_HISTORY_TOKENS; test_a_long_chat_stays_below_the_history_size in machine-agent/tests/test_agent.py). AC 2 does not apply any more: the default agent declares no port.
+
+2026-12-12: Checked the brief against main. TASK-210.19 already bounds the history with the harness TieredCompaction (ClearToolResults, SlidingWindowCompaction) at HAGENT_AGENT_HISTORY_TOKENS. The sliding window cuts only at safe points (find_safe_cutoff), so tool call and tool result pairs stay together. The default agent has no channel.declare_port any more, so L3 needs no code. Added a check to test_a_long_chat_stays_below_the_history_size: each kept tool result has its tool call in the same history. No behaviour change, so no CHANGELOG fragment and no doc change.
 <!-- SECTION:NOTES:END -->
