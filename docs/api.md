@@ -3586,11 +3586,12 @@ change. Returns the request (200). Errors: 400 `bad_request`; 404
 
 `POST api/agents/{id}/machine/requests/{request_id}/undo`
 
-The body is `{"decision_version": 4}`. `decision_version` is the
-`decision.version` that the operator saw, or `null` for a decision without
-a version (a denial). It is required. When the decision of the request has
-another version now, the undo fails with 409 `conflict`. So a card in an
-old tab cannot undo a later decision. Undo the decision on an `approved`,
+The body is `{"decided_at": "<decision.at>"}`. `decided_at` is the
+`decision.at` that the operator saw. It is required. Each decision
+(approve, deny, and each new decision after an undo) writes a new
+`decision.at`, also a denial. When the decision of the request has another
+`at` now, the undo fails with 409 `conflict`. So a card in an old tab
+cannot undo a later decision. Undo the decision on an `approved`,
 `partially_approved` or `denied` request (TASK-210.42). Only this route
 undoes a decision. The channel of the agent has no such route.
 
@@ -3624,11 +3625,10 @@ undoes a decision. The channel of the agent has no such route.
   request cannot open again: an undo of a grant gives `revoked`, and an
   undo of a denial fails with 409 `conflict`.
 
-Returns the request (200). Errors: 400 `bad_request` (no
-`decision_version`, a value that is not an integer or null, or another
-field); 404 `not_found`; 409 `conflict` (no decision to undo, another
-decision version, the request cannot open again, or the undo would break a
-rule); 422 `definition_invalid` (the definition without the grant is not
+Returns the request (200). Errors: 400 `bad_request` (no `decided_at`, a
+value that is not a text, or another field); 404 `not_found`; 409
+`conflict` (no decision to undo, another decision, the request cannot open
+again, or the undo would break a rule); 422 `definition_invalid` (the definition without the grant is not
 valid); 503 `ha_unavailable` (the app has no current HA registry for an
 undo of a grant). After an error, nothing
 changes.

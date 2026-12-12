@@ -175,6 +175,11 @@ class _Mode:
 
 
 def _mode(scope: AgentScope, snapshot: RegistrySnapshot, name: str) -> _Mode:
+    # The read path follows ``check_service_call``. The conditions of the
+    # read path (``can_call_services``, ``response_only``, the indirect
+    # domains) only prevent false refusals: without them the model reports
+    # more pairs, never fewer. The control path is exact, so a widening is
+    # never hidden.
     domain, _, service = name.partition(".")
     if not scope.can_call_services:
         return _Mode(control=False, read=False)

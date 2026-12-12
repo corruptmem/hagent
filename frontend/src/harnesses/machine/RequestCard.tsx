@@ -166,11 +166,7 @@ function DecidedResult({
   const client = useQueryClient();
   const undo = useMutation({
     mutationFn: () =>
-      machineChatApi.undo(
-        agentId,
-        request.id,
-        request.decision?.version ?? null,
-      ),
+      machineChatApi.undo(agentId, request.id, request.decision?.at ?? ""),
     onSettled: async () => {
       await client.invalidateQueries({
         queryKey: machineChatKeys.agent(agentId),

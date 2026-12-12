@@ -425,14 +425,15 @@ export const machineChatApi = {
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/deny`,
       body,
     ),
-  /** Undo the decision on a request (TASK-210.42). `decisionVersion` is
-   * the `decision.version` that the operator saw; the app refuses the undo
-   * with `conflict` when the decision changed since. */
-  undo: (agentId: string, requestId: string, decisionVersion: number | null) =>
+  /** Undo the decision on a request (TASK-210.42). `decidedAt` is the
+   * `decision.at` that the operator saw. Each decision has a new `at`, so
+   * the app refuses the undo with `conflict` when the decision changed
+   * since. */
+  undo: (agentId: string, requestId: string, decidedAt: string) =>
     request<HarnessRequest>(
       "POST",
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/undo`,
-      { decision_version: decisionVersion },
+      { decided_at: decidedAt },
     ),
 };
 

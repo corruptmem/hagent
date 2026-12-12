@@ -118,7 +118,48 @@ def test_the_check_keeps_the_entities_of_a_later_grant() -> None:
     assert found == "it would take read of light.lounge away from the grant of req-b"
 
 
+def test_the_check_keeps_the_domain_of_a_later_grant() -> None:
+    """Second review I1: the later grant names only a domain. Each known
+    entity of the domain keeps its access. Without the later grant, the
+    grant gave the domain, so the check passes."""
+    before = _def("control", ("light.kitchen",))
+    grant = _def("control", ("light.kitchen",), domains=("light",))
+    result = _def("control", ("light.kitchen",))
+    later = (_later("req-b", level="control", control={"domains": ["light"]}),)
+    found = _problem(before, grant, result=result, later=later)
+    assert found == "it would take read of light.bedroom away from the grant of req-b"
+    assert _problem(before, grant, result=result) is None
+
+
 # ------------------------------------------------------------ the plan
+
+
+def test_a_domain_that_a_later_grant_names_stays() -> None:
+    """Second review I1 (``combo.py``): grant A adds the domain ``light``.
+    The operator lowers the level, and grant B (``control.domains:
+    ["light"]``) raises it again and adds no domain, because ``light`` is
+    there. The undo of A keeps ``light.*`` for B, by its name."""
+    before = _def("control", ("light.kitchen",))
+    grant = _def("control", ("light.kitchen",), domains=("light",))
+    lowered = _def("read", ("light.kitchen",), domains=("light",))
+    raised = _def("control", ("light.kitchen",), domains=("light",))
+    later = (_later("req-b", level="control", control={"domains": ["light"]}),)
+    found = _plan(before, grant, lowered, raised, later=later)
+    assert found.taken == ()
+    assert found.kept == (("light.*", "the grant of req-b holds it too"),)
+    assert found.definition.tools.ha.scope.domains == ("light",)
+
+
+def test_an_undo_of_a_services_only_grant() -> None:
+    """Second review I2: the scope holds the entity, and the grant only
+    added a service. The undo takes the service back and keeps nothing."""
+    before = _def("control", ("light.kitchen",), services=("light.turn_on",))
+    grant = _def(
+        "control", ("light.kitchen",), services=("light.turn_on", "light.turn_off")
+    )
+    found = _plan(before, grant)
+    assert (found.taken, found.kept) == (("light.turn_off",), ())
+    assert found.definition.tools.ha.services == ("light.turn_on",)
 
 
 def test_a_level_back_to_read_never_opens_a_data_only_service() -> None:

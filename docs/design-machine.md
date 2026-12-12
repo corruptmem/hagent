@@ -1912,8 +1912,12 @@ The chat and the decision:
     After `expires_at`, an undo of a grant still takes the scope back, and
     the state is `revoked`. An undo of a denial after `expires_at` fails
     with `conflict`.
-  - The body names the decision version that the operator saw. When the
-    decision changed since, the undo fails with `conflict`.
+  - The body names the decision that the operator saw, by its
+    `decision.at`. Each decision writes a new `at`. When the decision
+    changed since, the undo fails with `conflict`.
+  - The check uses the HA registry at the time of the undo. An entity that
+    joins an area, a device or a label of the scope later is not in the
+    check.
   - Each undo adds an entry to `undos`. The agent sees it on
     `GET /requests/<id>`. An undo puts no `request_decision` item into the
     inbox.
@@ -4997,9 +5001,12 @@ option for each one:
 - **The order of grants (review m3).** The definition version orders the
   grants, not the time of the decision. A grant without a version counts as
   later; to keep its parts is safe.
-- **The decision version (review m1).** The body names the version of the
-  decision. An undo from an old tab then cannot undo a newer decision. A
-  denial has no version, so two denials of one request look the same.
+- **The decision token (review m1, second review m1).** The body names
+  the `decision.at` of the decision that the operator saw. Each decision
+  writes a new `at` with microseconds, a denial too. So an undo from an old
+  tab cannot undo a newer decision, also not a second denial. The app reads
+  the path (grant or denial) from the row, and each transaction checks the
+  token again.
 
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 

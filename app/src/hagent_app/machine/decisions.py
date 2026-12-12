@@ -181,15 +181,16 @@ class RequestDecisions:
         agent_id: str,
         ident: str,
         *,
-        decision_version: int | None,
+        decided_at: str,
         user: str | None,
     ) -> dict[str, Any]:
         """Undo the decision on a request (TASK-210.42). An undo of a grant
         saves a new definition version without the parts that are still
         from the grant (``undo.plan``). The version has no ``request_id``,
         so the agent gets a ``definition_changed`` wake.
-        ``decision_version`` is the version of the decision that the
-        operator saw (``decision.version``). Raise ``RequestError`` or an
+        ``decided_at`` is the ``decision.at`` that the operator saw. Each
+        decision writes a new ``at``, so an undo from an old card of a
+        later decision fails. Raise ``RequestError`` or an
         ``AgentError``; nothing then changes."""
         requests = self._requests()
         view, now = requests.view(), requests.now()
@@ -200,14 +201,16 @@ class RequestDecisions:
             if row["state"] not in UNDOABLE:
                 msg = f"the request {ident} is {row['state']}: no decision to undo"
                 raise RequestError("conflict", msg)
-            if json.loads(row["decision"]).get("version") != decision_version:
+            if json.loads(row["decision"]).get("at") != decided_at:
                 msg = f"the decision on {ident} changed; reload the request"
                 raise RequestError("conflict", msg)
             return row
 
-        # ``decided`` checks in each transaction that the decision still
-        # has ``decision_version``, so the path below stays right.
-        if decision_version is None:
+        # ``decided`` checks in each transaction that the decision is still
+        # the one of ``decided_at``. So its version, and the path below,
+        # stay right.
+        row = await requests.db.run(decided)
+        if json.loads(row["decision"]).get("version") is None:
             # A denial, or an approval that changed no definition.
             def run(conn: sqlite3.Connection) -> dict[str, Any]:
                 with transaction(conn):

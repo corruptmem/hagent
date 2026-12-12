@@ -36,25 +36,26 @@ from test_origin_guard import STANDALONE, _code, _guard, _request
 __all__ = ["env"]
 
 
-async def _seen(env: Env, request: Any) -> int | None:
-    """The version of the decision on the request now, as the card shows
-    it."""
+async def _seen(env: Env, request: Any) -> str | None:
+    """The ``decision.at`` of the request now, as the card shows it."""
     rows = await env.db(
         "SELECT decision FROM machine_requests WHERE id = ?",
         request["id"].removeprefix("req-"),
     )
     decision = rows[0]["decision"] if rows else None
-    return None if decision is None else json.loads(decision).get("version")
+    return None if decision is None else json.loads(decision).get("at")
 
 
 async def _undo(
-    env: Env, agent: Agent, request: Any, version: Any = "seen"
+    env: Env, agent: Agent, request: Any, seen: Any = "now"
 ) -> tuple[int, Any]:
-    """An undo of the operator. The card sends the version of the decision
-    that it shows."""
-    if version == "seen":
-        version = await _seen(env, request)
-    body = {"decision_version": version}
+    """An undo of the operator. The card sends the ``decision.at`` that it
+    shows."""
+    if seen == "now":
+        # A request with no decision: any time, so the route reaches the
+        # check of the state.
+        seen = await _seen(env, request) or "2026-01-01T00:00:00.000000+00:00"
+    body = {"decided_at": seen}
     return await env.manage(agent, "POST", f"/requests/{request['id']}/undo", body)
 
 
@@ -331,10 +332,11 @@ async def test_only_open_and_ended_requests_refuse_an_undo(env: Env) -> None:
     assert (await _undo(env, agent, found))[0] == 409
     path = f"/requests/{found['id']}/undo"
     for body in (
-        {"decision_version": None, "note": "x"},
+        {"decided_at": "x", "note": "x"},
         {},
-        {"decision_version": True},
-        {"decision_version": "2"},
+        {"decided_at": None},
+        {"decided_at": ""},
+        {"decided_at": 2},
     ):
         status, error = await env.manage(agent, "POST", path, body)
         assert (status, error["error"]["code"]) == (400, "bad_request"), body
@@ -439,22 +441,30 @@ async def test_an_undo_keeps_the_access_of_a_later_grant(env: Env) -> None:
 
 
 async def test_an_undo_names_the_decision_that_it_undoes(env: Env) -> None:
-    """Review m1: a card in an old tab cannot undo a later decision."""
+    """Review m1: a card in an old tab cannot undo a later decision. Each
+    decision has a new ``decision.at``, also a denial."""
     agent = await env.agent(KITCHEN)
     found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
     assert (await env.decide(agent, found, "approve"))[0] == 200
+    first = await _seen(env, found)
     assert (await _undo(env, agent, found))[0] == 200
     assert (await env.decide(agent, found, "approve"))[0] == 200
-    # The old tab shows the first approval (version 2); the request now
-    # has the approval of version 4.
-    status, body = await _undo(env, agent, found, 2)
+    # The old tab shows the first approval.
+    status, body = await _undo(env, agent, found, first)
     assert (status, body["error"]["code"]) == (409, "conflict")
     assert await env.turn_on(agent, "light.hall") == 200
-    # A denial has no version: an old card with a version cannot undo it.
+    # Review2 m1: a denial, an undo, and a second denial. The card of the
+    # first denial cannot undo the second one.
     other = await env.ask(agent, read={"entities": ["lock.front"]})
     assert (await env.decide(agent, other, "deny"))[0] == 200
-    assert (await _undo(env, agent, other, 5))[0] == 409
-    assert (await _undo(env, agent, other, None))[0] == 200
+    denied = await _seen(env, other)
+    assert (await _undo(env, agent, other))[0] == 200
+    assert (await env.decide(agent, other, "deny"))[0] == 200
+    status, body = await _undo(env, agent, other, denied)
+    assert (status, body["error"]["code"]) == (409, "conflict")
+    _, seen = await env.call(agent, "GET", f"/requests/{other['id']}")
+    assert (seen["state"], len(seen["undos"])) == ("denied", 1)
+    assert (await _undo(env, agent, other))[0] == 200
 
 
 async def test_the_undo_clears_the_scope_cache_before_it_returns(env: Env) -> None:
@@ -467,7 +477,9 @@ async def test_the_undo_clears_the_scope_cache_before_it_returns(env: Env) -> No
     ha = env.machine.ha
     assert ha is not None
     assert agent.id in ha._scopes
-    await env.decisions.undo(agent.id, found["id"], decision_version=2, user=None)
+    seen = await _seen(env, found)
+    assert seen is not None
+    await env.decisions.undo(agent.id, found["id"], decided_at=seen, user=None)
     assert agent.id not in ha._scopes
 
 
@@ -498,8 +510,7 @@ async def test_two_undos_at_once_save_one_version(env: Env) -> None:
     found = await env.ask(agent, read={"entities": ["light.hall"]})
     assert (await env.decide(agent, found, "approve"))[0] == 200
     before = (await env.current(agent)).version
-    results = await asyncio.gather(
-        *(_undo(env, agent, found, before) for _ in range(4))
-    )
+    seen = await _seen(env, found)
+    results = await asyncio.gather(*(_undo(env, agent, found, seen) for _ in range(4)))
     assert sorted(status for status, _ in results) == [200, 409, 409, 409]
     assert (await env.current(agent)).version == before + 1

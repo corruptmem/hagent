@@ -425,7 +425,7 @@ describe("the undo of a decision (TASK-210.42)", () => {
     expect(sent?.path).toBe(`${BASE}/requests/${ID}/undo`);
     expect(sent?.method).toBe("POST");
     // The undo names the decision that the operator saw.
-    expect(sent?.body).toEqual({ decision_version: 4 });
+    expect(sent?.body).toEqual({ decided_at: "2026-12-10T11:00:00+00:00" });
   });
 
   it("offers no undo for a denial after its expiry", async () => {

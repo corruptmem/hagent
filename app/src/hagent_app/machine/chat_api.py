@@ -426,20 +426,16 @@ class MachineChatApi:
         grant takes the scope back through a new definition version."""
         agent = await self._machine_agent(request)
         decisions = self._decider()
-        body = await self._decision_body(request, {"decision_version"})
-        if "decision_version" not in body:
-            raise ApiError(400, "bad_request", "decision_version is required")
-        version = body["decision_version"]
-        if version is not None and (
-            not isinstance(version, int) or isinstance(version, bool)
-        ):
-            msg = "decision_version must be an integer or null"
+        body = await self._decision_body(request, {"decided_at"})
+        decided_at = body.get("decided_at")
+        if not isinstance(decided_at, str) or not decided_at:
+            msg = "decided_at is required: the decision.at that the operator saw"
             raise ApiError(400, "bad_request", msg)
         try:
             found = await decisions.undo(
                 agent.id,
                 request.match_info["request_id"],
-                decision_version=version,
+                decided_at=decided_at,
                 user=self._user(request),
             )
         except (RequestError, AgentError) as err:
