@@ -359,6 +359,12 @@ item.
 Each function sends the current trace context as `traceparent`. The
 library raises `ChannelError` with the hagent code of section 4.
 
+**Code-agent runner (TASK-241.1).** The image also holds the code-agent
+runner `hagent_runner` (in the same source folder), the client library of
+code agents in `/usr/local/lib/hagent-agent/client/`, and the unit
+`hagent-runner.service`. The image does not enable the unit. Section 20
+gives the runner.
+
 ### 3.6 The metadata directory: `/hagent` (TASK-210.21)
 
 The app gives a machine agent its metadata as files. The agent decides
@@ -5758,3 +5764,288 @@ installed skill. The metadata writer puts each skill into
   When the app runs in a container with its own network (an HA app
   without host network), the app sees only the networks of the container.
   A global IPv6 network of the home is then not refused.
+
+## 20. The code-agent runner (TASK-241.1)
+
+The **code-agent runner** runs an unchanged code-agent repository in a
+machine. A **code-agent repository** is the git repository of a code agent:
+`agent.toml`, the entry function `handle()` in `src/`, `state/` and the
+other files of design-code-first section 5. The operator uses the runner to
+move a code agent to a machine. The repository code does not change, so a
+later sync of the live repository is a `git pull`.
+
+The runner is generic. It holds no rule for one agent and no entity ID. The
+source is `machine-agent/src/hagent_runner/`. The tests are
+`machine-agent/tests/test_runner.py` and `app/tests/test_machine_runner.py`.
+
+### 20.1 Place and Python
+
+- The default image installs the runner. The image build puts
+  `hagent_runner` into the same source tar as `hagent_agent` and
+  `hagent_machine` (section 3.5). So `update-agent.sh` also updates the
+  runner of a machine that exists.
+- The client library `hagent` needs Python 3.14. It does not import on the
+  Python 3.13 of the image: `hagent.types` uses lazy annotations (a test of
+  TASK-241.1 showed a `NameError` on 3.13). The repositories of code agents
+  also target 3.14 (`AGENTS.md`).
+- So each repository runs in a child process with its own Python 3.14
+  virtual environment (venv). The service itself is the **supervisor**. It
+  uses only the standard library and runs on the Python of the image.
+- The image puts the source of the client library into
+  `/usr/local/lib/hagent-agent/client/`. That folder is not on the path of
+  the venv of the image. A child adds it after its own packages when its
+  venv has no `hagent`.
+- The image has no Python 3.14 and no git. Section 20.8 gives the steps.
+- The image holds the unit `hagent-runner.service`. The image does not
+  enable it. It starts only when `/etc/hagent-runner/runner.toml` exists.
+
+### 20.2 Processes
+
+- `python3 -m hagent_runner` (the supervisor) reads
+  `/etc/hagent-runner/runner.toml`. It starts one child for each
+  repository: `<python> -m hagent_runner.child --repo <name>`. It starts a
+  child that stops again after 2 s, then after a wait that doubles up to
+  60 s.
+- One child for each repository is necessary. Two repositories often have
+  the same entry module (`agent`), and one Python process can hold only one
+  module of one name.
+- `--check` checks the configuration and each `agent.toml` and prints the
+  plan. It refuses two repositories whose output keys are the same after
+  the output prefix.
+- A child puts `<repo>/src` first on its path, installs the transport
+  (section 20.5) and imports the entry function once. Its working folder is
+  the working tree, as for the worker of the code harness (`/repo`). So the
+  relative path `state/` stays correct.
+- The child runs one invocation at a time, as the worker of the code harness
+  does. A new trigger run merges into a waiting run of the same trigger:
+  the time trigger gets `missed_count` plus 1, the event trigger adds its
+  changes.
+- An `async def handle` runs on one event loop of the child.
+- `invocation = "typed"` gives the typed `hagent.Invocation`. Else
+  `handle()` gets the plain JSON object.
+
+### 20.3 Triggers
+
+Nothing in the machine can make a trigger of the app (section 18.14).
+So the child runs the triggers of `agent.toml` itself:
+
+| Trigger | In the child |
+|---|---|
+| time, `cron` | A local timer. The expression has the rules of the app scheduler: 5 fields, 0 and 7 are Sunday, and both day fields must match when both are set. The time zone is `time_zone` of `GET /ha/api/config`. |
+| time, `every_seconds` | A local timer from the start of the child. |
+| time, `at` | One run at the time. A time in the past does not run. |
+| event, `entities` | `subscribe_events` for `state_changed` on `/ha/api/websocket`. The channel filters each event by the read scope (section 5.2). |
+| event, `event_type` | `subscribe_events` for that type. |
+| `deliver = "conversation"` | Does not run. The child logs a note. |
+| old `[[schedules]]`, `[[subscriptions]]` | Read as time and event triggers with the same IDs, as the parser of the app does. `[wake]` delivers to the conversation and does not run. |
+
+- The data of each invocation has the form of the app scheduler
+  (`docs/api.md`, "Event and schedule data"): `schedule` or `subscription`,
+  `trigger`, `data`, and for an event `count` and `changes` or `events`.
+  Each `id` is the ID of `agent.toml`, so the code still matches on it.
+  `item_id` and the caller keys `trigger_id`, `schedule_id` and
+  `subscription_id` are `<repo name>/<trigger ID>`.
+- The debounce of an event trigger is the spec value, at least
+  `debounce_seconds` of the configuration (default 5 s, the default of
+  `scheduling.debounce_seconds`). The first change starts the timer, as in
+  the app. One delivery holds at most the last 10 changes.
+- **Own writes.** The child calls services on the HA WebSocket. The answer
+  holds the HA context. A state change with the context of a call of this
+  repository is `own`, with `origin` `agent`. Without `include_own_writes`,
+  the trigger drops it, as in the app.
+- `review = true` gives `data.review` with the reason `schedule`.
+
+### 20.4 Inbox
+
+At most one repository of a machine reads the inbox (`inbox = true`). Two
+readers of one inbox take each other's items (section 5.7.6). The default
+agent also reads the inbox: stop and disable `hagent-agent.service` before
+a repository with `inbox = true` starts.
+
+| Inbox item | In the child |
+|---|---|
+| `invocation` | Kind `call`: `text`, `data` and `result_schema` of the item. The child posts `response` of the result to `POST /inbox/<id>/result`. When `handle()` fails, the child posts nothing: the item expires at its deadline, and the invocation ends with the fallback of the definition. |
+| `trigger` | Kind `schedule` (also for the cause `review`), `event` or `input`. `data` and the caller keys come from the item. |
+| `peer` | Kind `peer`: `text`, and `data.peer` with `agent_id` and `agent_name` of the sender. |
+| `message` | No invocation. The child posts a short reply that names the runner, and acks the item. |
+| `answer`, `question_expired`, `wake`, `request_decision` | No invocation. The child acks the item. |
+
+- The child renews the lease of an item every 300 s while `handle()` runs.
+- The inbox gives each item at least once. So `handle()` can run two times
+  for one item after a restart.
+
+### 20.5 Transport
+
+The client library sends each call through the module `_hagent_channel`
+when `sys.modules` holds it (`hagent._call.send`). The bootstrap of the
+code harness puts it there. The child puts its own module there. So the
+library and the repository stay unchanged.
+
+The channel runs the scope check of each call. The runner adds no second
+policy.
+
+| Library call | Channel | Result |
+|---|---|---|
+| `ha.get_state` | `GET /ha/api/states/<id>` for each entity | The shape of the code harness, with the projection of `attributes` and `times`. |
+| `ha.get_history` | `GET /ha/api/history/period/<start>` with `minimal_response`, `no_attributes` and `significant_changes_only=0` | The shape of the code harness: for each entity, rows with `s` and `lu` (seconds), and `lc` when it differs. |
+| `ha.find_entities` | `GET /ha/api/states` | Entities of the read scope that match `query` (entity ID and friendly name) and `domain`. |
+| `ha.call_service` | `call_service` on `/ha/api/websocket`; `POST /ha/api/services/<domain>/<service>` when the WebSocket fails | `{"context_id", "response"}`. `context_id` is `null` on REST. |
+| `output.set` | `POST /outputs/<prefix><key>/value` for each key | `{"changed", "confirmed", "at"}` with the keys of the repository. |
+| `self.pin` | `POST /messages` with `pin`, or `POST /messages/<id>/pin` | `{"pin_id", "message_id", "title"}`: both IDs are the message ID. |
+| `self.unpin` | `DELETE /pins/<id>` | `{"pin_id", "unpinned": true}` |
+| `self.list_pins` | `GET /pins` | `{"pins": [...]}` |
+| `operator.ask`, `operator.request_call` | none | `tool_removed`, as in the app. |
+| each other call | none | `no_machine_equivalent` |
+
+- **`no_machine_equivalent`** is the error code of a library call that has
+  no path on the channel. `ToolError.code` holds it, and the message names
+  the call. The calls are: `knowledge.*`, `llm.*`, `peer.*`,
+  `ha.get_statistics`, `ha.admin_read`, `ha.admin_change`, `ha.get_history`
+  with `output_file`, and `ha.find_entities` with `area_id`.
+- The channel answers `not_found` for an unknown entity and for an entity
+  outside the read scope. So `ha.get_state` gives `state: null` for both.
+  The code harness refuses the whole call for an entity outside the scope.
+- A call outside a run of `handle()` fails with `no_invocation`, as in the
+  worker of the code harness.
+- **Result of `handle()`.** The child publishes `outputs` with the output
+  prefix. It posts `attention` as a chat message. It writes `log` to the
+  journal of the unit. A call result goes to the inbox (section 20.4).
+
+### 20.6 Testing switch
+
+With `testing = true`, a service call without `return_response` goes to no
+HA service. This is the "values that the controller would write" of the
+test mode of TASK-241.
+
+- The child declares the output `<prefix><testing_output>` (default
+  `service_calls`), platform `sensor`.
+- Each call becomes one value of that output:
+  - state: `<domain>.<service>`, then the entity IDs of the target, at
+    most 255 characters;
+  - attributes: `domain`, `service`, `target` (JSON text), `data` (JSON
+    text), `invocation_id`, `seq` and `at`. `seq` counts the calls of the
+    child, so two equal calls are two changes. When the attributes pass
+    2048 bytes, the child cuts `data`, then `target`, and sets
+    `truncated: true`.
+- The child also writes each call to
+  `/var/lib/hagent-runner/<repo>/service_calls.jsonl`, in full.
+- The call returns the result of a recorded call of the code harness: a new
+  `context_id` and `response: null`.
+- A call with `return_response` is a read (a data-only or response-only
+  service). It goes to the channel. The scope check refuses it when the
+  scope does not permit it.
+- `mode` of each invocation stays `live`, so the code acts as it acts in
+  the live agent (TASK-146).
+- `output.set` and the outputs of a result still go to the outputs: they
+  are the outputs under the new keys.
+
+### 20.7 Configuration
+
+`/etc/hagent-runner/runner.toml`:
+
+```toml
+[runner]
+client = "/usr/local/lib/hagent-agent/client"   # default
+state = "/var/lib/hagent-runner"                # default
+
+[[repo]]
+name = "estimator"                  # a-z, 0-9, _ and -
+path = "/srv/agents/estimator"      # the working tree
+python = "/var/lib/hagent-runner/estimator/venv/bin/python"
+output_prefix = "new_"              # default ""
+testing = true                      # default false
+testing_output = "service_calls"    # default
+inbox = false                       # default false; at most one repo
+debounce_seconds = 5.0              # default 5.0
+```
+
+### 20.8 Procedure for a move
+
+The steps move one code agent into a machine agent. Two code agents go into
+one machine with two `[[repo]]` tables.
+
+1. **Machine agent.** Make the machine agent on the standalone install. Set
+   its definition from the code-agent definition (section 20.9). For a
+   test run, give it the level `read` and the outputs under new keys.
+2. **Egress.** A person sets `machine.egress` (TASK-241: not an agent).
+   The venv needs the hosts of Python and of the packages, for example
+   `pypi.org:443`, `files.pythonhosted.org:443`, `github.com:443` and
+   `objects.githubusercontent.com:443`. A `git pull` in the machine needs
+   the git host and `deb.debian.org:443` for the `git` package. Remove the
+   hosts after the set-up.
+3. **Repository.** Put the export of the code agent (TASK-209.3) into the
+   machine, for example with `incus file push -r`: the working tree with
+   `.git`, `state/`, and the content of each knowledge store as files.
+   Install `git` (`apt-get install git`) for a later `git pull`.
+4. **venv.** In the machine:
+   `uv venv --python 3.14 /var/lib/hagent-runner/<name>/venv`. Then
+   install the packages of the code-agent environment and `pydantic`:
+   `uv pip install --python <venv>/bin/python pydantic <packages>`. The
+   client library comes from the image (section 20.1).
+5. **Configuration.** Write `/etc/hagent-runner/runner.toml`
+   (section 20.7). Run `python3 -m hagent_runner --check` and read the plan.
+6. **One run.** Run each trigger one time:
+   `<venv>/bin/python -m hagent_runner.child --repo <name> --once <trigger>`
+   with `PYTHONPATH=/usr/local/lib/hagent-agent/src` and the variables of
+   `/opt/hagent/env`. Read the result and the outputs.
+7. **Start.** `systemctl enable --now hagent-runner.service`. With
+   `inbox = true`, first `systemctl disable --now hagent-agent.service`.
+8. **Sync.** `git pull` in the working tree, then
+   `systemctl restart hagent-runner.service`. The child reads `agent.toml`
+   and imports the code again at its start.
+9. **Cut-over.** Set `testing = false` and the old output keys (an empty
+   `output_prefix`, or the prefix of the old keys). Give the machine agent
+   the level `control` and the scope of the old agent. Turn the old agent
+   off. It stays, so that it can take control again.
+
+### 20.9 Fields of a code agent
+
+Fields with a machine equivalent:
+
+| Code-agent field | Machine |
+|---|---|
+| `name` | `name` of the machine agent. |
+| `tools.ha.level`, `tools.ha.scope.*`, `tools.ha.services` | The same fields: the HA path of the channel reads them (section 5.9). |
+| `outputs` (HA entities) | The same field. |
+| `agent.toml` `[outputs]`, `[devices]` | The child declares them with `PUT /outputs/...` under `output_prefix`. A device key and the `device` field of an output get the prefix too. |
+| `agent.toml` `[[triggers]]` (code delivery) | Local triggers of the child (section 20.3). |
+| `agent.toml` `entry`, `invocation` | The child reads them. |
+| `operator_instructions` | The same field: the brief of the machine. The runner does not read it. |
+| `budget.daily_usd` | The same field. The runner makes no model call. |
+| `peers.accept_from`, `peers.max_depth`, `peers.max_per_hour` | The same fields. A peer message reaches `handle()` only through the inbox (`inbox = true`). |
+| `concurrency.*`, `on_failure.*`, `result.type` | The same fields: the router and the inbox read them. |
+| `models.chat` | The same field. The runner does not use it. |
+
+Fields with no machine equivalent:
+
+| Code-agent field or part | Why |
+|---|---|
+| `knowledge` (attached stores) | The channel has no knowledge path. A call fails with `no_machine_equivalent`. The export holds the content as files. |
+| `tools.llm`, `models` of decisions | No `llm.ask` or `llm.decide` on the channel. Code can call `/llm/...` itself, but that is a code change. |
+| `peers.send_to` | No `peer.send` from the runner (section 5.9). |
+| `inputs` and `agent.toml` `[inputs]` | A machine has no inputs. `inputs` of each invocation is empty. No input invocation comes. |
+| `agent.toml` `[[triggers]]` with `deliver = "conversation"`, `[wake]` | The machine has no conversation of the code harness. |
+| `agent.toml` `[freshness]`, `required`, `stale_after_seconds` | The runner does not check stale outputs. |
+| `agent.toml` `[tools]`, `[index]`, `[runtime]`, `[core]` | They configure the conversation and the worker of the code harness. |
+| `instructions`, `models.chat` of the conversation, `history`, `summary`, `turns`, `workspace`, `tool_results`, `sandbox`, `scheduling`, `skills` of the conversation | The conversation of a code agent does not move. The default agent of the machine has its own chat. |
+| `mode` (`shadow`) | The testing switch takes its place. |
+| `assist.enabled` | A machine has no Assist (section 5.9). |
+| `trajectory_judge`, `retrieval`, `guardrails` except `max_outputs` | Parts of the code harness. |
+| sub-agents | A machine has no sub-agents. |
+
+### 20.10 Known gaps
+
+- The triggers of the runner are not triggers of the app. The
+  subscriptions panel does not show them, and the switch of a row cannot
+  stop them. A time trigger that is due while the child is stopped does not
+  run later.
+- A trigger of `agent.toml` with `event_type` needs the level `admin`
+  (design section 8). The channel then passes each event of the type.
+- The runner gives `state: null` for an entity outside the scope
+  (section 20.5).
+- `commit.dirty` is always false: the image has no git when the child
+  starts.
+- An absolute path `/repo/...` in the repository code fails in the
+  machine. The relative path works.
+- A later task can add a channel path for triggers of the app. Then the
+  subscriptions panel and the merge rules of the app apply.

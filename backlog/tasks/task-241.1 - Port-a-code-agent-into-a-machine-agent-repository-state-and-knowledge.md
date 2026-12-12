@@ -3,10 +3,11 @@ id: TASK-241.1
 title: >-
   Code-agent runner for machine agents: run a code-agent repository in a machine
   without changes
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-12 00:01'
-updated_date: '2026-12-12 00:16'
+updated_date: '2026-12-12 17:34'
 labels:
   - machine
 dependencies: []
@@ -32,3 +33,30 @@ A code agent has a git repository with a handle() entry function, the hagent cli
 - [ ] #8 A testing switch turns each HA service call into an output value and sends nothing to HA; a test proves that no call reaches HA
 - [ ] #9 Two code-agent repositories can run side by side in one machine, each with its own handle(), state and tests
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Put the runner in machine-agent/src/hagent_runner (stdlib only, Python 3.13 syntax). The image tar ships it beside hagent_agent. The client library needs Python 3.14 (hagent.types fails to import on 3.13), so each repository runs in a child process with its own Python 3.14 venv. The image also ships the client source.
+2. Supervisor (python3 -m hagent_runner): reads /etc/hagent-runner/runner.toml and starts one child for each repository. One child per repository, because two repositories can both have the module agent.
+3. Child: reads agent.toml (triggers, old schedules and subscriptions, outputs, devices). It declares the outputs under the output prefix. It runs time triggers with local timers (5-field cron in the HA time zone, every_seconds, at) and event triggers with subscribe_events on /ha/api/websocket, with debounce. It builds the invocation data of the code harness and calls handle().
+4. Transport: a _hagent_channel module maps each library tool to the channel (ha.get_state, get_history, find_entities, call_service through /ha/api; output.set through /outputs; self.pin through /messages and /pins). Each other tool fails with no_machine_equivalent.
+5. Testing switch: a non-read service call becomes a value of the output <prefix>service_calls; nothing goes to HA.
+6. Inbox: at most one repository owns the inbox: invocation -> call, peer -> peer, trigger -> schedule or event. Operator messages get a short reply.
+7. Tests in machine-agent/tests (transport, cron, toml, switch, codes) and app/tests (end to end with the client library on 3.14, two repositories).
+8. Procedure in docs/design-machine.md; changes fragment; report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built the runner (branch runner).
+- Place: machine-agent/src/hagent_runner. The image tar ships it beside hagent_agent. The image also ships the client source in /usr/local/lib/hagent-agent/client and the unit hagent-runner.service (not enabled). The client library does not import on Python 3.13 (NameError in hagent.types), so each repository runs in a child process with a Python 3.14 venv. The supervisor uses only the standard library on the Python of the image.
+- Transport: a _hagent_channel module. ha.get_state, ha.get_history, ha.find_entities and ha.call_service go through /ha/api (service calls on the HA WebSocket, else REST). output.set goes through /outputs with the output prefix. self.pin, self.unpin and self.list_pins go through /messages and /pins. Each other call fails with no_machine_equivalent.
+- Triggers: no channel or operator route makes app triggers for a machine. So the child runs the agent.toml triggers itself: local timers (cron in the HA time zone with the rules of the app), and subscribe_events on the HA WebSocket with debounce and own-write marks from the HA context.
+- Inbox: at most one repository (inbox = true). invocation becomes call, trigger becomes schedule or event, peer becomes peer. An operator message gets a short reply.
+- Testing switch: testing = true writes each non-read service call as a value of <prefix>service_calls and as a JSON line, and sends nothing to HA.
+- Tests: machine-agent/tests/test_runner.py (40) and app/tests/test_machine_runner.py (two repositories as child processes with the real client library).
+- Procedure and field mapping: docs/design-machine.md section 20.
+- Not done: the test port on the VM (criterion #3, for the lead). The report holds the steps.
+<!-- SECTION:NOTES:END -->

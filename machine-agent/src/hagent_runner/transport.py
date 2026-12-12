@@ -1,0 +1,530 @@
+"""The tools of the client library on the machine channel.
+
+The client library sends each call through the module ``_hagent_channel``
+when ``sys.modules`` holds it (``hagent._call.send``). The bootstrap of the
+code harness puts it there. The runner puts its own module there
+(``Transport.install``), so the repository code and the library stay
+unchanged.
+
+Each tool maps to a channel path, and the channel runs the scope check
+(design-machine sections 5.2 and 5.3). The runner adds no second policy.
+The results have the shapes of the code harness tools:
+
+| Tool | Channel |
+|---|---|
+| ``ha.get_state`` | ``GET /ha/api/states/<id>`` for each entity |
+| ``ha.get_history`` | ``GET /ha/api/history/period/<start>`` |
+| ``ha.find_entities`` | ``GET /ha/api/states`` (the read scope) |
+| ``ha.call_service`` | ``call_service`` on the HA WebSocket (else REST) |
+| ``output.set`` | ``POST /outputs/<prefix><key>/value`` for each key |
+| ``self.pin`` | ``POST /messages`` with ``pin``, or ``POST /messages/<id>/pin`` |
+| ``self.unpin`` | ``DELETE /pins/<id>`` |
+| ``self.list_pins`` | ``GET /pins`` |
+
+Each other tool fails with ``no_machine_equivalent`` (``NO_EQUIVALENT``):
+the knowledge stores, the LLM tools, the peer tools, ``ha.get_statistics``
+and the admin tools. ``operator.*`` fails with ``tool_removed``, as in the
+app.
+
+**Testing switch.** With ``testing``, a service call without
+``return_response`` goes to no HA service. The runner writes it as a value
+of the output ``<prefix><testing_output>`` and returns the result of a
+recorded call of the code harness (a new context ID, no response). A call
+with ``return_response`` is a read (a data-only or response-only service):
+it goes to the channel, which refuses it when the scope does not permit
+it.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+import threading
+import types
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import quote
+
+from hagent_runner.channel import ChannelError, Http
+
+_LOG = logging.getLogger(__name__)
+
+CHANNEL_MODULE = "_hagent_channel"
+NO_EQUIVALENT = "no_machine_equivalent"
+TOOL_REMOVED = "tool_removed"
+DEFAULT_TESTING_OUTPUT = "service_calls"
+# The limits of an output value (design section 11): a text state has at
+# most 255 characters; at most 16 attributes of at most 2048 bytes as JSON.
+MAX_STATE_CHARS = 255
+MAX_ATTRIBUTE_BYTES = 2048
+STATE_TIMES = ("last_changed", "last_updated", "last_reported")
+# The target keys of a service call. The REST body holds them beside the
+# service data.
+TARGET_KEYS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
+_REMOVED = {"operator.ask", "operator.request_call"}
+
+
+class ServiceCaller(Protocol):
+    """A service call on the HA WebSocket (``ws.HaSocket.command``)."""
+
+    def command(self, message: dict[str, Any], timeout: float | None = None) -> Any:
+        """Send one command and return its result."""
+        ...
+
+
+@dataclass(slots=True)
+class Options:
+    """The options of one repository (``config.Repo``)."""
+
+    output_prefix: str = ""
+    testing: bool = False
+    testing_output: str = DEFAULT_TESTING_OUTPUT
+    # A JSON Lines file of each recorded service call, or ``None``.
+    record_file: Path | None = None
+
+
+@dataclass(slots=True)
+class OwnContexts:
+    """The HA context IDs of the service calls of this repository. An event
+    trigger marks a state change with one of them as ``own``."""
+
+    limit: int = 1000
+    ids: dict[str, None] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def add(self, context_id: str) -> None:
+        with self.lock:
+            self.ids[context_id] = None
+            while len(self.ids) > self.limit:
+                del self.ids[next(iter(self.ids))]
+
+    def __contains__(self, context_id: object) -> bool:
+        with self.lock:
+            return context_id in self.ids
+
+
+class ToolError(Exception):
+    """A tool refused the call. The reply carries ``code``."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+
+
+def no_equivalent(tool: str, what: str = "") -> ToolError:
+    """The error of a library call with no machine equivalent."""
+    detail = f" ({what})" if what else ""
+    return ToolError(
+        NO_EQUIVALENT,
+        f"{tool}{detail} has no equivalent on the machine channel; the "
+        "code-agent runner cannot run it",
+    )
+
+
+def _fail(code: str, message: str) -> dict[str, Any]:
+    return {"ok": False, "error": {"code": code, "message": message}}
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _timestamp(value: Any) -> float | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return None
+
+
+def _state(data: Mapping[str, Any]) -> dict[str, Any]:
+    """A state of the channel in the form of ``ha.get_state``. HA before
+    2024.3 sends no ``last_reported``: it is ``last_updated``, as in the
+    state cache of the app."""
+    updated = data.get("last_updated") or data.get("last_changed")
+    return {
+        "entity_id": data.get("entity_id"),
+        "state": data.get("state"),
+        "attributes": dict(data.get("attributes") or {}),
+        "last_changed": data.get("last_changed") or updated,
+        "last_updated": updated,
+        "last_reported": data.get("last_reported") or updated,
+    }
+
+
+def _project(state: dict[str, Any], attributes: Any, times: bool) -> dict[str, Any]:
+    if attributes is False:
+        del state["attributes"]
+    elif attributes is not True:
+        keys = list(dict.fromkeys(attributes))
+        state["attributes"] = {
+            k: state["attributes"][k] for k in keys if k in state["attributes"]
+        }
+    if not times:
+        for key in STATE_TIMES:
+            del state[key]
+    return state
+
+
+def history_rows(answer: Any) -> dict[str, list[dict[str, Any]]]:
+    """The REST history (a list for each entity) in the form of the
+    WebSocket command ``history/history_during_period`` with
+    ``minimal_response``, as ``ha.get_history`` of the code harness gives
+    it: ``s`` (the state) and ``lu`` (the time in seconds), and ``lc`` when
+    the full row has another ``last_changed``."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    if not isinstance(answer, list):
+        return found
+    for rows in answer:
+        if not isinstance(rows, list) or not rows:
+            continue
+        entity_id = None
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            entity_id = entity_id or row.get("entity_id")
+            changed = _timestamp(row.get("last_changed"))
+            updated = _timestamp(row.get("last_updated")) or changed
+            item: dict[str, Any] = {"s": row.get("state"), "lu": updated}
+            if changed is not None and updated is not None and changed != updated:
+                item["lc"] = changed
+            out.append(item)
+        if isinstance(entity_id, str) and out:
+            found[entity_id] = out
+    return found
+
+
+class Transport:
+    """The ``_hagent_channel`` of one repository.
+
+    ``call(tool, args)`` returns the reply of the code harness channel:
+    ``{"ok": true, "data": ...}`` or ``{"ok": false, "error": {...}}``. A
+    call works only while an invocation runs (``no_invocation``), as in the
+    worker of the code harness.
+    """
+
+    def __init__(
+        self,
+        http: Http,
+        options: Options | None = None,
+        *,
+        ha_socket: Callable[[], ServiceCaller | None] | None = None,
+        own: OwnContexts | None = None,
+    ) -> None:
+        self.http = http
+        self.options = options or Options()
+        self.ha_socket = ha_socket
+        self.own = own if own is not None else OwnContexts()
+        self.invocation_id: str | None = None
+        self.recorded: list[dict[str, Any]] = []
+        self._seq = 0
+        self._lock = threading.Lock()
+        self._tools: dict[str, Callable[[dict[str, Any]], Any]] = {
+            "ha.get_state": self._get_state,
+            "ha.get_history": self._get_history,
+            "ha.find_entities": self._find_entities,
+            "ha.call_service": self._call_service,
+            "output.set": self._output_set,
+            "self.pin": self._pin,
+            "self.unpin": self._unpin,
+            "self.list_pins": self._list_pins,
+        }
+
+    # ------------------------------------------------------------ module
+
+    def install(self) -> types.ModuleType:
+        """Put the module ``_hagent_channel`` into ``sys.modules``."""
+        module = types.ModuleType(CHANNEL_MODULE)
+        module.call = self.call  # type: ignore[attr-defined]
+        sys.modules[CHANNEL_MODULE] = module
+        return module
+
+    def output_key(self, key: str) -> str:
+        """The channel key of an output key of the repository."""
+        return f"{self.options.output_prefix}{key}"
+
+    def call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:  # noqa: PLR0911 - one return for each failure
+        """One call of the client library."""
+        if self.invocation_id is None:
+            return _fail(
+                "no_invocation",
+                "no invocation runs: a call must come from the entry function "
+                "while it runs",
+            )
+        if tool in _REMOVED:
+            return _fail(TOOL_REMOVED, f"{tool} is removed")
+        handler = self._tools.get(tool)
+        if handler is None:
+            err = no_equivalent(tool)
+            return _fail(err.code, err.message)
+        try:
+            return {"ok": True, "data": handler(dict(args))}
+        except ToolError as err:
+            return _fail(err.code, err.message)
+        except ChannelError as err:
+            return _fail(err.code, err.message)
+        except Exception as err:
+            _LOG.exception("the tool %s failed in the runner", tool)
+            return _fail("call_failed", f"the runner failed: {err}")
+
+    # ------------------------------------------------------------ HA
+
+    def _get_state(self, args: dict[str, Any]) -> Any:
+        value = args.get("entity_id")
+        single = isinstance(value, str)
+        ids = [value] if single else list(dict.fromkeys(value or []))
+        states = []
+        for entity_id in ids:
+            try:
+                data = self.http.request(
+                    "GET", f"/ha/api/states/{quote(str(entity_id), safe='.')}"
+                )
+            except ChannelError as err:
+                # The channel answers not_found for an unknown entity and for
+                # an entity outside the read scope (section 5.2).
+                if err.code != "not_found":
+                    raise
+                states.append({"entity_id": entity_id, "state": None})
+                continue
+            state = _state(data if isinstance(data, dict) else {})
+            state["entity_id"] = entity_id
+            states.append(
+                _project(state, args.get("attributes", True), args.get("times", True))
+            )
+        return states[0] if single else {"states": states}
+
+    def _get_history(self, args: dict[str, Any]) -> Any:
+        if args.get("output_file") is not None:
+            raise no_equivalent("ha.get_history", "output_file")
+        ids = sorted(set(args.get("entity_ids") or []))
+        query: dict[str, Any] = {
+            "filter_entity_id": ",".join(ids),
+            "minimal_response": "",
+            "no_attributes": "",
+            "significant_changes_only": "0",
+        }
+        if args.get("end") is not None:
+            query["end_time"] = str(args["end"])
+        start = quote(str(args["start"]), safe="")
+        answer = self.http.request(
+            "GET", f"/ha/api/history/period/{start}", None, query
+        )
+        rows = history_rows(answer)
+        return {k: v for k, v in rows.items() if k in ids}
+
+    def _find_entities(self, args: dict[str, Any]) -> Any:
+        if args.get("area_id") is not None:
+            raise no_equivalent("ha.find_entities", "area_id")
+        words = str(args.get("query") or "").lower().split()
+        domain = args.get("domain")
+        limit = int(args.get("limit") or 50)
+        answer = self.http.request("GET", "/ha/api/states")
+        found = []
+        for data in sorted(
+            (s for s in answer or [] if isinstance(s, dict)),
+            key=lambda s: str(s.get("entity_id")),
+        ):
+            entity_id = str(data.get("entity_id"))
+            if domain and entity_id.split(".", 1)[0] != domain:
+                continue
+            name = (data.get("attributes") or {}).get("friendly_name")
+            text = f"{entity_id} {name or ''}".lower()
+            if words and not all(w in text for w in words):
+                continue
+            state = _state(data)
+            found.append(
+                {
+                    "entity_id": entity_id,
+                    "name": name,
+                    "state": state["state"],
+                    "last_reported": state["last_reported"],
+                }
+            )
+            if len(found) >= limit:
+                break
+        return found
+
+    def _call_service(self, args: dict[str, Any]) -> Any:
+        domain = str(args["domain"])
+        service = str(args["service"])
+        target = dict(args.get("target") or {})
+        data = dict(args.get("data") or {})
+        response_wanted = bool(args.get("return_response"))
+        if self.options.testing and not response_wanted:
+            return self._record(domain, service, target, data)
+        caller = self.ha_socket() if self.ha_socket is not None else None
+        if caller is not None:
+            message: dict[str, Any] = {
+                "type": "call_service",
+                "domain": domain,
+                "service": service,
+                "service_data": data,
+            }
+            if target:
+                message["target"] = target
+            if response_wanted:
+                message["return_response"] = True
+            result = caller.command(message)
+            result = result if isinstance(result, dict) else {}
+            context = result.get("context")
+            context_id = context.get("id") if isinstance(context, dict) else None
+            if isinstance(context_id, str):
+                self.own.add(context_id)
+            return {"context_id": context_id, "response": result.get("response")}
+        body = {**data, **target}
+        query = {"return_response": ""} if response_wanted else None
+        answer = self.http.request(
+            "POST", f"/ha/api/services/{domain}/{service}", body, query
+        )
+        response = answer.get("service_response") if isinstance(answer, dict) else None
+        return {"context_id": None, "response": response}
+
+    def _record(
+        self, domain: str, service: str, target: dict[str, Any], data: dict[str, Any]
+    ) -> Any:
+        """Write a service call as an output value (the testing switch)."""
+        with self._lock:
+            self._seq += 1
+            seq = self._seq
+        context_id = uuid.uuid4().hex
+        entry = {
+            "at": _now(),
+            "seq": seq,
+            "invocation_id": self.invocation_id,
+            "domain": domain,
+            "service": service,
+            "target": target,
+            "data": data,
+        }
+        self.recorded.append(entry)
+        if self.options.record_file is not None:
+            line = json.dumps(entry, ensure_ascii=False, sort_keys=True, default=str)
+            with self.options.record_file.open("a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+        value, attributes = recorded_value(entry)
+        key = self.output_key(self.options.testing_output)
+        self.http.request(
+            "POST",
+            f"/outputs/{quote(key, safe='')}/value",
+            {"value": value, "attributes": attributes},
+        )
+        return {"context_id": context_id, "response": None}
+
+    # ------------------------------------------------------------ outputs
+
+    def _output_set(self, args: dict[str, Any]) -> Any:
+        values = dict(args.get("values") or {})
+        attributes = dict(args.get("attributes") or {})
+        return self.set_outputs(values, attributes)
+
+    def set_outputs(
+        self, values: Mapping[str, Any], attributes: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Write output values with the output prefix. Return the result of
+        ``output.set``: the changed and the confirmed keys."""
+        attributes = attributes or {}
+        unknown = sorted(set(attributes) - set(values))
+        if unknown:
+            raise ToolError(
+                "invalid_arguments",
+                f"attributes names keys that values does not set: {', '.join(unknown)}",
+            )
+        changed: list[str] = []
+        confirmed: list[str] = []
+        at = _now()
+        for key, value in values.items():
+            body: dict[str, Any] = {"value": value}
+            if key in attributes:
+                body["attributes"] = attributes[key]
+            answer = self.http.request(
+                "POST", f"/outputs/{quote(self.output_key(key), safe='')}/value", body
+            )
+            answer = answer if isinstance(answer, dict) else {}
+            (changed if answer.get("changed", True) else confirmed).append(key)
+            at = str(answer.get("value_at") or at)
+        return {"changed": changed, "confirmed": confirmed, "at": at}
+
+    # ------------------------------------------------------------ pins
+
+    def _pin(self, args: dict[str, Any]) -> Any:
+        title = str(args["title"])
+        text = args.get("text")
+        message_id = args.get("message_id")
+        if (text is None) == (message_id is None):
+            raise ToolError(
+                "invalid_arguments", "give exactly one of text and message_id"
+            )
+        if text is not None:
+            message = self.http.request(
+                "POST", "/messages", {"text": text, "pin": True, "title": title}
+            )
+        else:
+            message = self.http.request(
+                "POST",
+                f"/messages/{quote(str(message_id), safe='')}/pin",
+                {"title": title},
+            )
+        message = message if isinstance(message, dict) else {}
+        ident = message.get("id")
+        return {"pin_id": ident, "message_id": ident, "title": title}
+
+    def _unpin(self, args: dict[str, Any]) -> Any:
+        pin_id = str(args["pin_id"])
+        self.http.request("DELETE", f"/pins/{quote(pin_id, safe='')}")
+        return {"pin_id": pin_id, "unpinned": True}
+
+    def _list_pins(self, _args: dict[str, Any]) -> Any:
+        answer = self.http.request("GET", "/pins")
+        pins = answer.get("pins") if isinstance(answer, dict) else None
+        return {"pins": list(pins or [])}
+
+
+def recorded_value(entry: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The output value of a recorded service call.
+
+    - The state is ``<domain>.<service>``, then the entity IDs of the target,
+      at most ``MAX_STATE_CHARS`` characters.
+    - The attributes are ``domain``, ``service``, ``target`` and ``data``
+      (JSON texts), ``invocation_id``, ``seq`` (a counter of the runner, so
+      that two equal calls are two changes) and ``at``. When the JSON form
+      passes ``MAX_ATTRIBUTE_BYTES``, ``data`` and then ``target`` are cut,
+      and ``truncated`` is true. The record file keeps the full call.
+    """
+    target = entry.get("target") or {}
+    entities = target.get("entity_id") if isinstance(target, Mapping) else None
+    if isinstance(entities, str):
+        entities = [entities]
+    state = f"{entry['domain']}.{entry['service']}"
+    if isinstance(entities, list) and entities:
+        state += " " + ",".join(str(e) for e in entities)
+    if len(state) > MAX_STATE_CHARS:
+        state = state[: MAX_STATE_CHARS - 1] + "…"
+    attributes: dict[str, Any] = {
+        "domain": entry["domain"],
+        "service": entry["service"],
+        "target": json.dumps(target, sort_keys=True, default=str),
+        "data": json.dumps(entry.get("data") or {}, sort_keys=True, default=str),
+        "invocation_id": entry.get("invocation_id"),
+        "seq": entry.get("seq"),
+        "at": entry.get("at"),
+    }
+
+    def size() -> int:
+        return len(json.dumps(attributes, ensure_ascii=False).encode())
+
+    for name in ("data", "target"):
+        while size() > MAX_ATTRIBUTE_BYTES and attributes[name]:
+            attributes["truncated"] = True
+            text = str(attributes[name])
+            attributes[name] = text[
+                : max(0, len(text) - (size() - MAX_ATTRIBUTE_BYTES) - 8)
+            ]
+    return state, attributes

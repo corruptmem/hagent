@@ -1,0 +1,764 @@
+"""The code-agent runner (TASK-241.1): transport, triggers and config.
+
+The client library needs Python 3.14, so these tests call the transport
+directly. ``app/tests/test_machine_runner.py`` runs the full path with the
+client library and two repositories.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from hagent_runner import config as config_module
+from hagent_runner import spec as spec_module
+from hagent_runner.channel import ChannelError
+from hagent_runner.child import Child, Job, plain_result, read_commit
+from hagent_runner.cron import Cron, CronError
+from hagent_runner.supervisor import plan
+from hagent_runner.transport import (
+    MAX_ATTRIBUTE_BYTES,
+    NO_EQUIVALENT,
+    Options,
+    Transport,
+    history_rows,
+    recorded_value,
+)
+from hagent_runner.triggers import (
+    Change,
+    EventTriggers,
+    event_payload,
+    next_due,
+    schedule_payload,
+)
+
+STATE = {
+    "entity_id": "sensor.room_a_temperature",
+    "state": "20.5",
+    "attributes": {"unit_of_measurement": "°C", "friendly_name": "Room A"},
+    "last_changed": "2026-12-12T10:00:00+00:00",
+    "last_updated": "2026-12-12T10:05:00+00:00",
+    "last_reported": "2026-12-12T10:06:00+00:00",
+}
+
+
+@dataclass
+class FakeHttp:
+    """The channel: records each request, answers from ``routes``."""
+
+    routes: dict[str, Any] = field(default_factory=dict)
+    calls: list[tuple[str, str, Any, Any]] = field(default_factory=list)
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: Any = None,
+        query: dict[str, Any] | None = None,
+        timeout: float = 0,
+    ) -> Any:
+        self.calls.append((method, path, body, query))
+        answer = self.routes.get(f"{method} {path}")
+        if answer is None:
+            if method == "POST" and path.startswith("/outputs/"):
+                return {"changed": True, "value_at": "2026-12-12T10:00:00+00:00"}
+            if method == "PUT":
+                return {}
+            raise ChannelError("not_found", f"{method} {path}", 404)
+        if isinstance(answer, ChannelError):
+            raise answer
+        return answer
+
+    def paths(self, method: str) -> list[str]:
+        return [p for m, p, _, _ in self.calls if m == method]
+
+
+@dataclass
+class FakeSocket:
+    """The HA WebSocket of the transport."""
+
+    commands: list[dict[str, Any]] = field(default_factory=list)
+
+    def command(self, message: dict[str, Any], timeout: float | None = None) -> Any:
+        self.commands.append(message)
+        return {"context": {"id": "ctx-1"}, "response": None}
+
+
+def active(transport: Transport) -> Transport:
+    transport.invocation_id = "inv-1"
+    return transport
+
+
+# ------------------------------------------------------------ transport
+
+
+def test_get_state_shapes_and_unknown_entity() -> None:
+    http = FakeHttp({"GET /ha/api/states/sensor.room_a_temperature": STATE})
+    transport = active(Transport(http))
+    one = transport.call("ha.get_state", {"entity_id": "sensor.room_a_temperature"})
+    assert one == {"ok": True, "data": STATE}
+    many = transport.call(
+        "ha.get_state",
+        {
+            "entity_id": ["sensor.room_a_temperature", "sensor.unknown"],
+            "attributes": ["unit_of_measurement"],
+            "times": False,
+        },
+    )
+    assert many["data"] == {
+        "states": [
+            {
+                "entity_id": "sensor.room_a_temperature",
+                "state": "20.5",
+                "attributes": {"unit_of_measurement": "°C"},
+            },
+            # The channel answers not_found for an unknown entity and for
+            # one outside the scope: the code harness shape is state null.
+            {"entity_id": "sensor.unknown", "state": None},
+        ]
+    }
+
+
+def test_scope_refusal_of_the_channel_passes_through() -> None:
+    http = FakeHttp(
+        {"GET /ha/api/states/sensor.x": ChannelError("scope_denied", "level none", 403)}
+    )
+    reply = active(Transport(http)).call("ha.get_state", {"entity_id": "sensor.x"})
+    assert reply["error"]["code"] == "scope_denied"
+
+
+def test_call_needs_an_invocation() -> None:
+    reply = Transport(FakeHttp()).call("ha.get_state", {"entity_id": "sensor.x"})
+    assert reply["error"]["code"] == "no_invocation"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("knowledge.search", {"query": "x"}),
+        ("knowledge.read", {"store_id": "s", "path": "p"}),
+        ("ha.get_statistics", {"statistic_ids": ["sensor.x"], "start": "2026-12-01"}),
+        ("ha.admin_read", {"command": {}}),
+        ("llm.decide", {"values": {}, "questions": []}),
+        ("llm.ask", {"model": {}, "question": "q"}),
+        ("peer.send", {"to": "x", "text": "hi"}),
+        ("peer.list", {}),
+        (
+            "ha.get_history",
+            {"entity_ids": ["sensor.x"], "start": "t", "output_file": "a.csv"},
+        ),
+        ("ha.find_entities", {"area_id": "room_a"}),
+    ],
+)
+def test_no_machine_equivalent(tool: str, args: dict[str, Any]) -> None:
+    http = FakeHttp()
+    reply = active(Transport(http)).call(tool, args)
+    assert reply["ok"] is False
+    assert reply["error"]["code"] == NO_EQUIVALENT
+    assert tool in reply["error"]["message"]
+    assert http.calls == []
+
+
+def test_removed_operator_tools() -> None:
+    reply = active(Transport(FakeHttp())).call("operator.ask", {"question": "q"})
+    assert reply["error"]["code"] == "tool_removed"
+
+
+def test_call_service_live_on_the_websocket_marks_own_context() -> None:
+    http = FakeHttp()
+    socket = FakeSocket()
+    transport = active(Transport(http, ha_socket=lambda: socket))
+    reply = transport.call(
+        "ha.call_service",
+        {
+            "domain": "light",
+            "service": "turn_on",
+            "target": {"entity_id": "light.room_a"},
+            "data": {"brightness": 10},
+        },
+    )
+    assert reply == {"ok": True, "data": {"context_id": "ctx-1", "response": None}}
+    assert socket.commands == [
+        {
+            "type": "call_service",
+            "domain": "light",
+            "service": "turn_on",
+            "service_data": {"brightness": 10},
+            "target": {"entity_id": "light.room_a"},
+        }
+    ]
+    assert "ctx-1" in transport.own
+    assert http.calls == []
+
+
+def test_call_service_live_on_rest_merges_target_and_data() -> None:
+    http = FakeHttp({"POST /ha/api/services/light/turn_on": []})
+    transport = active(Transport(http))
+    reply = transport.call(
+        "ha.call_service",
+        {"domain": "light", "service": "turn_on", "target": {"entity_id": "light.a"}},
+    )
+    assert reply["data"] == {"context_id": None, "response": None}
+    assert http.calls[0][2] == {"entity_id": "light.a"}
+
+
+def test_testing_switch_sends_no_service_call(tmp_path: Path) -> None:
+    """AC #8: each service call becomes an output value; nothing goes to
+    HA."""
+    http = FakeHttp()
+    socket = FakeSocket()
+    record = tmp_path / "service_calls.jsonl"
+    transport = active(
+        Transport(
+            http,
+            Options(output_prefix="new_", testing=True, record_file=record),
+            ha_socket=lambda: socket,
+        )
+    )
+    for level in (10, 20):
+        reply = transport.call(
+            "ha.call_service",
+            {
+                "domain": "climate",
+                "service": "set_temperature",
+                "target": {"entity_id": ["climate.room_a"]},
+                "data": {"temperature": level},
+            },
+        )
+        assert reply["ok"] is True
+        assert reply["data"]["response"] is None
+        assert len(reply["data"]["context_id"]) == 32
+    assert socket.commands == []
+    assert not any("/ha/api/services" in p for p in http.paths("POST"))
+    writes = [c for c in http.calls if c[1] == "/outputs/new_service_calls/value"]
+    assert len(writes) == 2
+    value = writes[1][2]
+    assert value["value"] == "climate.set_temperature climate.room_a"
+    assert json.loads(value["attributes"]["data"]) == {"temperature": 20}
+    assert value["attributes"]["seq"] == 2
+    lines = [json.loads(x) for x in record.read_text().splitlines()]
+    assert [x["data"]["temperature"] for x in lines] == [10, 20]
+
+
+def test_testing_switch_keeps_response_reads() -> None:
+    """A call with return_response is a read: the channel decides it."""
+    http = FakeHttp(
+        {"POST /ha/api/services/weather/get_forecasts": {"service_response": {"a": 1}}}
+    )
+    transport = active(Transport(http, Options(testing=True)))
+    reply = transport.call(
+        "ha.call_service",
+        {
+            "domain": "weather",
+            "service": "get_forecasts",
+            "target": {"entity_id": "weather.home"},
+            "data": {"type": "hourly"},
+            "return_response": True,
+        },
+    )
+    assert reply["data"] == {"context_id": None, "response": {"a": 1}}
+    assert http.calls[0][3] == {"return_response": ""}
+
+
+def test_recorded_value_fits_the_output_limits() -> None:
+    entry = {
+        "domain": "notify",
+        "service": "send",
+        "target": {"entity_id": [f"light.l{i}" for i in range(100)]},
+        "data": {"message": "x" * 5000},
+        "invocation_id": "inv",
+        "seq": 1,
+        "at": "now",
+    }
+    state, attributes = recorded_value(entry)
+    assert len(state) <= 255
+    assert len(json.dumps(attributes, ensure_ascii=False).encode()) <= (
+        MAX_ATTRIBUTE_BYTES
+    )
+    assert attributes["truncated"] is True
+    assert len(attributes) <= 16
+
+
+def test_output_set_uses_the_prefix() -> None:
+    http = FakeHttp()
+    transport = active(Transport(http, Options(output_prefix="new_")))
+    reply = transport.call(
+        "output.set",
+        {"values": {"mode": "on", "level": 3}, "attributes": {"mode": {"why": "x"}}},
+    )
+    assert reply["data"]["changed"] == ["mode", "level"]
+    assert http.calls[0][:3] == (
+        "POST",
+        "/outputs/new_mode/value",
+        {"value": "on", "attributes": {"why": "x"}},
+    )
+    assert http.calls[1][1] == "/outputs/new_level/value"
+
+
+def test_history_rows_have_the_websocket_form() -> None:
+    answer = [
+        [
+            {
+                "entity_id": "sensor.a",
+                "state": "1",
+                "last_changed": "2026-12-12T10:00:00+00:00",
+                "last_updated": "2026-12-12T10:01:00+00:00",
+            },
+            {"state": "2", "last_changed": "2026-12-12T10:02:00+00:00"},
+        ]
+    ]
+    rows = history_rows(answer)
+    first = datetime(2026, 12, 12, 10, 0, tzinfo=UTC).timestamp()
+    assert rows == {
+        "sensor.a": [
+            {"s": "1", "lu": first + 60, "lc": first},
+            {"s": "2", "lu": first + 120},
+        ]
+    }
+
+
+def test_get_history_asks_for_minimal_rows() -> None:
+    http = FakeHttp({"GET /ha/api/history/period/2026-12-12T00%3A00%3A00": []})
+    transport = active(Transport(http))
+    reply = transport.call(
+        "ha.get_history",
+        {"entity_ids": ["sensor.b", "sensor.a"], "start": "2026-12-12T00:00:00"},
+    )
+    assert reply == {"ok": True, "data": {}}
+    query = http.calls[0][3]
+    assert query["filter_entity_id"] == "sensor.a,sensor.b"
+    assert query["significant_changes_only"] == "0"
+
+
+def test_pins() -> None:
+    http = FakeHttp(
+        {
+            "POST /messages": {"id": "post-1"},
+            "GET /pins": {"pins": [{"id": "post-1"}]},
+            "DELETE /pins/post-1": None,
+        }
+    )
+    transport = active(Transport(http))
+    pinned = transport.call("self.pin", {"title": "Valve?", "text": "Which valve?"})
+    assert pinned["data"]["pin_id"] == "post-1"
+    assert http.calls[0][2] == {"text": "Which valve?", "pin": True, "title": "Valve?"}
+    assert transport.call("self.list_pins", {})["data"] == {"pins": [{"id": "post-1"}]}
+    http.routes["DELETE /pins/post-1"] = {}
+    assert transport.call("self.unpin", {"pin_id": "post-1"})["ok"] is True
+
+
+# ------------------------------------------------------------ cron
+
+
+def test_cron_next_after() -> None:
+    zone = ZoneInfo("Europe/London")
+    after = datetime(2026, 12, 12, 10, 7, tzinfo=UTC)
+    assert Cron.parse("*/5 * * * *").next_after(after, zone) == datetime(
+        2026, 12, 12, 10, 10, tzinfo=zone
+    )
+    # 2026-12-12 is a Saturday. Day 0 and 7 are Sunday.
+    assert Cron.parse("0 4 * * 0").next_after(after, zone).day == 13
+    assert Cron.parse("0 4 * * 7").next_after(after, zone).day == 13
+    # Both day fields set: both must match (the APScheduler rule of the app).
+    fire = Cron.parse("0 0 13 * mon").next_after(after, zone)
+    assert (fire.day, fire.weekday()) == (13, 0)
+    assert Cron.parse("0 9 * jan mon-fri").next_after(after, zone).month == 1
+    with pytest.raises(CronError):
+        Cron.parse("61 * * * *")
+
+
+def test_every_seconds_and_at() -> None:
+    start = datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
+    every = spec_module.Trigger("t", {"type": "time", "every_seconds": 300})
+    assert next_due(every, start, UTC, start) == start + timedelta(seconds=300)
+    later = start + timedelta(seconds=301)
+    assert next_due(every, later, UTC, start) == start + timedelta(seconds=600)
+    once = spec_module.Trigger("o", {"type": "time", "at": "2026-12-12T09:00:00+00:00"})
+    assert next_due(once, start, UTC, start) is None
+
+
+# ------------------------------------------------------------ agent.toml
+
+
+def test_spec_reads_triggers_and_old_names() -> None:
+    raw = {
+        "invocation": "typed",
+        "triggers": [
+            {"id": "tick", "type": "time", "every_seconds": 60},
+            {
+                "id": "talk",
+                "type": "time",
+                "cron": "0 4 * * *",
+                "deliver": "conversation",
+            },
+            {"id": "off", "type": "time", "every_seconds": 60, "enabled": False},
+        ],
+        "subscriptions": [
+            {"id": "door", "kind": "state", "entities": ["binary_sensor.door"]}
+        ],
+        "outputs": {"mode": {"platform": "sensor", "required": False}},
+        "inputs": {"boost": {"platform": "button"}},
+    }
+    spec = spec_module.parse(raw)
+    assert spec.typed is True
+    assert [t.id for t in spec.triggers] == ["tick", "talk", "door"]
+    door = spec.triggers[2].spec
+    assert door["entity_ids"] == ["binary_sensor.door"]
+    assert door["include_own_writes"] is False
+    assert spec.outputs == {"mode": {"platform": "sensor"}}
+    assert any("conversation" in n for n in spec.notes)
+    assert any("[inputs]" in n for n in spec.notes)
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        {"id": "a", "type": "time"},
+        {"id": "a", "type": "time", "cron": "* * *"},
+        {"id": "a", "type": "event"},
+        {"id": "a", "type": "time", "at": "2026-12-12T10:00:00"},
+        {"type": "time", "every_seconds": 1},
+    ],
+)
+def test_spec_refuses_bad_triggers(trigger: dict[str, Any]) -> None:
+    with pytest.raises(spec_module.SpecError):
+        spec_module.parse({"triggers": [trigger]})
+
+
+# ------------------------------------------------------------ payloads
+
+
+def test_schedule_payload_has_the_app_form() -> None:
+    trigger = spec_module.Trigger(
+        "tick",
+        {
+            "type": "time",
+            "every_seconds": 60,
+            "deliver": "code",
+            "note": "control step",
+            "instructions": "Step.",
+            "data": {"purpose": "x"},
+        },
+    )
+    due = datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
+    data, caller = schedule_payload(trigger, "a/tick", due, 2)
+    assert data["schedule"] == {
+        "id": "tick",
+        "type": "interval",
+        "due_at": due.isoformat(),
+        "missed_count": 2,
+        "item_id": "a/tick",
+        "every_seconds": 60,
+        "note": "control step",
+    }
+    assert data["trigger"]["id"] == "tick"
+    assert data["trigger"]["instructions"] == "Step."
+    assert data["data"] == {"purpose": "x"}
+    assert caller == {"schedule_id": "a/tick", "trigger_id": "a/tick"}
+
+
+def test_event_triggers_debounce_and_own_writes() -> None:
+    trigger = spec_module.Trigger(
+        "door",
+        {
+            "type": "event",
+            "entity_ids": ["binary_sensor.door"],
+            "include_own_writes": False,
+        },
+    )
+    delivered: list[list[Change]] = []
+    done = threading.Event()
+
+    def deliver(_trigger: spec_module.Trigger, changes: list[Change]) -> None:
+        delivered.append(changes)
+        done.set()
+
+    events = EventTriggers(
+        [trigger], 0.05, deliver, lambda e: e.get("context", {}).get("id") == "mine"
+    )
+    base = {"event_type": "state_changed", "time_fired": "t"}
+    state = {"entity_id": "binary_sensor.door", "new_state": {"state": "on"}}
+    events.feed({**base, "data": state})
+    events.feed({**base, "data": state, "context": {"id": "mine"}})
+    events.feed({**base, "data": {"entity_id": "binary_sensor.other"}})
+    events.feed({**base, "data": state})
+    assert done.wait(2)
+    assert len(delivered) == 1
+    assert len(delivered[0]) == 2
+    data, _ = event_payload(trigger, "a/door", delivered[0], 5.0)
+    assert data["count"] == 2
+    assert data["subscription"]["id"] == "door"
+    assert data["changes"][0]["origin"] == "external"
+    assert data["changes"][0]["new_state"]["state"] == "on"
+
+
+# ------------------------------------------------------------ config
+
+
+def test_config_refuses_two_inbox_readers(tmp_path: Path) -> None:
+    raw = {
+        "repo": [
+            {"name": "a", "path": str(tmp_path), "python": "py", "inbox": True},
+            {"name": "b", "path": str(tmp_path), "python": "py", "inbox": True},
+        ]
+    }
+    with pytest.raises(config_module.ConfigError, match="inbox"):
+        config_module.parse(raw)
+
+
+def test_plan_refuses_output_clash(tmp_path: Path) -> None:
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "agent.toml").write_text(
+            '[outputs.mode]\nplatform = "sensor"\n'
+        )
+    raw = {
+        "repo": [
+            {"name": "a", "path": str(tmp_path / "a"), "python": "py"},
+            {"name": "b", "path": str(tmp_path / "b"), "python": "py"},
+        ]
+    }
+    with pytest.raises(config_module.ConfigError, match="output_prefix"):
+        plan(config_module.parse(raw))
+    raw["repo"][1]["output_prefix"] = "b_"
+    found = plan(config_module.parse(raw))
+    assert found[1]["outputs"] == ["b_mode"]
+
+
+# ------------------------------------------------------------ child
+
+
+def _repo(tmp_path: Path, name: str, module: str, toml: str, code: str) -> Path:
+    root = tmp_path / name
+    (root / "src").mkdir(parents=True)
+    (root / "state").mkdir()
+    (root / "agent.toml").write_text(toml)
+    (root / "src" / f"{module}.py").write_text(code)
+    (root / ".git" / "refs" / "heads").mkdir(parents=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (root / ".git" / "refs" / "heads" / "main").write_text("ab" * 20 + "\n")
+    return root
+
+
+def test_child_runs_handle_with_the_invocation_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child of one repository with a plain (dict) entry function. A
+    stub ``hagent`` stands in for the client library of Python 3.14."""
+    monkeypatch.chdir(tmp_path)
+    stub = tmp_path / "client" / "hagent"
+    stub.mkdir(parents=True)
+    (stub / "__init__.py").write_text("")
+    code = (
+        "import json, pathlib, sys\n"
+        "def handle(invocation):\n"
+        "    pathlib.Path('state/last.json').write_text(json.dumps(invocation))\n"
+        "    call = sys.modules['_hagent_channel'].call\n"
+        "    call('ha.call_service', {'domain': 'switch', 'service': 'turn_on',\n"
+        "         'target': {'entity_id': 'switch.pump'}})\n"
+        "    return {'outputs': {'mode': 'heat'}, 'attention': 'look'}\n"
+    )
+    toml = (
+        'entry = "runner_one:handle"\n'
+        '[[triggers]]\nid = "tick"\ntype = "time"\nevery_seconds = 60\n'
+        '[outputs.mode]\nplatform = "sensor"\n'
+    )
+    root = _repo(tmp_path, "one", "runner_one", toml, code)
+    raw = {
+        "runner": {"client": str(stub.parent), "state": str(tmp_path / "var")},
+        "repo": [
+            {
+                "name": "one",
+                "path": str(root),
+                "python": "py",
+                "output_prefix": "new_",
+                "testing": True,
+            }
+        ],
+    }
+    config = config_module.parse(raw)
+    http = FakeHttp(
+        {
+            "GET /self": {"agent_id": "a" * 32},
+            "GET /ha/api/config": {"time_zone": "Europe/London"},
+            "POST /messages": {"id": "post-1"},
+        }
+    )
+    child = Child(config, config.repo("one"), http)
+    child.prepare()
+    assert "PUT /outputs/new_mode" in [f"{m} {p}" for m, p, _, _ in http.calls]
+    assert "PUT /outputs/new_service_calls" in [f"{m} {p}" for m, p, _, _ in http.calls]
+    outcome = child.once("tick")
+    assert outcome.error is None
+    sent = json.loads((root / "state" / "last.json").read_text())
+    assert sent["kind"] == "schedule"
+    assert sent["agent_id"] == "a" * 32
+    assert sent["mode"] == "live"
+    assert sent["commit"] == {"sha": "ab" * 20, "dirty": False}
+    assert sent["data"]["schedule"]["id"] == "tick"
+    assert sent["caller"]["trigger_id"] == "one/tick"
+    posts = http.paths("POST")
+    assert "/outputs/new_mode/value" in posts
+    assert "/outputs/new_service_calls/value" in posts
+    assert not any(p.startswith("/ha/api/services") for p in posts)
+    assert "/messages" in posts
+
+
+def test_child_maps_inbox_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    stub = tmp_path / "client" / "hagent"
+    stub.mkdir(parents=True)
+    (stub / "__init__.py").write_text("")
+    code = (
+        "def handle(invocation):\n"
+        "    return {'response': {'kind': invocation['kind'],\n"
+        "            'text': invocation['text']}}\n"
+    )
+    root = _repo(tmp_path, "two", "runner_two", 'entry = "runner_two:handle"\n', code)
+    raw = {
+        "runner": {"client": str(stub.parent), "state": str(tmp_path / "var")},
+        "repo": [{"name": "two", "path": str(root), "python": "py", "inbox": True}],
+    }
+    config = config_module.parse(raw)
+    http = FakeHttp(
+        {
+            "GET /self": {"agent_id": "b" * 32},
+            "GET /ha/api/config": {"time_zone": "UTC"},
+            "POST /inbox/inbox-1/result": {},
+            "POST /inbox/ack": {},
+            "POST /messages": {"id": "post-1"},
+        }
+    )
+    child = Child(config, config.repo("two"), http)
+    child.prepare()
+    child.take_item(
+        {
+            "id": "inbox-1",
+            "kind": "invocation",
+            "invocation_id": "c" * 32,
+            "data": {"source": "invoke", "text": "Is it warm?", "data": {}},
+        }
+    )
+    child.take_item({"id": "inbox-2", "kind": "message", "data": {"text": "hi"}})
+    job = child._take(0)
+    assert isinstance(job, Job)
+    assert child.run_job(job).error is None
+    result = [c for c in http.calls if c[1] == "/inbox/inbox-1/result"]
+    assert result[0][2] == {"result": {"kind": "call", "text": "Is it warm?"}}
+    acks = [c[2] for c in http.calls if c[1] == "/inbox/ack"]
+    assert acks == [{"ids": ["inbox-2"]}]
+
+
+def test_plain_result() -> None:
+    assert plain_result(None) == {"outputs": {}}
+    with pytest.raises(TypeError):
+        plain_result(3)
+    with pytest.raises(TypeError):
+        plain_result({"other": 1})
+
+
+def test_read_commit_from_packed_refs(tmp_path: Path) -> None:
+    git = tmp_path / ".git"
+    git.mkdir()
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "packed-refs").write_text("# pack\n" + "cd" * 20 + " refs/heads/main\n")
+    assert read_commit(tmp_path) == "cd" * 20
+
+
+# ------------------------------------------------------------ WebSocket
+
+
+def _serve_ws(path: str, seen: list[Any]) -> threading.Thread:
+    """A fake HA WebSocket of the channel on a UNIX socket: one client."""
+    import socket as socket_module  # noqa: PLC0415
+
+    from hagent_runner.ws import _Reader, encode_frame  # noqa: PLC0415
+
+    server = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
+    server.bind(path)
+    server.listen(1)
+
+    def run() -> None:
+        conn, _ = server.accept()
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += conn.recv(4096)
+        conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n")
+        reader = _Reader(conn)
+
+        def send(message: Any) -> None:
+            conn.sendall(encode_frame(0x1, json.dumps(message).encode()))
+
+        def recv() -> Any:
+            _fin, _op, payload = reader.frame()
+            return json.loads(payload)
+
+        send({"type": "auth_required"})
+        seen.append(recv())
+        send({"type": "auth_ok"})
+        sub = recv()
+        seen.append(sub)
+        send({"id": sub["id"], "type": "result", "success": True, "result": None})
+        call = recv()
+        seen.append(call)
+        # A coalesced frame: the event, then the result.
+        event = {"event_type": "state_changed", "data": {"entity_id": "light.a"}}
+        send(
+            [
+                {"id": sub["id"], "type": "event", "event": event},
+                {
+                    "id": call["id"],
+                    "type": "result",
+                    "success": True,
+                    "result": {"context": {"id": "ctx-9"}, "response": None},
+                },
+            ]
+        )
+        refused = recv()
+        send(
+            {
+                "id": refused["id"],
+                "type": "result",
+                "success": False,
+                "error": {"code": "unauthorized", "message": "scope"},
+            }
+        )
+        conn.recv(10)
+        conn.close()
+        server.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_ha_socket_round_trip(tmp_path: Path) -> None:
+    from hagent_runner.ws import HaSocket  # noqa: PLC0415
+
+    path = str(tmp_path / "ha.sock")
+    seen: list[Any] = []
+    thread = _serve_ws(path, seen)
+    events: list[tuple[int, dict[str, Any]]] = []
+    ws = HaSocket(lambda i, e: events.append((i, e)), path=path, timeout=5)
+    sub = ws.subscribe({"type": "subscribe_events", "event_type": "state_changed"})
+    result = ws.command({"type": "call_service", "domain": "light", "service": "x"})
+    assert result == {"context": {"id": "ctx-9"}, "response": None}
+    assert events == [
+        (sub, {"event_type": "state_changed", "data": {"entity_id": "light.a"}})
+    ]
+    with pytest.raises(ChannelError) as refused:
+        ws.command({"type": "call_service", "domain": "lock", "service": "unlock"})
+    assert refused.value.code == "unauthorized"
+    ws.close()
+    thread.join(5)
+    assert seen[0] == {"type": "auth", "access_token": "hagent"}
+    assert seen[1]["type"] == "subscribe_events"

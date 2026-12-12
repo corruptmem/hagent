@@ -42,12 +42,19 @@ fi
 uv export --project "$repo/machine-agent" --frozen --no-dev --no-emit-project \
     --format requirements-txt --output-file "$stage/requirements.txt" --quiet
 
-# The source of the default agent and of the channel library
-# (hagent_machine), without caches. The modes and owners
-# are fixed, so the umask of the checkout does not change the image.
+# The source of the default agent, of the channel library
+# (hagent_machine) and of the code-agent runner (hagent_runner), without
+# caches. The modes and owners are fixed, so the umask of the checkout does
+# not change the image.
 tar -C "$repo/machine-agent/src" --sort=name --exclude=__pycache__ \
     --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \
-    -cf "$stage/agent.tar" hagent_agent hagent_machine
+    -cf "$stage/agent.tar" hagent_agent hagent_machine hagent_runner
+
+# The client library of code agents (hagent) for the runner. It needs
+# Python 3.14, so it is not on the path of the venv of the image.
+tar -C "$repo/client/src" --sort=name --exclude=__pycache__ \
+    --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \
+    -cf "$stage/client.tar" hagent
 
 # uv, checked against its pinned hash.
 uv_tar="$stage/uv-$UV_VERSION.tar.gz"

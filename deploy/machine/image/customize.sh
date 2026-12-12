@@ -46,6 +46,13 @@ for site in "$root$venv"/lib/python3.*/site-packages; do
 done
 chroot "$root" "$venv/bin/python" -m compileall -q "$lib/src"
 
+# The client library of code agents, for the code-agent runner
+# (hagent-runner.service, design-machine section 20). A child of the runner
+# adds this folder to its path when its Python 3.14 venv has no hagent.
+mkdir -p "$root$lib/client"
+tar -xf /out/stage/client.tar -C "$root$lib/client" --no-same-owner
+mkdir -p "$root/etc/hagent-runner"
+
 # uv, for the projects of the agent.
 tar -xzf "/out/stage/uv-$UV_VERSION.tar.gz" -C /tmp
 install -m 0755 /tmp/uv-x86_64-unknown-linux-gnu/uv \

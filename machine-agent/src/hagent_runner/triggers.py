@@ -1,0 +1,308 @@
+"""The triggers of ``agent.toml`` in the machine (design-machine 20.3).
+
+Nothing in the machine can make a trigger of the app (section 18.14). So
+the runner runs the triggers of a repository itself:
+
+- A time trigger gets a local timer: ``cron`` in the time zone of HA,
+  ``every_seconds`` from the start of the child, or ``at`` once.
+- An event trigger gets a subscription on the HA WebSocket of the channel.
+  The channel filters each event by the read scope (section 5.2).
+
+The data of each invocation has the form of the app scheduler
+(``hagent_app.scheduler.component``): the blocks ``trigger`` and
+``schedule`` (time) or ``trigger`` and ``subscription`` with ``changes`` or
+``events`` (event), and the caller keys ``trigger_id`` and ``schedule_id``.
+The ID in each block is the ID of ``agent.toml``. ``item_id`` is
+``<repo>/<id>``: the runner has no store item.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import Any
+
+from hagent_runner.cron import Cron
+from hagent_runner.spec import Trigger
+
+# The most changes of one delivery (``scheduler.max_changes_per_delivery``).
+MAX_CHANGES = 10
+_TIME_FIELDS = ("cron", "every_seconds")
+_EVENT_FIELDS = ("entity_ids", "event_type")
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat()
+
+
+def time_kind(spec: Mapping[str, Any]) -> str:
+    """``timer`` (a one-off), ``cron`` or ``interval``."""
+    if "cron" in spec:
+        return "cron"
+    if "every_seconds" in spec:
+        return "interval"
+    return "timer"
+
+
+def spec_block(
+    trigger: Trigger, item_id: str, debounce: float | None = None
+) -> dict[str, Any]:
+    """The trigger block of a delivery (``scheduler.component.spec_block``)."""
+    spec = trigger.spec
+    block: dict[str, Any] = {
+        "id": trigger.id,
+        "item_id": item_id,
+        "type": spec["type"],
+        "deliver": spec.get("deliver", "code"),
+    }
+    if spec.get("review"):
+        block["review"] = True
+    for key in ("instructions", "note"):
+        if spec.get(key):
+            block[key] = spec[key]
+    for key in _TIME_FIELDS if spec["type"] == "time" else _EVENT_FIELDS:
+        if key in spec:
+            block[key] = spec[key]
+    if spec["type"] == "time" and "at" in spec:
+        block["at"] = spec["at"]
+    if spec["type"] == "event" and debounce is not None:
+        block["debounce_seconds"] = debounce
+    if "data" in spec:
+        block["data"] = spec["data"]
+    return block
+
+
+def schedule_payload(
+    trigger: Trigger, item_id: str, due: datetime, count: int
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The data and the caller of one run of a time trigger."""
+    spec = trigger.spec
+    schedule: dict[str, Any] = {
+        "id": trigger.id,
+        "type": time_kind(spec),
+        "due_at": _iso(due),
+        "missed_count": count,
+        "item_id": item_id,
+    }
+    for key in ("cron", "every_seconds", "note"):
+        if key in spec:
+            schedule[key] = spec[key]
+    block = spec_block(trigger, item_id)
+    block["due_at"] = _iso(due)
+    block["missed_count"] = count
+    data: dict[str, Any] = {"schedule": schedule, "trigger": block}
+    if "data" in spec:
+        data["data"] = spec["data"]
+    caller: dict[str, Any] = {"schedule_id": item_id, "trigger_id": item_id}
+    if spec.get("review"):
+        data["review"] = {"reason": "schedule"}
+        caller["review"] = "schedule"
+    return data, caller
+
+
+def _slim(state: Any) -> dict[str, Any] | None:
+    if not isinstance(state, Mapping):
+        return None
+    updated = state.get("last_updated")
+    return {
+        "state": state.get("state"),
+        "attributes": state.get("attributes") or {},
+        "last_changed": state.get("last_changed") or updated,
+        "last_updated": updated,
+        "last_reported": state.get("last_reported") or updated,
+    }
+
+
+@dataclass(slots=True)
+class Change:
+    """One event for an event trigger, and whether this repository made it."""
+
+    event: dict[str, Any]
+    own: bool
+
+
+def event_payload(
+    trigger: Trigger, item_id: str, changes: list[Change], debounce: float
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The data and the caller of one delivery of an event trigger."""
+    event_type = str(trigger.spec.get("event_type") or "state_changed")
+    items: list[dict[str, Any]] = []
+    for change in changes[-MAX_CHANGES:]:
+        data = change.event.get("data") or {}
+        entry: dict[str, Any] = {
+            "origin": "agent" if change.own else "external",
+            "own": change.own,
+            "time": change.event.get("time_fired"),
+        }
+        if event_type == "state_changed":
+            entry["entity_id"] = data.get("entity_id")
+            entry["old_state"] = _slim(data.get("old_state"))
+            entry["new_state"] = _slim(data.get("new_state"))
+        else:
+            entry["data"] = data
+        items.append(entry)
+    payload: dict[str, Any] = {
+        "subscription": {
+            "id": trigger.id,
+            "event_type": event_type,
+            "item_id": item_id,
+        },
+        "trigger": spec_block(trigger, item_id, debounce),
+        "count": len(changes),
+        "changes" if event_type == "state_changed" else "events": items,
+    }
+    return payload, {"subscription_id": item_id, "trigger_id": item_id}
+
+
+def context_of(event: Mapping[str, Any]) -> str | None:
+    """The HA context ID of an event (of its new state for a state change)."""
+    data = event.get("data") or {}
+    new_state = data.get("new_state") if isinstance(data, Mapping) else None
+    for holder in (new_state, event):
+        context = holder.get("context") if isinstance(holder, Mapping) else None
+        if isinstance(context, Mapping) and isinstance(context.get("id"), str):
+            return str(context["id"])
+    return None
+
+
+def next_due(
+    trigger: Trigger, after: datetime, zone: tzinfo, started: datetime
+) -> datetime | None:
+    """The next run of a time trigger after ``after``, or ``None``."""
+    spec = trigger.spec
+    if "cron" in spec:
+        return Cron.parse(str(spec["cron"])).next_after(after, zone)
+    if "every_seconds" in spec:
+        step = timedelta(seconds=int(spec["every_seconds"]))
+        passed = max(0, int((after - started) / step))
+        due = started + step * (passed + 1)
+        return due if due > after else due + step
+    at = datetime.fromisoformat(str(spec["at"]))
+    return at if at > after else None
+
+
+type Fire = Callable[[Trigger, datetime], None]
+
+
+@dataclass(slots=True)
+class TimeTriggers:
+    """A thread that fires the time triggers of one repository."""
+
+    triggers: list[Trigger]
+    zone: tzinfo
+    fire: Fire
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    _due: dict[str, datetime] = field(default_factory=dict)
+    _stop: threading.Event = field(default_factory=threading.Event)
+    _started: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def start(self) -> threading.Thread:
+        started = self.clock()
+        self._started = started
+        for trigger in self.triggers:
+            due = next_due(trigger, started, self.zone, started)
+            if due is not None:
+                self._due[trigger.id] = due
+        thread = threading.Thread(
+            target=self._loop, name="hagent-runner-timers", daemon=True
+        )
+        thread.start()
+        return thread
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def due_times(self) -> dict[str, datetime]:
+        return dict(self._due)
+
+    def _loop(self) -> None:
+        by_id = {t.id: t for t in self.triggers}
+        while not self._stop.is_set() and self._due:
+            ident, due = min(self._due.items(), key=lambda kv: kv[1])
+            wait = (due - self.clock()).total_seconds()
+            if wait > 0:
+                self._stop.wait(min(wait, 60.0))
+                continue
+            trigger = by_id[ident]
+            self.fire(trigger, due)
+            later = next_due(trigger, max(due, self.clock()), self.zone, self._started)
+            if later is None:
+                del self._due[ident]
+            else:
+                self._due[ident] = later
+
+
+@dataclass(slots=True)
+class EventTriggers:
+    """The debounce buffers of the event triggers of one repository.
+
+    ``feed`` takes each HA event. A trigger collects the matching events.
+    Its first event starts a timer of ``debounce`` seconds. When it ends,
+    ``deliver`` gets the collected changes (``scheduler._flush``).
+    """
+
+    triggers: list[Trigger]
+    debounce: float
+    deliver: Callable[[Trigger, list[Change]], None]
+    is_own: Callable[[Mapping[str, Any]], bool] = lambda _event: False
+    _pending: dict[str, list[Change]] = field(default_factory=dict)
+    _timers: dict[str, threading.Timer] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def event_types(self) -> list[str]:
+        """The event types to subscribe to, each once."""
+        found = {
+            str(t.spec.get("event_type") or "state_changed") for t in self.triggers
+        }
+        return sorted(found)
+
+    def effective_debounce(self, trigger: Trigger) -> float:
+        value = trigger.spec.get("debounce_seconds")
+        return max(float(value) if value is not None else 0.0, self.debounce)
+
+    def _matches(self, trigger: Trigger, event: Mapping[str, Any]) -> bool:
+        event_type = event.get("event_type")
+        wanted = trigger.spec.get("event_type")
+        if wanted is not None:
+            return bool(event_type == wanted)
+        if event_type != "state_changed":
+            return False
+        data = event.get("data") or {}
+        entity_id = data.get("entity_id") if isinstance(data, Mapping) else None
+        return entity_id in (trigger.spec.get("entity_ids") or ())
+
+    def feed(self, event: Mapping[str, Any]) -> None:
+        own = self.is_own(event)
+        for trigger in self.triggers:
+            if not self._matches(trigger, event):
+                continue
+            if own and not trigger.spec.get("include_own_writes", False):
+                continue
+            with self._lock:
+                self._pending.setdefault(trigger.id, []).append(
+                    Change(dict(event), own)
+                )
+                if trigger.id in self._timers:
+                    continue
+                timer = threading.Timer(
+                    self.effective_debounce(trigger), self.flush, (trigger,)
+                )
+                timer.daemon = True
+                self._timers[trigger.id] = timer
+            timer.start()
+
+    def flush(self, trigger: Trigger) -> None:
+        with self._lock:
+            self._timers.pop(trigger.id, None)
+            changes = self._pending.pop(trigger.id, [])
+        if changes:
+            self.deliver(trigger, changes)
+
+    def stop(self) -> None:
+        with self._lock:
+            timers = list(self._timers.values())
+            self._timers.clear()
+        for timer in timers:
+            timer.cancel()

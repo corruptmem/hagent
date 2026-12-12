@@ -1,0 +1,21 @@
+[Unit]
+Description=hagent code-agent runner (code-agent repositories)
+Documentation=file:///etc/hagent-runner/runner.toml
+ConditionPathExists=/etc/hagent-runner/runner.toml
+
+# The image does not enable this unit. The operator enables it for a move of
+# a code agent (design-machine section 20). When a repository reads the
+# inbox (inbox = true), stop and disable hagent-agent.service first: two
+# readers of one inbox take each other's items.
+[Service]
+Type=simple
+EnvironmentFile=-/opt/hagent/env
+ExecStart=/usr/local/lib/hagent-agent/venv/bin/python -m hagent_runner
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+StateDirectory=hagent-runner
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target
