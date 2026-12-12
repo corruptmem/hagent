@@ -47,18 +47,30 @@ export interface MachineState {
   held: boolean;
   /** The last step that failed, until the machine reaches its state. */
   failed: MachineAction | null;
-  ports: {
-    name: string;
-    mode: string;
-    port: number;
-    listening: boolean | null;
-  }[];
+  ports: MachinePort[];
   sub_agents: {
     id: string;
     name: string;
     enabled: boolean;
     cost_today_usd: number | null;
   }[];
+}
+
+/** A port that the agent declared (TASK-210.6, docs/api.md "Ports"). The
+ * name, the title and the path are text of the machine. */
+export interface MachinePort {
+  name: string;
+  mode: string;
+  port: number;
+  title: string | null;
+  path: string;
+  /** A webhook port is `active` only after the opt-in of the operator. */
+  state: "active" | "waiting_opt_in" | "refused";
+  /** The methods of a webhook port, else null. */
+  methods: string[] | null;
+  /** The address of a ui or api port on the sandbox origin, else null. */
+  url: string | null;
+  listening: boolean | null;
 }
 
 export type MachineAction = "stop" | "start" | "restart";
@@ -111,6 +123,20 @@ export const machineStateQuery = (agentId: string) =>
     retry: false,
     refetchInterval: STATE_POLL_MS,
   });
+
+/** The operator turns a webhook port on or off. The body names the
+ * declaration that the operator saw: the app refuses the change (409) when
+ * the agent changed the port since then. */
+export const setPortOptIn = (
+  agentId: string,
+  port: MachinePort,
+  open: boolean,
+) =>
+  request<MachinePort>(
+    "PUT",
+    `${base(agentId)}/ports/${encodeURIComponent(port.name)}/opt-in`,
+    { open, port: port.port, methods: port.methods ?? [], path: port.path },
+  );
 
 export const stepMachine = (agentId: string, action: MachineAction) =>
   request<{ action: MachineAction }>("POST", `${base(agentId)}/state`, {
