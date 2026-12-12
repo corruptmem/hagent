@@ -1,15 +1,14 @@
 ---
 id: TASK-219
 title: Delete the pipeline history of a deleted agent
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 08:51'
-updated_date: '2026-12-09 12:32'
+updated_date: '2026-12-12 09:27'
 labels:
   - app
   - storage
-  - observing
 dependencies: []
 priority: high
 ordinal: 281000
@@ -56,4 +55,12 @@ Fix round (review 219): merged main (clean). S1: the turn query of a live agent 
 2026-12-09: merged into main (full check passed). Waits for the release; live check: the prune runs, the database size in diagnostics, no repair issue below the threshold.
 
 2026-12-09 12:28 UTC: deployed to the live install as 0.6.0 (VM first at 11:37). After start: migrations applied (code_retention 17 s), HA connected, link connected, /api/agents answers at once, HA host I/O pressure back under 2% within 3 minutes. Live check continues (observing).
+
+2026-12-12 09:26 UTC live check: GET api/diagnostics database: file 2.56 GB (12 GB on 2026-12-09), WAL 44 MB, free 0, large false (warning 4096 MB), so no repair issue.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Deleting an agent prunes its pipeline turns, tool calls, compactions and history in the background; live pipeline turns have an age and per-agent cap; diagnostics show the database size and the integration raises a repair issue above database_warning_mb. Live after the 0.6.0 deploy: the database went from 12 GB to 2.56 GB; no repair issue.
+<!-- SECTION:FINAL_SUMMARY:END -->

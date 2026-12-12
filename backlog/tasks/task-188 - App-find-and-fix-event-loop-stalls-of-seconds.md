@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-09 12:31'
+updated_date: '2026-12-12 09:27'
 labels:
   - performance
   - app
@@ -62,4 +62,6 @@ Other blocking calls (search 2026-12-09): skills/fetch.py measured the clone siz
 2026-12-09: fix merged into main (WriteBehindJobStore; full check 5408 passed). Waits for a release to the VM and then the live install, and a live check (no scheduler stall in diagnostics over a day).
 
 2026-12-09 12:28 UTC: deployed to the live install as 0.6.0 (VM first at 11:37). After start: migrations applied (code_retention 17 s), HA connected, link connected, /api/agents answers at once, HA host I/O pressure back under 2% within 3 minutes. Live check continues (observing).
+
+2026-12-12 09:26 UTC live check (0.6.0, up about 41 h): 1 stall, 2026-12-12 04:22:58 UTC, 2.89 s, starved (GIL), stack: ha/client.py _read (async for frame in ws) -> json.loads of one HA websocket frame. Max lag otherwise small (recent max 5.5 ms). So the scheduler stalls are gone, and the one long stall is a large HA frame parse on the loop. AC3 not met yet (one stall above 2 s in 41 h). Next: parse large HA frames off the loop or bound the frame (find which HA call returned it: 04:22 UTC; the Heating Agent ran a long turn then).
 <!-- SECTION:NOTES:END -->

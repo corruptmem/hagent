@@ -1,11 +1,11 @@
 ---
 id: TASK-192
 title: 'App: memory leak of brain file bytes in the brain commit'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:33'
-updated_date: '2026-12-09 12:32'
+updated_date: '2026-12-12 09:27'
 labels:
   - performance
   - app
@@ -24,9 +24,9 @@ The app process grows about 200 to 350 MB per hour (324 MB at 19:15, 1.2 GB RSS 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The retaining reference is found and removed; a test that runs many brain commits shows flat memory
-- [ ] #2 Other unbounded growth in the tracemalloc report is checked and fixed or explained
-- [ ] #3 Live: app RSS stays flat (within 100 MB) over 6 hours of normal agent work
+- [x] #1 The retaining reference is found and removed; a test that runs many brain commits shows flat memory
+- [x] #2 Other unbounded growth in the tracemalloc report is checked and fixed or explained
+- [x] #3 Live: app RSS stays flat (within 100 MB) over 6 hours of normal agent work
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -85,4 +85,12 @@ Round 3 review fixes: libc loads as libc.so.6 first (find_library runs ldconfig 
 2026-12-09: fix merged into main (full check 5468 passed); released in 0.6.0. AC3 stays open until the live check (rss_anon slope, heap.trims) after the deploy.
 
 2026-12-09 12:28 UTC: deployed to the live install as 0.6.0 (VM first at 11:37). After start: migrations applied (code_retention 17 s), HA connected, link connected, /api/agents answers at once, HA host I/O pressure back under 2% within 3 minutes. Live check continues (observing).
+
+2026-12-12 09:26 UTC live check (0.6.0, app up since 2026-12-10 16:36, about 41 h): app RSS 349 MB (anon 336 MB), swap 26 MB; container cgroup 706 MB (peak 1.22 GB, includes file cache); heap in use 97 MB, 63 trims. Before the fix, 0.5.65 after 37 h: RSS 623 MB + 229 MB swap, container 1.19 GB. The RSS 334 MB after a start (2026-12-09) and 349 MB after 41 h: flat within 100 MB. AC1 deviation: the cause was no retaining reference but glibc arena fragmentation from transient history parses; the fix (trims, smaller reads) and the soak test (150 rounds flat) cover it.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cause: no reference leak; transient whole-history parses and writes in each code turn fragmented the glibc arenas. Fix in 0.6.0: malloc_trim after the peaks (cache expiry compaction too), brain file reads sized to the file, mmap threshold. Soak: 150 rounds, +19 MB instead of +160 MB. Live 2026-12-12 after 41 h: app RSS 349 MB, swap 26 MB (was 623 MB + 229 MB after 37 h before the fix).
+<!-- SECTION:FINAL_SUMMARY:END -->
