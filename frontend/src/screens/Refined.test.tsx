@@ -9,7 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Pin } from "../api/pins";
 import type { Conversation, TranscriptTurn } from "../api/transcript";
 import type { Agent } from "../api/types";
-import { AGENT_ID, fakeApi, makeAgent, type Call } from "../test/fakeApi";
+import {
+  AGENT_ID,
+  fakeApi,
+  makeAgent,
+  MODEL_CATALOGUE,
+  type Call,
+} from "../test/fakeApi";
 import { renderApp } from "../test/render";
 import { THEME_KEY } from "../theme/haTheme";
 import { chatTime } from "./inspect/format";
@@ -732,6 +738,53 @@ describe("model picker", () => {
     expect(
       JSON.parse(window.localStorage.getItem(`hagent.model.${AGENT_ID}`) ?? ""),
     ).toMatchObject({ model: "gpt-6.2-sol", reasoning_effort: "high" });
+  });
+
+  it("shows a model with no key as not usable and keeps a chosen one (TASK-229)", async () => {
+    window.localStorage.setItem(
+      `hagent.model.${AGENT_ID}`,
+      JSON.stringify({ provider: "openai", model: "gpt-6.2-sol" }),
+    );
+    const sol = MODEL_CATALOGUE.models[0];
+    if (!sol) throw new Error("no model");
+    const catalogue = {
+      ...MODEL_CATALOGUE,
+      total: 3,
+      models: [
+        { ...sol, has_key: false },
+        { ...sol, model: "gpt-6-mars", has_key: false, note: null },
+        { ...sol, model: "gpt-6-venus", has_key: true, note: null },
+      ],
+    };
+    const { calls } = chatApi({
+      extra: (call) =>
+        call.method === "GET" && call.path.startsWith("/api/models/catalogue?")
+          ? { status: 200, body: catalogue }
+          : undefined,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const chip = await screen.findByRole("button", { name: /Model:/ });
+    await userEvent.click(chip);
+    const list = await screen.findByRole("list", { name: "Models" });
+    const mars = await within(list).findByRole("button", {
+      name: /gpt-6-mars/,
+    });
+    expect(mars).toBeDisabled();
+    expect(mars).toHaveTextContent("No key · openai");
+    // The current choice stays visible, marked, and is not picked again.
+    const chosen = within(list).getByRole("button", { name: /gpt-6.2-sol/ });
+    expect(chosen).toBeDisabled();
+    expect(chosen).toHaveAttribute("aria-pressed", "true");
+    expect(chosen).toHaveTextContent("No key");
+    // A model with a key comes first; the chosen model keeps its place.
+    expect(
+      within(list)
+        .getAllByRole("button")
+        .map((b) => b.querySelector(".menu-item-name")?.textContent),
+    ).toEqual(["gpt-6.2-sol", "gpt-6-venus", "gpt-6-mars"]);
+    await userEvent.click(mars);
+    expect(chip).toHaveTextContent("gpt-6.2-sol");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
   it("shows the chat model of the runtime, not the definition seed", async () => {

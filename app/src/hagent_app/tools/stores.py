@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 if TYPE_CHECKING:
+    from hagent_app.providers.catalogue import CatalogueSort
     from hagent_app.providers.usage import UsageWindow
     from hagent_app.tools.base import ShadowEntry, ToolContext
 
@@ -362,9 +363,11 @@ class ModelCaller(Protocol):
         limit: int,
         usage: UsageWindow = "7d",
         purpose: str | None = None,
+        sort: CatalogueSort | None = None,
     ) -> dict[str, Any]:
         """The catalogue models that match (``catalogue_listing``), with the
-        measured use of each model in the window ``usage`` (TASK-222)."""
+        measured use of each model in the window ``usage`` (TASK-222), in
+        the order ``sort`` (TASK-226)."""
         ...
 
     def model_known(

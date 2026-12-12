@@ -139,6 +139,7 @@ class LlmListModels(_Args):
     limit: int | None = None
     usage: str | None = None
     purpose: str | None = None
+    sort: str | None = None
 
 
 class OperatorAsk(_Args):

@@ -454,3 +454,105 @@ async def test_a_store_error_does_not_stop_the_refresh(
         assert await refresher.refresh_safely() is False
     assert catalogue.error == "OperationalError: database is locked"
     assert catalogue.error_at is not None
+
+
+# ------------------------------------------------- sort and key (TASK-226/229)
+
+
+def _priced(prompt: str, completion: str) -> dict[str, str]:
+    return {"prompt": prompt, "completion": completion}
+
+
+async def _sort_env(providers_env: StartEnv) -> ProvidersEnv:
+    """Four OpenRouter models in this catalogue order: ``a`` costs most,
+    ``b`` and ``d`` cost the same, ``c`` has no price."""
+    env = await providers_env()
+    providers = env.component
+    providers.meter.prices.set_openrouter(
+        {
+            "sortvendor/a": _priced("0.00001", "0.00003"),
+            "sortvendor/b": _priced("0.000001", "0.000002"),
+            "sortvendor/c": {"prompt": "-1"},
+            "sortvendor/d": _priced("0.000002", "0.000001"),
+        },
+        "v",
+    )
+    facts = ListFacts(context_length=1000, reasoning=False, first_seen=None)
+    providers.catalogue.set_openrouter(
+        {f"sortvendor/{m}": facts for m in ("a", "b", "c", "d")}
+    )
+    return env
+
+
+def _ids(data: dict[str, Any]) -> list[str]:
+    return [m["model"].removeprefix("sortvendor/") for m in data["models"]]
+
+
+async def test_catalogue_sort(
+    providers_env: StartEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-226: no sort keeps the catalogue order. ``price`` sorts by input
+    plus output rate, no price last. ``tier`` sorts light, standard, heavy,
+    no tier last. Ties keep the catalogue order. The sort runs before the
+    limit."""
+    env = await _sort_env(providers_env)
+    providers = env.component
+    api = CatalogueApi(providers)
+    plain = await _get(api, "?q=sortvendor/")
+    order = _ids(plain)
+    assert sorted(order) == ["a", "b", "c", "d"]
+    assert order == _ids(await _get(api, "?q=sortvendor/&sort="))
+    # b and d cost the same (3 USD per million): the catalogue order stays.
+    ties = [m for m in order if m in {"b", "d"}]
+    assert _ids(await _get(api, "?q=sortvendor/&sort=price")) == [*ties, "a", "c"]
+    # The sort runs before the limit: the cheapest model comes first.
+    cheapest = await _get(api, "?q=sortvendor/&sort=price&limit=1")
+    assert _ids(cheapest) == ties[:1]
+    assert cheapest["total"] == 4
+
+    tiers = {"sortvendor/a": "light", "sortvendor/c": "heavy", "sortvendor/d": "light"}
+
+    def label(provider: str, model: str) -> dict[str, str | None]:
+        return {"tier": tiers.get(model), "note": None}
+
+    monkeypatch.setattr(providers, "model_label", label)
+    lights = [m for m in order if m in {"a", "d"}]
+    assert _ids(await _get(api, "?q=sortvendor/&sort=tier")) == [*lights, "c", "b"]
+    tiered = await _get(api, "?q=sortvendor/&sort=tier&limit=2")
+    assert _ids(tiered) == lights
+    for bad in ("?sort=name", "?sort=PRICE", "?sort=price,tier"):
+        with pytest.raises(ApiError) as err:
+            await _get(api, bad)
+        assert err.value.code == "invalid_query"
+
+
+async def test_catalogue_says_whether_the_provider_has_a_key(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-229: ``has_key`` is true when a key is set for the provider of
+    the model. The key value never appears in the answer."""
+    for name in (
+        "HAGENT_OPENAI_API_KEY",
+        "HAGENT_OPENROUTER_API_KEY",
+        "HAGENT_ANTHROPIC_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    secret = "sk-or-unique-test-key-229"
+    env = await ProvidersEnv.start(
+        tmp_path / "env",
+        None,
+        {"openai_api_key": "", "openrouter_api_key": secret},
+    )
+    try:
+        api = CatalogueApi(env.component)
+        response = await api.index(make_mocked_request("GET", "/api/models/catalogue"))
+        assert secret not in (response.text or "")
+        data = json.loads(response.text or "{}")
+        by_provider: dict[str, set[bool]] = {}
+        for m in data["models"]:
+            by_provider.setdefault(m["provider"], set()).add(m["has_key"])
+        assert by_provider["openrouter"] == {True}
+        assert by_provider["openai"] == {False}
+        assert by_provider["anthropic"] == {False}
+    finally:
+        await env.close()

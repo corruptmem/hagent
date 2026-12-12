@@ -17,6 +17,8 @@ import { machineChatKeys } from "../../api/machineChat";
 import { agentQuery, keys, modelCatalogueQuery } from "../../api/queries";
 import { PROVIDERS, type Agent, type CatalogueModel } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
+import { noKey, usableFirst } from "../../components/modelKey";
+import { StatusChip } from "../../components/ui";
 
 /** The most models that the list shows at one time. */
 const SHOWN = 30;
@@ -55,7 +57,9 @@ function ChatModelPanel({
   const catalogues = useQueries({
     queries: PROVIDERS.map((p) => ({
       ...modelCatalogueQuery(p),
-      enabled: open,
+      // The catalogue of the current provider also gives the key state of
+      // the current model (TASK-229).
+      enabled: open || p === chat.provider,
     })),
   });
   const seen = new Set<string>();
@@ -100,14 +104,21 @@ function ChatModelPanel({
   });
   const loading = open && catalogues.some((c) => c.isPending);
   const q = query.trim().toLowerCase();
-  const found = models
-    .filter(
+  const isCurrent = (m: CatalogueModel) =>
+    m.provider === chat.provider && m.model === chat.model;
+  const found = usableFirst(
+    models.filter(
       (m) =>
         !q ||
         m.model.toLowerCase().includes(q) ||
         (m.name ?? "").toLowerCase().includes(q),
-    )
-    .slice(0, SHOWN);
+    ),
+    isCurrent,
+  ).slice(0, SHOWN);
+  // The current model with no key: a run of the agent fails (TASK-229).
+  const currentNoKey = catalogues
+    .flatMap((c) => c.data?.models ?? [])
+    .some((m) => isCurrent(m) && noKey(m));
 
   return (
     <div className="panel machine-model" data-path="models.chat">
@@ -116,6 +127,13 @@ function ChatModelPanel({
         <code>
           {chat.provider} / {chat.model}
         </code>{" "}
+        {currentNoKey ? (
+          <>
+            <StatusChip tone="warning" title="No API key for this provider">
+              No key
+            </StatusChip>{" "}
+          </>
+        ) : null}
         <button
           type="button"
           aria-expanded={open}
@@ -146,16 +164,24 @@ function ChatModelPanel({
           {loading ? <p className="meta">Loading models…</p> : null}
           <ul className="model-list" aria-label="Models">
             {found.map((m) => {
-              const current =
-                m.provider === chat.provider && m.model === chat.model;
+              const current = isCurrent(m);
+              const missing = noKey(m);
               return (
                 <li key={`${m.provider}/${m.model}`}>
                   <button
                     type="button"
-                    className="menu-item model-row"
+                    className={
+                      missing
+                        ? "menu-item model-row no-key"
+                        : "menu-item model-row"
+                    }
                     aria-pressed={current}
-                    disabled={current || save.isPending}
-                    title={m.note ?? undefined}
+                    disabled={current || missing || save.isPending}
+                    title={
+                      missing
+                        ? "No API key for this provider"
+                        : (m.note ?? undefined)
+                    }
                     onClick={() => {
                       save.mutate(m);
                     }}
@@ -163,6 +189,7 @@ function ChatModelPanel({
                     <span className="menu-item-main">
                       <span className="menu-item-name">{m.model}</span>
                       <span className="menu-item-sub">
+                        {missing ? "No key · " : ""}
                         {m.provider}
                         {m.tier ? ` · ${m.tier}` : ""}
                       </span>

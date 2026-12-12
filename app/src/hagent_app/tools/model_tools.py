@@ -333,6 +333,8 @@ class ListModelsArgs(Args):
     purpose: Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}$")] | None = (
         None
     )
+    # TASK-226: the order of the list. Without it, the catalogue order.
+    sort: Literal["price", "tier"] | None = None
 
 
 class SelfListModels(Tool):
@@ -341,18 +343,17 @@ class SelfListModels(Tool):
     name = "self.list_models"
     group = "self"
     description = (
-        "List the chat models that the app knows: provider, model ID, "
-        "context window, prices "
-        "(USD per million tokens, or null), 'price_known' (false: a call "
-        "usually fails), reasoning efforts, 'allowed' (false: the setting "
-        "allowed_models refuses it), the operator 'tier' (light, standard, "
-        "heavy) and 'note', and 'usage': the measured use by all agents for "
-        "each purpose (job) in the window of the argument usage (7d, 30d or "
-        "none): calls, error rate and classes, time to first token, decode "
-        f"rate and USD per call, null below {MIN_SAMPLES} samples. Compare "
-        "models only for the same purpose. Filters: provider, text (ID or "
+        "List the chat models the app knows: provider, model ID, context "
+        "window, prices (USD/M tokens, or null), 'price_known' (false: a "
+        "call usually fails), 'has_key' (false: no API key), reasoning "
+        "efforts, 'allowed' (false: not in allowed_models), operator 'tier' "
+        "and 'note', and 'usage' of all agents per purpose in the window "
+        "usage (7d, 30d or none): calls, errors, time to first token, "
+        f"decode rate, USD per call, null below {MIN_SAMPLES} samples. "
+        "Compare models per purpose only. Filters: provider, text (ID or "
         f"name), reasoning, purpose, limit (1 to {MAX_LIST_LIMIT}, default "
-        f"{DEFAULT_LIST_LIMIT}). Read only, no cost."
+        f"{DEFAULT_LIST_LIMIT}). Sort: price (input+output rate, cheapest "
+        "first) or tier (light first). Read only, no cost."
     )
     args_model = ListModelsArgs
 
@@ -372,6 +373,7 @@ class SelfListModels(Tool):
                 limit=args.limit,
                 usage=args.usage,
                 purpose=args.purpose,
+                sort=args.sort,
             )
         except ModelCallError as err:
             raise StoreError(err.code, err.message) from err

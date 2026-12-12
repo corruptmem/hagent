@@ -4887,7 +4887,7 @@ invocation.
 | `self.change_pipeline` | `changes` (1 to 20), `reason` | `{"version", "changed", "results"}`. Each change is `{"op": "add", "spec", "position"?}`, `{"op": "edit", "handler_id", "spec"}`, `{"op": "set_state", "handler_id", "state"}` (`active`, `shadow` or `off`), `{"op": "remove", "handler_id"}` or `{"op": "reorder", "handler_ids"}`. A spec passes the checks of `self.create`. All changes apply as one version with the author `agent`, or none applies. Errors before the store: `not_owner`, `tool_off`, `unknown_tool`, `skill_not_found`, `model_unknown` (the model of a model or decision handler that the app does not know; also for `self.create` and `self.update`) and the rule spec errors. The app also checks the model of a handler at each run (`model_unknown`, `model_not_allowed`). Errors of the store: `invalid_order`, `invalid_state`, `too_many_shadow_rules`. |
 | `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Errors before any model call: `model_unknown` (the app does not know the model; `self.list_models` lists the known models) and `model_not_allowed` (the setting `allowed_models` does not allow it). The call counts towards the agent budget (purpose `ask`) and towards `guardrails.max_model_calls` of the invocation: error `guardrail` (`model_call_limit: ...`). A model with no known price fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set. |
 | `self.decide` | `model` (optional decision model), `values` (a JSON object, at most 20,000 characters), `questions` (1 to 50, as in a decision action) | `{"model", "answers"}`. Each answer has the form of `answers` in a decision rule. Without `model`, the pipeline decision model applies. Errors before any call: `no_decision_model`, `model_unknown`, `model_not_allowed`, and `guardrail` as for `self.ask_model`. |
-| `self.list_models` | `provider` (optional: `openai`, `openrouter` or `anthropic`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50), `usage` (`none`, `7d` or `30d`, default `7d`: the window of the measured use, TASK-222), `purpose` (optional: only the figures of this meter purpose) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `price_known` (`false`: a call fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set), `reasoning`, `reasoning_efforts`, `first_seen`, `sources`, `allowed`, `tier` and `note` (the operator label, setting `model_labels`) and `usage` (the measured use of the model, see "Measured use of a model"). The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
+| `self.list_models` | `provider` (optional: `openai`, `openrouter` or `anthropic`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50), `usage` (`none`, `7d` or `30d`, default `7d`: the window of the measured use, TASK-222), `purpose` (optional: only the figures of this meter purpose), `sort` (optional: `price` or `tier`, as the query parameter `sort` of "List the catalogue", TASK-226) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `price_known` (`false`: a call fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set), `reasoning`, `reasoning_efforts`, `first_seen`, `sources`, `allowed`, `tier` and `note` (the operator label, setting `model_labels`), `has_key` (`false`: no API key is set for the provider, so a call fails; TASK-229) and `usage` (the measured use of the model, see "Measured use of a model"). The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
 
 ### Sub-agent tools
 
@@ -6838,6 +6838,7 @@ The catalogue fills two gaps:
       "allowed": true,
       "tier": "standard",
       "note": "good at code review",
+      "has_key": true,
       "usage": {
         "window_days": 7,
         "by_purpose": [
@@ -6880,6 +6881,7 @@ Query parameters, each optional:
 | `limit` | At most this many models, 1 to 5000. `total` counts the matches before the limit. |
 | `usage` | `7d` (the default) or `30d`: the window of the `usage` block. `none`: no `usage` field (TASK-222). |
 | `purpose` | Only the figures of this meter purpose, for example `code_sub_agent`. Lowercase letters, digits and `_`, at most 64 characters. |
+| `sort` | The order of the models (TASK-226). `price`: the input rate plus the output rate (USD per million tokens), lowest first. A model with no input or no output rate comes last. `tier`: the operator tier (setting `model_labels`): `light`, `standard`, `heavy`, then the models with no tier. Models with the same sort value keep the catalogue order. The app sorts all matches, then applies `limit`. Without `sort`, the catalogue order stays. |
 
 - `sources.genai_prices.snapshot` is the time of the genai-prices data.
 - `sources.openrouter.refreshed_at` is the time of the last good fetch of
@@ -6906,6 +6908,13 @@ Query parameters, each optional:
   `model_labels`, TASK-223), each `null` when not set.
 - `usage` is the measured use of the model (see "Measured use of a
   model"), or `null` when the window has no call of the model.
+- `has_key` is `true` when an API key is set for the provider of the
+  model (TASK-229). A key is "set" when the settings or the options hold
+  a key for the provider. The app does not call the provider to test the
+  key, so a wrong or expired key still gives `true`. With `false`, each
+  call to the model fails. The answer never holds the key value. The chat
+  model picker and the chat model panel of a machine agent show such a
+  model as "No key" and do not let the operator pick it.
 
 A bad query parameter returns 400 `invalid_query`.
 

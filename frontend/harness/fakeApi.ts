@@ -96,6 +96,7 @@ const notFound = (what: string): Reply => ({
 });
 
 // The model catalogue of the model picker: two models of OpenRouter.
+// FAULT is defined below; the function runs only after the module loads.
 function catalogueOf(provider: string | null) {
   const model = (id: string, name: string, input: number) => ({
     provider: "openrouter",
@@ -114,6 +115,9 @@ function catalogueOf(provider: string | null) {
     first_seen: null,
     sources: ["openrouter"],
     allowed: true,
+    // `?fault=no-key` (TASK-229): the provider of the mini model has no
+    // API key, so the pickers show it as "No key".
+    has_key: !(FAULT === "no-key" && id === "vendor/model-mini"),
   });
   const models =
     provider === "openrouter"
