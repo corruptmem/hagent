@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-12 00:31'
+updated_date: '2026-12-12 01:23'
 labels:
   - machine
 dependencies:
@@ -34,6 +34,8 @@ The design audit of 2026-12-11 (part B), board MachineAgentCode. A decided appro
 3. Migration: column undos on machine_requests.
 4. UI: result line with Undo on a decided card; fake API route; screenshots.
 5. Tests, docs/api.md, design-machine.md (5.10, new build notes), changes fragment.
+
+Fix round (review 210.42): B1 compare service and entity pairs with the rules of check_service_call. I1 keep the parts that a later grant needs, and a guard rule in the check. m3 order later grants by decision version. m1 the undo body names the decision version. m2 rollback sentence. I2 pure tests of undo.plan, a property test, and a mutation check.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -47,4 +49,6 @@ Built the undo on branch machine-undo (commits 755ad752 and the fix after it).
 - Migration 20261212001415 rebuilds machine_requests: the state revoked and the column undos.
 - Card: Undo in the result line, and a line with what the last undo took back and kept. Screenshots in the briefs folder.
 - Open for the lead: no inbox item when a request opens again; when the level stays, the parts that the rise opened stay controllable.
+
+Fix round after the review (report briefs/review-210.42-report.md). B1: the check compares each pair of a service and an entity by the rules of check_service_call, with the read path and READ_ALLOWLIST. Without a registry snapshot the undo fails with ha_unavailable. I1: each entity that a later grant names keeps its read and control access. The undo keeps the entity, domain or level part and names the grant. m1: the undo body has decision_version; 409 when the decision changed. m2: rollback sentence in changes/TASK-210.42.md. m3: later grants by decision version; a grant without a version counts as later. Tests: test_machine_undo_plan.py (pure cases and a property test against check_service_call, 120 seeds, about 2 s) and new end-to-end tests. 26 mutations, each one fails a test. The task stays In Progress.
 <!-- SECTION:NOTES:END -->

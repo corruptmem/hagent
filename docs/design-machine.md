@@ -4982,6 +4982,24 @@ option for each one:
   board. A denial after its expiry has no Undo. A card with an undo shows
   what the last undo took back and kept. The app decides what to take
   back. The card only shows the result.
+- **Services by pairs (review B1).** At `read`, `READ_ALLOWLIST` permits a
+  data-only service on each read entity, and a services list does not limit
+  it. At `control`, the list limits the read path too. So a level that goes
+  back to `read` can open such a service on an input that a later grant
+  added. The check compares each pair of a service and an entity by the
+  rules of `check_service_call`. It needs the registry snapshot for the
+  response-only flag of each service, so without it the undo fails with
+  `ha_unavailable`.
+- **Later grants by entity (review I1).** A later grant can rest on a part
+  of this grant: a domain of this grant covers the entity of the later
+  grant. So the undo keeps each part that an entity of a later grant
+  needs, and the check refuses a result that takes such an entity away.
+- **The order of grants (review m3).** The definition version orders the
+  grants, not the time of the decision. A grant without a version counts as
+  later; to keep its parts is safe.
+- **The decision version (review m1).** The body names the version of the
+  decision. An undo from an old tab then cannot undo a newer decision. A
+  denial has no version, so two denials of one request look the same.
 
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 
