@@ -373,8 +373,10 @@ async def test_a_link_cut_in_deliver_reaches_no_port(
     else:
         real_ready = a2a._ready
 
-        async def ready(*args: Any) -> None:
-            await real_ready(*args)
+        async def ready(
+            receiver_id: str, socket: str, port: int, sender: Agent
+        ) -> None:
+            await real_ready(receiver_id, socket, port, sender)
             await cut()
 
         a2a._ready = ready  # type: ignore[method-assign]
@@ -382,3 +384,24 @@ async def test_a_link_cut_in_deliver_reaches_no_port(
     assert (row["status"], row["error_code"]) == ("error", "peer_not_accepted"), row
     assert slow_port.sends == []
     assert (await env.db(_ITEMS, receiver.id))[0][0] == 0
+
+
+async def test_a_link_cut_before_the_start_starts_no_machine(env: Env) -> None:
+    """deliver checks both lists before the start of the machine, so a
+    refused message costs no start."""
+    sender, receiver, service = await _code_pair(env, port=_free_port())
+    a2a = env.machine.a2a
+    assert a2a is not None
+    a2a.port_seconds = 0.3
+    started = _count_starts(env)
+    real_has = a2a.has_port
+
+    async def has_port(agent: Agent) -> bool:
+        found = await real_has(agent)
+        await _peers(env, receiver, accept_from=[])
+        return found
+
+    a2a.has_port = has_port  # type: ignore[method-assign]
+    row = await _send_and_end(env, service, sender, receiver)
+    assert row["error_code"] == "peer_not_accepted", row
+    assert started == []

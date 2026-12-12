@@ -1074,6 +1074,10 @@ Rules:
   agent to a machine agent arrives as an A2A `SendMessage` on its `a2a`
   port, or as an inbox item of the kind `peer` when it has no `a2a` port
   (section 7.1). TASK-210.44 built the path on the port (section 18.16).
+  When the operator stopped the machine, the message is an inbox item at
+  once: the app does not start the machine and does not call the port. The
+  item waits until the operator starts the machine. The messages of one
+  sender to one receiver reach the port in their order, one at a time.
 - **Budget.** The receiver pays for its own work from its own budget.
 - **Agent card.** The channel rewrites each URL in the card
   (`supportedInterfaces[].url`) to
@@ -5179,7 +5183,10 @@ switch. The routes are in `docs/api.md`, "Subscriptions of a machine agent".
   TASK-210.44, the panel shows them in two more lists, as status rows with no
   switch. "Peer messages" has one row for each agent in `peers.accept_from`:
   its name, how a message arrives (A2A on the `a2a` port, or an inbox item),
-  the last message and the messages of the last 24 hours. A row of an agent
+  the last message and the messages of the last 24 hours. Both cover only the
+  last 24 hours: a row with no message in that time shows "none in 24 h".
+  Two grouped queries, bound to the window, read the counts of all peers, and
+  one reads the calls of all webhook ports. A row of an agent
   that cannot send now says why: the sender does not list this agent in
   `peers.send_to`, an agent is off, the sender no longer exists, or the peer
   tools of a code or pipeline sender are off. The count is the count of the
@@ -5418,20 +5425,28 @@ pipeline agent sends a peer message with its `peer` tools. The path:
 2. The router puts the peer invocation in the lane of the receiver. When the
    invocation starts, the router checks the link again.
 3. The machine harness asks for the `a2a` port of the receiver. With no port,
-   the message is an inbox item of the kind `peer`, as before.
-4. With a port, the harness frees the lane and calls `A2a.deliver`. It checks
-   the sender and the link again, and starts the machine only as a send does
-   (`_ready`: after the checks, wait at most 60 s for the port).
-5. The port gets `POST /message:send` with `Hagent-Sender: <sender ID>`. The
+   the message is an inbox item of the kind `peer`, as before. When the
+   operator stopped the machine (`held`), the message is an inbox item too,
+   at once: no start and no call to the port.
+4. With a port, the harness calls `A2a.deliver`. The message takes its place
+   behind the earlier messages of the same sender to the same receiver. Then
+   `deliver` frees the lane, so a wait never holds the lane, and waits for
+   its turn. So the messages of one sender reach the port in their order, one
+   at a time. The messages of other senders do not wait.
+5. `deliver` reads both agents again and checks the sender and both peer
+   lists. Then it starts the machine only as a send does (`_ready`: wait at
+   most 60 s for the port). After the start it checks both lists again: the
+   start can take 60 s, and the link must still hold at the send.
+6. The port gets `POST /message:send` with `Hagent-Sender: <sender ID>`. The
    body is a `SendMessageRequest`: `messageId` is the invocation ID, `role`
    is `ROLE_USER`, one text part, `metadata["hagent.sender"]` with the ID and
    the name of the sender, and `configuration.returnImmediately: true`. So
    the app does not wait for the turn of the receiver.
-6. A 2xx answer ends the invocation with `ok` and the path `machine`. The
+7. A 2xx answer ends the invocation with `ok` and the path `machine`. The
    result keeps only the ID and the state of the task of the receiver:
    `{"a2a": {"id": ..., "state": ...}}`. The machine is not trusted, so the
    app keeps no other part of the answer.
-7. A port that does not answer ends the invocation with `machine_busy`.
+8. A port that does not answer ends the invocation with `machine_busy`.
    Another status ends it with `upstream_error`. The message then does not go
    to the inbox, so that it never arrives two times.
 
@@ -5443,12 +5458,20 @@ Rules:
 - The record of the call (`machine_port_calls`, kind `a2a`) has `counted = 0`.
   The invocation row already counts for the hourly limit of the pair, so the
   record does not count again.
+- An answer over 1 MiB, or a status that is not 2xx, gives
+  `upstream_error`. The task ID is cut to 200 characters and the state to 64.
 - Tests: `test_machine_peer_port.py`. The send reaches the port with the
   header and the metadata, and makes no inbox item. A receiver with no port
-  gets an inbox item. A message that the peer lists or the hourly limit refuse
-  reaches no port and no inbox, starts no machine and makes no record. A link
-  cut while the message waits reaches no port. A port that does not answer
-  gives `machine_busy` and no inbox item.
+  gets an inbox item, and so does a machine that the operator stopped, with
+  no start. A message that the peer lists or the hourly limit refuse reaches
+  no port and no inbox, starts no machine and makes no record. A link cut
+  while the message waits, before the start of the machine or during it,
+  reaches no port, and a cut before the start starts no machine. A port that
+  does not answer gives `machine_busy` and no inbox item, after one start. A
+  500 answer and an answer over 1 MiB give `upstream_error`. Long fields are
+  cut. A slow port does not hold the lane for another sender, and the
+  messages of one sender keep their order. Each of these rules fails a test
+  when a mutation removes it (fix round of the TASK-210.44 review).
 
 **Items closed with no build (TASK-210.44).**
 

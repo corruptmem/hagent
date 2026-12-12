@@ -4636,16 +4636,19 @@ oldest first (`items`), and the peer and webhook rows:
   agent in `peers.send_to`), `peer_not_found`, `peer_sub_agent`, `peer_off`
   (the sender or this agent is off) or `tool_off` (the core of a code or
   pipeline sender turns off the peer tool group). `last_at` and `count_24h`
-  count the messages of the sender as the hourly limit of the pair counts
-  them: the peer invocations and the A2A sends of a machine sender to the
-  `a2a` port.
+  count the messages of the sender in the last 24 hours, as the hourly limit
+  of the pair counts them: the peer invocations and the A2A sends of a machine
+  sender to the `a2a` port. `last_at` is `null` when no message came in the
+  last 24 hours, also when an older one exists.
 - `peer_delivery` says how a peer message arrives: `a2a` (A2A `SendMessage`
   on the `a2a` port of the agent) or `inbox` (an inbox item of the kind
-  `peer`). Design-machine section 5.5 gives the rules.
+  `peer`). A machine that the operator stopped gets an inbox item, also with
+  an `a2a` port. Design-machine section 5.5 gives the rules.
 - `webhooks` has one row for each port of the mode `webhook`. `state` is
   `active`, `waiting_opt_in` or `refused` (design-machine section 5.6).
-  `last_at` and `count_24h` count the webhook calls that the app forwarded. A
-  refused call has no record, so it does not count. The opt-in switch is on
+  `last_at` and `count_24h` count the webhook calls that the app forwarded in
+  the last 24 hours (`last_at` is `null` when there was none). A refused call
+  has no record, so it does not count. The opt-in switch is on
   the /status panel (`PUT api/agents/{id}/machine/ports/{name}/opt-in`).
 
 `PUT api/agents/{id}/machine/subscriptions/{item_id}/enabled` pauses a trigger
