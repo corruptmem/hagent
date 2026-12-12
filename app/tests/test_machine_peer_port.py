@@ -340,7 +340,15 @@ async def test_a_held_machine_gets_an_inbox_item_at_once(
 
     a2a._parts = dataclasses.replace(a2a._parts, held=held)
     sent = await service.send(sender, receiver.id, "wait", None)
-    (item,) = [i for i in await env.read(receiver.id, wait=25) if i["kind"] == "peer"]
+    # A long poll returns at the first item of any kind. Under load another
+    # item can come first, so read until the peer item is there.
+    peers: list[dict[str, Any]] = []
+    async with asyncio.timeout(25):
+        while not peers:
+            peers = [
+                i for i in await env.read(receiver.id, wait=5) if i["kind"] == "peer"
+            ]
+    (item,) = peers
     assert item["invocation_id"] == sent["invocation_id"]
     assert slow_port.sends == []
     assert started == []
