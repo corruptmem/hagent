@@ -71,6 +71,8 @@ It covers:
   program on port 3128 does not stop the machine. Incus tells the networks of
   the host. The test needs no internet: the resolver is a fake, and each
   connection goes to a local server.
+- TASK-210.40: a listed name that resolves into a refused network of the
+  setting gets 403, and a change of the setting closes an open tunnel.
 - TASK-210.6: a port device with ``bind=host`` forwards a socket in the host
   directory of the machine to the loopback of the machine. Another host user
   cannot reach the socket. Root in the machine cannot delete or replace it,
