@@ -1,11 +1,11 @@
 ---
 id: TASK-237
 title: 'Machine versions: limit the number of versions from definition changes'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-11 06:23'
-updated_date: '2026-12-12 04:49'
+updated_date: '2026-12-12 05:12'
 labels:
   - machine
 dependencies: []
@@ -21,8 +21,8 @@ Each change of the definition of a machine agent makes a version of its machine.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The plan keeps at most a set number of definition_change versions and removes the oldest ones first; a test shows that many changes never stop a new version
-- [ ] #2 When the cap is reached and nothing can go, the UI names the cause
+- [x] #1 The plan keeps at most a set number of definition_change versions and removes the oldest ones first; a test shows that many changes never stop a new version
+- [x] #2 When the cap is reached and nothing can go, the UI names the cause
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,3 +53,9 @@ Fix round after the review (N1, N2, N3, N4, N5):
 - N4/M3: test_the_listing_names_a_full_cap has a case exactly at the cap (cap_full true, save too_large) and one byte below it (the save fits). The mutation >= to > now fails.
 - N5: design 11.1 notes that a save removes versions before its snapshot; a failed snapshot can lose the oldest definition-change version.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The machine setting versions_definition (default 50) caps the definition-change versions; retention removes the oldest first, and the 30-day age rule still applies. A test makes 200 definition-change saves of 120 MiB each at the default settings: each save works, and an agent and a scheduled save fit after them. GET /versions gives disk_kept_bytes and cap_full (computed for an agent save); the versions panel then shows one line: 'Cap full … Delete definition-change or broken versions to make room.' Review fixes: cap_full for agent saves, the line text, tests for each mutation. VM Incus 55 passed (1 x32 skip); full check passed at 99474073; released to the VM, where both test agents report cap_full false.
+<!-- SECTION:FINAL_SUMMARY:END -->

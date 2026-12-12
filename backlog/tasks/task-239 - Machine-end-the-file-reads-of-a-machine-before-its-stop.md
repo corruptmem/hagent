@@ -1,11 +1,11 @@
 ---
 id: TASK-239
 title: 'Machine: end the file reads of a machine before its stop'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-11 12:01'
-updated_date: '2026-12-12 04:49'
+updated_date: '2026-12-12 05:12'
 labels:
   - machine
 dependencies: []
@@ -21,8 +21,8 @@ A stop during a download of the file browser takes 31 s in place of 2 s: the SFT
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A stop or a restart ends the open reads of the file browser of that machine first (test)
-- [ ] #2 On the VM, a stop during a download takes less than 10 s
+- [x] #1 A stop or a restart ends the open reads of the file browser of that machine first (test)
+- [x] #2 On the VM, a stop during a download takes less than 10 s
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,3 +51,9 @@ Fix round after the review (I1, N4):
 - Mutations M6, M7, M11 now fail a test (checked).
 - I2: the lead runs the full Incus file on the VM; this round did not use the VM.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A stop or restart (operator stop and restart, revert, removal, and the restart that loads the seccomp filter) first aborts the open SFTP reads of the file browser of that machine and refuses new reads until the stop ends; a read gets machine_not_running with the state stopping. A stop count per agent also refuses a read whose open finished after a whole stop (review I1). The real Incus test test_a_stop_during_a_download_ends_both asserts a stop below 10 s and passed on the VM (55 passed); a measured run took 1.43 s, against 31 s before. Full check passed at 99474073; released to the VM.
+<!-- SECTION:FINAL_SUMMARY:END -->

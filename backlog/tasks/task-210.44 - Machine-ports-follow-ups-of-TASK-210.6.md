@@ -1,11 +1,11 @@
 ---
 id: TASK-210.44
 title: 'Machine ports: follow-ups of TASK-210.6'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12 03:49'
-updated_date: '2026-12-12 04:54'
+updated_date: '2026-12-12 05:12'
 labels:
   - machine
 dependencies: []
@@ -22,9 +22,9 @@ Parts that TASK-210.6 left out: (1) the /subscriptions panel has no rows for pee
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The /subscriptions panel shows peer messages and webhooks as wake sources
-- [ ] #2 A peer message to a machine agent with an a2a port arrives as SendMessage on the port (test)
-- [ ] #3 Each other item is built or closed with a reason in the notes
+- [x] #1 The /subscriptions panel shows peer messages and webhooks as wake sources
+- [x] #2 A peer message to a machine agent with an a2a port arrives as SendMessage on the port (test)
+- [x] #3 Each other item is built or closed with a reason in the notes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -54,3 +54,9 @@ Parts that TASK-210.6 left out: (1) the /subscriptions panel has no rows for pee
 - M4: no change beyond the I1 tests.
 - No Incus test changed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The /subscriptions panel shows peer messages (each agent of accept_from with its state, last message and 24 h count) and webhooks (each webhook port with its opt-in state and calls), from three grouped queries bound to 24 h. A peer message of a code or pipeline agent to a machine agent with an a2a port goes to the port as A2A SendMessage, with both peer lists checked before the start and again before the send, the hourly pair limit, the trusted Hagent-Sender, a start only as a send does, and the order of each sender kept; a held machine or one with no a2a port gets an inbox item. Closed with reasons (design 18.16): WebSocket upgrades (needs exact Origin, gate for the socket life, frame and idle limits), description in GET /agents (no field; instructions must not go to a peer), the in-memory webhook rate (at most 60 more calls after a restart). Security review: merge, after the fix round (10 new tests; each mutation now fails). Full check passed at 99474073; released to the VM.
+<!-- SECTION:FINAL_SUMMARY:END -->
