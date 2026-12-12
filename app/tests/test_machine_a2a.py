@@ -20,6 +20,7 @@ import aiohttp
 import pytest
 from aiohttp import web
 from hagent_app.agents import Agent, AgentDefinition
+from hagent_app.machine import bodies
 from hagent_app.peers.rules import sender_refusal
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -90,7 +91,7 @@ async def a2a_port() -> AsyncIterator[Port]:
             return web.json_response({"id": "t1"})
         return web.json_response({"error": "no"}, status=404)
 
-    app = web.Application()
+    app = web.Application(client_max_size=16 * 1024 * 1024)
     app.router.add_route("*", "/{tail:.*}", handle)
     runner = web.AppRunner(app)
     await runner.setup()
@@ -598,8 +599,14 @@ async def test_an_a2a_body_follows_the_channel_body_rules(
 async def test_a_large_a2a_body_parses_off_the_event_loop(
     env: Env, a2a_port: Port
 ) -> None:
+    """An accepted body near both limits: about 99,000 values and close to
+    4 MiB. Its parse and its write for the port run off the event loop."""
     sender, receiver = await _pair(env, port=a2a_port.port)
-    raw = b"[" + b",".join([b"[]"] * 1_300_000) + b"]"
+    body = _send(metadata={"values": [0] * 98_900, "text": ""})
+    room = bodies.MAX_COMMAND_BYTES - 48 * 1024 - len(json.dumps(body))
+    body["message"]["metadata"]["text"] = "a" * room
+    raw = json.dumps(body).encode()
+    assert bodies.MAX_COMMAND_BYTES - 64 * 1024 < len(raw) < bodies.MAX_COMMAND_BYTES
     gaps: list[float] = []
     stop = asyncio.Event()
 
@@ -621,7 +628,11 @@ async def test_a_large_a2a_body_parses_off_the_event_loop(
     )
     stop.set()
     await ticker
-    assert (got, _code(found)) == (400, "bad_request")
-    # Before the fix, the parse on the loop gave a gap of 186 ms.
+    assert got == 200, found
+    (request,) = [r for r in a2a_port.requests if r[0] == "POST"]
+    sent = request[2]
+    assert len(sent["message"]["metadata"]["values"]) == 98_900
+    assert len(sent["message"]["metadata"]["text"]) == room
+    # Before the fix of the second review, the parse on the loop of a body of
+    # 1,300,000 values gave a gap of 186 ms.
     assert max(gaps) < 0.1
-    assert a2a_port.requests == []

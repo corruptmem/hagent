@@ -177,6 +177,10 @@ class Hooks:
             return response
         if _from_sandbox(request, parts.origin_ports):
             return _text(403, "a page of a sandbox origin cannot call a webhook")
+        # A webhook is for programs. A navigation of a browser (a link, a
+        # new window) carries no Origin, so a page could call a GET webhook.
+        if request.headers.get("Sec-Fetch-Mode", "").strip().lower() == "navigate":
+            return _text(403, "a browser navigation cannot call a webhook")
         if not self._rate((agent_id, name)):
             response = _text(429, "too many calls")
             response.headers["Retry-After"] = str(int(WINDOW_SECONDS))

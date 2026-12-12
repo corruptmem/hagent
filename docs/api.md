@@ -4569,6 +4569,8 @@ the caller needs an address of `ingress.allowed_addresses`.
   cover the read of the body: a body that does not end in time gets 408.
 - A request whose `Origin` has a port of the sandbox origin range gets 403: a
   page of a `ui` port cannot call a webhook.
+- A request with `Sec-Fetch-Mode: navigate` gets 403: a browser navigation (a
+  link or a new window) cannot call a webhook.
 - The port gets the path and the query, the method, the body and the headers,
   without `Cookie`, the hop-by-hop headers, the `Forwarded` headers, each
   `Hagent-*` or `X-Hagent-*` header and each header whose name has a `_`. `Host` is `127.0.0.1:<port>`.

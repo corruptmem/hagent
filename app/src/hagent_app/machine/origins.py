@@ -132,19 +132,38 @@ toUi({ jsonrpc: "2.0", method: "ui/notifications/sandbox-proxy-ready", params: {
 
 # The body of a request to a ui or api port.
 MAX_PORT_BODY = 8 * 1024 * 1024
+# The time for the whole request body of a ui or api port. Without it, a body
+# of 1 byte each 29 s holds a place in the gate for hours.
+BODY_SECONDS = 60.0
 # The headers of each answer of a ui or api port.
 # ``no-store``: a browser keeps the cache of an origin after the delete of
 # its agent, and a later agent can get the same origin (``_free_port``).
 # The policy of each ui and api answer (TASK-210.6, design-machine
 # sections 8 and 9). The machine has no network: one click on a ui link must
 # not give it the network of the browser of the operator. A page loads and
-# sends only to its own origin. The policy of the machine passes too, and a
-# browser applies both: the machine can only narrow this one.
+# sends only to its own origin. The answer has this policy only: a policy
+# header of the machine could add a report address, and a browser sends a
+# report with no check of ``connect-src``. A machine can narrow the policy
+# with a ``<meta>`` tag, where a browser ignores ``report-uri``.
 PORT_POLICY: Final = (
     "default-src 'self' data: blob:; "
     "script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; "
     "style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; "
     "frame-src 'self'; base-uri 'self'; worker-src 'self' blob:"
+)
+# The answer headers of the machine that a ui or api answer drops: the
+# policies, the report addresses, and the headers that start a load or a
+# navigation that the policy does not control.
+PORT_DROP: Final = frozenset(
+    {
+        "content-security-policy",
+        "content-security-policy-report-only",
+        "reporting-endpoints",
+        "report-to",
+        "nel",
+        "refresh",
+        "link",
+    }
 )
 PORT_HEADERS = {
     "Cache-Control": "no-store",
@@ -371,7 +390,11 @@ class SandboxOrigins:
         try:
             with self.gate.hold((agent_id, name)):
                 try:
-                    body = await port_proxy.read_body(request, MAX_PORT_BODY)
+                    body = await port_proxy.read_body(
+                        request,
+                        MAX_PORT_BODY,
+                        deadline=asyncio.get_running_loop().time() + BODY_SECONDS,
+                    )
                 except port_proxy.BodyTooLargeError:
                     return web.Response(
                         status=413, text="too large", headers=_NOT_FOUND
@@ -384,8 +407,8 @@ class SandboxOrigins:
                     port.port,
                     f"{path}?{query}" if query else path,
                     body,
-                    extra=PORT_HEADERS,
-                    append={"Content-Security-Policy": PORT_POLICY},
+                    extra={**PORT_HEADERS, "Content-Security-Policy": PORT_POLICY},
+                    drop=PORT_DROP,
                 )
         except port_proxy.PortBusyError:
             return web.Response(

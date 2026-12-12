@@ -2475,7 +2475,10 @@ other than a browser can set any value.
 
 **Limits of a forward.** A `ui` or `api` port has at most 16 open forwards
 (429 above). The count starts before the app reads the request body. A
-request body that sends no new part for 30 s gets 408. A read can wait 300 s
+request body that sends no new part for 30 s gets 408. A request body that
+does not end in 60 s gets 408 too, and the app closes the connection. Without
+this total time, a body of 1 byte each 29 s holds a place for hours, and 16
+such bodies stop the page of the operator (429). A read can wait 300 s
 between two parts of an answer, so a page can hold a stream open. When an
 answer of a port ends early, the app closes the connection of the client.
 
@@ -2488,22 +2491,49 @@ of the machine to any host, call devices on the LAN and call the webhooks of
 each other agent. One click on a link must not give the machine a network.
 So the app does two things:
 
-- Each answer of a `ui` or `api` port gets one `Content-Security-Policy` of
-  the app: `default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'
-  'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline'; connect-src
-  'self'; form-action 'self'; frame-src 'self'; base-uri 'self'; worker-src
-  'self' blob:`. The policy of the machine passes too. A browser applies each
-  policy of an answer, so the machine can only narrow the policy of the app.
+- Each answer of a `ui` or `api` port has exactly one
+  `Content-Security-Policy`, the policy of the app: `default-src 'self' data:
+  blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:;
+  style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self';
+  frame-src 'self'; base-uri 'self'; worker-src 'self' blob:`.
+- The answer loses these headers of the machine:
+  `Content-Security-Policy`, `Content-Security-Policy-Report-Only`,
+  `Reporting-Endpoints`, `Report-To`, `NEL`, `Refresh` and `Link`. A policy
+  header of the machine could name a report address (`report-uri`). A
+  browser sends a report of each blocked load to that address, with the
+  blocked address in it, and `connect-src` does not apply to a report. So a
+  policy header of the machine would give the page a silent send. `Refresh`
+  starts a navigation, and `Link` can start a DNS lookup or a load.
+- A machine narrows the policy only with a
+  `<meta http-equiv="Content-Security-Policy">` tag in its page. A browser
+  applies it next to the policy of the app, and ignores `report-uri` in it.
 - The webhook route refuses (403) a request whose `Origin` has a port of the
-  sandbox origin range, on any host.
+  sandbox origin range, on any host. It also refuses (403) a request with
+  `Sec-Fetch-Mode: navigate`. A link or a new window of a page carries no
+  `Origin`, so without this check a page could call a `GET` webhook. A
+  webhook is for programs, not for a navigation of a browser. The check also
+  stops the same navigation from each other web page.
 
 The cost and the limits:
 
 - A page that loads a script, a style or a font from a CDN breaks. The
   machine must serve each file of its pages itself.
+- An `api` port that uses the `Link` header (for example for pages of a
+  list) loses it. It must put the links in the body.
 - No policy stops a top-level navigation or `window.open`. A page can still
   carry data out in the address of a new page. The operator sees that
   navigation in the browser.
+- No policy in current browsers stops WebRTC. An `RTCPeerConnection` to a
+  TURN server (a relay server for WebRTC) on the internet gives a two-way
+  link, not only a send of data. So one click on a `ui` link can still give a
+  hostile machine a network, through the browser of the operator, while the
+  page is open.
+- No policy stops DNS prefetch. A `<link rel="dns-prefetch">` tag in the page
+  sends data in a DNS name. The drop of the `Link` header does not stop the
+  tag.
+- The app accepts these limits (decision of the third review of
+  TASK-210.6). The operator opens a `ui` page only of a machine that the
+  operator trusts.
 
 ## 9. Agent content in the operator browser
 
@@ -2527,11 +2557,11 @@ could call the management API as the operator.
   passes the address check and the `Host` check of section 8 first, also a
   request for the proxy page. The app opens the sandbox origin of an agent at
   its first declaration of a `ui` or `api` port.
-- **The policy of a port page.** Each `ui` and `api` answer has the
-  `Content-Security-Policy` of section 8: a page loads from and sends to its
-  own origin only. So a page of a machine does not get the network of the
-  browser of the operator. A page that loads from a CDN breaks, and a
-  top-level navigation can still carry data out.
+- **The policy of a port page.** Each `ui` and `api` answer has only the
+  `Content-Security-Policy` of section 8, and no report header of the
+  machine. A page loads from and sends to its own origin only, with no fetch,
+  form or report to another host. A page that loads from a CDN breaks. A
+  top-level navigation, WebRTC and DNS prefetch remain (section 8).
 - **Origin check.** The management API refuses each request that has an
   `Origin` header that is not the origin of the UI. A request that
   changes data must have an `Origin` header or the header
@@ -5281,9 +5311,18 @@ After the review of TASK-210.6:
 - The webhook route refuses (403) a request whose `Origin` has a port of the
   sandbox origin range: a page of a `ui` port must not call a webhook from the
   browser of the operator (section 8).
+- The webhook route refuses (403) a request with `Sec-Fetch-Mode: navigate`
+  (third review, M1). A navigation carries no `Origin`, so the check above
+  does not see it. A webhook is for programs, so a navigation of a browser
+  never needs it.
 
 After the second review of TASK-210.6, for each forward:
 
+- A `ui` or `api` answer has only the policy of the app. It loses each
+  policy, report, `Refresh` and `Link` header of the machine (third review,
+  I1).
+- A request body of a `ui` or `api` port has 60 s in total (third review,
+  I2).
 - A request header whose name has a `_` does not pass. A WSGI server reads
   `Hagent_Sender` as `Hagent-Sender`. nginx drops such names too.
 - When an answer of a port ends early, the app closes the connection of the

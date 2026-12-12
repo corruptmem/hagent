@@ -18,8 +18,10 @@ The rules for each forward:
   ``Clear-Site-Data`` and ``Service-Worker-Allowed``. A browser keeps one
   cookie jar for each host name, for all ports. So a cookie of one agent would
   reach the UI and the pages of each other agent on the same host. A caller
-  can keep only a list of headers (``keep``): a webhook answer on the UI
-  origin keeps no header that acts on that origin.
+  can drop more headers (``drop``): a ``ui`` or ``api`` answer loses each
+  policy and report header of the machine. A caller can keep only a list of
+  headers (``keep``): a webhook answer on the UI origin keeps no header that
+  acts on that origin.
 - The path goes to the port as it is, encoded: no URL library removes a
   ``.`` or ``..`` segment.
 - A ``Gate`` limits the forwards that are open at the same time for each
@@ -172,15 +174,17 @@ def request_headers(request: web.Request, port: int) -> CIMultiDict[str]:
 
 
 def response_headers(
-    headers: Mapping[str, str], keep: Collection[str] | None = None
+    headers: Mapping[str, str],
+    keep: Collection[str] | None = None,
+    drop: Collection[str] = (),
 ) -> CIMultiDict[str]:
-    """The headers of the answer that go back to the caller. With ``keep``,
-    only those headers pass (lower case), and ``Location`` only as a path of
-    the same origin."""
+    """The headers of the answer that go back to the caller. The headers of
+    ``drop`` (lower case) do not pass. With ``keep``, only those headers pass
+    (lower case), and ``Location`` only as a path of the same origin."""
     out: CIMultiDict[str] = CIMultiDict()
     for name, value in headers.items():
         lower = name.lower()
-        if lower in _HOP or lower in _RESPONSE_DROP:
+        if lower in _HOP or lower in _RESPONSE_DROP or lower in drop:
             continue
         if keep is not None and (
             lower not in keep or (lower == "location" and not same_origin_path(value))
@@ -231,15 +235,14 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     headers: Mapping[str, str] | None = None,
     keep: Collection[str] | None = None,
     total: float | None = None,
-    append: Mapping[str, str] | None = None,
+    drop: Collection[str] = (),
 ) -> web.StreamResponse:
     """Send the request to the port behind ``socket`` and stream the answer.
     ``path_qs`` is the encoded path and query for the port. ``extra`` adds or
     replaces headers of the answer. ``headers`` replaces the request headers.
     ``keep`` is the list of answer headers that pass (``response_headers``).
-    ``total`` limits the whole call, in seconds. ``append`` adds headers next
-    to those of the port: a second ``Content-Security-Policy`` can only narrow
-    the first.
+    ``total`` limits the whole call, in seconds. ``drop`` is a list of answer
+    headers (lower case) that do not pass.
     Raise ``PortDownError`` when the port does not answer before the answer
     starts."""
     sent = request_headers(request, port) if headers is None else headers
@@ -265,12 +268,10 @@ async def forward(  # noqa: PLR0913 - one request and its parts
         async with upstream:
             response = web.StreamResponse(
                 status=upstream.status,
-                headers=response_headers(upstream.headers, keep),
+                headers=response_headers(upstream.headers, keep, drop),
             )
             for name, value in (extra or {}).items():
                 response.headers[name] = value
-            for name, value in (append or {}).items():
-                response.headers.add(name, value)
             if upstream.headers.get("Content-Length") is not None:
                 response.content_length = int(upstream.headers["Content-Length"])
             await response.prepare(request)
