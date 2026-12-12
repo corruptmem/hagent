@@ -62,6 +62,50 @@ _EXEC_PLACE = re.compile(
 )
 
 
+def _btrfs_write_ioctl(number: int) -> int:
+    """``_IOW(0x94, number, 4096)``: the btrfs ioctl ``number`` with the
+    argument of 4096 bytes (``btrfs_ioctl_vol_args`` and its ``_v2``)."""
+    return (1 << 30) | (4096 << 16) | (0x94 << 8) | number
+
+
+# The four ioctls of btrfs that make a subvolume or a snapshot (TASK-210.43):
+# ``SNAP_CREATE``, ``SUBVOL_CREATE``, ``SNAP_CREATE_V2`` and
+# ``SUBVOL_CREATE_V2``. A new subvolume gets its own qgroup with no limit, so
+# its data does not count against the disk limit of the machine.
+SUBVOLUME_IOCTLS = tuple(_btrfs_write_ioctl(n) for n in (1, 14, 23, 24))
+_LOW_32_BITS = 0xFFFFFFFF
+
+
+def _seccomp() -> str:
+    """The ``raw.seccomp`` text (design-machine section 6). It replaces the
+    whole policy of Incus, so it starts with the lines of the Incus 6.0
+    default policy for an unprivileged container. Then it refuses the
+    subvolume ioctls with ``EPERM``. The compare uses only the low 32 bits:
+    the kernel ignores the high bits of the ioctl number, so a plain compare
+    of 64 bits lets a changed number through. ``[all]`` covers each ABI of
+    the host (also i386)."""
+    lines = [
+        "2",
+        "denylist",
+        "[all]",
+        "reject_force_umount  # comment this to allow umount -f;  not recommended",
+        "[all]",
+        "kexec_load errno 38",
+        "open_by_handle_at errno 38",
+        "init_module errno 38",
+        "finit_module errno 38",
+        "delete_module errno 38",
+    ]
+    lines += [
+        f"ioctl errno 1 [1,{n},SCMP_CMP_MASKED_EQ,{_LOW_32_BITS}]"
+        for n in SUBVOLUME_IOCTLS
+    ]
+    return "\n".join(lines) + "\n"
+
+
+RAW_SECCOMP = _seccomp()
+
+
 class ForbiddenConfigError(ValueError):
     """An instance write that the allowlist refuses. No request went to
     Incus."""
@@ -159,6 +203,7 @@ CONFIG_KEYS: Mapping[str, Check] = {
     "security.idmap.isolated": lambda v, _p, _c: v == "true",
     "security.idmap.base": _idmap_base,
     "raw.lxc": lambda v, p, _c: v == p.raw_lxc(),
+    "raw.seccomp": lambda v, _p, _c: v == RAW_SECCOMP,
     "boot.autostart": lambda v, _p, _c: v == "false",
     # No /dev/incus in the machine: it shows the devices (host paths) and
     # the user keys, and the machine has no need for it.
