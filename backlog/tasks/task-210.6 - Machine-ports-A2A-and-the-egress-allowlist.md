@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-12 00:14'
+updated_date: '2026-12-12 00:48'
 labels:
   - machine
   - security
@@ -53,4 +53,13 @@ Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): AC #1 no l
 Spec TASK-210.2 (docs/design-machine.md, sections 5.5, 7.3, 8, 10): ports add reserved modes 'agui' and 'mcp'; ports forward through proxy devices bind=host to a host socket in the machine directory (untested). A2A 1.0.1 with the HTTP+JSON binding on /a2a/<agent>/...; peer checks of design 7.7, no depth count for machine senders; SendMessage to a code or pipeline agent becomes a peer message. Webhook: opt-in per port, method and path prefix, 1 MiB, 60/min. Egress: one egress socket per machine; proxy resolves names itself and refuses private, loopback, link-local and host addresses unless listed as IP literals; CONNECT without TLS interception; log every request; 1 GiB/day runaway limit.
 
 2026-12-11 lead: split. The egress allowlist is now TASK-210.39. This task keeps the ports and A2A.
+
+2026-12-12 build (branch machine-ports, commits 4719fce9 to 732c8710):
+- Ports: the modes ui, api, a2a and webhook work, next to mcp. Each port is an Incus proxy device with bind=host. The device name is hagent-port-<key>, and the socket is port-<key>.sock in the host folder of the machine. The allowlist checks a port device by its name. A delete, a change of mode and each start remove stale devices.
+- A2A: the channel serves GET /agents, GET /agents/<id> and /a2a/<agent>/.... The peer lists of both agents and the hourly limit of the pair apply. A machine sender has no tool group, so the check of the peer group does not apply to it. A refused call reaches no port, starts no invocation, puts no inbox item and makes no record (test). The error shape follows a2a-sdk 1.4.1, with the hagent code in metadata.hagent_code.
+- Webhook: /hooks/<agent>/<name>/... on the main port. The opt-in stores the port, the methods and the path prefix. A change of the declaration needs a new opt-in. Limits: 1 MiB, 60 calls in 60 s.
+- Decision: only the operator reaches a ui or api port, through the sandbox origin. The sandbox origin now checks the address (ingress.allowed_addresses) and the host name of each request. No cookie passes. Other agents use A2A. docs/design-machine.md section 8 has the reasons.
+- Found: an IP literal of the address of hagent on the egress list lets the machine reach the management API. design-machine section 10.2 now warns about it. The egress proxy does not refuse it yet.
+- Not built: rows of the /subscriptions panel for peer messages and webhooks; delivery of a code-agent peer message to the a2a port (it stays an inbox item); WebSocket upgrades on ui and api ports.
+- The real Incus tests of bind=host are in app/tests/test_machine_incus.py (TASK-210.6 block). The lead runs them on the VM. The machine image needs no change.
 <!-- SECTION:NOTES:END -->
