@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-12 02:39'
+updated_date: '2026-12-12 03:12'
 labels:
   - machine
   - security
@@ -90,4 +90,13 @@ Spec TASK-210.2 (docs/design-machine.md, sections 5.5, 7.3, 8, 10): ports add re
 - N5: tests for origin-any-port, gate-no-release-on-error, location-control and freed-trigger-nothing. 15 mutations of this round fail a test.
 - Merge of main: design-machine section 18.15 is TASK-210.42; the TASK-210.6 notes are now 18.16.
 - No Incus test changed in this round.
+
+2026-12-12 fix round 4 (third review of e379d7da; commit 14708446):
+- I1: a ui or api answer has only PORT_POLICY. It drops the Content-Security-Policy, Content-Security-Policy-Report-Only, Reporting-Endpoints, Report-To, NEL, Refresh and Link headers of the machine (origins.PORT_DROP, forward(drop=...)). The append parameter is removed. A machine narrows the policy only with a meta tag.
+- I2: a request body to a sandbox origin has 60 s in total (origins.BODY_SECONDS): 408 and a closed connection.
+- M1: the webhook route refuses Sec-Fetch-Mode: navigate (403).
+- M2: section 8 names WebRTC (two-way link through a TURN server) and DNS prefetch as remaining channels. No UI text.
+- M3: the A2A loop-gap test sends an accepted body of 98,900 values and about 4 MiB (200; longest gap 20 to 37 ms).
+- 21 mutations: 20 fail a test. r3-keep-machine-csp is equivalent: extra already replaces each CSP header of the machine.
+- main did not move. No Incus test changed.
 <!-- SECTION:NOTES:END -->
