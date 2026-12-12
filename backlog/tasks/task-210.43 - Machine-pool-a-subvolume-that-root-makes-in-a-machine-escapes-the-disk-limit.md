@@ -1,11 +1,11 @@
 ---
 id: TASK-210.43
 title: 'Machine pool: a subvolume that root makes in a machine escapes the disk limit'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12 00:07'
-updated_date: '2026-12-12 03:28'
+updated_date: '2026-12-12 03:49'
 labels:
   - machine
   - security
@@ -23,10 +23,10 @@ Root in a machine agent can run `btrfs subvolume create` in its own file tree. b
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A write in a subvolume that root creates in a machine counts against the disk limit of that machine, or root cannot create a subvolume
-- [ ] #2 A test on the VM shows that a machine at its limit cannot write more through a new subvolume, a nested subvolume or a snapshot of its own subvolume
-- [ ] #3 Versions, revert and version removal of a machine still work, and its disk limit holds after each of them
-- [ ] #4 design-machine.md section 6 states the rule and the reason
+- [x] #1 A write in a subvolume that root creates in a machine counts against the disk limit of that machine, or root cannot create a subvolume
+- [x] #2 A test on the VM shows that a machine at its limit cannot write more through a new subvolume, a nested subvolume or a snapshot of its own subvolume
+- [x] #3 Versions, revert and version removal of a machine still work, and its disk limit holds after each of them
+- [x] #4 design-machine.md section 6 states the rule and the reason
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -63,3 +63,9 @@ Review fix round (d12c9d13):
 - Found: on a full disk, Python exits with 120 when it cannot write stdout. The probe output now goes to /dev/null there.
 - Full test_machine_incus.py on the VM: 50 passed, 1 skipped (x32), 729 s.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A seccomp filter (raw.seccomp, the Incus 6.0 default policy plus four btrfs ioctls with a masked compare) refuses each subvolume and snapshot ioctl in a machine, through each ABI. Every start sets the key first; a running machine without the filter restarts, with a state record. A failed patch ends the start. The allowlist accepts only the exact text. Rejected: level-1 qgroups (a race before the assign), squota (pool-wide change, breaks version disk use), Incus storage options (none stops a subvolume). Review said merge; its I1 (running machines) and I2 (test) were fixed. VM Incus tests: 55 passed (x32 skipped, kernel has no x32). Released to the VM at 85d18a51: both VM machines restarted on their own, and a SUBVOL_CREATE ioctl in each gave EPERM.
+<!-- SECTION:FINAL_SUMMARY:END -->

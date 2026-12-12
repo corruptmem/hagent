@@ -1,11 +1,11 @@
 ---
 id: TASK-210.6
 title: Machine ports and A2A
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-12 03:12'
+updated_date: '2026-12-12 03:49'
 labels:
   - machine
   - security
@@ -29,8 +29,8 @@ Exposed ports in the modes ui, api, a2a and webhook. The app forwards each port 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A ui port shows in the operator UI; a webhook port works only after an operator opt-in
-- [ ] #2 An A2A call between two allowed agents works; a call that an allowlist refuses fails and costs nothing (test)
+- [x] #1 A ui port shows in the operator UI; a webhook port works only after an operator opt-in
+- [x] #2 An A2A call between two allowed agents works; a call that an allowlist refuses fails and costs nothing (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -100,3 +100,9 @@ Spec TASK-210.2 (docs/design-machine.md, sections 5.5, 7.3, 8, 10): ports add re
 - 21 mutations: 20 fail a test. r3-keep-machine-csp is equivalent: extra already replaces each CSP header of the machine.
 - main did not move. No Incus test changed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Machine ports in the modes ui, api, a2a and webhook, each an Incus proxy device with bind=host on a socket in the host folder of the machine. ui and api ports are served only to the operator on the sandbox origin of the agent, with one CSP of the app (connect-src 'self'), no-store, no machine policy or report headers, a 60 s body time and 16 open calls per port. Webhooks need an operator opt-in bound to the port, methods and path; 1 MiB, 60 calls a minute, a header allowlist, no browser navigation and no sandbox origin. A2A 1.0 HTTP+JSON on /a2a/<agent>/ with the peer lists of both agents and the hourly pair limit; only send and stream start a machine; a trusted Hagent-Sender header. Egress refuses the ports of hagent itself. Three security reviews and four fix rounds. VM Incus tests 55 passed (1 x32 skip); full check passed at 85d18a51. Live on the VM: a ui port gave its page at http://<vm>:18001/lt/ with the CSP and no-store; a POST with a foreign Origin got 403; the webhook got 404 before the opt-in and 200 after it, with a call record; a navigation and a sandbox Origin got 403; an A2A send to an agent not in peers.send_to got 403 peer_not_allowed and no record. The test ports were removed. Follow-ups in TASK-210.44.
+<!-- SECTION:FINAL_SUMMARY:END -->
