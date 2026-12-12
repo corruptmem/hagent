@@ -75,13 +75,12 @@ export function lastLine(item: MachineSubscription, on: boolean): string {
   return parts.join(" · ");
 }
 
-/** The wakes of a peer or a webhook row: the last one and the count. */
+/** The wakes of a peer or a webhook row in the last 24 hours: the last one
+ * and the count. The app reads only that window, so an older wake shows as
+ * none. */
 function wakes(source: { last_at: string | null; count_24h: number }): string {
-  const parts = [
-    source.last_at ? `last ${when(source.last_at)}` : "never woke it",
-  ];
-  if (source.count_24h > 0) parts.push(`${String(source.count_24h)} in 24 h`);
-  return parts.join(" · ");
+  if (!source.last_at) return "none in 24 h";
+  return `last ${when(source.last_at)} · ${String(source.count_24h)} in 24 h`;
 }
 
 /** Why a peer cannot send now (the codes of the peer rules). */

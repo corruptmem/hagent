@@ -650,7 +650,7 @@ describe("/subscriptions (TASK-210.28)", () => {
       panel.getByRole("list", { name: "Webhooks" }),
     ).getAllByRole("listitem");
     expect(door).toHaveTextContent(
-      /Webhook · POST \/in.*Door bell.*never woke it/,
+      /Webhook · POST \/in.*Door bell.*none in 24 h/,
     );
     expect(cam).toHaveTextContent(/GET, POST.*cam.*Waits for your opt-in/);
     // Status rows: no switch.

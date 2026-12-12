@@ -110,12 +110,16 @@ class PeerPort(Protocol):
     """The A2A service as the harness uses it (``a2a.A2a``)."""
 
     async def has_port(self, agent: Agent) -> bool:
-        """True when the agent has an ``a2a`` port."""
+        """True when a peer message goes to the ``a2a`` port: the agent has
+        one, and the operator did not stop its machine."""
         ...
 
-    async def deliver(self, receiver: Agent, peer: PeerMessage) -> Delivered | None:
+    async def deliver(
+        self, receiver: Agent, peer: PeerMessage, release: Callable[[], None]
+    ) -> Delivered | None:
         """Send the message to the ``a2a`` port, or return ``None`` when the
-        agent has no ``a2a`` port now. Raise ``A2aError``."""
+        agent has no ``a2a`` port now. Call ``release`` when the message holds
+        its place in the order of its sender. Raise ``A2aError``."""
         ...
 
 
@@ -479,11 +483,10 @@ class MachineHarness(BaseHarness):
         if not isinstance(sender_id, str):
             return await run.refuse("peer_not_found", "the message names no sender")
         peer = PeerMessage(sender_id, run.invocation_id, run.request.text or "")
-        # The port can need 60 s to come up: the next message of the lane
-        # does not wait for it.
-        run.release()
+        # The port can need 60 s to come up: ``deliver`` frees the lane when
+        # the message holds its place in the order of its sender.
         try:
-            sent = await port.deliver(run.agent, peer)
+            sent = await port.deliver(run.agent, peer, run.release)
         except A2aError as err:
             return await run.finish(
                 "error", path=PATH, error_code=err.code, error=err.message

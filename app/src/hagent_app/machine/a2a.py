@@ -47,11 +47,12 @@ A2A is the Agent2Agent protocol, version 1.0, with the HTTP+JSON binding
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
@@ -364,6 +365,11 @@ def _task_of(data: bytes) -> dict[str, str] | None:
     return out or None
 
 
+async def _never_held(agent_id: str) -> bool:
+    del agent_id
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class A2aParts:
     """What the service needs. ``submit`` is the router, or ``None`` before
@@ -375,6 +381,8 @@ class A2aParts:
     socket_of: Callable[[str, str], str]
     ensure: Callable[[str], Awaitable[None]]
     submit: Callable[[], Submit | None]
+    # True when the operator stopped the machine (``MachineComponent.held``).
+    held: Callable[[str], Awaitable[bool]] = _never_held
 
 
 class A2a:
@@ -388,6 +396,10 @@ class A2a:
         # One lock over the count and the send, so that two calls at the same
         # time cannot both pass the hourly limit.
         self._lock = asyncio.Lock()
+        # The last peer message of each sender and receiver pair in
+        # ``deliver``: each message waits for the one before it, so that the
+        # messages of one sender reach the port in their order.
+        self._pairs: dict[tuple[str, str], asyncio.Future[None]] = {}
 
     # ------------------------------------------------------------ checks
 
@@ -624,10 +636,46 @@ class A2a:
     # ------------------------------------------------- app senders
 
     async def has_port(self, agent: Agent) -> bool:
-        """True when the machine agent has an ``a2a`` port."""
-        return await self.a2a_port(agent) is not None
+        """True when a peer message goes to the ``a2a`` port of the agent:
+        the agent has an ``a2a`` port, and the operator did not stop its
+        machine. A message to a stopped machine is an inbox item: it waits
+        until the operator starts the machine (TASK-210.44)."""
+        if await self.a2a_port(agent) is None:
+            return False
+        return not await self._parts.held(agent.id)
 
-    async def deliver(self, receiver: Agent, peer: PeerMessage) -> Delivered | None:
+    @contextlib.asynccontextmanager
+    async def _pair(
+        self, sender_id: str, receiver_id: str, release: Callable[[], None]
+    ) -> AsyncIterator[None]:
+        """Wait for the turn of this message in its pair. The place in the
+        order is taken before the first ``await``. Then ``release`` frees the
+        lane of the router, so a wait never holds the lane."""
+        key = (sender_id, receiver_id)
+        before = self._pairs.get(key)
+        mine: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._pairs[key] = mine
+        release()
+        try:
+            if before is not None:
+                await asyncio.shield(before)
+            yield
+        finally:
+            if before is None or before.done():
+                mine.set_result(None)
+            else:
+                # A cancelled wait: the next message still waits for the
+                # message before this one.
+                before.add_done_callback(lambda _: mine.set_result(None))
+            if self._pairs.get(key) is mine and mine.done():
+                del self._pairs[key]
+
+    async def deliver(
+        self,
+        receiver: Agent,
+        peer: PeerMessage,
+        release: Callable[[], None] = lambda: None,
+    ) -> Delivered | None:
         """Send a peer message of a code or pipeline agent to the ``a2a`` port
         of a machine receiver as ``SendMessage`` (TASK-210.44). Return
         ``None`` when the receiver has no ``a2a`` port: the message is then an
@@ -635,21 +683,25 @@ class A2a:
 
         The peer service checked both peer lists, the depth and the hourly
         limit of the pair before the submit, and the router checked the link
-        again at the start. The invocation row of the message counts for the
-        hourly limit, so the record of this call does not count again.
-        ``Hagent-Sender`` and ``hagent.sender`` come from the peer block that
-        the app wrote, never from a value of the sender.
+        at the start of the job. This method reads both agents again and
+        checks both peer lists before the start of the machine, and again
+        after it, just before the send. The invocation row of the message
+        counts for the hourly limit, so the record of this call does not count
+        again. ``Hagent-Sender`` and ``hagent.sender`` come from the peer
+        block that the app wrote, never from a value of the sender.
+
+        Each message of a pair waits for the message before it, so the order
+        of one sender holds. ``release`` frees the lane of the router after
+        the message took its place in that order, so the lane never waits.
         """
+        async with self._pair(peer.sender_id, receiver.id, release):
+            return await self._deliver(receiver.id, peer)
+
+    async def _deliver(self, receiver_id: str, peer: PeerMessage) -> Delivered | None:
+        sender, receiver = await self.link(peer.sender_id, receiver_id)
         port = await self.a2a_port(receiver)
         if port is None:
             return None
-        sender = await self._agent(peer.sender_id)
-        if sender is None:
-            msg = "the sending agent no longer exists"
-            raise A2aError("peer_not_found", msg)
-        refusal = sender_refusal(sender) or link_refusal(sender, receiver)
-        if refusal is not None:
-            raise A2aError(*refusal)
         body = {
             "message": {
                 "messageId": peer.invocation_id,
@@ -675,6 +727,8 @@ class A2a:
         status, code = 502, None
         try:
             await self._ready(receiver.id, socket, port.port, sender)
+            # The start can take 60 s: the link must still hold now.
+            sender, _ = await self.link(peer.sender_id, receiver.id)
             status, data = await self._post_send(socket, port.port, sender, body)
             _check_status(status)
             return Delivered(status, _task_of(data))

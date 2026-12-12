@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import itertools
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from aiohttp import web
 from hagent_app.agents import Agent
 from hagent_app.peers.service import PeerError, PeerService
 from test_machine_a2a import Port, _calls, _free_port, _peers
@@ -193,3 +196,189 @@ async def test_a_port_that_does_not_answer_ends_with_machine_busy(env: Env) -> N
     assert (await env.db(_ITEMS, receiver.id))[0][0] == 0
     (call,) = await _calls(env)
     assert call["code"] == "machine_busy"
+
+
+# ------------------------------------------------ review of TASK-210.44
+
+
+@dataclasses.dataclass
+class Slow:
+    """An a2a port with a status, a body and a delay that a test sets."""
+
+    port: int
+    status: int = 200
+    body: bytes = b'{"task": {"id": "t1", "status": {"state": "TASK_STATE_WORKING"}}}'
+    delay: float = 0.0
+    # (text, time of the request, time of the answer) of each send.
+    sends: list[tuple[str, float, float]] = dataclasses.field(default_factory=list)
+
+
+@pytest.fixture
+async def slow_port() -> AsyncIterator[Slow]:
+    found = Slow(_free_port())
+    loop = asyncio.get_running_loop()
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        if request.path == "/.well-known/agent-card.json":
+            return web.json_response({"name": "Receiver"})
+        start = loop.time()
+        body = await request.json()
+        await asyncio.sleep(found.delay)
+        text = body["message"]["parts"][0]["text"]
+        found.sends.append((text, start, loop.time()))
+        return web.Response(
+            status=found.status, body=found.body, content_type="application/json"
+        )
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", found.port).start()
+    try:
+        yield found
+    finally:
+        await runner.cleanup()
+
+
+async def _send_and_end(
+    env: Env, service: PeerService, sender: Agent, receiver: Agent, text: str = "x"
+) -> dict[str, Any]:
+    sent = await service.send(sender, receiver.id, text, None)
+    return await _ended(env, sent["invocation_id"])
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [(500, b"{}"), (200, b" " * (1024 * 1024 + 10))],
+    ids=["status-500", "over-1-mib"],
+)
+async def test_a_bad_answer_ends_with_upstream_error(
+    env: Env, slow_port: Slow, status: int, body: bytes
+) -> None:
+    sender, receiver, service = await _code_pair(env, port=slow_port.port)
+    slow_port.status, slow_port.body = status, body
+    row = await _send_and_end(env, service, sender, receiver)
+    assert (row["status"], row["error_code"]) == ("error", "upstream_error"), row
+    assert (await env.db(_ITEMS, receiver.id))[0][0] == 0
+
+
+async def test_the_result_keeps_short_fields_only(env: Env, slow_port: Slow) -> None:
+    sender, receiver, service = await _code_pair(env, port=slow_port.port)
+    task = {"id": "i" * 5000, "status": {"state": "s" * 1100}, "history": ["x"]}
+    slow_port.body = json.dumps({"task": task}).encode()
+    row = await _send_and_end(env, service, sender, receiver)
+    assert json.loads(row["result"]) == {"a2a": {"id": "i" * 200, "state": "s" * 64}}
+
+
+async def test_a_slow_port_does_not_hold_the_lane(env: Env, slow_port: Slow) -> None:
+    """A message of another sender reaches the port while the first waits."""
+    sender, receiver, service = await _code_pair(env, port=slow_port.port)
+    other = await env.h.agent(
+        name="Other", tools={"peer": True}, peers={"send_to": [receiver.id]}
+    )
+    receiver = await _peers(env, receiver, accept_from=[sender.id, other.id])
+    slow_port.delay = 1.5
+    first = await service.send(sender, receiver.id, "first", None)
+    second = await service.send(other, receiver.id, "second", None)
+    await _ended(env, first["invocation_id"])
+    await _ended(env, second["invocation_id"])
+    sends = {text: (start, end) for text, start, end in slow_port.sends}
+    assert sends["second"][0] < sends["first"][1]
+
+
+async def test_the_messages_of_one_sender_keep_their_order(
+    env: Env, slow_port: Slow
+) -> None:
+    sender, receiver, service = await _code_pair(env, port=slow_port.port)
+    slow_port.delay = 0.5
+    sent = [await service.send(sender, receiver.id, t, None) for t in "abc"]
+    for one in sent:
+        assert (await _ended(env, one["invocation_id"]))["status"] == "ok"
+    assert [t for t, _, _ in slow_port.sends] == ["a", "b", "c"]
+    # One send at a time: each starts after the answer to the one before.
+    for (_, _, end), (_, start, _) in itertools.pairwise(slow_port.sends):
+        assert start >= end
+
+
+def _count_starts(env: Env) -> list[str]:
+    a2a = env.machine.a2a
+    assert a2a is not None
+    started: list[str] = []
+    real = a2a._parts.ensure
+
+    async def ensure(agent_id: str) -> None:
+        started.append(agent_id)
+        await real(agent_id)
+
+    a2a._parts = dataclasses.replace(a2a._parts, ensure=ensure)
+    return started
+
+
+async def test_a_stopped_machine_starts_once(env: Env) -> None:
+    sender, receiver, service = await _code_pair(env, port=_free_port())
+    assert env.machine.a2a is not None
+    env.machine.a2a.port_seconds = 0.3
+    started = _count_starts(env)
+    row = await _send_and_end(env, service, sender, receiver)
+    assert row["error_code"] == "machine_busy", row
+    assert started == [receiver.id]
+
+
+async def test_a_held_machine_gets_an_inbox_item_at_once(
+    env: Env, slow_port: Slow
+) -> None:
+    """The operator stopped the machine: the message waits in the inbox, and
+    nothing starts the machine or calls the port."""
+    sender, receiver, service = await _code_pair(env, port=slow_port.port)
+    a2a = env.machine.a2a
+    assert a2a is not None
+    started = _count_starts(env)
+
+    async def held(agent_id: str) -> bool:
+        return agent_id == receiver.id
+
+    a2a._parts = dataclasses.replace(a2a._parts, held=held)
+    sent = await service.send(sender, receiver.id, "wait", None)
+    (item,) = [i for i in await env.read(receiver.id, wait=25) if i["kind"] == "peer"]
+    assert item["invocation_id"] == sent["invocation_id"]
+    assert slow_port.sends == []
+    assert started == []
+    assert await _calls(env) == []
+
+
+@pytest.mark.parametrize("when", ["before_start", "after_start"])
+async def test_a_link_cut_in_deliver_reaches_no_port(
+    env: Env, slow_port: Slow, when: str
+) -> None:
+    """The router started the job. Then the receiver drops the sender: before
+    the start of the machine, or while it starts. deliver reads the agents
+    again and sends nothing."""
+    sender, receiver, service = await _code_pair(env, port=slow_port.port)
+    a2a = env.machine.a2a
+    assert a2a is not None
+
+    async def cut() -> None:
+        await _peers(env, receiver, accept_from=[])
+
+    if when == "before_start":
+        real_has = a2a.has_port
+
+        async def has_port(agent: Agent) -> bool:
+            found = await real_has(agent)
+            await cut()
+            return found
+
+        a2a.has_port = has_port  # type: ignore[method-assign]
+    else:
+        real_ready = a2a._ready
+
+        async def ready(*args: Any) -> None:
+            await real_ready(*args)
+            await cut()
+
+        a2a._ready = ready  # type: ignore[method-assign]
+    row = await _send_and_end(env, service, sender, receiver)
+    assert (row["status"], row["error_code"]) == ("error", "peer_not_accepted"), row
+    assert slow_port.sends == []
+    assert (await env.db(_ITEMS, receiver.id))[0][0] == 0

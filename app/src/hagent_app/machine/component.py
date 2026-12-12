@@ -350,6 +350,7 @@ class MachineComponent:
                 socket_of=machines.port_path,
                 ensure=self.ensure,
                 submit=lambda: self.submit,
+                held=self.held,
             )
         )
         self.versions = MachineVersions(

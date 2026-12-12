@@ -14,6 +14,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -28,11 +29,13 @@ from hagent_app.machine.subscriptions_api import SubscriptionsApi
 from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest
 from hagent_app.scheduler import store as sched_store
+from hagent_app.storage.database import transaction
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
 from test_scheduler import Env, eventually, scheduler_env
 
+_TWO_DAYS_AGO = (datetime.now(UTC) - timedelta(days=2)).isoformat()
 READ_HALL = {"level": "read", "scope": {"entities": ["light.hall"]}}
 
 
@@ -266,6 +269,45 @@ async def test_the_panel_lists_peers_that_may_send(
             )
 
         await db.run(calls)
+
+        def old_and_cancelled(c: Any) -> None:
+            """Rows that do not count: a message and an A2A send of two days
+            ago (outside the window), and a message cancelled before its
+            start (not in the hourly limit)."""
+            for i, sender in enumerate((mute.id, coder.id, coder.id)):
+                request = InvocationRequest(
+                    receiver.id,
+                    "peer",
+                    text="hi",
+                    caller={"peer": {"agent_id": sender, "agent_name": "x"}},
+                )
+                router_store.insert(c, f"skip-{i}", request, status="ok")
+            record_call(
+                c,
+                agent_id=receiver.id,
+                kind="a2a",
+                method="POST",
+                path="/message:send",
+                status=200,
+                sender_id=mute.id,
+                counted=True,
+            )
+            with transaction(c):
+                c.execute(
+                    "UPDATE invocations SET created_at = ? WHERE id IN"
+                    " ('skip-0', 'skip-1')",
+                    (_TWO_DAYS_AGO,),
+                )
+                c.execute(
+                    "UPDATE invocations SET status = 'cancelled', started_at ="
+                    " NULL WHERE id = 'skip-2'"
+                )
+                c.execute(
+                    "UPDATE machine_port_calls SET at = ? WHERE sender_id = ?",
+                    (_TWO_DAYS_AGO, mute.id),
+                )
+
+        await db.run(old_and_cancelled)
         body = await _body(box, receiver)
         assert body["peer_delivery"] == "inbox"
         rows = {r["agent_id"]: r for r in body["peers"]}
@@ -278,6 +320,8 @@ async def test_the_panel_lists_peers_that_may_send(
         assert (rows[able.id]["state"], rows[able.id]["count_24h"]) == ("ok", 1)
         assert rows[able.id]["kind"] == "machine"
         assert rows[mute.id]["state"] == "peer_not_allowed"
+        # A message of two days ago is outside the window: no last message.
+        assert (rows[mute.id]["last_at"], rows[mute.id]["count_24h"]) == (None, 0)
         assert (rows[coder.id]["state"], rows[coder.id]["count_24h"]) == ("ok", 2)
         assert rows[coder.id]["last_at"] is not None
         assert rows[gone] == {
@@ -351,7 +395,27 @@ async def test_the_panel_lists_webhooks_with_their_opt_in(
             )
 
         await db.run(opt_in_and_call)
+
+        def old_call(c: Any) -> None:
+            record_call(
+                c,
+                agent_id=agent.id,
+                kind="webhook",
+                method="POST",
+                path="/x",
+                status=200,
+                port="other",
+            )
+            with transaction(c):
+                c.execute(
+                    "UPDATE machine_port_calls SET at = ? WHERE port = 'other'",
+                    (_TWO_DAYS_AGO,),
+                )
+
+        await db.run(old_call)
         rows = {r["name"]: r for r in (await _body(box, agent))["webhooks"]}
         assert (rows["hook"]["state"], rows["hook"]["count_24h"]) == ("active", 1)
         assert rows["hook"]["last_at"] is not None
         assert (rows["other"]["state"], rows["other"]["count_24h"]) == ("refused", 0)
+        # A call of two days ago is outside the window.
+        assert rows["other"]["last_at"] is None

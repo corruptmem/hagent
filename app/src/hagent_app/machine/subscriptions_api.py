@@ -23,7 +23,8 @@ The answer also has the wake sources that need no trigger (TASK-210.44):
 - ``webhooks``: one row for each ``webhook`` port, with its methods, its path
   prefix and its opt-in state.
 
-Each row has its last wake and its wakes in the last 24 hours. These rows
+Each row has its last wake and its wakes in the last 24 hours. Both cover
+only that window: a row with no wake in 24 hours has no last wake. These rows
 are status rows: the opt-in switch of a webhook port is on the /status panel.
 """
 
@@ -117,45 +118,62 @@ def subscriptions(
     return found
 
 
-def _peer_wakes(
-    conn: sqlite3.Connection, *, agent_id: str, sender_id: str, since: str
-) -> tuple[str | None, int]:
-    """The last message of a peer and its messages since ``since``: the peer
-    invocations and the A2A sends of a machine peer to the ``a2a`` port. The
-    count is the count of the hourly limit of the pair."""
-    run = conn.execute(
-        "SELECT MAX(created_at), SUM(created_at >= ?) FROM invocations"
-        " WHERE agent_id = ? AND source = 'peer'"
-        " AND NOT (status = 'cancelled' AND started_at IS NULL)"
-        " AND json_extract(request, '$.caller.peer.agent_id') = ?",
-        (since, agent_id, sender_id),
-    ).fetchone()
-    call = conn.execute(
-        "SELECT MAX(at), SUM(at >= ?) FROM machine_port_calls"
-        " WHERE kind = 'a2a' AND counted = 1 AND agent_id = ? AND sender_id = ?",
-        (since, agent_id, sender_id),
-    ).fetchone()
-    times = [t for t in (run[0], call[0]) if t is not None]
-    return (max(times) if times else None), int(run[1] or 0) + int(call[1] or 0)
+def peer_wakes(
+    conn: sqlite3.Connection, agent_id: str, since: str
+) -> dict[str, tuple[str, int]]:
+    """The last message and the number of messages since ``since`` of each
+    peer, by sender ID: the peer invocations and the A2A sends of a machine
+    peer to the ``a2a`` port. The count is the count of the hourly limit of
+    the pair. Two grouped queries, both bound to the window: the index on the
+    agent and the time limits the read to the window (TASK-210.44 review)."""
+    found: dict[str, tuple[str, int]] = {}
+
+    def add(sender: Any, last_at: Any, count: Any) -> None:
+        if not isinstance(sender, str) or not isinstance(last_at, str):
+            return
+        old_at, old_count = found.get(sender, (last_at, 0))
+        found[sender] = (max(old_at, last_at), old_count + int(count))
+
+    for row in conn.execute(
+        "SELECT json_extract(request, '$.caller.peer.agent_id'), MAX(created_at),"
+        " COUNT(*) FROM invocations WHERE agent_id = ? AND created_at >= ?"
+        " AND source = 'peer' AND NOT (status = 'cancelled' AND started_at IS NULL)"
+        " GROUP BY 1",
+        (agent_id, since),
+    ):
+        add(row[0], row[1], row[2])
+    for row in conn.execute(
+        "SELECT sender_id, MAX(at), COUNT(*) FROM machine_port_calls"
+        " WHERE agent_id = ? AND at >= ? AND kind = 'a2a' AND counted = 1"
+        " GROUP BY sender_id",
+        (agent_id, since),
+    ):
+        add(row[0], row[1], row[2])
+    return found
 
 
 def webhooks(
     conn: sqlite3.Connection, agent_id: str, now: datetime
 ) -> list[dict[str, Any]]:
     """The ``webhook`` ports of the agent with their opt-in state and their
-    calls. A call that the opt-in, the method, the path or the rate refused
-    has no record, so it does not count."""
+    calls in the window. A call that the opt-in, the method, the path or the
+    rate refused has no record, so it does not count. One grouped query,
+    bound to the window."""
     since = (now - WINDOW).isoformat()
     decided = port_rows.opt_ins(conn, agent_id)
+    calls = {
+        str(row[0]): (row[1], int(row[2]))
+        for row in conn.execute(
+            "SELECT port, MAX(at), COUNT(*) FROM machine_port_calls"
+            " WHERE agent_id = ? AND at >= ? AND kind = 'webhook' GROUP BY port",
+            (agent_id, since),
+        )
+    }
     found = []
     for port in port_rows.list_ports(conn, agent_id):
         if port.mode != "webhook":
             continue
-        last_at, count = conn.execute(
-            "SELECT MAX(at), SUM(at >= ?) FROM machine_port_calls"
-            " WHERE kind = 'webhook' AND agent_id = ? AND port = ?",
-            (since, agent_id, port.name),
-        ).fetchone()
+        last_at, count = calls.get(port.name, (None, 0))
         found.append(
             {
                 "name": port.name,
@@ -164,7 +182,7 @@ def webhooks(
                 "path": port.path,
                 "state": port_rows.state_of(port, decided.get(port.name)),
                 "last_at": last_at,
-                "count_24h": int(count or 0),
+                "count_24h": count,
             }
         )
     return found
@@ -173,19 +191,18 @@ def webhooks(
 async def peers(
     db: Database, reader: AgentReader, agent: Agent, now: datetime
 ) -> list[dict[str, Any]]:
-    """One row for each agent that ``peers.accept_from`` lists."""
+    """One row for each agent that ``peers.accept_from`` lists. ``last_at``
+    and ``count_24h`` cover the last 24 hours only: ``last_at`` is ``null``
+    when no message came in that time."""
     since = (now - WINDOW).isoformat()
+    wakes = await db.run(functools.partial(peer_wakes, agent_id=agent.id, since=since))
     found = []
     for sender_id in agent.definition.peers.accept_from:
         sender = await reader.get(sender_id)
         refusal = sender_refusal(sender)
         if refusal is None and sender is not None:
             refusal = link_refusal(sender, agent)
-        last_at, count = await db.run(
-            functools.partial(
-                _peer_wakes, agent_id=agent.id, sender_id=sender_id, since=since
-            )
-        )
+        last_at, count = wakes.get(sender_id, (None, 0))
         found.append(
             {
                 "agent_id": sender_id,
