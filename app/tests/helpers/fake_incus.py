@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import copy
 import os
+import socket
 import tempfile
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -400,6 +401,15 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         found["config"] = dict(body["config"])
         found["devices"] = copy.deepcopy(body["devices"])
         found["profiles"] = list(body.get("profiles", []))
+        # A removed bind=host proxy device stops its listener (TASK-210.6).
+        listens = {
+            str(d.get("listen", "")).removeprefix("unix:")
+            for d in found["devices"].values()
+        }
+        for listen in [x for x in fake.forwarders if x not in listens]:
+            fake.forwarders.pop(listen).close()
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(listen)  # noqa: PTH108
         return _sync({})
 
     async def list_snaps(request: web.Request) -> web.Response:
@@ -639,3 +649,23 @@ async def fake_incus(folder: Path) -> AsyncIterator[FakeIncus]:
     finally:
         fake.close_forwarders()
         await runner.cleanup()
+
+
+def free_range(size: int = 8) -> int:
+    """The first port of a range of free ports on 127.0.0.1, for the sandbox
+    origins of a test."""
+    for _ in range(50):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            first = int(s.getsockname()[1])
+        if first + size > 65535:
+            continue
+        try:
+            for port in range(first, first + size):
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+        return first
+    msg = "no free port range"
+    raise AssertionError(msg)

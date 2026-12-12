@@ -68,7 +68,7 @@ API_PREFIX = "/api/"
 _SUPERVISOR = parse_networks([SUPERVISOR_ADDRESS])
 
 
-def _host_name(host: str) -> str:
+def host_name(host: str) -> str:
     """The name part of a ``Host`` value, without the port."""
     host = host.lower()
     if host.startswith("["):
@@ -93,8 +93,24 @@ def parse_origins(values: Iterable[str]) -> frozenset[str]:
         if parts.path not in {"", "/"} or parts.query or "@" in parts.netloc:
             msg = f"option 'ingress.ui_origins' is not an origin: {value!r}"
             raise ConfigError(msg)
+        try:
+            _ = parts.port
+        except ValueError:
+            msg = f"option 'ingress.ui_origins' has a bad port: {value!r}"
+            raise ConfigError(msg) from None
         hosts.add(parts.netloc.lower())
     return frozenset(hosts)
+
+
+def origin_ports(values: Iterable[str]) -> frozenset[int]:
+    """The port of each UI origin, with the default port of its scheme. A
+    reverse proxy in front of the app listens there. Raise ``ConfigError``."""
+    parse_origins(values)
+    found = set()
+    for value in values:
+        parts = urlsplit(str(value).strip())
+        found.add(parts.port or (443 if parts.scheme == "https" else 80))
+    return frozenset(found)
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +123,7 @@ class UiHosts:
 
     def allows(self, host: str) -> bool:
         host = host.lower()
-        return host in self.hosts or _host_name(host) in LOOPBACK_NAMES
+        return host in self.hosts or host_name(host) in LOOPBACK_NAMES
 
 
 def ui_hosts(ctx: AppContext) -> UiHosts:

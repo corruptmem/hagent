@@ -14,11 +14,16 @@ if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
 
 
+# The kind of a machine agent (``harness.kinds.MACHINE``). The module imports
+# nothing of the app.
+MACHINE_KIND = "machine"
+
+
 def sender_refusal(sender: Agent | None) -> tuple[str, str] | None:
     """The code and message if the sender cannot send now, else ``None``.
 
     The sender must be a live top-level agent that is on, and its current
-    core must turn on the ``peer`` tool group.
+    core must turn on the ``peer`` tool group (not for a machine agent).
     """
     if sender is None:
         return "peer_not_found", "the sending agent no longer exists"
@@ -29,7 +34,9 @@ def sender_refusal(sender: Agent | None) -> tuple[str, str] | None:
         )
     if not sender.enabled:
         return "peer_off", f"the sending agent {sender.name!r} is turned off"
-    if not sender.definition.tools.peer:
+    # A machine agent has no tool groups: its peer calls go through A2A on the
+    # channel, and only the lists of both agents limit them (TASK-210.6).
+    if sender.definition.kind != MACHINE_KIND and not sender.definition.tools.peer:
         return (
             "tool_off",
             f"the core of {sender.name!r} no longer turns on the peer tool group",

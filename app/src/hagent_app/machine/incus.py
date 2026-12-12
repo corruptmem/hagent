@@ -27,7 +27,6 @@ import aiohttp
 
 from hagent_app.common.egress_hosts import IPNetwork
 from hagent_app.machine.allowlist import (
-    EXTRA_DEVICES,
     META_DEVICE,
     RETIRED_DEVICES,
     SNAPSHOT_NAME,
@@ -37,6 +36,7 @@ from hagent_app.machine.allowlist import (
     check_devices,
     check_exec,
     check_patch,
+    extra_device_check,
 )
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.sftp import SftpClient, SftpRefusedError, connect
@@ -435,14 +435,17 @@ class IncusClient:
         await self._request("DELETE", f"/1.0/instances/{quote(name)}")
 
     async def remove_device(self, name: str, device: str, paths: MachinePaths) -> bool:
-        """Remove one device that a patch added (``EXTRA_DEVICES``), or the
+        """Remove one device that a patch added (``extra_device_check``), or the
         device of ``/hagent`` when it stops the start (section 3.6). Incus
         removes a device only with a PUT of the whole instance, so read the
         instance, drop the device and send it back with its ``ETag``. The
         other devices must still pass the allowlist. False when the device
         was not there."""
         self._target(name, paths, "device removal")
-        if device not in {*EXTRA_DEVICES, *RETIRED_DEVICES, META_DEVICE}:
+        if extra_device_check(device) is None and device not in {
+            *RETIRED_DEVICES,
+            META_DEVICE,
+        }:
             msg = f"the device {device!r} is not one that the outer shell removes"
             raise ForbiddenConfigError(msg)
         path = f"/1.0/instances/{quote(name)}"

@@ -35,7 +35,7 @@ import socket
 import sqlite3
 import threading
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Container, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from ipaddress import IPv6Address, ip_address
@@ -215,6 +215,8 @@ class _Flow:
     # The address of the connection, and the networks that its check refused.
     address: IPAddress | None = None
     networks: Collection[IPNetwork] = ()
+    # The ports of hagent itself (``Egress.protected``).
+    protected: Container[int] = ()
     # The client got the head of an answer.
     answered: bool = False
     # The record of an open connection is written.
@@ -234,7 +236,9 @@ class _Flow:
         """The list covers the target, and the address of the connection."""
         return covers(entries, self.host, self.port) and (
             self.address is None
-            or may_connect(self.address, self.port, entries, self.networks)
+            or may_connect(
+                self.address, self.port, entries, self.networks, self.protected
+            )
         )
 
     def close(self) -> None:
@@ -351,7 +355,13 @@ class HostNetworks:
 
 class Egress:
     """The egress proxy of the machines of one install. ``networks`` gives the
-    networks of the sandbox host, and ``today`` the budget day."""
+    networks of the sandbox host, and ``today`` the budget day.
+
+    ``protected`` holds the ports of hagent itself: the main HTTP port and the
+    range of the sandbox origins. On these ports an IP literal of the list opens
+    nothing: the address must be public and not in a network of the host. So a
+    machine cannot reach the management API or a sandbox origin through the
+    proxy (TASK-210.6). It has no default, so that no caller drops it."""
 
     def __init__(  # noqa: PLR0913 - the parts that a test replaces
         self,
@@ -360,10 +370,12 @@ class Egress:
         today: Callable[[], str],
         limits: EgressLimits | None = None,
         *,
+        protected: Container[int],
         lookup: Lookup = lookup,
         connect: Connect = connect,
     ) -> None:
         self._db = db
+        self.protected = protected
         self._networks = networks
         self._today = today
         self.limits = limits or EgressLimits()
@@ -709,14 +721,23 @@ class Egress:
     ) -> list[IPAddress]:
         """The checked addresses of the target."""
         host, port = flow.host, flow.port
-        if not isinstance(host, str):
-            # The list names this address.
+        flow.protected = self.protected
+        if not isinstance(host, str) and port not in self.protected:
+            # The list names this address. It works also before the first read
+            # of the networks of the host.
             return [host]
         flow.networks = networks = await self._networks() or ()
         if not networks:
             raise _EndError(
                 503, "failed", "egress_failed: the app does not know its host yet"
             )
+        if not isinstance(host, str):
+            # A port of hagent itself: the literal must pass the address check.
+            if not may_connect(host, port, entries, networks, self.protected):
+                raise self._denied(
+                    flow, "address", " (a port of hagent on a local address)"
+                )
+            return [host]
         try:
             async with asyncio.timeout(self.limits.resolve_seconds):
                 found = await self._resolve(site, host)
@@ -726,7 +747,9 @@ class Egress:
             raise _EndError(502, "failed", "egress_failed: the name has no address")
         if len(found) > self.limits.answer_addresses:
             raise self._denied(flow, "many_addresses", " (it has too many addresses)")
-        if not all(may_connect(a, port, entries, networks) for a in found):
+        if not all(
+            may_connect(a, port, entries, networks, self.protected) for a in found
+        ):
             raise self._denied(flow, "address", " (its address is not public)")
         return list(found)
 

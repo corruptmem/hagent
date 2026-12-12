@@ -216,7 +216,7 @@ every default value.
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 12 | 1 to 120. The most messages from one sender to one receiver in one hour. The app uses the lower value of the sender and the receiver. |
-| `machine.egress` | list of text | `[]` | Only for the kind `machine`, else `definition_invalid`; the data of another kind does not have the key. At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. Only a person changes the list: a `manage` tool gets `person_only_field`. Design-machine section 10 has the rules. |
+| `machine.egress` | list of text | `[]` | Only for the kind `machine`, else `definition_invalid`; the data of another kind does not have the key. At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only a person changes the list: a `manage` tool gets `person_only_field`. Design-machine section 10 has the rules. |
 | `machine.limits` | object | `{}` | Only for the kind `machine`, else `definition_invalid`. The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only a person changes the limits: a `manage` tool gets `person_only_field`. Design-machine section 19 has the rules. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
 
@@ -4375,7 +4375,9 @@ good for 1.5 seconds.
                           "cpu": 0.08, "memory": 148897792}],
                "count": 1, "more": false},
  "enabled": true, "fault": false, "held": false, "failed": null,
- "ports": [{"name": "views", "mode": "mcp", "port": 8811, "listening": true}],
+ "ports": [{"name": "graph", "mode": "ui", "port": 8080, "title": "Heating graph",
+            "path": "/", "state": "active", "methods": null,
+            "url": "http://hagent.local:18000/graph/", "listening": true}],
  "sub_agents": [{"id": "…", "name": "Log reader", "enabled": true,
                  "cost_today_usd": 0.0012}]}
 ```
@@ -4394,6 +4396,13 @@ good for 1.5 seconds.
   process is in brackets.
 - `listening` of a port tells that a program listens there on 127.0.0.1. It is
   `null` when the app does not know.
+- A port (TASK-210.6) has the fields of the channel path `/ports`
+  (design-machine section 5.6): `name`, `mode`, `port`, `title` and `path` are
+  text of the machine. `state` is `active`, `waiting_opt_in` or `refused`: a
+  `webhook` port is `active` only after the opt-in of the operator. `methods`
+  holds the methods of a `webhook` port, else `null`. `url` is the address of a
+  `ui` or `api` port on the sandbox origin of the agent, from the host of the
+  request, else `null`.
 - `held` is true when the operator stopped the machine. It stays true when the
   stop failed or when a program on the host starts the machine, so `state` can be
   `running`.
@@ -4478,12 +4487,56 @@ the newest first. It works while the machine is off.
   limit of the day.
 - No record has a path, a query or a header.
 
-The errors of the five routes:
+`PUT api/agents/{id}/machine/ports/{name}/opt-in` turns a `webhook` port on or
+off (TASK-210.6, design-machine section 8). The body names the declaration
+that the operator saw:
+
+```json
+{"open": true, "port": 8090, "methods": ["POST"], "path": "/events"}
+```
+
+The answer is the port with its new `state`. The app stores the decision with
+the declaration. When the agent changes the port, the method list or the path
+later, the port is `waiting_opt_in` again. The channel of the agent has no
+route to this decision.
+
+- 409 `conflict`: the declaration is not the one in the body. Read the state
+  again.
+- 404 `not_found`: the agent has no port with this name. 400 `bad_request`: the
+  port is not a `webhook` port.
+
+`GET api/agents/{id}/machine/calls?kind=<webhook or a2a>&limit=<1 to 200>&before=<id>`
+returns the records of the webhook calls and the A2A calls of the agent, the
+newest first. A2A is the Agent2Agent protocol (design-machine section 5.5).
+
+```json
+{"items": [{"id": 7, "kind": "webhook", "at": "2026-12-12T08:00:00.000000+00:00",
+            "direction": "in", "port": "events", "peer": null,
+            "method": "POST", "path": "/events/door", "status": 200,
+            "code": null}]}
+```
+
+- `direction` is `in` for a call that the agent received, `out` for an A2A
+  call that it sent. `peer` is the other agent of an A2A call.
+- `path` has no query. The record has no header and no body.
+- `code` is a code of the app for a call that it refused or that failed:
+  `too_large`, `port_down`, `agent_off`, `machine_busy` or a `peer_*` code.
+- A webhook call that the opt-in, the method, the path or the rate refuses has
+  no record. So a caller on the network cannot fill the table.
+- An A2A read (the card, a task) has no record. A refused A2A call has none
+  either: it reached no agent.
+- A machine receiver gets each forwarded A2A call with the header
+  `Hagent-Sender: <agent ID>` of the sender. The app sets it after it drops each
+  `Hagent-*` header of the sender (design-machine section 5.5).
+
+The errors of the seven routes:
 
 | Status | `code` | Meaning |
 |---|---|---|
 | 400 | `bad_request`, `invalid_query`, `invalid_body` | A field has a value that is not permitted. |
 | 404 | `agent_not_found` | No machine agent has this ID. |
+| 404 | `not_found` | Only for the opt-in: no port with this name. |
+| 409 | `conflict` | Only for the opt-in: the agent changed the port. |
 | 409 | `machine_not_running` | Only for the log. `details.state` has the state. |
 | 409 | `place_lost` | The journal no longer has the place `after`. Read with no `after`. |
 | 409 | `busy`, `agent_off` | Only for a step. |
@@ -4491,6 +4544,46 @@ The errors of the five routes:
 | 502 | `read_failed`, `incus_error` | The machine or Incus gave no usable answer. |
 | 503 | `harness_unavailable` | The machine harness does not run. |
 | 504 | `timeout` | The machine or Incus did not answer in time. |
+
+### Webhooks of a machine agent
+
+`<method> hooks/{agent}/{name}/{tail}` (and `hooks/{agent}/{name}`) on the
+main HTTP port forwards a call of
+an outside service to the `webhook` port `{name}` of the machine agent
+`{agent}` (TASK-210.6, design-machine section 8). The route is not under
+`api/`, so the Origin check does not apply to it. The Ingress guard applies:
+the caller needs an address of `ingress.allowed_addresses`.
+
+- The port must be `active`: the operator turned on this declaration. Else the
+  answer is 404, also for an unknown agent or port. So a caller learns nothing
+  about a port that is off.
+- `/{tail}` must be the path prefix of the declaration or under it, by whole
+  segments. The app checks the decoded path. A path with a `.` or `..`
+  segment, an empty segment, `%2F` or `%5C` gets 404. The method must be one of
+  the declaration, else 405 with `Allow`.
+- The body has at most 1 MiB (413). A port takes at most 60 calls in 60 s
+  (429 with `Retry-After`). A port has at most 16 open calls (429 with
+  `Retry-After: 1`). These refusals have no record.
+- The app does not start a stopped machine. A port that does not answer gives
+  502. A call ends after 60 s: with no answer then, it gives 502 too. The 60 s
+  cover the read of the body: a body that does not end in time gets 408.
+- A request whose `Origin` has a port of the sandbox origin range gets 403: a
+  page of a `ui` port cannot call a webhook.
+- A request with `Sec-Fetch-Mode: navigate` gets 403: a browser navigation (a
+  link or a new window) cannot call a webhook.
+- The port gets the path and the query, the method, the body and the headers,
+  without `Cookie`, the hop-by-hop headers, the `Forwarded` headers, each
+  `Hagent-*` or `X-Hagent-*` header and each header whose name has a `_`. `Host` is `127.0.0.1:<port>`.
+- The answer passes with its status and body. It keeps only these headers of
+  the port: `Content-Type`, `Content-Encoding`, `Cache-Control`, `ETag`,
+  `Last-Modified`, `Retry-After`, `Allow`, and `Location` when it is a path of
+  the same origin (`/done`, not `//host/` or `https://...`). The route is on the
+  origin of the UI, so no header of the port may act on that origin. Each
+  answer, also an error of the app, has
+  `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` and
+  `Cache-Control: no-store`. An error of the app is plain text.
+- Each call that passes the opt-in, the method, the path and the rate is a
+  record (`GET api/agents/{id}/machine/calls`).
 
 ### Subscriptions of a machine agent
 

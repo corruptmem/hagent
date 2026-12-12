@@ -147,7 +147,9 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
                     "origin_host": "127.0.0.1",
                     "origin_port_first": first,
                     "origin_port_last": first + 7,
-                }
+                },
+                # The sandbox origins check the address (TASK-210.6).
+                "ingress": {"allowed_addresses": ["127.0.0.1"]},
             },
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)
@@ -269,10 +271,11 @@ async def test_a_deleted_agent_frees_its_sandbox_origin(env: Env) -> None:
         with pytest.raises(aiohttp.ClientConnectionError):
             async with session.get(view["proxy_url"]):
                 pass
-    # The next agent gets the free port, and its proxy page answers.
+    # The next agent gets a port that no agent had (TASK-210.6): the browser
+    # keeps the data of the old origin. Its proxy page answers.
     two = await env.machine_agent(mcp=False)
     again = await env.view(two.id)
-    assert again["origin"] == view["origin"]
+    assert again["origin"] != view["origin"]
     async with aiohttp.ClientSession() as session, session.get(again["proxy_url"]) as r:
         assert r.status == 200
 

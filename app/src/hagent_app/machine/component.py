@@ -23,7 +23,7 @@ import functools
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -37,7 +37,11 @@ from hagent_app.agents import store as agent_store
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
-from hagent_app.machine import egress_log, states
+from hagent_app.ingress.config import IngressConfig
+from hagent_app.ingress.guard import parse_networks
+from hagent_app.ingress.origin import origin_ports, ui_hosts
+from hagent_app.machine import egress_log, ports, states
+from hagent_app.machine.a2a import A2a, A2aParts, Submit
 from hagent_app.machine.bodies import Total
 from hagent_app.machine.browse import BrowseError, MachineFiles
 from hagent_app.machine.browse_api import BrowseApi
@@ -51,6 +55,7 @@ from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import Delivery, MachineHarness
+from hagent_app.machine.hooks import HookParts, Hooks
 from hagent_app.machine.inbox import Inbox, InboxError, leased, unread_since
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
@@ -61,7 +66,7 @@ from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.options import Options, OptionsError
-from hagent_app.machine.origins import SandboxOrigins
+from hagent_app.machine.origins import OriginError, SandboxOrigins, admission
 from hagent_app.machine.pool import (
     QGROUP_STATUS,
     PoolProblem,
@@ -211,6 +216,14 @@ class MachineComponent:
         self.traces: Traces | None = None
         self.ui: MachineUi | None = None
         self.origins: SandboxOrigins | None = None
+        # The agent calls over A2A (TASK-210.6), and the submit of the router
+        # that the app binds: a SendMessage to an agent of another kind becomes
+        # a peer invocation.
+        self.a2a: A2a | None = None
+        self.submit: Submit | None = None
+        # The webhook route of the main HTTP port (TASK-210.6). It keeps the
+        # call counts of the ports, so it lives as long as the component.
+        self.hooks = Hooks(self._hook_parts)
         self._providers = providers
         self._tools = tools
         self._relay: ModelRelay | None = None
@@ -287,12 +300,23 @@ class MachineComponent:
         )
         self.monitor = MachineMonitor(self._incus, machines, self._moves.get)
         self.logs = MachineLogs(self._incus, self._running_machine, self._log_days)
-        self.egress = self._make_egress(ctx.db, config, self._incus)
+        self.egress = self._make_egress(
+            ctx.db,
+            config,
+            self._incus,
+            ctx.config.port,
+            origin_ports(ctx.config.section("ingress", IngressConfig).ui_origins),
+        )
         machines.stopped = self.egress.cut
         # The memory of the open requests of all agents together.
         total = Total(config.held_mib * 1024 * 1024)
         self.endpoints = Endpoints(ctx.db, machines.port_path, total)
-        self.ui = MachineUi(ctx.db, machines.forward_port)
+        self.ui = MachineUi(
+            ctx.db,
+            machines.forward_port,
+            machines.unforward_port,
+            declared=self._open_origin,
+        )
         self.traces = Traces(ctx.db, self._trace_limits, self._publish)
         self.inbox = Inbox(ctx.db, self._publish)
         self.messages = Messages(
@@ -312,7 +336,22 @@ class MachineComponent:
         self.requests = Requests(
             ctx.db, self._reader, self.messages, self.inbox, self.ha.view
         )
-        self.origins = SandboxOrigins(ctx.db, config)
+        ingress = ctx.config.section("ingress", IngressConfig)
+        self.origins = SandboxOrigins(
+            ctx.db,
+            config,
+            admit=admission(parse_networks(ingress.allowed_addresses), ui_hosts(ctx)),
+            port_of=self._origin_target,
+        )
+        self.a2a = A2a(
+            A2aParts(
+                db=ctx.db,
+                reader=self._reader,
+                socket_of=machines.port_path,
+                ensure=self.ensure,
+                submit=lambda: self.submit,
+            )
+        )
         self.versions = MachineVersions(
             ctx.db,
             config,
@@ -337,6 +376,7 @@ class MachineComponent:
                 options=self.options,
                 files=self.files,
                 requests=self.requests,
+                a2a=self.a2a,
             ),
             total,
         )
@@ -354,7 +394,7 @@ class MachineComponent:
             await self._incus.close()
             self._incus = self.machines = self.channel = self.browse = None
             self.records = self.monitor = self.logs = self.egress = None
-            self.endpoints = self.ui = self.origins = None
+            self.endpoints = self.ui = self.origins = self.a2a = None
             self.traces = None
             self.versions = None
             self.inbox = self.messages = self.options = None
@@ -377,13 +417,27 @@ class MachineComponent:
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
 
     def _make_egress(
-        self, db: Database, config: MachineConfig, incus: IncusClient
+        self,
+        db: Database,
+        config: MachineConfig,
+        incus: IncusClient,
+        main_port: int,
+        ui_ports: Collection[int],
     ) -> Egress:
+        # The ports of hagent itself: a machine must not reach them through
+        # the proxy (TASK-210.6). The ports of the UI origins count too: a
+        # reverse proxy in front of the app can listen there.
+        protected = {
+            main_port,
+            *ui_ports,
+            *range(config.origin_port_first, config.origin_port_last + 1),
+        }
         return Egress(
             db,
             HostNetworks(incus.host_networks),
             self._today,
             EgressLimits(day_bytes=config.egress_day_gib * 1024**3),
+            protected=frozenset(protected),
         )
 
     async def stop(self) -> None:
@@ -424,7 +478,21 @@ class MachineComponent:
             *BrowseApi(self._browse_parts).routes(),
             *StatusApi(self._status_parts).routes(),
             web.get("/api/machine/pool", self._pool_route),
+            # The webhook ports (TASK-210.6): on the main HTTP port, outside
+            # /api/.
+            *self.hooks.routes(),
         ]
+
+    def _hook_parts(self) -> HookParts | None:
+        if self._db is None or self._reader is None or self.machines is None:
+            return None
+        config = self.machines.config
+        return HookParts(
+            self._db,
+            self._reader,
+            self.machines.port_path,
+            range(config.origin_port_first, config.origin_port_last + 1),
+        )
 
     def db_parts(self) -> tuple[Database, AgentReader] | None:
         """The database and the agent reader, while the harness runs."""
@@ -805,6 +873,61 @@ class MachineComponent:
     async def open_ports(self, agent_id: str) -> list[dict[str, Any]]:
         return [] if self.ui is None else await self.ui.ports(agent_id)
 
+    async def origin_port(self, agent_id: str) -> int | None:
+        """The port of the sandbox origin of the agent, or ``None`` before the
+        app gave one."""
+        if self._db is None:
+            return None
+        row = await self._db.run(
+            lambda c: c.execute(
+                "SELECT port FROM machine_origins WHERE agent_id = ?", (agent_id,)
+            ).fetchone()
+        )
+        return None if row is None else int(row["port"])
+
+    async def decide_port(
+        self, agent_id: str, name: str, seen: Any, *, open_port: bool
+    ) -> dict[str, Any]:
+        """The opt-in of the operator on a webhook port (TASK-210.6)."""
+        if self.ui is None:
+            raise ApiError(
+                503, "harness_unavailable", "the machine harness does not run"
+            )
+        return await self.ui.decide(agent_id, name, seen, open_port=open_port)
+
+    async def port_calls(
+        self, agent_id: str, kind: str | None, limit: int, before: int | None
+    ) -> list[dict[str, Any]]:
+        """The records of the webhook and A2A calls of the agent, newest
+        first: the calls that it received, and the A2A calls that it sent."""
+        if self._db is None:
+            return []
+        sql = (
+            "SELECT * FROM machine_port_calls WHERE (agent_id = ? OR sender_id = ?)"
+            " AND (? IS NULL OR kind = ?) AND (? IS NULL OR id < ?)"
+            " ORDER BY id DESC LIMIT ?"
+        )
+        rows = await self._db.run(
+            lambda c: c.execute(
+                sql, (agent_id, agent_id, kind, kind, before, before, limit)
+            ).fetchall()
+        )
+        return [
+            {
+                "id": r["id"],
+                "kind": r["kind"],
+                "at": r["at"],
+                "direction": "in" if r["agent_id"] == agent_id else "out",
+                "port": r["port"],
+                "peer": r["sender_id"] if r["agent_id"] == agent_id else r["agent_id"],
+                "method": r["method"],
+                "path": r["path"],
+                "status": r["status"],
+                "code": r["code"],
+            }
+            for r in rows
+        ]
+
     async def sub_agents(self, agent_id: str) -> list[dict[str, Any]]:
         """The sub-agents of the agent with their spend of today."""
         if self._db is None:
@@ -962,6 +1085,29 @@ class MachineComponent:
             _LOG.info(
                 "forwarded the ports of agent %s again: %s", agent_id, ", ".join(modes)
             )
+
+    async def _origin_target(
+        self, agent_id: str, name: str
+    ) -> tuple[str, ports.Port] | None:
+        """The socket and the row of the ui or api port ``name`` of the agent,
+        for its sandbox origin (TASK-210.6)."""
+        if self._db is None or self.machines is None:
+            return None
+        found = await self._db.run(lambda c: ports.named(c, agent_id, name))
+        if found is None or found.mode not in {"ui", "api"}:
+            return None
+        return self.machines.port_path(agent_id, found.key), found
+
+    async def _open_origin(self, agent_id: str) -> None:
+        """Open the sandbox origin of the agent after a declaration of a ui or
+        api port (TASK-210.6). A fault does not undo the declaration: the
+        status panel shows no link until the origin opens."""
+        if self.origins is None:
+            return
+        try:
+            await self.origins.port(agent_id)
+        except OriginError:
+            _LOG.exception("no sandbox origin for agent %s", agent_id)
 
     async def _wake_reverted(self, agent_id: str, event: dict[str, Any]) -> None:
         """The ``wake`` item with the ``reverted`` event (section 11). The

@@ -7,6 +7,10 @@ TASK-210.24, TASK-210.25).
 - ``GET /api/agents/<id>/machine/states``: the state records.
 - ``GET /api/agents/<id>/machine/logs``: the log.
 - ``GET /api/agents/<id>/machine/egress``: the web requests (TASK-210.39).
+- ``PUT /api/agents/<id>/machine/ports/<name>/opt-in``: the operator turns a
+  webhook port on or off (TASK-210.6).
+- ``GET /api/agents/<id>/machine/calls``: the webhook and A2A calls
+  (TASK-210.6).
 
 Only the management API has these routes: the channel of the agent has none.
 A process argument and a log line can hold a key. So no cache keeps an answer,
@@ -28,7 +32,9 @@ from hagent_app.machine.browse import BrowseError
 from hagent_app.machine.browse_api import HEADERS, STATUS, watched
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError
+from hagent_app.machine.ports import PortError
 from hagent_app.machine.states import MAX_RECORDS, Action
+from hagent_app.machine.view_routes import hostname
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentReader
@@ -64,6 +70,8 @@ class StatusApi:
             web.get(f"{BASE}/states", self._records),
             web.get(f"{BASE}/logs", self._logs),
             web.get(f"{BASE}/egress", self._egress),
+            web.put(f"{BASE}/ports/{{name}}/opt-in", self._opt_in),
+            web.get(f"{BASE}/calls", self._calls),
         ]
 
     async def _agent(self, request: web.Request) -> tuple[Agent, StatusParts]:
@@ -82,11 +90,17 @@ class StatusApi:
         with _errors():
             found = dict(await parts.monitor.read(agent.id))
         listening = found.pop("listening")
+        origin = await parts.machine.origin_port(agent.id)
         ports = [
             {
                 "name": p["name"],
                 "mode": p["mode"],
                 "port": p["port"],
+                "title": p["title"],
+                "path": p["path"],
+                "state": p["state"],
+                "methods": p.get("methods"),
+                "url": _url(request, origin, p),
                 # True: a program of the machine listens there. None: the app
                 # could not read it.
                 "listening": None if listening is None else p["port"] in listening,
@@ -143,6 +157,35 @@ class StatusApi:
         )
         return json_response(found, headers=HEADERS)
 
+    async def _opt_in(self, request: web.Request) -> web.Response:
+        agent, parts = await self._agent(request)
+        try:
+            body: Any = await request.json()
+        except ValueError as err:
+            raise ApiError(400, "invalid_body", "the body is not JSON") from err
+        if not isinstance(body, dict) or not isinstance(body.get("open"), bool):
+            raise ApiError(400, "invalid_body", "open must be true or false")
+        try:
+            found = await parts.machine.decide_port(
+                agent.id, request.match_info["name"], body, open_port=body["open"]
+            )
+        except PortError as err:
+            status = {"not_found": 404, "conflict": 409}.get(err.code, 400)
+            raise ApiError(status, err.code, err.message) from err
+        return json_response(found, headers=HEADERS)
+
+    async def _calls(self, request: web.Request) -> web.Response:
+        agent, parts = await self._agent(request)
+        kind = request.query.get("kind")
+        if kind not in {None, "webhook", "a2a"}:
+            raise ApiError(400, "invalid_query", "kind must be webhook or a2a")
+        limit = _number(request, "limit", DEFAULT_RECORDS, MAX_RECORDS)
+        before = _number(request, "before", None, _MAX_ID)
+        found = await parts.machine.port_calls(
+            agent.id, kind, limit or DEFAULT_RECORDS, before
+        )
+        return json_response({"items": found}, headers=HEADERS)
+
     async def _logs(self, request: web.Request) -> web.Response:
         agent, parts = await self._agent(request)
         query = request.query
@@ -158,6 +201,16 @@ class StatusApi:
         except TimeoutError as err:
             raise ApiError(504, "timeout", "the browser went away") from err
         return json_response(found, headers=HEADERS)
+
+
+def _url(request: web.Request, origin: int | None, port: dict[str, Any]) -> str | None:
+    """The address of a ui or api port on the sandbox origin of the agent, from
+    the host of the request: the address that the browser of the operator
+    uses."""
+    if origin is None or port["mode"] not in {"ui", "api"}:
+        return None
+    host = hostname(request.host)
+    return f"{request.scheme}://{host}:{origin}/{port['name']}{port['path']}"
 
 
 def _number(

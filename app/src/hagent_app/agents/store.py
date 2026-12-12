@@ -993,6 +993,9 @@ def _delete_one(
     # (pipeline/retention.py).
     conn.execute("DELETE FROM machine_ports WHERE agent_id = ?", (agent.id,))
     conn.execute("DELETE FROM machine_origins WHERE agent_id = ?", (agent.id,))
+    # The webhook decisions of the operator (TASK-210.6). The pipeline
+    # retention deletes the call records.
+    conn.execute("DELETE FROM machine_port_optins WHERE agent_id = ?", (agent.id,))
     # The version records and the backup exclusions (TASK-210.7): the
     # snapshots go with the machine.
     conn.execute("DELETE FROM machine_versions WHERE agent_id = ?", (agent.id,))

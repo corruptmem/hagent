@@ -41,6 +41,10 @@ from helpers.wait import HANG_SECONDS, WAIT_SECONDS, wait_until
 PUBLIC = "8.8.8.8"
 OTHER = "8.8.4.4"
 HOST_NETWORK = ip_network("2600:1:2:3::/64")
+# The ports of hagent itself: the main HTTP port and the sandbox origins.
+MAIN_PORT = 8099
+ORIGIN_PORT = 18000
+PROTECTED = frozenset({MAIN_PORT, *range(18000, 19000)})
 CONNECTED = b"HTTP/1.1 200 Connection established\r\n\r\n"
 
 type Serve = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
@@ -200,6 +204,7 @@ async def _rig(tmp_path: Path, **limits: Any) -> AsyncIterator[Rig]:
             _networks,
             lambda: day[0],
             EgressLimits(**limits),
+            protected=PROTECTED,
             lookup=web.lookup,
             connect=web.connect,
         )
@@ -383,6 +388,84 @@ async def test_an_ip_literal_in_the_list_opens_that_address(rig: Rig) -> None:
     writer.close()
     assert b" 403 " in await rig.ask(agent, _connect("a.example:80"))
     assert rig.web.connects == [("10.0.0.1", 443)] * 2
+
+
+async def test_a_literal_opens_no_port_of_hagent_on_a_local_address(
+    rig: Rig,
+) -> None:
+    """TASK-210.6: the main HTTP port and the sandbox origin ports of hagent
+    are closed on each address of the host, also for an IP literal of the list.
+    The same address on another port works as before."""
+    host = "2600:1:2:3::5"
+    targets = [
+        f"[{host}]:{MAIN_PORT}",
+        f"[{host}]:{ORIGIN_PORT}",
+        f"10.0.0.1:{MAIN_PORT}",
+        f"10.0.0.1:{ORIGIN_PORT + 999}",
+        f"127.0.0.1:{MAIN_PORT}",
+    ]
+    agent = await rig.agent(*targets, "10.0.0.1:8123", f"[{host}]:443")
+    for target in targets:
+        answer = await rig.ask(agent, _connect(target))
+        assert answer.startswith(b"HTTP/1.1 403 "), target
+    # The definition refuses an IPv6 form of an IPv4 address in the list, and
+    # the proxy refuses it as a target (400).
+    for target in (
+        f"[::ffff:127.0.0.1]:{MAIN_PORT}",
+        f"[::ffff:10.0.0.1]:{ORIGIN_PORT}",
+    ):
+        answer = await rig.ask(agent, _connect(target))
+        assert answer.startswith(b"HTTP/1.1 400 "), target
+    assert rig.web.connects == []
+    # Other ports of the same addresses: the HA address on its own port.
+    for target in ("10.0.0.1:8123", f"[{host}]:443"):
+        (_, writer) = await rig.tunnel(agent, target)
+        writer.close()
+    assert rig.web.connects == [("10.0.0.1", 8123), (host, 443)]
+    results = [r[0] for r in await rig.results(agent)]
+    assert results.count("address") == len(targets)
+
+
+async def test_a_name_of_the_host_opens_no_port_of_hagent(rig: Rig) -> None:
+    """A name that resolves to an address of the host, on a port of hagent.
+    The literal of that address is on the list too: before TASK-210.6 the
+    literal let the name through."""
+    rig.web.names["hagent.example"] = ["10.0.0.1"]
+    rig.web.names["self.example"] = ["::ffff:127.0.0.1"]
+    agent = await rig.agent(
+        f"hagent.example:{MAIN_PORT}",
+        f"10.0.0.1:{MAIN_PORT}",
+        f"self.example:{ORIGIN_PORT}",
+        f"127.0.0.1:{ORIGIN_PORT}",
+    )
+    for target in (f"hagent.example:{MAIN_PORT}", f"self.example:{ORIGIN_PORT}"):
+        answer = await rig.ask(agent, _connect(target))
+        assert answer.startswith(b"HTTP/1.1 403 "), target
+    assert rig.web.connects == []
+
+
+async def test_a_public_address_on_a_port_of_hagent_still_works(rig: Rig) -> None:
+    agent = await rig.agent(f"{PUBLIC}:{MAIN_PORT}", f"a.example:{ORIGIN_PORT}")
+    for target in (f"{PUBLIC}:{MAIN_PORT}", f"a.example:{ORIGIN_PORT}"):
+        (_, writer) = await rig.tunnel(agent, target)
+        writer.close()
+    assert rig.web.connects == [(PUBLIC, MAIN_PORT), (PUBLIC, ORIGIN_PORT)]
+
+
+async def test_a_port_of_hagent_waits_for_the_host_networks(rig: Rig) -> None:
+    """A literal on a port of hagent needs the networks of the host: before
+    the first answer, it fails closed. A literal on another port works."""
+
+    async def nothing() -> None:
+        return None
+
+    rig.egress._networks = nothing
+    agent = await rig.agent(f"{PUBLIC}:{MAIN_PORT}", "10.0.0.1:443")
+    answer = await rig.ask(agent, _connect(f"{PUBLIC}:{MAIN_PORT}"))
+    assert answer.startswith(b"HTTP/1.1 503 ")
+    (_, writer) = await rig.tunnel(agent, "10.0.0.1:443")
+    writer.close()
+    assert rig.web.connects == [("10.0.0.1", 443)]
 
 
 async def test_no_name_works_before_the_host_networks_are_known(rig: Rig) -> None:

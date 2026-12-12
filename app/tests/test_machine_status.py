@@ -77,6 +77,9 @@ class Values:
     async def open_ports(self, _agent: str) -> list[dict[str, Any]]:
         return self.ports
 
+    async def origin_port(self, _agent: str) -> int | None:
+        return 18000
+
     async def sub_agents(self, _agent: str) -> list[dict[str, Any]]:
         return []
 
@@ -490,14 +493,32 @@ async def test_the_ports_show_their_health(env: Env) -> None:
         b"/proc/1/net/tcp",
         kernel_file(b"head\n 0: 0100007F:1F90 00000000:0000 0A 0\n"),
     )
+    common = {"title": None, "state": "active", "methods": None}
     env.values.ports = [
-        {"name": "views", "mode": "mcp", "port": 8080, "path": "/mcp"},
-        {"name": "old", "mode": "mcp", "port": 9000, "path": "/mcp"},
+        {"name": "views", "mode": "mcp", "port": 8080, "path": "/mcp", **common},
+        {"name": "old", "mode": "ui", "port": 9000, "path": "/a", **common},
     ]
     _, body = await env.get("state")
+    url = "http://127.0.0.1:18000/old/a"
     assert body["ports"] == [
-        {"name": "views", "mode": "mcp", "port": 8080, "listening": True},
-        {"name": "old", "mode": "mcp", "port": 9000, "listening": False},
+        {
+            "name": "views",
+            "mode": "mcp",
+            "port": 8080,
+            "path": "/mcp",
+            "listening": True,
+            "url": None,
+            **common,
+        },
+        {
+            "name": "old",
+            "mode": "ui",
+            "port": 9000,
+            "path": "/a",
+            "listening": False,
+            "url": url,
+            **common,
+        },
     ]
     # With no table, the app does not say that a port is closed.
     del env.disk.nodes[b"/proc/1/net/tcp"]

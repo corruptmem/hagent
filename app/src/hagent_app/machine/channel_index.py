@@ -36,8 +36,20 @@ TEXTS: Mapping[str, str] = {
     "GET /ha/api/logbook": "HA REST API: the logbook.",
     "GET /ha/api/logbook/<time>": "The logbook from a start time.",
     "GET /ports": "Your declared ports.",
-    "PUT /ports/<name>": "Declare a port: {port, mode, path}. Mode: mcp.",
+    "PUT /ports/<name>": (
+        "Declare a port: {port, mode, title, path, methods}. Mode: ui, api,"
+        " a2a, webhook or mcp. methods: webhook only."
+    ),
     "DELETE /ports/<name>": "Remove a declared port.",
+    "GET /agents": "The agents that you may call (peers.send_to).",
+    "GET /agents/<id>": "One agent that you may call.",
+    "GET /a2a/<agent>/<tail>": (
+        "A2A 1.0 HTTP+JSON: the agent card (.well-known/agent-card.json) and"
+        " tasks/<id>."
+    ),
+    "POST /a2a/<agent>/<tail>": (
+        "A2A 1.0 HTTP+JSON: message:send, message:stream, tasks/<id>:cancel."
+    ),
     "POST /otel/v1/traces": "OTLP/HTTP traces. Inspect shows them.",
     "POST /otel/v1/metrics": "Accepts OTLP metrics and drops them.",
     "POST /otel/v1/logs": "Accepts OTLP logs and drops them.",

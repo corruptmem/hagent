@@ -46,22 +46,25 @@ from hagent_app.machine.allowlist import (
     MANAGED_KEY,
     META_DEVICE,
     OPT_DEVICE,
+    PORT_DEVICE_PREFIX,
     RAW_SECCOMP,
     RETIRED_DEVICES,
+    RETIRED_PORT_MODES,
     ROOT_DEVICE,
     MachinePaths,
     broken_device,
     broken_snapshot,
     egress_device,
+    is_port_device,
     meta_device,
     paths_for,
 )
+from hagent_app.machine.allowlist import port_device_name as port_device
+from hagent_app.machine.allowlist import port_socket_name as port_socket
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.limits import Limits, effective
 from hagent_app.machine.pool import DiskUse, Pool
-from hagent_app.machine.ports import INBOUND_MODES
-from hagent_app.machine.ports import socket_name as port_socket
 from hagent_app.machine.states import Change, StateRecords, caused
 
 _LOG = logging.getLogger(__name__)
@@ -211,11 +214,11 @@ def foreign_overlaps(
     ]
 
 
-def _port_device(paths: MachinePaths, mode: str, port: int) -> dict[str, str]:
+def _port_device(paths: MachinePaths, key: str, port: int) -> dict[str, str]:
     return {
         "type": "proxy",
         "bind": "host",
-        "listen": f"unix:{paths.channel_dir}/{port_socket(mode)}",
+        "listen": f"unix:{paths.channel_dir}/{port_socket(key)}",
         "connect": f"tcp:127.0.0.1:{port}",
     }
 
@@ -739,37 +742,54 @@ class Machines:
             self._egress_checked.add(paths.machine)
         return missing
 
-    async def forward_port(self, agent_id: str, mode: str, port: int) -> str:
-        """Add or replace the proxy device of the port of ``mode``
+    async def forward_port(self, agent_id: str, key: str, port: int) -> str:
+        """Add or replace the proxy device of the port with ``key``
         (design-machine section 7.3). Return the host socket path that the
         app connects to. The allowlist checks the device first."""
         paths = self.paths(agent_id)
-        device = _port_device(paths, mode, port)
+        device = _port_device(paths, key, port)
         async with self._lock(paths.machine):
             await self._incus.patch(
-                paths.machine, {"devices": {f"hagent-port-{mode}": device}}, paths
+                paths.machine, {"devices": {port_device(key): device}}, paths
             )
         return device["listen"].removeprefix("unix:")
+
+    async def unforward_port(self, agent_id: str, key: str) -> bool:
+        """Remove the proxy device of the port with ``key``. False when it was
+        not there."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            return await self._incus.remove_device(
+                paths.machine, port_device(key), paths
+            )
 
     async def forward_missing(
         self, agent_id: str, ports: Iterable[tuple[str, int]]
     ) -> list[str]:
-        """Forward each port of ``ports`` (mode, port) that the machine does not
+        """Forward each port of ``ports`` (key, port) that the machine does not
         forward now: a restore brings back the devices of the version. A port
-        that is there keeps its connections. Return the modes."""
-        wanted = list(ports)
-        if not wanted:
-            return []
+        that is there keeps its connections. Remove each port device that no
+        declaration has: a restore can bring back a device of a port that the
+        agent deleted later. Return the keys that changed."""
+        wanted = dict(ports)
         paths = self.paths(agent_id)
         devices = (await self._incus.instance(paths.machine)).get("devices") or {}
         missing = [
-            (mode, port)
-            for mode, port in wanted
-            if devices.get(f"hagent-port-{mode}") != _port_device(paths, mode, port)
+            (key, port)
+            for key, port in wanted.items()
+            if devices.get(port_device(key)) != _port_device(paths, key, port)
         ]
-        for mode, port in missing:
-            await self.forward_port(agent_id, mode, port)
-        return [mode for mode, _ in missing]
+        stale = [
+            name.removeprefix(PORT_DEVICE_PREFIX)
+            for name in devices
+            if is_port_device(name)
+            and name.removeprefix(PORT_DEVICE_PREFIX) not in wanted
+        ]
+        for key, port in missing:
+            await self.forward_port(agent_id, key, port)
+        for key in stale:
+            await self.unforward_port(agent_id, key)
+        return [key for key, _ in missing] + stale
 
     async def drop_retired_ports(self, agent_id: str) -> list[str]:
         """Remove the proxy devices of removed port modes (``agui``,
@@ -905,9 +925,9 @@ class Machines:
         device = (data.get("devices") or {}).get(BROKEN_DEVICE)
         return broken_snapshot(device) if isinstance(device, Mapping) else None
 
-    def port_path(self, agent_id: str, mode: str) -> str:
-        """The host socket of the port of ``mode``."""
-        return f"{self.paths(agent_id).channel_dir}/{port_socket(mode)}"
+    def port_path(self, agent_id: str, key: str) -> str:
+        """The host socket of the port with ``key``."""
+        return f"{self.paths(agent_id).channel_dir}/{port_socket(key)}"
 
     def _root(
         self, paths: MachinePaths, *, reserve: bool, agent_id: str | None
@@ -1043,10 +1063,23 @@ class Machines:
 
     def _remove_channel_dir(self, paths: MachinePaths) -> None:
         """Remove the socket files, then the empty directory. Nothing else."""
+        try:
+            names = os.listdir(paths.channel_dir)  # noqa: PTH208
+        except FileNotFoundError:
+            names = []
         socks = [
             paths.channel_socket,
             paths.egress_socket,
-            *(f"{paths.channel_dir}/{port_socket(m)}" for m in INBOUND_MODES),
+            *(
+                f"{paths.channel_dir}/{name}"
+                for name in names
+                if name.startswith("port-")
+                and name.endswith(".sock")
+                and (
+                    is_port_device(port_device(name[5:-5]))
+                    or name[5:-5] in RETIRED_PORT_MODES
+                )
+            ),
         ]
         for sock in socks:
             with contextlib.suppress(FileNotFoundError):

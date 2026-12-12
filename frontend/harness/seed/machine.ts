@@ -32,6 +32,15 @@ import type { MachineVersions } from "../../src/harnesses/machine/MachineVersion
 import { MACHINE } from "./agents";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
+/** The fields of a seed port that most ports share (TASK-210.6). */
+const SEED_PORT = {
+  title: null,
+  path: "/",
+  state: "active" as const,
+  methods: null,
+  url: null,
+};
+
 const post = (n: number) => `post-${hexId(0xd001, n)}`;
 const traceId = (n: number) => hexId(0xd101, n);
 
@@ -877,8 +886,32 @@ function machineState(): MachineState {
     fault: off === "machine-crash",
     failed: off === "stop-failed" ? ("stop" as const) : null,
     ports: [
-      { name: "views", mode: "mcp", port: 8811, listening: true },
-      { name: "reports", mode: "mcp", port: 8080, listening: false },
+      {
+        ...SEED_PORT,
+        name: "views",
+        mode: "mcp",
+        port: 8811,
+        listening: true,
+      },
+      {
+        ...SEED_PORT,
+        name: "graph",
+        mode: "ui",
+        port: 8080,
+        title: "Heating graph",
+        url: "http://127.0.0.1:18000/graph/",
+        listening: false,
+      },
+      {
+        ...SEED_PORT,
+        name: "events",
+        mode: "webhook",
+        port: 8090,
+        path: "/events",
+        methods: ["POST"],
+        state: "waiting_opt_in" as const,
+        listening: true,
+      },
     ],
     sub_agents: [
       {

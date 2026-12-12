@@ -6,8 +6,9 @@ machine settings (``origin_port_first`` to ``origin_port_last``). The
 browser sees each port as an origin of its own, so the content of one
 agent can never read the UI of hagent or the content of another agent.
 
-The listener serves one page now: the MCP Apps sandbox proxy (the outer
-frame of the double frame). The proxy page runs on the origin of the
+The listener serves the ``ui`` and ``api`` ports of its agent at
+``/<name>/...`` (TASK-210.6, ``port_proxy.py``), and the MCP Apps sandbox
+proxy (the outer frame of the double frame). The proxy page runs on the origin of the
 agent with ``allow-same-origin``, as MCP Apps requires. It puts the HTML
 of a view into an inner frame with ``sandbox="allow-scripts"`` and no
 ``allow-same-origin``: the view has an opaque origin. The inner frame
@@ -23,8 +24,16 @@ a foreign page cannot frame the proxy, and the proxy accepts messages only
 from the UI origin of the token (``frame-ancestors`` and a check of
 ``event.origin``).
 
-The listener serves nothing else: no API, no file. The Ingress guard does
-not apply to it, so it must never serve data of the app.
+The listener serves nothing else: no API, no file of the app. Each request
+passes two checks first (TASK-210.6, design-machine section 8):
+
+- the address check of the Ingress guard (``ingress.allowed_addresses``);
+- a ``Host`` check: the host name must be a host of the UI or a loopback
+  name, so that DNS rebinding cannot give a foreign page the origin of an
+  agent.
+
+Only the operator reaches a ``ui`` or ``api`` port: other agents use A2A, and
+the channel has no route to a sandbox origin.
 """
 
 from __future__ import annotations
@@ -39,11 +48,16 @@ import re
 import secrets
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from aiohttp import web
+
+from hagent_app.ingress.guard import Network, address_allowed
+from hagent_app.ingress.origin import LOOPBACK_NAMES, UiHosts, host_name
+from hagent_app.machine import port_proxy
+from hagent_app.machine.ports import NAME, Port
 
 if TYPE_CHECKING:
     from hagent_app.machine.config import MachineConfig
@@ -114,6 +128,58 @@ window.addEventListener("message", (event) => {
 toUi({ jsonrpc: "2.0", method: "ui/notifications/sandbox-proxy-ready", params: {} });
 </script></body></html>
 """
+
+
+# The body of a request to a ui or api port.
+MAX_PORT_BODY = 8 * 1024 * 1024
+# The time for the whole request body of a ui or api port. Without it, a body
+# of 1 byte each 29 s holds a place in the gate for hours.
+BODY_SECONDS = 60.0
+# The headers of each answer of a ui or api port.
+# ``no-store``: a browser keeps the cache of an origin after the delete of
+# its agent, and a later agent can get the same origin (``_free_port``).
+# The policy of each ui and api answer (TASK-210.6, design-machine
+# sections 8 and 9). The machine has no network: one click on a ui link must
+# not give it the network of the browser of the operator. A page loads and
+# sends only to its own origin. The answer has this policy only: a policy
+# header of the machine could add a report address, and a browser sends a
+# report with no check of ``connect-src``. A machine can narrow the policy
+# with a ``<meta>`` tag, where a browser ignores ``report-uri``.
+PORT_POLICY: Final = (
+    "default-src 'self' data: blob:; "
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; "
+    "style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; "
+    "frame-src 'self'; base-uri 'self'; worker-src 'self' blob:"
+)
+# The answer headers of the machine that a ui or api answer drops: the
+# policies, the report addresses, and the headers that start a load or a
+# navigation that the policy does not control.
+PORT_DROP: Final = frozenset(
+    {
+        "content-security-policy",
+        "content-security-policy-report-only",
+        "reporting-endpoints",
+        "report-to",
+        "nel",
+        "refresh",
+        "link",
+    }
+)
+PORT_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+}
+
+# The check of a request: a refusal text, or ``None``.
+type Admit = Callable[[web.Request], str | None]
+# The socket and the port row of a ui or api port, or ``None``.
+type PortOf = Callable[[str, str], Awaitable[tuple[str, Port] | None]]
+
+
+async def _no_port(_agent_id: str, _name: str) -> tuple[str, Port] | None:
+    return None
 
 
 class OriginError(Exception):
@@ -207,11 +273,22 @@ class SandboxOrigins:
     """The listeners of the sandbox origins, one for each machine agent."""
 
     def __init__(
-        self, db: Database, config: MachineConfig, tokens: Tokens | None = None
+        self,
+        db: Database,
+        config: MachineConfig,
+        tokens: Tokens | None = None,
+        *,
+        admit: Admit | None = None,
+        port_of: PortOf = _no_port,
     ) -> None:
         self._db = db
         self._config = config
         self.tokens = tokens or Tokens()
+        self.gate = port_proxy.Gate()
+        # No check given: refuse each request, so that a listener never
+        # serves without the checks.
+        self.admit: Admit = admit or (lambda _r: "the checks are not ready")
+        self.port_of = port_of
         self._runners: dict[str, web.AppRunner] = {}
         self._lock = asyncio.Lock()
 
@@ -276,7 +353,12 @@ class SandboxOrigins:
         self, agent_id: str
     ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
         async def handle(request: web.Request) -> web.StreamResponse:
-            if request.method != "GET" or request.path != PROXY_PATH:
+            refusal = self.admit(request)
+            if refusal is not None:
+                return web.Response(status=403, text=refusal, headers=_NOT_FOUND)
+            if request.path != PROXY_PATH:
+                return await self._port(request, agent_id)
+            if request.method != "GET":
                 return web.Response(status=404, text="not found", headers=_NOT_FOUND)
             token = self.tokens.check(request.query.get("t", ""))
             if token is None or token.agent_id != agent_id:
@@ -287,6 +369,106 @@ class SandboxOrigins:
 
         return handle
 
+    async def _port(  # noqa: PLR0911 - one answer for each check
+        self, request: web.Request, agent_id: str
+    ) -> web.StreamResponse:
+        """Forward a request of ``/<name>/...`` to the ui or api port
+        ``<name>`` of the agent."""
+        name = request.path.removeprefix("/").partition("/")[0]
+        found = await self.port_of(agent_id, name) if NAME.match(name) else None
+        if found is None:
+            return web.Response(status=404, text="not found", headers=_NOT_FOUND)
+        sock, port = found
+        refusal = _port_refusal(request)
+        if refusal is not None:
+            return web.Response(status=403, text=refusal, headers=_NOT_FOUND)
+        raw = request.rel_url.raw_path.removeprefix("/").partition("/")[2]
+        query = request.rel_url.raw_query_string
+        path = "/" + raw
+        # The gate counts the request from the start: a slow body holds a
+        # socket and its bytes too.
+        try:
+            with self.gate.hold((agent_id, name)):
+                try:
+                    body = await port_proxy.read_body(
+                        request,
+                        MAX_PORT_BODY,
+                        deadline=asyncio.get_running_loop().time() + BODY_SECONDS,
+                    )
+                except port_proxy.BodyTooLargeError:
+                    return web.Response(
+                        status=413, text="too large", headers=_NOT_FOUND
+                    )
+                except port_proxy.BodyTimeoutError:
+                    return _closed(408, "the request body stopped")
+                return await port_proxy.forward(
+                    request,
+                    sock,
+                    port.port,
+                    f"{path}?{query}" if query else path,
+                    body,
+                    extra={**PORT_HEADERS, "Content-Security-Policy": PORT_POLICY},
+                    drop=PORT_DROP,
+                )
+        except port_proxy.PortBusyError:
+            return web.Response(
+                status=429,
+                text="too many open calls",
+                headers={**_NOT_FOUND, "Retry-After": "1"},
+            )
+        except port_proxy.PortDownError:
+            return web.Response(
+                status=502, text="the port does not answer", headers=_NOT_FOUND
+            )
+
+
+def _closed(status: int, text: str) -> web.Response:
+    """An answer that closes the connection: the rest of the body would
+    follow."""
+    response = web.Response(status=status, text=text, headers=_NOT_FOUND)
+    response.force_close()
+    return response
+
+
+# The methods that a page of another origin can send with no effect: a
+# browser sends a form POST of a foreign page with no check.
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _port_refusal(request: web.Request) -> str | None:
+    """The checks of a request to a ui or api port, after the admission.
+
+    - A service worker would stay on the origin after the delete of the
+      agent, and control the pages of the next agent there.
+    - A request that can change something must come from a page of this
+      origin. A request with no ``Origin`` passes: a browser sends one with
+      each such request of a page. The port must still check ``Origin``
+      itself (design-machine section 8)."""
+    if request.headers.get("Service-Worker", "").strip().lower() == "script":
+        return "a service worker is not allowed"
+    origin = request.headers.get("Origin")
+    # A TLS proxy in front of the sandbox ports makes the origin "https".
+    own = {f"http://{request.host}", f"https://{request.host}"}
+    if request.method not in SAFE_METHODS and origin is not None and origin not in own:
+        return "the request comes from another origin"
+    return None
+
+
+def admission(networks: Sequence[Network], hosts: UiHosts) -> Admit:
+    """The checks of each request to a sandbox origin: the address check of
+    the Ingress guard, and the host name of a UI host."""
+    names = {host_name(h) for h in hosts.hosts}
+
+    def admit(request: web.Request) -> str | None:
+        if not address_allowed(request.remote, networks):
+            return "the address is not allowed"
+        name = host_name(request.headers.get("Host", ""))
+        if name not in names and name not in LOOPBACK_NAMES:
+            return "the host is not a host of the UI"
+        return None
+
+    return admit
+
 
 def _allocate(conn: sqlite3.Connection, agent_id: str, config: MachineConfig) -> int:
     row = conn.execute(
@@ -294,15 +476,32 @@ def _allocate(conn: sqlite3.Connection, agent_id: str, config: MachineConfig) ->
     ).fetchone()
     if row is not None:
         return int(row["port"])
+    port = _free_port(conn, config)
+    with conn:
+        conn.execute(
+            "INSERT INTO machine_origins (agent_id, port, created_at)"
+            " VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            (agent_id, port),
+        )
+    return port
+
+
+def _free_port(conn: sqlite3.Connection, config: MachineConfig) -> int:
+    """A free port of the range. A browser keeps the data of an origin after
+    the delete of its agent: the HTTP cache, ``localStorage`` and service
+    workers. So a port that no agent had comes first. Then comes the port that
+    the app freed longest ago (``machine_origin_freed``)."""
     used = {int(r["port"]) for r in conn.execute("SELECT port FROM machine_origins")}
-    for port in range(config.origin_port_first, config.origin_port_last + 1):
-        if port not in used:
-            with conn:
-                conn.execute(
-                    "INSERT INTO machine_origins (agent_id, port, created_at)"
-                    " VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                    (agent_id, port),
-                )
-            return port
-    msg = "each port of the sandbox origin range is in use"
-    raise OriginError(msg)
+    freed = {
+        int(r["port"]): str(r["freed_at"])
+        for r in conn.execute("SELECT port, freed_at FROM machine_origin_freed")
+    }
+    free = [
+        port
+        for port in range(config.origin_port_first, config.origin_port_last + 1)
+        if port not in used
+    ]
+    if not free:
+        msg = "each port of the sandbox origin range is in use"
+        raise OriginError(msg)
+    return min(free, key=lambda port: (port in freed, freed.get(port, ""), port))

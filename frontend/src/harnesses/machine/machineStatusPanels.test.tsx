@@ -17,6 +17,7 @@ import type {
   LogLine,
   LogPage,
   MachineAction,
+  MachinePort,
   MachineState,
 } from "../../api/machineState";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
@@ -38,6 +39,21 @@ const fault = (status: number, code: string, details?: unknown): Reply => ({
   body: { error: { code, message: `fault ${code}`, details } },
 });
 
+function port(change: Partial<MachinePort>): MachinePort {
+  return {
+    name: "p",
+    mode: "mcp",
+    port: 8000,
+    title: null,
+    path: "/",
+    state: "active",
+    methods: null,
+    url: null,
+    listening: true,
+    ...change,
+  };
+}
+
 const STATE: MachineState = {
   state: "running",
   started_at: new Date(Date.now() - 3 * 3_600_000 - 720_000).toISOString(),
@@ -55,9 +71,9 @@ const STATE: MachineState = {
   held: false,
   failed: null,
   ports: [
-    { name: "views", mode: "mcp", port: 8811, listening: true },
-    { name: "old", mode: "mcp", port: 9000, listening: false },
-    { name: "new", mode: "mcp", port: 9001, listening: null },
+    port({ name: "views", port: 8811, listening: true }),
+    port({ name: "old", port: 9000, listening: false }),
+    port({ name: "new", port: 9001, listening: null }),
   ],
   sub_agents: [
     { id: "b".repeat(32), name: "Reader", enabled: true, cost_today_usd: 0.5 },
@@ -198,7 +214,7 @@ function app(logs: (query: URLSearchParams) => Reply = () => ok(page([]))) {
       .map((c) => (c.body as { action: MachineAction }).action);
   const reads = (part: string) =>
     calls.filter((c) => c.path.startsWith(`${BASE}/machine/${part}`));
-  return { now, steps, reads };
+  return { now, steps, reads, calls };
 }
 
 const open = async (view: string, name: string) => {
@@ -249,6 +265,48 @@ describe("/status (TASK-210.25)", () => {
     expect(box.querySelector("img")).toBeNull();
     expect(panel.getByText("<1%")).toBeVisible();
     expect(panel.getByText("3 more processes use less.")).toBeVisible();
+  });
+
+  it("links a ui port and turns a webhook port on (TASK-210.6)", async () => {
+    const { now, calls } = app();
+    const hook = port({
+      name: "in",
+      mode: "webhook",
+      port: 8090,
+      path: "/events",
+      state: "waiting_opt_in",
+      methods: ["POST"],
+    });
+    now.state = ok({
+      ...STATE,
+      ports: [
+        port({
+          name: "graph",
+          mode: "ui",
+          title: "Heating graph",
+          url: "http://hagent.local:18000/graph/",
+        }),
+        port({ name: "evil", mode: "ui", url: "javascript:alert(1)" }),
+        hook,
+      ],
+    });
+    const { panel } = await open("status", "Status");
+    const link = await panel.findByRole("link", { name: "Heating graph" });
+    expect(link).toHaveAttribute("href", "http://hagent.local:18000/graph/");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(panel.queryByRole("link", { name: "evil" })).toBeNull();
+    expect(panel.getByText("POST /events · waits for you")).toBeVisible();
+    const toggle = panel.getByRole("switch", { name: "Webhook in" });
+    expect(toggle).not.toBeChecked();
+    await userEvent.click(toggle);
+    await waitFor(() => {
+      expect(
+        calls.find(
+          (c) =>
+            c.method === "PUT" && c.path === `${BASE}/machine/ports/in/opt-in`,
+        )?.body,
+      ).toEqual({ open: true, port: 8090, methods: ["POST"], path: "/events" });
+    });
   });
 
   it("reads again while it is open, and not after it closes", async () => {

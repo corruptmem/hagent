@@ -14,9 +14,11 @@ import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   machineStateKey,
   machineStateQuery,
+  setPortOptIn,
   stepMachine,
   type MachineAction,
   type MachineGauge,
+  type MachinePort,
   type MachineRunState,
   type MachineState,
 } from "../../../api/machineState";
@@ -167,7 +169,7 @@ function Machine({
       <MachineProblems agentId={agentId} />
       <Gauges data={data} />
       <h3 className="machine-previous">Ports</h3>
-      <Ports data={data} />
+      <Ports agentId={agentId} data={data} />
       {data.sub_agents.length > 0 ? (
         <>
           <h3 className="machine-previous">Sub-agents</h3>
@@ -370,31 +372,90 @@ function Gauges({ data }: { data: MachineState }) {
   );
 }
 
-function Ports({ data }: { data: MachineState }) {
+/** The link of a ui or api port: only an http address. */
+function portLink(port: MachinePort): string | null {
+  if (!port.url) return null;
+  try {
+    const url = new URL(port.url);
+    return url.protocol === "http:" || url.protocol === "https:"
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+const OPT_IN: Record<MachinePort["state"], string> = {
+  active: "on",
+  waiting_opt_in: "waits for you",
+  refused: "off",
+};
+
+function Ports({ agentId, data }: { agentId: string; data: MachineState }) {
+  const client = useQueryClient();
+  const turn = useMutation({
+    mutationFn: ({ port, open }: { port: MachinePort; open: boolean }) =>
+      setPortOptIn(agentId, port, open),
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: machineStateKey(agentId) });
+    },
+  });
   if (data.ports.length === 0)
     return <p className="meta">The agent declared no port.</p>;
   const running = data.state === "running";
   return (
-    <ul className="machine-rows machine-line" aria-label="Ports">
-      {data.ports.map((p) => {
-        const [tone, word] = !running
-          ? ["off", "machine off"]
-          : p.listening === null
-            ? ["off", "not known"]
-            : p.listening
-              ? ["ok", "listens"]
-              : ["bad", "nothing listens"];
-        return (
-          <li key={p.name}>
-            <span className="machine-dot" data-tone={tone} />
-            <code>{nameText(p.name, 80)}</code>
-            <span className="machine-mode">{nameText(p.mode, 20)}</span>
-            <span className="meta">{word}</span>
-            <code className="machine-port">:{p.port}</code>
-          </li>
-        );
-      })}
-    </ul>
+    <>
+      <ErrorMessage error={turn.error} />
+      <ul className="machine-rows machine-line" aria-label="Ports">
+        {data.ports.map((p) => {
+          const [tone, word] = !running
+            ? ["off", "machine off"]
+            : p.listening === null
+              ? ["off", "not known"]
+              : p.listening
+                ? ["ok", "listens"]
+                : ["bad", "nothing listens"];
+          const link = portLink(p);
+          const busy = turn.isPending && turn.variables.port.name === p.name;
+          const on = busy ? turn.variables.open : p.state === "active";
+          return (
+            <li key={p.name}>
+              <span className="machine-dot" data-tone={tone} />
+              {link ? (
+                <a href={link} target="_blank" rel="noopener noreferrer">
+                  {nameText(p.title ?? p.name, 80)}
+                </a>
+              ) : (
+                <code>{nameText(p.name, 80)}</code>
+              )}
+              <span className="machine-mode">{nameText(p.mode, 20)}</span>
+              <span className="meta">{word}</span>
+              <code className="machine-port">:{p.port}</code>
+              {p.mode === "webhook" ? (
+                <>
+                  <span className="meta">
+                    {nameText((p.methods ?? []).join(" "), 40)}{" "}
+                    {nameText(p.path, 80)} · {OPT_IN[p.state]}
+                  </span>
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label={`Webhook ${p.name}`}
+                      checked={on}
+                      disabled={busy}
+                      onChange={() => {
+                        turn.mutate({ port: p, open: !on });
+                      }}
+                    />
+                  </label>
+                </>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
