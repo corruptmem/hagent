@@ -3375,9 +3375,10 @@ Implementation (TASK-210.3):
 - Each change of one agent runs under one lock of that agent. The step
   reads the agent again under the lock, so the end state follows the
   last change. A delete during a slow create leaves no machine.
-- The Settings action "check again" is not built yet. The check runs at
-  each app start. It runs on the event loop at start. The action must
-  run it in a thread.
+- The check runs at each app start, on the event loop. The Settings
+  action "Check again" (`POST api/harnesses/machine/check`, TASK-210.10)
+  runs it again in a thread. Only a start binds the runtime: a check that
+  passes after a start without the runtime gives `restart_needed`.
 
 ## 15. Changes to the ADR
 

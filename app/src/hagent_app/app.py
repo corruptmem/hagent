@@ -456,6 +456,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The output overview reads the required outputs through the harness of
     # each agent (TASK-220).
     outputs.harnesses = router.harnesses
+    # "Check again" of a harness asks whether its runtime is bound
+    # (TASK-210.10).
+    agents.bind_harness_runs(lambda kind: kind in router.harnesses.kinds())
     router.code = code
     sub_agents.service.router = router
     # The forks of the self.fork tool and of fork handlers (task-58).

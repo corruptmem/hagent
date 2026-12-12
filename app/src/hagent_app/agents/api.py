@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import json
@@ -44,6 +45,7 @@ _STATUS = {
 
 _ID = "{agent_id:[a-f0-9]{32}}"
 _VERSION = "{version:[0-9]{1,9}}"
+_KIND = "{kind:[a-z0-9_]{1,40}}"
 
 type Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -171,6 +173,12 @@ class AgentsApi:
         self._cache_lifetimes = cache_lifetimes
         # The shared skills that a code agent can select (TASK-230).
         self.installed_skills: InstalledSkills | None = None
+        # "Check again" of a harness (TASK-210.10). The component sets the
+        # configuration at start. The app binds ``harness_runs``: whether a
+        # runtime of a kind is bound to the router.
+        self.config: Any = None
+        self.harness_runs: Callable[[str], bool] = lambda _kind: True
+        self._check_lock = asyncio.Lock()
 
     def _prompts(self, kind: str) -> PromptSettings | None:
         """The prompt settings of the harness of ``kind`` (TASK-208.4)."""
@@ -187,6 +195,7 @@ class AgentsApi:
         return [
             web.get("/api/agents/schema", h(self.schema)),
             web.get("/api/harnesses", h(self.harnesses)),
+            web.post(f"/api/harnesses/{_KIND}/check", h(self.check_harness)),
             web.get("/api/agents/defaults", h(self.defaults)),
             web.get("/api/agents/cache-lifetimes", h(self.cache_lifetimes)),
             web.get("/api/agents/library-skills", h(self.library_skills)),
@@ -230,6 +239,23 @@ class AgentsApi:
                 "harnesses": [descriptor_json(d) for d in DESCRIPTORS],
             }
         )
+
+    async def check_harness(self, request: web.Request) -> web.Response:
+        """POST /api/harnesses/{kind}/check: run the availability check of
+        the harness again ("check again", TASK-210.10). The check runs in a
+        thread; one check runs at a time. The answer is the descriptor of
+        the harness with the new result."""
+        kind = request.match_info["kind"]
+        if kind not in DESCRIPTORS:
+            raise ApiError(404, "not_found", f"no harness has the kind {kind!r}")
+        if DESCRIPTORS.get(kind).prerequisite is None:
+            raise ApiError(400, "bad_request", "this harness has no check")
+        if self.config is None:
+            raise ApiError(503, "not_ready", "the agents component is not running")
+        async with self._check_lock:
+            reason = await asyncio.to_thread(DESCRIPTORS.recheck, kind, self.config)
+            DESCRIPTORS.record(kind, reason, runs=self.harness_runs(kind))
+        return json_response(descriptor_json(DESCRIPTORS.get(kind)))
 
     def new_agent_defaults(self, kind: str | None = None) -> dict[str, Any]:
         """The definition data of a new agent of ``kind`` (no kind: the
