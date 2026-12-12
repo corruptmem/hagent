@@ -2232,6 +2232,61 @@ step (section 18.8).
 A stop of a full machine stops it, but Incus can report an error. The outer
 shell reads the state after a stop error.
 
+**No subvolume in a machine (TASK-210.43).** Rule: root in a machine
+cannot make a btrfs subvolume or a snapshot. A seccomp filter refuses the
+four ioctls that make one (`SNAP_CREATE`, `SUBVOL_CREATE`, `SNAP_CREATE_V2`
+and `SUBVOL_CREATE_V2`) with `EPERM`. Seccomp is a kernel filter on the
+system calls of a process. Other btrfs ioctls and reflink copies still
+work.
+
+Reason: btrfs gives each new subvolume its own qgroup at level 0, with no
+limit. The disk limit is the qgroup of the root volume of the machine, so
+the data in a new subvolume does not count against it. Without the filter,
+a full machine wrote 40 MiB more into a nested subvolume, and it can fill
+the shared pool.
+
+Tests on the VM (kernel 6.12) gave these results for the other candidates:
+
+- A level-1 qgroup for each machine: with normal quotas, btrfs does not add
+  a new subvolume to the level-1 qgroup of its parent. The host would need
+  to add it after the fact, and the subvolume has no limit until then.
+- Simple quotas (squota): btrfs adds a new subvolume to the level-1 qgroups
+  of its parent. But squota changes the accounting of the whole pool. A
+  shared extent counts only for the subvolume that wrote it, so the version
+  disk (exclusive snapshot data) no longer measures a version. A revert
+  makes a new volume, which the host must add to the level-1 qgroup again.
+- Incus has no storage option that stops a subvolume
+  (`btrfs.mount_options` and `size` do not).
+
+The outer shell sets the filter in the Incus key `raw.seccomp`. The allowlist
+accepts only this text. The key replaces the whole seccomp policy of Incus,
+so the text also holds the lines of the Incus 6.0 default policy for an
+unprivileged container (for example `open_by_handle_at errno 38`). After an
+Incus upgrade that changes its default policy, compare the text in
+`allowlist.py` with the policy that Incus writes for a machine with no
+`raw.seccomp`.
+
+- The filter compares only the low 32 bits of the ioctl number. The kernel
+  ignores the high bits, so a compare of 64 bits lets a changed number
+  through.
+- `[all]` applies the filter to each ABI of the host. The test calls the
+  ioctls through the x86_64 entry and through the i386 entry (`int 0x80`).
+  The VM kernel has no x32 ABI, so no test covers x32.
+- The filter refuses a snapshot before the kernel looks at the source. So
+  root cannot take a snapshot of `/`, of a directory, or of `/mnt/broken`.
+- Each start checks the filter first: a machine of an earlier app version
+  gets it before Incus starts it. The converge patch also sets the key on a
+  machine that runs. Incus loads the filter at the start, so a machine that
+  runs gets the filter at its next start.
+- A revert brings back the config of the version, which can lack the
+  filter. `reset_after_restore` sets it again before the start.
+- A subvolume that exists from before the filter stays outside the disk
+  limit. Incus also copies it into each version and back at a revert. Only
+  test machines on the VM existed before this change.
+- A program in the machine that needs a subvolume gets `EPERM`, for example
+  the btrfs driver of Docker, `systemd-nspawn` or snapper. systemd-tmpfiles
+  makes a directory in place of a subvolume.
+
 | Limit | Default | Where | When it is hit |
 |---|---|---|---|
 | Memory | 1 GiB | `limits.memory` | The kernel stops a process in the machine (OOM). |
