@@ -270,6 +270,9 @@ export interface AgentDefinition {
   /** The library skills of a code agent (TASK-115). null at a create: the
    * installation default set. */
   library_skills?: string[] | null;
+  /** The operator switch of the trajectory judge of a code agent
+   * (TASK-242). Only a code agent has it. */
+  trajectory_judge?: { enabled: boolean };
   models: {
     /** The fallback model. */
     chat: ModelRef;

@@ -63,6 +63,7 @@ from hagent_app.code.declarations import APPLIED, _put_last_valid
 from hagent_app.code.fixed import Capabilities
 from hagent_app.code.goal import (
     DISTIL_GAP,
+    OPERATOR_RANK,
     PURPOSE_GOAL_VERIFY,
     STALL_TITLE,
     WAYS_OUT,
@@ -2043,6 +2044,43 @@ async def test_each_review_of_the_trajectory_judge_is_an_outcome(
     assert {r[:3] for r in rows} == {(run_id(agent.id, 1), chat.provider, chat.model)}
     assert [r[3] for r in rows] == reviews[: len(rows)]
     assert rows[0][3] == "steer"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_the_operator_switch_decides_if_a_turn_has_the_judge(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    """TASK-242 AC2 at the level of a real turn: with the switch off, the
+    turn has no trajectory judge, so the judge model gets no review
+    request. With the switch on, the judge reviews the turn, and its
+    instructions hold the rank of the operator and the operator
+    instructions."""
+    monkeypatch.setattr(caps, "JUDGE_EVERY", 1)
+    agent = await rig.agent(
+        capabilities={**PLAIN_CAPABILITIES, "trajectory_judge": True},
+        trajectory_judge={"enabled": enabled},
+    )
+    assert agent.definition.trajectory_judge.enabled is enabled
+    judge_instructions: list[str] = []
+    turn = _steps(*[("read_file", {"path": "AGENTS.md"})] * 4)
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        names = [t.name for t in info.output_tools]
+        if any("AllGood" in n for n in names):
+            judge_instructions.append(info.instructions or "")
+            good = next(n for n in names if "AllGood" in n)
+            return ModelResponse(parts=[ToolCallPart(good, {}, tool_call_id="j")])
+        return turn(messages, info)
+
+    rig.script.reply = reply
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    if not enabled:
+        assert judge_instructions == []
+        return
+    assert judge_instructions
+    assert all(OPERATOR_RANK in text for text in judge_instructions)
+    assert all(OPERATOR in text for text in judge_instructions)
 
 
 @pytest.mark.parametrize(

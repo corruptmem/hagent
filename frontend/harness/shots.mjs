@@ -240,6 +240,15 @@ const SCREENS = [
   ],
   ["code-triggers", `agents/${HEATING}/chat?view=triggers`],
   ["code-definition", `agents/${HEATING}/chat?view=definition`],
+  // TASK-242: the switch of the trajectory judge.
+  [
+    "code-definition-judge",
+    `agents/${HEATING}/chat?view=definition`,
+    (page) =>
+      page
+        .locator('[data-path="trajectory_judge.enabled"]')
+        .scrollIntoViewIfNeeded(),
+  ],
   ["code-permissions", `agents/${HEATING}/chat?view=permissions`],
   ["code-knowledge", `agents/${HEATING}/chat?view=knowledge`],
   ["code-skills", `agents/${HEATING}/chat?view=skills`],

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Agent, AgentDefinition, SettingsResponse } from "../../api/types";
 import { leafPaths } from "../../definition";
-import { DEFINITION_FIELDS } from "../../help";
+import { DEFINITION_FIELDS, RUNTIME_FIELDS } from "../../help";
 import {
   AGENT_ID,
   DEFAULTS,
@@ -174,6 +174,12 @@ describe("definition view", () => {
     expect(row("on_failure.mode")).toHaveTextContent("fixed");
     expect(row("on_failure.value")).toHaveTextContent("safe");
     expect(row("on_failure")).toBeNull();
+    // Each row has the help of its own field as its tooltip (TASK-242 I1).
+    for (const path of ["concurrency.queue_size", "models.chat"]) {
+      const help = (RUNTIME_FIELDS[path] ?? DEFINITION_FIELDS[path])?.help;
+      expect(help, path).toBeTruthy();
+      expect(row(path)?.querySelector("dt")).toHaveAttribute("title", help);
+    }
   });
 
   it("shows the app default of the tool-result threshold and the seed hint", async () => {
@@ -467,6 +473,55 @@ describe("definition view", () => {
       ...agent.definition,
       library_skills: ["systematic-debugging"],
     });
+  });
+
+  it("turns the trajectory judge off with one switch (TASK-242)", async () => {
+    const agent = codeAgent();
+    let current = agent;
+    const { calls } = fakeApi((call) => {
+      if (call.path !== `/api/agents/${AGENT_ID}`) return undefined;
+      if (call.method === "PUT") {
+        const body = call.body as { definition: AgentDefinition };
+        current = { ...agent, definition: body.definition, version: 4 };
+      }
+      return { status: 200, body: current };
+    });
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
+    const judge = await screen.findByRole("checkbox", {
+      name: "Trajectory judge",
+    });
+    expect(judge).toBeChecked();
+    // One switch, and no read-only row of the same field.
+    expect(
+      document.querySelectorAll('[data-path="trajectory_judge.enabled"]'),
+    ).toHaveLength(1);
+    await userEvent.click(judge);
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === "PUT")).toBe(true);
+    });
+    const put = calls.find((c) => c.method === "PUT")?.body as {
+      definition: AgentDefinition;
+      base_version: number;
+    };
+    expect(put.base_version).toBe(agent.version);
+    expect(put.definition).toEqual({
+      ...agent.definition,
+      trajectory_judge: { enabled: false },
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("checkbox", { name: "Trajectory judge" }),
+      ).not.toBeChecked();
+    });
+  });
+
+  it("has no judge switch for a pipeline agent", async () => {
+    withAgent(makeAgent());
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
+    await shown();
+    expect(
+      screen.queryByRole("checkbox", { name: "Trajectory judge" }),
+    ).toBeNull();
   });
 });
 

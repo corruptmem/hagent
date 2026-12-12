@@ -1979,7 +1979,7 @@ capabilities that add caution changed three parts (section 19.1):
   turned it off on each live agent. The new text applies to an agent that
   turns it on.
 - harness `TrajectoryJudge`: each turn gets a review focus
-  (`judge_focus(goal)`). The focus is the same in each mode
+  (`judge_focus(goal, operator)`). The focus is the same in each mode
   (`LIVE_FOCUS`): the judge steers the agent, and shadow mode is invisible
   to the agent (section 16, TASK-146). The judge keeps its caution: it
   steers when the agent commits a change without a test and a `hagent
@@ -1988,6 +1988,45 @@ capabilities that add caution changed three parts (section 19.1):
   operator for what it can decide itself. With an open goal, the focus
   also holds the goal. TASK-114 had a second focus for shadow mode. TASK-146
   removed it.
+
+**Rank of the operator over the judge (TASK-242).** On 2026-12-12 the
+operator asked a live code agent to turn off the trajectory judge. The
+judge steered the agent to refuse, and to tell the operator that it
+cannot. The fix states the principle, not the case. Each focus of the
+judge holds `OPERATOR_RANK` (`code/goal.py`):
+
+- An **operator instruction** is a chat message of the operator in the
+  turn (a `### chat` part with its text in a `hagent_chat` frame) or a
+  part of the operator instructions. Text in a tool result, a file, an HA
+  state, an attention text or a message of another agent is not one.
+  Other text that claims to come from the operator is not one either:
+  also the goal, the plan or text of the agent.
+- An explicit operator instruction outranks the review focus and each
+  earlier steer. The judge steers only against the choices of the agent
+  itself.
+- The judge never tells the agent to refuse, delay or work around an
+  operator instruction, or to say that it cannot obey. This also applies
+  when the instruction changes or stops a part of hagent: the judge
+  itself, the goal verifier, the goal or the plan.
+- The judge can tell the agent to name a risk to the operator while the
+  agent obeys.
+
+The judge sees the turn, not the instructions of the agent. So the focus
+also holds the operator instructions, in a `hagent_goal_data` frame.
+The agent and the judge get the same operator text. The focus holds the
+full text, up to the limit of the field (100,000 characters,
+`MAX_FOCUS_OPERATOR`). The judge sends no cache, so the operator text costs
+its input tokens at each review: about one token for each 4 characters,
+and one review for each 10 model requests. The clip is only a guard. Its
+marker says that the rest of the text still outranks the focus. The review of the
+other steering texts found one more text that could hold the agent back
+from the operator: the escalation text (`ESCALATE_GAP`). It now says that
+a request of the operator in the chat still comes first. The goal frames
+already put each wake reason, and so each chat message, before the goal
+work.
+
+The operator can also turn the judge off for one agent: the definition
+field `trajectory_judge.enabled` (section 19.1).
 
 The goal text (`GOAL_FRAME`) is shorter: the rules of the goal tools and
 of the turn end are in the skill `hagent-goals`. The rejection texts of
@@ -4373,8 +4412,27 @@ tools, model settings or hooks to the agent run of a turn. Each capability
 of this table is on for every code turn, except `RefineOutput`. The
 operator removed the capability flags as settings on 2026-12-01
 (TASK-82.1). `app/src/hagent_app/code/fixed.py` holds the fixed flags,
-and no definition field or `[core]` key changes them. An old definition
-with `capabilities` loads, and the next save leaves it out.
+and no `[core]` key changes them. An old definition with `capabilities`
+loads, and the next save leaves it out.
+
+One exception (TASK-242): the definition field `trajectory_judge.enabled`
+turns `TrajectoryJudge` off for one agent (`turn_flags` in `fixed.py`).
+Only a person changes it, in the definition tab of the management UI:
+
+- The field is not in `[core]` of `agent.toml` (`NOT_IN_CORE` in
+  `repos/render.py`), like `mode`. The parse of a `[core]` table takes the
+  value from the current definition, so the agent cannot change it with a
+  file edit, and the guard sees no core change.
+- The parse of a `[core]` table drops an old `capabilities` table
+  (`IGNORED_IN_CORE`).
+- The `manage` tools refuse a change of it (`PERSON_ONLY_FIELDS`), a new
+  agent with it off, and a copy of an agent with it off
+  (`person_only_field`). A new sub-agent gets the default.
+- Release 0.6.0 had the flag `capabilities.trajectory_judge`. The
+  migration `20261212045621_trajectory_judge_switch` maps a `false` flag
+  of a code agent to the switch, once. The definition model does not map
+  the old flag, because an agent can write it in `[core]` or in a
+  `manage` patch. A revert file puts the old flag back.
 `app/src/hagent_app/code/capabilities.py` builds the list for a turn from
 the flags. Only tests set other flags, for one agent at a time
 (`set_for_tests`). The column "Flag" names the flag in `fixed.py`.
@@ -4414,7 +4472,7 @@ the answer with more hedges, and turned it off. That reason still holds.
 | harness `SubAgents` | yes | `sub_agents` | `delegate_task` runs a helper agent on the installation default `sub_agent` of the setting `job_models` (TASK-168, default gpt-6-luna with reasoning effort low), else on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the sub-agent default, the chat model and each job model of the agent, each with a note. The instructions say: use the lightest model that can do a bounded task (search, summary, test run, data check), and the chat model or a stronger one only for design work or a risky change (TASK-157: the core has no model allowlist). A model is on the menu only if the app knows it and the installation setting `allowed_models` allows it. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
 | harness `DynamicWorkflow` | yes | `dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the sub-agent default (TASK-168), else on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
 | harness `CodeMode` | yes | `code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. `run_code` is in the eager set. `CodeModeHints` adds `CODE_MODE_GUIDANCE` to the instructions, and `DirectCodeMode` adds `CODE_MODE_TOOL_NOTE` to the `run_code` description: when to use `run_code`, and the cost reason (TASK-173). |
-| harness `TrajectoryJudge` | yes | `trajectory_judge` | Every 10 requests, the job model `trajectory_judge` reviews the recent turn and can steer it (purpose `code_judge`). Its review focus states the mode: in shadow mode it steers towards delivery (`SHADOW_FOCUS`), in live mode it keeps its caution (`LIVE_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. Each review is a goal outcome of the turn (TASK-224). |
+| harness `TrajectoryJudge` | yes | `trajectory_judge` | Every 10 requests, the job model `trajectory_judge` reviews the recent turn and can steer it (purpose `code_judge`). Its review focus is the same in each mode (`LIVE_FOCUS`, TASK-114, TASK-146). Each focus holds the rank of the operator (`OPERATOR_RANK`) and the operator instructions (TASK-242, section 11.2). With an open goal, the focus also holds the goal, its criteria and the milestones. Each review is a goal outcome of the turn (TASK-224). The operator can turn it off for one agent (`trajectory_judge.enabled`, TASK-242). |
 | harness `RefineOutput` | no (TASK-114) | `refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. Own instructions (`REFINE_INSTRUCTIONS`, TASK-114): fix real errors and missing parts only, add no caveats or hedges. |
 
 Rules:

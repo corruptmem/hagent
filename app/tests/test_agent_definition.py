@@ -386,3 +386,44 @@ def test_definition_is_frozen() -> None:
     assert isinstance(d.outputs, tuple)
     assert isinstance(d.inputs.entities, tuple)
     assert isinstance(d.knowledge, tuple)
+
+
+def test_the_trajectory_judge_switch_is_for_code_agents_only() -> None:
+    """TASK-242: ``trajectory_judge.enabled`` is a harness field of code
+    agents. It is on by default. Another kind refuses it off, and its dump
+    leaves the field out."""
+    code = AgentDefinition.model_validate(definition(kind="code"))
+    assert code.trajectory_judge.enabled
+    assert code.to_data()["trajectory_judge"] == {"enabled": True}
+    off = AgentDefinition.model_validate(
+        definition(kind="code", trajectory_judge={"enabled": False})
+    )
+    assert not off.trajectory_judge.enabled
+    assert AgentDefinition.from_json(off.to_json()) == off
+    for kind in ("pipeline", "machine"):
+        other = AgentDefinition.model_validate(definition(kind=kind))
+        assert "trajectory_judge" not in other.to_data()
+        with pytest.raises(ValidationError, match=r"trajectory_judge\.enabled"):
+            AgentDefinition.model_validate(
+                definition(kind=kind, trajectory_judge={"enabled": False})
+            )
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_the_model_never_maps_the_old_judge_flag(flag: bool) -> None:
+    """TASK-242: the model drops ``capabilities.trajectory_judge`` and
+    maps it to nothing. An agent can send the old key (in ``[core]`` or a
+    patch), so only the one migration maps it."""
+    for switch in (True, False):
+        loaded = AgentDefinition.model_validate(
+            definition(
+                kind="code",
+                capabilities={"trajectory_judge": flag},
+                trajectory_judge={"enabled": switch},
+            )
+        )
+        assert loaded.trajectory_judge.enabled is switch
+        assert "capabilities" not in loaded.to_data()
+    assert AgentDefinition.model_validate(
+        definition(kind="code", capabilities={"trajectory_judge": flag})
+    ).trajectory_judge.enabled

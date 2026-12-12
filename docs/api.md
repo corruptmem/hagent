@@ -218,6 +218,7 @@ every default value.
 | `peers.max_per_hour` | integer | 12 | 1 to 120. The most messages from one sender to one receiver in one hour. The app uses the lower value of the sender and the receiver. |
 | `machine.egress` | list of text | `[]` | Only for the kind `machine`, else `definition_invalid`; the data of another kind does not have the key. At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only a person changes the list: a `manage` tool gets `person_only_field`. Design-machine section 10 has the rules. |
 | `machine.limits` | object | `{}` | Only for the kind `machine`, else `definition_invalid`. The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only a person changes the limits: a `manage` tool gets `person_only_field`. Design-machine section 19 has the rules. |
+| `trajectory_judge.enabled` | boolean | `true` | TASK-242. Only for the kind `code`: another kind with `false` gives `definition_invalid`, and the data of another kind does not have the key. The operator switch of the **trajectory judge**: the harness `TrajectoryJudge`, a second model that reviews each turn and can steer the agent (design-code-first sections 11.2 and 19.1). `false` turns the judge off for this agent. Only a person changes the switch. The field is not in `[core]` of `agent.toml`, so a change of that file never changes it. A `manage` tool that changes it, makes a new agent with it off, or copies an agent with it off gets `person_only_field`. The definition model maps the old flag `capabilities.trajectory_judge` to nothing: migration `20261212045621_trajectory_judge_switch` mapped it once (see below). |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
 
 TASK-82.1 removed `worker.*` and `capabilities.*` from the definition. A
@@ -228,6 +229,17 @@ runaway worker reaches them. Each capability of design-code-first section
 `worker` or `capabilities` still loads. The next save leaves them out. A
 code agent definition also leaves out `budget.max_tool_calls` and
 `budget.max_tokens`.
+
+TASK-242 gave the trajectory judge an operator switch again:
+`trajectory_judge.enabled`. Release 0.6.0 had the flag
+`capabilities.trajectory_judge`. The migration
+`20261212045621_trajectory_judge_switch` maps it once: each code agent
+definition version with the old flag `false` and no switch gets
+`trajectory_judge.enabled` `false`. The other old flags keep the TASK-82.1
+behaviour. After the migration, the app ignores the old flag in each
+source: a request, a `manage` patch and the `[core]` table of
+`agent.toml`. An agent can write these, so the old flag must not change
+the switch.
 
 TASK-82.2 moved the **runtime settings** of a code agent to the
 `[runtime]` table of its `agent.toml` (design-code-first section 6):

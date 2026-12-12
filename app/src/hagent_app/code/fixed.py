@@ -8,7 +8,9 @@ removed them as settings. Now each code turn gets the same capabilities
 so that only a runaway worker reaches them.
 
 An old definition that holds the removed fields still loads: the
-definition drops them (``agents/definition.py``).
+definition drops them (``agents/definition.py``). One flag has an operator
+switch again (TASK-242): the definition field ``trajectory_judge.enabled``
+turns the trajectory judge off for one agent (``turn_flags``).
 
 **Test seam.** A test can set other flags or limits for one agent with
 ``set_for_tests``. The test helpers do this when a test passes
@@ -20,6 +22,8 @@ harness can read it.
 """
 
 from __future__ import annotations
+
+from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -117,6 +121,26 @@ _TEST_WORKER: dict[str, WorkerLimits] = {}
 def capabilities_of(agent_id: str) -> Capabilities:
     """The capabilities of the turns of the agent ``agent_id``."""
     return _TEST_CAPABILITIES.get(agent_id, CAPABILITIES)
+
+
+class _JudgeSwitch(Protocol):
+    @property
+    def enabled(self) -> bool: ...
+
+
+class _HasJudgeSwitch(Protocol):
+    @property
+    def trajectory_judge(self) -> _JudgeSwitch: ...
+
+
+def turn_flags(agent_id: str, definition: _HasJudgeSwitch) -> Capabilities:
+    """The capabilities of one turn of the agent ``agent_id``: the fixed
+    flags, with the trajectory judge off when the operator switch of the
+    definition is off (TASK-242)."""
+    flags = capabilities_of(agent_id)
+    if flags.trajectory_judge and not definition.trajectory_judge.enabled:
+        return flags.model_copy(update={"trajectory_judge": False})
+    return flags
 
 
 def worker_limits_of(agent_id: str) -> WorkerLimits:

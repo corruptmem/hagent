@@ -327,6 +327,20 @@ class ManageWriterComponent:
                 "of an agent can reach: a person changes it in the management UI",
             )
 
+    @staticmethod
+    def _keep_judge(before: bool, after: bool) -> None:
+        """Only a person turns the trajectory judge of a code agent off
+        (TASK-242). A create through the tools takes the default (on); a
+        copy of an agent with the judge off is refused, so that no agent
+        makes a new agent with less oversight."""
+        if before != after:
+            raise StoreError(
+                "person_only_field",
+                "only a person changes trajectory_judge, the switch of the "
+                "trajectory judge of an agent: a person changes it in the "
+                "management UI",
+            )
+
     async def plan_create_agent(self, patch: Mapping[str, Any]) -> ChangePlan:
         """A new agent from the new-agent defaults and the merge patch."""
         kind = patch.get("kind")
@@ -336,6 +350,7 @@ class ManageWriterComponent:
         definition = self._parse(merge_patch(defaults, patch))
         self._keep_egress((), definition.machine.egress)
         self._keep_limits(MachineLimits(), definition.machine.limits)
+        self._keep_judge(True, definition.trajectory_judge.enabled)
         data = definition.to_data()
         return _plan(
             "agent.create",
@@ -361,6 +376,10 @@ class ManageWriterComponent:
         definition = self._parse(merge_patch(agent.definition.to_data(), patch))
         self._keep_egress(agent.definition.machine.egress, definition.machine.egress)
         self._keep_limits(agent.definition.machine.limits, definition.machine.limits)
+        self._keep_judge(
+            agent.definition.trajectory_judge.enabled,
+            definition.trajectory_judge.enabled,
+        )
         try:
             await self._service().reader.check_draft(agent_id, definition)
         except AgentError as err:
@@ -383,6 +402,7 @@ class ManageWriterComponent:
         """A copy of an agent at its current version."""
         agent = await self.agent(agent_id)
         self._keep_egress((), agent.definition.machine.egress)
+        self._keep_judge(True, agent.definition.trajectory_judge.enabled)
         new_name = name if name is not None else f"(a free name from {agent.name!r})"
         return _plan(
             "agent.copy",

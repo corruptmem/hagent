@@ -192,6 +192,9 @@ HARNESS_FIELDS = frozenset(
         "machine.egress",
         # TASK-210.30: the limits of the machine of a machine agent.
         "machine.limits",
+        # TASK-242: the operator switch of the trajectory judge of a code
+        # agent.
+        "trajectory_judge.enabled",
     }
 )
 

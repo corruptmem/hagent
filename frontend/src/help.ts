@@ -1226,7 +1226,7 @@ export const INSTALLATION_DEFAULT = "Installation default";
 
 export const INTROS = {
   definition: {
-    all: "Here you change only the on/off state and the operator instructions.",
+    all: "Here you change only the on/off state and the operator settings.",
   },
   versions: {
     all: "Each change of the definition makes a version.",
@@ -1530,11 +1530,23 @@ export type TermId = keyof typeof TERMS;
  * a text that name a value. Error messages and the questions of
  * confirmation dialogs stay in their components.
  */
+/**
+ * The operator switch of the trajectory judge of a code agent (TASK-242,
+ * the definition field `trajectory_judge.enabled`). It has its own control,
+ * not a row of the definition view.
+ */
+export const JUDGE_SWITCH: FieldText = {
+  label: "Trajectory judge",
+  help: "The trajectory judge is a second model that reviews each turn and can steer the agent. On: the judge reviews and steers. Off: no review and no steer. Only you change this switch: the agent cannot.",
+};
+
 export const NOTES = {
   operatorConflict:
     "The agent saved a newer version. Your text stays here. Save again.",
   librarySkillsConflict:
     "The agent saved a newer version. Your selection stays here. Save again.",
+  judgeConflict:
+    "The agent saved a newer version. The switch did not change. Try again.",
   shadowMode:
     "Shadow mode: the app records each write of this code agent to HA or to other agents and carries out none. The agent still sets its own outputs.",
   refresh:
