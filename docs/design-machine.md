@@ -5850,17 +5850,31 @@ So the child runs the triggers of `agent.toml` itself:
   `scheduling.debounce_seconds`). The first change starts the timer, as in
   the app. One delivery holds at most the last 10 changes.
 - **Own writes.** The child calls services on the HA WebSocket. The answer
-  holds the HA context. A state change with the context of a call of this
-  repository is `own`, with `origin` `agent`. Without `include_own_writes`,
-  the trigger drops it, as in the app.
+  holds the context of the call, which the state changes of the call also
+  carry. A state change with the context of a call of this repository is
+  `own`, with `origin` `agent`. Without `include_own_writes`, the trigger
+  drops it, as in the app. HA sends the state change before the answer of
+  the call. So the child decides `own` at the end of the debounce, not when
+  the change arrives. A delivery with only own changes does not run.
+- **Reconnect.** The child keeps one HA WebSocket. When the channel ends a
+  subscription (a slow reader, or HA refused it after an HA restart,
+  section 5.2), the child closes the socket. Then it connects and subscribes
+  again, after a wait that grows from 1 s to 60 s.
 - `review = true` gives `data.review` with the reason `schedule`.
 
 ### 20.4 Inbox
 
 At most one repository of a machine reads the inbox (`inbox = true`). Two
 readers of one inbox take each other's items (section 5.7.6). The default
-agent also reads the inbox: stop and disable `hagent-agent.service` before
-a repository with `inbox = true` starts.
+agent also reads the inbox. So the supervisor keeps it off, as a template
+agent does (section 19.4):
+
+- With `inbox = true`, the supervisor writes the drop-in
+  `/etc/systemd/system/hagent-agent.service.d/50-hagent-runner.conf` with
+  `ConditionPathExists=/etc/hagent-runner/run-default-agent`, and stops
+  `hagent-agent.service`.
+- With no `inbox = true`, the supervisor removes its own drop-in and starts
+  `hagent-agent.service`.
 
 | Inbox item | In the child |
 |---|---|
@@ -5933,7 +5947,15 @@ test mode of TASK-241.
   `context_id` and `response: null`.
 - A call with `return_response` is a read (a data-only or response-only
   service). It goes to the channel. The scope check refuses it when the
-  scope does not permit it.
+  scope does not permit it. This is the only call that goes to HA in
+  testing mode. At the level `control`, a write service with
+  `return_response` would also reach HA. So the machine agent must have
+  the level `read` while `testing = true`.
+- When the channel refuses the record value (for example `rate_limited`:
+  all repositories of a machine share the limit of 120 changes in 60 s),
+  the child logs it and still returns the recorded result. A live call
+  would not fail there, so the code must not see the error. The record file
+  keeps the call.
 - `mode` of each invocation stays `live`, so the code acts as it acts in
   the live agent (TASK-146).
 - `output.set` and the outputs of a result still go to the outputs: they
@@ -5970,7 +5992,8 @@ one machine with two `[[repo]]` tables.
 2. **Egress.** A person sets `machine.egress` (TASK-241: not an agent).
    The venv needs the hosts of Python and of the packages, for example
    `pypi.org:443`, `files.pythonhosted.org:443`, `github.com:443` and
-   `objects.githubusercontent.com:443`. A `git pull` in the machine needs
+   `objects.githubusercontent.com:443` and
+   `release-assets.githubusercontent.com:443`. A `git pull` in the machine needs
    the git host and `deb.debian.org:443` for the `git` package. Remove the
    hosts after the set-up.
 3. **Repository.** Put the export of the code agent (TASK-209.3) into the
@@ -5983,17 +6006,27 @@ one machine with two `[[repo]]` tables.
    `uv pip install --python <venv>/bin/python pydantic <packages>`. The
    client library comes from the image (section 20.1).
 5. **Configuration.** Write `/etc/hagent-runner/runner.toml`
-   (section 20.7). Run `python3 -m hagent_runner --check` and read the plan.
-6. **One run.** Run each trigger one time:
+   (section 20.7). Run
+   `/usr/local/lib/hagent-agent/venv/bin/python -m hagent_runner --check`
+   and read the plan. While `testing = true`, keep the level `read`
+   (section 20.6).
+6. **Tests of the repository.** When the repository has tests, run them in
+   its venv: install `pytest` and run
+   `<venv>/bin/python -m pytest` in the working tree, with
+   `PYTHONPATH=src:/usr/local/lib/hagent-agent/client`. Each repository
+   keeps its own tests and its own venv.
+7. **One run.** Run each trigger one time:
    `<venv>/bin/python -m hagent_runner.child --repo <name> --once <trigger>`
    with `PYTHONPATH=/usr/local/lib/hagent-agent/src` and the variables of
    `/opt/hagent/env`. Read the result and the outputs.
-7. **Start.** `systemctl enable --now hagent-runner.service`. With
-   `inbox = true`, first `systemctl disable --now hagent-agent.service`.
-8. **Sync.** `git pull` in the working tree, then
+8. **Start.** `systemctl enable --now hagent-runner.service`. With
+   `inbox = true`, the supervisor stops the default agent (section 20.4).
+9. **Sync.** `git pull` in the working tree, then
    `systemctl restart hagent-runner.service`. The child reads `agent.toml`
-   and imports the code again at its start.
-9. **Cut-over.** Set `testing = false` and the old output keys (an empty
+   and imports the code again at its start. After `update-agent.sh`, also
+   restart `hagent-runner.service`: the script restarts only the default
+   agent.
+10. **Cut-over.** Set `testing = false` and the old output keys (an empty
    `output_prefix`, or the prefix of the old keys). Give the machine agent
    the level `control` and the scope of the old agent. Turn the old agent
    off. It stays, so that it can take control again.
@@ -6049,3 +6082,7 @@ Fields with no machine equivalent:
   machine. The relative path works.
 - A later task can add a channel path for triggers of the app. Then the
   subscriptions panel and the merge rules of the app apply.
+- `update-agent.sh` starts `hagent-agent.service` and then checks that it
+  runs. With the drop-in of the runner (or of a template agent), the unit
+  does not start, so the last check of the script fails. The files of the
+  new image are then in place already.

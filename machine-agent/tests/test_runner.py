@@ -8,7 +8,9 @@ client library and two repositories.
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -732,6 +734,15 @@ def _serve_ws(path: str, seen: list[Any]) -> threading.Thread:
                 "error": {"code": "unauthorized", "message": "scope"},
             }
         )
+        # The channel ends the subscription; the connection stays open.
+        send(
+            {
+                "id": sub["id"],
+                "type": "result",
+                "success": False,
+                "error": {"code": "home_assistant_error", "message": "HA restart"},
+            }
+        )
         conn.recv(10)
         conn.close()
         server.close()
@@ -741,10 +752,18 @@ def _serve_ws(path: str, seen: list[Any]) -> threading.Thread:
     return thread
 
 
-def test_ha_socket_round_trip(tmp_path: Path) -> None:
+def test_ha_socket_round_trip() -> None:
+    """Commands, events, a refused command, and the end of a subscription
+    by the channel: the socket closes, so the child subscribes again."""
     from hagent_runner.ws import HaSocket  # noqa: PLC0415
 
-    path = str(tmp_path / "ha.sock")
+    # A UNIX socket path has at most 107 bytes: the pytest folders are long.
+    with tempfile.TemporaryDirectory(prefix="hr-", dir="/tmp") as folder:
+        _round_trip(HaSocket, str(Path(folder) / "ha.sock"))
+
+
+def _round_trip(socket_class: Any, path: str) -> None:
+    HaSocket = socket_class  # noqa: N806
     seen: list[Any] = []
     thread = _serve_ws(path, seen)
     events: list[tuple[int, dict[str, Any]]] = []
@@ -758,7 +777,76 @@ def test_ha_socket_round_trip(tmp_path: Path) -> None:
     with pytest.raises(ChannelError) as refused:
         ws.command({"type": "call_service", "domain": "lock", "service": "unlock"})
     assert refused.value.code == "unauthorized"
-    ws.close()
+    for _ in range(100):
+        if ws.closed:
+            break
+        time.sleep(0.02)
+    assert ws.closed
     thread.join(5)
     assert seen[0] == {"type": "auth", "access_token": "hagent"}
     assert seen[1]["type"] == "subscribe_events"
+
+
+def test_own_write_is_decided_at_flush() -> None:
+    """HA sends the state change before the result of the call: the context
+    ID of the call is known only after ``feed``."""
+    trigger = spec_module.Trigger(
+        "valve",
+        {"type": "event", "entity_ids": ["climate.a"], "include_own_writes": False},
+    )
+    own: set[str] = set()
+    delivered: list[list[Change]] = []
+    events = EventTriggers(
+        [trigger],
+        60.0,
+        lambda _t, c: delivered.append(c),
+        lambda e: e["data"]["new_state"]["context"]["id"] in own,
+    )
+    event = {
+        "event_type": "state_changed",
+        "data": {"entity_id": "climate.a", "new_state": {"context": {"id": "c1"}}},
+    }
+    events.feed(event)
+    own.add("c1")
+    events.flush(trigger)
+    events.stop()
+    assert delivered == []
+
+
+def test_testing_record_failure_does_not_reach_the_code() -> None:
+    http = FakeHttp(
+        {
+            "POST /outputs/service_calls/value": ChannelError(
+                "rate_limited", "120 changes in 60 s", 429
+            )
+        }
+    )
+    transport = active(Transport(http, Options(testing=True)))
+    reply = transport.call(
+        "ha.call_service",
+        {"domain": "switch", "service": "turn_on", "target": {"entity_id": "switch.a"}},
+    )
+    assert reply["ok"] is True
+    assert transport.recorded[0]["service"] == "turn_on"
+
+
+def test_cron_weekday_step_ends_on_saturday() -> None:
+    assert Cron.parse("0 0 * * 1/2").weekdays == frozenset({1, 3, 5})
+    assert Cron.parse("0 0 * * */2").weekdays == frozenset({0, 2, 4, 6})
+
+
+def test_default_agent_dropin(tmp_path: Path) -> None:
+    from hagent_runner.supervisor import DROPIN_TEXT, default_agent  # noqa: PLC0415
+
+    dropin = tmp_path / "hagent-agent.service.d" / "50-hagent-runner.conf"
+    runs: list[list[str]] = []
+    default_agent(True, dropin, runs.append)
+    assert dropin.read_text() == DROPIN_TEXT
+    assert runs == [["daemon-reload"], ["stop", "hagent-agent.service"]]
+    runs.clear()
+    default_agent(False, dropin, runs.append)
+    assert not dropin.exists()
+    assert runs == [["daemon-reload"], ["start", "hagent-agent.service"]]
+    runs.clear()
+    default_agent(False, dropin, runs.append)
+    assert runs == []

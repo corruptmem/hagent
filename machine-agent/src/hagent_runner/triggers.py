@@ -274,15 +274,12 @@ class EventTriggers:
         return entity_id in (trigger.spec.get("entity_ids") or ())
 
     def feed(self, event: Mapping[str, Any]) -> None:
-        own = self.is_own(event)
         for trigger in self.triggers:
             if not self._matches(trigger, event):
                 continue
-            if own and not trigger.spec.get("include_own_writes", False):
-                continue
             with self._lock:
                 self._pending.setdefault(trigger.id, []).append(
-                    Change(dict(event), own)
+                    Change(dict(event), own=False)
                 )
                 if trigger.id in self._timers:
                     continue
@@ -294,9 +291,17 @@ class EventTriggers:
             timer.start()
 
     def flush(self, trigger: Trigger) -> None:
+        """Deliver the collected changes. ``own`` is decided here, not in
+        ``feed``: HA sends the state change of a service call before the
+        result of the call, so the context ID of the call is known only
+        later. The debounce gives the result time to arrive."""
         with self._lock:
             self._timers.pop(trigger.id, None)
             changes = self._pending.pop(trigger.id, [])
+        for change in changes:
+            change.own = self.is_own(change.event)
+        if not trigger.spec.get("include_own_writes", False):
+            changes = [c for c in changes if not c.own]
         if changes:
             self.deliver(trigger, changes)
 

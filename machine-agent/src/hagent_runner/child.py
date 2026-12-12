@@ -196,6 +196,7 @@ class Child:
         self._stop = threading.Event()
         self._ws: Any = None
         self._ws_lock = threading.Lock()
+        self._connect_lock = threading.Lock()
         self._loop = asyncio.new_event_loop()
         self._timers: TimeTriggers | None = None
         self._events: EventTriggers | None = None
@@ -319,18 +320,21 @@ class Child:
     def _socket(self) -> Any:
         """The HA WebSocket for service calls, or ``None``: the transport
         then uses REST."""
-        with self._ws_lock:
-            if self._ws is not None and not self._ws.closed:
-                return self._ws
-        try:
-            ws = self.connect_ws(self._on_ws_event)
-        except ChannelError as err:
-            _LOG.warning("no HA WebSocket (%s): service calls use REST", err)
-            return None
-        with self._ws_lock:
-            self._ws = ws
-        self._subscribe(ws)
-        return ws
+        # One lock over the check, the connect and the subscribe: two
+        # threads must not open two sockets (each event would come twice).
+        with self._connect_lock:
+            ws = self._ws
+            if ws is not None and not ws.closed:
+                return ws
+            try:
+                ws = self.connect_ws(self._on_ws_event)
+            except ChannelError as err:
+                _LOG.warning("no HA WebSocket (%s): service calls use REST", err)
+                return None
+            self._subscribe(ws)
+            with self._ws_lock:
+                self._ws = ws
+            return ws
 
     def _subscribe(self, ws: Any) -> None:
         if self._events is None:

@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,49 @@ FIRST_WAIT = 2.0
 LAST_WAIT = 60.0
 # A child that ran this long counts as healthy: the wait starts again.
 HEALTHY_SECONDS = 300.0
+# The drop-in that keeps the default agent off while a repository reads the
+# inbox: only one program reads the inbox (section 5.7.6). A template agent
+# uses the same kind of drop-in (section 19.4).
+DEFAULT_AGENT_DROPIN = Path(
+    "/etc/systemd/system/hagent-agent.service.d/50-hagent-runner.conf"
+)
+RUN_DEFAULT_AGENT = "/etc/hagent-runner/run-default-agent"
+DROPIN_TEXT = f"""[Unit]
+# A repository of the code-agent runner reads the inbox (inbox = true in
+# /etc/hagent-runner/runner.toml), so the default agent stays off: only one
+# program reads the inbox. Make the file below to run the default agent again.
+ConditionPathExists={RUN_DEFAULT_AGENT}
+"""
+
+type Run = Callable[[list[str]], object]
+
+
+def _systemctl(args: list[str]) -> object:
+    try:
+        return subprocess.run(["systemctl", *args], check=False)  # noqa: S603, S607
+    except FileNotFoundError:
+        _LOG.warning("no systemctl: the default agent stays as it is")
+        return None
+
+
+def default_agent(
+    inbox: bool, dropin: Path = DEFAULT_AGENT_DROPIN, run: Run = _systemctl
+) -> None:
+    """Keep the default agent off while a repository reads the inbox. Give
+    it back when no repository reads the inbox. Only the drop-in of the
+    runner changes."""
+    present = dropin.is_file()
+    if inbox:
+        if not present:
+            dropin.parent.mkdir(parents=True, exist_ok=True)
+            dropin.write_text(DROPIN_TEXT)
+            run(["daemon-reload"])
+        run(["stop", "hagent-agent.service"])
+        return
+    if present and dropin.read_text() == DROPIN_TEXT:
+        dropin.unlink()
+        run(["daemon-reload"])
+        run(["start", "hagent-agent.service"])
 
 
 def plan(config: Config) -> list[dict[str, Any]]:
@@ -134,6 +178,7 @@ class Supervisor:
             wait = min(LAST_WAIT, wait * 2)
 
     def run(self) -> None:
+        default_agent(any(repo.inbox for repo in self.config.repos))
         threads = [
             threading.Thread(target=self._keep, args=(repo,), name=f"keep-{repo.name}")
             for repo in self.config.repos

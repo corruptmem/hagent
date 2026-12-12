@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-12 00:01'
-updated_date: '2026-12-12 17:34'
+updated_date: '2026-12-12 17:42'
 labels:
   - machine
 dependencies: []
@@ -59,4 +59,15 @@ Built the runner (branch runner).
 - Tests: machine-agent/tests/test_runner.py (40) and app/tests/test_machine_runner.py (two repositories as child processes with the real client library).
 - Procedure and field mapping: docs/design-machine.md section 20.
 - Not done: the test port on the VM (criterion #3, for the lead). The report holds the steps.
+
+Review fixes:
+- The channel can end a subscription and keep the socket open. The child now closes the socket and subscribes again.
+- own is decided at the end of the debounce: HA sends the state change before the result of the call.
+- One lock covers the connect of the HA WebSocket.
+- A refused record value of the testing switch goes to the log, not to handle().
+- The cron day-of-week a/n ends on Saturday, as in the app.
+- The supervisor keeps the default agent off with a drop-in when a repository has inbox = true.
+- The tests bind their sockets in a short /tmp folder.
+- Section 20 requires the level read while testing = true. A return_response read still goes to the channel.
+- Procedure step 6 runs the tests of each repository in its venv.
 <!-- SECTION:NOTES:END -->

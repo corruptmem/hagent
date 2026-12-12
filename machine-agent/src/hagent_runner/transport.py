@@ -411,11 +411,17 @@ class Transport:
                 handle.write(line + "\n")
         value, attributes = recorded_value(entry)
         key = self.output_key(self.options.testing_output)
-        self.http.request(
-            "POST",
-            f"/outputs/{quote(key, safe='')}/value",
-            {"value": value, "attributes": attributes},
-        )
+        try:
+            self.http.request(
+                "POST",
+                f"/outputs/{quote(key, safe='')}/value",
+                {"value": value, "attributes": attributes},
+            )
+        except ChannelError as err:
+            # A live call would not fail here (for example on the rate limit
+            # of the outputs), so the code must not see this error. The
+            # record file keeps the call.
+            _LOG.warning("the record of %s.%s failed: %s", domain, service, err)
         return {"context_id": context_id, "response": None}
 
     # ------------------------------------------------------------ outputs

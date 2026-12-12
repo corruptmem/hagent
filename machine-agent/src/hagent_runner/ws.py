@@ -101,6 +101,10 @@ class HaSocket:
         self._lock = threading.Lock()
         self._next = 0
         self._waiters: dict[int, tuple[threading.Event, list[dict[str, Any]]]] = {}
+        # The IDs of the open subscriptions. The channel ends one with a
+        # result ``success: false`` (a slow reader, or HA refused it after
+        # its restart, section 5.2).
+        self._subscriptions: set[int] = set()
         self.closed = False
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.settimeout(timeout)
@@ -205,6 +209,13 @@ class HaSocket:
             return
         with self._lock:
             waiter = self._waiters.get(ident)
+            ended = waiter is None and ident in self._subscriptions
+        if ended and message.get("success") is False:
+            # The connection stays open, but the subscription is gone. A
+            # close makes the owner connect and subscribe again.
+            _LOG.warning("the channel ended subscription %s: %s", ident, message)
+            self.close()
+            return
         if waiter is not None:
             waiter[1].append(message)
             waiter[0].set()
@@ -262,6 +273,8 @@ class HaSocket:
                 str(error.get("code") or "upstream_error"),
                 str(error.get("message") or "the subscription failed"),
             )
+        with self._lock:
+            self._subscriptions.add(ident)
         return ident
 
     def close(self) -> None:

@@ -59,7 +59,10 @@ def _field(
             start, end = _value(left, names, first), _value(right, names, first)
         else:
             start = _value(base, names, first)
-            end = high if step_text else start
+            # ``a/n`` runs to the last value. In the day-of-week field that
+            # is 6 (Saturday), as in the app (``_expand_days``), not 7.
+            end = min(high, 6) if step_text and names == _DAYS else high
+            end = end if step_text else start
         if not (low <= start <= high and low <= end <= high and start <= end):
             msg = f"not a valid cron range: {part!r}"
             raise CronError(msg)

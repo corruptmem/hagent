@@ -20,6 +20,7 @@ import os
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -201,7 +202,12 @@ def _run_child(config: Path, repo: str, socket_path: Path) -> dict[str, Any]:
 
 
 def test_two_repositories_side_by_side(tmp_path: Path) -> None:
-    socket_path = tmp_path / "hagent.sock"
+    # A UNIX socket path has at most 107 bytes: the pytest folders are long.
+    with tempfile.TemporaryDirectory(prefix="hr-", dir="/tmp") as folder:
+        _side_by_side(tmp_path, Path(folder) / "hagent.sock")
+
+
+def _side_by_side(tmp_path: Path, socket_path: Path) -> None:
     server = _Channel(str(socket_path), _Handler)
     server.calls = []
     threading.Thread(target=server.serve_forever, daemon=True).start()

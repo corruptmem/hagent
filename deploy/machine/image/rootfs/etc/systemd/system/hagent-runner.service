@@ -5,8 +5,8 @@ ConditionPathExists=/etc/hagent-runner/runner.toml
 
 # The image does not enable this unit. The operator enables it for a move of
 # a code agent (design-machine section 20). When a repository reads the
-# inbox (inbox = true), stop and disable hagent-agent.service first: two
-# readers of one inbox take each other's items.
+# inbox (inbox = true), the runner keeps hagent-agent.service off with a
+# drop-in: two readers of one inbox take each other's items.
 [Service]
 Type=simple
 EnvironmentFile=-/opt/hagent/env
