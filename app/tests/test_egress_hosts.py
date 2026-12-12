@@ -215,6 +215,16 @@ def test_a_literal_opens_one_address_and_one_port() -> None:
     assert not may_connect(ip_address("::ffff:192.168.1.4"), 80, entries, [])
 
 
+def test_a_literal_opens_no_protected_port() -> None:
+    """TASK-210.6: on a port of hagent, a literal opens nothing more."""
+    host = [ip_network("2600:1:2:3::/64")]
+    entries = [parse_entry("192.168.1.4:8099"), parse_entry("[2600:1:2:3::5]:8099")]
+    assert may_connect(ip_address("192.168.1.4"), 8099, entries, host)
+    assert not may_connect(ip_address("192.168.1.4"), 8099, entries, host, {8099})
+    assert not may_connect(ip_address("2600:1:2:3::5"), 8099, entries, host, {8099})
+    assert may_connect(ip_address("8.8.8.8"), 8099, entries, host, {8099})
+
+
 # ------------------------------------------------------------- the definition
 
 

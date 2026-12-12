@@ -17,7 +17,7 @@ use one form of each host, so a different spelling never changes a decision.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass
 from ipaddress import (
     IPv4Address,
@@ -202,10 +202,18 @@ def may_connect(
     port: int,
     entries: Iterable[Entry],
     refused: Iterable[IPNetwork],
+    protected: Container[int] = (),
 ) -> bool:
     """The proxy may connect to this address: an entry names it as an IP
     literal with this port, or it is public and not in a ``refused`` network
-    (the networks of the sandbox host)."""
-    if any(e.port == port and e.host == address for e in entries):
+    (the networks of the sandbox host).
+
+    On a ``protected`` port (the ports of hagent itself), an IP literal opens
+    nothing more: the address must be public and not in a ``refused``
+    network. So a machine never reaches the app through an address of the host,
+    a loopback form or an IPv6 form of an IPv4 address."""
+    if port not in protected and any(
+        e.port == port and e.host == address for e in entries
+    ):
         return True
     return is_public(address) and not any(address in n for n in refused)

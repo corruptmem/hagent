@@ -2320,7 +2320,7 @@ As built in TASK-210.6:
   device of the old mode. After each start, the app removes each port device
   that no declaration has: a revert brings back the devices of the version.
 - The machine sees the socket at `/run/hagent/port-<key>.sock`, read-only. It
-  reaches only its own program through it.
+  cannot connect to it (section 18.15).
 
 ## 8. Port modes
 
@@ -2580,6 +2580,29 @@ AMT), and each IPv6 form of an IPv4 address (IPv4-mapped, IPv4-compatible,
 IPv4-translated, NAT64 with a standard prefix, 6to4, Teredo). An IP literal on the list opens exactly that address with
 that port, also for a name that resolves to it.
 
+**The ports of hagent itself** (TASK-210.6). The protected ports are the main
+HTTP port of hagent and the range of the sandbox origins (`origin_port_first`
+to `origin_port_last`). On a protected port, an IP literal on the list opens
+nothing more. The address must be public and not in a network of the sandbox
+host, as for a name. So the proxy refuses each address of the host on these
+ports: each interface, IPv4 and IPv6, the loopback forms and each IPv6 form of
+an IPv4 address. Without this rule, a machine could reach the management API,
+which has no login, or the ports of each other agent.
+
+- The rule is wider than the addresses of the host. It refuses each private
+  address on a protected port, also of another device in the home. The app
+  runs in a container with a network of its own and cannot know each of its
+  own addresses. So the rule refuses the whole class.
+- Other ports of the same addresses work as before. The address of HA on its
+  own port still works when the list names it.
+- A literal on a protected port needs the networks of the host. Before the
+  first answer of Incus, the proxy refuses it with HTTP 503. A literal on
+  another port works at once.
+- A public address on a protected port works as before. When the router of
+  the home sends its public address back into the home, a machine can still
+  reach a port that the router forwards to hagent (see "What the check does
+  not know"). Do not forward a port of hagent on the router.
+
 **The networks of the sandbox host.** The standalone app runs in a container with
 a network of its own. It does not see the interfaces of the host. So the app reads
 them from Incus (`/1.0/networks` and the state of each interface), and refuses
@@ -2600,12 +2623,6 @@ put a `*.domain` entry on the list.
 - A home network can translate IPv6 to IPv4 with a prefix of its own (NAT64), and
   not with `64:ff9b::/96`. The app does not know this prefix. An address with it
   counts as public, and it can lead to an IPv4 address of the home.
-- An IP literal opens the address that the operator lists, also an address of
-  the sandbox host. When the operator lists the address of hagent with the main
-  HTTP port or a port of a sandbox origin, the machine reaches the management
-  API or the ports of each agent through the egress proxy. The management API
-  has no login. So never list the address of hagent itself (TASK-210.6 found
-  this; the proxy does not refuse it yet).
 - The owner of `domain` decides the addresses of the names below it, and sees each
   name that the machine asks for. So the machine can send data to that owner in
   the names. Do not list a domain where anybody can make a name, for example a
@@ -4953,6 +4970,20 @@ state of an entity of `outputs` comes from the HA catalogue.
 `a2a.py` (`/agents` and `/a2a/...`), `hooks.py` (`/hooks/...`) and
 `origins.py` (the sandbox origins). The migration `machine_ports` adds
 `machine_ports.methods`, `machine_port_optins` and `machine_port_calls`.
+
+**The port socket.** The real Incus test on the VM showed the socket of a
+port device with owner `uid=0`, `gid=0` and mode `644`. Incus makes it as root
+of the host. Root in the machine is an unprivileged user of the host. So the
+machine cannot connect to the socket, also through its read-only view at
+`/run/hagent`: the machine cannot use the host side of its own port. Another
+user of the host cannot connect either: the host directory of the machine has
+mode `700`. Only root of the host can connect.
+
+The app runs as root in the standalone install, so it connects. Machine agents
+run only on the standalone install: the availability check refuses an install
+under the HA Supervisor (`app_install`, section 14). If a later version runs
+the app as another user, the allowlist must permit the `uid`, `gid` and
+`mode` fields of the device, set to that user.
 
 **The forward.** The app reads the body of a request in full: 1 MiB for a
 webhook, 4 MiB for A2A, 8 MiB for a `ui` or `api` port. The port gets the

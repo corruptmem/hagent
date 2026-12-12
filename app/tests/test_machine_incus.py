@@ -72,7 +72,7 @@ It covers:
 - TASK-210.6: a port device with ``bind=host`` forwards a socket in the host
   directory of the machine to the loopback of the machine. Another host user
   cannot reach the socket. Root in the machine cannot delete or replace it,
-  and reaches only its own program through it. The forward survives a
+  and cannot connect to it. The forward survives a
   restart, and a removal ends it. The allowlist refuses a port device that
   listens on a host address or connects outside the machine.
 - TASK-210.30: a machine from a template repository gets the tree of the
@@ -2126,8 +2126,8 @@ async def test_a_host_user_cannot_reach_a_port_socket(live: Live) -> None:
 
 async def test_root_in_the_machine_cannot_move_a_port_socket(live: Live) -> None:
     """The machine sees the host directory read-only at /run/hagent. Root
-    there cannot delete or replace the socket of a port, and reaches only its
-    own port through it."""
+    there cannot delete or replace the socket of a port, and cannot connect
+    to it."""
     await _serve(live)
     try:
         sock = await live.machines.forward_port(AGENT, PORT_KEY, PORT)
@@ -2144,13 +2144,14 @@ async def test_root_in_the_machine_cannot_move_a_port_socket(live: Live) -> None
         assert stat.S_ISSOCK(os.stat(sock).st_mode)  # noqa: PTH116
         status, _ = await _port_get(sock, "/hostname")
         assert status == 200
-        # Through the socket, the machine reaches only its own program.
-        code, out, _ = await sh(
+        # The socket belongs to root of the host (mode 644). Root in the
+        # machine is an unprivileged user of the host, so the machine cannot
+        # use the host side of its own port at all.
+        code, _, _ = await sh(
             live,
             f"curl -s --unix-socket {inside} http://x/hostname",
         )
-        assert code == 0
-        assert out.strip()
+        assert code != 0
     finally:
         await sh(live, "systemctl stop h210ui")
         await live.machines.unforward_port(AGENT, PORT_KEY)
@@ -2251,6 +2252,7 @@ async def _egress(live: Live) -> AsyncIterator[Out]:
         live.ha.db,
         HostNetworks(live.incus.host_networks),
         lambda: "2026-12-11",
+        protected=frozenset({8099}),
         lookup=lambda _name: [ipaddress.ip_address(PUBLIC)],
         connect=connect,
     )

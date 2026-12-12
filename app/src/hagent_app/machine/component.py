@@ -300,7 +300,7 @@ class MachineComponent:
         )
         self.monitor = MachineMonitor(self._incus, machines, self._moves.get)
         self.logs = MachineLogs(self._incus, self._running_machine, self._log_days)
-        self.egress = self._make_egress(ctx.db, config, self._incus)
+        self.egress = self._make_egress(ctx.db, config, self._incus, ctx.config.port)
         machines.stopped = self.egress.cut
         # The memory of the open requests of all agents together.
         total = Total(config.held_mib * 1024 * 1024)
@@ -411,13 +411,20 @@ class MachineComponent:
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
 
     def _make_egress(
-        self, db: Database, config: MachineConfig, incus: IncusClient
+        self, db: Database, config: MachineConfig, incus: IncusClient, main_port: int
     ) -> Egress:
+        # The ports of hagent itself: a machine must not reach them through
+        # the proxy (TASK-210.6).
+        protected = {
+            main_port,
+            *range(config.origin_port_first, config.origin_port_last + 1),
+        }
         return Egress(
             db,
             HostNetworks(incus.host_networks),
             self._today,
             EgressLimits(day_bytes=config.egress_day_gib * 1024**3),
+            protected=frozenset(protected),
         )
 
     async def stop(self) -> None:
