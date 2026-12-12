@@ -3,11 +3,11 @@ id: TASK-210.21
 title: >-
   Machine metadata directory: a read-only /hagent directory with the brief,
   skills and permissions
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 16:16'
+updated_date: '2026-12-12 11:16'
 labels:
   - machine
 dependencies: []
@@ -96,4 +96,12 @@ VM fix round (2026-12-10). All of app/tests/test_machine_incus.py passes on the 
 2026-12-10: Incus fix merged (a675b85e). test_machine_incus.py 24 passed on the VM. Follow-up TASK-210.32 (qgroups after a revert). AC 5 waits for TASK-210.19.
 
 2026-12-10 VM release: test_machine_incus.py 27 passed; hot-add of /hagent on the running agent logged and worked without a restart; a write fails; a fresh agent followed a brief change from /hagent/brief.md (TASK-210.19 AC 2).
+
+2026-12-12: AC 5 was shown in the 2026-12-10 VM release (a fresh agent followed a brief change from /hagent/brief.md).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Each machine gets a read-only /hagent directory with the brief, the skills and the permissions; a hot-add works on a running machine without a restart; a write fails. Incus tests passed on the VM (27, later 55-56 with the full set).
+<!-- SECTION:FINAL_SUMMARY:END -->

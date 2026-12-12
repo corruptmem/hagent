@@ -1,11 +1,11 @@
 ---
 id: TASK-231.5
 title: 'Settings redesign: the pages for each agent type'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 10:50'
+updated_date: '2026-12-12 11:15'
 labels:
   - frontend
   - app
@@ -57,4 +57,12 @@ N1: a number that equals the default stores null. N2: Dimensions refuses a value
 Checks of the fix round: ruff, ruff format and strict mypy on the changed app files; test_allowed_models.py (41 tests); npm run check (726 tests). The new tests fail without the fixes.
 
 2026-12-10: merged into main (76f69f44). Full check green except one flaky machine test from TASK-210.16 (race with the upkeep prune, fixed on main). Not deployed.
+
+2026-12-12 VM check (main 1dbc1a12+): headless Chrome screenshots of /, /health, /settings and /agents/new at 1440 and 390 px dark: pages render, no horizontal overflow, no page errors.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built to the dark-mode design canvas and merged on 2026-12-10; released to the VM with each later release; checked on the VM on 2026-12-12 (pages render at 1440 and 390 px, no overflow, no page errors).
+<!-- SECTION:FINAL_SUMMARY:END -->

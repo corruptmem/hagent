@@ -1,11 +1,11 @@
 ---
 id: TASK-231.3
 title: New code agent page to the new design
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 04:34'
+updated_date: '2026-12-12 11:15'
 labels:
   - frontend
 dependencies: []
@@ -48,4 +48,12 @@ Built on branch ui-home (commit 7533161d).
 - Verified: newAgentScreen.test.tsx (switch moves between the three pages; create without a brief sends operator_instructions null; guide beside the form), DefinitionView.test.tsx. npm run check: 711 tests pass. Screenshots at 1440 and 390 px dark show the guide beside and below the form.
 
 2026-12-10: merged into main (27d60430); frontend check green (711 tests). Not deployed.
+
+2026-12-12 VM check (main 1dbc1a12+): headless Chrome screenshots of /, /health, /settings and /agents/new at 1440 and 390 px dark: pages render, no horizontal overflow, no page errors.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built to the dark-mode design canvas and merged on 2026-12-10; released to the VM with each later release; checked on the VM on 2026-12-12 (pages render at 1440 and 390 px, no overflow, no page errors).
+<!-- SECTION:FINAL_SUMMARY:END -->

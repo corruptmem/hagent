@@ -1,11 +1,11 @@
 ---
 id: TASK-231.1
 title: System health page and a status pill in the top bar
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 04:17'
+updated_date: '2026-12-12 11:15'
 labels:
   - frontend
   - app
@@ -75,4 +75,12 @@ Fix round after the review (commit 4581e829):
 - Checks: pytest test_diagnostics, test_http_server, test_host_guard, test_changelog: 64 passed. ruff and strict mypy on the changed files: clean. npm run check: 706 tests passed.
 
 2026-12-10: merged into main (414e0e37); full check green (5808 app tests, 706 frontend, integration). Not deployed yet.
+
+2026-12-12 VM check (main 1dbc1a12+): headless Chrome screenshots of /, /health, /settings and /agents/new at 1440 and 390 px dark: pages render, no horizontal overflow, no page errors.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built to the dark-mode design canvas and merged on 2026-12-10; released to the VM with each later release; checked on the VM on 2026-12-12 (pages render at 1440 and 390 px, no overflow, no page errors).
+<!-- SECTION:FINAL_SUMMARY:END -->

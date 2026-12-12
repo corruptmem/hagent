@@ -1,11 +1,11 @@
 ---
 id: TASK-231.2
 title: Agent list and new agent menu to the new design
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 04:34'
+updated_date: '2026-12-12 11:15'
 labels:
   - frontend
 dependencies: []
@@ -48,4 +48,12 @@ Built on branch ui-home (commit 7ced5c8a).
 - Verified: AgentsList.test.tsx (count, empty state), fakeHarness.test.tsx and machine.test.tsx (order, Default mark, disabled item with reason). npm run check: 711 tests pass. Screenshots at 1440 and 390 px dark; phone audit clean.
 
 2026-12-10: merged into main (27d60430); frontend check green (711 tests). Not deployed.
+
+2026-12-12 VM check (main 1dbc1a12+): headless Chrome screenshots of /, /health, /settings and /agents/new at 1440 and 390 px dark: pages render, no horizontal overflow, no page errors.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built to the dark-mode design canvas and merged on 2026-12-10; released to the VM with each later release; checked on the VM on 2026-12-12 (pages render at 1440 and 390 px, no overflow, no page errors).
+<!-- SECTION:FINAL_SUMMARY:END -->
