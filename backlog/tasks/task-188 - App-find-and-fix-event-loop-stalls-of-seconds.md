@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-12 09:27'
+updated_date: '2026-12-12 10:10'
 labels:
   - performance
   - app
@@ -37,6 +37,8 @@ The app main loop stalls for seconds (2 s on 2026-12-07 01:09, 13.6 s on 2026-12
 4. Search for other blocking calls on the loop (sync SQLite, file writes, git, large JSON) and fix or record them.
 5. Diagnostics: the writer thread logs slow commits with their cause; the watchdog names the cause of a stall.
 6. Docs (design.md scheduler section), changelog fragment changes/TASK-188.md.
+
+7. (2026-12-12, large HA frames) Find the HA commands with large answers. Read history, statistics and the logbook in pages (ha/paging.py), with a limit for an inline answer and for a file. Parse a frame of 1 MiB or more in pieces (ha/frames.py), and log its size and command type. Move the row work of output files and machine answers to a thread. Tests: a fake HA with a 50 MB frame and a lag meter; paged answers equal one command.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -64,4 +66,33 @@ Other blocking calls (search 2026-12-09): skills/fetch.py measured the clone siz
 2026-12-09 12:28 UTC: deployed to the live install as 0.6.0 (VM first at 11:37). After start: migrations applied (code_retention 17 s), HA connected, link connected, /api/agents answers at once, HA host I/O pressure back under 2% within 3 minutes. Live check continues (observing).
 
 2026-12-12 09:26 UTC live check (0.6.0, up about 41 h): 1 stall, 2026-12-12 04:22:58 UTC, 2.89 s, starved (GIL), stack: ha/client.py _read (async for frame in ws) -> json.loads of one HA websocket frame. Max lag otherwise small (recent max 5.5 ms). So the scheduler stalls are gone, and the one long stall is a large HA frame parse on the loop. AC3 not met yet (one stall above 2 s in 41 h). Next: parse large HA frames off the loop or bound the frame (find which HA call returned it: 04:22 UTC; the Heating Agent ran a long turn then).
+
+2026-12-12 builder (branch ha-frames), large HA frames.
+
+Sources of large frames (row sizes measured: history minimal row 35 characters, history row with attributes 185, statistics hour row 134, logbook row 240, state object 431). Estimates for a home with 3,000 entities and the default recorder period of 10 days:
+- ha.get_history (50 entities, any period): 50 power sensors with a change each 2 s give 50 x 432,000 x 35 = 756 MB in 10 days.
+- ha.get_statistics (50 IDs, long-term statistics stay): hourly for 5 years 50 x 43,800 x 134 = 293 MB; 5minute for 10 days 19 MB.
+- Machine history with no filter: each entity in the scope, with attributes by default: 3,000 x 200 changes a day x 185 = 111 MB a day, about 1.1 GB in 10 days.
+- Machine logbook with no filter: HA got no entity filter, so the answer held the whole home (about 20,000 rows a day x 240 = 4.8 MB a day).
+- get_states about 1.3 MB (3,000 x 431) and up to about 5 MB with large attributes; entity registry list about 2 MB; get_services 1 to 3 MB. These have no paged form in HA.
+HA has no paged form for history and logbook: history/stream sends the past period in one message, logbook/event_stream in at most two.
+
+Built:
+- ha/paging.py: history, statistics and logbook in time windows. The window aims at 512 KiB (start 1 h, at most 8 times longer each page, at least 1 min). History and logbook rows are start < t < end in HA, so each later page starts 1 us before the end of the page before. Only the first history page has include_start_time_state; the join applies the minimal_response rule at each page edge. Statistics: 5minute and hour in windows; day, week, month and year in one window with groups of IDs (HA builds them from local periods). A time with no offset uses the HA time zone (get_config). A time that does not parse goes to HA as one command.
+- Limits: 4 MiB of frames for an inline answer (tool result without output_file, machine HTTP answer, 413), 64 MiB for a workspace file. Reason: the code channel carries at most 4 MiB (MAX_FRAME), and the machine row conversion needs 0.57 s for 4 MiB. Error: HAResultTooLargeError (a HATooLargeError, so too_large).
+- Machine logbook: HA gets the entities of the read scope as a filter, unless the scope has all entities.
+- ha/frames.py: a frame of 1 MiB or more parses in pieces of about 5 ms. A container goes to the C scanner only when it is flat and shorter than 4,096 characters; else the parser reads it item by item. The result equals json.loads (tests with 18 shapes, 300 random documents, 15 bad texts).
+- HAClient: command_sized gives the frame size to the pager. Each large frame gives one warning: size, command type or event type, parse time.
+- Output files: history_rows and encode_rows run in a thread. The JSON form joins small parts.
+
+Measured (development host, Python 3.14.3, history frame of 52 MB, HA in another process):
+- json.loads on the loop: max lag 1,000 to 1,057 ms.
+- Sub-interpreter (TASK-210.35 worker): the parse leaves the loop, but the result must be built in the main interpreter: pickle.loads needs 535 to 557 ms. Not chosen.
+- Raw text to the consumer: not possible, each consumer filters or converts the rows.
+- Parse in pieces: max lag 100 to 199 ms (3 runs), total 2.8 to 3.1 s. The rest of the lag: one aiohttp data_received of 92 to 97 ms (it joins and decodes the 52 MB frame) and gen-1 garbage collections of up to 127 ms during the parse. Chosen.
+- GC off during the parse: pieces of 5 to 8 ms, but the first collection after it needs 156 to 171 ms in one step. Not chosen: no change of global state.
+- Output file of 1,000,000 history rows: on the loop 5.9 s (CSV) and 4.8 s (JSON); in a thread 101 to 136 ms (CSV) and 145 ms (JSON with parts; 1,163 ms with one join).
+- Machine history conversion: 4 MiB of frames is 123,350 rows, 571 ms; now in a thread. The JSON dump of the answer stays on the loop: 124 ms for 4 MiB.
+
+Not changed: get_states and the registry lists still come in one frame each (the parse in pieces covers them). aiohttp joins and decodes a frame in one step (about 1.9 ms per MB). The JSON dump of an inline tool result for the code channel stays on the loop (at most 4 MiB). Test peak memory of test_ha_frames.py: 805 MB RSS.
 <!-- SECTION:NOTES:END -->

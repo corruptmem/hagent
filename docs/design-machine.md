@@ -837,8 +837,8 @@ REST:
 | `GET /ha/api/states/<entity_id>` | One state. | read scope, else `not_found` |
 | `GET /ha/api/services` | The services that the agent may call, with the `response` field of each. | filter |
 | `POST /ha/api/services/<domain>/<service>[?return_response]` | The HA response. | the full service check of design section 8 |
-| `GET /ha/api/history/period/<time>` | History of the entities in the read scope. A request without `filter_entity_id` gets the read scope. | filter |
-| `GET /ha/api/logbook/<time>` | Logbook entries of the entities in the read scope. Entries without an entity are left out. | filter |
+| `GET /ha/api/history/period/<time>` | History of the entities in the read scope. A request without `filter_entity_id` gets the read scope. The app reads HA in pages; above 4 MiB of HA frames the answer is HTTP 413 (design section 6, TASK-188). | filter |
+| `GET /ha/api/logbook/<time>` | Logbook entries of the entities in the read scope. Entries without an entity are left out. HA gets the entities of the read scope as a filter, unless the scope has all entities. The app reads HA in pages, with the same limit as the history. | filter |
 
 WebSocket (`/ha/api/websocket`):
 
