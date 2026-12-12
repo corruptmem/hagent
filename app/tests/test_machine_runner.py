@@ -134,6 +134,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.calls.append((method, path, body))
         if path == "/self":
             self._answer(200, {"agent_id": "a1" * 16})
+        elif path == "/self/scope":
+            self._answer(200, {"level": "read"})
         elif path == "/ha/api/config":
             self._answer(200, {"time_zone": "Europe/London"})
         elif path == "/ha/api/states/sensor.room_a_temperature":

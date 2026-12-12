@@ -140,10 +140,20 @@ def _items(raw: dict[str, Any], name: str) -> list[dict[str, Any]]:
 def _triggers(raw: dict[str, Any], notes: list[str]) -> list[Trigger]:
     found = [_trigger(item) for item in _items(raw, "triggers")]
     times = [{"type": "time", **item} for item in _items(raw, "schedules")]
-    events = [
-        {"type": "event", **{k: v for k, v in item.items() if k != "kind"}}
-        for item in _items(raw, "subscriptions")
-    ]
+    subscriptions = _items(raw, "subscriptions")
+    # The rule of the app (``repos.trigger_rewrite.event_id``): a
+    # subscription whose ID is also the ID of a schedule gets the first free
+    # ID of ``<id>_event``, ``<id>_event_2``, and so on.
+    time_ids = {t.get("id") for t in times}
+    taken = time_ids | {s.get("id") for s in subscriptions}
+    taken |= {t.get("id") for t in _items(raw, "triggers")}
+    events = []
+    for item in subscriptions:
+        fields = {k: v for k, v in item.items() if k != "kind"}
+        if fields.get("id") in time_ids:
+            fields["id"] = _event_id(str(fields["id"]), taken)
+            taken.add(fields["id"])
+        events.append({"type": "event", **fields})
     if times or events or "wake" in raw:
         notes.append(
             "old names: [[schedules]] and [[subscriptions]] read as triggers; "
@@ -162,6 +172,15 @@ def _triggers(raw: dict[str, Any], notes: list[str]) -> list[Trigger]:
         if t.deliver == "conversation"
     )
     return [t for t in found if t.spec.pop("enabled", True) is not False]
+
+
+def _event_id(base: str, taken: set[Any]) -> str:
+    n = 1
+    while True:
+        found = f"{base}_event" if n == 1 else f"{base}_event_{n}"
+        if found not in taken:
+            return found
+        n += 1
 
 
 def _trigger(item: dict[str, Any]) -> Trigger:

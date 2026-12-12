@@ -104,6 +104,28 @@ class Outcome:
     error: str | None = None
 
 
+class StartError(RuntimeError):
+    """The repository must not start."""
+
+
+# The least debounce of a repository with event triggers. HA sends the state
+# change of a service call before the result of the call, so ``own`` needs
+# the debounce to see the context ID (section 20.3).
+MIN_EVENT_DEBOUNCE = 1.0
+
+
+def check_debounce(repo: Repo, spec: AgentSpec) -> None:
+    """Refuse ``debounce_seconds`` below ``MIN_EVENT_DEBOUNCE`` for a
+    repository with event triggers."""
+    events = any(t.type == "event" and t.deliver == "code" for t in spec.triggers)
+    if events and repo.debounce_seconds < MIN_EVENT_DEBOUNCE:
+        msg = (
+            f"repo {repo.name} has event triggers: debounce_seconds must be at "
+            f"least {MIN_EVENT_DEBOUNCE:g}"
+        )
+        raise StartError(msg)
+
+
 def read_commit(repo: Path) -> str | None:
     """The commit of ``HEAD`` from the files of ``.git``. The image has no
     git, so the child reads the files."""
@@ -185,6 +207,7 @@ class Child:
                 testing=repo.testing,
                 testing_output=repo.testing_output,
                 record_file=record,
+                label=repo.name,
             ),
             ha_socket=self._socket,
             own=self.own,
@@ -209,11 +232,30 @@ class Child:
         self.spec = spec_module.load(self.repo.path)
         for note in self.spec.notes:
             _LOG.warning("%s: %s", self.repo.name, note)
+        check_debounce(self.repo, self.spec)
         facts = self.http.request("GET", "/self")
         self.agent_id = str((facts or {}).get("agent_id") or "")
+        if self.repo.testing:
+            self._check_testing_level()
+        self.transport.options.event_triggers = any(
+            t.type == "event" for t in self.code_triggers()
+        )
         self.zone = self._time_zone()
         self._import()
         self._declare()
+
+    def _check_testing_level(self) -> None:
+        """A testing repository starts only at the HA level ``read``. The
+        testing switch records each service call of the repository, but the
+        default agent of the machine has the same scope."""
+        scope = self.http.request("GET", "/self/scope")
+        level = (scope or {}).get("level") if isinstance(scope, dict) else None
+        if level != "read":
+            msg = (
+                f"repo {self.repo.name} has testing = true, but the HA level of "
+                f"the agent is {level!r}: set the level read first"
+            )
+            raise StartError(msg)
 
     def _time_zone(self) -> tzinfo:
         try:
@@ -331,19 +373,28 @@ class Child:
             except ChannelError as err:
                 _LOG.warning("no HA WebSocket (%s): service calls use REST", err)
                 return None
-            self._subscribe(ws)
+            if not self._subscribe(ws):
+                # A failed subscribe (for example ha_unavailable while the
+                # app starts) closes the socket: _watch_ws then connects and
+                # subscribes again with its back-off.
+                ws.close()
+                return None
             with self._ws_lock:
                 self._ws = ws
             return ws
 
-    def _subscribe(self, ws: Any) -> None:
+    def _subscribe(self, ws: Any) -> bool:
+        """Subscribe to the event types of the event triggers. Return False
+        when one subscribe fails."""
         if self._events is None:
-            return
+            return True
         for event_type in self._events.event_types():
             try:
                 ws.subscribe({"type": "subscribe_events", "event_type": event_type})
             except ChannelError as err:
                 _LOG.warning("cannot subscribe to %s: %s", event_type, err)
+                return False
+        return True
 
     def _watch_ws(self) -> None:
         """Keep the HA WebSocket of the event triggers open."""
@@ -468,11 +519,20 @@ class Child:
             "commit": {"sha": read_commit(self.repo.path), "dirty": False},
             "text": job.text,
             "instructions": instructions if isinstance(instructions, str) else None,
-            "data": dict(job.data),
+            "data": self._data(job),
             "caller": dict(job.caller),
             "result_schema": job.result_schema,
             "inputs": {},
         }
+
+    @staticmethod
+    def _data(job: Job) -> dict[str, Any]:
+        """``data`` of the invocation, with ``text`` as the router adds it
+        (``InvocationRequest.turn_data``)."""
+        data = dict(job.data)
+        if job.text is not None:
+            data["text"] = job.text
+        return data
 
     def run_job(self, job: Job) -> Outcome:
         """Call ``handle()`` for one job, publish the outputs of the result
@@ -514,7 +574,7 @@ class Child:
         finally:
             self.transport.invocation_id = None
         if result.get("attention"):
-            self._post(str(result["attention"]))
+            self._post(self.transport.mark(str(result["attention"])))
         _LOG.info(
             "%s: %s %s ended in %.2f s%s",
             self.repo.name,
@@ -626,7 +686,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     config = config_module.load(Path(args.config))
     child = Child(config, config.repo(args.repo))
-    child.prepare()
+    try:
+        child.prepare()
+    except StartError as err:
+        # The supervisor starts the child again after its back-off.
+        _LOG.error("%s", err)
+        return 2
     if args.once:
         outcome = child.once(args.once)
         print(json.dumps({"result": outcome.result, "error": outcome.error}))

@@ -5837,7 +5837,7 @@ So the child runs the triggers of `agent.toml` itself:
 | event, `entities` | `subscribe_events` for `state_changed` on `/ha/api/websocket`. The channel filters each event by the read scope (section 5.2). |
 | event, `event_type` | `subscribe_events` for that type. |
 | `deliver = "conversation"` | Does not run. The child logs a note. |
-| old `[[schedules]]`, `[[subscriptions]]` | Read as time and event triggers with the same IDs, as the parser of the app does. `[wake]` delivers to the conversation and does not run. |
+| old `[[schedules]]`, `[[subscriptions]]` | Read as time and event triggers with the same IDs, as the parser of the app does. A subscription with the ID of a schedule gets the ID `<id>_event` (then `<id>_event_2`, and so on), as `repos.trigger_rewrite.event_id` gives it. `[wake]` delivers to the conversation and does not run. |
 
 - The data of each invocation has the form of the app scheduler
   (`docs/api.md`, "Event and schedule data"): `schedule` or `subscription`,
@@ -5849,6 +5849,10 @@ So the child runs the triggers of `agent.toml` itself:
   `debounce_seconds` of the configuration (default 5 s, the default of
   `scheduling.debounce_seconds`). The first change starts the timer, as in
   the app. One delivery holds at most the last 10 changes.
+- A repository with event triggers needs `debounce_seconds` of at least
+  1 s. `--check` and the start of the child refuse a smaller value: the
+  child needs the debounce to see the context ID of its own call (next
+  point).
 - **Own writes.** The child calls services on the HA WebSocket. The answer
   holds the context of the call, which the state changes of the call also
   carry. A state change with the context of a call of this repository is
@@ -5856,10 +5860,19 @@ So the child runs the triggers of `agent.toml` itself:
   drops it, as in the app. HA sends the state change before the answer of
   the call. So the child decides `own` at the end of the debounce, not when
   the change arrives. A delivery with only own changes does not run.
-- **Reconnect.** The child keeps one HA WebSocket. When the channel ends a
-  subscription (a slow reader, or HA refused it after an HA restart,
-  section 5.2), the child closes the socket. Then it connects and subscribes
-  again, after a wait that grows from 1 s to 60 s.
+- A service call on REST (when the WebSocket fails) has no context ID. So
+  its state change is not `own`, and an event trigger can fire on it. The
+  child logs a warning for each such call of a repository with event
+  triggers.
+- **Reconnect.** The child keeps one HA WebSocket. The child closes the
+  socket in two cases:
+  - a subscribe fails (for example `ha_unavailable` while the app starts,
+    `rate_limited`, or a scope that does not permit it);
+  - the channel ends a subscription later (a slow reader, or HA refused it
+    after an HA restart, section 5.2).
+
+  Then the child connects and subscribes again, after a wait that grows
+  from 1 s to 60 s. It tries again until the subscribe passes.
 - `review = true` gives `data.review` with the reason `schedule`.
 
 ### 20.4 Inbox
@@ -5878,13 +5891,20 @@ agent does (section 19.4):
 
 | Inbox item | In the child |
 |---|---|
-| `invocation` | Kind `call`: `text`, `data` and `result_schema` of the item. The child posts `response` of the result to `POST /inbox/<id>/result`. When `handle()` fails, the child posts nothing: the item expires at its deadline, and the invocation ends with the fallback of the definition. |
+| `invocation` | Kind `call`: `text`, `data` and `result_schema` of the item. `data.text` is `text`, as the router of the app gives it. The child posts `response` of the result to `POST /inbox/<id>/result`. When `handle()` fails, the child posts nothing (see below). |
 | `trigger` | Kind `schedule` (also for the cause `review`), `event` or `input`. `data` and the caller keys come from the item. |
-| `peer` | Kind `peer`: `text`, and `data.peer` with `agent_id` and `agent_name` of the sender. |
+| `peer` | Kind `peer`: `text`, `data.text`, and `data.peer` with `agent_id` and `agent_name` of the sender. The app also gives `depth` and `invocation_id` in `data.peer`. The inbox item does not carry them, so the runner does not give them. |
 | `message` | No invocation. The child posts a short reply that names the runner, and acks the item. |
 | `answer`, `question_expired`, `wake`, `request_decision` | No invocation. The child acks the item. |
 
 - The child renews the lease of an item every 300 s while `handle()` runs.
+  It stops the renewal when `handle()` ends.
+- When `handle()` fails for an `invocation` item, the child posts no
+  result. The channel has no error result: it checks a result against
+  `result_schema`. The lease of the item is 600 s. When the deadline of the
+  item is later than the end of the lease, the inbox gives the item again,
+  and `handle()` runs again for the same call. Else the item expires at its
+  deadline, and the invocation ends with the fallback of the definition.
 - The inbox gives each item at least once. So `handle()` can run two times
   for one item after a restart.
 
@@ -5905,9 +5925,9 @@ policy.
 | `ha.find_entities` | `GET /ha/api/states` | Entities of the read scope that match `query` (entity ID and friendly name) and `domain`. |
 | `ha.call_service` | `call_service` on `/ha/api/websocket`; `POST /ha/api/services/<domain>/<service>` when the WebSocket fails | `{"context_id", "response"}`. `context_id` is `null` on REST. |
 | `output.set` | `POST /outputs/<prefix><key>/value` for each key | `{"changed", "confirmed", "at"}` with the keys of the repository. |
-| `self.pin` | `POST /messages` with `pin`, or `POST /messages/<id>/pin` | `{"pin_id", "message_id", "title"}`: both IDs are the message ID. |
-| `self.unpin` | `DELETE /pins/<id>` | `{"pin_id", "unpinned": true}` |
-| `self.list_pins` | `GET /pins` | `{"pins": [...]}` |
+| `self.pin` | `POST /messages` with `pin`, or `POST /messages/<id>/pin`; then `GET /pins` | `{"pin_id", "message_id", "title"}`. `pin_id` is the ID of the pin from `GET /pins`, `title` has the mark of the repository. |
+| `self.unpin` | `GET /pins`, then `DELETE /pins/<id>` | `{"pin_id", "unpinned": true}`. A pin without the mark of the repository gives `not_found`. |
+| `self.list_pins` | `GET /pins` | `{"pins": [...]}`: only the pins with the mark of the repository. |
 | `operator.ask`, `operator.request_call` | none | `tool_removed`, as in the app. |
 | each other call | none | `no_machine_equivalent` |
 
@@ -5921,19 +5941,25 @@ policy.
   The code harness refuses the whole call for an entity outside the scope.
 - A call outside a run of `handle()` fails with `no_invocation`, as in the
   worker of the code harness.
+- **Mark of the repository.** All repositories of a machine are one agent
+  on the channel, with one chat and one list of pins. So the child puts the
+  mark `[<repo name>] ` before the title of each pin and before each
+  `attention` text. `self.list_pins` and `self.unpin` see only the pins
+  with the mark of their own repository.
 - **Result of `handle()`.** The child publishes `outputs` with the output
-  prefix. It posts `attention` as a chat message. It writes `log` to the
+  prefix. It posts `attention`, with the mark, as a chat message. It writes `log` to the
   journal of the unit. A call result goes to the inbox (section 20.4).
 
 ### 20.6 Testing switch
 
-With `testing = true`, a service call without `return_response` goes to no
-HA service. This is the "values that the controller would write" of the
-test mode of TASK-241.
+With `testing = true`, no service call of the repository goes to HA. This
+is the "values that the controller would write" of the test mode of
+TASK-241.
 
 - The child declares the output `<prefix><testing_output>` (default
   `service_calls`), platform `sensor`.
-- Each call becomes one value of that output:
+- Each call becomes one value of that output, also a call with
+  `return_response`:
   - state: `<domain>.<service>`, then the entity IDs of the target, at
     most 255 characters;
   - attributes: `domain`, `service`, `target` (JSON text), `data` (JSON
@@ -5942,15 +5968,22 @@ test mode of TASK-241.
     2048 bytes, the child cuts `data`, then `target`, and sets
     `truncated: true`.
 - The child also writes each call to
-  `/var/lib/hagent-runner/<repo>/service_calls.jsonl`, in full.
+  `/var/lib/hagent-runner/<repo>/service_calls.jsonl`, in full. A call with
+  `return_response` has `return_response: true` there.
 - The call returns the result of a recorded call of the code harness: a new
   `context_id` and `response: null`.
-- A call with `return_response` is a read (a data-only or response-only
-  service). It goes to the channel. The scope check refuses it when the
-  scope does not permit it. This is the only call that goes to HA in
-  testing mode. At the level `control`, a write service with
-  `return_response` would also reach HA. So the machine agent must have
-  the level `read` while `testing = true`.
+- A service with a response can also change HA (for example a script, or a
+  response-only service that changes a lock). The dry run of the code
+  harness records each call that is not on its read allowlist
+  (`shadow_action`). The runner cannot see the response metadata of HA, so
+  it records each call. Code that needs the response of a read service
+  gets `null` in testing mode.
+- **Level guard.** A repository with `testing = true` starts only when
+  `GET /self/scope` gives the level `read`. Else the child stops with an
+  error, and the supervisor starts it again after its back-off. The reason:
+  the testing switch covers only the repository. The default agent of the
+  machine (with `inbox = false`) has the same scope, and it is not in
+  testing mode.
 - When the channel refuses the record value (for example `rate_limited`:
   all repositories of a machine share the limit of 120 changes in 60 s),
   the child logs it and still returns the recorded result. A live call
@@ -6008,8 +6041,8 @@ one machine with two `[[repo]]` tables.
 5. **Configuration.** Write `/etc/hagent-runner/runner.toml`
    (section 20.7). Run
    `/usr/local/lib/hagent-agent/venv/bin/python -m hagent_runner --check`
-   and read the plan. While `testing = true`, keep the level `read`
-   (section 20.6).
+   and read the plan. While `testing = true`, keep the level `read`: a
+   testing repository does not start at another level (section 20.6).
 6. **Tests of the repository.** When the repository has tests, run them in
    its venv: install `pytest` and run
    `<venv>/bin/python -m pytest` in the working tree, with
@@ -6026,9 +6059,11 @@ one machine with two `[[repo]]` tables.
    and imports the code again at its start. After `update-agent.sh`, also
    restart `hagent-runner.service`: the script restarts only the default
    agent.
-10. **Cut-over.** Set `testing = false` and the old output keys (an empty
-   `output_prefix`, or the prefix of the old keys). Give the machine agent
-   the level `control` and the scope of the old agent. Turn the old agent
+10. **Cut-over.** First set `testing = false` and the old output keys (an
+   empty `output_prefix`, or the prefix of the old keys), and restart
+   `hagent-runner.service`. Then give the machine agent the level `control`
+   and the scope of the old agent. In the other order, the testing
+   repository stops at its start. Turn the old agent
    off. It stays, so that it can take control again.
 
 ### 20.9 Fields of a code agent
@@ -6082,6 +6117,22 @@ Fields with no machine equivalent:
   machine. The relative path works.
 - A later task can add a channel path for triggers of the app. Then the
   subscriptions panel and the merge rules of the app apply.
+- `origin` of a change is `agent` only for a write of the same repository.
+  The app gives `agent` for a write of each hagent agent, and `own` only for
+  the same agent. In the machine, a write of the other repository, of the
+  default agent or of another hagent agent is `external`. A full fix needs
+  the own-write contexts of the app on the channel.
+- `trigger.debounce_seconds` of an event invocation is the effective
+  debounce (the spec value, at least `debounce_seconds` of the
+  configuration). The docstring of `TriggerRef` in the client library says
+  "effective", so the runner keeps it. The app gives the spec value, or
+  `0.0` when the spec sets none. A later task decides which side changes.
+- On the day of the autumn clock change, a cron time in the repeated hour
+  (for example 01:30 in a zone that goes back at 02:00) runs one time in
+  the runner. The app scheduler (APScheduler) runs it two times. The runner
+  takes the first of the two times.
+- `data.peer` of a peer invocation has no `depth` and no `invocation_id`
+  (section 20.4).
 - `update-agent.sh` starts `hagent-agent.service` and then checks that it
   runs. With the drop-in of the runner (or of a template agent), the unit
   does not start, so the last check of the script fails. The files of the

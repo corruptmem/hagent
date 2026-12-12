@@ -22,7 +22,7 @@ import pytest
 from hagent_runner import config as config_module
 from hagent_runner import spec as spec_module
 from hagent_runner.channel import ChannelError
-from hagent_runner.child import Child, Job, plain_result, read_commit
+from hagent_runner.child import Child, Job, StartError, plain_result, read_commit
 from hagent_runner.cron import Cron, CronError
 from hagent_runner.supervisor import plan
 from hagent_runner.transport import (
@@ -249,24 +249,27 @@ def test_testing_switch_sends_no_service_call(tmp_path: Path) -> None:
     assert [x["data"]["temperature"] for x in lines] == [10, 20]
 
 
-def test_testing_switch_keeps_response_reads() -> None:
-    """A call with return_response is a read: the channel decides it."""
-    http = FakeHttp(
-        {"POST /ha/api/services/weather/get_forecasts": {"service_response": {"a": 1}}}
-    )
-    transport = active(Transport(http, Options(testing=True)))
+def test_testing_switch_records_response_calls() -> None:
+    """Review finding 1: a call with return_response is recorded too. A
+    response-only service can change HA (for example a lock credential)."""
+    http = FakeHttp()
+    socket = FakeSocket()
+    transport = active(Transport(http, Options(testing=True), ha_socket=lambda: socket))
     reply = transport.call(
         "ha.call_service",
         {
-            "domain": "weather",
-            "service": "get_forecasts",
-            "target": {"entity_id": "weather.home"},
-            "data": {"type": "hourly"},
+            "domain": "script",
+            "service": "heat_up",
+            "data": {"level": 3},
             "return_response": True,
         },
     )
-    assert reply["data"] == {"context_id": None, "response": {"a": 1}}
-    assert http.calls[0][3] == {"return_response": ""}
+    assert reply["ok"] is True
+    assert reply["data"]["response"] is None
+    assert socket.commands == []
+    assert not any(p.startswith("/ha/api/services") for p in http.paths("POST"))
+    assert http.paths("POST") == ["/outputs/service_calls/value"]
+    assert transport.recorded[0]["return_response"] is True
 
 
 def test_recorded_value_fits_the_output_limits() -> None:
@@ -340,20 +343,23 @@ def test_get_history_asks_for_minimal_rows() -> None:
 
 
 def test_pins() -> None:
+    """The pin ID comes from GET /pins: DELETE /pins/<id> takes it, not the
+    message ID."""
+    pin = {"id": "a" * 32, "message_id": "post-1", "title": "Valve?"}
     http = FakeHttp(
         {
             "POST /messages": {"id": "post-1"},
-            "GET /pins": {"pins": [{"id": "post-1"}]},
-            "DELETE /pins/post-1": None,
+            "GET /pins": {"pins": [pin]},
+            f"DELETE /pins/{'a' * 32}": {},
         }
     )
     transport = active(Transport(http))
     pinned = transport.call("self.pin", {"title": "Valve?", "text": "Which valve?"})
-    assert pinned["data"]["pin_id"] == "post-1"
+    assert pinned["data"]["pin_id"] == "a" * 32
+    assert pinned["data"]["message_id"] == "post-1"
     assert http.calls[0][2] == {"text": "Which valve?", "pin": True, "title": "Valve?"}
-    assert transport.call("self.list_pins", {})["data"] == {"pins": [{"id": "post-1"}]}
-    http.routes["DELETE /pins/post-1"] = {}
-    assert transport.call("self.unpin", {"pin_id": "post-1"})["ok"] is True
+    assert transport.call("self.list_pins", {})["data"] == {"pins": [pin]}
+    assert transport.call("self.unpin", {"pin_id": "a" * 32})["ok"] is True
 
 
 # ------------------------------------------------------------ cron
@@ -589,6 +595,7 @@ def test_child_runs_handle_with_the_invocation_data(
     http = FakeHttp(
         {
             "GET /self": {"agent_id": "a" * 32},
+            "GET /self/scope": {"level": "read"},
             "GET /ha/api/config": {"time_zone": "Europe/London"},
             "POST /messages": {"id": "post-1"},
         }
@@ -623,7 +630,8 @@ def test_child_maps_inbox_items(
     code = (
         "def handle(invocation):\n"
         "    return {'response': {'kind': invocation['kind'],\n"
-        "            'text': invocation['text']}}\n"
+        "            'text': invocation['text'],\n"
+        "            'data_text': invocation['data'].get('text')}}\n"
     )
     root = _repo(tmp_path, "two", "runner_two", 'entry = "runner_two:handle"\n', code)
     raw = {
@@ -655,7 +663,9 @@ def test_child_maps_inbox_items(
     assert isinstance(job, Job)
     assert child.run_job(job).error is None
     result = [c for c in http.calls if c[1] == "/inbox/inbox-1/result"]
-    assert result[0][2] == {"result": {"kind": "call", "text": "Is it warm?"}}
+    assert result[0][2] == {
+        "result": {"kind": "call", "text": "Is it warm?", "data_text": "Is it warm?"}
+    }
     acks = [c[2] for c in http.calls if c[1] == "/inbox/ack"]
     assert acks == [{"ids": ["inbox-2"]}]
 
@@ -850,3 +860,140 @@ def test_default_agent_dropin(tmp_path: Path) -> None:
     runs.clear()
     default_agent(False, dropin, runs.append)
     assert runs == []
+
+
+def test_testing_repository_needs_level_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    stub = tmp_path / "client" / "hagent"
+    stub.mkdir(parents=True)
+    (stub / "__init__.py").write_text("")
+    root = _repo(
+        tmp_path,
+        "lvl",
+        "runner_lvl",
+        'entry = "runner_lvl:handle"\n',
+        "def handle(i):\n    return None\n",
+    )
+    raw = {
+        "runner": {"client": str(stub.parent), "state": str(tmp_path / "var")},
+        "repo": [{"name": "lvl", "path": str(root), "python": "py", "testing": True}],
+    }
+    config = config_module.parse(raw)
+    http = FakeHttp(
+        {
+            "GET /self": {"agent_id": "a" * 32},
+            "GET /self/scope": {"level": "control"},
+            "GET /ha/api/config": {"time_zone": "UTC"},
+        }
+    )
+    child = Child(config, config.repo("lvl"), http)
+    with pytest.raises(StartError, match="level"):
+        child.prepare()
+    child._loop.close()
+
+
+def test_debounce_below_one_second_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "agent.toml").write_text(
+        '[[triggers]]\nid = "door"\ntype = "event"\nentities = ["binary_sensor.door"]\n'
+    )
+    raw = {
+        "repo": [
+            {"name": "a", "path": str(tmp_path), "python": "py", "debounce_seconds": 0}
+        ]
+    }
+    with pytest.raises(config_module.ConfigError, match="debounce_seconds"):
+        plan(config_module.parse(raw))
+
+
+def test_old_names_get_the_event_id_of_the_app() -> None:
+    spec = spec_module.parse(
+        {
+            "schedules": [{"id": "x", "every_seconds": 60}],
+            "subscriptions": [
+                {"id": "x", "entities": ["sensor.a"]},
+                {"id": "y", "entities": ["sensor.b"]},
+            ],
+            "triggers": [{"id": "x_event", "type": "time", "every_seconds": 30}],
+        }
+    )
+    assert [t.id for t in spec.triggers] == ["x_event", "x", "x_event_2", "y"]
+
+
+@dataclass
+class _FlakySocket:
+    """A HA WebSocket whose first subscribe fails."""
+
+    fails: list[bool]
+    closed: bool = False
+    subscribed: int = 0
+
+    def subscribe(self, message: dict[str, Any]) -> int:
+        if self.fails.pop(0):
+            raise ChannelError("ha_unavailable", "HA is not ready")
+        self.subscribed += 1
+        return 1
+
+    def command(self, message: dict[str, Any], timeout: float | None = None) -> Any:
+        return {"context": {"id": "c"}}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_failed_subscribe_closes_and_subscribes_again(tmp_path: Path) -> None:
+    """Review finding 2: a failed subscribe closes the socket, and the next
+    connect subscribes again."""
+    raw = {"repo": [{"name": "a", "path": str(tmp_path), "python": "py"}]}
+    config = config_module.parse(raw)
+    fails = [True, False]
+    sockets: list[_FlakySocket] = []
+
+    def connect(_on_event: Any) -> _FlakySocket:
+        sockets.append(_FlakySocket(fails))
+        return sockets[-1]
+
+    child = Child(config, config.repo("a"), FakeHttp(), connect_ws=connect)
+    trigger = spec_module.Trigger(
+        "door", {"type": "event", "entity_ids": ["binary_sensor.door"]}
+    )
+    child._events = EventTriggers([trigger], 5.0, lambda _t, _c: None)
+    assert child._socket() is None
+    assert sockets[0].closed is True
+    second = child._socket()
+    assert second is sockets[1]
+    assert second.subscribed == 1
+    assert child._socket() is second
+    child._loop.close()
+
+
+def test_pins_are_kept_apart_by_repository() -> None:
+    """Review finding 10: two repositories of one machine share its pins."""
+    http = FakeHttp(
+        {
+            "POST /messages": {"id": "post-1"},
+            "GET /pins": {
+                "pins": [
+                    {"id": "p1", "message_id": "post-1", "title": "[a] Valve?"},
+                    {"id": "p2", "message_id": "post-2", "title": "[b] Door?"},
+                ]
+            },
+            "DELETE /pins/p1": {},
+        }
+    )
+    transport = active(Transport(http, Options(label="a")))
+    pinned = transport.call("self.pin", {"title": "Valve?", "text": "Which?"})
+    assert pinned["data"] == {
+        "pin_id": "p1",
+        "message_id": "post-1",
+        "title": "[a] Valve?",
+    }
+    assert http.calls[0][2]["title"] == "[a] Valve?"
+    listed = transport.call("self.list_pins", {})["data"]["pins"]
+    assert [p["id"] for p in listed] == ["p1"]
+    refused = transport.call("self.unpin", {"pin_id": "p2"})
+    assert refused["error"]["code"] == "not_found"
+    assert "DELETE" not in [m for m, *_ in http.calls]
+    assert transport.call("self.unpin", {"pin_id": "p1"})["ok"] is True
+    assert transport.mark("look") == "[a] look"

@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-12 00:01'
-updated_date: '2026-12-12 17:42'
+updated_date: '2026-12-12 18:33'
 labels:
   - machine
 dependencies: []
@@ -70,4 +70,13 @@ Review fixes:
 - The tests bind their sockets in a short /tmp folder.
 - Section 20 requires the level read while testing = true. A return_response read still goes to the channel.
 - Procedure step 6 runs the tests of each repository in its venv.
+
+Review fixes (review-241.1):
+- Testing mode records each service call, also one with return_response. A testing repository starts only at the HA level read (GET /self/scope).
+- A failed subscribe closes the HA WebSocket, so the child subscribes again with its back-off.
+- Old agent.toml: a subscription with the ID of a schedule gets <id>_event, as in the app.
+- A repository with event triggers needs debounce_seconds of at least 1 s. A service call on REST logs a warning.
+- data.text holds text, as in the router.
+- Pins and attention texts get the mark [<repo name>]. list_pins and unpin see only the pins of the repository. self.pin now gives the pin ID, not the message ID.
+- Section 20 names the differences in origin, trigger.debounce_seconds, the autumn cron hour, data.peer and the lease redelivery.
 <!-- SECTION:NOTES:END -->

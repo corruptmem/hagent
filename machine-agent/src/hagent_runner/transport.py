@@ -86,6 +86,13 @@ class Options:
     testing_output: str = DEFAULT_TESTING_OUTPUT
     # A JSON Lines file of each recorded service call, or ``None``.
     record_file: Path | None = None
+    # The name of the repository. Pins and chat texts get the mark
+    # ``[<label>] ``, so that two repositories of one machine keep their
+    # pins apart. Empty: no mark.
+    label: str = ""
+    # True when the repository has event triggers: a service call on REST
+    # then gets a warning, because its state change cannot be marked own.
+    event_triggers: bool = False
 
 
 @dataclass(slots=True)
@@ -358,8 +365,11 @@ class Transport:
         target = dict(args.get("target") or {})
         data = dict(args.get("data") or {})
         response_wanted = bool(args.get("return_response"))
-        if self.options.testing and not response_wanted:
-            return self._record(domain, service, target, data)
+        if self.options.testing:
+            # Each call, also one with return_response: a response-only
+            # service can change HA too (the dry run of the code harness
+            # records it unless it is on the read allowlist).
+            return self._record(domain, service, target, data, response_wanted)
         caller = self.ha_socket() if self.ha_socket is not None else None
         if caller is not None:
             message: dict[str, Any] = {
@@ -379,6 +389,13 @@ class Transport:
             if isinstance(context_id, str):
                 self.own.add(context_id)
             return {"context_id": context_id, "response": result.get("response")}
+        if self.options.event_triggers:
+            _LOG.warning(
+                "%s.%s goes over REST: its state change cannot be marked own, "
+                "so an event trigger can fire on it",
+                domain,
+                service,
+            )
         body = {**data, **target}
         query = {"return_response": ""} if response_wanted else None
         answer = self.http.request(
@@ -388,7 +405,12 @@ class Transport:
         return {"context_id": None, "response": response}
 
     def _record(
-        self, domain: str, service: str, target: dict[str, Any], data: dict[str, Any]
+        self,
+        domain: str,
+        service: str,
+        target: dict[str, Any],
+        data: dict[str, Any],
+        response_wanted: bool = False,
     ) -> Any:
         """Write a service call as an output value (the testing switch)."""
         with self._lock:
@@ -404,6 +426,8 @@ class Transport:
             "target": target,
             "data": data,
         }
+        if response_wanted:
+            entry["return_response"] = True
         self.recorded.append(entry)
         if self.options.record_file is not None:
             line = json.dumps(entry, ensure_ascii=False, sort_keys=True, default=str)
@@ -460,8 +484,24 @@ class Transport:
 
     # ------------------------------------------------------------ pins
 
+    def mark(self, text: str) -> str:
+        """The text with the mark of the repository (``[<label>] ``)."""
+        return f"[{self.options.label}] {text}" if self.options.label else text
+
+    def _mine(self, pin: Any) -> bool:
+        if not isinstance(pin, dict):
+            return False
+        if not self.options.label:
+            return True
+        return str(pin.get("title") or "").startswith(self.mark(""))
+
+    def _pins(self) -> list[dict[str, Any]]:
+        answer = self.http.request("GET", "/pins")
+        pins = answer.get("pins") if isinstance(answer, dict) else None
+        return [p for p in pins or [] if self._mine(p)]
+
     def _pin(self, args: dict[str, Any]) -> Any:
-        title = str(args["title"])
+        title = self.mark(str(args["title"]))[:120]
         text = args.get("text")
         message_id = args.get("message_id")
         if (text is None) == (message_id is None):
@@ -480,17 +520,22 @@ class Transport:
             )
         message = message if isinstance(message, dict) else {}
         ident = message.get("id")
-        return {"pin_id": ident, "message_id": ident, "title": title}
+        # DELETE /pins/<id> takes the ID of the pin, not of the message.
+        pin_id = next(
+            (p.get("id") for p in self._pins() if p.get("message_id") == ident), None
+        )
+        return {"pin_id": pin_id, "message_id": ident, "title": title}
 
     def _unpin(self, args: dict[str, Any]) -> Any:
         pin_id = str(args["pin_id"])
+        if not any(p.get("id") == pin_id for p in self._pins()):
+            # A pin of another repository of the machine is not found here.
+            raise ToolError("not_found", f"no open pin {pin_id} of this repository")
         self.http.request("DELETE", f"/pins/{quote(pin_id, safe='')}")
         return {"pin_id": pin_id, "unpinned": True}
 
     def _list_pins(self, _args: dict[str, Any]) -> Any:
-        answer = self.http.request("GET", "/pins")
-        pins = answer.get("pins") if isinstance(answer, dict) else None
-        return {"pins": list(pins or [])}
+        return {"pins": self._pins()}
 
 
 def recorded_value(entry: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
