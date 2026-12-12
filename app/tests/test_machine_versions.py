@@ -33,6 +33,7 @@ from hagent_app.http.server import HttpServer
 from hagent_app.machine import inbox
 from hagent_app.machine.allowlist import (
     BROKEN_DEVICE,
+    RAW_SECCOMP,
     ForbiddenConfigError,
     broken_device,
     check_patch,
@@ -423,6 +424,26 @@ async def test_the_revert_restores_mounts_the_broken_version_and_wakes(
     assert await box.versions.unmount(AGENT)
     assert BROKEN_DEVICE not in instance["devices"]
     assert not await box.versions.unmount(AGENT)
+
+
+async def test_the_reset_after_a_restore_sets_the_filter_before_the_start(
+    box: Box,
+) -> None:
+    """TASK-210.43 review N1: a version of an earlier app version has no
+    seccomp filter. The reset after the restore sets it, before any start."""
+    config = box.fake.instances[box.name]["config"]
+    config.pop("raw.seccomp")
+    old = await box.versions.save(AGENT, "agent", "old")
+    config["raw.seccomp"] = RAW_SECCOMP
+    await box.machines.stop(AGENT)
+    await box.machines.restore(AGENT, old.id)
+    assert "raw.seccomp" not in box.fake.instances[box.name]["config"]
+    box.fake.requests.clear()
+    await box.machines.reset_after_restore(AGENT)
+    instance = box.fake.instances[box.name]
+    assert instance["config"]["raw.seccomp"] == RAW_SECCOMP
+    assert instance["status"] == "Stopped"
+    assert not [w for w in box.fake.writes() if w[1].endswith("/state")]
 
 
 async def test_a_revert_without_mount_removes_a_restored_broken_device(
