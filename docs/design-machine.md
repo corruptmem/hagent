@@ -1682,8 +1682,9 @@ Request object:
 ```
 
 - `state` is `open`, `approved`, `partially_approved`, `denied`,
-  `expired` or `withdrawn`. `partially_approved` means that the operator
-  granted a part of the request (below).
+  `expired`, `withdrawn` or `revoked`. `partially_approved` means that the
+  operator granted a part of the request (below). `revoked` means that the
+  operator undid a grant after the expiry (below, "Undo").
 - `reason` is model text, 1 to 2000 characters.
 - `ha.level` is the level that the request needs: `read` or `control`.
   It must be `control` when `ha.control` is not empty. The app raises the
@@ -1707,6 +1708,8 @@ Request object:
   lowered the level, else `null`. An entity or domain of `ha.control`
   that the operator granted for read only is in `granted.read` and also
   in `not_granted.control`. For `denied` and `expired`, both are `null`.
+- `undos` lists the undos of the decisions on the request, oldest first
+  (below, "Undo"). It is empty for a request that no undo changed.
 
 Routes:
 
@@ -1849,9 +1852,9 @@ The chat and the decision:
   validation, the request stays open and the operator gets the error.
 - **The status for the agent.** `GET /requests/<id>` and the
   `request_decision` item show `approved` or `partially_approved`, with
-  `granted` and `not_granted`. A decided request is final. The agent can
-  make a new request for a part that it did not get. The normal request
-  limits apply.
+  `granted` and `not_granted`. Only the operator can change a decided
+  request, with an undo (below). The agent can make a new request for a
+  part that it did not get. The normal request limits apply.
 - **Deny.** The app changes nothing.
 - Each decision unpins the pin and puts a `request_decision` item into the
   inbox. The operator can add a note of at most 2000 characters. The
@@ -1865,6 +1868,59 @@ The chat and the decision:
   opens control of the whole scope. `GET /self/scope` gives the result at
   once. The prompt of the default agent says so.
 - The operator can change the scope in the definition at any time.
+- **Undo** (TASK-210.42). The decided card has an Undo button. Only the
+  management API undoes a decision (`docs/api.md`, `.../undo`). The channel
+  has no route for it. An undo applies to `approved`,
+  `partially_approved` and `denied`.
+  - An undo of a grant writes a new definition version. The version takes
+    back each part that is still from the grant, and nothing else. The
+    parts of a grant are the entries of `tools.ha.scope.entities`,
+    `tools.ha.scope.domains`, `inputs.entities` and `tools.ha.services`
+    that the grant version added, and its level change. A part is still
+    from the grant when each version since the grant holds it, and no later
+    grant of another request names it. A later grant is a grant that still
+    holds and has a higher definition version, or no version (the version
+    gives the order, not the time). The app keeps each other part and says
+    why.
+  - Each entity that a later grant names keeps its current read and
+    control access. A granted domain names each entity of the domain. The
+    app keeps the entity part, the domain part or the level that the
+    entity needs, and says which grant needs it.
+  - The app checks the result against the resolved access of the current
+    definition and of the versions before and after the grant (the rules of
+    `agent_scope`, as /permissions uses them). The result never gives an
+    access that the agent does not have now. It keeps the access of each
+    entity and service that the grant did not change. For services, the
+    app compares each pair of a service and an entity by the rules of
+    `check_service_call`: the control path, and the read path with its
+    response-only services and `READ_ALLOWLIST`. A level that goes back
+    from `control` to `read` can open the read path of an allowlisted
+    service, because at `read` a services list does not limit it. When the earlier
+    level breaks this rule, the app keeps the level and says why. When the
+    services list without the parts of the grant breaks it, the app keeps
+    these services and says why. When the result still breaks the rule, the
+    undo fails with `conflict` and the reason.
+  - When the last target of the scope goes, the inputs become the scope at
+    the level `read`. With no input either, the level is `none`. This is
+    the rule of /permissions (section 18.14).
+  - The version has a note and no `request_id`. So the agent sees the
+    change as each other definition change: `/hagent/permissions.json`
+    and a `definition_changed` wake. A call outside the new scope never
+    reaches HA.
+  - Before `expires_at`, the request is `open` again, with no decision,
+    and the app pins the card again. The operator can decide it again.
+    After `expires_at`, an undo of a grant still takes the scope back, and
+    the state is `revoked`. An undo of a denial after `expires_at` fails
+    with `conflict`.
+  - The body names the decision that the operator saw, by its
+    `decision.at`. Each decision writes a new `at`. When the decision
+    changed since, the undo fails with `conflict`.
+  - The check uses the HA registry at the time of the undo. An entity that
+    joins an area, a device or a label of the scope later is not in the
+    check.
+  - Each undo adds an entry to `undos`. The agent sees it on
+    `GET /requests/<id>`. An undo puts no `request_decision` item into the
+    inbox.
 
 Later kinds (not in the first version): egress hosts (section 10), the daily budget,
 the machine limits. Each new kind is a change of this document.
@@ -4876,6 +4932,81 @@ its entities. The managed outputs with no device follow, then the HA entities
 of the definition field `outputs`. Each row has the name, the entity ID, the
 state and its time. A press on a managed output opens its write history. The
 state of an entity of `outputs` comes from the HA catalogue.
+
+### 18.15 Build notes of TASK-210.42 (undo of a decision)
+
+The spec was silent on these points. The build chose the simplest safe
+option for each one:
+
+- **The parts of a grant.** The app compares the grant version V with the
+  version V-1 before it. An approval changes only the level, the scope
+  entities and domains, `inputs.entities` and the services list
+  (section 5.10). So these are the parts. `decision.granted` names the
+  request parts, not the definition entries, so the app does not use it.
+- **A part that came back.** The operator can remove a part and add it
+  again later. The part is then not from the grant any more, and the undo
+  keeps it.
+- **A later grant.** A later grant of another request that names the same
+  entity, domain or service keeps the part. A later grant at the same or a
+  higher level keeps the level. A later grant that `without_held` reduced
+  can name a part that its version did not add. The undo keeps such a part
+  too, because the operator approved it twice.
+- **The level.** A rise of the level opens the whole scope. The operator
+  can add a target after the rise. A lower level would then take control
+  of that target away. The check finds this, and the undo keeps the level.
+  The kept entry names the first such entity. The parts that the rise
+  opened stay open until the operator changes the level in /permissions.
+- **An empty services list.** At `control`, an empty list permits each
+  direct service. An undo that removes the last entry would give more
+  access than now. So the app keeps the services of the grant, says why,
+  and still takes back the other parts. This also applies to a grant that
+  narrowed an empty list. The operator can change the list in the
+  definition. Each entry changes the meaning of the other entries, so the
+  app keeps all services of the grant or none.
+- **Order of the fallbacks.** The app first tries the full undo. Then it
+  keeps the level. Then it also keeps the services. When the result still
+  breaks a rule, the undo fails.
+- **No version.** When nothing of the grant is left, or the approval made
+  no version, the undo saves no version. `undos[].version` is then `null`.
+  The request still opens again or becomes `revoked`.
+- **After the expiry.** A grant undo is a safety action, so it works
+  after the expiry. The request cannot open again, and `expired` has a
+  `null` grant. So the new state `revoked` marks it. The undone decision
+  stays in `decision`.
+- **The same request again.** After a denial, the agent can ask again. An
+  open request with the same `ha` then exists, and two open requests with
+  the same content are not allowed. So the request does not open again: an
+  undo of a grant gives `revoked`, and an undo of a denial fails.
+- **The limits.** A request that opens again does not count against the
+  10 open requests. The limits only stop a runaway of the agent.
+- **The inbox.** An undo puts no `request_decision` item. A grant undo
+  gives the `definition_changed` wake. A request that opens again gets a
+  new `request_decision` item when the operator decides it again.
+- **The UI.** The result line of a decided card shows Undo, as on the
+  board. A denial after its expiry has no Undo. A card with an undo shows
+  what the last undo took back and kept. The app decides what to take
+  back. The card only shows the result.
+- **Services by pairs (review B1).** At `read`, `READ_ALLOWLIST` permits a
+  data-only service on each read entity, and a services list does not limit
+  it. At `control`, the list limits the read path too. So a level that goes
+  back to `read` can open such a service on an input that a later grant
+  added. The check compares each pair of a service and an entity by the
+  rules of `check_service_call`. It needs the registry snapshot for the
+  response-only flag of each service, so without it the undo fails with
+  `ha_unavailable`.
+- **Later grants by entity (review I1).** A later grant can rest on a part
+  of this grant: a domain of this grant covers the entity of the later
+  grant. So the undo keeps each part that an entity of a later grant
+  needs, and the check refuses a result that takes such an entity away.
+- **The order of grants (review m3).** The definition version orders the
+  grants, not the time of the decision. A grant without a version counts as
+  later; to keep its parts is safe.
+- **The decision token (review m1, second review m1).** The body names
+  the `decision.at` of the decision that the operator saw. Each decision
+  writes a new `at` with microseconds, a denial too. So an undo from an old
+  tab cannot undo a newer decision, also not a second denial. The app reads
+  the path (grant or denial) from the row, and each transaction checks the
+  token again.
 
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 

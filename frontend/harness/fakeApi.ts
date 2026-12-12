@@ -27,6 +27,7 @@ import {
   machinePins,
   machinePool,
   machineTrace,
+  machineUndo,
   machineWeek,
 } from "./seed/machine";
 import {
@@ -611,6 +612,19 @@ export function answer(
     return ok(templatePreview(body));
   if (method === "POST" && path === "api/machine/agents" && agent)
     return ok(agent);
+  // The undo of a decision on a harness request (TASK-210.42).
+  const undo = /^api\/agents\/\w+\/machine\/requests\/(req-\w+)\/undo$/.exec(
+    path,
+  );
+  if (method === "POST" && undo) {
+    const found = machineUndo(undo[1] ?? "");
+    return found
+      ? ok(found)
+      : {
+          status: 409,
+          body: { error: { code: "conflict", message: "no decision to undo" } },
+        };
+  }
   if (method !== "GET") {
     // Writes do nothing. The harness only takes screenshots.
     return ok({});

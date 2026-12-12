@@ -131,6 +131,7 @@ const REQUEST: HarnessRequest = {
   created_at: ago(2 * HOUR - 2 * MINUTE),
   expires_at: ago(-7 * DAY + 2 * HOUR),
   decision: null,
+  undos: [],
   entities: [
     { entity_id: "zone.home", name: "Home", known: true },
     { entity_id: "person.resident_1", name: "Resident 1", known: true },
@@ -154,6 +155,80 @@ const REQUEST: HarnessRequest = {
   },
   grant_problem: null,
 };
+
+const OUTSIDE = {
+  level: "read" as const,
+  read: { entities: ["sensor.outdoor_temperature"], domains: [] },
+  control: NONE,
+  services: [],
+};
+
+/** A request that the operator approved. Undo takes the grant back
+ * (TASK-210.42): the harness then shows it open again. */
+let approved: HarnessRequest = {
+  id: `req-${hexId(0xd201, 2)}`,
+  kind: "ha_scope",
+  state: "approved",
+  reason: "I need the outdoor temperature to compare it with the hall.",
+  ha: OUTSIDE,
+  message_id: post(25),
+  created_at: ago(4 * HOUR - 4 * MINUTE),
+  expires_at: ago(-7 * DAY + 4 * HOUR),
+  decision: {
+    by: "operator",
+    at: ago(4 * HOUR - 6 * MINUTE),
+    note: null,
+    version: 3,
+    granted: OUTSIDE,
+    not_granted: { level: null, read: NONE, control: NONE, services: [] },
+  },
+  undos: [],
+  entities: [
+    {
+      entity_id: "sensor.outdoor_temperature",
+      name: "Outdoor temperature",
+      known: true,
+    },
+  ],
+  grant: null,
+  grant_problem: null,
+};
+
+/** The undo of a decision in the harness: the grant goes back, and the
+ * request is open again. */
+export function machineUndo(requestId: string): HarnessRequest | undefined {
+  if (requestId !== approved.id || approved.state !== "approved")
+    return undefined;
+  approved = {
+    ...approved,
+    state: "open",
+    decision: null,
+    undos: [
+      {
+        by: "operator",
+        at: ago(0),
+        decision: "approved",
+        version: 4,
+        taken_back: ["sensor.outdoor_temperature"],
+        kept: [],
+      },
+    ],
+    grant: {
+      base_version: 4,
+      level_from: "read",
+      level_to: "read",
+      scope_add: OUTSIDE.read,
+      inputs_add: [],
+      services_add: [],
+      services_to: [],
+      services_narrowed: false,
+      services_unlimited: false,
+      newly_controllable: [],
+      newly_controllable_targets: {},
+    },
+  };
+  return approved;
+}
 
 /** The chat, oldest first. */
 const ENTRIES: NoCursor<MachineEntry>[] = [
@@ -211,6 +286,7 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
     },
     pin: { id: hexId(0xd301, 9), open: false },
   }),
+  { type: "request", ...approved, turn: ASKED },
   {
     type: "divider",
     cause: DOOR.cause,
@@ -261,7 +337,13 @@ function chat(): MachineChatPage {
   return {
     agent_id: MACHINE,
     entries: ENTRIES.map(
-      (e, i) => ({ ...e, cursor: `c${String(i)}` }) as MachineEntry,
+      (e, i) =>
+        ({
+          ...e,
+          // The undo in the harness changes the approved request.
+          ...(e.type === "request" && e.id === approved.id ? approved : {}),
+          cursor: `c${String(i)}`,
+        }) as MachineEntry,
     ).reverse(),
     next_cursor: null,
   };
@@ -949,7 +1031,9 @@ export function machineAnswer(
     case "chat":
       return chat();
     case "requests":
-      return { requests: [REQUEST] };
+      return {
+        requests: approved.state === "open" ? [approved, REQUEST] : [REQUEST],
+      };
     case "options":
       return { options: OPTIONS, version: 1 };
     case "problems":
