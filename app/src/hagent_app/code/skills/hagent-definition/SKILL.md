@@ -123,6 +123,11 @@ Follow the operator instructions when you change `[core]`. Do not widen
 your reach (a tool group, the HA scope, a peer, a model or a limit) when the operator instructions do not ask for it. The operator sees
 each change of a guarded file in the Code tab, and can undo it.
 
+Some settings are not in `[core]`: the run mode and the switch of the
+trajectory judge. Only the operator changes them, in the definition tab
+of the management UI. When the operator asks for such a change, do not
+refuse it: tell the operator where to make it.
+
 An old `[judge]` table has no effect: the app ignores it.
 
 ## Packages

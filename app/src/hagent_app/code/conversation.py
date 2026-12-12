@@ -240,7 +240,7 @@ from hagent_app.code.context import (
     on_request_target,
 )
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
-from hagent_app.code.fixed import capabilities_of
+from hagent_app.code.fixed import capabilities_of, turn_flags
 from hagent_app.code.goal import (
     ANSWER_REASONS,
     PURPOSE_GOAL_VERIFY,
@@ -3184,7 +3184,7 @@ class ConversationRunner:
         }
         if cache_compaction:
             metadata[META_CACHE] = "1"
-        flags = capabilities_of(agent.id)
+        flags = turn_flags(agent.id, definition)
         lifetime = definition.models.cache_lifetime
         # The agent retries a failed request (RetryOnModelErrors).
         chat = self._chat_model(agent)
@@ -3343,6 +3343,11 @@ class ConversationRunner:
         )
 
         goal_on = goal is not None and goal.has_operator
+        # The operator instructions of the turn: the agent and the judge get
+        # the same text (TASK-242).
+        operator_now = (
+            definition.operator_instructions if operator is None else operator
+        )
         # A done goal keeps the plain chat rule: no goal work is open.
         goal_open = goal_on and not (
             goal is not None and goal.goal is not None and goal.goal.status == "done"
@@ -3364,7 +3369,9 @@ class ConversationRunner:
                     memory=memory,
                     goal=goal.instructions if goal_on and goal else "",
                     verify=goal.verify if goal_on and goal else None,
-                    judge_focus=judge_focus(goal.goal if goal_on and goal else None),
+                    judge_focus=judge_focus(
+                        goal.goal if goal_on and goal else None, operator_now
+                    ),
                     on_verdict=None if outcomes is None else outcomes.judge_verdict,
                     plan=plan,
                     helper_model=helper_model,
@@ -3384,9 +3391,7 @@ class ConversationRunner:
             name="code",
             instructions=[
                 preamble(goal=goal_open),
-                operator_text(
-                    definition.operator_instructions if operator is None else operator
-                ),
+                operator_text(operator_now),
             ],
             tools=core_tools + turn_tools + (goal.tools() if goal else []),
             output_type=str,

@@ -525,6 +525,9 @@ def child_definition_data(
         a for a in data["knowledge"] if a["store_id"] != parent_store_id
     ]
     data["skills"] = []
+    # The switch of the trajectory judge takes its default: only a person
+    # turns the judge off (TASK-242).
+    data.pop("trajectory_judge", None)
     return data
 
 

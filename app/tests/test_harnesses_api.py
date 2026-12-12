@@ -48,6 +48,7 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
         "library_skills",
         "models.jobs",
         "operator_instructions",
+        "trajectory_judge.enabled",
     ]
     # TASK-82.2: a code agent sets the runtime settings in agent.toml.
     runtime = [

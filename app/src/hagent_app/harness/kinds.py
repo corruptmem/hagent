@@ -86,7 +86,12 @@ CODE = HarnessDescriptor(
         }
     ),
     definition_fields=frozenset(
-        {"operator_instructions", "library_skills", "models.jobs"}
+        {
+            "operator_instructions",
+            "library_skills",
+            "models.jobs",
+            "trajectory_judge.enabled",
+        }
     ),
     # The common fields that the code runtime does not read
     # (design-code-first section 18): pipeline parts, sub-agents, the

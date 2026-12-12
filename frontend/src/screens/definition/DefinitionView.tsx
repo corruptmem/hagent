@@ -22,6 +22,7 @@ import { getPath, issuePath } from "../../definition";
 import {
   DEFINITION_FIELDS,
   INSTALLATION_DEFAULT,
+  JUDGE_SWITCH,
   NOTES,
   RUNTIME_FIELDS,
   RUNTIME_TITLE,
@@ -34,8 +35,9 @@ import "./definition.css";
 /**
  * The definition tab of an agent (TASK-105): a read-only view of the
  * definition. The agent changes its own definition. The operator changes
- * only the on/off state, the operator instructions and the selection of
- * library skills (TASK-115) here.
+ * only the on/off state, the operator instructions, the selection of
+ * library skills (TASK-115) and the switch of the trajectory judge
+ * (TASK-242) here.
  */
 export function DefinitionView({ agentId }: { agentId: string }) {
   const agent = useQuery(agentQuery(agentId));
@@ -74,6 +76,14 @@ export function DefinitionView({ agentId }: { agentId: string }) {
       ) : null}
       {takesField(harness, "library_skills") ? (
         <LibrarySkills
+          agent={a}
+          onReload={async () => {
+            await agent.refetch();
+          }}
+        />
+      ) : null}
+      {takesField(harness, "trajectory_judge.enabled") ? (
+        <JudgeSwitch
           agent={a}
           onReload={async () => {
             await agent.refetch();
@@ -197,6 +207,65 @@ export function OnOff({ agent }: { agent: Agent }) {
       </label>
       <ErrorMessage error={toggle.error} />
     </>
+  );
+}
+
+/**
+ * The operator switch of the trajectory judge of a code agent (TASK-242).
+ * A change saves at once: it sends the current definition with only this
+ * field changed. A version conflict loads the current definition.
+ */
+export function JudgeSwitch({
+  agent,
+  onReload,
+}: {
+  agent: Agent;
+  onReload: () => Promise<void>;
+}) {
+  const client = useQueryClient();
+  const enabled = agent.definition.trajectory_judge?.enabled ?? true;
+  const save = useMutation({
+    mutationFn: (value: boolean) =>
+      api.updateAgent(
+        agent.id,
+        { ...agent.definition, trajectory_judge: { enabled: value } },
+        agent.version,
+      ),
+    onSuccess: async (result) => {
+      client.setQueryData(keys.agent(agent.id), result);
+      await client.invalidateQueries({ queryKey: keys.agents });
+    },
+    onError: async (err) => {
+      if (err instanceof ApiError && err.code === "version_conflict")
+        await onReload();
+    },
+  });
+  const label = JUDGE_SWITCH.label;
+  const conflict =
+    save.error instanceof ApiError && save.error.code === "version_conflict";
+  return (
+    <div className="judge-switch" data-path="trajectory_judge.enabled">
+      <label className="switch definition-switch" title={JUDGE_SWITCH.help}>
+        <input
+          type="checkbox"
+          aria-label={label}
+          checked={enabled}
+          disabled={save.isPending}
+          onChange={() => {
+            save.mutate(!enabled);
+          }}
+        />
+        <span>{label}</span>
+        <span className="muted">{enabled ? "On" : "Off"}</span>
+      </label>
+      {conflict ? (
+        <p className="error-box" role="alert">
+          {NOTES.judgeConflict}
+        </p>
+      ) : (
+        <ErrorMessage error={save.error} />
+      )}
+    </div>
   );
 }
 

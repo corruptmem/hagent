@@ -53,8 +53,19 @@ JSON_FIELDS = (("result", "schema"), ("on_failure", "value"))
 # AGENTS.md text, and the operator section of AGENTS.md holds the operator
 # instructions. The run mode (``live`` or ``shadow``) is an operator record
 # of the app database only (TASK-147): no file of the agent repository
-# holds it, so the agent cannot read it.
-NOT_IN_CORE = ("kind", "mode", "instructions", "operator_instructions")
+# holds it, so the agent cannot read it. The switch of the trajectory judge
+# (TASK-242) is also an operator record: the agent cannot change it.
+NOT_IN_CORE = (
+    "kind",
+    "mode",
+    "instructions",
+    "operator_instructions",
+    "trajectory_judge",
+)
+# The keys of an old ``[core]`` that the parse ignores. ``capabilities``
+# (removed by TASK-82.1) held the old flag ``trajectory_judge``: the switch
+# of the trajectory judge must not follow a file of the agent (TASK-242).
+IGNORED_IN_CORE = ("capabilities",)
 
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _ESCAPES = {
@@ -163,18 +174,25 @@ def definition_data(
     definition: AgentDefinition, core: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The definition data of a parsed ``[core]`` table: the free JSON
-    fields parsed, and the fields that are not in the core taken from
-    ``definition``. A key that is not in the table has no value (null).
-    The caller validates the result (``agents.store.parse_definition``).
-    Raise ``ValueError`` for a JSON field that is not JSON text."""
+    fields parsed, the ignored keys (``IGNORED_IN_CORE``) dropped, and the
+    fields that are not in the core taken from ``definition``. A key that
+    is not in the table has no value (null). The caller validates the
+    result (``agents.store.parse_definition``). Raise ``ValueError`` for a
+    JSON field that is not JSON text."""
     data = copy.deepcopy(dict(core))
+    for name in IGNORED_IN_CORE:
+        data.pop(name, None)
     for section, field in JSON_FIELDS:
         part = data.get(section)
         if isinstance(part, dict) and isinstance(part.get(field), str):
             part[field] = json.loads(part[field])
     current = definition.to_data()
     for name in NOT_IN_CORE:
-        data[name] = current.get(name)
+        if name in current:
+            data[name] = current[name]
+        else:
+            # A kind can leave a field out (TASK-242: trajectory_judge).
+            data.pop(name, None)
     return data
 
 

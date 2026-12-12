@@ -362,7 +362,9 @@ def _own_core(ctx: ToolContext, agent_id: str) -> None:
 # (TASK-159 review S2). ``operator_instructions`` is the protected
 # operator section of a code agent. ``tools.manage`` turns on the change
 # tools: two agents with it could otherwise widen each other.
-PERSON_ONLY_FIELDS = ("operator_instructions", "tools.manage")
+# ``trajectory_judge`` is the operator switch of the trajectory judge
+# (TASK-242).
+PERSON_ONLY_FIELDS = ("operator_instructions", "tools.manage", "trajectory_judge")
 
 
 def _no_person_only_fields(plan: ChangePlan) -> None:

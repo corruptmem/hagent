@@ -27,7 +27,8 @@
         "machine.limits",
         "machine.notify_critical",
         "models.jobs",
-        "operator_instructions"
+        "operator_instructions",
+        "trajectory_judge.enabled"
       ],
       "hidden_fields": [],
       "shown_fields": null,
@@ -72,7 +73,8 @@
       "definition_fields": [
         "library_skills",
         "models.jobs",
-        "operator_instructions"
+        "operator_instructions",
+        "trajectory_judge.enabled"
       ],
       "other_fields": [
         "budget.max_tokens",
@@ -149,7 +151,8 @@
         "models.jobs",
         "models.summary",
         "scheduling",
-        "tool_results"
+        "tool_results",
+        "trajectory_judge.enabled"
       ],
       "hidden_fields": [],
       "shown_fields": [
