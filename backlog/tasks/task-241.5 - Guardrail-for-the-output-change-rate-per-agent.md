@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 19:23'
-updated_date: '2026-12-12 19:33'
+updated_date: '2026-12-12 19:38'
 labels:
   - machine
 dependencies: []
@@ -46,4 +46,6 @@ Added the field to the reach limits of code/guard.py, so a raise in agent.toml i
 Updated api.md, design.md, design-machine.md, the hagent-outputs skill, the output.set text and the channel index text. Regenerated the client library and the template lock hash.
 UI: the definition form shows the field through the defaults fixture and help.ts. The Pipeline core summary shows it next to managed outputs.
 Tests: test_outputs (default 120, raised 200, lowered 2), test_machine_outputs (bounds 2 and 130 on the routes), test_code_guard (reach flag). Touched tests, structure tests, ruff, mypy on changed files and npm run check pass.
+
+Machine agents: the definition view shows only MACHINE_SHOWN_FIELDS. Added guardrails.max_output_changes to that list, with a probe in test_machine_fields.py (bounds 1 and 2 through the outputs store of the /outputs routes) and the harnesses fixture. Found: guardrails.max_outputs, output_keys and output_platforms are not in that list, but the /outputs routes read them. A machine agent cannot see or edit them. Not changed here (outside the criteria).
 <!-- SECTION:NOTES:END -->
