@@ -4199,7 +4199,7 @@ does not run. A refused Incus request gives 502 `incus_error`.
   "time": "2026-12-09T12:00:00+00:00", "label": "before the new pipeline",
   "reason": "agent", "bytes": 16384, "broken": false, "mounted": false}],
  "disk_used_bytes": 16384, "disk_cap_bytes": 10737418240,
- "broken_mounted": null}
+ "disk_kept_bytes": 16384, "cap_full": false, "broken_mounted": null}
 ```
 
 Newest first. `reason` is `agent`, `schedule`, `definition_change` or
@@ -4210,7 +4210,10 @@ version holds. `broken` is true for the broken version of a revert.
 a definition-change version, a broken version, the version at
 `/mnt/broken`, or the newest scheduled and agent versions. A save then
 fails with `too_large` and removes no version, until the operator
-deletes versions.
+deletes versions. `disk_kept_bytes` is the use that the cap cannot
+remove, and `cap_full` is true when it fills the cap: no new version fits
+then (TASK-237). Retention keeps at most `versions_definition` (default 50)
+definition-change versions, and removes the oldest first.
 
 `POST api/agents/{id}/machine/versions/{version}/revert`
 

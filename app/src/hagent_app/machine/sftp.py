@@ -151,6 +151,12 @@ class SftpClient:
         self._writer = writer
         self._next = 0
 
+    def abort(self) -> None:
+        """Drop the connection now (TASK-239). A call that waits fails with
+        ``EOFError``. Incus then ends its session in the machine, so the
+        session does not keep a stop of the machine waiting."""
+        self._writer.transport.abort()
+
     async def _send(self, kind: int, body: bytes) -> None:
         self._writer.write(struct.pack(">IB", len(body) + 1, kind) + body)
         await self._writer.drain()

@@ -290,6 +290,8 @@ class MachineComponent:
         )
         machines = self.machines
         self.browse = MachineFiles(self._incus, machines, self._starting)
+        # Each stop and restart ends the reads of the file browser first.
+        machines.stopping = self.browse.stopping
         self.records = machines.records = StateRecords(
             ctx.db,
             machines.listing,

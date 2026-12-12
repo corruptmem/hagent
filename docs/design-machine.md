@@ -1611,7 +1611,7 @@ downloads.
 
 | Request | Body | Response |
 |---|---|---|
-| `GET /versions` | none | `{"versions": [<version>], "disk_used_bytes": 0, "disk_cap_bytes": 0}` |
+| `GET /versions` | none | `{"versions": [<version>], "disk_used_bytes": 0, "disk_cap_bytes": 0, "disk_kept_bytes": 0, "cap_full": false}` |
 | `POST /versions` | `{"label": "before the new pipeline"}` | `201` with `<version>` |
 | `GET /backup` | none | `{"exclude": ["/var/cache/**", "/home/agent/models/**"]}` |
 | `PUT /backup` | `{"exclude": [...]}` | `200` |
@@ -1619,6 +1619,10 @@ downloads.
 `<version>` has `id`, `time`, `label`, `reason` (`agent`, `schedule`,
 `definition_change`, `before_revert`), `bytes` (the exclusive size) and
 `broken` (true for the broken version of a revert).
+
+`disk_kept_bytes` is the disk use that the cap cannot remove (section 11.1,
+"Cap limits"). `cap_full` is true when it fills the cap: then no new version
+fits until the operator deletes versions (TASK-237).
 
 Rules:
 
@@ -2964,7 +2968,8 @@ The operator sees the records in the /report panel (`GET
   - on a schedule, by default once a day (`snapshots.schedule`).
 - **Retention.** Defaults, as machine harness settings: keep 14
   scheduled versions, the 20 newest agent versions and each
-  definition-change version for 30 days. The version disk cap (section 6)
+  definition-change version for 30 days, but at most the 50 newest ones
+  (TASK-237). The version disk cap (section 6)
   applies on top: past the cap, the oldest scheduled version goes first,
   then the oldest agent version. A broken version stays until the
   operator deletes it, or for 30 days.
@@ -3025,6 +3030,24 @@ The operator sees the records in the /report panel (`GET
     or the version at `/mnt/broken`.
   - When the versions that the cap cannot remove fill the cap alone, the
     cap removes nothing. The count and age rules still apply.
+  - **Count of definition-change versions (TASK-237).** The cap never
+    removes a definition-change version. Before TASK-237 they had no count
+    limit. A probe with the default settings: 100 such versions of 120 MiB
+    used 11.7 GiB of the 10 GiB cap, and each next save failed with
+    `too_large`, also the scheduled saves and those of the agent. Now
+    retention keeps at most `versions_definition` of them (default 50) and
+    removes the oldest first. A version past the count and the age goes
+    once.
+  - **Why 50.** The count is a runaway limit, not a budget: an operator
+    saves a few definition changes on a busy day, and the age rule removes
+    each one after 30 days. 50 versions of 120 MiB use 5.9 GiB. So they
+    leave room below the default cap for the newest scheduled and agent
+    versions.
+  - **The count does not close each gap.** Few very large versions can
+    still fill the cap, for example a broken version of 11 GiB. The
+    versions panel then shows the line "Cap full" with the use that the cap
+    keeps (`cap_full` and `disk_kept_bytes` of `GET /versions`). The
+    `too_large` message names the same cause.
   - A save first computes the plan. When the save does not fit, it fails
     with `too_large` and removes no version. The message gives the use
     that the cap cannot remove. The hourly task logs a warning while the
@@ -4798,6 +4821,15 @@ one rule holds: no path of the machine ever becomes a path of the host.
   also ends when the browser takes no byte for 30 seconds.
 - **No lock.** A read takes no lock of the agent or of the machine. A step of
   the outer shell can stop the machine during a read. The read then fails.
+- **Stop and restart (TASK-239).** An open SFTP session keeps the machine busy.
+  A stop during a download took 31 s in place of 2 s on the VM: Incus killed
+  the machine after 30 s. So each stop of the outer shell ends the open reads
+  of that machine first, and refuses new reads until the stop is done
+  (`Machines.stopping`). This covers the stop and the restart of the operator,
+  the restart that loads the seccomp filter at a start (section 6), a revert
+  and a removal. A read that the stop ended fails with `machine_not_running`
+  and the state `stopping`. On the VM, a stop during a download now takes
+  1.4 s.
 - **No start.** The app reads the state first. Incus mounts the disk of a
   machine that is off, so the app sends no file call for it.
 - **Errors.** An error text of the SFTP server can have a file name. The app

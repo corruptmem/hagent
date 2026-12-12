@@ -921,3 +921,30 @@ async def test_the_app_log_names_the_kind_and_the_cause(
     await _step(env, agent, "stop")
     lines = [r.getMessage() for r in caplog.records if "machine of agent" in r.message]
     assert f"machine of agent {agent.id}: stop (operator)" in lines
+
+
+async def test_an_operator_restart_ends_the_file_reads_first(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-239: the app wires the file browser to each stop of the machine."""
+    agent = await _agent(env)
+    events: list[str] = []
+
+    class _Read:
+        def abort(self) -> None:
+            events.append("abort")
+
+    files = env.machine.browse
+    assert files is not None
+    files._open[agent.id] = {_Read()}  # type: ignore[arg-type]
+    machines = env.machine._machines()
+    stop = machines._stop_locked
+
+    async def stopped(paths: Any, *, force: bool) -> None:
+        events.append("stop")
+        await stop(paths, force=force)
+
+    monkeypatch.setattr(machines, "_stop_locked", stopped)
+    await _step(env, agent, "restart")
+    assert events == ["abort", "stop"]
+    assert not files._stopping

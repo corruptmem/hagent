@@ -55,7 +55,9 @@ from hagent_app.machine.versions import (
     MachineVersions,
     Reason,
     VersionError,
+    _Snap,
     reason_of,
+    retention_victims,
     snapshot_name,
 )
 from hagent_app.storage import Database
@@ -880,6 +882,79 @@ async def test_the_cap_never_removes_the_newest_scheduled_or_agent_version(
         finally:
             await b.machines._incus.close()
             await db.close()
+
+
+async def test_many_definition_changes_never_stop_a_new_version(box: Box) -> None:
+    """TASK-237, the probe of review S7: with the default settings, 100
+    definition-change versions of 120 MiB used 11.7 GiB of the 10 GiB cap,
+    and each next save failed with too_large. The count rule keeps the newest
+    ``versions_definition`` ones and removes the oldest first."""
+    keep = box.config.versions_definition
+    assert keep == 50
+    size = 120 * 1024**2
+
+    def grow() -> None:
+        # A new snapshot holds almost no own data. It grows when the machine
+        # changes its files.
+        for snap in box.fake.snaps[box.name]:
+            snap["size"] = size
+
+    box.add_snap("schedule", START - timedelta(days=1), size)
+    box.add_snap("agent", START - timedelta(days=1), size)
+    made: list[str] = []
+    for n in range(4 * keep):
+        box.clock.now = START + n * timedelta(minutes=10)
+        async with box.locks.setdefault(AGENT, asyncio.Lock()):
+            made.append(
+                (
+                    await box.versions.save_locked(
+                        AGENT, "definition_change", definition_version=n + 2
+                    )
+                ).id
+            )
+        grow()
+    left = [n for n in box.snaps() if reason_of(n) == "definition_change"]
+    assert sorted(left) == sorted(made[-keep:])
+    # The other saves fit too.
+    await box.versions.save(AGENT, "agent")
+    await box.versions.save(AGENT, "schedule")
+    listing = await box.versions.listing(AGENT)
+    assert listing.disk_kept_bytes < listing.disk_cap_bytes
+    assert listing.to_json()["cap_full"] is False
+
+
+async def test_the_listing_names_a_full_cap(box: Box) -> None:
+    """TASK-237: when the versions that the cap cannot remove fill it, the
+    listing says so, and the UI names the cause."""
+    hour = timedelta(hours=1)
+    box.add_snap("agent", START - 2 * hour, GIB)
+    box.add_snap("schedule", START - 3 * hour, GIB)
+    listing = (await box.versions.listing(AGENT)).to_json()
+    assert (listing["disk_kept_bytes"], listing["cap_full"]) == (2 * GIB, False)
+    box.add_snap("before_revert", START - hour, 9 * GIB)
+    listing = (await box.versions.listing(AGENT)).to_json()
+    assert (listing["disk_kept_bytes"], listing["cap_full"]) == (11 * GIB, True)
+    with pytest.raises(VersionError) as err:
+        await box.versions.save(AGENT, "agent")
+    assert err.value.code == "too_large"
+
+
+def test_a_version_past_the_count_and_the_age_is_removed_once() -> None:
+    """A definition-change version can be past the count and the age: the
+    plan names it once, so the removal does not fail on a second delete."""
+    config = MachineConfig(versions_definition=1)
+    snaps = [
+        _Snap(
+            snapshot_name("definition_change", START - timedelta(days=40 - i)),
+            "definition_change",
+            START - timedelta(days=40 - i),
+            0,
+        )
+        for i in range(3)
+    ]
+    plan = retention_victims(snaps, now=START, config=config)
+    assert sorted(plan.victims) == sorted(s.name for s in snaps)
+    assert len(plan.victims) == len(set(plan.victims))
 
 
 async def test_a_mount_failure_after_the_restore_finishes_the_revert(

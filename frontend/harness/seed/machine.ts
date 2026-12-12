@@ -734,6 +734,8 @@ export function machineTrace(id: string): MachineTrace | undefined {
 const VERSIONS: MachineVersions = {
   disk_used_bytes: 2.1e9,
   disk_cap_bytes: 10e9,
+  disk_kept_bytes: 0.05e9,
+  cap_full: false,
   broken_mounted: null,
   versions: [
     {
@@ -1083,7 +1085,15 @@ export function machineAnswer(
     case "turns":
       return { agent_id: MACHINE, ...turns(query) };
     case "versions":
-      return VERSIONS;
+      // `?fault=cap-full`: the versions that the cap keeps fill it (TASK-237).
+      return new URLSearchParams(location.search).get("fault") === "cap-full"
+        ? {
+            ...VERSIONS,
+            disk_used_bytes: 10.4e9,
+            disk_kept_bytes: 10.2e9,
+            cap_full: true,
+          }
+        : VERSIONS;
     case "state":
       return machineState();
     case "states":

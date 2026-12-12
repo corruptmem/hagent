@@ -299,6 +299,7 @@ guardrail.
 | `version_cap_gib` | 10 | The version disk cap of a machine: the sum of the exclusive sizes of its versions. |
 | `versions_scheduled` | 14 | The daily versions that retention keeps. |
 | `versions_agent` | 20 | The agent versions that retention keeps. |
+| `versions_definition` | 50 | The definition-change versions that retention keeps; it removes the oldest first. A runaway limit: the cap never removes these versions. |
 | `version_days` | 30 | The days that a definition-change version and a broken version stay. |
 | `version_agent_saves` | 60 | The agent saves in one day (runaway limit). |
 | `version_schedule_hours` | 24 | The time between two daily versions. |
