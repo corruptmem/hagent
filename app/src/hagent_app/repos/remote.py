@@ -212,6 +212,10 @@ class PushState:
     - ``visibility``: the result of the last public check, at
       ``checked_at``. ``changed_at``: the time of the last change of the
       result (the warning of the daily check).
+    - ``brain_ref``, ``brain_pushed``, ``brain_pushed_at`` and
+      ``brain_error``: the same for the brain branch (TASK-228). The
+      remote branch ``brain_ref`` changes after each squash
+      (``brain_repo.remote_ref``).
     """
 
     url: str | None = None
@@ -224,6 +228,10 @@ class PushState:
     visibility: Visibility | None = None
     checked_at: str | None = None
     changed_at: str | None = None
+    brain_ref: str | None = None
+    brain_pushed: str | None = None
+    brain_pushed_at: str | None = None
+    brain_error: str | None = None
 
     def to_data(self) -> dict[str, Any]:
         return asdict(self)

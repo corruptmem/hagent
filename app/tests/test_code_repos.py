@@ -1227,3 +1227,88 @@ async def test_tree_of_another_uid_works_with_safe_directory(tmp_path: Path) -> 
         assert (paths.tree / PYPROJECT).stat().st_uid == uid
     finally:
         await db.close()
+
+
+# ------------------------------------------------------- stale lock files
+
+
+async def test_a_stale_main_lock_does_not_block_the_next_app_commit(
+    api: Api,
+) -> None:
+    """TASK-227: a crash during ``update-ref`` of ``main`` leaves
+    ``refs/heads/main.lock`` and ``index.lock``. The next sync removes them
+    under the repository lock, and the operator commit of a new definition
+    works."""
+    agent = await api.create(kind="code")
+    git = api.git(agent)
+    git_dir = api.service.paths(agent["id"]).git_dir
+    lock = git_dir / f"{BRANCH_REF}.lock"
+    lock.write_text("0" * 40 + "\n")
+    (git_dir / "index.lock").write_text("")
+    count = len(await _log(git))
+    await api.put(agent, budget={"daily_usd": 2.5})
+    log = await _log(git)
+    assert len(log) == count + 1
+    assert log[0][0] == "operator"
+    assert not lock.exists()
+    assert not (git_dir / "index.lock").exists()
+
+
+async def test_git_status_takes_no_index_lock(api: Api) -> None:
+    """TASK-227: a read command takes no optional lock, so ``git status``
+    outside the repository lock never holds ``index.lock`` (the sync may
+    remove each lock file that it finds)."""
+    agent = await api.create(kind="code")
+    git = api.git(agent)
+    assert git.environment()["GIT_OPTIONAL_LOCKS"] == "0"
+    git_dir = api.service.paths(agent["id"]).git_dir
+    (api.tree(agent) / "src" / "agent" / "__init__.py").write_text("X = 1\n")
+    before = (git_dir / "index").stat().st_mtime_ns
+    assert await git.changes()
+    assert (git_dir / "index").stat().st_mtime_ns == before
+
+
+async def test_a_cancelled_git_command_is_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-228 AC4: on a cancellation, ``Git._spawn`` kills git and waits
+    for it before the cancellation reaches the caller. So the caller
+    releases the repository lock only after git ended, and no live git
+    holds a lock file that the next ``clear_stale`` removes."""
+    slow = tmp_path / "slow-git"
+    slow.write_text("#!/bin/sh\nexec sleep 3600\n")
+    slow.chmod(0o755)
+    for name in ("git", "tree", "home"):
+        (tmp_path / name).mkdir()
+    git = Git(tmp_path / "git", tmp_path / "tree", tmp_path / "home", git=str(slow))
+    started: list[asyncio.subprocess.Process] = []
+    running = asyncio.Event()
+    waited: list[int | None] = []
+    real_exec = asyncio.create_subprocess_exec
+    real_wait = asyncio.subprocess.Process.wait
+
+    async def spawn(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        process = await real_exec(*args, **kwargs)
+        started.append(process)
+        running.set()
+        return process
+
+    async def wait(self: asyncio.subprocess.Process) -> int:
+        code = await real_wait(self)
+        waited.append(code)
+        return code
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(asyncio.subprocess.Process, "wait", wait)
+    task = asyncio.create_task(git.run("log"))
+    async with asyncio.timeout(10):
+        await running.wait()
+        await asyncio.sleep(0.05)
+        task.cancel()
+        # A second cancellation during the wait does not stop the wait.
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert waited, "the cancelled git was not waited for"
+    assert started[0].returncode is not None

@@ -76,7 +76,7 @@ from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.envs.files import EnvFiles
 from hagent_app.envs.store import EnvStore
 from hagent_app.harness.descriptor import Feature, has
-from hagent_app.repos import accepted, brain, brain_repo
+from hagent_app.repos import accepted, brain, brain_repo, stale
 from hagent_app.repos.git import (
     APP,
     EMPTY_TREE,
@@ -579,6 +579,23 @@ class RepoService:
                 ", ".join(removed),
             )
 
+    async def _clear_agent_stale(self, agent_id: str) -> None:
+        """Remove the stale git lock files of an interrupted write in the
+        agent repository (``stale.AGENT_LOCKS``, TASK-227). The caller holds
+        the repository lock. The sync runs it, and each commit of the agent
+        runs the sync first."""
+        git_dir = self.paths(agent_id).git_dir
+        async with GIT_WRITES.write():
+            removed = await asyncio.to_thread(
+                stale.clear_stale, git_dir, stale.AGENT_LOCKS
+            )
+        if removed:
+            _LOG.warning(
+                "code agent %s: removed stale lock files of the agent repository: %s",
+                agent_id,
+                ", ".join(removed),
+            )
+
     async def brain_head(self, agent_id: str) -> str | None:
         """The last commit of the brain branch of ``agent_id``, or ``None``."""
         paths = self.paths(agent_id)
@@ -736,6 +753,8 @@ class RepoService:
             created = False
             # The first sync stores a copy of the base template (TASK-66.3).
             approved = protected_files(await self._envs.ensure(agent_id))
+            if paths.git_dir.is_dir():
+                await self._clear_agent_stale(agent_id)
             if not paths.git_dir.exists() or await git.head() is None:
                 await self._create(agent, paths, git, owner, approved)
                 created = True
@@ -1132,10 +1151,15 @@ class RepoService:
 
         Above the squash bound (``brain_repo.squash_due``), it first
         replaces the brain branch with one commit of its last tree, then
-        drops the old objects, and records the repository event
-        ``brain_squashed``. Return the new record, or ``None`` when no
-        repack ran. A failed repack stores a record with its error and
-        raises ``GitError``."""
+        drops the old objects within ``brain_repo.SQUASH_SECONDS``, and
+        records the repository event ``brain_squashed``. A failed squash
+        records no event: it stores its error and the time of the next try
+        in the squash state (``brain_repo.SquashState``). Until that time,
+        the pass does not squash. A new try does not squash a branch of one
+        commit again: it only repeats the repack.
+
+        Return the new record, or ``None`` when no repack ran. A failed
+        repack stores a record with its error and raises ``GitError``."""
         paths = self.paths(agent_id)
         if not await asyncio.to_thread((paths.brain_dir / "HEAD").is_file):
             return None
@@ -1148,7 +1172,8 @@ class RepoService:
             record = await asyncio.to_thread(read_repack, paths.brain_dir)
             commits = await _new_commits(git, None, head)
             before = await asyncio.to_thread(git_size, paths.brain_dir)
-            squash = brain_repo.squash_due(before, commits)
+            state = await asyncio.to_thread(brain_repo.read_squash, paths.brain_dir)
+            squash = brain_repo.squash_due(before) and not state.waits(now)
             seen = (
                 commits
                 if record is None
@@ -1159,16 +1184,42 @@ class RepoService:
             if not due:
                 return None
             try:
-                if squash:
+                if squash and commits > 1:
                     head = await git.squash(APP, "Squash the brain history")
-                await git.repack(local=True, drop_unreachable=squash)
+                    state = state.moved()
+                    await asyncio.to_thread(
+                        brain_repo.store_squash, paths.brain_dir, state
+                    )
+                if squash:
+                    await git.repack(
+                        brain_repo.SQUASH_SECONDS, local=True, drop_unreachable=True
+                    )
+                else:
+                    await git.repack(local=True)
             except GitError as err:
                 failed = RepackRecord(_now(), head, before, None, str(err)[:500])
                 await asyncio.to_thread(store_repack, paths.brain_dir, failed)
+                if squash:
+                    state = state.failed(now, str(err))
+                    await asyncio.to_thread(
+                        brain_repo.store_squash, paths.brain_dir, state
+                    )
+                    _LOG.warning(
+                        "code agent %s: the squash of the brain branch failed "
+                        "(%d in a row); the next try is at %s: %s",
+                        agent_id,
+                        state.failures,
+                        state.retry_at,
+                        err,
+                    )
                 raise
             after = await asyncio.to_thread(git_size, paths.brain_dir)
             done = RepackRecord(_now(), head, before, after)
             await asyncio.to_thread(store_repack, paths.brain_dir, done)
+            if squash:
+                await asyncio.to_thread(
+                    brain_repo.store_squash, paths.brain_dir, state.done()
+                )
         if squash:
             facts = brain_repo.Squash(commits, before, after)
             _LOG.warning(

@@ -382,6 +382,16 @@ def _kill(process: asyncio.subprocess.Process, *, group: bool = False) -> None:
             process.kill()
 
 
+async def _reap(process: asyncio.subprocess.Process) -> None:
+    """Wait until the killed ``process`` ends. A new cancellation of the
+    caller does not stop the wait: the caller raises its own error after
+    it. A SIGKILL ends git at once, so the wait is short."""
+    waiter = asyncio.ensure_future(process.wait())
+    while not waiter.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.shield(waiter)
+
+
 # The size of one read of a capped output.
 _CHUNK = 64 * 1024
 # The most bytes of stderr that a capped run keeps.
@@ -680,11 +690,15 @@ class Git:
                         return 0, out, err
         except TimeoutError as exc:
             _kill(process, group=group)
-            await process.wait()
+            await _reap(process)
             msg = f"git {args[0]} took longer than {limit:.0f} seconds"
             raise GitError(msg, "git_timeout") from exc
         except BaseException:
+            # A cancellation: git must end before the caller releases the
+            # repository lock. Else ``stale.clear_stale`` of the next write
+            # can remove a lock file that the killed git still holds.
             _kill(process, group=group)
+            await _reap(process)
             raise
         return process.returncode or 0, out, err
 
@@ -1115,7 +1129,7 @@ class Git:
                     if path.is_file() and not path.is_symlink():
                         path.unlink()
 
-    async def push(
+    async def push(  # noqa: PLR0913 - keyword-only options
         self,
         url: str,
         *,
@@ -1123,21 +1137,28 @@ class Git:
         config: Sequence[str] = (),
         protocols: Sequence[str] = REMOTE_PROTOCOLS,
         seconds: float = PUSH_SECONDS,
+        target: str | None = None,
     ) -> None:
-        """Push ``main`` to ``main`` of the remote at ``url`` (TASK-66.11).
+        """Push the branch of the runner (``main``, or ``brain`` of the
+        brain repository) to the branch ``target`` (default: the same name)
+        of the remote at ``url`` (TASK-66.11, TASK-228).
 
         No force: a remote that has other commits refuses the push. The app
         never fetches, so it never merges them. ``env`` and ``config`` carry
         the credential (``repos/remote.py``). Raise ``GitError``; the caller
         removes each secret from its text.
         """
+        dest = self.ref if target is None else target
+        if not dest.startswith("refs/heads/") or dest.startswith("refs/heads/-"):
+            msg = f"the push target {dest[:100]!r} is not a branch"
+            raise GitError(msg, "git_refused")
         args = (
             "push",
             "--quiet",
             "--porcelain",
             "--",
             url,
-            f"{BRANCH_REF}:{BRANCH_REF}",
+            f"{self.ref}:{dest}",
         )
         code, out, err = await self._exec(
             args,

@@ -30,6 +30,14 @@ Rules:
   and sets ``changed_at``.
 - A remote with other commits refuses the push (no force). The app never
   fetches, so the error stays until the operator acts.
+- **Brain branch** (TASK-228). After the push of ``main``, the same pass
+  pushes the branch ``brain`` of the brain repository
+  (``repos/brain_repo.py``) to the same remote, with the same gates (the
+  public check and the push secret). So the history of the agent has a
+  copy off the host. The remote branch is ``brain``, and after each squash
+  a new one (``brain_repo.remote_ref``): no force, so the remote keeps the
+  old history. A failure of this push is stored in ``brain_error``. It
+  fails no turn, and it does not change the retry of ``main``.
 """
 
 from __future__ import annotations
@@ -42,6 +50,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from hagent_app.repos import brain_repo
 from hagent_app.repos.git import REMOTE_PROTOCOLS, GitError
 from hagent_app.repos.remote import (
     PushSecret,
@@ -310,7 +319,7 @@ class RemotePusher:
         async with self._service.lock(agent_id):
             head = await git.head()
         if head is None or (head == state.pushed and state.error is None):
-            return state
+            return await self._brain(agent_id, git_dir, config, secret, state)
         now = self._clock()
         try:
             with credential(secret, self._scratch(), git_dir / KNOWN_HOSTS) as cred:
@@ -321,13 +330,73 @@ class RemotePusher:
             return self._failed(agent_id, state, redact(str(err), secret), now)
         self._cancel_retry(agent_id)
         _LOG.info("code agent %s: pushed %s to the remote", agent_id, head[:12])
-        return state.but(
+        state = state.but(
             pushed=head,
             pushed_at=now.isoformat(),
             attempt_at=now.isoformat(),
             error=None,
             failures=0,
             retry_at=None,
+        )
+        return await self._brain(agent_id, git_dir, config, secret, state)
+
+    async def _brain(
+        self,
+        agent_id: str,
+        git_dir: Path,
+        config: RemoteConfig,
+        secret: PushSecret,
+        state: PushState,
+    ) -> PushState:
+        """Push the brain branch (TASK-228) after the push of ``main``: the
+        remote then holds the full history of the agent, also the runs that
+        a squash removes on this host. It runs at the same points as the
+        push of ``main`` (each commit of ``main`` and the hourly pass), so
+        at most once per commit of the agent and once an hour. A failure is
+        stored in ``brain_error`` and logged. It fails no turn and does not
+        change the retry of ``main``."""
+        paths = self._service.paths(agent_id)
+        if not await asyncio.to_thread((paths.brain_dir / "HEAD").is_file):
+            return state
+        git = self._service.brain_git(agent_id)
+        async with self._service.lock(agent_id):
+            head = await git.head()
+            squash = await asyncio.to_thread(brain_repo.read_squash, paths.brain_dir)
+        target = brain_repo.remote_ref(squash.generation)
+        if head is None or (
+            head == state.brain_pushed
+            and target == state.brain_ref
+            and state.brain_error is None
+        ):
+            return state
+        now = self._clock()
+        try:
+            with credential(secret, self._scratch(), git_dir / KNOWN_HOSTS) as cred:
+                await git.push(
+                    config.url,
+                    env=cred.env,
+                    protocols=self._options.protocols,
+                    target=target,
+                )
+        except (GitError, OSError) as err:
+            text = redact(str(err), secret)
+            _LOG.warning(
+                "code agent %s: the push of the brain branch failed: %s",
+                agent_id,
+                text,
+            )
+            return state.but(brain_ref=target, brain_error=text[:ERROR_CHARS])
+        _LOG.info(
+            "code agent %s: pushed the brain branch %s to %s",
+            agent_id,
+            head[:12],
+            target,
+        )
+        return state.but(
+            brain_ref=target,
+            brain_pushed=head,
+            brain_pushed_at=now.isoformat(),
+            brain_error=None,
         )
 
     def _failed(

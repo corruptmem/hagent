@@ -740,11 +740,15 @@ environment of the agent, and runs each invocation in a warm worker (see
   commit of the agent that cannot read the brain folder leaves it out,
   commits the changes of the agent, and records the same event.
 - The brain repository gets a repack after 100 new brain commits and once
-  a day at the quiet hour. Above 2 GiB or 50,000 commits, the app
-  replaces the branch `brain` with one commit of its last tree, removes
-  the old objects, and records the event `brain_squashed`. `detail` holds
-  `commits`, `before_bytes`, `after_bytes`, `limit_bytes` and
-  `limit_commits`. A turn that only the old commits held is then lost.
+  a day at the quiet hour. Above 2 GiB, the app replaces the branch
+  `brain` with one commit of its last tree, removes the old objects, and
+  records the event `brain_squashed`. `detail` holds `commits`,
+  `before_bytes`, `after_bytes` and `limit_bytes` (events before TASK-228
+  also hold `limit_commits`). A turn that only the old commits held is
+  then lost on this host; a remote keeps it (see the push state). No
+  commit count starts a squash. The squash has a time limit of 600
+  seconds. A failed squash records no event. The next try waits one hour,
+  and the wait doubles with each failure in a row up to 7 days.
 - Each turn fails with an error that holds `diverged` when the history in
   the tree holds a run of that turn or of a later turn. The app database
   and the tree then diverged, for example after a restore of only one of
@@ -2316,6 +2320,9 @@ The **push state** has these fields. Each time is ISO 8601 text, or `null`.
 | `failures`, `retry_at` | The failed attempts in a row, and the time of the next one. The delay doubles from 60 seconds to at most one hour. |
 | `visibility`, `checked_at` | `public` or `private`: the result of the last public check, and its time. |
 | `changed_at` | The time of the last change of `visibility`. |
+| `brain_ref` | The branch of the remote that got the brain branch (TASK-228): `refs/heads/brain`, and after each squash a new branch `refs/heads/brain-<n>`. The remote keeps the old branch with its full history. |
+| `brain_pushed`, `brain_pushed_at` | The commit of the brain branch that the remote holds, and the time of that push. |
+| `brain_error` | The error of the last push of the brain branch, or `null` after a push that worked. It holds no secret. A failure of the brain push does not change `error`, `failures` or `retry_at`: the next push of `main` or the hourly pass tries again. |
 
 The app has no source for the remote and the push secret yet (an open
 decision of the operator), so `push` is `null` for each agent.
