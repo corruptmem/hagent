@@ -200,7 +200,8 @@ def parse_network(text: str) -> IPNetwork:
         return ip_network(text, strict=True)
     except ValueError as err:
         if "host bits set" in str(err):
-            msg = "host bits are set: write 10.1.2.0/24, not 10.1.2.3/24"
+            network = ip_network(text, strict=False)
+            msg = f"host bits are set: write {network}"
         else:
             msg = "a network has the form 203.0.113.0/24 or 2001:db8::/48"
         raise HostError(msg) from None

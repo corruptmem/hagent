@@ -76,7 +76,7 @@ def test_a_save_writes_the_canonical_form() -> None:
 @pytest.mark.parametrize(
     ("value", "reason"),
     [
-        (["10.1.2.3/24"], "network 1: host bits are set"),
+        (["10.1.2.3/24"], "network 1: host bits are set: write 10.1.2.0/24"),
         (["10.0.0.0/8", "router.example"], "network 2: a network has the form"),
         (["10.0.0.0/33"], "network 1: a network has the form"),
         (["10.0.0.0/8", "10.0.0.0/8"], "network 2: the list has it already"),
