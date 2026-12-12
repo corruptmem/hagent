@@ -396,6 +396,15 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         found["config"] = dict(body["config"])
         found["devices"] = copy.deepcopy(body["devices"])
         found["profiles"] = list(body.get("profiles", []))
+        # A removed bind=host proxy device stops its listener (TASK-210.6).
+        listens = {
+            str(d.get("listen", "")).removeprefix("unix:")
+            for d in found["devices"].values()
+        }
+        for listen in [x for x in fake.forwarders if x not in listens]:
+            fake.forwarders.pop(listen).close()
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(listen)  # noqa: PTH108
         return _sync({})
 
     async def list_snaps(request: web.Request) -> web.Response:

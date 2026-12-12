@@ -105,7 +105,7 @@ from hagent_app.machine import egress as egress_module
 from hagent_app.machine.allowlist import (
     EGRESS_DEVICE,
     META_DEVICE,
-    PORT_DEVICES,
+    is_port_device,
     paths_for,
 )
 from hagent_app.machine.browse import BrowseError, Limits, MachineFiles, path_token
@@ -1004,7 +1004,7 @@ async def test_a_machine_with_a_full_disk_always_starts(live: Live) -> None:
             "hagent-egress",
         }
         assert fixed <= devices
-        assert devices - fixed <= set(PORT_DEVICES)
+        assert all(is_port_device(d) for d in devices - fixed)
         # A version of a full machine works too.
         version = await live.versions.save(AGENT, "schedule")
         await live.versions.delete(AGENT, version.id)

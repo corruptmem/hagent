@@ -232,21 +232,52 @@ def _egress(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     return dict(device) == egress_device(paths)
 
 
-# The modes of the ports that the outer shell forwards (TASK-210.5), and
-# the port range of section 8. ``ports.py`` holds the same rules for the
-# declaration; the allowlist checks them again before Incus. The mode
-# ``agui`` is removed (TASK-210.16): the outer shell only removes its
-# device (``RETIRED_DEVICES``).
-PORT_MODES = ("mcp",)
+# The modes of the ports that the outer shell forwards (TASK-210.5,
+# TASK-210.6), and the port range of section 8. ``ports.py`` holds the same
+# rules for the declaration; the allowlist checks them again before Incus.
+# A machine has one port of each mode in ``SINGLE_PORT_MODES``: its device
+# and its socket carry the mode. A port of another mode carries the mode and
+# the port name. The mode ``agui`` is removed (TASK-210.16): the outer shell
+# only removes its device (``RETIRED_DEVICES``).
+SINGLE_PORT_MODES = ("mcp", "a2a")
+NAMED_PORT_MODES = ("ui", "api", "webhook")
+PORT_MODES = (*SINGLE_PORT_MODES, *NAMED_PORT_MODES)
 RETIRED_PORT_MODES = ("agui",)
+PORT_DEVICE_PREFIX = "hagent-port-"
 _PORT_TCP = re.compile(r"^tcp:127\.0\.0\.1:([1-9][0-9]{3,4})$")
+# The key of a port: its mode, or its mode and its name.
+_PORT_KEY = re.compile(r"^(?:mcp|a2a|(?:ui|api|webhook)-[a-z0-9-]{1,32})$")
 
 
-def _port(mode: str) -> Callable[[Mapping[str, Any], MachinePaths], bool]:
-    """The check of the proxy device of the port of ``mode``: it listens on
+def port_key(mode: str, name: str) -> str:
+    """The key of a port: the part of its device name and of its socket name
+    after the prefix."""
+    return mode if mode in SINGLE_PORT_MODES else f"{mode}-{name}"
+
+
+def port_device_name(key: str) -> str:
+    """The name of the Incus proxy device of the port with ``key``."""
+    return f"{PORT_DEVICE_PREFIX}{key}"
+
+
+def port_socket_name(key: str) -> str:
+    """The file name of the host socket of the port with ``key``."""
+    return f"port-{key}.sock"
+
+
+def is_port_device(name: str) -> bool:
+    """True for the name of a port device of a mode that the outer shell
+    forwards now."""
+    key = name.removeprefix(PORT_DEVICE_PREFIX)
+    return name.startswith(PORT_DEVICE_PREFIX) and bool(_PORT_KEY.match(key))
+
+
+def _port(key: str) -> Callable[[Mapping[str, Any], MachinePaths], bool]:
+    """The check of the proxy device of the port with ``key``: it listens on
     its own socket in the host directory of the machine (``bind=host``)
     and connects to a TCP port on the loopback of the machine. Nothing
-    else: no other host path, no host address, no other target."""
+    else: no other host path, no host address, no other target, and no
+    owner or mode of the socket."""
 
     def check(device: Mapping[str, Any], paths: MachinePaths) -> bool:
         if set(device) != {"type", "bind", "listen", "connect"}:
@@ -259,12 +290,25 @@ def _port(mode: str) -> Callable[[Mapping[str, Any], MachinePaths], bool]:
         return (
             device["type"] == "proxy"
             and device["bind"] == "host"
-            and device["listen"] == f"unix:{paths.channel_dir}/port-{mode}.sock"
+            and device["listen"] == f"unix:{paths.channel_dir}/{port_socket_name(key)}"
             and 1024 <= port <= 65535  # noqa: PLR2004 - section 8
             and port not in {3128, 3180}
         )
 
     return check
+
+
+def extra_device_check(
+    name: str,
+) -> Callable[[Mapping[str, Any], MachinePaths], bool] | None:
+    """The check of a device that a patch may add and that the outer shell
+    may remove again (TASK-210.7): a port device or the broken version. A
+    create never has them. ``None`` for each other name."""
+    if name == BROKEN_DEVICE:
+        return _broken
+    if is_port_device(name):
+        return _port(name.removeprefix(PORT_DEVICE_PREFIX))
+    return None
 
 
 def broken_device(paths: MachinePaths, snapshot: str) -> dict[str, str]:
@@ -309,20 +353,10 @@ DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
     CHANNEL_DEVICE: _channel,
     EGRESS_DEVICE: _egress,
 }
-# The port devices: a patch may add them, a create never has them.
-PORT_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
-    f"hagent-port-{mode}": _port(mode) for mode in PORT_MODES
-}
 # The devices of removed port modes: the outer shell removes them at the
 # start of a machine, and never adds them.
 RETIRED_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
-    f"hagent-port-{mode}": _port(mode) for mode in RETIRED_PORT_MODES
-}
-# The devices that a patch may add and that the outer shell may remove
-# again (TASK-210.7). A create never has them.
-EXTRA_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
-    **PORT_DEVICES,
-    BROKEN_DEVICE: _broken,
+    port_device_name(mode): _port(mode) for mode in RETIRED_PORT_MODES
 }
 
 
@@ -343,7 +377,7 @@ def check_config(
 def check_devices(devices: Mapping[str, Any], paths: MachinePaths) -> None:
     """Raise ``ForbiddenConfigError`` unless each device passes."""
     for name, device in devices.items():
-        check = DEVICES.get(name) or EXTRA_DEVICES.get(name)
+        check = DEVICES.get(name) or extra_device_check(name)
         if check is None:
             msg = f"device {name!r} is not on the allowlist"
             raise ForbiddenConfigError(msg)

@@ -1,10 +1,11 @@
 ---
 id: TASK-210.6
 title: Machine ports and A2A
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-11 13:45'
+updated_date: '2026-12-12 00:14'
 labels:
   - machine
   - security
@@ -31,6 +32,18 @@ Exposed ports in the modes ui, api, a2a and webhook. The app forwards each port 
 - [ ] #1 A ui port shows in the operator UI; a webhook port works only after an operator opt-in
 - [ ] #2 An A2A call between two allowed agents works; a call that an allowlist refuses fails and costs nothing (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Ports: accept the modes ui, api, a2a and webhook. One mcp and one a2a port for each agent; ui, api and webhook ports by name. One proxy device (bind=host) for each port; a delete and a revert remove stale devices. Allowlist checks device names by pattern.
+2. A2A: channel routes /agents, /agents/<id> and /a2a/<agent>/... Peer checks of design 7.7 for machine senders (no tool group, no depth). Rate for each pair from a table of calls plus the peer invocations. Forward to the a2a port of a machine receiver (card rewrite, hagent.sender metadata). SendMessage to a code or pipeline agent (or a machine with no a2a port) becomes a peer invocation.
+3. Webhook: /hooks/<agent>/<name>/... on the main port. Operator opt-in for each port as a snapshot of methods and path prefix. 1 MiB body, 60 calls in 60 s, a record for each call, sandbox CSP and nosniff.
+4. Sandbox origin: /<name>/... forwards to the ui or api port, with the address guard and a Host check. No cookies pass.
+5. Incus tests for the forward and the isolation of bind=host sockets.
+6. Frontend: link for ui ports and opt-in switch for webhook ports in the /status panel.
+7. Docs (api.md, design-machine.md), change fragment, report.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

@@ -61,7 +61,7 @@ from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.options import Options, OptionsError
-from hagent_app.machine.origins import SandboxOrigins
+from hagent_app.machine.origins import OriginError, SandboxOrigins
 from hagent_app.machine.pool import (
     QGROUP_STATUS,
     PoolProblem,
@@ -292,7 +292,12 @@ class MachineComponent:
         # The memory of the open requests of all agents together.
         total = Total(config.held_mib * 1024 * 1024)
         self.endpoints = Endpoints(ctx.db, machines.port_path, total)
-        self.ui = MachineUi(ctx.db, machines.forward_port)
+        self.ui = MachineUi(
+            ctx.db,
+            machines.forward_port,
+            machines.unforward_port,
+            declared=self._open_origin,
+        )
         self.traces = Traces(ctx.db, self._trace_limits, self._publish)
         self.inbox = Inbox(ctx.db, self._publish)
         self.messages = Messages(
@@ -962,6 +967,17 @@ class MachineComponent:
             _LOG.info(
                 "forwarded the ports of agent %s again: %s", agent_id, ", ".join(modes)
             )
+
+    async def _open_origin(self, agent_id: str) -> None:
+        """Open the sandbox origin of the agent after a declaration of a ui or
+        api port (TASK-210.6). A fault does not undo the declaration: the
+        status panel shows no link until the origin opens."""
+        if self.origins is None:
+            return
+        try:
+            await self.origins.port(agent_id)
+        except OriginError:
+            _LOG.exception("no sandbox origin for agent %s", agent_id)
 
     async def _wake_reverted(self, agent_id: str, event: dict[str, Any]) -> None:
         """The ``wake`` item with the ``reverted`` event (section 11). The

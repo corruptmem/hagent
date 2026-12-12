@@ -144,6 +144,8 @@ MACHINE_TABLES = (
     "machine_steps",
     "machine_egress",
     "machine_egress_days",
+    "machine_port_calls",
+    "machine_port_optins",
 )
 # The trace tables of an agent (TASK-210.18), deleted with the agent. The
 # references of a span go with it.
@@ -555,11 +557,18 @@ def prune_machine_ended_batch(
             "SELECT rowid FROM machine_egress_days WHERE day < ? LIMIT ?",
             (before[:10], limit),
         )
+        calls = _delete_rowids(
+            conn,
+            "machine_port_calls",
+            "SELECT rowid FROM machine_port_calls WHERE at < ? LIMIT ?",
+            (before, limit),
+        )
     return {
         "machine_inbox": items,
         "machine_states": states,
         "machine_egress": egress,
         "machine_egress_days": days,
+        "machine_port_calls": calls,
         "machine_inbox_drops": drops,
         "machine_messages": fields,
         "machine_requests": requests,

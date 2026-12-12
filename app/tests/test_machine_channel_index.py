@@ -13,7 +13,7 @@ import aiohttp
 import pytest
 from hagent_app.machine.channel import LATER_PATHS, ChannelServer, ChannelServices
 from hagent_app.machine.channel_index import TEXTS
-from hagent_app.machine.ports import LATER_MODES, REMOVED_MODES
+from hagent_app.machine.ports import REMOVED_MODES
 from helpers.fake_incus import short_dir
 
 AGENT = "a" * 32
@@ -115,11 +115,11 @@ async def test_the_instructions_name_only_routes_that_exist() -> None:
     ]
     unknown = [p for p in found if not any(x.match(p) for x in patterns)]
     assert unknown == []
-    for gone in ("/outputs", "/agents", "/a2a", "AG-UI", "uvicorn"):
+    for gone in ("/outputs", "AG-UI", "uvicorn"):
         assert gone not in text
 
 
-@pytest.mark.parametrize("mode", sorted(LATER_MODES | REMOVED_MODES))
+@pytest.mark.parametrize("mode", sorted(REMOVED_MODES))
 def test_the_instructions_name_only_port_modes_that_exist(mode: str) -> None:
     text = INSTRUCTIONS.read_text()
     assert f"`{mode}`" not in text
