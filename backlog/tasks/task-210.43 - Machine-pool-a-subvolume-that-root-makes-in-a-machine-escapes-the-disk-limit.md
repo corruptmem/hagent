@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 00:07'
-updated_date: '2026-12-12 02:26'
+updated_date: '2026-12-12 02:47'
 labels:
   - machine
   - security
@@ -39,3 +39,18 @@ Root in a machine agent can run `btrfs subvolume create` in its own file tree. b
 5. Real Incus tests: criterion 2 (EPERM for each ioctl, ABI and place; no more disk) and criterion 3 (old version without the filter, revert, removal, limit).
 6. design-machine section 6, changes fragment, checks, commit, report.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Lab on the VM (kernel 6.12, Incus 6.0.4, loop btrfs and a lab container; both removed):
+- Normal quotas: a new subvolume, a nested subvolume and a snapshot in a subvolume of level-1 qgroup 1/100 do not join 1/100.
+- squota: they join 1/100 (auto inherit). Not chosen: it changes the accounting of the whole pool and of the version disk, and a revert needs a new assign.
+- raw.seccomp replaces the whole Incus policy. Copied the five default lines and added four ioctl lines (SCMP_CMP_MASKED_EQ on the low 32 bits).
+- Without the filter, root made subvolumes and snapshots through x86_64, with high bits in the number, and through int 0x80. With the filter, each gave EPERM. FS_INFO and reflink copies still worked.
+- Incus takes raw.seccomp on a running machine; the filter loads at the next start.
+Built: RAW_SECCOMP in allowlist.py (allowlist key raw.seccomp, exact text). Lifecycle sets it at provision, in the converge patch (apply_limits), before each start (_add_filter) and in reset_after_restore.
+Tests: unit tests in test_machine_shell.py; Incus tests test_root_cannot_make_a_subvolume_past_the_disk_limit and test_versions_revert_and_removal_keep_the_filter_and_the_limit (both passed alone on the VM, 115 s).
+
+Full test_machine_incus.py on the VM: 48 passed in 743 s; no egress failure. Commits 56c28c5c, a9eaffd5. Report: briefs/build-210.43-report.md.
+<!-- SECTION:NOTES:END -->
