@@ -1030,7 +1030,10 @@ budget day from the meter (TASK-210.4).
   `services` is the services list of the scope (empty: no list).
 - `GET /agents` lists the agents in `peers.send_to` that exist and are
   on: `agent_id`, `name`, `kind`, a short description and `a2a` (true
-  when the agent accepts A2A calls, section 5.5).
+  when the agent accepts A2A calls, section 5.5). As built in TASK-210.6:
+  `a2a` is true when `peers.accept_from` of the agent lists the sender, so
+  that a call passes the checks now. `description` is `null`: the
+  definition has no description field.
 - `GET /agents/<id>` returns one entry. An agent that is not in the list
   returns `not_found`.
 
@@ -1080,8 +1083,8 @@ Rules:
   description, one skill "message" and the HTTP+JSON interface.
 - **Errors.** `/a2a` errors use the error format of the A2A 1.0.1
   HTTP+JSON binding, with the hagent code (for example
-  `peer_not_accepted`) in the error details. The research did not check
-  the exact shape. TASK-210.6 checks it against `a2a-sdk` 1.4.1.
+  `peer_not_accepted`) in the error details. TASK-210.6 checked the shape
+  against `a2a-sdk` 1.4.1 (section 18.15).
 - **Data, not instructions.** The app marks the sender in the A2A
   message metadata (`hagent.sender`: agent ID and name). It does not
   change the text.
@@ -1098,6 +1101,21 @@ Rules:
 `url` (the address for the operator, or `null`). Section 8 gives the
 modes and the rules. Errors: `bad_request` (bad name, port or mode),
 `not_found`, `rate_limited` (more than 16 ports).
+
+As built in TASK-210.6:
+
+- A `webhook` declaration takes `methods`: a list of `GET`, `POST`, `PUT`,
+  `PATCH` and `DELETE`, default `["POST"]`. `path` is then the path prefix.
+  Another mode with `methods` gets `bad_request`.
+- `path` is an absolute path of clean segments: no `.` or `..` segment, no
+  empty segment except a trailing `/`, no `%`, no query.
+- A machine has one port of the modes `mcp` and `a2a`. It can have more ports
+  of the modes `ui`, `api` and `webhook`, to 16 ports in all.
+- The name `view-proxy` is reserved: the sandbox origin serves its own page
+  there.
+- The channel gives `url: null`. The channel does not know the host that the
+  operator uses. The management API gives the address
+  (`GET api/agents/{id}/machine/state`).
 
 ### 5.7 Messages and the inbox: `/messages/...`, `/pins/...`, `/inbox/...` (TASK-210.16)
 
@@ -2285,8 +2303,24 @@ For each declared port, the outer shell adds an Incus proxy device with
 `bind=host`. It listens on a UNIX socket in the host directory of the
 machine and connects to `tcp:127.0.0.1:<port>` in the machine. The app
 connects to that socket. No port of the machine listens on a host network
-address. The spike did not test proxy devices with `bind=host`
-(TASK-210.6 tests them).
+address. The spike did not test proxy devices with `bind=host`.
+TASK-210.6 wrote the tests in `app/tests/test_machine_incus.py`; the lead
+runs them on the VM.
+
+As built in TASK-210.6:
+
+- The device of a port of the modes `mcp` and `a2a` is `hagent-port-<mode>`,
+  with the socket `port-<mode>.sock`. The device of a port of the other modes
+  is `hagent-port-<mode>-<name>`, with the socket `port-<mode>-<name>.sock`.
+- The allowlist checks a port device by its name: the socket must be the one
+  of the name in the host directory of this machine, and the target a port of
+  section 8 on `127.0.0.1`. It refuses each other field, also `mode`, `uid`
+  and `gid` of the socket.
+- A delete of a port removes its device. A change of the mode removes the
+  device of the old mode. After each start, the app removes each port device
+  that no declaration has: a revert brings back the devices of the version.
+- The machine sees the socket at `/run/hagent/port-<key>.sock`, read-only. It
+  reaches only its own program through it.
 
 ## 8. Port modes
 
@@ -2309,7 +2343,7 @@ only.
 
 | Mode | Who calls it | Path in the app | Opt-in | Rules |
 |---|---|---|---|---|
-| `ui` | The operator, in a frame of the agent view | the sandbox origin of the agent, `/<name>/...` | none | Section 9 rules for agent content. The UI shows the port as a tab or a link. |
+| `ui` | The operator, in a tab of the browser | the sandbox origin of the agent, `/<name>/...` | none | Section 9 rules for agent content. The /status panel shows the port as a link. |
 | `api` | The operator | the sandbox origin of the agent, `/<name>/...` | none | Section 9. Other agents cannot call an `api` port in the first version. They use A2A. TASK-165 can add agent calls with the peer checks. |
 | `a2a` | Other agents | channel `/a2a/<agent>/...` of the caller | none | Section 5.5. |
 | `webhook` | Outside services | main HTTP port, `/hooks/<agent>/<name>/...` | the operator, for each port | Off until the operator turns it on. The app forwards only the methods and the path prefix that the declaration names. Body limit 1 MiB. 60 calls in 60 s. Each call is a record in Report. Each response gets the section 9 webhook headers. |
@@ -2325,6 +2359,30 @@ Rules:
   port back to `waiting_opt_in`.
 - A port name has 1 to 32 characters `[a-z0-9-]`. A port number is 1024
   to 65535, and not 3128 or 3180.
+
+**Who can reach a `ui` or `api` port** (decision of TASK-210.6): only the
+operator, through the sandbox origin of the agent.
+
+- Another agent cannot. The channel has no route to a sandbox origin or to a
+  port socket. A2A is the only way between agents (section 5.5), and only the
+  `a2a` port gets those calls. TASK-165 can add agent calls to `api` ports
+  later, with the peer checks.
+- A machine cannot reach the port of another machine. Each port socket is in
+  the host directory of its own machine, and a machine sees only its own
+  directory.
+- The sandbox origin checks the address of each request with
+  `ingress.allowed_addresses`, as the Ingress guard does. It also checks that
+  the host name in `Host` is a host of the UI or a loopback name. So a page on
+  a rebound host name cannot read the port.
+- A page of a `ui` port can call the `api` ports of its agent: they are on the
+  same origin.
+- The forward drops cookies in both directions. A browser keeps one cookie jar
+  for each host name, for all ports. So a cookie of one agent would reach the
+  UI and the pages of each other agent on the same host. A script of a page can
+  still read and write the cookies of the host with `document.cookie`. So a
+  page must not keep a secret in a cookie. The UI has no login, so it has no
+  cookie to lose.
+- WebSocket upgrades do not pass in this version.
 
 ## 9. Agent content in the operator browser
 
@@ -2344,7 +2402,10 @@ could call the management API as the operator.
   own `api` and `ui` ports with normal same-origin requests.
 - **The sandbox origin serves:** the `ui` and `api` ports of its agent
   (TASK-210.6), and the proxy page `/view-proxy` until the task of
-  decision D5 removes it.
+  decision D5 removes it. Since TASK-210.6, each request to a sandbox origin
+  passes the address check and the `Host` check of section 8 first, also a
+  request for the proxy page. The app opens the sandbox origin of an agent at
+  its first declaration of a `ui` or `api` port.
 - **Origin check.** The management API refuses each request that has an
   `Origin` header that is not the origin of the UI. A request that
   changes data must have an `Origin` header or the header
@@ -2539,6 +2600,12 @@ put a `*.domain` entry on the list.
 - A home network can translate IPv6 to IPv4 with a prefix of its own (NAT64), and
   not with `64:ff9b::/96`. The app does not know this prefix. An address with it
   counts as public, and it can lead to an IPv4 address of the home.
+- An IP literal opens the address that the operator lists, also an address of
+  the sandbox host. When the operator lists the address of hagent with the main
+  HTTP port or a port of a sandbox origin, the machine reaches the management
+  API or the ports of each agent through the egress proxy. The management API
+  has no login. So never list the address of hagent itself (TASK-210.6 found
+  this; the proxy does not refuse it yet).
 - The owner of `domain` decides the addresses of the names below it, and sees each
   name that the machine asks for. So the machine can send data to that owner in
   the names. Do not list a domain where anybody can make a name, for example a
@@ -4843,8 +4910,8 @@ in the panel, because the model chip of the composer opens /permissions.
 A save applies only the added and the removed IDs to the newest list, so an
 edit in another tab stays. The checklist also shows each ID of the list that
 no live agent has, with "(deleted)", so the operator can remove it. The
-peer check of a message to the machine reads `accept_from` now. `send_to`
-has no effect until TASK-210.6 adds the `/a2a` route (section 5.5).
+peer check of a message to the machine reads `accept_from` now. Since
+TASK-210.6, `send_to` limits the A2A calls of the agent (section 5.5).
 
 #### Subscriptions
 
@@ -4862,8 +4929,10 @@ switch. The routes are in `docs/api.md`, "Subscriptions of a machine agent".
   view does (TASK-233): HA refused the event type, the scope does not permit
   the event, or the app did not know the HA registries. A paused row shows no
   old reason.
-- Operator messages, peer messages and the wakes of the app need no trigger,
-  so they have no row. The HA WebSocket subscriptions that the agent opens on
+- Operator messages, peer messages, webhook calls and the wakes of the app need
+  no trigger, so they have no row. TASK-210.6 did not add rows for peer
+  messages and webhook ports. The /status panel shows the webhook ports with
+  their opt-in. The HA WebSocket subscriptions that the agent opens on
   the channel (section 5.2) have no row either. They live only as long as
   their connection, so the app has no record to pause.
 - In this version, nothing in the machine can create a trigger (section 5.9).
@@ -4876,6 +4945,87 @@ its entities. The managed outputs with no device follow, then the HA entities
 of the definition field `outputs`. Each row has the name, the entity ID, the
 state and its time. A press on a managed output opens its write history. The
 state of an entity of `outputs` comes from the HA catalogue.
+
+### 18.15 Build notes of TASK-210.6: ports and A2A
+
+**Modules.** `ports.py` (declarations and opt-in rows), `ui.py` (the
+`/ports` service), `port_proxy.py` (the HTTP forward to a port socket),
+`a2a.py` (`/agents` and `/a2a/...`), `hooks.py` (`/hooks/...`) and
+`origins.py` (the sandbox origins). The migration `machine_ports` adds
+`machine_ports.methods`, `machine_port_optins` and `machine_port_calls`.
+
+**The forward.** The app reads the body of a request in full: 1 MiB for a
+webhook, 4 MiB for A2A, 8 MiB for a `ui` or `api` port. The port gets the
+request without `Cookie`, the hop-by-hop headers, the `Forwarded` headers and
+each `Hagent-*` or `X-Hagent-*` header, with `Host: 127.0.0.1:<port>`. The
+answer streams back without `Set-Cookie` and `Clear-Site-Data`. A read can wait
+300 s between two parts, so a `ui` page can hold an SSE stream open.
+
+**A2A checks.** The peer rules of design section 7.7 apply with two changes for
+a machine sender. A machine agent has no tool groups, so the check of the
+`peer` group does not apply to it (`peers/rules.py`). The router runs the same
+rule again when a queued peer message of a machine starts. The channel counts
+no depth: the peer block of the message has depth 1. The hourly limit of the
+pair counts the peer invocations of the receiver from the sender and the A2A
+sends that the channel forwarded to an `a2a` port (`machine_port_calls`,
+`counted`). One lock covers the count and the send.
+
+**A2A receivers.**
+
+- A machine receiver with an `a2a` port gets the card, `SendMessage`,
+  `SendStreamingMessage`, `GetTask` and `CancelTask` on the port. Other
+  methods (for example `tasks/<id>:subscribe` and the push configs) answer
+  `not_supported`. Before the forward, the app asks the port for its card.
+  When the port does not answer, the app starts the machine and asks again
+  each second, for at most 60 s. Then the call fails with `machine_busy`.
+- The card keeps the fields of the agent. The app puts one interface in
+  `supportedInterfaces` (HTTP+JSON, version 1.0, the channel address) and
+  removes `additionalInterfaces` and `signatures`: a signature no longer holds
+  after the change.
+- Another receiver (a code or pipeline agent, or a machine agent with no
+  `a2a` port) gets `SendMessage` as a peer invocation. The answer is
+  `{"task": {"id": <invocation>, "contextId": <invocation>, "status":
+  {"state": "TASK_STATE_SUBMITTED"}}}`. A machine receiver gets an inbox item
+  of the kind `peer`.
+- Not built: a peer message from a code or pipeline agent to a machine agent
+  with an `a2a` port still arrives as an inbox item of the kind `peer`, not
+  as an A2A `SendMessage` on the port (section 5.5, "Senders of other
+  kinds").
+
+**A2A errors.** `a2a-sdk` 1.4.1 builds an error of the HTTP+JSON binding as
+`{"error": {"code": <HTTP status>, "status": <gRPC status>, "message": ...,
+"details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason":
+<A2A reason>, "domain": "a2a-protocol.org", "metadata": {...}}]}}`. Its REST
+client reads the first `ErrorInfo`. It maps a known `reason` to an A2A error
+and keeps `metadata` as the data of the error. An unknown reason gives a
+generic client error. So the channel always sends a known reason, and puts
+the hagent code in `metadata.hagent_code`. The media type is
+`application/a2a+json`.
+
+| hagent code | HTTP | gRPC status | A2A reason |
+|---|---|---|---|
+| `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent` | 403 | `PERMISSION_DENIED` | `INVALID_REQUEST` |
+| `peer_not_found` | 404 | `NOT_FOUND` | `INVALID_REQUEST` |
+| `peer_off` | 409 | `FAILED_PRECONDITION` | `INVALID_REQUEST` |
+| `peer_rate_limit` | 429 | `RESOURCE_EXHAUSTED` | `INVALID_REQUEST` |
+| `bad_request`, `too_large` | 400, 413 | `INVALID_ARGUMENT` | `INVALID_PARAMS` |
+| `not_supported` | 400 | `FAILED_PRECONDITION` | `UNSUPPORTED_OPERATION` |
+| `machine_busy`, `unavailable` | 503 | `UNAVAILABLE` | `INTERNAL_ERROR` |
+| other | 502 | `INTERNAL` | `INTERNAL_ERROR` |
+
+**Webhooks.** The opt-in row keeps the port, the methods and the path prefix.
+The management route takes them in its body and refuses a decision for a
+declaration that changed (`conflict`). So the agent cannot change the port
+between the read of the operator and the switch. The rate of 60 calls in 60 s
+is in memory: a restart of the app starts it again. A call that the opt-in,
+the method, the path or the rate refuses has no record, so that a caller on
+the network cannot fill the table. The pipeline retention deletes old records.
+
+**Tests.** `test_machine_ports.py` (declarations, devices, the allowlist,
+webhooks and the sandbox origin), `test_machine_a2a.py` (the checks, the
+forward, the peer messages and the errors) and the Incus tests of TASK-210.6
+in `test_machine_incus.py`. A refused A2A call reaches no port, starts no
+invocation, puts no inbox item and makes no record.
 
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 

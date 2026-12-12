@@ -4316,7 +4316,9 @@ good for 1.5 seconds.
                           "cpu": 0.08, "memory": 148897792}],
                "count": 1, "more": false},
  "enabled": true, "fault": false, "held": false, "failed": null,
- "ports": [{"name": "views", "mode": "mcp", "port": 8811, "listening": true}],
+ "ports": [{"name": "graph", "mode": "ui", "port": 8080, "title": "Heating graph",
+            "path": "/", "state": "active", "methods": null,
+            "url": "http://hagent.local:18000/graph/", "listening": true}],
  "sub_agents": [{"id": "…", "name": "Log reader", "enabled": true,
                  "cost_today_usd": 0.0012}]}
 ```
@@ -4335,6 +4337,13 @@ good for 1.5 seconds.
   process is in brackets.
 - `listening` of a port tells that a program listens there on 127.0.0.1. It is
   `null` when the app does not know.
+- A port (TASK-210.6) has the fields of the channel path `/ports`
+  (design-machine section 5.6): `name`, `mode`, `port`, `title` and `path` are
+  text of the machine. `state` is `active`, `waiting_opt_in` or `refused`: a
+  `webhook` port is `active` only after the opt-in of the operator. `methods`
+  holds the methods of a `webhook` port, else `null`. `url` is the address of a
+  `ui` or `api` port on the sandbox origin of the agent, from the host of the
+  request, else `null`.
 - `held` is true when the operator stopped the machine. It stays true when the
   stop failed or when a program on the host starts the machine, so `state` can be
   `running`.
@@ -4419,12 +4428,53 @@ the newest first. It works while the machine is off.
   limit of the day.
 - No record has a path, a query or a header.
 
-The errors of the five routes:
+`PUT api/agents/{id}/machine/ports/{name}/opt-in` turns a `webhook` port on or
+off (TASK-210.6, design-machine section 8). The body names the declaration
+that the operator saw:
+
+```json
+{"open": true, "port": 8090, "methods": ["POST"], "path": "/events"}
+```
+
+The answer is the port with its new `state`. The app stores the decision with
+the declaration. When the agent changes the port, the method list or the path
+later, the port is `waiting_opt_in` again. The channel of the agent has no
+route to this decision.
+
+- 409 `conflict`: the declaration is not the one in the body. Read the state
+  again.
+- 404 `not_found`: the agent has no port with this name. 400 `bad_request`: the
+  port is not a `webhook` port.
+
+`GET api/agents/{id}/machine/calls?kind=<webhook or a2a>&limit=<1 to 200>&before=<id>`
+returns the records of the webhook calls and the A2A calls of the agent, the
+newest first. A2A is the Agent2Agent protocol (design-machine section 5.5).
+
+```json
+{"items": [{"id": 7, "kind": "webhook", "at": "2026-12-12T08:00:00.000000+00:00",
+            "direction": "in", "port": "events", "peer": null,
+            "method": "POST", "path": "/events/door", "status": 200,
+            "code": null}]}
+```
+
+- `direction` is `in` for a call that the agent received, `out` for an A2A
+  call that it sent. `peer` is the other agent of an A2A call.
+- `path` has no query. The record has no header and no body.
+- `code` is a code of the app for a call that it refused or that failed:
+  `too_large`, `port_down`, `agent_off`, `machine_busy` or a `peer_*` code.
+- A webhook call that the opt-in, the method, the path or the rate refuses has
+  no record. So a caller on the network cannot fill the table.
+- An A2A read (the card, a task) has no record. A refused A2A call has none
+  either: it reached no agent.
+
+The errors of the seven routes:
 
 | Status | `code` | Meaning |
 |---|---|---|
 | 400 | `bad_request`, `invalid_query`, `invalid_body` | A field has a value that is not permitted. |
 | 404 | `agent_not_found` | No machine agent has this ID. |
+| 404 | `not_found` | Only for the opt-in: no port with this name. |
+| 409 | `conflict` | Only for the opt-in: the agent changed the port. |
 | 409 | `machine_not_running` | Only for the log. `details.state` has the state. |
 | 409 | `place_lost` | The journal no longer has the place `after`. Read with no `after`. |
 | 409 | `busy`, `agent_off` | Only for a step. |
@@ -4432,6 +4482,36 @@ The errors of the five routes:
 | 502 | `read_failed`, `incus_error` | The machine or Incus gave no usable answer. |
 | 503 | `harness_unavailable` | The machine harness does not run. |
 | 504 | `timeout` | The machine or Incus did not answer in time. |
+
+### Webhooks of a machine agent
+
+`<method> hooks/{agent}/{name}/{tail}` (and `hooks/{agent}/{name}`) on the
+main HTTP port forwards a call of
+an outside service to the `webhook` port `{name}` of the machine agent
+`{agent}` (TASK-210.6, design-machine section 8). The route is not under
+`api/`, so the Origin check does not apply to it. The Ingress guard applies:
+the caller needs an address of `ingress.allowed_addresses`.
+
+- The port must be `active`: the operator turned on this declaration. Else the
+  answer is 404, also for an unknown agent or port. So a caller learns nothing
+  about a port that is off.
+- `/{tail}` must be the path prefix of the declaration or under it, by whole
+  segments. The app checks the decoded path. A path with a `.` or `..`
+  segment, an empty segment, `%2F` or `%5C` gets 404. The method must be one of
+  the declaration, else 405 with `Allow`.
+- The body has at most 1 MiB (413). A port takes at most 60 calls in 60 s
+  (429 with `Retry-After`).
+- The app does not start a stopped machine. A port that does not answer gives
+  502.
+- The port gets the path and the query, the method, the body and the headers,
+  without `Cookie`, the hop-by-hop headers, the `Forwarded` headers and each
+  `Hagent-*` or `X-Hagent-*` header. `Host` is `127.0.0.1:<port>`.
+- The answer passes with its status, headers and body, without `Set-Cookie`
+  and `Clear-Site-Data`. Each answer, also an error of the app, has
+  `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` and
+  `Cache-Control: no-store`. An error of the app is plain text.
+- Each call that passes the opt-in, the method, the path and the rate is a
+  record (`GET api/agents/{id}/machine/calls`).
 
 ### Subscriptions of a machine agent
 
