@@ -181,9 +181,11 @@ class Worker:
                 self._take(item, group)
 
     def _take(self, item: Item, group: asyncio.TaskGroup) -> None:
-        if item.id in self._held:
+        if item.id in self._held and item.id not in self._ended:
             # Its lease ended while the app was away. The work goes on.
             return
+        # An ended item that comes again only needs an ack. Its ack can be
+        # lost before the agent drops it, and a second ack does no harm.
         if item.id in self._parked:
             group.create_task(self._lease(item.id, PARK_LEASE))
             return
