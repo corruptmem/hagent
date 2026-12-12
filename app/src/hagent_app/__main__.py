@@ -9,6 +9,7 @@ exit code is 0 when the app stop finished, and 1 when it did not.
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import os
 import signal
@@ -16,7 +17,7 @@ import sys
 import threading
 import time
 
-from hagent_app.app import STOP_SECONDS, App
+from hagent_app.app import STOP_SECONDS, App, AppContext
 from hagent_app.config import ConfigError, load_config
 from hagent_app.logredact import redact_logs, scrub_environment
 from hagent_app.storage.modes import set_umask
@@ -62,6 +63,49 @@ class _Watchdog:
 
 _WATCHDOG = _Watchdog()
 
+# The switch interval of CPython: a thread that holds the interpreter lock
+# gives it to a waiting thread after this time (default 5 ms). A thread that
+# parses a large body (for example a JSON trace) then delays the event loop
+# less. TASK-234 measured with scripts/loop_stops.py (5 runs each, median):
+# p99 of the loop lag 41 -> 20 ms with 8 MiB JSON traces, 53 -> 17 ms with
+# HA calls of 99,000 values. The longest lag did not change. The app served
+# the same number of calls and used the same CPU time, but the app was busy
+# all the time in these phases, so a small cost of more lock changes can hide.
+SWITCH_INTERVAL_SECONDS = 0.001
+
+
+async def freeze_start_heap(ctx: AppContext, stop: asyncio.Event) -> None:
+    """Move the objects of the start out of each later garbage collection.
+
+    The imports, the state cache and the registries make about 600,000
+    objects that live to the end. Without the freeze, a collection of the
+    old objects stops the event loop for about 120 ms. TASK-234 measured
+    with scripts/loop_stops.py (5 runs each, median): the longest loop lag
+    130 -> 19 ms under normal load, 173 -> 64 ms with HA calls of 99,000
+    values. The CPU time and the RSS did not change beyond the spread.
+
+    The freeze waits for the first states of HA (or for the stop signal),
+    so that the state cache is in it. Reference counting still frees a
+    frozen object. Only a frozen object that later becomes part of a
+    garbage cycle stays until the end. So ``gc.collect`` runs first and
+    frees the garbage cycles of the start. It stops the loop once, for
+    about 300 ms on the development host. A probe with 10 and 20 HA restarts
+    and registry reloads found the same 36 kept objects: the garbage does
+    not grow with each event.
+    """
+    ready = asyncio.ensure_future(ctx.states.wait_ready())
+    stopped = asyncio.ensure_future(stop.wait())
+    try:
+        await asyncio.wait({ready, stopped}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        ready.cancel()
+        stopped.cancel()
+    if stop.is_set():
+        return
+    gc.collect()
+    gc.freeze()
+    _LOG.info("froze %d objects of the start", gc.get_freeze_count())
+
 
 async def _main() -> None:
     config = load_config()
@@ -83,12 +127,13 @@ async def _main() -> None:
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, on_signal)
-    await app.run(stop)
+    await app.run(stop, after_start=freeze_start_heap)
     _WATCHDOG.stopped = True
 
 
 def main() -> int:
     """Run the app until a stop signal. Return the exit status."""
+    sys.setswitchinterval(SWITCH_INTERVAL_SECONDS)
     # Each new file is private to the app user (review-36 M2).
     set_umask()
     logging.basicConfig(

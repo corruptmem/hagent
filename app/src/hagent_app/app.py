@@ -917,10 +917,21 @@ class App:
         if timed_out or took >= SLOW_STOP_SECONDS:
             slow.append(f"{name} {took:.1f} s")
 
-    async def run(self, stop: asyncio.Event) -> None:
-        """Start the app, wait for ``stop``, then stop the app."""
+    async def run(
+        self,
+        stop: asyncio.Event,
+        after_start: Callable[[AppContext, asyncio.Event], Awaitable[None]]
+        | None = None,
+    ) -> None:
+        """Start the app, wait for ``stop``, then stop the app.
+
+        ``after_start`` runs once after the start, unless the stop signal
+        came during the start.
+        """
         try:
-            await self.start(stop)
+            ctx = await self.start(stop)
+            if after_start is not None and not stop.is_set():
+                await after_start(ctx, stop)
             await stop.wait()
         finally:
             await self.stop()
