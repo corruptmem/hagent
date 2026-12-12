@@ -24,7 +24,7 @@ from hagent_app.agents import Agent
 from hagent_app.http.server import HttpServer
 from hagent_app.ingress import IngressGuard
 from hagent_app.ingress.guard import parse_networks
-from hagent_app.ingress.origin import API_PREFIX, UiHosts
+from hagent_app.ingress.origin import API_PREFIX, UiHosts, origin_ports
 from hagent_app.link.component import LinkComponent
 from hagent_app.machine import hooks as hooks_module
 from hagent_app.machine import origins as origins_module
@@ -945,3 +945,15 @@ async def test_a_port_gets_no_client_address_and_no_hagent_header(
         names = {n.lower() for n in request[3]}
         for name in forged:
             assert name.lower() not in names, name
+
+
+async def test_the_egress_proxy_protects_each_port_of_hagent(env: Env) -> None:
+    """A reverse proxy in front of hagent listens on the port of a UI origin.
+    The machine must not reach it through the egress proxy."""
+    assert origin_ports(["https://a.example", "http://b.example:81"]) == {443, 81}
+    config = env.machine._machines().config
+    assert env.machine.egress is not None
+    protected = env.machine.egress.protected
+    for port in (8443, 80, 8099, config.origin_port_first, config.origin_port_last):
+        assert port in protected, port
+    assert 443 not in protected

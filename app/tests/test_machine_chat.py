@@ -182,7 +182,14 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
                     "origin_port_last": first + 7,
                 },
                 # The sandbox origins check the address (TASK-210.6).
-                "ingress": {"allowed_addresses": ["127.0.0.1"]},
+                # Two UI origins: their ports are protected egress ports.
+                "ingress": {
+                    "allowed_addresses": ["127.0.0.1"],
+                    "ui_origins": [
+                        "https://hagent.example:8443",
+                        "http://ui.example",
+                    ],
+                },
             },
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)
