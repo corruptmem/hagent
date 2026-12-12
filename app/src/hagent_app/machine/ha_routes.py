@@ -387,12 +387,17 @@ class _Session:
         agent_id = self._agent_id
         try:
             gateway.count(agent_id)
-            if kind == "get_config":
-                await self._result(msg_id, await gateway.config())
-            elif kind == "get_states":
-                await self._result(msg_id, await gateway.states(agent_id))
-            elif kind == "get_services":
-                await self._result(msg_id, await gateway.services(agent_id))
+            reads: dict[Any, Callable[[], Awaitable[Any]]] = {
+                "get_config": gateway.config,
+                "get_states": lambda: gateway.states(agent_id),
+                "get_services": lambda: gateway.services(agent_id),
+                "recorder/statistics_during_period": lambda: gateway.statistics(
+                    agent_id, message
+                ),
+            }
+            read = reads.get(kind)
+            if read is not None:
+                await self._result(msg_id, await read())
             elif kind == "call_service":
                 await self._call_service(msg_id, message)
             elif kind == "subscribe_events":

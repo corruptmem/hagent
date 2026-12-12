@@ -14,6 +14,7 @@ The results have the shapes of the code harness tools:
 |---|---|
 | ``ha.get_state`` | ``GET /ha/api/states/<id>`` for each entity |
 | ``ha.get_history`` | ``GET /ha/api/history/period/<start>`` |
+| ``ha.get_statistics`` | ``recorder/statistics_during_period`` on the HA WebSocket |
 | ``ha.find_entities`` | ``GET /ha/api/states`` (the read scope) |
 | ``ha.call_service`` | ``call_service`` on the HA WebSocket (else REST) |
 | ``output.set`` | ``POST /outputs/<prefix><key>/value`` for each key |
@@ -22,9 +23,8 @@ The results have the shapes of the code harness tools:
 | ``self.list_pins`` | ``GET /pins`` |
 
 Each other tool fails with ``no_machine_equivalent`` (``NO_EQUIVALENT``):
-the knowledge stores, the LLM tools, the peer tools, ``ha.get_statistics``
-and the admin tools. ``operator.*`` fails with ``tool_removed``, as in the
-app.
+the knowledge stores, the LLM tools, the peer tools and the admin tools.
+``operator.*`` fails with ``tool_removed``, as in the app.
 
 **Testing switch.** With ``testing``, a service call without
 ``return_response`` goes to no HA service. The runner writes it as a value
@@ -67,10 +67,13 @@ STATE_TIMES = ("last_changed", "last_updated", "last_reported")
 # service data.
 TARGET_KEYS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
 _REMOVED = {"operator.ask", "operator.request_call"}
+# The HA WebSocket code of a scope refusal of the channel, and the hagent
+# code of the code harness (design-machine 4.2).
+_WS_CODES = {"unauthorized": "scope_denied"}
 
 
 class ServiceCaller(Protocol):
-    """A service call on the HA WebSocket (``ws.HaSocket.command``)."""
+    """A command on the HA WebSocket (``ws.HaSocket.command``)."""
 
     def command(self, message: dict[str, Any], timeout: float | None = None) -> Any:
         """Send one command and return its result."""
@@ -237,6 +240,7 @@ class Transport:
         self._tools: dict[str, Callable[[dict[str, Any]], Any]] = {
             "ha.get_state": self._get_state,
             "ha.get_history": self._get_history,
+            "ha.get_statistics": self._get_statistics,
             "ha.find_entities": self._find_entities,
             "ha.call_service": self._call_service,
             "output.set": self._output_set,
@@ -326,6 +330,40 @@ class Transport:
         )
         rows = history_rows(answer)
         return {k: v for k, v in rows.items() if k in ids}
+
+    def _get_statistics(self, args: dict[str, Any]) -> Any:
+        """``recorder/statistics_during_period`` on the HA WebSocket. HA has
+        no REST path for statistics, so there is no REST fallback. The
+        channel refuses the whole call when one ID is outside the read
+        scope, as the code harness does."""
+        if args.get("output_file") is not None:
+            raise no_equivalent("ha.get_statistics", "output_file")
+        ids = sorted(set(args.get("statistic_ids") or []))
+        message: dict[str, Any] = {
+            "type": "recorder/statistics_during_period",
+            "statistic_ids": ids,
+            "start_time": str(args["start"]),
+            "period": str(args.get("period") or "hour"),
+        }
+        if args.get("end") is not None:
+            message["end_time"] = str(args["end"])
+        caller = self.ha_socket() if self.ha_socket is not None else None
+        if caller is None:
+            raise ToolError(
+                "ha_unavailable",
+                "ha.get_statistics needs the HA WebSocket of the channel, and it "
+                "does not connect",
+            )
+        try:
+            answer = caller.command(message)
+        except ChannelError as err:
+            if err.code == "unknown_command":
+                # An app before TASK-241.3 has no statistics command.
+                raise no_equivalent("ha.get_statistics") from None
+            raise ToolError(_WS_CODES.get(err.code, err.code), err.message) from None
+        if not isinstance(answer, dict):
+            return {}
+        return {k: v for k, v in answer.items() if k in ids}
 
     def _find_entities(self, args: dict[str, Any]) -> Any:
         if args.get("area_id") is not None:

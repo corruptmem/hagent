@@ -146,7 +146,10 @@ def test_call_needs_an_invocation() -> None:
     [
         ("knowledge.search", {"query": "x"}),
         ("knowledge.read", {"store_id": "s", "path": "p"}),
-        ("ha.get_statistics", {"statistic_ids": ["sensor.x"], "start": "2026-12-01"}),
+        (
+            "ha.get_statistics",
+            {"statistic_ids": ["sensor.x"], "start": "t", "output_file": "a.csv"},
+        ),
         ("ha.admin_read", {"command": {}}),
         ("llm.decide", {"values": {}, "questions": []}),
         ("llm.ask", {"model": {}, "question": "q"}),
@@ -165,6 +168,82 @@ def test_no_machine_equivalent(tool: str, args: dict[str, Any]) -> None:
     assert reply["ok"] is False
     assert reply["error"]["code"] == NO_EQUIVALENT
     assert tool in reply["error"]["message"]
+    assert http.calls == []
+
+
+@dataclass
+class StatsSocket:
+    """The HA WebSocket with a statistics answer, or an error."""
+
+    answer: Any = None
+    error: ChannelError | None = None
+    commands: list[dict[str, Any]] = field(default_factory=list)
+
+    def command(self, message: dict[str, Any], timeout: float | None = None) -> Any:
+        self.commands.append(message)
+        if self.error is not None:
+            raise self.error
+        return self.answer
+
+
+def test_get_statistics_uses_the_websocket_command() -> None:
+    rows = [{"start": 1765238400000, "mean": 20.5}]
+    ws = StatsSocket({"sensor.room_a_temperature": rows, "sensor.not_asked": rows})
+    http = FakeHttp()
+    transport = active(Transport(http, ha_socket=lambda: ws))
+    reply = transport.call(
+        "ha.get_statistics",
+        {
+            "statistic_ids": ["sensor.room_a_temperature", "sensor.room_a_temperature"],
+            "start": "2026-12-09T00:00:00+00:00",
+            "end": "2026-12-10T00:00:00+00:00",
+            "period": "day",
+        },
+    )
+    # The shape of the code harness: the HA rows for each asked ID.
+    assert reply == {"ok": True, "data": {"sensor.room_a_temperature": rows}}
+    assert ws.commands == [
+        {
+            "type": "recorder/statistics_during_period",
+            "statistic_ids": ["sensor.room_a_temperature"],
+            "start_time": "2026-12-09T00:00:00+00:00",
+            "end_time": "2026-12-10T00:00:00+00:00",
+            "period": "day",
+        }
+    ]
+    assert http.calls == []
+    # The default period is the default of the code harness.
+    transport.call("ha.get_statistics", {"statistic_ids": ["sensor.x"], "start": "t"})
+    assert ws.commands[-1]["period"] == "hour"
+    assert "end_time" not in ws.commands[-1]
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        # The channel refuses an ID outside the read scope (unauthorized on
+        # the HA WebSocket): the code sees scope_denied, as in the code harness.
+        (ChannelError("unauthorized", "outside the read scope"), "scope_denied"),
+        # An app before TASK-241.3 does not know the command.
+        (ChannelError("unknown_command", "Unknown command"), NO_EQUIVALENT),
+        (ChannelError("home_assistant_error", "HA failed"), "home_assistant_error"),
+    ],
+)
+def test_get_statistics_errors(error: ChannelError, code: str) -> None:
+    ws = StatsSocket(error=error)
+    reply = active(Transport(FakeHttp(), ha_socket=lambda: ws)).call(
+        "ha.get_statistics", {"statistic_ids": ["sensor.x"], "start": "t"}
+    )
+    assert reply["ok"] is False
+    assert reply["error"]["code"] == code
+
+
+def test_get_statistics_without_a_websocket() -> None:
+    http = FakeHttp()
+    reply = active(Transport(http, ha_socket=lambda: None)).call(
+        "ha.get_statistics", {"statistic_ids": ["sensor.x"], "start": "t"}
+    )
+    assert reply["error"]["code"] == "ha_unavailable"
     assert http.calls == []
 
 

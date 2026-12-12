@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 18:34'
-updated_date: '2026-12-12 18:34'
+updated_date: '2026-12-12 18:42'
 labels:
   - machine
 dependencies: []
@@ -26,3 +26,27 @@ A code agent can call ha.get_statistics (HA long-term statistics, recorder/stati
 - [ ] #3 The runner maps ha.get_statistics to the channel path; a runner test covers it
 - [ ] #4 docs/design-machine.md section 5.2 and section 20.10 match the code
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add the HA WebSocket command recorder/statistics_during_period to the channel (HAGateway.statistics, ha_routes). HA has no REST path for statistics.
+2. Check the arguments with the rules of ha.get_statistics of the code harness. Refuse each other key.
+3. Refuse the whole command when one ID is outside the read scope (check_read), with an audit row, before HA gets a command.
+4. Map ha.get_statistics to the command in the runner transport.
+5. Tests: channel (shape, scope refusal, bad arguments, level none) and runner (mapping, errors, no WebSocket).
+6. Update design-machine sections 5.2, 20.5 and 20.10, and the transport docstring.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Build 2026-12-12 (branch machine-stats):
+- Channel: the HA WebSocket takes recorder/statistics_during_period (HAGateway.statistics). HA has no REST path for statistics, so the channel adds no REST path. docs/api.md does not change.
+- Arguments: statistic_ids (1 to 50 entity IDs, no colon), start_time, end_time, period (5minute, hour, day, week, month; default hour). The channel refuses each other key, also types and units, with invalid_format. So the answer has the form of ha.get_statistics of the code harness.
+- Scope: check_read of the code harness. One ID outside the read scope refuses the whole command with unauthorized (scope_denied). HA gets no command. The audit log records a denied row. The history path filters instead; the statistics path does not.
+- The app reads HA in pages (paging.statistics, INLINE_TOTAL). The answer holds only the asked IDs.
+- Runner: ha.get_statistics sends the command on the HA WebSocket of the child. unauthorized becomes scope_denied. unknown_command (an app before this task) becomes no_machine_equivalent. With no WebSocket the call fails with ha_unavailable: there is no REST fallback. output_file still gives no_machine_equivalent.
+- Tests: app/tests/test_machine_ha.py (4 statistics tests), machine-agent/tests/test_runner.py (mapping, 3 error cases, no WebSocket).
+- Docs: design-machine 5.2 (table row, rules, out-of-subset list), 20.5 (table and no_machine_equivalent list), 20.10 (no REST fallback).
+<!-- SECTION:NOTES:END -->

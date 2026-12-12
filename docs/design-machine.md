@@ -861,6 +861,7 @@ WebSocket (`/ha/api/websocket`):
 | `subscribe_entities` | State changes in the compressed HA form. | filter |
 | `unsubscribe_events` | Result. | own subscriptions only |
 | `config/entity_registry/list`, `config/device_registry/list`, `config/area_registry/list` | The registry entries. | entities in the read scope, and the devices and areas of those entities |
+| `recorder/statistics_during_period` (TASK-241.3) | The HA long-term statistics: one list of rows for each statistic ID, as `ha.get_statistics` of the code harness gives them. | each ID in the read scope, else the whole command is refused (below) |
 
 Out of the subset, with `not_supported` (REST) or `unknown_command`
 (WebSocket):
@@ -872,8 +873,8 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
 - `config/check_config`, `error_log`, `camera_proxy`, `intent`, the
   stream paths, `calendars`, registry updates and `config_entries/*`.
   They need admin rights or they show data outside the scope.
-- WebSocket history and statistics commands: no common library uses
-  them, and the REST history covers the need.
+- The WebSocket history command: no common library uses it, and the
+  REST history covers the need.
 
 **Scope rules.**
 
@@ -933,6 +934,25 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
   than 2000 events wait on one connection. The channel ends each
   subscription of the connection with a result message with `success:
   false` and the code `home_assistant_error`, and logs one warning.
+- **Statistics (TASK-241.3).** HA long-term statistics are the mean, the
+  minimum, the maximum and the sum of an entity for each period, which the
+  HA recorder keeps longer than the history. HA has no REST path for them,
+  so the channel takes only the WebSocket command. The command has the
+  rules of `ha.get_statistics` of the code harness:
+  - `statistic_ids`: 1 to 50 entity IDs. An external statistic ID (with a
+    colon) is refused.
+  - `start_time`, an optional `end_time`, and `period` (`5minute`, `hour`
+    (the default), `day`, `week` or `month`).
+  - The channel refuses each other key, also `types` and `units`, with
+    `invalid_format`. So the answer always has the form of the code
+    harness.
+  - One ID outside the read scope refuses the whole command with
+    `unauthorized` (`scope_denied`), and HA gets no command. This is the
+    rule of the code harness (`check_read`), not the filter of the
+    history. An unknown entity is outside the scope too. The audit log
+    records the refusal.
+  - The answer holds only the asked IDs. The app reads HA in pages, with
+    the limit of the history (`too_large` above it).
 - An HA failure in a subscribe command (for example while HA reconnects)
   is a result message with `success: false` and the code
   `home_assistant_error`. The connection stays open.
@@ -5922,6 +5942,7 @@ policy.
 |---|---|---|
 | `ha.get_state` | `GET /ha/api/states/<id>` for each entity | The shape of the code harness, with the projection of `attributes` and `times`. |
 | `ha.get_history` | `GET /ha/api/history/period/<start>` with `minimal_response`, `no_attributes` and `significant_changes_only=0` | The shape of the code harness: for each entity, rows with `s` and `lu` (seconds), and `lc` when it differs. |
+| `ha.get_statistics` | `recorder/statistics_during_period` on `/ha/api/websocket` (section 5.2, TASK-241.3) | The shape of the code harness: the HA rows for each asked ID. A refusal of the scope gives `scope_denied`. |
 | `ha.find_entities` | `GET /ha/api/states` | Entities of the read scope that match `query` (entity ID and friendly name) and `domain`. |
 | `ha.call_service` | `call_service` on `/ha/api/websocket`; `POST /ha/api/services/<domain>/<service>` when the WebSocket fails | `{"context_id", "response"}`. `context_id` is `null` on REST. |
 | `output.set` | `POST /outputs/<prefix><key>/value` for each key | `{"changed", "confirmed", "at"}` with the keys of the repository. |
@@ -5934,8 +5955,10 @@ policy.
 - **`no_machine_equivalent`** is the error code of a library call that has
   no path on the channel. `ToolError.code` holds it, and the message names
   the call. The calls are: `knowledge.*`, `llm.*`, `peer.*`,
-  `ha.get_statistics`, `ha.admin_read`, `ha.admin_change`, `ha.get_history`
-  with `output_file`, and `ha.find_entities` with `area_id`.
+  `ha.admin_read`, `ha.admin_change`, `ha.get_history` and
+  `ha.get_statistics` with `output_file`, and `ha.find_entities` with
+  `area_id`. An app before TASK-241.3 has no statistics command: then
+  `ha.get_statistics` also gives `no_machine_equivalent`.
 - The channel answers `not_found` for an unknown entity and for an entity
   outside the read scope. So `ha.get_state` gives `state: null` for both.
   The code harness refuses the whole call for an entity outside the scope.
@@ -6133,6 +6156,10 @@ Fields with no machine equivalent:
   takes the first of the two times.
 - `data.peer` of a peer invocation has no `depth` and no `invocation_id`
   (section 20.4).
+- `ha.get_statistics` needs the HA WebSocket of the channel. A service call
+  can use REST when the WebSocket fails. HA has no REST path for
+  statistics, so `ha.get_statistics` cannot. When the WebSocket does not
+  connect, the call fails with `ha_unavailable`.
 - `update-agent.sh` starts `hagent-agent.service` and then checks that it
   runs. With the drop-in of the runner (or of a template agent), the unit
   does not start, so the last check of the script fails. The files of the

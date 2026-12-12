@@ -660,3 +660,127 @@ async def test_a_service_call_too_large_for_ha_is_refused(env: Env) -> None:
     assert status == 200
     assert env.h.client.connected
     assert env.h.client.connect_count == 1
+
+
+# ------------------------------------------------------ statistics (241.3)
+
+STATS = "recorder/statistics_during_period"
+
+
+async def _ws_commands(
+    env: Env, messages: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Send each message on one WebSocket. Return the result of each."""
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    replies = []
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        for msg_id, message in enumerate(messages, start=1):
+            await ws.send_json({"id": msg_id, **message})
+            replies.append(await _result(ws, msg_id))
+    return replies
+
+
+async def test_statistics_have_the_form_of_the_code_harness(env: Env) -> None:
+    # The fake answers for each entity of the home; the channel keeps the
+    # IDs of the request, as ha.get_statistics of the code harness does.
+    [reply] = await _ws_commands(
+        env,
+        [
+            {
+                "type": STATS,
+                "statistic_ids": ["switch.kettle", "light.kitchen", "light.kitchen"],
+                "start_time": "2026-12-09T00:00:00+00:00",
+                "end_time": "2026-12-10T00:00:00+00:00",
+                "period": "day",
+            }
+        ],
+    )
+    assert reply["success"] is True
+    assert reply["result"] == {
+        "light.kitchen": [{"mean": 1.0}],
+        "switch.kettle": [{"mean": 1.0}],
+    }
+    [command] = env.h.ha.commands_of(STATS)
+    assert command["statistic_ids"] == KITCHEN_IDS
+    assert command["period"] == "day"
+    assert command["start_time"] == "2026-12-09T00:00:00+00:00"
+    assert command["end_time"] == "2026-12-10T00:00:00+00:00"
+    assert "types" not in command
+    rows = [r for r in await env.audit() if r["tool"] == "ha.get_statistics"]
+    assert [r["status"] for r in rows] == ["ok"]
+    assert all(r["machine"] for r in rows)
+
+
+async def test_a_statistic_outside_the_read_scope_never_reaches_ha(env: Env) -> None:
+    replies = await _ws_commands(
+        env,
+        [
+            # One ID outside the scope refuses the whole call.
+            {
+                "type": STATS,
+                "statistic_ids": ["light.kitchen", "light.lounge"],
+                "start_time": "2026-12-09T00:00:00Z",
+            },
+            # An unknown entity is outside the scope too.
+            {
+                "type": STATS,
+                "statistic_ids": ["sensor.nothing_here"],
+                "start_time": "2026-12-09T00:00:00Z",
+            },
+        ],
+    )
+    for reply in replies:
+        assert reply["success"] is False
+        assert reply["error"]["code"] == "unauthorized"
+        assert "light.kitchen" not in reply["error"]["message"]
+    assert env.h.ha.commands_of(STATS) == []
+    rows = [r for r in await env.audit() if r["tool"] == "ha.get_statistics"]
+    assert [r["status"] for r in rows] == ["denied", "denied"]
+
+
+async def test_statistics_refuse_bad_arguments_before_ha(env: Env) -> None:
+    base = {"type": STATS, "start_time": "2026-12-09T00:00:00Z"}
+    replies = await _ws_commands(
+        env,
+        [
+            # An external statistic has a colon: the code harness refuses it.
+            {**base, "statistic_ids": ["sensor:energy"]},
+            {**base, "statistic_ids": []},
+            {**base, "statistic_ids": [f"light.l{i}" for i in range(51)]},
+            {**base, "statistic_ids": ["light.kitchen"], "period": "year"},
+            {**base, "statistic_ids": ["light.kitchen"], "start_time": "soon"},
+            # HA takes units and types; the channel keeps the code-harness form.
+            {
+                **base,
+                "statistic_ids": ["light.kitchen"],
+                "units": {"energy": "Wh"},
+            },
+            {**base, "statistic_ids": ["light.kitchen"], "types": ["mean"]},
+        ],
+    )
+    for reply in replies:
+        assert reply["success"] is False
+        assert reply["error"]["code"] == "invalid_format", reply
+    assert env.h.ha.commands_of(STATS) == []
+
+
+async def test_statistics_at_level_none_are_refused(env: Env) -> None:
+    await env.rescope({"level": "none"})
+    [reply] = await _ws_commands(
+        env,
+        [
+            {
+                "type": STATS,
+                "statistic_ids": ["light.kitchen"],
+                "start_time": "2026-12-09T00:00:00Z",
+            }
+        ],
+    )
+    assert reply["error"]["code"] == "unauthorized"
+    assert env.h.ha.commands_of(STATS) == []
+    rows = [r for r in await env.audit() if r["tool"] == "ha.get_statistics"]
+    assert [r["status"] for r in rows] == ["denied"]

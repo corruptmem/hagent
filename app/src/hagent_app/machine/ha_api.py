@@ -35,7 +35,9 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from hagent_app.ha import paging
 from hagent_app.ha.client import HAError, HATooLargeError
@@ -47,7 +49,9 @@ from hagent_app.tools.scope import (
     ENTITY_ID,
     READ_ALLOWLIST,
     AgentScope,
+    ScopeDeniedError,
     agent_scope,
+    check_read,
     service_permitted,
 )
 
@@ -93,6 +97,37 @@ TARGET_KEYS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
 # The executor codes and the channel code of each (design-machine 4.2).
 _UNAVAILABLE = frozenset({"registry_unavailable", "unavailable"})
 _UPSTREAM = frozenset({"ha_error", "audit_failed", "tool_error"})
+
+
+# The keys of a ``recorder/statistics_during_period`` command that the
+# channel takes (design-machine 5.2). HA also takes ``types`` and ``units``;
+# the channel refuses them, so that the answer has the form of
+# ``ha.get_statistics`` of the code harness.
+STATISTICS_KEYS = frozenset(
+    {"id", "type", "statistic_ids", "start_time", "end_time", "period"}
+)
+
+
+class StatisticsQuery(BaseModel):
+    """The arguments of a statistics read, with the rules of
+    ``ha.get_statistics`` of the code harness (``tools/ha_tools.py``): 1 to
+    50 entity IDs (an external statistic ID has a colon and fails), a start,
+    an optional end and a period."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    statistic_ids: Annotated[
+        list[
+            Annotated[
+                str,
+                StringConstraints(pattern=r"^[a-z0-9_]+\.[a-z0-9_]+$", max_length=255),
+            ]
+        ],
+        Field(min_length=1, max_length=50),
+    ]
+    start_time: datetime
+    end_time: datetime | None = None
+    period: Literal["5minute", "hour", "day", "week", "month"] = "hour"
 
 
 class HAFailure(Exception):  # noqa: N818 - a refusal, not only a fault
@@ -340,6 +375,29 @@ class HAGateway:
         row = await audit.begin(call)
         await audit.finish(row, "ok")
 
+    async def _denied(
+        self,
+        scoped: _Scoped,
+        tool: str,
+        request: Mapping[str, Any],
+        err: ScopeDeniedError,
+    ) -> None:
+        """Write the audit row of a read that the scope refuses."""
+        audit = self._s.audit()
+        if audit is None:
+            return
+        call = AuditCall(
+            scoped.agent.id,
+            scoped.agent.version,
+            None,
+            tool,
+            scoped.scope.level,
+            dict(request),
+            MACHINE_ORIGIN,
+            code_read=True,
+        )
+        await audit.denied(call, err.code, err.message)
+
     async def _command(
         self, message: Mapping[str, Any], read: _PagedRead | None = None
     ) -> Any:
@@ -488,6 +546,54 @@ class HAGateway:
         # 4 MiB of history is 120,000 rows: 0.57 s of work (TASK-188). The
         # thread lets the event loop run.
         return await asyncio.to_thread(convert)
+
+    async def statistics(self, agent_id: str, message: Mapping[str, Any]) -> Any:
+        """HA long-term statistics of entities in the read scope: the
+        answer of ``recorder/statistics_during_period``, one list of rows
+        for each statistic ID.
+
+        As ``ha.get_statistics`` of the code harness, one ID outside the
+        read scope refuses the whole call before HA gets a command.
+        """
+        extra = sorted(str(k) for k in message if k not in STATISTICS_KEYS)
+        if extra:
+            msg = f"the channel does not take {', '.join(extra)}"
+            raise HAFailure("bad_request", msg)
+        fields = {k: v for k, v in message.items() if k not in {"id", "type"}}
+        try:
+            query = StatisticsQuery.model_validate(fields)
+        except ValidationError as err:
+            first = err.errors()[0]
+            where = ".".join(str(p) for p in first["loc"])
+            raise HAFailure("bad_request", f"{where}: {first['msg']}") from None
+        ids = sorted(set(query.statistic_ids))
+        command: dict[str, Any] = {
+            "type": "recorder/statistics_during_period",
+            "start_time": query.start_time.isoformat(),
+            "statistic_ids": ids,
+            "period": query.period,
+        }
+        if query.end_time is not None:
+            command["end_time"] = query.end_time.isoformat()
+        scoped = await self.scoped(agent_id)
+        try:
+            check_read(
+                scoped.scope,
+                ids,
+                scoped.snapshot,
+                scoped.agent.definition.tools.ha.scope,
+            )
+        except ScopeDeniedError as err:
+            if scoped.scope.can_read:
+                # A level refusal gets its audit row in _read.
+                await self._denied(scoped, "ha.get_statistics", command, err)
+                raise HAFailure("scope_denied", err.message) from None
+        await self._read(scoped, "ha.get_statistics", command)
+        raw = await self._command(command, paging.statistics)
+        if not isinstance(raw, Mapping):
+            return {}
+        asked = set(ids)
+        return {k: v for k, v in raw.items() if k in asked}
 
     async def logbook(
         self, agent_id: str, start: str, end: str | None, entity_ids: list[str] | None
