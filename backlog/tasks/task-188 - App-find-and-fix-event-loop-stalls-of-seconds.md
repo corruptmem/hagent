@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-12 10:39'
+updated_date: '2026-12-12 11:00'
 labels:
   - performance
   - app
@@ -22,10 +22,10 @@ The app main loop stalls for seconds (2 s on 2026-12-07 01:09, 13.6 s on 2026-12
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The thread and the code that hold the loop in the recorded long stalls are named, from watchdog stacks
-- [ ] #2 That work moves off the GIL path (process pool, smaller parse, or a cache filled at turn end) or is split into short pieces
+- [x] #1 The thread and the code that hold the loop in the recorded long stalls are named, from watchdog stacks
+- [x] #2 That work moves off the GIL path (process pool, smaller parse, or a cache filled at turn end) or is split into short pieces
 - [ ] #3 Under a realistic load test no loop stall is above 250 ms; the watchdog shows no stall above 2 s for 24 h live
-- [ ] #4 Tests cover the change
+- [x] #4 Tests cover the change
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -108,4 +108,6 @@ m5: MAX_TOTAL 32 MiB, below the 1,000,000 rows of a file.
 m7: tests for M7 (budget of the long-period groups), M8 and M28 (key order and extra keys, for history and statistics), M11 (growth at most 8 times), M12 (window at least MIN_WINDOW). I ran the mutations B1, M29, M11, M12, M7, M8, M28, the page cap, the first window and the m1 filter: each one fails a test now. M25 and M26 (the thread use of the machine conversion and the file encode) stay with no test: they are performance rules only.
 m8: the lag test bound is 0.4 s, measured from the first byte that the client receives (the fake HA sends from the same process).
 Machine routes keep the 4 MiB inline limit. Follow-up: stream the machine answer (dump each entity in a thread, write it with a StreamResponse); then the limit can go up to 32 MiB.
+
+2026-12-12: review (B1 lost climate attribute rows, fixed with the start state kept and dropped per page; I1 time zones; m1-m8) and fix round merged (642afb84). Lead: a large frame below 16 MiB logs at info (61325047): the VM showed get_states 2.0 MB and the entity registry 3.9 MB at each connect, parsed in pieces in 0.08 s; max lag after start 244 ms, 0 stalls. Full check passed at 61325047 (7922 app). AC3 waits for a live release (24 h with no stall above 2 s). Follow-up noted: stream the machine HA answer, then raise its 4 MiB limit.
 <!-- SECTION:NOTES:END -->
