@@ -1,9 +1,11 @@
 ---
 id: TASK-239
 title: 'Machine: end the file reads of a machine before its stop'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-11 12:01'
+updated_date: '2026-12-12 04:19'
 labels:
   - machine
 dependencies: []
@@ -22,3 +24,23 @@ A stop during a download of the file browser takes 31 s in place of 2 s: the SFT
 - [ ] #1 A stop or a restart ends the open reads of the file browser of that machine first (test)
 - [ ] #2 On the VM, a stop during a download takes less than 10 s
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Give SftpClient an abort.
+2. MachineFiles tracks the open SFTP connections of each agent. Its stopping(agent_id) context ends them and refuses new reads until the stop is done.
+3. Machines.stopping wraps each stop: _stop_machine (operator stop and restart, revert, removal) and the filter restart in _start_machine. The component wires it to the file browser.
+4. Unit tests for the stop, the filter restart and the operator restart; extend the Incus test of a stop during a download with a time check below 10 s.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on branch machine-life (commit c39ee35f).
+- SftpClient.abort drops the connection. MachineFiles keeps the open connections of each agent. MachineFiles.stopping(agent_id) aborts them and refuses new reads until the stop ends. A read that a stop ended fails with machine_not_running and the state stopping.
+- Machines.stopping holds that context around each stop: _stop_machine (operator stop and restart, revert, removal) and _restart_for_filter (the restart that loads the seccomp filter at a start). component.py wires it to self.browse.
+- The download path _connected now passes the error of the block to the connection, so the error of an ended read becomes the state stopping.
+- Unit tests: test_a_stop_ends_the_reads_of_the_machine_first[stop, filter restart] in test_machine_browse.py (order abort, abort, stop; a read in the stop is refused), test_an_operator_restart_ends_the_file_reads_first in test_machine_states.py.
+- VM (Incus): test_a_stop_during_a_download_ends_both now wires the hook and asserts a stop below 10 s. A measured run: the stop took 1.43 s (31 s before).
+<!-- SECTION:NOTES:END -->
