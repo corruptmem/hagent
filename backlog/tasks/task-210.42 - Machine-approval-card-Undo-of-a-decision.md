@@ -1,11 +1,11 @@
 ---
 id: TASK-210.42
 title: 'Machine approval card: Undo of a decision'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-12 02:09'
+updated_date: '2026-12-12 02:17'
 labels:
   - machine
 dependencies:
@@ -22,8 +22,8 @@ The design audit of 2026-12-11 (part B), board MachineAgentCode. A decided appro
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Undo of a grant takes the scope back through a new definition version (test)
-- [ ] #2 Undo of a denial opens the request again before its expiry, and is refused after (test)
+- [x] #1 Undo of a grant takes the scope back through a new definition version (test)
+- [x] #2 Undo of a denial opens the request again before its expiry, and is refused after (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -59,3 +59,9 @@ Fix round 2 (second review, commit a163584e):
 - m2: a comment at _mode says that the read-path conditions only prevent false refusals.
 - m4: section 5.10 says that the check uses the HA registry at the time of the undo.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Undo on the approval card. The undo of a grant writes a new definition version that takes back only the parts still from that grant. It keeps parts that a later edit or grant needs, with the reason. A check compares read and control of each entity and each (service, entity) call with the rules of check_service_call, so an undo never opens access that the current version does not give. The undo of a denial opens the request again before its expiry. A grant undo after the expiry gives the new state revoked. The body names the decision by its time, so an old card gets 409. Two security reviews; the second said merge. Released to the VM (5b5ee312). Live test on a VM agent: stale token 409; denial undo reopened the request; approve made version 81 with sensor.sun_next_dusk; undo made version 82 without it; the request was denied again after the test.
+<!-- SECTION:FINAL_SUMMARY:END -->
