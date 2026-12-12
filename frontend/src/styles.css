@@ -8092,6 +8092,30 @@ button.pinned-label:hover {
   margin-top: 4px;
 }
 
+/* Undo of a decision (TASK-210.42): a text button in the result line. */
+.agent-card-result .agent-card-undo {
+  min-height: 0;
+  /* A larger tap area on a phone, with no change of the line. */
+  margin: -12px -8px;
+  padding: 12px 8px;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--card-label);
+  font: inherit;
+  cursor: pointer;
+}
+
+.agent-card-result .agent-card-undo:hover:not(:disabled),
+.agent-card-result .agent-card-undo:focus-visible {
+  background: none;
+  text-decoration: underline;
+}
+
+.agent-card > .error-box {
+  margin: 0 14px 12px;
+}
+
 .agent-card > .machine-files,
 .agent-card > form > .error-box {
   margin: 0 14px 12px;

@@ -3505,7 +3505,8 @@ of `state` is `open`.
 ```
 
 - `state` is `open`, `approved`, `partially_approved`, `denied`,
-  `expired` or `withdrawn`. An open request expires after 7 days.
+  `expired`, `withdrawn` or `revoked`. An open request expires after 7
+  days. `revoked` means that the operator undid a grant after the expiry.
 - `reason` is text of the agent. Show it as text, not as a fact.
 - `entities` gives the friendly name of each requested entity. `known` is
   false when HA has no such entity, and null while the states are not
@@ -3527,6 +3528,15 @@ of `state` is `open`.
   `granted` and `not_granted` have the shape of `ha`. Both are null for a
   denied or expired request. `not_granted.level` is the requested level
   when the operator lowered it, else null.
+- `undos` lists the undos of the decisions on the request, oldest first
+  (TASK-210.42). Each entry is `{"by", "at", "decision", "decided",
+  "version", "taken_back", "kept"}`. `decision` is the undone state
+  (`approved`, `partially_approved` or `denied`), and `decided` is the
+  undone `decision` object. `version` is the definition version of the
+  undo, or null when it changed nothing. `taken_back` lists the parts that
+  the undo took back, as text (for example `light.<room>`, `light.*`,
+  `light.<room> (read only)` or `control level`). `kept` lists `{"part",
+  "reason"}` for each part of the grant that the undo kept.
 
 `POST api/agents/{id}/machine/requests/{request_id}/approve`
 
@@ -3573,6 +3583,41 @@ current list of the HA entities). After an error, the request stays open.
 The body is empty or `{"note": "Not now."}`. The definition does not
 change. Returns the request (200). Errors: 400 `bad_request`; 404
 `not_found`; 409 `conflict`.
+
+`POST api/agents/{id}/machine/requests/{request_id}/undo`
+
+The body is empty or `{}`. Undo the decision on an `approved`,
+`partially_approved` or `denied` request (TASK-210.42). Only this route
+undoes a decision. The channel of the agent has no such route.
+
+- An undo of a grant saves a new definition version that takes back each
+  part that is still from the grant. A part is still from the grant when it
+  is in each version since the grant, and no later grant of another request
+  names it. The app keeps each other part and gives the reason in `kept`.
+  The note of the version names the request. The version has no
+  `request_id`, so the agent gets a `definition_changed` wake.
+- The result never gives the agent an access that it does not have now,
+  and it keeps the access of each entity and service that the grant did not
+  change. When an earlier level would break this rule, the app keeps the
+  level. When the result still breaks it, the undo fails with 409
+  `conflict` and the reason. For example, an empty services list at
+  `control` permits each direct service, so the app refuses an undo that
+  empties the list.
+- Before `expires_at`, the request is `open` again: `decision` is null,
+  and the card is pinned again. The operator can decide it again.
+- After `expires_at`, an undo of a grant still takes the scope back. The
+  state is then `revoked`, and `decision` stays. An undo of a denial after
+  `expires_at` fails with 409 `conflict`.
+- When another open request of the agent asks for the same access, the
+  request cannot open again: an undo of a grant gives `revoked`, and an
+  undo of a denial fails with 409 `conflict`.
+
+Returns the request (200). Errors: 400 `bad_request` (a body with a
+field); 404 `not_found`; 409 `conflict` (no decision to undo, the request
+cannot open again, or the undo would break a rule); 422
+`definition_invalid` (the definition without the grant is not valid); 503
+`ha_unavailable` (the app cannot resolve a scope). After an error, nothing
+changes.
 
 An unpin of the pin of a request removes only the pin.
 

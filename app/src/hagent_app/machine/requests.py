@@ -83,6 +83,7 @@ def request_json(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "expires_at": row["expires_at"],
         "decision": None if row["decision"] is None else json.loads(row["decision"]),
+        "undos": json.loads(row["undos"]),
     }
 
 
@@ -192,6 +193,72 @@ def _close(  # noqa: PLR0913, PLR0917 - one value for each column
     pin_id = pin_store.open_pin_of(conn, agent_id, post_id(row["message_id"]))
     if pin_id is not None:
         pin_store.unpin(conn, agent_id, pin_id, by, stamp)
+
+
+# The states that the operator can undo (TASK-210.42).
+UNDOABLE = ("approved", "partially_approved", "denied")
+
+
+def undo_row(  # noqa: PLR0913 - one value for each part of the undo
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    by: str,
+    now: datetime,
+    version: int | None,
+    taken: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Write the undo of the decision of ``row``, in the transaction of the
+    caller. Before ``expires_at``, the request is open again: no decision,
+    and a pin of the card. After it, an undone grant is ``revoked``, and an
+    undone denial raises ``RequestError`` ``conflict``. ``taken`` holds what
+    the undo took back and kept (``undo.Plan.to_json``), or ``None`` for a
+    denial."""
+    stamp = iso(now)
+    agent_id, ident = row["agent_id"], request_id(row["id"])
+    same = conn.execute(
+        "SELECT id FROM machine_requests WHERE agent_id = ? AND state = 'open'"
+        " AND expires_at > ? AND ha = ? AND id != ?",
+        (agent_id, stamp, row["ha"], row["id"]),
+    ).fetchone()
+    reopen = row["expires_at"] > stamp and same is None
+    if not reopen and row["state"] == "denied":
+        why = (
+            "it expired"
+            if same is None
+            else f"{request_id(same['id'])} asks for the same"
+        )
+        raise RequestError("conflict", f"the request {ident} cannot open again: {why}")
+    record = {
+        "by": by,
+        "at": stamp,
+        "decision": row["state"],
+        "decided": json.loads(row["decision"]),
+        "version": version,
+        **(dict(taken) if taken is not None else {"taken_back": [], "kept": []}),
+    }
+    undos = [*json.loads(row["undos"]), record]
+    changed = conn.execute(
+        "UPDATE machine_requests SET state = ?, decision = ?, undos = ?,"
+        " updated_at = ? WHERE id = ? AND agent_id = ? AND state = ?",
+        (
+            "open" if reopen else "revoked",
+            None if reopen else row["decision"],
+            json_text.dumps(undos, ensure_ascii=False),
+            stamp,
+            row["id"],
+            agent_id,
+            row["state"],
+        ),
+    ).rowcount
+    if changed != 1:
+        raise RequestError("conflict", f"the decision on {ident} changed")
+    if reopen:
+        title = grants.title(Access.from_json(json.loads(row["ha"])))
+        pin_store.pin(
+            conn, agent_id, post_id(row["message_id"]), title, stamp, limit=False
+        )
+    return request_json(find(conn, agent_id, ident))
 
 
 class Requests:

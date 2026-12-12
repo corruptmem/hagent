@@ -14,15 +14,27 @@ open. No step calls HA.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent, Amendment, DefinitionInvalidError
-from hagent_app.machine import grants
+from hagent_app.machine import grants, undo
 from hagent_app.machine.grants import Access, HAView, RequestError
 from hagent_app.machine.inbox import iso
-from hagent_app.machine.requests import OPERATOR, Requests, end, find_open, request_json
+from hagent_app.machine.requests import (
+    OPERATOR,
+    UNDOABLE,
+    Requests,
+    end,
+    find,
+    find_open,
+    request_json,
+    undo_row,
+)
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -164,6 +176,87 @@ class RequestDecisions:
         requests.ended(agent_id, "denied")
         return found
 
+    async def undo(
+        self, agent_id: str, ident: str, *, user: str | None
+    ) -> dict[str, Any]:
+        """Undo the decision on a request (TASK-210.42). An undo of a grant
+        saves a new definition version without the parts that are still
+        from the grant (``undo.plan``). The version has no ``request_id``,
+        so the agent gets a ``definition_changed`` wake. Raise
+        ``RequestError`` or an ``AgentError``; nothing then changes."""
+        requests = self._requests()
+        view, now = requests.view(), requests.now()
+        by = user or OPERATOR
+
+        def decided(conn: sqlite3.Connection) -> sqlite3.Row:
+            row = find(conn, agent_id, ident)
+            if row["state"] not in UNDOABLE:
+                msg = f"the request {ident} is {row['state']}: no decision to undo"
+                raise RequestError("conflict", msg)
+            return row
+
+        row = await requests.db.run(decided)
+        decision = json.loads(row["decision"])
+        if decision.get("version") is None:
+            # A denial, or an approval that changed no definition.
+            def run(conn: sqlite3.Connection) -> dict[str, Any]:
+                with transaction(conn):
+                    found = decided(conn)
+                    taken = None if found["state"] == "denied" else _NOTHING
+                    return undo_row(
+                        conn, found, by=by, now=now, version=None, taken=taken
+                    )
+
+            found = await requests.db.run(run)
+        else:
+            found = await self._undo_grant(
+                agent_id, ident, decided=decided, by=by, view=view, now=now
+            )
+        if self._machine.ha is not None:
+            self._machine.ha.invalidate(agent_id)
+        requests.ended(agent_id, "undone")
+        return found
+
+    async def _undo_grant(  # noqa: PLR0913 - the parts of one undo
+        self,
+        agent_id: str,
+        ident: str,
+        *,
+        decided: Callable[[sqlite3.Connection], sqlite3.Row],
+        by: str,
+        view: HAView,
+        now: datetime,
+    ) -> dict[str, Any]:
+        parts: dict[str, Any] = {}
+
+        def change(conn: sqlite3.Connection, agent: Agent) -> Amendment:
+            row = decided(conn)
+            number = json.loads(row["decision"])["version"]
+            if number is None:
+                raise RequestError("conflict", f"the decision on {ident} changed")
+            history = [
+                undo.Version(n, agent_store.get_version(conn, agent_id, n).definition)
+                for n in range(number - 1, agent.version + 1)
+            ]
+            found = undo.plan(
+                history, _later_grants(conn, row), view.snapshot, view.known or ()
+            )
+            parts.update(row=row, plan=found)
+            return Amendment(found.definition, undo.version_note(ident, found))
+
+        def done(conn: sqlite3.Connection, version: int | None) -> dict[str, Any]:
+            found: undo.Plan = parts["plan"]
+            return undo_row(
+                conn,
+                parts["row"],
+                by=by,
+                now=now,
+                version=version,
+                taken=found.to_json(),
+            )
+
+        return await self._service().amend(agent_id, change, done)
+
     async def for_ui(
         self, agent: Agent, requests: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
@@ -192,3 +285,26 @@ class RequestDecisions:
                 }
             )
         return found
+
+
+_NOTHING: dict[str, Any] = {"taken_back": [], "kept": []}
+
+
+def _later_grants(conn: sqlite3.Connection, row: sqlite3.Row) -> list[undo.LaterGrant]:
+    """The grants of the other requests of the agent after the decision on
+    ``row``, which still hold."""
+    at = json.loads(row["decision"])["at"]
+    found = []
+    for other in conn.execute(
+        "SELECT * FROM machine_requests WHERE agent_id = ? AND id != ?"
+        " AND state IN ('approved', 'partially_approved')",
+        (row["agent_id"], row["id"]),
+    ).fetchall():
+        decision = json.loads(other["decision"])
+        if decision["at"] >= at and decision.get("granted"):
+            found.append(
+                undo.LaterGrant(
+                    request_json(other)["id"], Access.from_json(decision["granted"])
+                )
+            )
+    return found
