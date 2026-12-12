@@ -1,11 +1,11 @@
 ---
 id: TASK-210.40
 title: 'Machine egress: a setting for more refused networks'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-11 16:30'
-updated_date: '2026-12-12 06:59'
+updated_date: '2026-12-12 07:08'
 labels:
   - machine
   - security
@@ -23,9 +23,9 @@ The egress proxy refuses private addresses and the networks on the interfaces of
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The operator sets a list of networks, and the proxy refuses each address in them, also for open connections after a change (test)
-- [ ] #2 An IP literal in the list of an agent still permits its one address
-- [ ] #3 The documents tell the operator which networks to add
+- [x] #1 The operator sets a list of networks, and the proxy refuses each address in them, also for open connections after a change (test)
+- [x] #2 An IP literal in the list of an agent still permits its one address
+- [x] #3 The documents tell the operator which networks to add
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -60,3 +60,9 @@ Fix round (review verdict: merge, 8 findings):
 - The read of the setting logs one warning for each change of the stored value when it drops a bad network or the value is not a list.
 - Design 10.2 and deploy/machine/README.md: one sentence on DNS64 with an own NAT64 prefix.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+New operator-only harness setting machine.egress_refused_networks (IPv4 and IPv6 CIDR, at most 1000, canonical form, no restart). The egress proxy refuses each address in it after the DNS answer, also for a listed name; a change closes open tunnels to a refused address and re-checks flows during their connect (refuse_again). An IP literal on an agent's list still opens its one address, except on the protected ports of hagent. IPv4-mapped, translated, NAT64, 6to4 and Teredo forms stay refused. Settings › Machine agents › Network has one field. Design 10.2 and deploy/machine/README.md list the networks to add (router public address, home IPv6 prefixes, an own NAT64 prefix, with the DNS64 note) and how to find them. Security review: merge; the fix round added 5 tests (each review mutant now fails), clearer labels, a warning for a bad stored value. Incus on the VM: 56 passed, 1 skipped (x32), including a refused-network test with an open tunnel. Full check passed at b8a50600 (7809 app; frontend 1066). Released to the VM: a bad network gives settings_invalid, a save stores 203.0.113.7/32 and 2001:db8:1200::/56, reset to []. Lead fix after release: the host-bits error names the corrected network.
+<!-- SECTION:FINAL_SUMMARY:END -->
