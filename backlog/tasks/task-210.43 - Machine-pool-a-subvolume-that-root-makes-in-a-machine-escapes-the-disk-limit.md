@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 00:07'
-updated_date: '2026-12-12 02:47'
+updated_date: '2026-12-12 03:28'
 labels:
   - machine
   - security
@@ -53,4 +53,13 @@ Built: RAW_SECCOMP in allowlist.py (allowlist key raw.seccomp, exact text). Life
 Tests: unit tests in test_machine_shell.py; Incus tests test_root_cannot_make_a_subvolume_past_the_disk_limit and test_versions_revert_and_removal_keep_the_filter_and_the_limit (both passed alone on the VM, 115 s).
 
 Full test_machine_incus.py on the VM: 48 passed in 743 s; no egress failure. Commits 56c28c5c, a9eaffd5. Report: briefs/build-210.43-report.md.
+
+Review fix round (d12c9d13):
+- I1: a start that patches the key on a running machine stops and starts it under the lock. The stop gets a state record with the cause app, reason 'The app restarted it to load the disk filter'.
+- apply_limits no longer sets the key. A key without the loaded filter would hide the gap from the next start.
+- I2, N1-N3: unit tests for a refused patch, the reset after a restore, the exact ten Incus default lines and near texts.
+- N4: an Incus test compares the Incus default policy with the start of RAW_SECCOMP.
+- N5: an x32 probe, skipped on a kernel without x32. Section 6 says that the deploy host must not turn on x32.
+- Found: on a full disk, Python exits with 120 when it cannot write stdout. The probe output now goes to /dev/null there.
+- Full test_machine_incus.py on the VM: 50 passed, 1 skipped (x32), 729 s.
 <!-- SECTION:NOTES:END -->
