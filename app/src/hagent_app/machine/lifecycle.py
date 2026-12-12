@@ -62,7 +62,7 @@ from hagent_app.machine.limits import Limits, effective
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.ports import INBOUND_MODES
 from hagent_app.machine.ports import socket_name as port_socket
-from hagent_app.machine.states import Change, StateRecords
+from hagent_app.machine.states import Change, StateRecords, caused
 
 _LOG = logging.getLogger(__name__)
 # The tries of a restore that Incus refuses with "In use". On the VM, three
@@ -90,6 +90,11 @@ class Machine:
     agent_id: str
     idmap_base: int
     paths: MachinePaths
+
+
+# The cause of the restart of a machine that runs without the seccomp filter
+# (TASK-210.43). The state record shows it.
+FILTER_RESTART = "The app restarted it to load the disk filter"
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,7 +415,10 @@ class Machines:
             # A disk device with no source stops the start.
             self._meta_dir(paths)
             # No start without the filter: an Incus error here ends the start.
-            await self._add_filter(paths)
+            # Incus loads the filter only at a start, so a machine that runs
+            # without it restarts.
+            if await self._add_filter(paths) and await self._runs(paths.machine):
+                await self._restart_for_filter(agent_id, paths)
             self.start_disk_full.discard(agent_id)
             try:
                 return await self._start(agent_id, paths)
@@ -440,18 +448,36 @@ class Machines:
                     raise
                 return result
 
-    async def _add_filter(self, paths: MachinePaths) -> None:
+    async def _add_filter(self, paths: MachinePaths) -> bool:
         """Give the machine the seccomp filter when it lacks it (TASK-210.43):
         an earlier app version made it. The filter refuses the btrfs ioctls
         that make a subvolume, because the data of a new subvolume does not
-        count against the disk limit. Incus loads the filter at the start."""
+        count against the disk limit. Incus loads the filter at the start.
+        Return true when the key changed."""
         data = await self._incus.instance(paths.machine)
         if (data.get("config") or {}).get("raw.seccomp") == RAW_SECCOMP:
-            return
+            return False
         _LOG.warning("machine %s gets the seccomp filter", paths.machine)
         await self._incus.patch(
             paths.machine, {"config": {"raw.seccomp": RAW_SECCOMP}}, paths
         )
+        return True
+
+    async def _restart_for_filter(self, agent_id: str, paths: MachinePaths) -> None:
+        """Stop the machine that runs without the filter. The caller holds the
+        lock and starts it again. The stop gets a state record with its cause,
+        so the operator sees why the machine restarted."""
+        _LOG.warning(
+            "machine %s runs without the seccomp filter; restarting it",
+            paths.machine,
+        )
+        self._egress_checked.discard(paths.machine)
+        with caused("app", FILTER_RESTART):
+            async with self._step(agent_id, "stop"):
+                await self._stop_locked(paths, force=False)
+                if self.stopped is not None:
+                    self.stopped(agent_id)
+                await self._look(agent_id, "stop")
 
     async def _start_when_idle(self, agent_id: str, paths: MachinePaths) -> StartResult:
         """Start again after a failed start. Incus first cleans up for about
@@ -554,25 +580,27 @@ class Machines:
         paths = self.paths(agent_id)
         self._egress_checked.discard(paths.machine)
         async with self._lock(paths.machine):
-            for hard in (force, True):
-                try:
-                    await self._incus.set_state(
-                        paths.machine, "stop", paths, force=hard
-                    )
-                except IncusError as err:
-                    if err.not_found or await self._stopped(paths.machine):
-                        if not _already(err, "stopped"):
-                            _LOG.warning(
-                                "machine %s stopped with an error: %s",
-                                paths.machine,
-                                err,
-                            )
-                        return
-                    if hard:
-                        raise
-                    _LOG.warning("machine %s did not stop: %s", paths.machine, err)
-                else:
+            await self._stop_locked(paths, force=force)
+
+    async def _stop_locked(self, paths: MachinePaths, *, force: bool) -> None:
+        """The stop of ``_stop_machine``. The caller holds the lock."""
+        for hard in (force, True):
+            try:
+                await self._incus.set_state(paths.machine, "stop", paths, force=hard)
+            except IncusError as err:
+                if err.not_found or await self._stopped(paths.machine):
+                    if not _already(err, "stopped"):
+                        _LOG.warning(
+                            "machine %s stopped with an error: %s",
+                            paths.machine,
+                            err,
+                        )
                     return
+                if hard:
+                    raise
+                _LOG.warning("machine %s did not stop: %s", paths.machine, err)
+            else:
+                return
 
     async def remove(self, agent_id: str) -> bool:
         """Remove the machine and its host endpoint directory. False when
@@ -914,9 +942,6 @@ class Machines:
             want = {
                 "limits.memory": f"{limits.memory_mib}MiB",
                 "limits.cpu.allowance": f"{limits.cpu_percent}ms/100ms",
-                # A machine of an earlier app version gets the filter
-                # (TASK-210.43). It holds from the next start.
-                "raw.seccomp": RAW_SECCOMP,
             }
             body: dict[str, Any] = {}
             changed = {k: v for k, v in want.items() if config.get(k) != v}

@@ -2261,23 +2261,32 @@ Tests on the VM (kernel 6.12) gave these results for the other candidates:
 The outer shell sets the filter in the Incus key `raw.seccomp`. The allowlist
 accepts only this text. The key replaces the whole seccomp policy of Incus,
 so the text also holds the lines of the Incus 6.0 default policy for an
-unprivileged container (for example `open_by_handle_at errno 38`). After an
-Incus upgrade that changes its default policy, compare the text in
-`allowlist.py` with the policy that Incus writes for a machine with no
-`raw.seccomp`.
+unprivileged container (for example `open_by_handle_at errno 38`).
 
 - The filter compares only the low 32 bits of the ioctl number. The kernel
   ignores the high bits, so a compare of 64 bits lets a changed number
   through.
 - `[all]` applies the filter to each ABI of the host. The test calls the
   ioctls through the x86_64 entry and through the i386 entry (`int 0x80`).
-  The VM kernel has no x32 ABI, so no test covers x32.
+  The VM kernel has no x32 ABI. The deploy host must not turn on x32
+  (`CONFIG_X86_X32_ABI` or `syscall.x32=y`). The x32 test runs only on a
+  kernel with x32.
 - The filter refuses a snapshot before the kernel looks at the source. So
   root cannot take a snapshot of `/`, of a directory, or of `/mnt/broken`.
-- Each start checks the filter first: a machine of an earlier app version
-  gets it before Incus starts it. The converge patch also sets the key on a
-  machine that runs. Incus loads the filter at the start, so a machine that
-  runs gets the filter at its next start.
+- Each start by the app checks the key first. A machine of an earlier app
+  version gets the key before Incus starts it. A failed patch of the key
+  ends the start.
+- Incus loads the filter only when it starts the machine. A patch of the
+  key on a machine that runs changes only the config, not the filter in the
+  machine. So when the start of the app patches the key and the machine
+  runs, the outer shell stops the machine and starts it again. The stop
+  gets a state record with the cause "The app restarted it to load the disk
+  filter". The agent loses its current turn. Only the start sets the key.
+  The converge patch of the limits does not set it: a key without the
+  filter would hide the gap from the next start.
+- An Incus test starts an instance with no key and reads the policy that
+  Incus writes for it. The text must start with this policy. After an Incus
+  upgrade with a new default, this test fails.
 - A revert brings back the config of the version, which can lack the
   filter. `reset_after_restore` sets it again before the start.
 - A subvolume that exists from before the filter stays outside the disk

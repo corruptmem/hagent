@@ -73,6 +73,9 @@ It covers:
   snapshot (each ioctl, each ABI), so a machine at its disk limit cannot
   write more through one. A version without the filter gets it back at a
   revert, and the limit holds after the revert and each version removal.
+  A machine that runs without the filter restarts at the next start of the
+  app. The filter holds the whole default policy of Incus. A kernel with
+  x32 refuses the ioctls there too (skipped without x32).
 - TASK-210.30: a machine from a template repository gets the tree of the
   pinned commit, not the newer head. Its setup script runs as root inside
   the machine and leaves no file on the host. The tar file goes after the
@@ -1243,11 +1246,14 @@ sys.exit(0 if good else 1)
 
 
 async def _probe(
-    live: Live, places: list[str], sources: list[str]
+    live: Live, places: list[str], sources: list[str], *, full: bool = False
 ) -> tuple[int, list[list[Any]]]:
-    """Run ``SUBVOLUME_PROBE``. Return its exit code and its tries."""
+    """Run ``SUBVOLUME_PROBE``. Return its exit code and its tries. On a
+    ``full`` disk, Incus cannot record the output, and Python exits with 120
+    when it cannot write it: so the output goes to /dev/null."""
+    quiet = " >/dev/null 2>&1" if full else ""
     script = (
-        f"python3 - {shlex.join([*places, '--', *sources])} <<'EOF'\n"
+        f"python3 - {shlex.join([*places, '--', *sources])}{quiet} <<'EOF'\n"
         f"{SUBVOLUME_PROBE}\nEOF\n"
     )
     code, out, _ = await sh(live, script)
@@ -1297,7 +1303,7 @@ async def test_root_cannot_make_a_subvolume_past_the_disk_limit(
     used = await _fill(live)
     try:
         # A full disk: the output of the probe is lost, the exit code is not.
-        code, _ = await _probe(live, PLACES, SOURCES)
+        code, _ = await _probe(live, PLACES, SOURCES, full=True)
         assert code == 0
         await _no_more_disk(live, used)
     finally:
@@ -1344,8 +1350,11 @@ async def test_versions_revert_and_removal_keep_the_filter_and_the_limit(
     try:
         await _incus_put_config(live, old)
         version = await live.versions.save(AGENT, "schedule")
-        # The converge patch gives the filter back to the running machine.
-        assert await live.machines.apply_limits(AGENT)
+        # The start of the app gives the filter back: it restarts the
+        # machine, because Incus loads the filter only at a start.
+        restarted = await live.machines.start(AGENT)
+        assert restarted.started
+        await _wait_running(live)
         data = await live.incus.instance(live.machine.name)
         assert data["config"]["raw.seccomp"] == RAW_SECCOMP
         result = await live.versions.revert(AGENT, version.id, mount_broken=True)
@@ -1368,7 +1377,7 @@ async def test_versions_revert_and_removal_keep_the_filter_and_the_limit(
                 await live.versions.delete(AGENT, gone)
                 await _good_pool(live)
                 await _no_more_disk(live, used)
-            code, _ = await _probe(live, PLACES, SOURCES)
+            code, _ = await _probe(live, PLACES, SOURCES, full=True)
             assert code == 0
         finally:
             await sh(live, "rm -rf /root/fill* /root/h21043; sync")
@@ -1381,8 +1390,126 @@ async def test_versions_revert_and_removal_keep_the_filter_and_the_limit(
         await live.versions.unmount(AGENT)
         for snap in await live.machines.snapshots(AGENT):
             await live.versions.delete(AGENT, str(snap["name"]))
-        await live.machines.apply_limits(AGENT)
+        await live.machines.start(AGENT)
+        await _wait_running(live)
         await sh(live, "rm -rf /root/fill* /root/h21043; sync")
+
+
+# A machine-like instance with no ``raw.seccomp``: Incus writes its own
+# default policy for it at the start.
+POLICY_INSTANCE = "h210t-policy"
+
+
+async def test_the_filter_starts_with_the_default_policy_of_incus(
+    live: Live,
+) -> None:
+    """TASK-210.43 review N4: ``raw.seccomp`` replaces the policy of Incus.
+    The filter must hold the whole default policy, also after an Incus
+    upgrade: then this test fails, not the protection."""
+    incus = ["/usr/bin/incus", "--project", live.config.project]
+
+    def run(*args: str, check: bool = True) -> None:
+        subprocess.run([*incus, *args], check=check, capture_output=True, timeout=120)  # noqa: S603
+
+    image = live.config.image
+    try:
+        await asyncio.to_thread(
+            run,
+            "init",
+            image,
+            POLICY_INSTANCE,
+            "--no-profiles",
+            "--storage",
+            live.config.pool,
+            "--config",
+            "security.idmap.isolated=true",
+        )
+        await asyncio.to_thread(run, "start", POLICY_INSTANCE)
+        policy = Path(f"/var/lib/incus/security/seccomp/{POLICY_INSTANCE}")
+        default = await asyncio.to_thread(policy.read_text)
+    finally:
+        await asyncio.to_thread(run, "delete", "--force", POLICY_INSTANCE, check=False)
+    assert "ioctl" not in default
+    assert RAW_SECCOMP.startswith(default), default
+
+
+async def test_a_machine_that_runs_without_the_filter_restarts(live: Live) -> None:
+    """TASK-210.43 review I1: Incus loads the filter only at a start. A
+    machine of an earlier app version that runs has no filter, so root makes
+    a subvolume. The next start of the app restarts it with the filter."""
+    data = await live.incus.instance(live.machine.name)
+    old = {k: v for k, v in data["config"].items() if k != "raw.seccomp"}
+    try:
+        await _incus_put_config(live, old)
+        await live.machines.stop(AGENT)
+        # A start past the app, as an earlier app version did it.
+        await live.incus.set_state(live.machine.name, "start", live.machine.paths)
+        await _wait_running(live)
+        code, _, err = await sh(live, "mkdir -p /root/h21043")
+        assert code == 0, err
+        code, tries = await _probe(live, ["/root/h21043"], ["/"])
+        assert code != 0
+        made = [t for t in tries if t[4] == 0]
+        # SUBVOL_CREATE and SUBVOL_CREATE_V2 through each entry. A snapshot
+        # of ``/`` fails in the kernel: it is no subvolume root.
+        assert len(made) == 6, tries
+        assert all(t[5] for t in made)
+        code, _, err = await sh(
+            live, "for d in /root/h21043/h21043-*; do rmdir $d || exit 1; done"
+        )
+        assert code == 0, err
+        result = await live.machines.start(AGENT)
+        assert result.started
+        await _wait_running(live)
+        data = await live.incus.instance(live.machine.name)
+        assert data["config"]["raw.seccomp"] == RAW_SECCOMP
+        await _no_subvolume(live)
+    finally:
+        await live.machines.start(AGENT)
+        await _wait_running(live)
+        await sh(live, "rm -rf /root/h21043; sync")
+
+
+# The x32 ABI (TASK-210.43 review N5): the system call numbers have the bit
+# 0x40000000. ``ioctl`` is 514 there.
+X32_PROBE = r"""
+import ctypes, errno, mmap, os, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+X32 = 0x40000000
+if libc.syscall(X32 | 39) == -1 and ctypes.get_errno() == errno.ENOSYS:
+    print("no-x32")
+    sys.exit(0)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+                      ctypes.c_int, ctypes.c_int, ctypes.c_long]
+low = libc.mmap(None, 4096, 3, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | 0x40, -1, 0)
+os.makedirs("/root/h21043", exist_ok=True)
+parent = os.open("/root/h21043", os.O_RDONLY | os.O_DIRECTORY)
+bad = []
+for nr in (14, 24):
+    data = bytearray(4096)
+    name = f"x32-{nr}".encode()
+    off = 56 if nr == 24 else 8
+    data[off : off + len(name)] = name
+    ctypes.memmove(low, bytes(data), 4096)
+    number = (1 << 30) | (4096 << 16) | (0x94 << 8) | nr
+    ret = libc.syscall(X32 | 514, parent, number, ctypes.c_void_p(low))
+    err = ctypes.get_errno() if ret else 0
+    if err != errno.EPERM or os.path.lexists(f"/root/h21043/{name.decode()}"):
+        bad.append([nr, err])
+print("bad" if bad else "ok", bad)
+sys.exit(1 if bad else 0)
+"""
+
+
+async def test_the_filter_holds_for_x32(live: Live) -> None:
+    """The deploy host must not turn on x32 (design-machine section 6). When
+    a kernel has it, the filter must refuse the subvolume ioctls there too."""
+    code, out, err = await sh(live, f"python3 - <<'EOF'\n{X32_PROBE}\nEOF\n")
+    await sh(live, "rm -rf /root/h21043")
+    if out.startswith("no-x32"):
+        pytest.skip("the kernel has no x32 ABI")
+    assert code == 0, (out, err)
 
 
 async def test_opt_hagent_is_read_only(live: Live) -> None:

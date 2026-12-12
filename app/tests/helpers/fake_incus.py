@@ -87,6 +87,8 @@ class FakeIncus:
     # own "stop" operation cleans up (seen on the VM, TASK-210.21).
     busy_after_failed_start: int = 0
     _busy: int = 0
+    # The config keys whose patch Incus refuses with an error 500.
+    refused_config: set[str] = field(default_factory=set)
     # The number of starts that fail for a short time, as after a stop that cut
     # an SFTP session. After each one, Incus says for ``false_running`` starts
     # that the machine runs, and it has no state (seen on the VM, TASK-210.25).
@@ -344,6 +346,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         if (busy := _refuse_busy(fake)) is not None:
             return busy
         body = request[BODY]
+        if fake.refused_config & set(body.get("config", {})):
+            return _error(500, "Failed to write the config")
         blocked = fake.blocked_devices & set(body.get("devices", {}))
         if blocked and found["status"] == "Running":
             return _error(
