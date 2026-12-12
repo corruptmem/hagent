@@ -1,9 +1,11 @@
 ---
 id: TASK-210.44
 title: 'Machine ports: follow-ups of TASK-210.6'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-12 03:49'
+updated_date: '2026-12-12 03:51'
 labels:
   - machine
 dependencies: []

@@ -24,12 +24,15 @@ import type {
   MachineState,
   MachineStateRecord,
 } from "../../src/api/machineState";
-import type { MachineSubscription } from "../../src/api/machinePermissions";
+import type {
+  MachineSubscription,
+  MachineSubscriptions,
+} from "../../src/api/machinePermissions";
 import type { ManagedDevice, OutputState } from "../../src/api/outputs";
 import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/harnesses/machine/MachineVersions";
-import { MACHINE } from "./agents";
+import { LIGHTING, MACHINE } from "./agents";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
 /** The fields of a seed port that most ports share (TASK-210.6). */
@@ -1123,7 +1126,7 @@ export function machineAnswer(
         limit_bytes: 50_000_000,
       };
     case "subscriptions":
-      return { items: SUBSCRIPTIONS };
+      return WAKE_SOURCES;
     case "logs":
       return machineLog(query);
     case "fs":
@@ -1213,6 +1216,42 @@ const SUBSCRIPTIONS: MachineSubscription[] = [
     next_due_at: null,
   },
 ];
+
+/** The whole answer of the /subscriptions panel: the triggers, the peers of
+ * `peers.accept_from` and the webhook ports (TASK-210.44). */
+const WAKE_SOURCES: MachineSubscriptions = {
+  items: SUBSCRIPTIONS,
+  peer_delivery: "inbox",
+  peers: [
+    {
+      agent_id: LIGHTING,
+      name: "Lighting",
+      kind: "pipeline",
+      state: "ok",
+      last_at: ago(3 * HOUR),
+      count_24h: 2,
+    },
+    {
+      agent_id: hexId(0xa001, 9),
+      name: null,
+      kind: null,
+      state: "peer_not_found",
+      last_at: null,
+      count_24h: 0,
+    },
+  ],
+  webhooks: [
+    {
+      name: "events",
+      title: null,
+      methods: ["POST"],
+      path: "/events",
+      state: "waiting_opt_in",
+      last_at: null,
+      count_24h: 0,
+    },
+  ],
+};
 
 function output(
   key: string,

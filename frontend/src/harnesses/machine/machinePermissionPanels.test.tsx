@@ -581,6 +581,83 @@ describe("/subscriptions (TASK-210.28)", () => {
     expect(cronText("0 6 * * 1-5")).toBe("cron 0 6 * * 1-5");
   });
 
+  it("shows peer messages and webhooks as status rows (TASK-210.44)", async () => {
+    const now = new Date(Date.now() - 120_000).toISOString();
+    app(machine(), {
+      [`${BASE}/machine/subscriptions`]: {
+        items: [],
+        peer_delivery: "a2a",
+        peers: [
+          {
+            agent_id: PEER,
+            name: "Heating",
+            kind: "pipeline",
+            state: "ok",
+            last_at: now,
+            count_24h: 2,
+          },
+          {
+            agent_id: "e".repeat(32),
+            name: "Lights",
+            kind: "machine",
+            state: "peer_not_allowed",
+            last_at: null,
+            count_24h: 0,
+          },
+          {
+            agent_id: "f".repeat(32),
+            name: null,
+            kind: null,
+            state: "peer_not_found",
+            last_at: null,
+            count_24h: 0,
+          },
+        ],
+        webhooks: [
+          {
+            name: "door",
+            title: "Door bell",
+            methods: ["POST"],
+            path: "/in",
+            state: "active",
+            last_at: null,
+            count_24h: 0,
+          },
+          {
+            name: "cam",
+            title: null,
+            methods: ["GET", "POST"],
+            path: "/",
+            state: "waiting_opt_in",
+            last_at: null,
+            count_24h: 0,
+          },
+        ],
+      },
+    });
+    const panel = await open("subscriptions", "Subscriptions");
+    const [heating, lights, gone] = within(
+      await panel.findByRole("list", { name: "Peer messages" }),
+    ).getAllByRole("listitem");
+    expect(heating).toHaveTextContent(
+      /Peer message · A2A on the a2a port.*Heating.*last .* · 2 in 24 h/,
+    );
+    expect(lights).toHaveTextContent(
+      "Cannot send: its send list does not name this agent",
+    );
+    expect(gone).toHaveTextContent(/Deleted agent.*no longer exists/);
+    const [door, cam] = within(
+      panel.getByRole("list", { name: "Webhooks" }),
+    ).getAllByRole("listitem");
+    expect(door).toHaveTextContent(
+      /Webhook · POST \/in.*Door bell.*never woke it/,
+    );
+    expect(cam).toHaveTextContent(/GET, POST.*cam.*Waits for your opt-in/);
+    // Status rows: no switch.
+    expect(within(door as HTMLElement).queryByRole("switch")).toBeNull();
+    expect(panel.getByText(/No trigger wakes this agent/)).toBeVisible();
+  });
+
   it("says when no trigger wakes the agent", async () => {
     app(machine(), { [`${BASE}/machine/subscriptions`]: { items: [] } });
     const panel = await open("subscriptions", "Subscriptions");

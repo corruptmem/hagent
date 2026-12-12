@@ -5,8 +5,10 @@
  * until the operator turns it on again. The switch is not a definition
  * change: the scheduler holds the state of a trigger.
  *
- * Operator messages, peer messages and the wakes of the app need no
- * subscription, so they have no row.
+ * Peer messages and webhook ports wake the agent without a trigger
+ * (TASK-210.44). They show as status rows with no switch: the peer lists are
+ * on /permissions, and the webhook opt-in is on /status. Operator messages
+ * and the wakes of the app have no row.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -15,12 +17,13 @@ import {
   setSubscriptionEnabled,
   type MachineSubscription,
 } from "../../../api/machinePermissions";
+import type { IconName } from "../../../components/ui";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
 import { DENIED_EVENT_TEXT } from "../../../help";
 import { denialOf } from "../../../screens/inspect/triggerText";
-import { describe, lastLine } from "../subscriptionText";
+import { describe, lastLine, peerText, webhookText } from "../subscriptionText";
 import type { PanelProps } from "./registry";
 
 export default function SubscriptionsPanel({ agentId }: PanelProps) {
@@ -37,10 +40,14 @@ export default function SubscriptionsPanel({ agentId }: PanelProps) {
   });
   if (!found.data)
     return found.error ? <ErrorMessage error={found.error} /> : <Loading />;
-  const { items } = found.data;
+  const { items, peers = [], webhooks = [] } = found.data;
+  const delivery = found.data.peer_delivery ?? "inbox";
   return (
     <div className="machine-subscriptions">
       <ErrorMessage error={turn.error} />
+      {peers.length || webhooks.length ? (
+        <h3 className="machine-previous">Triggers</h3>
+      ) : null}
       {items.length ? (
         <ul className="machine-subscription-rows" aria-label="Subscriptions">
           {items.map((item) => {
@@ -60,11 +67,61 @@ export default function SubscriptionsPanel({ agentId }: PanelProps) {
           })}
         </ul>
       ) : (
-        <EmptyState>
-          No trigger wakes this agent. Messages still reach it.
-        </EmptyState>
+        <EmptyState>No trigger wakes this agent.</EmptyState>
       )}
+      {peers.length ? (
+        <>
+          <h3 className="machine-previous">Peer messages</h3>
+          <ul className="machine-subscription-rows" aria-label="Peer messages">
+            {peers.map((peer) => (
+              <SourceRow
+                key={peer.agent_id}
+                icon="agents"
+                {...peerText(peer, delivery)}
+              />
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {webhooks.length ? (
+        <>
+          <h3 className="machine-previous">Webhooks</h3>
+          <ul className="machine-subscription-rows" aria-label="Webhooks">
+            {webhooks.map((hook) => (
+              <SourceRow key={hook.name} icon="nodes" {...webhookText(hook)} />
+            ))}
+          </ul>
+        </>
+      ) : null}
     </div>
+  );
+}
+
+/** A status row of a wake source with no trigger: no switch. */
+function SourceRow({
+  icon,
+  kind,
+  text,
+  last,
+  ok,
+}: {
+  icon: IconName;
+  kind: string;
+  text: string;
+  last: string;
+  ok: boolean;
+}) {
+  return (
+    <li className={ok ? "machine-subscription" : "machine-subscription is-off"}>
+      <span className="machine-subscription-icon" aria-hidden="true">
+        <Icon name={icon} size={15} />
+      </span>
+      <span className="machine-subscription-text">
+        <span className="machine-subscription-kind">{nameText(kind, 200)}</span>
+        <span className="machine-subscription-what">{nameText(text, 200)}</span>
+        <span className="machine-subscription-last">{last}</span>
+      </span>
+    </li>
   );
 }
 

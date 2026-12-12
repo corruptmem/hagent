@@ -30,6 +30,12 @@ A2A is the Agent2Agent protocol, version 1.0, with the HTTP+JSON binding
   most 4000 characters. The answer is a task in the state
   ``TASK_STATE_SUBMITTED`` with the invocation ID as task ID. The app makes
   the card. The other methods answer ``not_supported``.
+- **A code or pipeline sender** (TASK-210.44) sends a peer message with its
+  ``peer`` tools. The peer service checks it, and the router submits a peer
+  invocation. The machine harness then calls ``deliver``: a receiver with an
+  ``a2a`` port gets ``SendMessage`` with ``Hagent-Sender`` and
+  ``hagent.sender`` from the peer block that the app wrote. A receiver with
+  no ``a2a`` port gets an inbox item.
 - **Errors** use the error shape of the HTTP+JSON binding: ``code``,
   ``status``, ``message`` and ``details`` with one ``google.rpc.ErrorInfo``.
   The stock client of a2a-sdk 1.4.1 reads the first ``ErrorInfo``, maps its
@@ -313,6 +319,52 @@ type Submit = Callable[[InvocationRequest], Awaitable[Handle]]
 
 
 @dataclass(frozen=True, slots=True)
+class PeerMessage:
+    """A peer message of the router to a machine receiver: the sender from
+    the peer block that the app wrote, the invocation and the text."""
+
+    sender_id: str
+    invocation_id: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Delivered:
+    """The answer of an ``a2a`` port to a peer message. ``task`` holds only
+    the ID and the state of the task of the receiver, never its content."""
+
+    status: int
+    task: dict[str, str] | None
+
+
+def _check_status(status: int) -> None:
+    """Raise ``A2aError`` for an answer that is not 2xx."""
+    if not 200 <= status < 300:  # noqa: PLR2004
+        msg = f"the a2a port answered SendMessage with HTTP {status}"
+        raise A2aError("upstream_error", msg)
+
+
+def _task_of(data: bytes) -> dict[str, str] | None:
+    """The ID and the state of the task in a ``SendMessageResponse``, or
+    ``None``. The machine is not trusted: only two short strings stay."""
+    try:
+        found = json.loads(data)
+    except ValueError:
+        return None
+    task = found.get("task") if isinstance(found, dict) else None
+    if not isinstance(task, dict):
+        return None
+    out: dict[str, str] = {}
+    if isinstance(task.get("id"), str):
+        out["id"] = task["id"][:200]
+    status = task.get("status")
+    state = status.get("state") if isinstance(status, dict) else None
+    if isinstance(state, str):
+        out["state"] = state[:64]
+    return out or None
+
+
+@dataclass(frozen=True, slots=True)
 class A2aParts:
     """What the service needs. ``submit`` is the router, or ``None`` before
     it runs. ``socket_of(agent_id, key)`` gives the host socket of a port.
@@ -568,6 +620,91 @@ class A2a:
             if call_id is not None:
                 found = call_id
                 await self._parts.db.run(lambda c: set_status(c, found, status, code))
+
+    # ------------------------------------------------- app senders
+
+    async def has_port(self, agent: Agent) -> bool:
+        """True when the machine agent has an ``a2a`` port."""
+        return await self.a2a_port(agent) is not None
+
+    async def deliver(self, receiver: Agent, peer: PeerMessage) -> Delivered | None:
+        """Send a peer message of a code or pipeline agent to the ``a2a`` port
+        of a machine receiver as ``SendMessage`` (TASK-210.44). Return
+        ``None`` when the receiver has no ``a2a`` port: the message is then an
+        inbox item. Raise ``A2aError``.
+
+        The peer service checked both peer lists, the depth and the hourly
+        limit of the pair before the submit, and the router checked the link
+        again at the start. The invocation row of the message counts for the
+        hourly limit, so the record of this call does not count again.
+        ``Hagent-Sender`` and ``hagent.sender`` come from the peer block that
+        the app wrote, never from a value of the sender.
+        """
+        port = await self.a2a_port(receiver)
+        if port is None:
+            return None
+        sender = await self._agent(peer.sender_id)
+        if sender is None:
+            msg = "the sending agent no longer exists"
+            raise A2aError("peer_not_found", msg)
+        refusal = sender_refusal(sender) or link_refusal(sender, receiver)
+        if refusal is not None:
+            raise A2aError(*refusal)
+        body = {
+            "message": {
+                "messageId": peer.invocation_id,
+                "role": "ROLE_USER",
+                "parts": [{"text": peer.text[:MAX_TEXT]}],
+                "metadata": {SENDER_KEY: {"agent_id": sender.id, "name": sender.name}},
+            },
+            # The app does not wait for the turn of the receiver.
+            "configuration": {"returnImmediately": True},
+        }
+        socket = self._parts.socket_of(receiver.id, port.key)
+        call_id = await self._parts.db.run(
+            lambda c: record_call(
+                c,
+                agent_id=receiver.id,
+                kind="a2a",
+                method="POST",
+                path="/message:send",
+                status=0,
+                sender_id=sender.id,
+            )
+        )
+        status, code = 502, None
+        try:
+            await self._ready(receiver.id, socket, port.port, sender)
+            status, data = await self._post_send(socket, port.port, sender, body)
+            _check_status(status)
+            return Delivered(status, _task_of(data))
+        except A2aError as err:
+            code = err.code
+            raise
+        finally:
+            found = call_id
+            await self._parts.db.run(lambda c: set_status(c, found, status, code))
+
+    async def _post_send(
+        self, socket: str, port: int, sender: Agent, body: dict[str, Any]
+    ) -> tuple[int, bytes]:
+        """``POST /message:send`` to the port. Raise ``A2aError``."""
+        try:
+            status, _, data = await port_proxy.fetch(
+                socket,
+                port,
+                "POST",
+                "/message:send",
+                body=_dumps(body),
+                headers={SENDER_HEADER: sender.id, "Content-Type": "application/json"},
+                limit=MAX_CARD,
+                seconds=self.port_seconds,
+            )
+        except port_proxy.BodyTooLargeError as err:
+            raise A2aError("upstream_error", str(err)) from err
+        except port_proxy.PortDownError as err:
+            raise A2aError("machine_busy", str(err)) from err
+        return status, data
 
     async def _ready(
         self, receiver_id: str, socket: str, port: int, sender: Agent

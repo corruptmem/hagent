@@ -13,10 +13,23 @@ gives no wake and no HA event until the operator turns it on again.
 
 A **wake** is a run of a time trigger that went to the router, or an event
 that went to the agent.
+
+The answer also has the wake sources that need no trigger (TASK-210.44):
+
+- ``peers``: one row for each agent in ``peers.accept_from``. ``state`` is
+  ``ok`` when the link holds now, else the ``peer_*`` or ``tool_off`` code of
+  the peer rules. ``delivery`` says how a message arrives: ``a2a`` (A2A
+  ``SendMessage`` on the ``a2a`` port) or ``inbox`` (an inbox item).
+- ``webhooks``: one row for each ``webhook`` port, with its methods, its path
+  prefix and its opt-in state.
+
+Each row has its last wake and its wakes in the last 24 hours. These rows
+are status rows: the opt-in switch of a webhook port is on the /status panel.
 """
 
 from __future__ import annotations
 
+import functools
 import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -26,14 +39,16 @@ from aiohttp import web
 
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.machine import ports as port_rows
 from hagent_app.machine.browse_api import HEADERS
+from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.scheduler import store as trigger_store
 from hagent_app.scheduler.component import spec_block
 from hagent_app.scheduler.redact import redact
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
-    from hagent_app.agents import AgentReader
+    from hagent_app.agents import Agent, AgentReader
     from hagent_app.storage import Database
 
 BASE = "/api/agents/{agent_id:[A-Za-z0-9_-]{1,64}}/machine/subscriptions"
@@ -102,6 +117,88 @@ def subscriptions(
     return found
 
 
+def _peer_wakes(
+    conn: sqlite3.Connection, *, agent_id: str, sender_id: str, since: str
+) -> tuple[str | None, int]:
+    """The last message of a peer and its messages since ``since``: the peer
+    invocations and the A2A sends of a machine peer to the ``a2a`` port. The
+    count is the count of the hourly limit of the pair."""
+    run = conn.execute(
+        "SELECT MAX(created_at), SUM(created_at >= ?) FROM invocations"
+        " WHERE agent_id = ? AND source = 'peer'"
+        " AND NOT (status = 'cancelled' AND started_at IS NULL)"
+        " AND json_extract(request, '$.caller.peer.agent_id') = ?",
+        (since, agent_id, sender_id),
+    ).fetchone()
+    call = conn.execute(
+        "SELECT MAX(at), SUM(at >= ?) FROM machine_port_calls"
+        " WHERE kind = 'a2a' AND counted = 1 AND agent_id = ? AND sender_id = ?",
+        (since, agent_id, sender_id),
+    ).fetchone()
+    times = [t for t in (run[0], call[0]) if t is not None]
+    return (max(times) if times else None), int(run[1] or 0) + int(call[1] or 0)
+
+
+def webhooks(
+    conn: sqlite3.Connection, agent_id: str, now: datetime
+) -> list[dict[str, Any]]:
+    """The ``webhook`` ports of the agent with their opt-in state and their
+    calls. A call that the opt-in, the method, the path or the rate refused
+    has no record, so it does not count."""
+    since = (now - WINDOW).isoformat()
+    decided = port_rows.opt_ins(conn, agent_id)
+    found = []
+    for port in port_rows.list_ports(conn, agent_id):
+        if port.mode != "webhook":
+            continue
+        last_at, count = conn.execute(
+            "SELECT MAX(at), SUM(at >= ?) FROM machine_port_calls"
+            " WHERE kind = 'webhook' AND agent_id = ? AND port = ?",
+            (since, agent_id, port.name),
+        ).fetchone()
+        found.append(
+            {
+                "name": port.name,
+                "title": port.title,
+                "methods": list(port.methods),
+                "path": port.path,
+                "state": port_rows.state_of(port, decided.get(port.name)),
+                "last_at": last_at,
+                "count_24h": int(count or 0),
+            }
+        )
+    return found
+
+
+async def peers(
+    db: Database, reader: AgentReader, agent: Agent, now: datetime
+) -> list[dict[str, Any]]:
+    """One row for each agent that ``peers.accept_from`` lists."""
+    since = (now - WINDOW).isoformat()
+    found = []
+    for sender_id in agent.definition.peers.accept_from:
+        sender = await reader.get(sender_id)
+        refusal = sender_refusal(sender)
+        if refusal is None and sender is not None:
+            refusal = link_refusal(sender, agent)
+        last_at, count = await db.run(
+            functools.partial(
+                _peer_wakes, agent_id=agent.id, sender_id=sender_id, since=since
+            )
+        )
+        found.append(
+            {
+                "agent_id": sender_id,
+                "name": None if sender is None else sender.name,
+                "kind": None if sender is None else sender.definition.kind,
+                "state": "ok" if refusal is None else refusal[0],
+                "last_at": last_at,
+                "count_24h": count,
+            }
+        )
+    return found
+
+
 class SubscriptionsApi:
     """The routes. ``parts`` gives the database and the agent reader, or
     ``None`` while the machine harness does not run. ``switch`` gives the
@@ -126,7 +223,7 @@ class SubscriptionsApi:
             web.put(f"{BASE}/{ITEM}/enabled", self._set_enabled),
         ]
 
-    async def _agent_id(self, request: web.Request) -> tuple[str, Database]:
+    async def _agent(self, request: web.Request) -> tuple[Agent, Database, AgentReader]:
         parts = self._parts()
         if parts is None:
             raise ApiError(
@@ -136,19 +233,30 @@ class SubscriptionsApi:
         agent = await reader.get(request.match_info["agent_id"])
         if agent is None or not MACHINE.owns(agent.definition):
             raise ApiError(404, "agent_not_found", "no machine agent with this ID")
-        return agent.id, db
+        return agent, db, reader
 
     async def _list(self, request: web.Request) -> web.Response:
-        agent_id, db = await self._agent_id(request)
+        agent, db, reader = await self._agent(request)
+        agent_id = agent.id
         now = self._clock()
         items = await db.run(lambda c: subscriptions(c, agent_id, now))
         due = await self._next_due(agent_id)
         for item in items:
             item["next_due_at"] = due.get(item["id"]) if item["enabled"] else None
-        return json_response({"items": items}, headers=HEADERS)
+        has_a2a = await db.run(
+            lambda c: port_rows.port_of(c, agent_id, "a2a") is not None
+        )
+        body = {
+            "items": items,
+            "peers": await peers(db, reader, agent, now),
+            "peer_delivery": "a2a" if has_a2a else "inbox",
+            "webhooks": await db.run(lambda c: webhooks(c, agent_id, now)),
+        }
+        return json_response(body, headers=HEADERS)
 
     async def _set_enabled(self, request: web.Request) -> web.Response:
-        agent_id, _ = await self._agent_id(request)
+        agent, _, _ = await self._agent(request)
+        agent_id = agent.id
         item_id = request.match_info["item_id"]
         try:
             body: Any = await request.json()
