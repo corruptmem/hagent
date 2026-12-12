@@ -35,6 +35,8 @@ function app() {
       versions: [],
       disk_used_bytes: 0,
       disk_cap_bytes: 1_000_000_000,
+      disk_kept_bytes: 0,
+      cap_full: false,
       broken_mounted: null,
     },
     [`${BASE}/pins`]: { agent_id: AGENT_ID, pins: [] },

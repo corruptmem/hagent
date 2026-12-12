@@ -11,9 +11,9 @@ definition-change version and the time of each agent save.
   change that the operator saves (not for the budget alone), on a schedule
   (an app task, not ``snapshots.schedule``: the cap rule of section 5.8
   applies before each save) and as the broken version before a revert.
-- Retention: the newest scheduled and agent versions stay; a
-  definition-change version and a broken version stay for a number of
-  days. Past the disk cap, the oldest scheduled version goes first, then
+- Retention: the newest scheduled, agent and definition-change versions
+  stay; a definition-change version and a broken version stay for a number
+  of days. Past the disk cap, the oldest scheduled version goes first, then
   the oldest agent version; the newest of each stays, and the cap removes
   nothing when the other versions fill it alone. The outer shell removes
   each version itself; Incus never expires one, and retention never
@@ -112,12 +112,18 @@ class VersionList:
     disk_used_bytes: int
     disk_cap_bytes: int
     mounted: str | None
+    # The disk use that the cap cannot remove (``Retention.kept``). When it
+    # fills the cap, no new version fits until the operator deletes versions
+    # (TASK-237).
+    disk_kept_bytes: int = 0
 
     def to_json(self) -> dict[str, Any]:
         return {
             "versions": [v.to_json() for v in self.versions],
             "disk_used_bytes": self.disk_used_bytes,
             "disk_cap_bytes": self.disk_cap_bytes,
+            "disk_kept_bytes": self.disk_kept_bytes,
+            "cap_full": self.disk_kept_bytes >= self.disk_cap_bytes,
             "broken_mounted": self.mounted,
         }
 
@@ -193,6 +199,10 @@ def retention_victims(
     that a save adds next: retention keeps room for it. ``mounted`` is the
     version at ``/mnt/broken``: retention never removes it.
 
+    The count rule keeps the newest scheduled, agent and definition-change
+    versions, and removes the oldest ones first. The age rule removes old
+    definition-change and broken versions.
+
     The cap removes the oldest scheduled versions first, then the oldest
     agent versions. It never removes the newest scheduled version or the
     newest agent version. When the versions that the cap cannot remove
@@ -203,6 +213,9 @@ def retention_victims(
     keep = {
         "schedule": config.versions_scheduled,
         "agent": config.versions_agent,
+        # The cap never removes a definition-change version: without this
+        # count, many changes fill the cap (TASK-237).
+        "definition_change": config.versions_definition,
     }
     newest: set[str] = set()
     for reason, count in keep.items():
@@ -216,12 +229,14 @@ def retention_victims(
         )
         if of_reason:
             newest.add(of_reason[-1].name)
+    counted = set(victims)
     victims.extend(
         s.name
         for s in ordered
         if s.reason in {"definition_change", "before_revert"}
         and now - s.time > days
         and s.name != mounted
+        and s.name not in counted
     )
     left = [s for s in ordered if s.name not in victims]
     used = sum(s.bytes for s in left)
@@ -401,6 +416,16 @@ class MachineVersions:
         snaps = await self._snaps(agent_id)
         records = await self._db.run(lambda c: _records(c, agent_id))
         mounted = await self._machines.mounted(agent_id)
+        # ``cap_full`` is about the saves of the agent and the schedule: a
+        # definition-change save can remove one more definition-change
+        # version, so it can fit when they do not (review N1).
+        plan = retention_victims(
+            snaps,
+            now=self._clock(),
+            config=self._config,
+            adding="agent",
+            mounted=mounted,
+        )
         versions = [
             Version(
                 id=s.name,
@@ -418,6 +443,7 @@ class MachineVersions:
             sum(s.bytes for s in snaps),
             self._config.version_cap_bytes,
             mounted,
+            plan.kept,
         )
 
     async def exclude(self, agent_id: str) -> list[str]:
@@ -483,7 +509,8 @@ class MachineVersions:
                     f" {plan.kept / gib:.1f} GiB of it are definition-change"
                     " versions, broken versions and the newest scheduled and"
                     " agent versions, which the cap does not remove. The"
-                    " operator can delete versions."
+                    " operator can delete versions, or lower"
+                    " versions_definition."
                 )
                 raise VersionError("too_large", msg)
             await self._apply(agent_id, plan, now)

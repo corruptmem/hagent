@@ -61,6 +61,9 @@ The System health page shows the Machine disks card with no problem. Add
 
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).
 
+Add `?fault=cap-full` for a machine agent whose kept versions fill the
+version disk cap: the `/versions` panel names the cause (TASK-237).
+
 Add `?turns=N` to the address of the page for a long transcript: the
 heating agent then has N generated turns on one page (TASK-162). Use it
 to measure the scroll of a long chat, for example `?turns=300`.

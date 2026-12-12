@@ -23,10 +23,12 @@ function at(list: HTMLElement[], i: number): HTMLElement {
   return found;
 }
 
-function versions(mounted: string | null): MachineVersions {
+function versions(mounted: string | null, capFull = false): MachineVersions {
   return {
     disk_used_bytes: 2_000_000_000,
     disk_cap_bytes: 10_000_000_000,
+    disk_kept_bytes: capFull ? 10_000_000_000 : 16384,
+    cap_full: capFull,
     broken_mounted: mounted,
     versions: [
       {
@@ -62,6 +64,7 @@ function machineApp(
       started: true,
     },
   },
+  capFull = false,
 ) {
   const agent = makeAgent();
   return fakeApi((call) => {
@@ -75,7 +78,7 @@ function machineApp(
         },
       };
     if (call.method === "GET" && path === `${BASE}/versions`)
-      return { status: 200, body: versions(mounted) };
+      return { status: 200, body: versions(mounted, capFull) };
     if (call.method === "POST" && path.endsWith("/revert")) return revertAnswer;
     if (call.method === "DELETE") return { status: 200, body: null };
     return undefined;
@@ -106,6 +109,23 @@ describe("the /versions panel (TASK-210.7, TASK-231.10)", () => {
         `${BASE}/versions/agent-20261209t120000z-aaaaaa/export`,
       ),
     );
+  });
+
+  it("names the cause when no new version fits (TASK-237)", async () => {
+    machineApp(null, undefined, true);
+    renderApp(PANEL);
+    expect(
+      (await screen.findByText(/^No new version fits/)).closest("p"),
+    ).toHaveTextContent(
+      "Cap full No new version fits: 10.0 GB are versions that the cap keeps. Delete definition-change or broken versions to make room.",
+    );
+  });
+
+  it("shows no cap line while a new version fits", async () => {
+    machineApp();
+    renderApp(PANEL);
+    await screen.findByRole("list", { name: "Machine versions" });
+    expect(screen.queryByText(/Cap full/)).toBeNull();
   });
 
   it("reverts with the broken version at /mnt/broken", async () => {

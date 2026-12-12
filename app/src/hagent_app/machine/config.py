@@ -94,6 +94,13 @@ class MachineConfig:
       the exclusive sizes of its versions (design-machine section 6).
     - ``versions_scheduled``, ``versions_agent``: the number of scheduled
       and agent versions that retention keeps.
+    - ``versions_definition``: the number of definition-change versions that
+      retention keeps (TASK-237). The cap never removes one, so without a
+      count, many changes in 30 days fill the cap, and each save then fails
+      with ``too_large``. The default 50 is far above legitimate use: an
+      operator saves a few definition changes on a busy day. 50 versions of
+      120 MiB use 5.9 GiB, so they leave room below the default cap of
+      10 GiB for the newest scheduled and agent versions.
     - ``version_days``: the days that a definition-change version and a
       broken version stay.
     - ``version_agent_saves``: the agent saves in one day (runaway limit).
@@ -133,6 +140,7 @@ class MachineConfig:
     version_cap_gib: int = 10
     versions_scheduled: int = 14
     versions_agent: int = 20
+    versions_definition: int = 50
     version_days: int = 30
     version_agent_saves: int = 60
     version_schedule_hours: int = 24
@@ -179,6 +187,7 @@ class MachineConfig:
             "version_cap_gib",
             "versions_scheduled",
             "versions_agent",
+            "versions_definition",
             "version_days",
             "version_agent_saves",
             "version_schedule_hours",
