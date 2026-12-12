@@ -103,6 +103,11 @@ _UPSTREAM = frozenset({"ha_error", "audit_failed", "tool_error"})
 # channel takes (design-machine 5.2). HA also takes ``types`` and ``units``;
 # the channel refuses them, so that the answer has the form of
 # ``ha.get_statistics`` of the code harness.
+# The total time of one paged statistics read. It stays under the wait of
+# the runner (``STATISTICS_TIMEOUT`` in ``hagent_runner/transport.py``, 75 s):
+# so the machine gets the error of the channel, not a timeout of its own, and
+# the channel does not work on for a caller that went away.
+STATISTICS_LIMIT = 60.0
 STATISTICS_KEYS = frozenset(
     {"id", "type", "statistic_ids", "start_time", "end_time", "period"}
 )
@@ -589,7 +594,15 @@ class HAGateway:
                 await self._denied(scoped, "ha.get_statistics", command, err)
                 raise HAFailure("scope_denied", err.message) from None
         await self._read(scoped, "ha.get_statistics", command)
-        raw = await self._command(command, paging.statistics)
+        try:
+            async with asyncio.timeout(STATISTICS_LIMIT):
+                raw = await self._command(command, paging.statistics)
+        except TimeoutError:
+            msg = (
+                f"the statistics read took more than {STATISTICS_LIMIT:g} s; "
+                "ask for a shorter time or for fewer IDs"
+            )
+            raise HAFailure("upstream_error", msg) from None
         if not isinstance(raw, Mapping):
             return {}
         asked = set(ids)

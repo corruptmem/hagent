@@ -7,6 +7,7 @@ outside the scope never reaches HA, on each path.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 from collections.abc import AsyncIterator
@@ -19,6 +20,7 @@ import aiohttp
 import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import Agent
+from hagent_app.ha import paging
 from hagent_app.ha.client import HAError
 from hagent_app.machine import ha_api, ha_routes
 from hagent_app.machine.channel import ChannelServer, ChannelServices
@@ -784,3 +786,116 @@ async def test_statistics_at_level_none_are_refused(env: Env) -> None:
     assert env.h.ha.commands_of(STATS) == []
     rows = [r for r in await env.audit() if r["tool"] == "ha.get_statistics"]
     assert [r["status"] for r in rows] == ["denied"]
+
+
+def _slow_statistics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[asyncio.Event, list[dict[str, Any]]]:
+    """A paged statistics read that waits for the returned event."""
+    go = asyncio.Event()
+    started: list[dict[str, Any]] = []
+
+    async def slow(_ha: Any, command: dict[str, Any], **_kw: Any) -> Any:
+        started.append(command)
+        await go.wait()
+        return {e: [{"mean": 2.0}] for e in command["statistic_ids"]}
+
+    monkeypatch.setattr(paging, "statistics", slow)
+    return go, started
+
+
+async def test_a_service_call_is_answered_during_a_slow_statistics_read(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Review finding 1 of TASK-241.3: a long read must not hold the other
+    # commands of the connection.
+    go, started = _slow_statistics(monkeypatch)
+    stats = {
+        "type": STATS,
+        "statistic_ids": ["light.kitchen"],
+        "start_time": "2026-12-09T00:00:00Z",
+    }
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        await ws.send_json({"id": 1, **stats})
+        await wait_until(lambda: len(started) == 1)
+        await ws.send_json(
+            {
+                "id": 2,
+                "type": "call_service",
+                "domain": "light",
+                "service": "turn_on",
+                "target": {"entity_id": "light.kitchen"},
+            }
+        )
+        first = await asyncio.wait_for(ws.receive_json(), WAIT_SECONDS)
+        assert first["id"] == 2
+        assert first["success"] is True
+        assert len(_service_calls(env)) == 1
+        # The cap of reads that run at the same time on one connection.
+        await ws.send_json({"id": 3, **stats})
+        await wait_until(lambda: len(started) == 2)
+        await ws.send_json({"id": 4, **stats})
+        refused = await _result(ws, 4)
+        assert refused["success"] is False
+        assert refused["error"]["code"] == "home_assistant_error"
+        assert "at the same time" in refused["error"]["message"]
+        go.set()
+        for msg_id in (1, 3):
+            done = await _result(ws, msg_id)
+            assert done["result"] == {"light.kitchen": [{"mean": 2.0}]}
+    assert len(started) == 2
+
+
+async def test_a_statistics_read_has_a_time_limit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _slow_statistics(monkeypatch)
+    monkeypatch.setattr(ha_api, "STATISTICS_LIMIT", 0.05)
+    [reply] = await _ws_commands(
+        env,
+        [
+            {
+                "type": STATS,
+                "statistic_ids": ["light.kitchen"],
+                "start_time": "2026-12-09T00:00:00Z",
+            }
+        ],
+    )
+    assert reply["success"] is False
+    assert reply["error"]["code"] == "home_assistant_error"
+    assert "took more than" in reply["error"]["message"]
+
+
+def test_the_statistics_limit_is_under_the_runner_wait() -> None:
+    # The runner waits STATISTICS_TIMEOUT for the answer. The channel must
+    # give up first, so that the machine gets the error of the channel.
+    source = (
+        Path(__file__).parents[2] / "machine-agent/src/hagent_runner/transport.py"
+    ).read_text()
+    tree = ast.parse(source)
+    [wait] = [
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and [getattr(t, "id", None) for t in node.targets] == ["STATISTICS_TIMEOUT"]
+        and isinstance(node.value, ast.Constant)
+    ]
+    assert isinstance(wait, float)
+    assert wait >= ha_api.STATISTICS_LIMIT + 10
+
+
+async def test_a_message_type_that_is_not_a_text_is_refused(env: Env) -> None:
+    # Review finding 4 of TASK-241.3: HA answers invalid_format, and the
+    # connection stays open.
+    *replies, states = await _ws_commands(
+        env, [{"type": ["x"]}, {"type": {"a": 1}}, {"type": "get_states"}]
+    )
+    for reply in replies:
+        assert reply["success"] is False
+        assert reply["error"]["code"] == "invalid_format"
+    assert states["success"] is True

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 18:34'
-updated_date: '2026-12-12 18:44'
+updated_date: '2026-12-12 18:56'
 labels:
   - machine
 dependencies: []
@@ -51,4 +51,10 @@ Build 2026-12-12 (branch machine-stats):
 - Docs: design-machine 5.2 (table row, rules, out-of-subset list), 20.5 (table and no_machine_equivalent list), 20.10 (no REST fallback).
 
 Follow-up: the runner waits up to 75 s (TIMEOUT of the REST reads) for the statistics command, not the 30 s of the socket. design-machine 20.10 names the HA WebSocket codes that the code sees for a refusal (only unauthorized becomes scope_denied).
+
+Review fixes 2026-12-12 (review-241.3 findings 1 to 4):
+- Finding 1: each statistics read of the channel WebSocket runs in a task of its own (ha_routes._Session._start_read). The other commands of the connection do not wait for it. At most 2 reads run at the same time on one connection (MAX_STATISTICS_READS); a third gets rate_limited. One paged read stops after 60 s (ha_api.STATISTICS_LIMIT) with upstream_error. The runner waits 75 s (transport.STATISTICS_TIMEOUT). An app test reads the runner value and checks that the app limit is at least 10 s lower. Test: a call_service sent during a slow statistics read gets its answer first.
+- Finding 2: the runner checks statistic_ids (list of 1 to 50 entity IDs, pattern of the code harness) and period (the five values; None and empty text are refused) before it sends a command. A bad argument gives invalid_arguments, not call_failed.
+- Finding 3: design-machine 20.10 names no_channel for a socket that closes or does not answer, and the argument check of the runner. 5.2 describes the task per read, the cap and the 60 s limit.
+- Finding 4: a message whose type is not a text gets invalid_format before the lookup. The connection stays open. Test added.
 <!-- SECTION:NOTES:END -->

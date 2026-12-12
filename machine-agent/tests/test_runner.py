@@ -21,13 +21,14 @@ import pytest
 
 from hagent_runner import config as config_module
 from hagent_runner import spec as spec_module
-from hagent_runner.channel import TIMEOUT, ChannelError
+from hagent_runner.channel import ChannelError
 from hagent_runner.child import Child, Job, StartError, plain_result, read_commit
 from hagent_runner.cron import Cron, CronError
 from hagent_runner.supervisor import plan
 from hagent_runner.transport import (
     MAX_ATTRIBUTE_BYTES,
     NO_EQUIVALENT,
+    STATISTICS_TIMEOUT,
     Options,
     Transport,
     history_rows,
@@ -214,8 +215,8 @@ def test_get_statistics_uses_the_websocket_command() -> None:
         }
     ]
     assert http.calls == []
-    # A paged read gets the timeout of the REST reads, not that of the socket.
-    assert ws.timeouts == [TIMEOUT]
+    # A paged read gets a longer wait than that of the socket.
+    assert ws.timeouts == [STATISTICS_TIMEOUT]
     # The default period is the default of the code harness.
     transport.call("ha.get_statistics", {"statistic_ids": ["sensor.x"], "start": "t"})
     assert ws.commands[-1]["period"] == "hour"
@@ -240,6 +241,33 @@ def test_get_statistics_errors(error: ChannelError, code: str) -> None:
     )
     assert reply["ok"] is False
     assert reply["error"]["code"] == code
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        # Review finding 2 of TASK-241.3: the argument rules of the code
+        # harness give invalid_arguments, not call_failed.
+        {"statistic_ids": [{"id": 1}]},
+        {"statistic_ids": ["sensor.a", 1]},
+        {"statistic_ids": ["sensor:energy"]},
+        {"statistic_ids": []},
+        {"statistic_ids": None},
+        {"statistic_ids": "sensor.x"},
+        {"statistic_ids": [f"sensor.s{i}" for i in range(51)]},
+        {"statistic_ids": ["sensor.x"], "period": None},
+        {"statistic_ids": ["sensor.x"], "period": ""},
+        {"statistic_ids": ["sensor.x"], "period": "year"},
+    ],
+)
+def test_get_statistics_refuses_bad_arguments(args: dict[str, Any]) -> None:
+    ws = StatsSocket({})
+    reply = active(Transport(FakeHttp(), ha_socket=lambda: ws)).call(
+        "ha.get_statistics", {"start": "t", **args}
+    )
+    assert reply["ok"] is False
+    assert reply["error"]["code"] == "invalid_arguments"
+    assert ws.commands == []
 
 
 def test_get_statistics_without_a_websocket() -> None:

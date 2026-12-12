@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -83,6 +83,13 @@ COMMANDS_PER_PAUSE = 100
 # past this loses its subscriptions: each gets a result message with
 # success false (section 4.2).
 MAX_QUEUED = 2000
+# The statistics reads of one connection that run at the same time. A paged
+# read can send up to 256 HA commands (``paging.MAX_PAGES``). So each read
+# runs in a task of its own, and the other commands of the connection do not
+# wait for it: HA also answers by ``id``, in any order. Each read can hold
+# ``paging.INLINE_TOTAL`` bytes, so the count stays small.
+MAX_STATISTICS_READS = 2
+STATISTICS = "recorder/statistics_during_period"
 # The start of a history or logbook read with no time, the same as HA.
 DEFAULT_PERIOD = timedelta(days=1)
 _NO_RETRY = frozenset({"scope_denied", "not_supported", "too_large"})
@@ -302,6 +309,8 @@ class _Session:
         self._refusals: set[asyncio.Task[None]] = set()
         # The task that ends the subscriptions after a queue overflow.
         self._overflow: asyncio.Task[None] | None = None
+        # The statistics reads that run (MAX_STATISTICS_READS).
+        self._reads: set[asyncio.Task[None]] = set()
 
     async def send(self, message: Mapping[str, Any]) -> None:
         async with self._send_lock:
@@ -358,6 +367,7 @@ class _Session:
             with contextlib.suppress(Exception):
                 await sub.unsubscribe()
         self._subs.clear()
+        await gather_quietly(*self._reads)
         if self._overflow is not None:
             await gather_quietly(self._overflow)
         await gather_quietly(*self._refusals)
@@ -377,6 +387,10 @@ class _Session:
     async def _handle(self, message: dict[str, Any]) -> None:
         msg_id = message.get("id")
         kind = message.get("type")
+        if not isinstance(kind, str):
+            # HA answers invalid_format for a message with no text type.
+            await self._error(msg_id, "bad_request", "type must be a text")
+            return
         if kind == "ping":
             await self.send({"id": msg_id, "type": "pong"})
             return
@@ -387,17 +401,16 @@ class _Session:
         agent_id = self._agent_id
         try:
             gateway.count(agent_id)
-            reads: dict[Any, Callable[[], Awaitable[Any]]] = {
+            reads: dict[str, Callable[[], Awaitable[Any]]] = {
                 "get_config": gateway.config,
                 "get_states": lambda: gateway.states(agent_id),
                 "get_services": lambda: gateway.services(agent_id),
-                "recorder/statistics_during_period": lambda: gateway.statistics(
-                    agent_id, message
-                ),
             }
             read = reads.get(kind)
             if read is not None:
                 await self._result(msg_id, await read())
+            elif kind == STATISTICS:
+                self._start_read(msg_id, gateway.statistics(agent_id, message))
             elif kind == "call_service":
                 await self._call_service(msg_id, message)
             elif kind == "subscribe_events":
@@ -417,6 +430,37 @@ class _Session:
                 await self._error(msg_id, "not_supported", f"Unknown command: {kind}")
         except HAFailure as err:
             await self._error(msg_id, err.code, err.message)
+
+    def _start_read(self, msg_id: Any, read: Coroutine[Any, Any, Any]) -> None:
+        """Run a long read in a task of its own (MAX_STATISTICS_READS)."""
+        if len(self._reads) >= MAX_STATISTICS_READS:
+            read.close()
+            msg = (
+                f"more than {MAX_STATISTICS_READS} statistics reads at the same"
+                " time on one connection"
+            )
+            raise HAFailure("rate_limited", msg)
+        task = asyncio.create_task(self._run_read(msg_id, read))
+        self._reads.add(task)
+        task.add_done_callback(self._reads.discard)
+
+    async def _run_read(self, msg_id: Any, read: Coroutine[Any, Any, Any]) -> None:
+        reply: dict[str, Any]
+        try:
+            reply = {
+                "id": msg_id,
+                "type": "result",
+                "success": True,
+                "result": await read,
+            }
+        except HAFailure as err:
+            reply = _error_result(msg_id, err.code, err.message)
+        except Exception:
+            _LOG.exception("machine HA: a read of agent %s failed", self._agent_id)
+            reply = _error_result(msg_id, "upstream_error", "the read failed")
+        # The connection can be closed now: the machine went away.
+        with contextlib.suppress(Exception):
+            await self.send(reply)
 
     async def _call_service(self, msg_id: Any, message: Mapping[str, Any]) -> None:
         data = message.get("service_data")

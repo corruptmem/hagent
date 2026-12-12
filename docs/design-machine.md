@@ -953,6 +953,17 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
     records the refusal.
   - The answer holds only the asked IDs. The app reads HA in pages, with
     the limit of the history (`too_large` above it).
+  - A paged read can send up to 256 HA commands. So each statistics read
+    runs in a task of its own. The other commands of the connection do not
+    wait for it, and their results can come first. HA also answers by
+    `id`, in any order. At most 2 statistics reads run at the same time on
+    one connection. The channel refuses a third with `rate_limited`
+    (`home_assistant_error`).
+  - One read stops after 60 s with `upstream_error`
+    (`home_assistant_error`). The runner waits 75 s, so the code gets the
+    error of the channel. A test of the app checks the two values.
+- A message whose `type` is not a text gets `invalid_format`, as in HA.
+  The connection stays open.
 - An HA failure in a subscribe command (for example while HA reconnects)
   is a result message with `success: false` and the code
   `home_assistant_error`. The connection stays open.
@@ -6159,8 +6170,14 @@ Fields with no machine equivalent:
 - `ha.get_statistics` needs the HA WebSocket of the channel. A service call
   can use REST when the WebSocket fails. HA has no REST path for
   statistics, so `ha.get_statistics` cannot. When the WebSocket does not
-  connect, the call fails with `ha_unavailable`. The call waits up to 75 s,
-  as a REST read does.
+  connect, the call fails with `ha_unavailable`. When the WebSocket closes
+  during the call, or does not answer in 75 s, the call fails with
+  `no_channel`. The channel stops its read after 60 s (section 5.2), so a
+  slow read gives `home_assistant_error` before the 75 s.
+- The runner checks the arguments of `ha.get_statistics` with the rules of
+  the code harness before it sends a command: 1 to 50 entity IDs, and a
+  `period` of the five values. A bad argument gives `invalid_arguments`.
+  An explicit `period` of `None` or `""` is a bad argument, not `hour`.
 - A refusal of `ha.get_statistics` on the WebSocket has the HA code of
   section 4.2. The runner gives `unauthorized` back as `scope_denied`. The
   other codes stay HA codes: `too_large` and `bad_request` arrive as

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 import threading
 import types
@@ -50,7 +51,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
-from hagent_runner.channel import TIMEOUT, ChannelError, Http
+from hagent_runner.channel import ChannelError, Http
 
 _LOG = logging.getLogger(__name__)
 
@@ -67,6 +68,16 @@ STATE_TIMES = ("last_changed", "last_updated", "last_reported")
 # service data.
 TARGET_KEYS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
 _REMOVED = {"operator.ask", "operator.request_call"}
+# The wait for a statistics read. A paged read takes longer than a service
+# call, so not the 30 s of the socket. The channel stops its read after 60 s
+# (``STATISTICS_LIMIT`` of ``hagent_app.machine.ha_api``): so the code gets the
+# error of the channel. A test of the app checks the two values.
+STATISTICS_TIMEOUT = 75.0
+# The argument rules of ha.get_statistics in the code harness.
+STATISTICS_PERIODS = ("5minute", "hour", "day", "week", "month")
+MAX_STATISTIC_IDS = 50
+_ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+_MAX_ENTITY_ID = 255
 # The HA WebSocket code of a scope refusal of the channel, and the hagent
 # code of the code harness (design-machine 4.2).
 _WS_CODES = {"unauthorized": "scope_denied"}
@@ -212,6 +223,28 @@ def history_rows(answer: Any) -> dict[str, list[dict[str, Any]]]:
     return found
 
 
+def _statistic_ids(value: Any) -> list[str]:
+    """The statistic IDs of ha.get_statistics, sorted and unique. The rules
+    of the code harness: 1 to 50 entity IDs (an external statistic ID has a
+    colon and fails)."""
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_STATISTIC_IDS:
+        raise ToolError(
+            "invalid_arguments",
+            f"statistic_ids must be a list of 1 to {MAX_STATISTIC_IDS} entity IDs",
+        )
+    for item in value:
+        if (
+            not isinstance(item, str)
+            or len(item) > _MAX_ENTITY_ID
+            or not _ENTITY_ID.fullmatch(item)
+        ):
+            raise ToolError(
+                "invalid_arguments",
+                f"statistic_ids: {str(item)[:80]!r} is not an entity ID",
+            )
+    return sorted(set(value))
+
+
 class Transport:
     """The ``_hagent_channel`` of one repository.
 
@@ -338,12 +371,18 @@ class Transport:
         scope, as the code harness does."""
         if args.get("output_file") is not None:
             raise no_equivalent("ha.get_statistics", "output_file")
-        ids = sorted(set(args.get("statistic_ids") or []))
+        ids = _statistic_ids(args.get("statistic_ids"))
+        period = args.get("period", "hour")
+        if period not in STATISTICS_PERIODS:
+            raise ToolError(
+                "invalid_arguments",
+                f"period must be one of {', '.join(STATISTICS_PERIODS)}",
+            )
         message: dict[str, Any] = {
             "type": "recorder/statistics_during_period",
             "statistic_ids": ids,
             "start_time": str(args["start"]),
-            "period": str(args.get("period") or "hour"),
+            "period": period,
         }
         if args.get("end") is not None:
             message["end_time"] = str(args["end"])
@@ -355,9 +394,7 @@ class Transport:
                 "does not connect",
             )
         try:
-            # A paged read can take longer than a service call: the timeout
-            # of the REST reads (history), not the 30 s of the socket.
-            answer = caller.command(message, timeout=TIMEOUT)
+            answer = caller.command(message, timeout=STATISTICS_TIMEOUT)
         except ChannelError as err:
             if err.code == "unknown_command":
                 # An app before TASK-241.3 has no statistics command.
