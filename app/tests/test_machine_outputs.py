@@ -204,7 +204,10 @@ async def test_a_value_reaches_the_link(env: Env) -> None:
     ]
     (link,) = await env.outputs.link_outputs(agent.id)
     assert (link["value"], link["attributes"]) == ("heat", {"why": "cold"})
-    assert link["context_id"]
+    # Review M1: the answer gives the context ID of the state change, so the
+    # runner can mark the change as its own write.
+    assert body["context_id"]
+    assert link["context_id"] == body["context_id"]
     # The same value and attributes: a confirmation, with no event.
     env.published.clear()
     status, body, _ = await env.call(
@@ -287,9 +290,119 @@ async def test_the_value_rate_bound(env: Env) -> None:
         agent, "POST", "/outputs/power/value", {"value": 4}
     )
     assert (status, _error(body)) == (429, "rate_limited")
-    assert headers["retry-after"] == "60"
+    assert 1 <= int(headers["retry-after"]) <= 60
     (link,) = await env.outputs.link_outputs(agent.id)
     assert link["value"] == 3
+
+
+async def test_retry_after_is_the_real_wait(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N1: ``retry_after`` is the wait until the oldest change leaves
+    the window of 60 s, not always 60."""
+    now = [1000.0]
+    monkeypatch.setattr(env.outputs, "_clock", lambda: now[0])
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/power", POWER)
+    for value in (1, 2, 3):
+        await env.call(agent, "POST", "/outputs/power/value", {"value": value})
+        now[0] += 10.0
+    # The first change leaves the window at 1060; the time is now 1030.
+    status, body, headers = await env.call(
+        agent, "POST", "/outputs/power/value", {"value": 4}
+    )
+    assert (status, _error(body)) == (429, "rate_limited")
+    assert body["error"]["retry_after"] == 30
+    assert headers["retry-after"] == "30"
+
+
+# ------------------------------------------------------- many values (L1)
+
+
+async def test_many_values_in_one_write(env: Env) -> None:
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/mode", MODE)
+    await env.call(agent, "PUT", "/outputs/power", POWER)
+    await env.call(agent, "POST", "/outputs/power/value", {"value": 2})
+    env.published.clear()
+    status, body, _ = await env.call(
+        agent,
+        "POST",
+        "/outputs/values",
+        {"values": {"mode": "heat", "power": 2}, "attributes": {"mode": {"why": "x"}}},
+    )
+    assert status == 200
+    assert (body["changed"], body["confirmed"]) == (["mode"], ["power"])
+    assert body["value_at"]
+    assert body["context_id"]
+    links = {o["key"]: o for o in await env.outputs.link_outputs(agent.id)}
+    assert (links["mode"]["value"], links["mode"]["attributes"]) == (
+        "heat",
+        {"why": "x"},
+    )
+    assert links["mode"]["context_id"] == body["context_id"]
+    assert [(e.topic, e.action) for e in env.published] == [("outputs", "value")]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"mode": "heat", "power": "high"},
+        {"mode": "heat", "missing": 1},
+        {"mode": "heat", "power": float("inf")},
+    ],
+)
+async def test_many_values_with_a_bad_value_store_nothing(
+    env: Env, values: dict[str, Any]
+) -> None:
+    """Review L1: as ``output.set``, one bad value or an unknown key stores
+    no value at all."""
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/mode", MODE)
+    await env.call(agent, "PUT", "/outputs/power", POWER)
+    env.published.clear()
+    status, found, _ = await env.call(
+        agent, "POST", "/outputs/values", {"values": values}
+    )
+    assert status in {400, 404}
+    assert _error(found) in {"bad_request", "not_found"}
+    assert all(o["value_at"] is None for o in await env.outputs.link_outputs(agent.id))
+    assert env.published == []
+
+
+async def test_many_values_past_the_rate_bound_store_nothing(env: Env) -> None:
+    agent = await env.agent()
+    for key in ("a", "b", "c", "d"):
+        await env.call(agent, "PUT", f"/outputs/{key}", POWER)
+    status, found, _ = await env.call(
+        agent, "POST", "/outputs/values", {"values": {"a": 1, "b": 1, "c": 1, "d": 1}}
+    )
+    assert (status, _error(found)) == (429, "rate_limited")
+    assert all(o["value_at"] is None for o in await env.outputs.link_outputs(agent.id))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"values": {}},
+        {"values": [1]},
+        {"value": 1},
+        {"values": {"mode": "heat"}, "extra": 1},
+        {"values": {"Bad Key": 1}},
+        {"values": {"mode": "heat"}, "attributes": [1]},
+        {"values": {"mode": "heat"}, "attributes": {"mode": [1]}},
+        {"values": {"mode": "heat"}, "attributes": {"power": {"a": 1}}},
+        {"values": {"mode": "heat"}, "attributes": {"mode": {"a": {"b": 1}}}},
+        {"values": {"mode": "heat"}, "attributes": {"mode": {"a": "x" * 3000}}},
+    ],
+)
+async def test_a_bad_many_values_body_is_a_bad_request(env: Env, body: Any) -> None:
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/mode", MODE)
+    await env.call(agent, "PUT", "/outputs/power", POWER)
+    status, found, _ = await env.call(agent, "POST", "/outputs/values", body)
+    assert (status, _error(found)) == (400, "bad_request")
+    assert all(o["value_at"] is None for o in await env.outputs.link_outputs(agent.id))
 
 
 # -------------------------------------------------------------- the limits
@@ -386,6 +499,10 @@ async def test_an_agent_never_reaches_the_outputs_of_another(env: Env) -> None:
         other, "POST", "/outputs/power/value", {"value": 9}
     )
     assert (status, _error(body)) == (404, "not_found")
+    status, body, _ = await env.call(
+        other, "POST", "/outputs/values", {"values": {"power": 9}}
+    )
+    assert (status, _error(body)) == (404, "not_found")
     status, body, _ = await env.call(other, "DELETE", "/outputs/power")
     assert (status, _error(body)) == (404, "not_found")
     status, body, _ = await env.call(other, "DELETE", "/outputs/devices/boiler")
@@ -402,7 +519,7 @@ async def test_an_agent_never_reaches_the_outputs_of_another(env: Env) -> None:
         other, "PUT", "/outputs/power", {**POWER, "name": "X"}
     )
     assert status == 201
-    await env.call(other, "POST", "/outputs/power/value", {"value": 9})
+    await env.call(other, "POST", "/outputs/values", {"values": {"power": 9}})
     assert await env.outputs.link_outputs(owner.id) == before
     assert len(await env.outputs.link_devices(owner.id)) == 1
     (mine,) = await env.outputs.link_outputs(other.id)

@@ -151,6 +151,16 @@ class _Handler(BaseHTTPRequestHandler):
             )
         elif path.startswith("/ha/api/services/"):
             self._answer(200, [])
+        elif path == "/outputs/values":
+            self._answer(
+                200,
+                {
+                    "changed": list(body["values"]),
+                    "confirmed": [],
+                    "value_at": "2026-12-12T10:00:00Z",
+                    "context_id": "ctx-out",
+                },
+            )
         elif path.startswith("/outputs/") and path.endswith("/value"):
             self._answer(200, {"changed": True, "value_at": "2026-12-12T10:00:00Z"})
         elif path.startswith("/outputs/") and method == "PUT":
@@ -249,9 +259,11 @@ def _side_by_side(tmp_path: Path, socket_path: Path) -> None:
     services = [(p, b) for m, p, b in calls if p.startswith("/ha/api/services/")]
     # Repository a has the testing switch: its call never reaches HA.
     assert services == [("/ha/api/services/switch/turn_on", {"entity_id": "switch.b"})]
+    # A result writes its outputs in one call (review L1).
+    many = [b for m, p, b in calls if p == "/outputs/values"]
+    assert {"values": {"a_mode": "heat"}} in many
+    assert {"values": {"b_mode": "cool"}} in many
     values = {p: b for m, p, b in calls if p.endswith("/value")}
-    assert values["/outputs/a_mode/value"] == {"value": "heat"}
-    assert values["/outputs/b_mode/value"] == {"value": "cool"}
     recorded = values["/outputs/a_service_calls/value"]
     assert recorded["value"] == "switch.turn_on switch.a"
     assert json.loads(recorded["attributes"]["target"]) == {"entity_id": "switch.a"}

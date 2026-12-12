@@ -111,8 +111,10 @@ class Options:
 
 @dataclass(slots=True)
 class OwnContexts:
-    """The HA context IDs of the service calls of this repository. An event
-    trigger marks a state change with one of them as ``own``."""
+    """The HA context IDs of the service calls and the output writes of this
+    repository. An event trigger marks a state change with one of them as
+    ``own``. Each repository has its own set: a write of another repository
+    in the same machine is ``external``, as for two agents in the app."""
 
     limit: int = 1000
     ids: dict[str, None] = field(default_factory=dict)
@@ -493,6 +495,8 @@ class Transport:
         with self._lock:
             self._seq += 1
             seq = self._seq
+        # The context ID of the output write, if it passes. A failed write
+        # changes nothing in HA, so a random ID matches no state change.
         context_id = uuid.uuid4().hex
         entry = {
             "at": _now(),
@@ -513,11 +517,15 @@ class Transport:
         value, attributes = recorded_value(entry)
         key = self.output_key(self.options.testing_output)
         try:
-            self.http.request(
+            answer = self.http.request(
                 "POST",
                 f"/outputs/{quote(key, safe='')}/value",
                 {"value": value, "attributes": attributes},
             )
+            written = answer.get("context_id") if isinstance(answer, dict) else None
+            if isinstance(written, str):
+                self.own.add(written)
+                context_id = written
         except ChannelError as err:
             # A live call would not fail here (for example on the rate limit
             # of the outputs), so the code must not see this error. The
@@ -535,8 +543,9 @@ class Transport:
     def set_outputs(
         self, values: Mapping[str, Any], attributes: Mapping[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Write output values with the output prefix. Return the result of
-        ``output.set``: the changed and the confirmed keys."""
+        """Write output values with the output prefix, in one transaction
+        (``POST /outputs/values``): one bad value stores nothing. Return the
+        result of ``output.set``: the changed and the confirmed keys."""
         attributes = attributes or {}
         unknown = sorted(set(attributes) - set(values))
         if unknown:
@@ -544,20 +553,24 @@ class Transport:
                 "invalid_arguments",
                 f"attributes names keys that values does not set: {', '.join(unknown)}",
             )
-        changed: list[str] = []
-        confirmed: list[str] = []
-        at = _now()
-        for key, value in values.items():
-            body: dict[str, Any] = {"value": value}
-            if key in attributes:
-                body["attributes"] = attributes[key]
-            answer = self.http.request(
-                "POST", f"/outputs/{quote(self.output_key(key), safe='')}/value", body
-            )
-            answer = answer if isinstance(answer, dict) else {}
-            (changed if answer.get("changed", True) else confirmed).append(key)
-            at = str(answer.get("value_at") or at)
-        return {"changed": changed, "confirmed": confirmed, "at": at}
+        if not values:
+            return {"changed": [], "confirmed": [], "at": _now()}
+        names = {self.output_key(key): key for key in values}
+        body: dict[str, Any] = {
+            "values": {self.output_key(k): v for k, v in values.items()}
+        }
+        if attributes:
+            body["attributes"] = {self.output_key(k): v for k, v in attributes.items()}
+        answer = self.http.request("POST", "/outputs/values", body)
+        answer = answer if isinstance(answer, dict) else {}
+        context_id = answer.get("context_id")
+        if isinstance(context_id, str):
+            self.own.add(context_id)
+        return {
+            "changed": [names.get(k, k) for k in answer.get("changed") or []],
+            "confirmed": [names.get(k, k) for k in answer.get("confirmed") or []],
+            "at": str(answer.get("value_at") or _now()),
+        }
 
     # ------------------------------------------------------------ pins
 

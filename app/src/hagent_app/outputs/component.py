@@ -690,6 +690,7 @@ class OutputsComponent:
                 f"you can change at most {self._max_changes} output values in "
                 f"{self._window:g} s; try again in {wait:.0f} s, and write a "
                 "value only when it changes",
+                retry_after=wait,
             )
 
     def _count(self, agent_id: str, count: int, now: float) -> None:

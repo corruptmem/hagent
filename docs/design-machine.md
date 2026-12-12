@@ -1007,7 +1007,8 @@ new value to HA (`docs/link.md`, "Managed outputs").
 | `GET /outputs` | none | `{"outputs": [<output>], "devices": [<device>]}` |
 | `PUT /outputs/<key>` | the output spec: `name`, `platform`, `unit`, `device_class`, `state_class`, `options`, `icon`, `device` | `201` or `200` with `<output>` |
 | `DELETE /outputs/<key>` | none | `204` |
-| `POST /outputs/<key>/value` | `{"value": <value>, "attributes": {...}}` | `200` with `{"changed": true or false, "value_at": "<time>"}` |
+| `POST /outputs/<key>/value` | `{"value": <value>, "attributes": {...}}` | `200` with `{"changed": true or false, "value_at": "<time>", "context_id": "<id>"}` |
+| `POST /outputs/values` | `{"values": {"<key>": <value>}, "attributes": {"<key>": {...}}}` | `200` with `{"changed": ["<key>"], "confirmed": ["<key>"], "value_at": "<time>", "context_id": "<id>"}` |
 | `PUT /outputs/devices/<key>` | the device spec: `name`, `suggested_area`, `model` | `201` or `200` with `<device>` |
 | `DELETE /outputs/devices/<key>` | none | `204`, or `device_in_use` |
 
@@ -1024,6 +1025,15 @@ new value to HA (`docs/link.md`, "Managed outputs").
 - `changed` is `false` for a confirmation: the same value and the same
   attributes. A confirmation does not count against the bound of 120
   changes. `value_at` is the time of this write, also for a confirmation.
+- `POST /outputs/values` writes the values of many outputs in one
+  transaction, as `output.set` of the code harness does. When one key,
+  one value or the rate bound fails, the write stores nothing. Each key of
+  `attributes` needs a value in `values`. `changed` and `confirmed` list
+  the keys.
+- `context_id` is the HA context ID of the write. The state change of each
+  changed output carries it. A confirmation sends nothing to HA. The
+  runner of a code agent adds the ID to the own writes of the repository
+  that wrote it (section 20.3).
 
 The errors are the codes of the output tools, in the shape of section 4:
 
@@ -1031,7 +1041,7 @@ The errors are the codes of the output tools, in the shape of section 4:
 |---|---|
 | `bad_request` | A key, a spec, a value or attributes do not pass the check. A spec names a device that the agent does not have. A `PUT` changes `key` or `platform`. The guardrails refuse a new output: `guardrails.max_outputs`, or the outputs allowlist (`guardrails.output_keys`, `guardrails.output_platforms`). The agent has 50 devices. The message names the limit. |
 | `not_found` | The agent has no output or no device with this key. |
-| `rate_limited` | The write passes the bound of 120 value changes in 60 s. It stores nothing. `retry_after` is 60. |
+| `rate_limited` | The write passes the bound of 120 value changes in 60 s. It stores nothing. `retry_after` is the wait in whole seconds until the oldest change leaves the window (at least 1). It is 60 when the store gives no wait. |
 | `outputs_too_large` | The change makes the outputs list of the link larger than 1 MiB. |
 | `device_in_use` | An output still names the device. Move or delete the outputs first. |
 
@@ -5921,6 +5931,12 @@ So the child runs the triggers of `agent.toml` itself:
   drops it, as in the app. HA sends the state change before the answer of
   the call. So the child decides `own` at the end of the debounce, not when
   the change arrives. A delivery with only own changes does not run.
+- An output write (`output.set`, the outputs of a result and the record
+  value of the testing switch) is an own write too. The answer of the
+  channel holds `context_id` (section 5.3), and the child adds it to the
+  own writes. Each repository keeps its own set. So a write of the other
+  repository in the same machine is `external`, as a write of another agent
+  is in the app.
 - A service call on REST (when the WebSocket fails) has no context ID. So
   its state change is not `own`, and an event trigger can fire on it. The
   child logs a warning for each such call of a repository with event
@@ -5986,7 +6002,7 @@ policy.
 | `ha.get_statistics` | `recorder/statistics_during_period` on `/ha/api/websocket` (section 5.2, TASK-241.3) | The shape of the code harness: the HA rows for each asked ID. A refusal of the scope gives `scope_denied`. |
 | `ha.find_entities` | `GET /ha/api/states` | Entities of the read scope that match `query` (entity ID and friendly name) and `domain`. |
 | `ha.call_service` | `call_service` on `/ha/api/websocket`; `POST /ha/api/services/<domain>/<service>` when the WebSocket fails | `{"context_id", "response"}`. `context_id` is `null` on REST. |
-| `output.set` | `POST /outputs/<prefix><key>/value` for each key | `{"changed", "confirmed", "at"}` with the keys of the repository. |
+| `output.set` | one `POST /outputs/values` with all keys, with the prefix | `{"changed", "confirmed", "at"}` with the keys of the repository. One transaction: a bad value stores nothing. |
 | `self.pin` | `POST /messages` with `pin`, or `POST /messages/<id>/pin`; then `GET /pins` | `{"pin_id", "message_id", "title"}`. `pin_id` is the ID of the pin from `GET /pins`, `title` has the mark of the repository. |
 | `self.unpin` | `GET /pins`, then `DELETE /pins/<id>` | `{"pin_id", "unpinned": true}`. A pin without the mark of the repository gives `not_found`. |
 | `self.list_pins` | `GET /pins` | `{"pins": [...]}`: only the pins with the mark of the repository. |
@@ -6034,8 +6050,11 @@ TASK-241.
 - The child also writes each call to
   `/var/lib/hagent-runner/<repo>/service_calls.jsonl`, in full. A call with
   `return_response` has `return_response: true` there.
-- The call returns the result of a recorded call of the code harness: a new
-  `context_id` and `response: null`.
+- The call returns the result of a recorded call of the code harness:
+  `context_id` and `response: null`. `context_id` is the context ID of the
+  record value write. So the state change of the testing output is an own
+  write. When the channel refuses the record value, `context_id` is a new
+  random ID.
 - A service with a response can also change HA (for example a script, or a
   response-only service that changes a lock). The dry run of the code
   harness records each call that is not on its read allowlist
@@ -6181,7 +6200,8 @@ Fields with no machine equivalent:
   machine. The relative path works.
 - A later task can add a channel path for triggers of the app. Then the
   subscriptions panel and the merge rules of the app apply.
-- `origin` of a change is `agent` only for a write of the same repository.
+- `origin` of a change is `agent` only for a write of the same repository:
+  a service call on the WebSocket or an output write.
   The app gives `agent` for a write of each hagent agent, and `own` only for
   the same agent. In the machine, a write of the other repository, of the
   default agent or of another hagent agent is `external`. A full fix needs

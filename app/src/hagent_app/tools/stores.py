@@ -35,12 +35,17 @@ class StoreError(Exception):
     """A store refused a call, for example on a version conflict.
 
     The executor returns ``code`` to the model as the ``error_code``.
+    ``retry_after`` is the wait in seconds before a retry can pass, if the
+    store knows it (for example for ``rate_limited``).
     """
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(
+        self, code: str, message: str, *, retry_after: float | None = None
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.retry_after = retry_after
 
 
 class EntitySearch(Protocol):

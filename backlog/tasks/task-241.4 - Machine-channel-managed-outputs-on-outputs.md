@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 18:40'
-updated_date: '2026-12-12 18:51'
+updated_date: '2026-12-12 19:04'
 labels:
   - machine
 dependencies: []
@@ -54,4 +54,11 @@ Added test_link.py::test_a_machine_agent_value_reaches_the_snapshot: a PUT and a
 Added value tests: a list, an object, a long text, NaN, inf and a text for a number store nothing.
 The default agent instructions may now name /outputs: test_machine_channel_index no longer refuses it.
 Own writes: the machine path has no own-write tracker. The route makes an HA context ID for each write, but no tracker knows it. A machine agent that subscribes to its own output entity sees its own write as a state change.
+
+Review fixes 2 (M1, L1, N1):
+M1: POST /outputs/<key>/value and POST /outputs/values answer with context_id, the HA context ID of the write. The runner adds it to the own writes of the repository that wrote it (Transport.own, one set per child). A second repository in the same machine sees the change as external. _record of the testing switch returns the context ID of its record write; after a refused write it returns a random ID. Sections 5.3, 20.3, 20.5, 20.6 and 20.10 say so.
+L1: added POST /outputs/values ({values, attributes}). It maps to one set_values call: one bad value, an unknown key or rate_limited stores nothing. The runner uses it for output.set and for the outputs of a result. The one-key route stays (the testing record uses it).
+L2: kept bad_request for limit_reached and not_allowed.
+N1: StoreError has an optional retry_after. The rate check sets the real wait. The route gives it in whole seconds (at least 1), or 60 when the store gives none.
+Tests: test_machine_outputs.py (context_id, many values, bad many-values bodies, rate bound, real retry_after, scope), test_runner.py (one write for output.set, key mapping, own write per repository, record context ID), test_machine_runner.py.
 <!-- SECTION:NOTES:END -->

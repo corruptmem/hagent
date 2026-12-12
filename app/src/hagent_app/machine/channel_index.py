@@ -44,6 +44,10 @@ TEXTS: Mapping[str, str] = {
     "POST /outputs/<key>/value": (
         "Publish a value: {value, attributes}. At most 120 changes in 60 s."
     ),
+    "POST /outputs/values": (
+        "Publish many values in one write: {values, attributes}. A bad value"
+        " stores nothing."
+    ),
     "PUT /outputs/devices/<key>": (
         "Make or change a device: {name, suggested_area, model}."
     ),

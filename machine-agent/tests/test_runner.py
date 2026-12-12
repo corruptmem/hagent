@@ -37,6 +37,7 @@ from hagent_runner.transport import (
 from hagent_runner.triggers import (
     Change,
     EventTriggers,
+    context_of,
     event_payload,
     next_due,
     schedule_payload,
@@ -58,6 +59,7 @@ class FakeHttp:
 
     routes: dict[str, Any] = field(default_factory=dict)
     calls: list[tuple[str, str, Any, Any]] = field(default_factory=list)
+    writes: int = 0
 
     def request(
         self,
@@ -70,8 +72,21 @@ class FakeHttp:
         self.calls.append((method, path, body, query))
         answer = self.routes.get(f"{method} {path}")
         if answer is None:
+            if method == "POST" and path == "/outputs/values":
+                self.writes += 1
+                return {
+                    "changed": list(body["values"]),
+                    "confirmed": [],
+                    "value_at": "2026-12-12T10:00:00+00:00",
+                    "context_id": f"out-{self.writes}",
+                }
             if method == "POST" and path.startswith("/outputs/"):
-                return {"changed": True, "value_at": "2026-12-12T10:00:00+00:00"}
+                self.writes += 1
+                return {
+                    "changed": True,
+                    "value_at": "2026-12-12T10:00:00+00:00",
+                    "context_id": f"out-{self.writes}",
+                }
             if method == "PUT":
                 return {}
             raise ChannelError("not_found", f"{method} {path}", 404)
@@ -347,7 +362,11 @@ def test_testing_switch_sends_no_service_call(tmp_path: Path) -> None:
         )
         assert reply["ok"] is True
         assert reply["data"]["response"] is None
-        assert len(reply["data"]["context_id"]) == 32
+    # Review M1: the call returns the context ID of the record write, and
+    # the state change of the testing output is an own write.
+    assert reply["data"]["context_id"] == "out-2"
+    assert "out-1" in transport.own
+    assert "out-2" in transport.own
     assert socket.commands == []
     assert not any("/ha/api/services" in p for p in http.paths("POST"))
     writes = [c for c in http.calls if c[1] == "/outputs/new_service_calls/value"]
@@ -410,12 +429,92 @@ def test_output_set_uses_the_prefix() -> None:
         {"values": {"mode": "on", "level": 3}, "attributes": {"mode": {"why": "x"}}},
     )
     assert reply["data"]["changed"] == ["mode", "level"]
-    assert http.calls[0][:3] == (
-        "POST",
-        "/outputs/new_mode/value",
-        {"value": "on", "attributes": {"why": "x"}},
+    # Review L1: one write for all keys, so one bad value stores nothing.
+    assert http.calls == [
+        (
+            "POST",
+            "/outputs/values",
+            {
+                "values": {"new_mode": "on", "new_level": 3},
+                "attributes": {"new_mode": {"why": "x"}},
+            },
+            None,
+        )
+    ]
+
+
+def test_output_set_maps_the_answer_to_the_keys_of_the_repository() -> None:
+    http = FakeHttp(
+        {
+            "POST /outputs/values": {
+                "changed": ["new_mode"],
+                "confirmed": ["new_level"],
+                "value_at": "2026-12-12T11:00:00+00:00",
+                "context_id": "ctx-out",
+            }
+        }
     )
-    assert http.calls[1][1] == "/outputs/new_level/value"
+    transport = active(Transport(http, Options(output_prefix="new_")))
+    reply = transport.call("output.set", {"values": {"mode": "on", "level": 3}})
+    assert reply["data"] == {
+        "changed": ["mode"],
+        "confirmed": ["level"],
+        "at": "2026-12-12T11:00:00+00:00",
+    }
+
+
+def test_output_set_refused_is_an_error_after_one_write() -> None:
+    http = FakeHttp(
+        {
+            "POST /outputs/values": ChannelError(
+                "bad_request", "level: not a number", 400
+            )
+        }
+    )
+    transport = active(Transport(http, Options()))
+    reply = transport.call("output.set", {"values": {"mode": "on", "level": "x"}})
+    assert reply["ok"] is False
+    assert http.paths("POST") == ["/outputs/values"]
+
+
+def test_an_output_write_is_own_only_for_its_repository() -> None:
+    """Review M1: the context ID of an output write goes to the own writes
+    of the repository that wrote it. A second repository in the same
+    machine sees the change as external, as two agents do in the app."""
+    http = FakeHttp()
+    one = active(Transport(http, Options(output_prefix="a_")))
+    two = active(Transport(http, Options(output_prefix="b_")))
+    one.call("output.set", {"values": {"mode": "on"}})
+    assert "out-1" in one.own
+    assert "out-1" not in two.own
+    # Both repositories watch the entity of the output of repository one.
+    trigger = spec_module.Trigger(
+        "mode", {"type": "event", "entity_ids": ["sensor.a_mode"]}
+    )
+    event = {
+        "event_type": "state_changed",
+        "data": {
+            "entity_id": "sensor.a_mode",
+            "new_state": {"context": {"id": "out-1"}},
+        },
+    }
+
+    def run(transport: Transport) -> list[list[Change]]:
+        delivered: list[list[Change]] = []
+        events = EventTriggers(
+            [trigger],
+            60.0,
+            lambda _t, changes: delivered.append(changes),
+            lambda e: context_of(e) in transport.own,
+        )
+        events.feed(event)
+        events.flush(trigger)
+        events.stop()
+        return delivered
+
+    assert run(one) == []
+    ((change,),) = run(two)
+    assert change.own is False
 
 
 def test_history_rows_have_the_websocket_form() -> None:
@@ -725,7 +824,7 @@ def test_child_runs_handle_with_the_invocation_data(
     assert sent["data"]["schedule"]["id"] == "tick"
     assert sent["caller"]["trigger_id"] == "one/tick"
     posts = http.paths("POST")
-    assert "/outputs/new_mode/value" in posts
+    assert "/outputs/values" in posts
     assert "/outputs/new_service_calls/value" in posts
     assert not any(p.startswith("/ha/api/services") for p in posts)
     assert "/messages" in posts
@@ -949,6 +1048,9 @@ def test_testing_record_failure_does_not_reach_the_code() -> None:
     )
     assert reply["ok"] is True
     assert transport.recorded[0]["service"] == "turn_on"
+    # No write passed: a random context ID that no state change carries.
+    assert len(reply["data"]["context_id"]) == 32
+    assert reply["data"]["context_id"] not in transport.own
 
 
 def test_cron_weekday_step_ends_on_saturday() -> None:

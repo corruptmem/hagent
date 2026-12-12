@@ -14,6 +14,13 @@ the rules are the same for each harness:
 - the 1 MiB bound of the outputs list in the link;
 - a device that an output names cannot go (``device_in_use``).
 
+A value write answers with ``context_id``: the HA context ID of the state
+change that the write causes. The runner of a repository adds it to its own
+writes, so that its event triggers mark the change as ``own``.
+``POST /outputs/values`` writes the values of many outputs in one
+transaction: one bad value or ``rate_limited`` stores nothing, as for
+``output.set`` of the code harness.
+
 ``PUT`` makes or changes an output or a device. The path holds the key.
 The body holds the other fields of the spec. ``key`` and ``platform``
 cannot change. The link sends each change to HA: the component publishes
@@ -22,6 +29,7 @@ the change event ``outputs``, and the link sends the agent snapshot again.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
@@ -40,7 +48,8 @@ if TYPE_CHECKING:
     from hagent_app.outputs.store import DeviceRow, OutputRow
 
 _KEY = re.compile(KEY_PATTERN)
-# The wait after ``rate_limited``: the window of the value bound.
+# The wait after ``rate_limited`` when the store gives none: the window of
+# the value bound.
 RETRY_SECONDS = 60.0
 
 # The channel code (section 4.2) of each code of the output store. Section
@@ -102,6 +111,19 @@ def _spec(model: type[OutputSpec | DeviceSpec], key: str, body: Any) -> dict[str
         raise _RefusedError("bad_request", "; ".join(parts)) from None
 
 
+def _retry(err: StoreError) -> float:
+    """The wait in whole seconds (at least 1) after ``rate_limited``."""
+    if err.retry_after is None or err.retry_after <= 0:
+        return RETRY_SECONDS
+    return float(max(1, math.ceil(err.retry_after)))
+
+
+def _attributes(value: Any) -> dict[str, Any] | None:
+    if value is not None and not isinstance(value, dict):
+        raise _RefusedError("bad_request", "attributes is a JSON object")
+    return value
+
+
 class OutputRoutes:
     """``/outputs...``. ``error`` builds a hagent error response
     (``channel.channel_error``)."""
@@ -121,6 +143,7 @@ class OutputRoutes:
         app.router.add_get("/outputs", self._wrap(self._list))
         app.router.add_put("/outputs/devices/{key}", self._wrap(self._put_device))
         app.router.add_delete("/outputs/devices/{key}", self._wrap(self._delete_device))
+        app.router.add_post("/outputs/values", self._wrap(self._values))
         app.router.add_put("/outputs/{key}", self._wrap(self._put))
         app.router.add_delete("/outputs/{key}", self._wrap(self._delete))
         app.router.add_post("/outputs/{key}/value", self._wrap(self._value))
@@ -135,7 +158,7 @@ class OutputRoutes:
                 return self._error(err.code, err.message)
             except StoreError as err:
                 code = CODES.get(err.code, "upstream_error")
-                retry = RETRY_SECONDS if code == "rate_limited" else None
+                retry = _retry(err) if code == "rate_limited" else None
                 return self._error(code, err.message, retry_after=retry)
             return response
 
@@ -195,19 +218,60 @@ class OutputRoutes:
         stray = sorted(set(body) - {"value", "attributes"})
         if stray:
             raise _RefusedError("bad_request", f"unknown fields: {', '.join(stray)}")
-        attributes = body.get("attributes")
-        if attributes is not None and not isinstance(attributes, dict):
-            raise _RefusedError("bad_request", "attributes is a JSON object")
+        attributes = _attributes(body.get("attributes"))
         # The store checks the value and the attributes against the spec,
         # the rate bound and the link bound, in one transaction.
+        context_id = new_context_id()
         result = await self._outputs.set_values(
             agent_id,
             {key: body["value"]},
-            context_id=new_context_id(),
+            context_id=context_id,
             attributes={key: attributes} if attributes else None,
         )
         return json_response(
-            {"changed": key in result["changed"], "value_at": result["at"]}
+            {
+                "changed": key in result["changed"],
+                "value_at": result["at"],
+                "context_id": context_id,
+            }
+        )
+
+    async def _values(self, request: web.Request) -> web.Response:
+        """Write many values in one transaction (``output.set``)."""
+        agent_id = self._agent_of(request)
+        body = await read_json(request)
+        usage = 'the body is {"values": {"<key>": ...}, "attributes": {}}'
+        if not isinstance(body, dict) or not isinstance(body.get("values"), dict):
+            raise _RefusedError("bad_request", usage)
+        stray = sorted(set(body) - {"values", "attributes"})
+        if stray:
+            raise _RefusedError("bad_request", f"unknown fields: {', '.join(stray)}")
+        values: dict[str, Any] = body["values"]
+        if not values:
+            raise _RefusedError("bad_request", "values names no output")
+        for key in values:
+            if not _KEY.match(key):
+                raise _RefusedError("bad_request", f"{key!r} is not a key")
+        attributes = _attributes(body.get("attributes")) or {}
+        for key, attrs in attributes.items():
+            _attributes(attrs)
+            if key not in values:
+                msg = f"attributes for {key!r} need a value in values"
+                raise _RefusedError("bad_request", msg)
+        context_id = new_context_id()
+        result = await self._outputs.set_values(
+            agent_id,
+            values,
+            context_id=context_id,
+            attributes={k: v for k, v in attributes.items() if v} or None,
+        )
+        return json_response(
+            {
+                "changed": result["changed"],
+                "confirmed": result["confirmed"],
+                "value_at": result["at"],
+                "context_id": context_id,
+            }
         )
 
     # ------------------------------------------------------------ devices
