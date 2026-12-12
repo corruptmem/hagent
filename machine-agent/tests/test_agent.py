@@ -71,7 +71,7 @@ from hagent_agent.prompts import (
 from hagent_agent.settings import Settings
 from hagent_agent.turns import Turns, starter_instructions
 from hagent_agent.worker import Worker
-from hagent_machine import ChannelError
+from hagent_machine import ChannelError, Item
 
 type Reply = str | list[str] | dict[str, Any] | Exception
 type Script = Callable[[list[ModelMessage], AgentInfo], Reply]
@@ -349,6 +349,40 @@ async def test_text_before_a_tool_call_stays_in_the_answer(settings: Settings) -
 async def test_a_lost_ack_gives_no_second_answer(settings: Settings) -> None:
     fake = FakeChannel(lost_acks=1)
     item = fake.put("message", {"text": "Hi"})
+    model = await _do(settings, fake, lambda *_: "Hello.", item)
+    assert len(model.seen) == 1
+    assert len(fake.posted()) == 1
+    assert fake.items[item]["attempt"] == 2
+
+
+async def test_an_item_that_comes_again_before_its_drop_gets_its_ack(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The ack gets lost, and the inbox gives the item again before the agent
+    # drops it: on a busy host the read loop is faster (TASK-240).
+    fake = FakeChannel(lost_acks=1)
+    item = fake.put("message", {"text": "Hi"})
+    again = threading.Event()
+    read = fake._read
+
+    def read_again(limit: int) -> list[dict[str, Any]]:
+        found = read(limit)
+        if any(i["id"] == item and i["attempt"] == 2 for i in found):
+            again.set()
+        return found
+
+    monkeypatch.setattr(fake, "_read", read_again)
+    ack = Item.ack
+    first = threading.Event()
+
+    def late_ack(self: Item) -> None:
+        ack(self)
+        if not first.is_set():
+            first.set()
+            # Only a hang guard: the event comes at once.
+            assert again.wait(10)
+
+    monkeypatch.setattr(Item, "ack", late_ack)
     model = await _do(settings, fake, lambda *_: "Hello.", item)
     assert len(model.seen) == 1
     assert len(fake.posted()) == 1
