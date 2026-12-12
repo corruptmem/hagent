@@ -4506,10 +4506,13 @@ the caller needs an address of `ingress.allowed_addresses`.
   (429 with `Retry-After`). A port has at most 16 open calls (429 with
   `Retry-After: 1`). These refusals have no record.
 - The app does not start a stopped machine. A port that does not answer gives
-  502. A call ends after 60 s: with no answer then, it gives 502 too.
+  502. A call ends after 60 s: with no answer then, it gives 502 too. The 60 s
+  cover the read of the body: a body that does not end in time gets 408.
+- A request whose `Origin` has a port of the sandbox origin range gets 403: a
+  page of a `ui` port cannot call a webhook.
 - The port gets the path and the query, the method, the body and the headers,
-  without `Cookie`, the hop-by-hop headers, the `Forwarded` headers and each
-  `Hagent-*` or `X-Hagent-*` header. `Host` is `127.0.0.1:<port>`.
+  without `Cookie`, the hop-by-hop headers, the `Forwarded` headers, each
+  `Hagent-*` or `X-Hagent-*` header and each header whose name has a `_`. `Host` is `127.0.0.1:<port>`.
 - The answer passes with its status and body. It keeps only these headers of
   the port: `Content-Type`, `Content-Encoding`, `Cache-Control`, `ETag`,
   `Last-Modified`, `Retry-After`, `Allow`, and `Location` when it is a path of

@@ -2410,14 +2410,44 @@ origin could read or run them. So the app does these things:
 operator can send a form `POST` to a port. Such a request has the address of
 the operator and a correct `Host`. So the sandbox origin refuses (403) a
 request that is not `GET`, `HEAD` or `OPTIONS` when its `Origin` is not the
-sandbox origin of the agent (`http://<host>:<port>`). A request with no
-`Origin` passes, because a browser sends one with each such request of a page.
+sandbox origin of the agent: `http://<host>:<port>`, or `https://` with the
+same host and port behind a TLS proxy. A page of another port of the same host
+(another agent, or HA) is another origin. A request with no `Origin` passes,
+because a browser sends one with each such request of a page.
 An `api` port must still check `Origin` itself before a change: a program
 other than a browser can set any value.
 
 **Limits of a forward.** A `ui` or `api` port has at most 16 open forwards
-(429 above). A read can wait 300 s between two parts of an answer, so a page
-can hold a stream open.
+(429 above). The count starts before the app reads the request body. A
+request body that sends no new part for 30 s gets 408. A read can wait 300 s
+between two parts of an answer, so a page can hold a stream open. When an
+answer of a port ends early, the app closes the connection of the client.
+
+**The network of the browser** (decision of the second review of TASK-210.6).
+The machine has no network interface, and its egress list is empty by
+default. A page of a `ui` port runs in the browser of the operator, at an
+address that the Ingress guard allows. Without a limit, one click on a `ui`
+link would give the machine the network of that browser: it could send data
+of the machine to any host, call devices on the LAN and call the webhooks of
+each other agent. One click on a link must not give the machine a network.
+So the app does two things:
+
+- Each answer of a `ui` or `api` port gets one `Content-Security-Policy` of
+  the app: `default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'
+  'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline'; connect-src
+  'self'; form-action 'self'; frame-src 'self'; base-uri 'self'; worker-src
+  'self' blob:`. The policy of the machine passes too. A browser applies each
+  policy of an answer, so the machine can only narrow the policy of the app.
+- The webhook route refuses (403) a request whose `Origin` has a port of the
+  sandbox origin range, on any host.
+
+The cost and the limits:
+
+- A page that loads a script, a style or a font from a CDN breaks. The
+  machine must serve each file of its pages itself.
+- No policy stops a top-level navigation or `window.open`. A page can still
+  carry data out in the address of a new page. The operator sees that
+  navigation in the browser.
 
 ## 9. Agent content in the operator browser
 
@@ -2441,6 +2471,11 @@ could call the management API as the operator.
   passes the address check and the `Host` check of section 8 first, also a
   request for the proxy page. The app opens the sandbox origin of an agent at
   its first declaration of a `ui` or `api` port.
+- **The policy of a port page.** Each `ui` and `api` answer has the
+  `Content-Security-Policy` of section 8: a page loads from and sends to its
+  own origin only. So a page of a machine does not get the network of the
+  browser of the operator. A page that loads from a CDN breaks, and a
+  top-level navigation can still carry data out.
 - **Origin check.** The management API refuses each request that has an
   `Origin` header that is not the origin of the UI. A request that
   changes data must have an `Origin` header or the header
@@ -5049,6 +5084,12 @@ sends that the channel forwarded to an `a2a` port (`machine_port_calls`,
   Then the call fails with `machine_busy`. The card, a get and a cancel never
   start a machine: when the port does not answer, they fail at once with
   `machine_busy`. These reads have no hourly limit, so they must cost nothing.
+- The body of a send or a stream follows the body rules of the channel
+  (`bodies.read_json`, section 4.2). The `Hold` of the request counts its
+  bytes. A body has at most 4 MiB and 100,000 values. A body above 16 KiB
+  parses off the event loop, and a body that stops for 30 s ends. A refusal
+  has the A2A error shape. The body that goes to the port is written again
+  off the event loop.
 - The task ID of a get or a cancel cannot be `.` or `..` (`not_supported`).
   The path goes to the port as the sender wrote it, encoded: no URL library
   makes another path of it.
@@ -5104,7 +5145,19 @@ After the review of TASK-210.6:
   `Last-Modified`, `Retry-After`, `Allow` and `Location`, and `Location` only
   as a path of the same origin (`/x`, not `//host` or a full address).
 - A port has at most 16 open calls (429), and a call ends after 60 s (502
-  with `port_down` when no answer came).
+  with `port_down` when no answer came). The 60 s cover the read of the body
+  too: a body that does not end in time gets 408 (`timeout`).
+- The webhook route refuses (403) a request whose `Origin` has a port of the
+  sandbox origin range: a page of a `ui` port must not call a webhook from the
+  browser of the operator (section 8).
+
+After the second review of TASK-210.6, for each forward:
+
+- A request header whose name has a `_` does not pass. A WSGI server reads
+  `Hagent_Sender` as `Hagent-Sender`. nginx drops such names too.
+- When an answer of a port ends early, the app closes the connection of the
+  client. So the client does not wait for the rest, and does not read the
+  next answer as a part of this one.
 
 **Tests.** `test_machine_ports.py` (declarations, devices, the allowlist,
 webhooks and the sandbox origin), `test_machine_a2a.py` (the checks, the
