@@ -127,7 +127,7 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
           <p role="alert">
             <StatusChip tone="warning">Cap full</StatusChip> No new version
             fits: {formatBytes(data.disk_kept_bytes)} are versions that the cap
-            keeps. Delete versions to make room.
+            keeps. Delete definition-change or broken versions to make room.
           </p>
         ) : null}
         {data.broken_mounted ? (

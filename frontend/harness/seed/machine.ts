@@ -1089,9 +1089,21 @@ export function machineAnswer(
       return new URLSearchParams(location.search).get("fault") === "cap-full"
         ? {
             ...VERSIONS,
-            disk_used_bytes: 10.4e9,
-            disk_kept_bytes: 10.2e9,
+            disk_used_bytes: 10.15e9,
+            disk_kept_bytes: 10.15e9,
             cap_full: true,
+            versions: [
+              {
+                id: "definition-20261130t090000z-dddddd",
+                time: ago(3 * HOUR),
+                label: "before definition version 12",
+                reason: "definition_change",
+                bytes: 10.1e9,
+                broken: false,
+                mounted: false,
+              },
+              ...VERSIONS.versions,
+            ],
           }
         : VERSIONS;
     case "state":

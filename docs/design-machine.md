@@ -1622,7 +1622,8 @@ downloads.
 
 `disk_kept_bytes` is the disk use that the cap cannot remove (section 11.1,
 "Cap limits"). `cap_full` is true when it fills the cap: then no new version
-fits until the operator deletes versions (TASK-237).
+fits for the agent or the schedule until the operator deletes versions
+(TASK-237).
 
 Rules:
 
@@ -3048,6 +3049,19 @@ The operator sees the records in the /report panel (`GET
     versions panel then shows the line "Cap full" with the use that the cap
     keeps (`cap_full` and `disk_kept_bytes` of `GET /versions`). The
     `too_large` message names the same cause.
+  - **The line is about agent and scheduled saves.** The app computes
+    `cap_full` with the plan of an agent save. A definition-change save
+    removes one more definition-change version by the count, so it can fit
+    when the line shows "Cap full". Only the delete of a definition-change
+    version, a broken version or the newest scheduled or agent version
+    lowers the kept use. So the line names definition-change and broken
+    versions.
+  - **Removal before the snapshot.** A save applies the plan, then makes the
+    snapshot. When the snapshot fails, the removed versions stay removed and
+    no new version exists. This order was already true for agent and
+    scheduled saves. With the count, a definition-change save can now remove
+    the oldest definition-change version in the same way. The loss of one of
+    50 versions is a small cost, so the order stays.
   - A save first computes the plan. When the save does not fit, it fails
     with `too_large` and removes no version. The message gives the use
     that the cap cannot remove. The hourly task logs a warning while the
@@ -4828,7 +4842,12 @@ one rule holds: no path of the machine ever becomes a path of the host.
   (`Machines.stopping`). This covers the stop and the restart of the operator,
   the restart that loads the seccomp filter at a start (section 6), a revert
   and a removal. A read that the stop ended fails with `machine_not_running`
-  and the state `stopping`. On the VM, a stop during a download now takes
+  and the state `stopping`.
+  - **Stop count.** The app counts the stops of each agent that began. A read
+    notes the count before its state check and compares it after the SFTP
+    open. A stop can begin and end while the open waits: the stop does not
+    know this read, so the read refuses itself. Without this, the read could
+    hold the disk of the stopped machine during a restore or a start. On the VM, a stop during a download now takes
   1.4 s.
 - **No start.** The app reads the state first. Incus mounts the disk of a
   machine that is off, so the app sends no file call for it.

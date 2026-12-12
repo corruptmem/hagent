@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 06:23'
-updated_date: '2026-12-12 04:19'
+updated_date: '2026-12-12 04:49'
 labels:
   - machine
 dependencies: []
@@ -45,4 +45,11 @@ Built on branch machine-life (commit c39ee35f).
 - Tests: test_many_definition_changes_never_stop_a_new_version (200 definition-change saves of 120 MiB with the default settings; then an agent and a scheduled save fit), test_the_listing_names_a_full_cap, test_a_version_past_the_count_and_the_age_is_removed_once, two vitest cases for the panel.
 - Gap that stays: a few very large versions (for example a broken version of 11 GiB) can still fill the cap. The panel line names that cause.
 - Screenshots: briefs/build-237-239-shots (machine-panel-versions-cap-full, 1440 and 390 px, dark). Harness: ?fault=cap-full.
+
+Fix round after the review (N1, N2, N3, N4, N5):
+- N1: the listing computes cap_full with the plan of an agent save (adding=agent). Design 11.1 says that the line is about agent and scheduled saves. Test: test_cap_full_is_about_the_saves_of_the_agent.
+- N2: the line now ends with: Delete definition-change or broken versions to make room.
+- N3: ?fault=cap-full adds a definition-change version of 10.1 GB. New screenshots in briefs/build-237-239-shots (1440 and 390 px, dark).
+- N4/M3: test_the_listing_names_a_full_cap has a case exactly at the cap (cap_full true, save too_large) and one byte below it (the save fits). The mutation >= to > now fails.
+- N5: design 11.1 notes that a save removes versions before its snapshot; a failed snapshot can lose the oldest definition-change version.
 <!-- SECTION:NOTES:END -->

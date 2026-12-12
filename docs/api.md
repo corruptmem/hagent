@@ -4211,8 +4211,8 @@ a definition-change version, a broken version, the version at
 `/mnt/broken`, or the newest scheduled and agent versions. A save then
 fails with `too_large` and removes no version, until the operator
 deletes versions. `disk_kept_bytes` is the use that the cap cannot
-remove, and `cap_full` is true when it fills the cap: no new version fits
-then (TASK-237). Retention keeps at most `versions_definition` (default 50)
+remove, and `cap_full` is true when it fills the cap: no agent or
+scheduled version fits then (TASK-237). Retention keeps at most `versions_definition` (default 50)
 definition-change versions, and removes the oldest first.
 
 `POST api/agents/{id}/machine/versions/{version}/revert`

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 12:01'
-updated_date: '2026-12-12 04:19'
+updated_date: '2026-12-12 04:49'
 labels:
   - machine
 dependencies: []
@@ -43,4 +43,11 @@ Built on branch machine-life (commit c39ee35f).
 - The download path _connected now passes the error of the block to the connection, so the error of an ended read becomes the state stopping.
 - Unit tests: test_a_stop_ends_the_reads_of_the_machine_first[stop, filter restart] in test_machine_browse.py (order abort, abort, stop; a read in the stop is refused), test_an_operator_restart_ends_the_file_reads_first in test_machine_states.py.
 - VM (Incus): test_a_stop_during_a_download_ends_both now wires the hook and asserts a stop below 10 s. A measured run: the stop took 1.43 s (31 s before).
+
+Fix round after the review (I1, N4):
+- I1: MachineFiles counts the stops of each agent that began (_stop_count). _connect notes the count before the state check and refuses with machine_not_running / stopping when it changed after the SFTP open. So a read that waits in the open while a stop begins and ends does not go on. Test: test_a_read_that_opens_after_a_whole_stop_is_refused (the review probe, now refused).
+- M9: the error map now checks only the ended connections. Each stop ends each registered connection, so the branch for a stop that runs was dead; removed.
+- M6: test_a_read_in_a_stop_asks_the_machine_nothing. M11: test_a_download_that_a_stop_ended_names_the_stop (MachineFiles.download directly, expects the state stopping).
+- Mutations M6, M7, M11 now fail a test (checked).
+- I2: the lead runs the full Incus file on the VM; this round did not use the VM.
 <!-- SECTION:NOTES:END -->

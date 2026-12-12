@@ -223,6 +223,9 @@ class MachineFiles:
         # machine stops now (TASK-239).
         self._open: dict[str, set[SftpClient]] = {}
         self._stopping: Counter[str] = Counter()
+        # The number of stops of each agent that began. A read that began
+        # before a stop and opens after it compares this number (review I1).
+        self._stop_count: Counter[str] = Counter()
         # The open connections that a stop ended.
         self._ended: set[SftpClient] = set()
 
@@ -293,6 +296,7 @@ class MachineFiles:
         (``Machines.stopping``). It ends each open read of the machine, and
         refuses new reads until the block ends."""
         self._stopping[agent_id] += 1
+        self._stop_count[agent_id] += 1
         try:
             for sftp in list(self._open.get(agent_id, ())):
                 self._ended.add(sftp)
@@ -335,6 +339,9 @@ class MachineFiles:
         """Connect to the machine of the agent if it runs."""
         if self._stopping[agent_id]:
             raise _stops()
+        # A stop that begins from here on ends this read: also a stop that
+        # begins and ends while the open waits (review I1).
+        began = self._stop_count[agent_id]
         machine = await self._machines.find(agent_id)
         state: str = (
             "missing" if machine is None else await self._machines.state(agent_id)
@@ -346,7 +353,7 @@ class MachineFiles:
                 "machine_not_running", "the machine does not run", {"state": state}
             )
         async with self._incus.files(machine.name, machine.paths) as sftp:
-            if self._stopping[agent_id]:
+            if self._stop_count[agent_id] != began:
                 raise _stops()
             clients = self._open.setdefault(agent_id, set())
             clients.add(sftp)
@@ -354,7 +361,9 @@ class MachineFiles:
                 yield sftp
             except (SftpProtocolError, EOFError, OSError, ClientError) as err:
                 # A stop ended the connection: say so, not "no connection".
-                if sftp in self._ended or self._stopping[agent_id]:
+                # Each stop ends each registered connection, so only an ended
+                # one can fail for a stop.
+                if sftp in self._ended:
                     raise _stops() from err
                 raise
             finally:

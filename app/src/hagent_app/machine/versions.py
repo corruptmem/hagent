@@ -416,8 +416,15 @@ class MachineVersions:
         snaps = await self._snaps(agent_id)
         records = await self._db.run(lambda c: _records(c, agent_id))
         mounted = await self._machines.mounted(agent_id)
+        # ``cap_full`` is about the saves of the agent and the schedule: a
+        # definition-change save can remove one more definition-change
+        # version, so it can fit when they do not (review N1).
         plan = retention_victims(
-            snaps, now=self._clock(), config=self._config, mounted=mounted
+            snaps,
+            now=self._clock(),
+            config=self._config,
+            adding="agent",
+            mounted=mounted,
         )
         versions = [
             Version(

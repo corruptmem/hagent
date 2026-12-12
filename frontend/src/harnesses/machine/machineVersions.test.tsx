@@ -117,7 +117,7 @@ describe("the /versions panel (TASK-210.7, TASK-231.10)", () => {
     expect(
       (await screen.findByText(/^No new version fits/)).closest("p"),
     ).toHaveTextContent(
-      "Cap full No new version fits: 10.0 GB are versions that the cap keeps. Delete versions to make room.",
+      "Cap full No new version fits: 10.0 GB are versions that the cap keeps. Delete definition-change or broken versions to make room.",
     );
   });
 

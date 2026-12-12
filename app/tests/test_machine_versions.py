@@ -931,12 +931,41 @@ async def test_the_listing_names_a_full_cap(box: Box) -> None:
     box.add_snap("schedule", START - 3 * hour, GIB)
     listing = (await box.versions.listing(AGENT)).to_json()
     assert (listing["disk_kept_bytes"], listing["cap_full"]) == (2 * GIB, False)
-    box.add_snap("before_revert", START - hour, 9 * GIB)
+    # Exactly at the cap: no save fits.
+    broken = box.add_snap("before_revert", START - hour, 8 * GIB)
     listing = (await box.versions.listing(AGENT)).to_json()
-    assert (listing["disk_kept_bytes"], listing["cap_full"]) == (11 * GIB, True)
+    assert (listing["disk_kept_bytes"], listing["cap_full"]) == (10 * GIB, True)
     with pytest.raises(VersionError) as err:
         await box.versions.save(AGENT, "agent")
     assert err.value.code == "too_large"
+    # One byte below the cap: the save fits.
+    box.fake.snaps[box.name][-1]["size"] = 8 * GIB - 1
+    listing = (await box.versions.listing(AGENT)).to_json()
+    assert listing["cap_full"] is False
+    await box.versions.save(AGENT, "agent")
+    assert broken in box.snaps()
+
+
+def test_cap_full_is_about_the_saves_of_the_agent() -> None:
+    """Review N1: a definition-change save removes one more definition-change
+    version, so it can fit when an agent save does not. ``cap_full`` names
+    the agent and scheduled saves."""
+    config = MachineConfig()
+    snaps = [
+        _Snap(
+            snapshot_name("definition_change", START - timedelta(hours=50 - i)),
+            "definition_change",
+            START - timedelta(hours=50 - i),
+            206 * 1024**2,
+        )
+        for i in range(50)
+    ]
+    agent = retention_victims(snaps, now=START, config=config, adding="agent")
+    change = retention_victims(
+        snaps, now=START, config=config, adding="definition_change"
+    )
+    assert agent.kept >= config.version_cap_bytes
+    assert change.used < config.version_cap_bytes
 
 
 def test_a_version_past_the_count_and_the_age_is_removed_once() -> None:
