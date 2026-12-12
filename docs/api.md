@@ -4466,6 +4466,9 @@ newest first. A2A is the Agent2Agent protocol (design-machine section 5.5).
   no record. So a caller on the network cannot fill the table.
 - An A2A read (the card, a task) has no record. A refused A2A call has none
   either: it reached no agent.
+- A machine receiver gets each forwarded A2A call with the header
+  `Hagent-Sender: <agent ID>` of the sender. The app sets it after it drops each
+  `Hagent-*` header of the sender (design-machine section 5.5).
 
 The errors of the seven routes:
 
@@ -4500,14 +4503,19 @@ the caller needs an address of `ingress.allowed_addresses`.
   segment, an empty segment, `%2F` or `%5C` gets 404. The method must be one of
   the declaration, else 405 with `Allow`.
 - The body has at most 1 MiB (413). A port takes at most 60 calls in 60 s
-  (429 with `Retry-After`).
+  (429 with `Retry-After`). A port has at most 16 open calls (429 with
+  `Retry-After: 1`). These refusals have no record.
 - The app does not start a stopped machine. A port that does not answer gives
-  502.
+  502. A call ends after 60 s: with no answer then, it gives 502 too.
 - The port gets the path and the query, the method, the body and the headers,
   without `Cookie`, the hop-by-hop headers, the `Forwarded` headers and each
   `Hagent-*` or `X-Hagent-*` header. `Host` is `127.0.0.1:<port>`.
-- The answer passes with its status, headers and body, without `Set-Cookie`
-  and `Clear-Site-Data`. Each answer, also an error of the app, has
+- The answer passes with its status and body. It keeps only these headers of
+  the port: `Content-Type`, `Content-Encoding`, `Cache-Control`, `ETag`,
+  `Last-Modified`, `Retry-After`, `Allow`, and `Location` when it is a path of
+  the same origin (`/done`, not `//host/` or `https://...`). The route is on the
+  origin of the UI, so no header of the port may act on that origin. Each
+  answer, also an error of the app, has
   `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` and
   `Cache-Control: no-store`. An error of the app is plain text.
 - Each call that passes the opt-in, the method, the path and the rate is a

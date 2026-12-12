@@ -1088,6 +1088,12 @@ Rules:
 - **Data, not instructions.** The app marks the sender in the A2A
   message metadata (`hagent.sender`: agent ID and name). It does not
   change the text.
+- **The sender of each call.** Each request that the app forwards to an
+  `a2a` port has the header `Hagent-Sender: <agent ID>`: the card, a send,
+  a stream, a get and a cancel. The app drops each `Hagent-*` header of the
+  sender first, so the receiver can trust the value. A receiver uses it to
+  keep the tasks of its peers apart: a peer must not read or cancel a task
+  of another peer (TASK-210.6).
 
 ### 5.6 Ports: `/ports/...`
 
@@ -2384,6 +2390,35 @@ operator, through the sandbox origin of the agent.
   cookie to lose.
 - WebSocket upgrades do not pass in this version.
 
+**What a browser keeps of a sandbox origin** (TASK-210.6 review). A browser
+keeps the data of an origin after the delete of its agent: the HTTP cache,
+`localStorage`, IndexedDB and service workers. A later agent on the same
+origin could read or run them. So the app does these things:
+
+- A new agent gets a port of the range that no agent had. When each port was
+  in use once, it gets the port that the app freed longest ago
+  (`machine_origin_freed`).
+- Each answer of a `ui` or `api` port has `Cache-Control: no-store`, over the
+  value of the machine.
+- A request with `Service-Worker: script` gets 403, and an answer loses
+  `Service-Worker-Allowed`. So no service worker of a port starts.
+- `localStorage` and IndexedDB still outlive the agent. The app cannot clear
+  them: `Clear-Site-Data` would come from the machine. So a page of a port
+  must not keep a secret in the storage of the browser.
+
+**Requests from another site.** A page of any site in the browser of the
+operator can send a form `POST` to a port. Such a request has the address of
+the operator and a correct `Host`. So the sandbox origin refuses (403) a
+request that is not `GET`, `HEAD` or `OPTIONS` when its `Origin` is not the
+sandbox origin of the agent (`http://<host>:<port>`). A request with no
+`Origin` passes, because a browser sends one with each such request of a page.
+An `api` port must still check `Origin` itself before a change: a program
+other than a browser can set any value.
+
+**Limits of a forward.** A `ui` or `api` port has at most 16 open forwards
+(429 above). A read can wait 300 s between two parts of an answer, so a page
+can hold a stream open.
+
 ## 9. Agent content in the operator browser
 
 `ui` ports put HTML of the agent in the browser of the operator. MCP
@@ -2587,7 +2622,9 @@ nothing more. The address must be public and not in a network of the sandbox
 host, as for a name. So the proxy refuses each address of the host on these
 ports: each interface, IPv4 and IPv6, the loopback forms and each IPv6 form of
 an IPv4 address. Without this rule, a machine could reach the management API,
-which has no login, or the ports of each other agent.
+which has no login, or the ports of each other agent. The port of each
+`ingress.ui_origins` entry is a protected port too (443 or 80 when the entry
+names no port): a reverse proxy in front of hagent can listen there.
 
 - The rule is wider than the addresses of the host. It refuses each private
   address on a protected port, also of another device in the home. The app
@@ -5006,9 +5043,15 @@ sends that the channel forwarded to an `a2a` port (`machine_port_calls`,
 - A machine receiver with an `a2a` port gets the card, `SendMessage`,
   `SendStreamingMessage`, `GetTask` and `CancelTask` on the port. Other
   methods (for example `tasks/<id>:subscribe` and the push configs) answer
-  `not_supported`. Before the forward, the app asks the port for its card.
-  When the port does not answer, the app starts the machine and asks again
-  each second, for at most 60 s. Then the call fails with `machine_busy`.
+  `not_supported`. Before the forward of a send or a stream, after the rate
+  check, the app asks the port for its card. When the port does not answer,
+  the app starts the machine and asks again each second, for at most 60 s.
+  Then the call fails with `machine_busy`. The card, a get and a cancel never
+  start a machine: when the port does not answer, they fail at once with
+  `machine_busy`. These reads have no hourly limit, so they must cost nothing.
+- The task ID of a get or a cancel cannot be `.` or `..` (`not_supported`).
+  The path goes to the port as the sender wrote it, encoded: no URL library
+  makes another path of it.
 - The card keeps the fields of the agent. The app puts one interface in
   `supportedInterfaces` (HTTP+JSON, version 1.0, the channel address) and
   removes `additionalInterfaces` and `signatures`: a signature no longer holds
@@ -5051,6 +5094,17 @@ between the read of the operator and the switch. The rate of 60 calls in 60 s
 is in memory: a restart of the app starts it again. A call that the opt-in,
 the method, the path or the rate refuses has no record, so that a caller on
 the network cannot fill the table. The pipeline retention deletes old records.
+
+After the review of TASK-210.6:
+
+- A port that leaves the mode `webhook` loses its opt-in. A later `webhook`
+  declaration needs a new decision, also when it is the same as before.
+- A webhook answer is on the origin of the UI. So it keeps only
+  `Content-Type`, `Content-Encoding`, `Cache-Control`, `ETag`,
+  `Last-Modified`, `Retry-After`, `Allow` and `Location`, and `Location` only
+  as a path of the same origin (`/x`, not `//host` or a full address).
+- A port has at most 16 open calls (429), and a call ends after 60 s (502
+  with `port_down` when no answer came).
 
 **Tests.** `test_machine_ports.py` (declarations, devices, the allowlist,
 webhooks and the sandbox origin), `test_machine_a2a.py` (the checks, the
