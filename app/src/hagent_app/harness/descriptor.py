@@ -232,6 +232,8 @@ HARNESS_SETTINGS = frozenset(
         "pipeline_retention",
         # TASK-210.18: the limits of the spans of machine agents.
         "trace_limits",
+        # TASK-210.40: the networks that the egress proxy also refuses.
+        "egress_refused_networks",
     }
 )
 

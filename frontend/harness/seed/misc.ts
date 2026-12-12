@@ -881,6 +881,7 @@ const SETTING_DEFAULTS: SettingValues = {
     agent_mib: 256,
     install_mib: 2048,
   },
+  egress_refused_networks: [],
   database_warning_mb: 4096,
   stall_threshold_ms: 500,
   sandbox_memory_guard: { min_available_mb: 256, pressure_percent: 20 },
@@ -949,6 +950,8 @@ export const SETTINGS: SettingsResponse = {
     ...stored({}),
     "code.daily_budget_usd": 8,
     "machine.allowed_models": ["openai/*", "anthropic/claude-haiku-*"],
+    // TASK-210.40: documentation networks, no real home.
+    "machine.egress_refused_networks": ["203.0.113.7/32", "2001:db8:1200::/56"],
     "code.allowed_models": [
       "openai/gpt-6-*",
       "openrouter/anthropic/claude-*",

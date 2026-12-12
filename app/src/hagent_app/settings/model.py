@@ -38,6 +38,7 @@ from hagent_app.agents.definition import (
     SkillName,
 )
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
+from hagent_app.common.egress_hosts import HostError, parse_networks
 from hagent_app.harness.descriptor import DESCRIPTORS, UnknownKindError
 from hagent_app.providers.allowed_models import (
     DEFAULT_ALLOWED_MODELS,
@@ -260,6 +261,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "database_warning_mb",
         # TASK-210.18: an agent must not change what the operator sees of it.
         "trace_limits",
+        # TASK-210.40: an agent must not open a network of the home.
+        "egress_refused_networks",
         # TASK-189: an agent must not turn off the host memory guard.
         "sandbox_memory_guard",
         # TASK-231.1: an agent must not hide the stalls that it causes.
@@ -669,6 +672,20 @@ class HarnessPatch(_Strict):
     pipeline_retention: PipelineRetention | None = None
     # TASK-210.18: the limits of the stored spans of machine agents.
     trace_limits: TraceLimits | None = None
+    # TASK-210.40: more networks that the egress proxy refuses for each machine
+    # agent, in CIDR form. A save writes the canonical form of each network.
+    egress_refused_networks: list[str] | None = None
+
+    @field_validator("egress_refused_networks", mode="after")
+    @classmethod
+    def _one_form_of_networks(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        try:
+            return [str(n) for n in parse_networks(value)]
+        except HostError as err:
+            msg = f"egress_refused_networks: {err}"
+            raise ValueError(msg) from None
 
     @field_validator("allowed_models", mode="after")
     @classmethod

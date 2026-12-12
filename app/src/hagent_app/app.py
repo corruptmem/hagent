@@ -468,6 +468,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         router.harnesses,
         default_budget=machine_settings.agent_daily_budget_usd,
         trace_limits=machine_settings.trace_limits,
+        refused_networks=machine_settings.egress_refused_networks,
         providers=providers,
         tools=tools,
         events=http.events,
@@ -479,6 +480,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # the machine settings in each save, and the default skills.
     http.add_routes(machine.new_agent_routes(agents))
     machine.type_budget = machine_settings.daily_budget_usd
+    # TASK-210.40: a change of the refused networks closes the open
+    # connections of the egress proxy to an address that they refuse now.
+    settings.subscribe(machine.settings_changed)
     machine.default_skills = machine_settings.library_skills_default
     # The check holds the settings only, not the machine component: the
     # checker is in the tool env (test_tools_no_writer.py).

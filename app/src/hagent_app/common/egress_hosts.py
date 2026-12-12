@@ -12,6 +12,10 @@ use one form of each host, so a different spelling never changes a decision.
   ``2130706433`` are no hosts: a resolver can read them as IPv4 addresses.
 - An **entry** is ``host:port`` or ``*.domain:port``. ``*.domain`` covers each
   name below ``domain``, at each depth, and not ``domain`` itself.
+- A **refused network** is an IPv4 or IPv6 network in CIDR form, for example
+  ``203.0.113.7/32`` (TASK-210.40). The operator lists such networks in the
+  setting ``egress_refused_networks``. The proxy refuses each address in them,
+  as it refuses a network of the sandbox host.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from ipaddress import (
     IPv4Network,
     IPv6Address,
     IPv6Network,
+    ip_network,
 )
 
 type IPAddress = IPv4Address | IPv6Address
@@ -31,6 +36,8 @@ type IPNetwork = IPv4Network | IPv6Network
 type Host = str | IPAddress
 
 MAX_ENTRIES = 200
+# The refused networks of the setting: a runaway limit. A home needs a few.
+MAX_NETWORKS = 1000
 MAX_NAME = 253
 MAX_PORT = 65535
 _LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?", re.ASCII)
@@ -182,6 +189,46 @@ def covers(entries: Iterable[Entry], host: Host, port: int) -> bool:
     return any(e.covers(host, port) for e in entries)
 
 
+def parse_network(text: str) -> IPNetwork:
+    """Parse one refused network: ``address/prefix``, or one address with no
+    prefix. The form is the canonical form of Python. Raise ``HostError``."""
+    text = text.strip()
+    if not text.isascii() or "%" in text or "[" in text:
+        msg = "a network has the form 203.0.113.0/24 or 2001:db8::/48"
+        raise HostError(msg)
+    try:
+        return ip_network(text, strict=True)
+    except ValueError as err:
+        if "host bits set" in str(err):
+            network = ip_network(text, strict=False)
+            msg = f"host bits are set: write {network}"
+        else:
+            msg = "a network has the form 203.0.113.0/24 or 2001:db8::/48"
+        raise HostError(msg) from None
+
+
+def parse_networks(texts: Iterable[str]) -> tuple[IPNetwork, ...]:
+    """Parse the refused networks of the setting. Raise ``HostError`` on a bad
+    network, on a network that is in the list two times, and on more than
+    ``MAX_NETWORKS`` networks. The message names the place of a bad network,
+    not its text."""
+    found: list[IPNetwork] = []
+    for number, text in enumerate(texts, start=1):
+        if number > MAX_NETWORKS:
+            msg = f"at most {MAX_NETWORKS} networks"
+            raise HostError(msg)
+        try:
+            network = parse_network(text)
+        except HostError as err:
+            msg = f"network {number}: {err}"
+            raise HostError(msg) from None
+        if network in found:
+            msg = f"network {number}: the list has it already"
+            raise HostError(msg)
+        found.append(network)
+    return tuple(found)
+
+
 def is_public(address: IPAddress) -> bool:
     """A normal address of the internet: not private, shared, loopback,
     link-local, multicast, reserved, special or unspecified, and no IPv6 form
@@ -206,7 +253,8 @@ def may_connect(
 ) -> bool:
     """The proxy may connect to this address: an entry names it as an IP
     literal with this port, or it is public and not in a ``refused`` network
-    (the networks of the sandbox host).
+    (the networks of the sandbox host and the refused networks of the
+    setting).
 
     On a ``protected`` port (the ports of hagent itself), an IP literal opens
     nothing more: the address must be public and not in a ``refused``

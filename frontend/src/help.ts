@@ -659,6 +659,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Trace data per hour (MiB)",
     help: "The most trace data that the app writes for one agent in one hour, 16 to 1,000,000. The app drops and counts the spans past it. Empty: 256.",
   },
+  egress_refused_networks: {
+    label: "Refused networks",
+    help: "Networks of your home that no machine agent reaches through the web proxy, also by a listed name. One on each line, for example the public address of your router. A listed IP address of an agent still works.",
+  },
   database_warning_mb: {
     label: "Warn when the database is larger than (MiB)",
     help: "HA shows a repair issue when the database uses more than this size. The used size is the file less its free space: it falls when the app deletes rows, but the file keeps its size. The app reads the size every 15 minutes. 0 turns the warning off.",
@@ -854,6 +858,11 @@ export const SETTINGS_SECTIONS = {
     title: "Retention",
     intro:
       "The app deletes old turns of pipeline agents every hour, in small batches. A turn goes when it is older than the days or past the count of its agent. The app also deletes the turns, history and records of a deleted agent soon after the delete. Only you can change these values.",
+  },
+  network: {
+    title: "Network",
+    intro:
+      "The web proxy of machine agents refuses private addresses and the networks of the sandbox host. Add the other networks of your home here. Only you can change this value.",
   },
   traceLimits: {
     title: "Traces",
