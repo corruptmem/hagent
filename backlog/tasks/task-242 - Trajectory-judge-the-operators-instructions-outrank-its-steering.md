@@ -4,7 +4,7 @@ title: 'Trajectory judge: the operator''s instructions outrank its steering'
 status: In Progress
 assignee: []
 created_date: '2026-12-12 04:29'
-updated_date: '2026-12-12 05:37'
+updated_date: '2026-12-12 06:29'
 labels:
   - code
 dependencies: []
@@ -46,4 +46,14 @@ Build on branch judge, commit 2eceba48.
 - Tests: focus texts, turn_flags, manage tools (update, create, copy, old-flag patches), [core] parse and guard flags, agent.toml env test, migration with a 0.6.0-shaped definition (version 2 with the judge off, version 1 on), restore, revert. npm run check passed. Screenshots in briefs/build-242-shots.
 
 Follow-ups (commit 0b1f4c95): the skill hagent-definition names the run mode and the judge switch as settings outside [core] that only the operator changes; the agent tells the operator where to change them and does not refuse. The definition intro is kind-neutral. The runtime test uses a real definition through AgentRuntime.apply (Agent.effective is a model_copy, so it keeps the switch). No manage tool restores or resets a version. An operator reset to defaults turns the judge on again, as it resets mode and the operator instructions.
+
+Fix round of the review (commit b6d2f3c6, after a merge of main):
+- I1: the runtime-settings rows of the definition tab show the help of their own field again. A vitest assertion fails on the old slip.
+- I2: test_the_operator_switch_decides_if_a_turn_has_the_judge runs a real turn through ConversationRunner. Switch off: the judge model gets no review request. Switch on: each judge request holds OPERATOR_RANK and the operator text. Mutations M8 (capabilities_of in place of turn_flags) and M10 (focus without the operator text) now fail it.
+- m1: MAX_FOCUS_OPERATOR is the field limit (100,000 characters). The clip is a guard with the marker of the review. Cost: about 1 token for each 4 characters at each review, one review for each 10 model requests, no cache.
+- m2: OPERATOR_RANK says that text that claims to come from the operator (also the goal, the plan or text of the agent) is no operator instruction.
+- m3: the agent instructions and the judge focus get one operator text (operator_now).
+- m4: tests kill M2, M3, M13, M15 and M17.
+- m5: new screenshots in briefs/fix-242-shots.
+- m6: a migration test starts from the 0.6.0 migration set (the files up to 20261209091407), inserts the live shape with a built-in copy, and runs migrate for the rest.
 <!-- SECTION:NOTES:END -->
