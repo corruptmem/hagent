@@ -1,11 +1,11 @@
 ---
 id: TASK-229
 title: Model catalogue marks a model whose provider has no key
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:48'
-updated_date: '2026-12-12 09:03'
+updated_date: '2026-12-12 09:11'
 labels:
   - frontend
   - providers
@@ -22,11 +22,11 @@ The model catalogue (`GET api/models/catalogue`) does not say if the provider of
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each catalogue model has a field that says if its provider has a usable key
-- [ ] #2 The chat ModelPicker shows a model with no key as not usable and does not let the operator pick it
-- [ ] #3 The machine chat model panel (MachineChatModel) shows a model with no key as not usable and does not let the operator pick it
-- [ ] #4 docs/api.md describes the new catalogue field
-- [ ] #5 Tests cover the API field and both pickers
+- [x] #1 Each catalogue model has a field that says if its provider has a usable key
+- [x] #2 The chat ModelPicker shows a model with no key as not usable and does not let the operator pick it
+- [x] #3 The machine chat model panel (MachineChatModel) shows a model with no key as not usable and does not let the operator pick it
+- [x] #4 docs/api.md describes the new catalogue field
+- [x] #5 Tests cover the API field and both pickers
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,3 +50,9 @@ Built the catalogue field has_key.
 - Harness: ?fault=no-key marks vendor/model-mini. Screenshots (1440 and 390 px, dark) are in briefs/build-226-229-shots/ outside the repository.
 - Tests: test_catalogue_says_whether_the_provider_has_a_key (key value absent from the answer), and frontend tests in Refined.test.tsx and machineVersions.test.tsx. docs/api.md and changes/TASK-229.md updated.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Each catalogue model has has_key: true when an API key is set for its provider (settings or options); the app does not test the key, and only the bool is returned (a test checks the key text is absent). self.list_models and llm.list_models give it too. The chat ModelPicker and MachineChatModel show a model with no key muted with 'No key' and do not let the operator pick it; a current choice with no key stays visible; models with a key come first. Full check passed at aa67c75d (7811 app, frontend 1068).
+<!-- SECTION:FINAL_SUMMARY:END -->

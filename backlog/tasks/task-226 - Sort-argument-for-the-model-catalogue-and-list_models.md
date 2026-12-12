@@ -1,11 +1,11 @@
 ---
 id: TASK-226
 title: Sort argument for the model catalogue and list_models
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 16:00'
-updated_date: '2026-12-12 09:03'
+updated_date: '2026-12-12 09:11'
 labels: []
 dependencies: []
 priority: low
@@ -20,9 +20,9 @@ The research for TASK-222 proposed a sort argument (price or operator tier) for 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 GET api/models/catalogue, self.list_models and llm.list_models take an optional sort argument (for example price or tier); without it the order is unchanged
-- [ ] #2 docs/api.md describes the argument
-- [ ] #3 Tests cover each sort value and the default order
+- [x] #1 GET api/models/catalogue, self.list_models and llm.list_models take an optional sort argument (for example price or tier); without it the order is unchanged
+- [x] #2 docs/api.md describes the argument
+- [x] #3 Tests cover each sort value and the default order
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -46,3 +46,9 @@ Built the optional argument sort for GET api/models/catalogue (query parameter),
 - The longer tool text pushed the default code-turn instructions over the 17,000-character bound (test_code_conversation). Rewrote the list_models text in shorter form with the same facts. The tier names are no longer listed in the tool text.
 - Tests: test_catalogue_sort (each value, default order, ties, sort before limit, bad values) and the pass-through test in test_tool_executor. docs/api.md and changes/TASK-226.md updated.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+GET api/models/catalogue, self.list_models and llm.list_models take an optional sort: price (input + output rate, lowest first, models without both rates last) or tier (the operator model_labels: light, standard, heavy, then none). The sort is stable and comes before limit; without it the order is unchanged; a bad value gives invalid_query / invalid_arguments. docs/api.md describes it; tests cover each value and the default. Note: the default code-turn instructions are now close to the 17,000-character test bound. Full check passed at aa67c75d.
+<!-- SECTION:FINAL_SUMMARY:END -->
