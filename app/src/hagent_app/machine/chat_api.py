@@ -11,8 +11,9 @@ TASK-210.16).
   the agent, and the number of the waiting items (section 18.8).
 - ``GET api/agents/{id}/machine/options``: the message options.
 - ``GET api/agents/{id}/machine/requests`` and ``POST
-  .../requests/{request_id}/approve`` and ``.../deny``: the harness
-  requests and their decisions (section 5.10, TASK-210.17).
+  .../requests/{request_id}/approve``, ``.../deny`` and ``.../undo``: the
+  harness requests, their decisions (section 5.10, TASK-210.17) and the
+  undo of a decision (TASK-210.42).
 - ``POST api/agents/{id}/machine/files``, ``GET .../files/{file_id}``: the
   attachments of operator messages.
 
@@ -261,6 +262,7 @@ class MachineChatApi:
             web.get(f"{_BASE}/requests", self.requests),
             web.post(f"{_REQUEST}/approve", self.approve),
             web.post(f"{_REQUEST}/deny", self.deny),
+            web.post(f"{_REQUEST}/undo", self.undo),
             web.get(f"{_BASE}/inbox", self.inbox),
             web.post(
                 f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/remove",
@@ -416,6 +418,27 @@ class MachineChatApi:
                 user=self._user(request),
             )
         except RequestError as err:
+            raise _error(err) from None
+        return self._json((await decisions.for_ui(agent, [found]))[0])
+
+    async def undo(self, request: web.Request) -> web.Response:
+        """POST: undo the decision on a request (TASK-210.42). An undo of a
+        grant takes the scope back through a new definition version."""
+        agent = await self._machine_agent(request)
+        decisions = self._decider()
+        body = await self._decision_body(request, {"decided_at"})
+        decided_at = body.get("decided_at")
+        if not isinstance(decided_at, str) or not decided_at:
+            msg = "decided_at is required: the decision.at that the operator saw"
+            raise ApiError(400, "bad_request", msg)
+        try:
+            found = await decisions.undo(
+                agent.id,
+                request.match_info["request_id"],
+                decided_at=decided_at,
+                user=self._user(request),
+            )
+        except (RequestError, AgentError) as err:
             raise _error(err) from None
         return self._json((await decisions.for_ui(agent, [found]))[0])
 

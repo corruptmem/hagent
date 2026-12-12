@@ -51,6 +51,7 @@ function makeRequest(changes: Partial<HarnessRequest> = {}): HarnessRequest {
     created_at: "2026-12-10T10:00:00+00:00",
     expires_at: "2026-12-17T10:00:00+00:00",
     decision: null,
+    undos: [],
     entities: [
       { entity_id: "light.hall", name: "Hall", known: true },
       { entity_id: "light.porch", name: null, known: false },
@@ -390,5 +391,117 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     expect(view.getByText("Not now")).toBeVisible();
     expect(view.getByRole("list", { name: "Requested access" })).toBeVisible();
     expect(view.queryByRole("button", { name: "Approve all" })).toBeNull();
+  });
+});
+
+describe("the undo of a decision (TASK-210.42)", () => {
+  const approved = () => {
+    const found = makeRequest();
+    return makeRequest({
+      state: "approved",
+      grant: null,
+      decision: {
+        by: "operator",
+        at: "2026-12-10T11:00:00+00:00",
+        note: null,
+        version: 4,
+        granted: found.ha,
+        not_granted: { level: null, read: NONE, control: NONE, services: [] },
+      },
+    });
+  };
+
+  it("undoes an approval from the result line", async () => {
+    const { calls } = app(approved());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByText("Approved")).toBeVisible();
+    expect(view.getByText(/Definition version 4/)).toBeVisible();
+    await userEvent.click(view.getByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.path.endsWith("/undo"))).toBe(true);
+    });
+    const sent = calls.find((c) => c.path.endsWith("/undo"));
+    expect(sent?.path).toBe(`${BASE}/requests/${ID}/undo`);
+    expect(sent?.method).toBe("POST");
+    // The undo names the decision that the operator saw.
+    expect(sent?.body).toEqual({ decided_at: "2026-12-10T11:00:00+00:00" });
+  });
+
+  it("offers no undo for a denial after its expiry", async () => {
+    app(
+      makeRequest({
+        state: "denied",
+        expires_at: "2020-01-01T00:00:00+00:00",
+        grant: null,
+        decision: {
+          by: "operator",
+          at: "x",
+          note: null,
+          version: null,
+          granted: null,
+          not_granted: null,
+        },
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByText("Denied")).toBeVisible();
+    expect(view.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("shows what the last undo took back and kept", async () => {
+    app(
+      makeRequest({
+        undos: [
+          {
+            by: "operator",
+            at: "2026-12-10T12:00:00+00:00",
+            decision: "approved",
+            version: 5,
+            taken_back: ["light.hall"],
+            kept: [
+              {
+                part: "control level",
+                reason: "the grant of req-1 needs it",
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByText(/You undid the approval/)).toBeVisible();
+    expect(view.getByText(/Definition version 5/)).toBeVisible();
+    expect(view.getByText("Taken back: light.hall.")).toBeVisible();
+    expect(
+      view.getByText("Kept control level: the grant of req-1 needs it."),
+    ).toBeVisible();
+    // The request is open again: the operator decides it again.
+    expect(view.getByRole("button", { name: "Approve all" })).toBeVisible();
+  });
+
+  it("shows a revoked grant without undo", async () => {
+    const found = approved();
+    app({
+      ...found,
+      state: "revoked",
+      undos: [
+        {
+          by: "operator",
+          at: "x",
+          decision: "approved",
+          version: 6,
+          taken_back: ["light.hall"],
+          kept: [],
+        },
+      ],
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByText("Revoked")).toBeVisible();
+    expect(view.getByText("Taken back: light.hall.")).toBeVisible();
+    expect(view.queryByRole("button", { name: "Undo" })).toBeNull();
   });
 });

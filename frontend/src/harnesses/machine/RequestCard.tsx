@@ -3,7 +3,10 @@
  * The agent asks for more HA access; the operator approves all of it or
  * some parts, or denies it. The card shows what the approval changes, from
  * the grant of the app, next to the reason of the agent (the design is
- * TASK-210.22).
+ * TASK-210.22). A decided card has Undo (TASK-210.42): an undo of a grant
+ * takes the scope back through a new definition version, and an undo of a
+ * denial opens the request again before its expiry. The app decides what
+ * to take back; the card shows the result.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -14,6 +17,7 @@ import {
   type HaRest,
   type HarnessRequest,
   type RequestGrant,
+  type RequestUndo,
 } from "../../api/machineChat";
 import { pinKeys } from "../../api/pins";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -39,6 +43,14 @@ const STATE: Record<HarnessRequest["state"], string> = {
   denied: "Denied",
   expired: "Expired",
   withdrawn: "Withdrawn",
+  revoked: "Revoked",
+};
+
+/** The text of an undone decision. */
+const UNDONE: Record<RequestUndo["decision"], string> = {
+  approved: "approval",
+  partially_approved: "partial approval",
+  denied: "denial",
 };
 
 const VERB = { read: "Read", control: "Control", services: "Call" } as const;
@@ -123,26 +135,110 @@ export function RequestCard({
         </p>
         {open ? null : <DecidedParts request={request} />}
       </div>
+      <LastUndo request={request} />
       {open ? (
         <OpenRequest agentId={agentId} request={request} />
       ) : (
-        <p className="agent-card-result">
-          <strong>{STATE[request.state]}</strong>
-          {request.decision?.at &&
-          !Number.isNaN(Date.parse(request.decision.at))
-            ? ` · ${chatTime(request.decision.at)}`
-            : null}
-          {request.decision?.version
-            ? ` · Definition version ${String(request.decision.version)}`
-            : null}
-          {request.decision?.note ? (
-            <span className="agent-card-note">
-              Your note: <span>{request.decision.note}</span>
-            </span>
-          ) : null}
-        </p>
+        <DecidedResult agentId={agentId} request={request} />
       )}
     </AgentCard>
+  );
+}
+
+/** True when the operator can undo the decision. A denial opens the
+ * request again, so it needs time before the expiry. */
+function undoable(request: HarnessRequest): boolean {
+  if (request.state === "approved" || request.state === "partially_approved")
+    return true;
+  return (
+    request.state === "denied" && Date.parse(request.expires_at) > Date.now()
+  );
+}
+
+/** The result line of a decided card, with Undo. */
+function DecidedResult({
+  agentId,
+  request,
+}: {
+  agentId: string;
+  request: HarnessRequest;
+}) {
+  const client = useQueryClient();
+  const undo = useMutation({
+    mutationFn: () =>
+      machineChatApi.undo(agentId, request.id, request.decision?.at ?? ""),
+    onSettled: async () => {
+      await client.invalidateQueries({
+        queryKey: machineChatKeys.agent(agentId),
+      });
+      await client.invalidateQueries({ queryKey: pinKeys.all });
+    },
+  });
+  return (
+    <>
+      <p className="agent-card-result">
+        <strong>{STATE[request.state]}</strong>
+        {request.decision?.at && !Number.isNaN(Date.parse(request.decision.at))
+          ? ` · ${chatTime(request.decision.at)}`
+          : null}
+        {request.decision?.version
+          ? ` · Definition version ${String(request.decision.version)}`
+          : null}
+        {undoable(request) ? (
+          <>
+            {" · "}
+            <button
+              type="button"
+              className="agent-card-undo"
+              disabled={undo.isPending}
+              onClick={() => {
+                undo.mutate();
+              }}
+            >
+              Undo
+            </button>
+          </>
+        ) : null}
+        {request.decision?.note ? (
+          <span className="agent-card-note">
+            Your note: <span>{request.decision.note}</span>
+          </span>
+        ) : null}
+      </p>
+      <ErrorMessage error={undo.error} />
+    </>
+  );
+}
+
+/** What the last undo of the request did. */
+function LastUndo({ request }: { request: HarnessRequest }) {
+  const last = request.undos.at(-1);
+  if (!last) return null;
+  const grant = last.decision !== "denied";
+  return (
+    <div className="agent-card-main agent-card-undone">
+      <p>
+        You undid the {UNDONE[last.decision]}
+        {!Number.isNaN(Date.parse(last.at)) ? ` · ${chatTime(last.at)}` : null}
+        {last.version ? ` · Definition version ${String(last.version)}` : null}.
+      </p>
+      {grant ? (
+        <p>
+          {last.taken_back.length > 0
+            ? `Taken back: ${last.taken_back.join(", ")}.`
+            : "Nothing of the grant was left to take back."}
+        </p>
+      ) : null}
+      {last.kept.length > 0 ? (
+        <ul aria-label="Kept access">
+          {last.kept.map((k) => (
+            <li key={k.part}>
+              Kept {k.part}: {k.reason}.
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 

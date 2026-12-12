@@ -224,7 +224,8 @@ export interface HarnessRequest {
     | "partially_approved"
     | "denied"
     | "expired"
-    | "withdrawn";
+    | "withdrawn"
+    | "revoked";
   /** Text of the agent. */
   reason: string;
   ha: HaAccess;
@@ -240,10 +241,25 @@ export interface HarnessRequest {
     granted: HaAccess | null;
     not_granted: HaRest | null;
   } | null;
+  /** The undos of the decisions on the request, oldest first (TASK-210.42). */
+  undos: RequestUndo[];
   entities: { entity_id: string; name: string | null; known: boolean | null }[];
   grant: RequestGrant | null;
   /** Why the app cannot approve the whole request now. */
   grant_problem: GrantProblem | null;
+}
+
+/** One undo of a decision (TASK-210.42). `version` is the definition
+ * version that took the grant back, or null when it changed nothing. */
+export interface RequestUndo {
+  by: string;
+  at: string;
+  decision: "approved" | "partially_approved" | "denied";
+  version: number | null;
+  /** The parts that the undo took back, as text. */
+  taken_back: string[];
+  /** The parts that the undo kept, with the reason. */
+  kept: { part: string; reason: string }[];
 }
 
 export interface MachineRequestEntry extends HarnessRequest {
@@ -408,6 +424,16 @@ export const machineChatApi = {
       "POST",
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/deny`,
       body,
+    ),
+  /** Undo the decision on a request (TASK-210.42). `decidedAt` is the
+   * `decision.at` that the operator saw. Each decision has a new `at`, so
+   * the app refuses the undo with `conflict` when the decision changed
+   * since. */
+  undo: (agentId: string, requestId: string, decidedAt: string) =>
+    request<HarnessRequest>(
+      "POST",
+      `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/undo`,
+      { decided_at: decidedAt },
     ),
 };
 
