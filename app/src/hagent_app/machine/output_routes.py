@@ -1,0 +1,243 @@
+"""The channel routes of the managed outputs (design-machine section 5.3).
+
+A **managed output** is an HA entity that the agent defines (ADR
+2026-11-26, design section 11). A **managed device** is an HA device that
+groups such outputs (TASK-137). The routes use ``OutputsComponent``, the
+store of the ``self`` tools and of ``output.set`` of the code harness. So
+the rules are the same for each harness:
+
+- own outputs only: the agent ID comes from the socket (section 3.1),
+  never from the path or the body. A key of another agent is an unknown
+  key, so a call cannot reach the output of another agent;
+- at most ``guardrails.max_outputs`` outputs and 50 devices;
+- at most 120 value changes in 60 s (a confirmation does not count);
+- the 1 MiB bound of the outputs list in the link;
+- a device that an output names cannot go (``device_in_use``).
+
+``PUT`` makes or changes an output or a device. The path holds the key.
+The body holds the other fields of the spec. ``key`` and ``platform``
+cannot change. The link sends each change to HA: the component publishes
+the change event ``outputs``, and the link sends the agent snapshot again.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any
+
+from aiohttp import web
+from pydantic import ValidationError
+
+from hagent_app.http.errors import json_response
+from hagent_app.machine.bodies import read_json
+from hagent_app.outputs.spec import KEY_PATTERN, DeviceSpec, OutputSpec
+from hagent_app.outputs.store import new_context_id
+from hagent_app.tools.stores import StoreError
+
+if TYPE_CHECKING:
+    from hagent_app.outputs.component import OutputsComponent
+    from hagent_app.outputs.store import DeviceRow, OutputRow
+
+_KEY = re.compile(KEY_PATTERN)
+# The wait after ``rate_limited``: the window of the value bound.
+RETRY_SECONDS = 60.0
+
+# The channel code (section 4.2) of each code of the output store.
+# ``limit_reached`` (``guardrails.max_outputs``, 50 devices) and
+# ``not_allowed`` (the outputs allowlist of the guardrails) are refusals of
+# the definition, as a scope refusal is.
+CODES: Mapping[str, str] = {
+    "unknown_output": "not_found",
+    "not_owner": "not_found",
+    "agent_not_found": "not_found",
+    "invalid_value": "bad_request",
+    "invalid_spec": "bad_request",
+    "fixed_field": "bad_request",
+    "unknown_device": "bad_request",
+    "key_in_use": "bad_request",
+    "sub_agent": "bad_request",
+    "parallel_agent": "bad_request",
+    "limit_reached": "scope_denied",
+    "not_allowed": "scope_denied",
+    "rate_limited": "rate_limited",
+    "outputs_too_large": "outputs_too_large",
+    "device_in_use": "device_in_use",
+}
+
+
+class _RefusedError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _key(request: web.Request) -> str:
+    key = request.match_info["key"]
+    if not _KEY.match(key):
+        msg = f"{key!r} is not a key: a-z, 0-9 and _, a letter first, at most 48"
+        raise _RefusedError("bad_request", msg)
+    return key
+
+
+def _spec(model: type[OutputSpec | DeviceSpec], key: str, body: Any) -> dict[str, Any]:
+    """The checked spec of a ``PUT`` body, in the form that the store keeps.
+    The store compares this form, so a ``PUT`` with the same body changes
+    nothing."""
+    if not isinstance(body, dict):
+        raise _RefusedError("bad_request", "the body is a JSON object")
+    if body.get("key", key) != key:
+        raise _RefusedError(
+            "bad_request", "the key of the body is not the key of the path"
+        )
+    try:
+        return model.model_validate({**body, "key": key}).to_data()
+    except ValidationError as err:
+        parts = [
+            f"{'.'.join(str(p) for p in e['loc']) or 'spec'}: {e['msg']}"
+            for e in err.errors(include_url=False, include_context=False)[:5]
+        ]
+        raise _RefusedError("bad_request", "; ".join(parts)) from None
+
+
+class OutputRoutes:
+    """``/outputs...``. ``error`` builds a hagent error response
+    (``channel.channel_error``)."""
+
+    def __init__(
+        self,
+        outputs: OutputsComponent,
+        error: Callable[..., web.Response],
+        agent_of: Callable[[web.Request], str],
+    ) -> None:
+        self._outputs = outputs
+        self._error = error
+        self._agent_of = agent_of
+
+    def add(self, app: web.Application) -> None:
+        # The device routes come first: ``devices`` is also a good key.
+        app.router.add_get("/outputs", self._wrap(self._list))
+        app.router.add_put("/outputs/devices/{key}", self._wrap(self._put_device))
+        app.router.add_delete("/outputs/devices/{key}", self._wrap(self._delete_device))
+        app.router.add_put("/outputs/{key}", self._wrap(self._put))
+        app.router.add_delete("/outputs/{key}", self._wrap(self._delete))
+        app.router.add_post("/outputs/{key}/value", self._wrap(self._value))
+
+    def _wrap(
+        self, handler: Callable[[web.Request], Any]
+    ) -> Callable[[web.Request], Any]:
+        async def run(request: web.Request) -> web.StreamResponse:
+            try:
+                response: web.StreamResponse = await handler(request)
+            except _RefusedError as err:
+                return self._error(err.code, err.message)
+            except StoreError as err:
+                code = CODES.get(err.code, "upstream_error")
+                retry = RETRY_SECONDS if code == "rate_limited" else None
+                return self._error(code, err.message, retry_after=retry)
+            return response
+
+        return run
+
+    # ------------------------------------------------------------ outputs
+
+    async def _list(self, request: web.Request) -> web.Response:
+        agent_id = self._agent_of(request)
+        return json_response(
+            {
+                "outputs": await self._outputs.link_outputs(agent_id),
+                "devices": await self._outputs.link_devices(agent_id),
+            }
+        )
+
+    async def _row(self, agent_id: str, key: str) -> OutputRow:
+        row = (await self._outputs.specs(agent_id)).get(key)
+        if row is None:
+            raise _RefusedError("not_found", f"you have no output {key!r}")
+        return row
+
+    async def _put(self, request: web.Request) -> web.Response:
+        agent_id = self._agent_of(request)
+        key = _key(request)
+        spec = _spec(OutputSpec, key, await read_json(request))
+        status = 200
+        current = (await self._outputs.specs(agent_id)).get(key)
+        if current is None:
+            try:
+                await self._outputs.create(agent_id, "output", spec)
+                status = 201
+            except StoreError as err:
+                # A parallel PUT made it first: change it instead.
+                if err.code != "key_in_use":
+                    raise
+                current = await self._row(agent_id, key)
+        if current is not None:
+            await self._outputs.update(agent_id, "output", current.id, spec)
+        row = await self._row(agent_id, key)
+        return json_response(row.link(), status=status)
+
+    async def _delete(self, request: web.Request) -> web.Response:
+        agent_id = self._agent_of(request)
+        row = await self._row(agent_id, _key(request))
+        await self._outputs.delete(agent_id, "output", row.id)
+        return web.Response(status=204)
+
+    async def _value(self, request: web.Request) -> web.Response:
+        agent_id = self._agent_of(request)
+        key = _key(request)
+        body = await read_json(request)
+        if not isinstance(body, dict) or "value" not in body:
+            raise _RefusedError(
+                "bad_request", 'the body is {"value": ..., "attributes": {}}'
+            )
+        stray = sorted(set(body) - {"value", "attributes"})
+        if stray:
+            raise _RefusedError("bad_request", f"unknown fields: {', '.join(stray)}")
+        attributes = body.get("attributes")
+        if attributes is not None and not isinstance(attributes, dict):
+            raise _RefusedError("bad_request", "attributes is a JSON object")
+        # The store checks the value and the attributes against the spec,
+        # the rate bound and the link bound, in one transaction.
+        result = await self._outputs.set_values(
+            agent_id,
+            {key: body["value"]},
+            context_id=new_context_id(),
+            attributes={key: attributes} if attributes else None,
+        )
+        return json_response(
+            {"changed": key in result["changed"], "value_at": result["at"]}
+        )
+
+    # ------------------------------------------------------------ devices
+
+    async def _device(self, agent_id: str, key: str) -> DeviceRow:
+        row = (await self._outputs.device_specs(agent_id)).get(key)
+        if row is None:
+            raise _RefusedError("not_found", f"you have no device {key!r}")
+        return row
+
+    async def _put_device(self, request: web.Request) -> web.Response:
+        agent_id = self._agent_of(request)
+        key = _key(request)
+        spec = _spec(DeviceSpec, key, await read_json(request))
+        status = 200
+        current = (await self._outputs.device_specs(agent_id)).get(key)
+        if current is None:
+            try:
+                await self._outputs.create(agent_id, "device", spec)
+                status = 201
+            except StoreError as err:
+                if err.code != "key_in_use":
+                    raise
+                current = await self._device(agent_id, key)
+        if current is not None:
+            await self._outputs.update(agent_id, "device", current.id, spec)
+        row = await self._device(agent_id, key)
+        return json_response(row.link(), status=status)
+
+    async def _delete_device(self, request: web.Request) -> web.Response:
+        agent_id = self._agent_of(request)
+        row = await self._device(agent_id, _key(request))
+        await self._outputs.delete(agent_id, "device", row.id)
+        return web.Response(status=204)

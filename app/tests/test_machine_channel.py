@@ -1,7 +1,7 @@
 """TASK-210.3: the channel server skeleton of the machine harness.
 
 The identity comes from the socket. The error model is the hagent shape of
-design-machine section 4. The paths of later tasks answer 501.
+design-machine section 4. The paths of later tasks answer 501 (none now).
 """
 
 from __future__ import annotations
@@ -15,7 +15,8 @@ from typing import Any
 
 import aiohttp
 import pytest
-from hagent_app.machine.channel import LATER_PATHS, ChannelServer
+from hagent_app.machine import channel
+from hagent_app.machine.channel import ChannelServer
 from helpers.fake_incus import short_dir
 from multidict import CIMultiDictProxy
 
@@ -101,17 +102,24 @@ async def test_self_of_a_deleted_agent_is_not_found(env: Env) -> None:
     }
 
 
-@pytest.mark.parametrize(("prefix", "task"), LATER_PATHS)
 async def test_the_paths_of_later_tasks_answer_501(
-    env: Env, prefix: str, task: str
+    env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = prefix + "x" if prefix.endswith("/") else prefix
-    status, body, headers = await _call(env.socket("a1"), "POST", path)
+    # No path waits for a later task now (TASK-241.4 built /outputs). The
+    # mechanism stays for the next one.
+    assert channel.LATER_PATHS == ()
+    monkeypatch.setattr(channel, "LATER_PATHS", (("/later/", "TASK-X"),))
+    status, body, headers = await _call(env.socket("a1"), "POST", "/later/x")
     assert status == 501
     assert body["error"]["code"] == "not_supported"
-    assert task in body["error"]["message"]
+    assert "TASK-X" in body["error"]["message"]
     # No retry storm: the SDKs retry each status of 500 or above.
     assert headers["x-should-retry"] == "false"
+
+
+async def test_outputs_without_the_service_are_not_supported(env: Env) -> None:
+    status, body, _ = await _call(env.socket("a1"), "GET", "/outputs")
+    assert (status, body["error"]["code"]) == (404, "not_supported")
 
 
 async def test_an_unknown_path_is_not_supported(env: Env) -> None:

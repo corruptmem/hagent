@@ -112,6 +112,7 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.harness.interface import HarnessRuntimes
     from hagent_app.http.events import ChangeEvents
+    from hagent_app.outputs.component import OutputsComponent
     from hagent_app.providers import ProvidersComponent
     from hagent_app.providers.meter import Meter, SpentBudget
     from hagent_app.providers.relay import ModelRelay
@@ -216,6 +217,9 @@ class MachineComponent:
         # The pin notices and the pin change events (``PinsComponent``).
         # The app binds it; without it a message sends no notice.
         self.pins: PinHooks | None = None
+        # The managed outputs of ``/outputs`` (TASK-241.4). The app binds
+        # them; without them the channel has no ``/outputs`` routes.
+        self.outputs: OutputsComponent | None = None
         self._trace_limits = trace_limits
         # The refused networks of the egress proxy (TASK-210.40).
         self._refused_networks = refused_networks
@@ -386,6 +390,7 @@ class MachineComponent:
                 files=self.files,
                 requests=self.requests,
                 a2a=self.a2a,
+                outputs=self.outputs,
             ),
             total,
         )

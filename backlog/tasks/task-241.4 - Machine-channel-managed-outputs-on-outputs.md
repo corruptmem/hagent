@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 18:40'
-updated_date: '2026-12-12 18:40'
+updated_date: '2026-12-12 18:48'
 labels:
   - machine
 dependencies: []
@@ -26,3 +26,26 @@ docs/design-machine.md section 5.3 describes /outputs (declare outputs and devic
 - [ ] #3 Tests cover each route, each refusal and that a machine agent cannot change an output of another agent
 - [ ] #4 LATER_PATHS no longer lists /outputs; section 5.3 matches the code
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add machine/output_routes.py on top of OutputsComponent (the store of the self tools and output.set), not a copy.
+2. Wire it: ChannelServices.outputs, MachineComponent.outputs, app.py binds the component. Empty LATER_PATHS.
+3. Map the store codes to the codes of design-machine 4.2 and 5.3. Add outputs_too_large (413) and device_in_use (409) to the channel status table.
+4. Route texts for GET /self. Tests for each route, each refusal and the scope between agents.
+5. Update design-machine 5.3 and 4.2. Check the calls of the runner against the routes.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built /outputs on the machine channel (app/src/hagent_app/machine/output_routes.py). The routes call OutputsComponent: create, update, delete, set_values, link_outputs, link_devices. So max_outputs, the outputs allowlist, the 120-in-60 s bound, the 1 MiB link bound and device_in_use come from the same code as for a code agent.
+PUT normalises the body with OutputSpec or DeviceSpec before the store compares it. A PUT with the same spec changes nothing and publishes no event. A parallel create (key_in_use) becomes an update.
+Code mapping: unknown_output, not_owner -> not_found; invalid_value, invalid_spec, fixed_field, unknown_device -> bad_request; limit_reached, not_allowed -> scope_denied; rate_limited (retry_after 60), outputs_too_large (413), device_in_use (409) keep their codes. Section 5.3 lists them.
+value_at in the POST answer is the time of the write, also for a confirmation. The runner uses it as the at of output.set.
+Design fix: the device spec is name, suggested_area, model (DeviceSpec, agent.toml, runner), not name, area. Section 5.3 now says so. The runner needed no change.
+LATER_PATHS is empty. test_machine_channel tests the 501 mechanism with a patched prefix.
+Open: design-machine section 13 names an output write record with a trace ID and span ID. The output history has no trace columns. Not in this task.
+Tests: app/tests/test_machine_outputs.py (19 tests). Touched tests, structure tests, ruff, ruff format and strict mypy on the changed files pass.
+<!-- SECTION:NOTES:END -->

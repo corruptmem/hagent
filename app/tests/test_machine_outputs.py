@@ -1,0 +1,382 @@
+"""TASK-241.4: the managed outputs on the machine channel (design-machine
+section 5.3).
+
+Each test plays a machine agent over its UNIX socket. The routes use the
+real ``OutputsComponent`` of the code harness tools, with the same rules:
+own outputs only, ``guardrails.max_outputs``, the value rate bound, the
+1 MiB bound of the link and the managed devices. A machine agent never
+reaches the output of another agent.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import pytest
+from hagent_app.agents.models import Agent
+from hagent_app.machine.channel import ChannelServer, ChannelServices
+from hagent_app.outputs import OutputsComponent
+from helpers.fake_incus import short_dir
+from helpers.tools import Harness, harness
+
+URL = "http://127.0.0.1:3180"
+POWER = {"name": "Heat power", "platform": "sensor", "unit": "kW"}
+MODE = {"name": "Mode", "platform": "sensor", "options": ["heat", "off"]}
+
+
+@dataclass
+class Env:
+    h: Harness
+    server: ChannelServer
+    folder: Path
+    outputs: OutputsComponent
+    published: list[Any]
+
+    async def open(self, agent: Agent) -> None:
+        await self.server.open(agent.id, self.folder / f"{agent.id}.sock", None)
+
+    async def call(
+        self, agent: Agent, method: str, path: str, body: Any = None
+    ) -> tuple[int, Any, Any]:
+        sock = self.folder / f"{agent.id}.sock"
+        connector = aiohttp.UnixConnector(path=str(sock))
+        async with (
+            aiohttp.ClientSession(connector=connector) as session,
+            session.request(
+                method,
+                URL + path,
+                data=None if body is None else json.dumps(body),
+            ) as response,
+        ):
+            text = await response.text()
+            return response.status, json.loads(text) if text else None, response.headers
+
+    async def agent(self, **changes: Any) -> Agent:
+        agent = await self.h.agent(kind="machine", **changes)
+        await self.open(agent)
+        return agent
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    async with harness(tmp_path) as h, short_dir() as folder:
+        assert h.outputs is not None
+        outputs = OutputsComponent(h.outputs.events, max_changes=3)
+        outputs.bind(h.db)
+
+        async def facts(_agent_id: str) -> dict[str, Any] | None:
+            return {}
+
+        server = ChannelServer(facts, ChannelServices(outputs=outputs))
+        try:
+            yield Env(h, server, folder, outputs, h.outputs.published)
+        finally:
+            await server.close_all()
+
+
+def _error(body: Any) -> str:
+    return str(body["error"]["code"])
+
+
+# ------------------------------------------------------------- the routes
+
+
+async def test_put_makes_then_changes_an_output(env: Env) -> None:
+    agent = await env.agent()
+    status, body, headers = await env.call(agent, "PUT", "/outputs/power", POWER)
+    assert status == 201
+    assert headers["Hagent-Request"]
+    # The fields of docs/link.md, "Managed outputs".
+    assert body == {
+        "key": "power",
+        "name": "Heat power",
+        "platform": "sensor",
+        "unit": "kW",
+        "device_class": None,
+        "state_class": None,
+        "options": None,
+        "icon": None,
+        "device": None,
+        "value": None,
+        "attributes": {},
+        "value_at": None,
+        "context_id": None,
+    }
+    env.published.clear()
+    # The same spec again: no change and no event, so a restart of the agent
+    # sends nothing to HA.
+    status, body, _ = await env.call(agent, "PUT", "/outputs/power", POWER)
+    assert (status, body["name"]) == (200, "Heat power")
+    assert env.published == []
+    status, body, _ = await env.call(
+        agent, "PUT", "/outputs/power", {**POWER, "name": "Power"}
+    )
+    assert (status, body["name"]) == (200, "Power")
+    assert [e.action for e in env.published] == ["updated"]
+
+
+async def test_key_and_platform_cannot_change(env: Env) -> None:
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/power", POWER)
+    status, body, _ = await env.call(
+        agent, "PUT", "/outputs/power", {**POWER, "platform": "binary_sensor"}
+    )
+    assert (status, _error(body)) == (400, "bad_request")
+    status, body, _ = await env.call(
+        agent, "PUT", "/outputs/power", {**POWER, "key": "other"}
+    )
+    assert (status, _error(body)) == (400, "bad_request")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [],
+        {"platform": "sensor"},
+        {**POWER, "colour": "red"},
+        {**POWER, "device_class": "no_such_class"},
+    ],
+)
+async def test_a_bad_spec_is_a_bad_request(env: Env, body: Any) -> None:
+    agent = await env.agent()
+    status, found, headers = await env.call(agent, "PUT", "/outputs/power", body)
+    assert (status, _error(found)) == (400, "bad_request")
+    assert await env.outputs.specs(agent.id) == {}
+    del headers
+
+
+@pytest.mark.parametrize("key", ["Power", "1power", "a-b", "x" * 49])
+async def test_a_bad_key_is_a_bad_request(env: Env, key: str) -> None:
+    agent = await env.agent()
+    status, body, _ = await env.call(agent, "PUT", f"/outputs/{key}", POWER)
+    assert (status, _error(body)) == (400, "bad_request")
+
+
+async def test_get_lists_the_outputs_and_the_devices(env: Env) -> None:
+    agent = await env.agent()
+    status, body, _ = await env.call(agent, "GET", "/outputs")
+    assert (status, body) == (200, {"outputs": [], "devices": []})
+    await env.call(agent, "PUT", "/outputs/devices/boiler", {"name": "Boiler"})
+    await env.call(agent, "PUT", "/outputs/power", {**POWER, "device": "boiler"})
+    status, body, _ = await env.call(agent, "GET", "/outputs")
+    assert status == 200
+    assert [(o["key"], o["device"]) for o in body["outputs"]] == [("power", "boiler")]
+    assert body["devices"] == [
+        {"key": "boiler", "name": "Boiler", "suggested_area": None, "model": None}
+    ]
+
+
+async def test_delete_removes_an_output(env: Env) -> None:
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/power", POWER)
+    status, body, _ = await env.call(agent, "DELETE", "/outputs/power")
+    assert (status, body) == (204, None)
+    assert await env.outputs.specs(agent.id) == {}
+    status, body, _ = await env.call(agent, "DELETE", "/outputs/power")
+    assert (status, _error(body)) == (404, "not_found")
+
+
+# ------------------------------------------------------------------ values
+
+
+async def test_a_value_reaches_the_link(env: Env) -> None:
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/mode", MODE)
+    env.published.clear()
+    status, body, _ = await env.call(
+        agent,
+        "POST",
+        "/outputs/mode/value",
+        {"value": "heat", "attributes": {"why": "cold"}},
+    )
+    assert status == 200
+    assert body["changed"] is True
+    assert body["value_at"]
+    # The link sends the agent snapshot again on this event, with the value.
+    assert [(e.topic, e.action, e.id) for e in env.published] == [
+        ("outputs", "value", agent.id)
+    ]
+    (link,) = await env.outputs.link_outputs(agent.id)
+    assert (link["value"], link["attributes"]) == ("heat", {"why": "cold"})
+    assert link["context_id"]
+    # The same value and attributes: a confirmation, with no event.
+    env.published.clear()
+    status, body, _ = await env.call(
+        agent,
+        "POST",
+        "/outputs/mode/value",
+        {"value": "heat", "attributes": {"why": "cold"}},
+    )
+    assert (status, body["changed"]) == (200, False)
+    assert env.published == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"value": "warm"},
+        {"value": "heat", "attributes": {"Bad Name": 1}},
+        {"value": "heat", "attributes": [1]},
+        {"value": "heat", "extra": 1},
+        {"attributes": {}},
+        "heat",
+    ],
+)
+async def test_a_bad_value_is_a_bad_request(env: Env, body: Any) -> None:
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/mode", MODE)
+    status, found, _ = await env.call(agent, "POST", "/outputs/mode/value", body)
+    assert (status, _error(found)) == (400, "bad_request")
+    (link,) = await env.outputs.link_outputs(agent.id)
+    assert link["value_at"] is None
+
+
+async def test_a_value_of_an_unknown_output_is_not_found(env: Env) -> None:
+    agent = await env.agent()
+    status, body, _ = await env.call(agent, "POST", "/outputs/mode/value", {"value": 1})
+    assert (status, _error(body)) == (404, "not_found")
+
+
+async def test_the_value_rate_bound(env: Env) -> None:
+    # The fixture allows 3 changes in the window (the app allows 120 in 60 s).
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/power", POWER)
+    for value in (1, 2, 3):
+        status, _, _ = await env.call(
+            agent, "POST", "/outputs/power/value", {"value": value}
+        )
+        assert status == 200
+    # A confirmation does not count.
+    status, body, _ = await env.call(
+        agent, "POST", "/outputs/power/value", {"value": 3}
+    )
+    assert (status, body["changed"]) == (200, False)
+    status, body, headers = await env.call(
+        agent, "POST", "/outputs/power/value", {"value": 4}
+    )
+    assert (status, _error(body)) == (429, "rate_limited")
+    assert headers["retry-after"] == "60"
+    (link,) = await env.outputs.link_outputs(agent.id)
+    assert link["value"] == 3
+
+
+# -------------------------------------------------------------- the limits
+
+
+async def test_max_outputs(env: Env) -> None:
+    agent = await env.agent(guardrails__max_outputs=1)
+    status, _, _ = await env.call(agent, "PUT", "/outputs/power", POWER)
+    assert status == 201
+    status, body, _ = await env.call(agent, "PUT", "/outputs/mode", MODE)
+    assert (status, _error(body)) == (403, "scope_denied")
+    assert "at most 1" in body["error"]["message"]
+    # A change of an existing output is not a new output.
+    status, _, _ = await env.call(
+        agent, "PUT", "/outputs/power", {**POWER, "name": "Power"}
+    )
+    assert status == 200
+
+
+async def test_the_outputs_allowlist(env: Env) -> None:
+    agent = await env.agent(guardrails__output_keys=["heat_*"])
+    status, body, _ = await env.call(agent, "PUT", "/outputs/power", POWER)
+    assert (status, _error(body)) == (403, "scope_denied")
+    status, _, _ = await env.call(agent, "PUT", "/outputs/heat_power", POWER)
+    assert status == 201
+
+
+async def test_the_link_bound(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hagent_app.link import protocol  # noqa: PLC0415 - patched below
+
+    monkeypatch.setattr(protocol, "MAX_OUTPUTS_BYTES", 3000)
+    agent = await env.agent()
+    status, _, _ = await env.call(agent, "PUT", "/outputs/power", POWER)
+    assert status == 201
+    status, body, _ = await env.call(agent, "PUT", "/outputs/mode", MODE)
+    assert (status, _error(body)) == (413, "outputs_too_large")
+    assert list(await env.outputs.specs(agent.id)) == ["power"]
+
+
+# ----------------------------------------------------------------- devices
+
+
+async def test_devices(env: Env) -> None:
+    agent = await env.agent()
+    spec = {"name": "Boiler", "suggested_area": "kitchen", "model": "Combi"}
+    status, body, _ = await env.call(agent, "PUT", "/outputs/devices/boiler", spec)
+    assert (status, body) == (201, {"key": "boiler", **spec})
+    status, body, _ = await env.call(
+        agent, "PUT", "/outputs/devices/boiler", {**spec, "name": "Main boiler"}
+    )
+    assert (status, body["name"]) == (200, "Main boiler")
+    status, body, _ = await env.call(
+        agent, "PUT", "/outputs/devices/boiler", {"name": "B", "area": "kitchen"}
+    )
+    assert (status, _error(body)) == (400, "bad_request")
+    # An output on an unknown device fails.
+    status, body, _ = await env.call(
+        agent, "PUT", "/outputs/power", {**POWER, "device": "pump"}
+    )
+    assert (status, _error(body)) == (400, "bad_request")
+    await env.call(agent, "PUT", "/outputs/power", {**POWER, "device": "boiler"})
+    status, body, _ = await env.call(agent, "DELETE", "/outputs/devices/boiler")
+    assert (status, _error(body)) == (409, "device_in_use")
+    await env.call(agent, "PUT", "/outputs/power", POWER)
+    status, body, _ = await env.call(agent, "DELETE", "/outputs/devices/boiler")
+    assert (status, body) == (204, None)
+    status, body, _ = await env.call(agent, "DELETE", "/outputs/devices/boiler")
+    assert (status, _error(body)) == (404, "not_found")
+
+
+async def test_an_output_named_devices(env: Env) -> None:
+    """``devices`` is a good output key: the device routes need a key after
+    it."""
+    agent = await env.agent()
+    status, _, _ = await env.call(agent, "PUT", "/outputs/devices", POWER)
+    assert status == 201
+    status, _, _ = await env.call(agent, "POST", "/outputs/devices/value", {"value": 1})
+    assert status == 200
+    assert list(await env.outputs.specs(agent.id)) == ["devices"]
+
+
+# ------------------------------------------------------------------- scope
+
+
+async def test_an_agent_never_reaches_the_outputs_of_another(env: Env) -> None:
+    owner = await env.agent()
+    other = await env.agent()
+    await env.call(owner, "PUT", "/outputs/devices/boiler", {"name": "Boiler"})
+    await env.call(owner, "PUT", "/outputs/power", {**POWER, "device": "boiler"})
+    await env.call(owner, "POST", "/outputs/power/value", {"value": 5})
+    before = await env.outputs.link_outputs(owner.id)
+    # The same key on the other socket is an unknown key.
+    status, body, _ = await env.call(
+        other, "POST", "/outputs/power/value", {"value": 9}
+    )
+    assert (status, _error(body)) == (404, "not_found")
+    status, body, _ = await env.call(other, "DELETE", "/outputs/power")
+    assert (status, _error(body)) == (404, "not_found")
+    status, body, _ = await env.call(other, "DELETE", "/outputs/devices/boiler")
+    assert (status, _error(body)) == (404, "not_found")
+    status, body, _ = await env.call(other, "GET", "/outputs")
+    assert body == {"outputs": [], "devices": []}
+    # A device of the owner is an unknown device for the other agent.
+    status, body, _ = await env.call(
+        other, "PUT", "/outputs/power", {**POWER, "device": "boiler"}
+    )
+    assert (status, _error(body)) == (400, "bad_request")
+    # A PUT of the same key makes an output of the other agent.
+    status, _, _ = await env.call(
+        other, "PUT", "/outputs/power", {**POWER, "name": "X"}
+    )
+    assert status == 201
+    await env.call(other, "POST", "/outputs/power/value", {"value": 9})
+    assert await env.outputs.link_outputs(owner.id) == before
+    assert len(await env.outputs.link_devices(owner.id)) == 1
+    (mine,) = await env.outputs.link_outputs(other.id)
+    assert (mine["name"], mine["value"]) == ("X", 9)

@@ -500,6 +500,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # A SendMessage of a machine agent to an agent of another kind becomes a
     # peer invocation (TASK-210.6).
     machine.submit = router.submit
+    # The managed outputs of the channel path /outputs (TASK-241.4).
+    machine.outputs = outputs
     sub_agents.service.history = turns.history
     rules.sub_agents = sub_agents.service
     pipeline_harness.prompt_settings = pipeline_settings.prompt_text

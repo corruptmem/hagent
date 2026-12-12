@@ -35,6 +35,19 @@ TEXTS: Mapping[str, str] = {
     "GET /ha/api/history/period/<time>": "The state history from a start time.",
     "GET /ha/api/logbook": "HA REST API: the logbook.",
     "GET /ha/api/logbook/<time>": "The logbook from a start time.",
+    "GET /outputs": "Your managed outputs (HA entities) and devices.",
+    "PUT /outputs/<key>": (
+        "Make or change an output: {name, platform, unit, device_class,"
+        " state_class, options, icon, device}. key and platform stay."
+    ),
+    "DELETE /outputs/<key>": "Delete an output and its HA entity.",
+    "POST /outputs/<key>/value": (
+        "Publish a value: {value, attributes}. At most 120 changes in 60 s."
+    ),
+    "PUT /outputs/devices/<key>": (
+        "Make or change a device: {name, suggested_area, model}."
+    ),
+    "DELETE /outputs/devices/<key>": "Delete a device that no output names.",
     "GET /ports": "Your declared ports.",
     "PUT /ports/<name>": (
         "Declare a port: {port, mode, title, path, methods}. Mode: ui, api,"

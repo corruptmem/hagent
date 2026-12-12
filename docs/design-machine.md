@@ -597,6 +597,7 @@ of its own error shape that best fits it.
 | `rate_limited` | A runaway limit refused the call. | 429 | `rate_limit_error`, `rate_limited` | `rate_limit_error` | 429 | `home_assistant_error` |
 | `too_large` | The request or a result is past a size limit. | 413 | `invalid_request_error`, `too_large` | `request_too_large` | 413 | `invalid_format` |
 | `outputs_too_large` | An output change makes the outputs list too large (design section 11). | 413 | n/a | n/a | n/a | n/a |
+| `device_in_use` | A managed output still names the device (section 5.3). | 409 | n/a | n/a | n/a | n/a |
 | `peer_*` | A peer check refused an A2A call. The codes of design section 7.7. The A2A error format carries the code (section 5.5). | 403 | n/a | n/a | n/a | n/a |
 | `egress_denied` | The egress proxy refused a request (section 10). It is the text of the answer of the proxy, not a channel error. | 403, and 429 for a limit | n/a | n/a | n/a | n/a |
 | `ha_unavailable` | The HA connection is down. | 503 | n/a | n/a | 503 | `home_assistant_error` |
@@ -988,8 +989,18 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
 ### 5.3 Outputs: `/outputs/...`
 
 The output model of ADR 2026-11-26 and design section 11, with the same
-rules: own outputs only, at most `guardrails.max_outputs`, 120 value
-changes in 60 s, the 1 MiB bound and managed devices.
+rules: own outputs only, at most `guardrails.max_outputs`, the outputs
+allowlist of the guardrails, 120 value changes in 60 s, the 1 MiB bound
+and managed devices. A **managed output** is an HA entity that the agent
+defines. A **managed device** is an HA device that groups such outputs.
+
+The routes use the store of the `self` tools and of `output.set`
+(`outputs/component.py`, TASK-241.4). So a machine agent and a code agent
+get the same checks. The agent comes from the socket (section 3.1). The
+path names a key only. A key of another agent is an unknown key, so no
+call reaches the output of another agent. Each change publishes the
+change event `outputs`, and the link sends the agent snapshot with the
+new value to HA (`docs/link.md`, "Managed outputs").
 
 | Request | Body | Response |
 |---|---|---|
@@ -997,13 +1008,33 @@ changes in 60 s, the 1 MiB bound and managed devices.
 | `PUT /outputs/<key>` | the output spec: `name`, `platform`, `unit`, `device_class`, `state_class`, `options`, `icon`, `device` | `201` or `200` with `<output>` |
 | `DELETE /outputs/<key>` | none | `204` |
 | `POST /outputs/<key>/value` | `{"value": <value>, "attributes": {...}}` | `200` with `{"changed": true or false, "value_at": "<time>"}` |
-| `PUT /outputs/devices/<key>` | the device spec: `name`, `area` | `201` or `200` with `<device>` |
+| `PUT /outputs/devices/<key>` | the device spec: `name`, `suggested_area`, `model` | `201` or `200` with `<device>` |
 | `DELETE /outputs/devices/<key>` | none | `204`, or `device_in_use` |
 
-`<output>` has the fields of `docs/link.md`, "Managed outputs". `key` and
-`platform` cannot change. The errors are the codes of the output tools:
-`bad_request`, `not_found`, `rate_limited`, `outputs_too_large` and
-`device_in_use` (409).
+- `<output>` has the fields of `docs/link.md`, "Managed outputs".
+  `<device>` has the fields of `docs/link.md`, "Managed devices": `key`,
+  `name`, `suggested_area` and `model`.
+- The path holds the key. A body may leave out `key`. A body `key` that
+  is not the key of the path fails.
+- `PUT` makes the output or the device (`201`), or changes it (`200`).
+  The same spec again changes nothing and sends nothing to HA. So an
+  agent can send its specs at each start. `key` and `platform` cannot
+  change.
+- `attributes` is optional. A write without it clears the attributes.
+- `changed` is `false` for a confirmation: the same value and the same
+  attributes. A confirmation does not count against the bound of 120
+  changes. `value_at` is the time of this write, also for a confirmation.
+
+The errors are the codes of the output tools, in the shape of section 4:
+
+| Code | When |
+|---|---|
+| `bad_request` | A key, a spec, a value or attributes do not pass the check. A spec names a device that the agent does not have. A `PUT` changes `key` or `platform`. |
+| `not_found` | The agent has no output or no device with this key. |
+| `scope_denied` | The guardrails refuse a new output: `guardrails.max_outputs`, the outputs allowlist (`guardrails.output_keys`, `guardrails.output_platforms`), or the bound of 50 devices. |
+| `rate_limited` | The write passes the bound of 120 value changes in 60 s. It stores nothing. `retry_after` is 60. |
+| `outputs_too_large` | The change makes the outputs list of the link larger than 1 MiB. |
+| `device_in_use` | An output still names the device. Move or delete the outputs first. |
 
 ### 5.4 Facts: `/self` and `/agents/...`
 

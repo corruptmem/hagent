@@ -7,9 +7,10 @@ connection. No header, token, path or body field names the agent.
 
 This module holds the routing, the error model of section 4, the runaway
 limits of the channel, ``GET /self`` and ``GET /self/scope``, the model
-paths (``/llm/...``, through ``providers.relay``) and the HA paths
-(``/ha/api/...``, through ``ha_routes``). The paths of later tasks answer
-501 in the hagent error shape.
+paths (``/llm/...``, through ``providers.relay``). The other route
+families have their own modules: the HA paths (``/ha/api/...``,
+``ha_routes``), the outputs (``/outputs/...``, ``output_routes``) and so
+on. The paths of later tasks answer 501 in the hagent error shape.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
+from hagent_app.machine.output_routes import OutputRoutes
 from hagent_app.machine.request_routes import RequestRoutes
 from hagent_app.machine.sockets import give_socket
 from hagent_app.machine.trace_routes import PREFIX as TRACE_PREFIX
@@ -77,6 +79,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.traces import Traces
     from hagent_app.machine.ui import MachineUi
     from hagent_app.machine.versions import MachineVersions
+    from hagent_app.outputs.component import OutputsComponent
 
 _LOG = logging.getLogger(__name__)
 
@@ -90,8 +93,9 @@ MAX_MODEL_CALLS = 16
 # is gone, and the close of the channel waits for it.
 LINGER_SECONDS = 2.0
 
-# The paths of later tasks, by prefix.
-LATER_PATHS: tuple[tuple[str, str], ...] = (("/outputs", "TASK-210.4"),)
+# The paths of later tasks, by prefix, with the task. None now: TASK-241.4
+# built ``/outputs``.
+LATER_PATHS: tuple[tuple[str, str], ...] = ()
 
 # The codes of section 4.2 that the channel uses so far, with their HTTP
 # status. The surface refusals carry ``x-should-retry: false``.
@@ -107,6 +111,8 @@ STATUS: Mapping[str, int] = {
     "conflict": 409,
     "expired": 409,
     "request_not_allowed": 403,
+    "outputs_too_large": 413,
+    "device_in_use": 409,
     "upstream_error": 502,
     "ha_unavailable": 503,
 }
@@ -171,6 +177,8 @@ class ChannelServices:
     versions: MachineVersions | None = None
     # The agent calls over A2A (TASK-210.6).
     a2a: A2a | None = None
+    # The managed outputs and devices (TASK-241.4).
+    outputs: OutputsComponent | None = None
 
 
 def _no_retry(response: web.StreamResponse, code: str | None) -> None:
@@ -331,6 +339,10 @@ class ChannelServer:
             A2aRoutes(services.a2a, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.versions is not None:
             VersionRoutes(services.versions, channel_error, lambda r: r.app[AGENT]).add(
+                app
+            )
+        if services.outputs is not None:
+            OutputRoutes(services.outputs, channel_error, lambda r: r.app[AGENT]).add(
                 app
             )
         app.router.add_route("*", "/{tail:.*}", self._other)
