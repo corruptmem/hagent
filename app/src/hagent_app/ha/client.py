@@ -505,7 +505,8 @@ class HAClient:
         try:
             data = await frames.loads(text)
         finally:
-            _LOG.warning(
+            _LOG.log(
+                logging.WARNING if len(text) >= frames.WARN_FRAME else logging.INFO,
                 "HA sent a large frame: %d characters, %s, parsed in pieces in %.2f s",
                 len(text),
                 self._source(data),

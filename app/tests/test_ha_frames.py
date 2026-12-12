@@ -225,7 +225,7 @@ async def test_a_frame_of_50_mb_keeps_the_loop_lag_below_the_bound(
 
         fake_ha.handlers["history/history_during_period"] = big
         gc.collect()
-        caplog.set_level(logging.WARNING, logger="hagent_app.ha.client")
+        caplog.set_level(logging.INFO, logger="hagent_app.ha.client")
         armed = True
         async with _lag_meter() as lags:
             value, frame = await client.command_sized(
@@ -244,9 +244,11 @@ async def test_a_frame_of_50_mb_keeps_the_loop_lag_below_the_bound(
         assert max(measured) < LAG_BOUND, f"max loop lag {max(measured):.3f} s"
     finally:
         await client.stop()
-    [line] = [r.getMessage() for r in caplog.records if "large frame" in r.message]
+    [record] = [r for r in caplog.records if "large frame" in r.message]
+    line = record.getMessage()
     assert f"{frame} characters" in line
     assert "result of history/history_during_period" in line
+    assert record.levelno == logging.WARNING
 
 
 async def test_a_large_event_frame_names_its_event_type(
@@ -264,14 +266,16 @@ async def test_a_large_event_frame_names_its_event_type(
             arrived.set()
 
         await client.subscribe_events(handler, "big_event")
-        caplog.set_level(logging.WARNING, logger="hagent_app.ha.client")
+        caplog.set_level(logging.INFO, logger="hagent_app.ha.client")
         await fake_ha.fire_event("big_event", {"blob": "x" * frames.LARGE_FRAME})
         await asyncio.wait_for(arrived.wait(), WAIT_SECONDS)
         assert seen[0]["data"]["blob"] == "x" * frames.LARGE_FRAME
     finally:
         await client.stop()
-    [line] = [r.getMessage() for r in caplog.records if "large frame" in r.message]
-    assert "event big_event" in line
+    [record] = [r for r in caplog.records if "large frame" in r.message]
+    assert "event big_event" in record.getMessage()
+    # A frame below WARN_FRAME is normal traffic of a real home: an info line.
+    assert record.levelno == logging.INFO
 
 
 async def test_a_large_frame_that_is_not_json_keeps_the_connection(
@@ -287,7 +291,7 @@ async def test_a_large_frame_that_is_not_json_keeps_the_connection(
     await client.start()
     try:
         await asyncio.wait_for(client.wait_connected(), WAIT_SECONDS)
-        caplog.set_level(logging.WARNING, logger="hagent_app.ha.client")
+        caplog.set_level(logging.INFO, logger="hagent_app.ha.client")
         result = await client.command({"type": "broken"})
         assert "ok" in result
         assert client.connected

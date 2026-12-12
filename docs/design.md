@@ -179,8 +179,10 @@ hagent has two parts: an app and an integration.
   - The client parses a frame of 1 MiB or more in pieces of about 5 ms
     (`ha/frames.py`). The loop runs between the pieces. One log line gives
     the size and the command type or event type of each such frame, so
-    that a slow frame names its source. Other commands, for example
-    `get_states` and the registry lists, still come in one frame each.
+    that a slow frame names its source. The line is a warning from
+    16 MiB and an info line below. Other commands, for example
+    `get_states` and the registry lists, still come in one frame each. A
+    real home sends them as frames of a few MiB at each connect.
 - It keeps agent definitions, agent state, knowledge stores and history in
   SQLite, in the app data directory. HA backups include this directory.
   The app uses a hot backup: the app runs on during a backup. The backup

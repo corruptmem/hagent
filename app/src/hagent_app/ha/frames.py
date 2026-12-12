@@ -47,6 +47,10 @@ from typing import Any
 # A frame of at least this many characters goes to ``loads``. A smaller frame
 # needs at most about 10 ms with ``json.loads``.
 LARGE_FRAME = 1024 * 1024
+# The log line of a large frame is a warning from this size. A real home
+# sends a state list and registry lists of a few MiB at each connect, so a
+# smaller large frame gets an info line.
+WARN_FRAME = 16 * 1024 * 1024
 # The work of one piece in seconds.
 PIECE_SECONDS = 0.005
 # The longest flat container that goes to the C scanner in one call.
