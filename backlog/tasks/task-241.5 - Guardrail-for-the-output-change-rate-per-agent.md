@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 19:23'
-updated_date: '2026-12-12 19:38'
+updated_date: '2026-12-12 19:52'
 labels:
   - machine
 dependencies: []
@@ -48,4 +48,6 @@ UI: the definition form shows the field through the defaults fixture and help.ts
 Tests: test_outputs (default 120, raised 200, lowered 2), test_machine_outputs (bounds 2 and 130 on the routes), test_code_guard (reach flag). Touched tests, structure tests, ruff, mypy on changed files and npm run check pass.
 
 Machine agents: the definition view shows only MACHINE_SHOWN_FIELDS. Added guardrails.max_output_changes to that list, with a probe in test_machine_fields.py (bounds 1 and 2 through the outputs store of the /outputs routes) and the harnesses fixture. Found: guardrails.max_outputs, output_keys and output_platforms are not in that list, but the /outputs routes read them. A machine agent cannot see or edit them. Not changed here (outside the criteria).
+
+Merged (e18b0082) and on the VM. The Climate machine agent runs two code-agent repositories with max_output_changes = 400: 5 minutes, 32 runs, no rate_limited.
 <!-- SECTION:NOTES:END -->
