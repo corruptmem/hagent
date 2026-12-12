@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-12 01:56'
+updated_date: '2026-12-12 02:39'
 labels:
   - machine
   - security
@@ -81,4 +81,13 @@ Spec TASK-210.2 (docs/design-machine.md, sections 5.5, 7.3, 8, 10): ports add re
 - M6: a request that is not GET, HEAD or OPTIONS with a foreign Origin gets 403 on ui and api ports. Section 8 says an api port must still check Origin.
 - M7: each mutation of the review fails a test, and each fix of this round too (23 mutations).
 - Incus test changed: test_the_channel_round_trip expects 404 for POST /a2a/x.
+
+2026-12-12 fix round 3 (second review of b951fc0d; commits 66a97e94, 04bcfbdc, merge c6b0e1f5):
+- I1: A2A bodies use bodies.read_json: the Hold counts them, 100,000 values at most, a large body parses off the event loop. BodyError has the A2A error shape. The body to the port is written off the loop.
+- I2: the sandbox origin takes the gate before the body read. port_proxy.read_body ends a body with no new part for 30 s (408). The webhook time of 60 s covers the body read too.
+- I3 (option A): each ui and api answer gets the CSP of the review, added next to the CSP of the machine. The webhook route refuses an Origin with a port of the sandbox origin range (403). Sections 8 and 9 state the effect, the reason and the cost.
+- N1: request headers with _ are dropped. N2: a short port answer closes the client connection. N3: parse_origins raises ConfigError on a bad port. N4: the Origin check takes http and https of the same host and port.
+- N5: tests for origin-any-port, gate-no-release-on-error, location-control and freed-trigger-nothing. 15 mutations of this round fail a test.
+- Merge of main: design-machine section 18.15 is TASK-210.42; the TASK-210.6 notes are now 18.16.
+- No Incus test changed in this round.
 <!-- SECTION:NOTES:END -->
