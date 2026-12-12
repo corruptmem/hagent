@@ -135,6 +135,8 @@ class Rig:
     egress: Egress
     folder: Path
     day: list[str]
+    # The refused networks of the setting (TASK-210.40).
+    refused: list[IPNetwork] = field(default_factory=list)
 
     def path(self, agent: Agent) -> Path:
         return self.folder / f"{agent.id}.sock"
@@ -199,17 +201,19 @@ async def _rig(tmp_path: Path, **limits: Any) -> AsyncIterator[Rig]:
         server = await asyncio.start_server(web.handle, "127.0.0.1", 0)
         web.port = server.sockets[0].getsockname()[1]
         day = ["2026-12-11"]
+        refused: list[IPNetwork] = []
         proxy = Egress(
             h.db,
             _networks,
             lambda: day[0],
             EgressLimits(**limits),
             protected=PROTECTED,
+            refused=lambda: tuple(refused),
             lookup=web.lookup,
             connect=web.connect,
         )
         try:
-            yield Rig(h, web, proxy, folder, day)
+            yield Rig(h, web, proxy, folder, day, refused)
         finally:
             for event in web.slow.values():
                 event.set()
@@ -701,6 +705,106 @@ async def test_an_early_answer_ends_the_connection(rig: Rig) -> None:
     assert await _ended((reader, writer))
     assert len(rig.web.connects) == 1
     writer.close()
+
+
+# ------------------------------------------- refused networks (TASK-210.40)
+
+
+async def test_a_refused_network_refuses_a_listed_name(rig: Rig) -> None:
+    """AC #1: the check after the DNS answer refuses an address in a refused
+    network, also for a name on the list."""
+    rig.refused[:] = [ip_network("8.8.8.0/24"), ip_network("2600:9::/32")]
+    rig.web.names["c.example"] = [OTHER]
+    rig.web.names["d.example"] = ["2600:9::1"]
+    agent = await rig.agent("a.example:443", "c.example:443", "d.example:443")
+    for name in ("a.example", "d.example"):
+        answer = await rig.ask(agent, _connect(f"{name}:443"))
+        assert answer.startswith(b"HTTP/1.1 403 "), name
+        assert b"its address is refused" in answer
+    (_, writer) = await rig.tunnel(agent, "c.example:443")
+    writer.close()
+    assert rig.web.connects == [(OTHER, 443)]
+    assert [r[0] for r in await rig.results(agent)][:2] == ["address", "address"]
+
+
+async def test_a_listed_literal_opens_its_address_in_a_refused_network(
+    rig: Rig,
+) -> None:
+    """AC #2: a literal opens its one address. A port of hagent stays closed
+    (TASK-210.6)."""
+    rig.refused[:] = [ip_network("8.8.8.0/24")]
+    agent = await rig.agent(f"{PUBLIC}:443", f"{PUBLIC}:{MAIN_PORT}", "a.example:443")
+    (_, writer) = await rig.tunnel(agent, f"{PUBLIC}:443")
+    writer.close()
+    # A name with the address of the literal: the literal opens it.
+    (_, writer) = await rig.tunnel(agent, "a.example:443")
+    writer.close()
+    answer = await rig.ask(agent, _connect(f"{PUBLIC}:{MAIN_PORT}"))
+    assert answer.startswith(b"HTTP/1.1 403 ")
+    assert rig.web.connects == [(PUBLIC, 443)] * 2
+
+
+async def test_a_refused_network_does_not_replace_the_host_networks(
+    rig: Rig,
+) -> None:
+    """Before the first answer of Incus, a name fails closed also with a
+    refused network in the setting."""
+
+    async def nothing() -> None:
+        return None
+
+    rig.egress._networks = nothing
+    rig.refused[:] = [ip_network("10.0.0.0/8")]
+    agent = await rig.agent("a.example:443")
+    answer = await rig.ask(agent, _connect("a.example:443"))
+    assert answer.startswith(b"HTTP/1.1 503 ")
+    assert rig.web.connects == []
+
+
+async def test_a_change_of_the_refused_networks_closes_connections(rig: Rig) -> None:
+    """AC #1: a change applies to the open connections of each agent, and at
+    once to new ones."""
+    rig.web.names["c.example"] = ["2600:5::1"]
+    agent = await rig.agent("a.example:443", "c.example:443", "8.8.8.9:443")
+    other = await rig.agent("a.example:443")
+    gone = await rig.tunnel(agent, "a.example:443")
+    foreign = await rig.tunnel(other, "a.example:443")
+    stays = await rig.tunnel(agent, "c.example:443")
+    literal = await rig.tunnel(agent, "8.8.8.9:443")
+
+    rig.refused[:] = [ip_network("8.8.8.0/24")]
+    await rig.egress.refuse_again()
+    assert await _ended(gone)
+    assert await _ended(foreign)
+    for reader, writer in (stays, literal):
+        writer.write(b"more")
+        assert await reader.readexactly(4) == b"more"
+        writer.close()
+    assert b" 403 " in await rig.ask(agent, _connect("a.example:443"))
+    for stream in (gone, foreign):
+        stream[1].close()
+    for who in (agent, other):
+        closed = {h for r, h, _ in await rig.results(who) if r == "closed"}
+        assert closed == {"a.example"}
+
+    # Back to no refused network: new connections work at once.
+    rig.refused.clear()
+    await rig.egress.refuse_again()
+    (_, writer) = await rig.tunnel(agent, "a.example:443")
+    writer.close()
+
+
+async def test_a_refused_network_during_the_connect(rig: Rig) -> None:
+    """A request that checked before the change does not get its connection."""
+    rig.web.gate = asyncio.Event()
+    agent = await rig.agent("a.example:443")
+    stream = await rig.open(agent, _connect("a.example:443"))
+    await wait_until(lambda: len(rig.web.connects) == 1)
+    rig.refused[:] = [ip_network("8.8.8.0/24")]
+    await rig.egress.refuse_again()
+    rig.web.gate.set()
+    assert (await stream[0].read()).startswith(b"HTTP/1.1 403 ")
+    stream[1].close()
 
 
 # ------------------------------------------------------- changes of the list

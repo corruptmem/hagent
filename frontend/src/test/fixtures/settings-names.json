@@ -10,6 +10,7 @@
   "database_warning_mb",
   "decision_models",
   "default_cache_lifetime",
+  "egress_refused_networks",
   "genai_prices_auto_update",
   "job_models",
   "library_skills_default",

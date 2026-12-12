@@ -2802,8 +2802,9 @@ The proxy makes these steps for each request. It stops at the first refusal.
 6. It connects to a checked address, and never to the name. So a later change of
    the DNS answer has no effect.
 
-An address is permitted when it is a public address of the internet and not in a
-network of the sandbox host. These are not public: private, loopback, link-local,
+An address is permitted when it is a public address of the internet, not in a
+network of the sandbox host and not in a refused network of the setting (see
+"The refused networks of the setting"). These are not public: private, loopback, link-local,
 shared (`100.64.0.0/10`), multicast, reserved, documentation and unspecified
 addresses, the special ranges of the IETF (`192.0.0.0/24`, `2001::/23`, AS112 and
 AMT), and each IPv6 form of an IPv4 address (IPv4-mapped, IPv4-compatible,
@@ -2844,17 +2845,61 @@ So a new network of the host can be unknown for 60 s. After an error, the last
 list stays. Before the first answer, the proxy refuses each name
 with HTTP 503. An IP literal still works.
 
+**The refused networks of the setting** (TASK-210.40). Some networks of the
+home look public to the app. A listed name with such an address can reach a
+service of the home. The operator lists these networks in the harness setting
+`machine.egress_refused_networks` (Settings, Machine agents, Network). The
+setting holds IPv4 and IPv6 networks in CIDR form (address and prefix length),
+for example `203.0.113.7/32`. The proxy refuses each address in them for each
+machine agent.
+
+- The proxy checks the setting after the DNS answer, as it checks the networks
+  of the host. So the setting refuses a name on the list of an agent too.
+- An IP literal on the list of an agent still opens its one address with its
+  port, also in a refused network. The operator wrote both. A name that
+  resolves to that address gets the same exception. On a protected port, the
+  literal opens nothing more (see above).
+- The setting does not replace the networks of the host. Before the first
+  answer of Incus, the proxy refuses each name with HTTP 503, also with a
+  setting.
+- Each check reads the setting, so a change applies to the next request at
+  once. The app also compares each open connection of each agent with the new
+  setting, and closes those to a refused address (section 10.6).
+- A save checks each network. A text that is not a network, a network with host
+  bits set (`10.1.2.3/24` in place of `10.1.2.0/24`) and a network that the
+  list has already are errors. The limit is 1000 networks: a home needs a few.
+- Only the operator changes the setting. An agent cannot change it, also with
+  the `manage` tools.
+
+The **IPv6 forms of an IPv4 address** need no entry. Each address with a
+standard prefix of such a form is not public (see above): IPv4-mapped
+(`::ffff:0:0/96`), NAT64 with `64:ff9b::/96` or `64:ff9b:1::/48`, 6to4 and the
+others. So the proxy refuses these forms of each IPv4 address, also of one in a
+refused network. The definition also refuses them as a literal (section 10.1).
+A NAT64 prefix of the home itself looks public. The IPv4 address sits at a
+different place in the address for each prefix length (RFC 6052). So the
+operator lists the whole prefix, and not the IPv6 form of each IPv4 network.
+
+**The networks to add.** The operator finds them on a device in the home
+network, not in the machine:
+
+| Network | How to find it | Entry |
+|---|---|---|
+| The public IPv4 address of the router | The status page of the router, or a "what is my IP" service. When the provider changes the address (a dynamic line), change the entry too. | `203.0.113.7/32` |
+| The other IPv6 networks of the home | The router lists the delegated prefix. `ip -6 addr` on a device of each network shows its `/64`. List the whole delegated prefix, for example the `/56`. Change the entry when the provider changes the prefix. | `2001:db8:1200::/56` |
+| An own NAT64 prefix | `dig AAAA ipv4only.arpa` on a device of the home (RFC 7050). An answer with another prefix than `64:ff9b::` shows the prefix, normally a `/96`. | `2001:db8:64::/96` |
+| A public network of a service of the home | The configuration of that service, for example a VPN. | its CIDR |
+
 **What the check does not know.** The operator must know these limits before they
 put a `*.domain` entry on the list.
 
-- The public IPv4 address of the router of the home is not a network of the host.
-  When the router sends such traffic back into the home, a name with this address
-  can reach the ports that the router forwards.
-- A home can have more than one IPv6 network. The app knows only those of the
-  interfaces of the host. The addresses of the others count as public.
-- A home network can translate IPv6 to IPv4 with a prefix of its own (NAT64), and
-  not with `64:ff9b::/96`. The app does not know this prefix. An address with it
-  counts as public, and it can lead to an IPv4 address of the home.
+- The app does not find the public address of the router, the other IPv6
+  networks of the home or an own NAT64 prefix on its own. Without an entry in
+  the setting, their addresses count as public. When the router sends such
+  traffic back into the home, a name with such an address can reach the ports
+  that the router forwards, or an IPv4 address of the home through NAT64.
+- A new address of the router or a new prefix of the provider is unknown until
+  the operator changes the setting.
 - The owner of `domain` decides the addresses of the names below it, and sees each
   name that the machine asks for. So the machine can send data to that owner in
   the names. Do not list a domain where anybody can make a name, for example a
@@ -2929,7 +2974,7 @@ could not read has no host.
 |---|---|
 | `allowed` | The proxy connected, and the request ended. |
 | `open` | The connection is open for more than a minute. It gets a second record at its end. |
-| `closed` | The app closed it: the operator removed the host, or the machine went off. |
+| `closed` | The app closed it: the operator removed the host, a change of the refused networks refuses its address, or the machine went off. |
 | `failed` | The name or the connection gave an error. |
 | `not_listed`, `address` | The host is not on the list, or its address is not permitted. |
 | `many_addresses` | The name has more than 32 addresses. |
@@ -2959,6 +3004,9 @@ The operator sees the records in the /report panel (`GET
   machine.
 - A change during a connect has effect too: the proxy reads the list again before
   it uses the connection.
+- A change of the refused networks of the setting (section 10.2) applies the same
+  way to the open connections of each agent (`Egress.refuse_again`). It makes no
+  version and no wake: the definition does not change.
 - A change of the list makes a version of the machine and a wake (section 11), as
   the other fields that the agent sees. The agent can change its files for the
   new host.

@@ -12,6 +12,7 @@ import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.common.egress_hosts import (
     MAX_ENTRIES,
+    MAX_NETWORKS,
     HostError,
     covers,
     host_text,
@@ -20,6 +21,8 @@ from hagent_app.common.egress_hosts import (
     parse_authority,
     parse_entry,
     parse_host,
+    parse_network,
+    parse_networks,
 )
 from helpers.agents import definition
 from pydantic import ValidationError
@@ -223,6 +226,105 @@ def test_a_literal_opens_no_protected_port() -> None:
     assert not may_connect(ip_address("192.168.1.4"), 8099, entries, host, {8099})
     assert not may_connect(ip_address("2600:1:2:3::5"), 8099, entries, host, {8099})
     assert may_connect(ip_address("8.8.8.8"), 8099, entries, host, {8099})
+
+
+# ------------------------------------------- the refused networks (TASK-210.40)
+
+
+@pytest.mark.parametrize(
+    ("text", "form"),
+    [
+        ("203.0.113.7/32", "203.0.113.7/32"),
+        (" 203.0.113.7 ", "203.0.113.7/32"),
+        ("2001:DB8:0::/48", "2001:db8::/48"),
+        ("2001:db8:64::/96", "2001:db8:64::/96"),
+        ("0.0.0.0/0", "0.0.0.0/0"),
+    ],
+)
+def test_a_refused_network_has_one_form(text: str, form: str) -> None:
+    assert str(parse_network(text)) == form
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "example.com",
+        "203.0.113.7/33",
+        "10.1.2.3/24",
+        "2001:db8::1/48",
+        "[2001:db8::]/48",
+        "fe80::/64%eth0",
+        "127.1/32",
+        "\u0661.0.0.0/8",
+    ],
+)
+def test_a_wrong_network_is_an_error(text: str) -> None:
+    with pytest.raises(HostError):
+        parse_network(text)
+
+
+def test_the_host_bits_error_tells_the_fix() -> None:
+    with pytest.raises(HostError, match="host bits"):
+        parse_network("10.1.2.3/24")
+
+
+def test_a_list_of_networks_is_checked() -> None:
+    assert parse_networks(["10.0.0.0/8", "2001:db8::/32"]) == (
+        ip_network("10.0.0.0/8"),
+        ip_network("2001:db8::/32"),
+    )
+    with pytest.raises(HostError, match="network 2: the list has it already"):
+        parse_networks(["203.0.113.7", "203.0.113.7/32"])
+    with pytest.raises(HostError, match="network 2:"):
+        parse_networks(["10.0.0.0/8", "nonsense"])
+    many = [f"10.{n // 256}.{n % 256}.0/24" for n in range(MAX_NETWORKS)]
+    assert len(parse_networks(many)) == MAX_NETWORKS
+    with pytest.raises(HostError, match=f"at most {MAX_NETWORKS}"):
+        parse_networks([*many, "11.0.0.0/8"])
+
+
+def test_a_refused_network_refuses_a_public_address() -> None:
+    """The public address of the router, and another IPv6 network of the home."""
+    refused = [ip_network("8.8.8.8/32"), ip_network("2600:1:2:9::/64")]
+    assert not may_connect(ip_address("8.8.8.8"), 443, [], refused)
+    assert not may_connect(ip_address("2600:1:2:9::5"), 443, [], refused)
+    assert may_connect(ip_address("8.8.4.4"), 443, [], refused)
+
+
+def test_a_listed_literal_still_opens_its_address() -> None:
+    """AC #2: a literal in the list of the agent opens its one address."""
+    refused = [ip_network("8.8.8.0/24")]
+    entries = [parse_entry("8.8.8.8:443")]
+    assert may_connect(ip_address("8.8.8.8"), 443, entries, refused)
+    assert not may_connect(ip_address("8.8.8.9"), 443, entries, refused)
+    assert not may_connect(ip_address("8.8.8.8"), 80, entries, refused)
+    # A protected port of hagent itself stays refused (TASK-210.6).
+    assert not may_connect(ip_address("8.8.8.8"), 443, entries, refused, {443})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "::ffff:8.8.8.8",  # IPv4-mapped
+        "::ffff:0:808:808",  # IPv4-translated
+        "64:ff9b::808:808",  # NAT64, the well-known prefix
+        "64:ff9b:1::808:808",  # NAT64, the local-use prefix
+        "2002:808:808::1",  # 6to4
+    ],
+)
+def test_an_ipv6_form_of_a_refused_ipv4_network_is_refused(text: str) -> None:
+    """Each IPv6 form of an IPv4 address with a standard prefix is not public.
+    So the proxy refuses it also with no refused network."""
+    assert not may_connect(ip_address(text), 443, [], [ip_network("8.8.8.0/24")])
+    assert not may_connect(ip_address(text), 443, [], [])
+
+
+def test_an_own_nat64_prefix_is_refused_as_a_whole() -> None:
+    """An own NAT64 prefix looks public. The operator lists the prefix."""
+    address = ip_address("2600:64::808:808")
+    assert may_connect(address, 443, [], [])
+    assert not may_connect(address, 443, [], [ip_network("2600:64::/96")])
 
 
 # ------------------------------------------------------------- the definition

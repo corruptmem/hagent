@@ -1176,6 +1176,9 @@ export interface SettingValues {
   /** The limits of the stored traces of machine agents (TASK-210.18). Each
    * null: the built-in default. An older app has no field. */
   trace_limits?: TraceLimits<number | null> | null;
+  /** The networks that the egress proxy also refuses for each machine agent,
+   * in CIDR form (TASK-210.40). An older app has no field. */
+  egress_refused_networks?: string[] | null;
   /** General: the used database size in MiB above which HA shows a repair
    * issue (TASK-219); 0 is off. An older app has no field. */
   database_warning_mb?: number | null;

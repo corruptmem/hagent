@@ -22,6 +22,7 @@ Other areas use these things:
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 from collections.abc import Callable, Mapping
@@ -31,6 +32,7 @@ from aiohttp import web
 
 from hagent_app.agents.definition import DefaultJob, ModelRef
 from hagent_app.agents.prompts import PromptName
+from hagent_app.common.egress_hosts import HostError, IPNetwork, parse_network
 from hagent_app.harness.descriptor import (
     BUDGET_SETTINGS,
     DESCRIPTORS,
@@ -315,6 +317,10 @@ class HarnessSettings:
     def __init__(self, component: SettingsComponent, kind: str) -> None:
         self._component = component
         self.kind = kind
+        # The last parsed ``egress_refused_networks``: the proxy reads it at
+        # each check.
+        self._networks_key: tuple[str, ...] = ()
+        self._networks: tuple[IPNetwork, ...] = ()
 
     def _names(self) -> tuple[str, ...]:
         try:
@@ -435,6 +441,22 @@ class HarnessSettings:
                 if name in values and isinstance(value, int):
                     values[name] = value
         return values
+
+    def egress_refused_networks(self) -> tuple[IPNetwork, ...]:
+        """The ``egress_refused_networks`` setting (TASK-210.40): the stored
+        networks, else none. A save checks each network, so a bad stored
+        network is rare. The read drops it and keeps the others."""
+        stored = self.stored("egress_refused_networks")
+        if not isinstance(stored, list):
+            return ()
+        key = tuple(str(t) for t in stored)
+        if key != self._networks_key:
+            found: list[IPNetwork] = []
+            for text in key:
+                with contextlib.suppress(HostError):
+                    found.append(parse_network(text))
+            self._networks_key, self._networks = key, tuple(found)
+        return self._networks
 
     def trace_limits(self) -> dict[str, int]:
         """The ``trace_limits`` setting (TASK-210.18): each field of the
