@@ -69,6 +69,10 @@ It covers:
   program on port 3128 does not stop the machine. Incus tells the networks of
   the host. The test needs no internet: the resolver is a fake, and each
   connection goes to a local server.
+- TASK-210.43: root in the machine cannot make a btrfs subvolume or a
+  snapshot (each ioctl, each ABI), so a machine at its disk limit cannot
+  write more through one. A version without the filter gets it back at a
+  revert, and the limit holds after the revert and each version removal.
 - TASK-210.30: a machine from a template repository gets the tree of the
   pinned commit, not the newer head. Its setup script runs as root inside
   the machine and leaves no file on the host. The tar file goes after the
@@ -80,6 +84,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import errno
 import io
 import ipaddress
 import json
@@ -106,6 +111,7 @@ from hagent_app.machine.allowlist import (
     EGRESS_DEVICE,
     META_DEVICE,
     PORT_DEVICES,
+    RAW_SECCOMP,
     paths_for,
 )
 from hagent_app.machine.browse import BrowseError, Limits, MachineFiles, path_token
@@ -1174,6 +1180,209 @@ async def _revert_scenario(live: Live) -> None:  # noqa: PLR0915 - one scenario
     await live.versions.delete(AGENT, result.broken)
     names_left = {s["name"] for s in await live.machines.snapshots(AGENT)}
     assert names_left == {good["id"]}
+
+
+# TASK-210.43: a program that tries the four btrfs ioctls that make a
+# subvolume or a snapshot. Each try goes in each place (a parent directory)
+# with each source (only a snapshot reads it), through the x86_64 entry, with
+# high bits in the number (the kernel ignores them), and through the i386
+# entry (``int 0x80``). The arguments are first the places, then ``--``, then
+# the sources. The output is one JSON line. The exit code is 0 only when each
+# try failed with EPERM (the seccomp filter) and made no entry: a full disk
+# keeps the output, but not the exit code.
+SUBVOLUME_PROBE = r"""
+import ctypes, errno, json, mmap, os, struct, sys
+args = sys.argv[1:]
+places, sources = args[: args.index("--")], args[args.index("--") + 1 :]
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+                      ctypes.c_int, ctypes.c_int, ctypes.c_long]
+anon = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS
+low = libc.mmap(None, 4096, 3, anon | 0x40, -1, 0)  # MAP_32BIT
+code = libc.mmap(None, 4096, 7, anon, -1, 0)
+CALLS = {1: "snap", 14: "subvol", 23: "snap2", 24: "subvol2"}
+found, good, n = [], True, 0
+for place in places:
+    parent = os.open(place, os.O_RDONLY | os.O_DIRECTORY)
+    for source in sources:
+        src = os.open(source, os.O_RDONLY | os.O_DIRECTORY)
+        for nr, kind in CALLS.items():
+            for entry in ("x86_64", "high", "i386"):
+                n += 1
+                name = f"h21043-{n}".encode()
+                data = bytearray(4096)
+                if nr in (23, 24):
+                    struct.pack_into("=qQQ", data, 0, src, 0, 0)
+                    data[56 : 56 + len(name)] = name
+                else:
+                    struct.pack_into("=q", data, 0, src)
+                    data[8 : 8 + len(name)] = name
+                number = (1 << 30) | (4096 << 16) | (0x94 << 8) | nr
+                ctypes.memmove(low, bytes(data), 4096)
+                if entry == "i386":
+                    m = (b"\x53\xb8" + struct.pack("<I", 54) + b"\xbb"
+                         + struct.pack("<I", parent) + b"\xb9"
+                         + struct.pack("<I", number) + b"\xba"
+                         + struct.pack("<I", low) + b"\xcd\x80\x5b\xc3")
+                    ctypes.memmove(code, m, len(m))
+                    ret = ctypes.CFUNCTYPE(ctypes.c_int)(code)()
+                    err = -ret if ret < 0 else 0
+                else:
+                    high = 0xDEAD00000000 if entry == "high" else 0
+                    ret = libc.syscall(16, ctypes.c_long(parent),
+                                       ctypes.c_ulong(number | high),
+                                       ctypes.c_void_p(low))
+                    err = ctypes.get_errno() if ret else 0
+                made = os.path.lexists(os.path.join(place, name.decode()))
+                good = good and err == errno.EPERM and not made
+                found.append([place, source, kind, entry, err, made])
+print(json.dumps(found))
+sys.exit(0 if good else 1)
+"""
+
+
+async def _probe(
+    live: Live, places: list[str], sources: list[str]
+) -> tuple[int, list[list[Any]]]:
+    """Run ``SUBVOLUME_PROBE``. Return its exit code and its tries."""
+    script = (
+        f"python3 - {shlex.join([*places, '--', *sources])} <<'EOF'\n"
+        f"{SUBVOLUME_PROBE}\nEOF\n"
+    )
+    code, out, _ = await sh(live, script)
+    tries = json.loads(out) if out.strip() else []
+    return code, tries
+
+
+def _all_refused(tries: list[list[Any]], count: int) -> None:
+    assert len(tries) == count
+    wrong = [t for t in tries if t[4] != errno.EPERM or t[5]]
+    assert wrong == [], wrong
+
+
+PLACES = ["/root/h21043", "/root/h21043/a/b"]
+SOURCES = ["/", "/root/h21043"]
+
+
+async def _no_subvolume(live: Live) -> None:
+    """Root gets EPERM for each subvolume ioctl. The default lines of Incus
+    hold too: ``open_by_handle_at`` (304) gives ENOSYS."""
+    code, _, err = await sh(live, "mkdir -p /root/h21043/a/b")
+    assert code == 0, err
+    code, tries = await _probe(live, PLACES, SOURCES)
+    _all_refused(tries, len(PLACES) * len(SOURCES) * 4 * 3)
+    assert code == 0
+    code, out, _ = await sh(
+        live,
+        "python3 -c 'import ctypes; l = ctypes.CDLL(None, use_errno=True);"
+        " print(l.syscall(304, -100, 0, 0), ctypes.get_errno())'",
+    )
+    assert out.split() == ["-1", str(errno.ENOSYS)]
+
+
+async def test_root_cannot_make_a_subvolume_past_the_disk_limit(
+    live: Live,
+) -> None:
+    """TASK-210.43 AC #2: a subvolume that root makes gets its own qgroup with
+    no limit. So the seccomp filter of the machine refuses each ioctl that
+    makes one: a new subvolume, a nested subvolume and a snapshot of its own
+    subvolume (``/`` is the ``rootfs`` directory of the volume; the filter
+    refuses before the kernel looks at the source). A machine at its limit
+    then cannot write more."""
+    await _good_pool(live)
+    await _no_subvolume(live)
+    data = await live.incus.instance(live.machine.name)
+    assert data["config"]["raw.seccomp"] == RAW_SECCOMP
+    used = await _fill(live)
+    try:
+        # A full disk: the output of the probe is lost, the exit code is not.
+        code, _ = await _probe(live, PLACES, SOURCES)
+        assert code == 0
+        await _no_more_disk(live, used)
+    finally:
+        await sh(live, "rm -rf /root/fill* /root/h21043; sync")
+
+
+async def _incus_put_config(live: Live, config: dict[str, str]) -> None:
+    """Replace the config of the machine past the allowlist: a test stands in
+    for an earlier app version."""
+    data = await live.incus.instance(live.machine.name)
+    body = {
+        "architecture": data["architecture"],
+        "config": config,
+        "devices": data["devices"],
+        "ephemeral": data["ephemeral"],
+        "profiles": data["profiles"],
+        "stateful": data["stateful"],
+        "description": data["description"],
+    }
+    connector = aiohttp.UnixConnector(path=live.config.incus_socket)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        async with session.put(
+            f"http://incus/1.0/instances/{live.machine.name}", json=body
+        ) as response:
+            answer = await response.json()
+        if answer.get("type") == "async":
+            async with session.get(
+                f"http://incus{answer['operation']}/wait?timeout=120"
+            ) as response:
+                answer = (await response.json())["metadata"]
+    assert answer.get("status_code") == 200 or answer.get("status") == "Success", answer
+
+
+async def test_versions_revert_and_removal_keep_the_filter_and_the_limit(
+    live: Live,
+) -> None:
+    """TASK-210.43 AC #3: a version of an earlier app version has no filter.
+    A revert to it gets the filter back before the start. The broken version
+    at ``/mnt/broken`` is no way out either. After the revert and after each
+    version removal, the disk limit holds."""
+    data = await live.incus.instance(live.machine.name)
+    # The volatile keys of Incus stay.
+    old = {k: v for k, v in data["config"].items() if k != "raw.seccomp"}
+    try:
+        await _incus_put_config(live, old)
+        version = await live.versions.save(AGENT, "schedule")
+        # The converge patch gives the filter back to the running machine.
+        assert await live.machines.apply_limits(AGENT)
+        data = await live.incus.instance(live.machine.name)
+        assert data["config"]["raw.seccomp"] == RAW_SECCOMP
+        result = await live.versions.revert(AGENT, version.id, mount_broken=True)
+        assert result.started and result.mounted
+        await _wait_running(live)
+        data = await live.incus.instance(live.machine.name)
+        assert data["config"]["raw.seccomp"] == RAW_SECCOMP
+        await _no_subvolume(live)
+        code, tries = await _probe(live, ["/root/h21043"], ["/mnt/broken"])
+        _all_refused(tries, 12)
+        assert code == 0
+        await _good_pool(live)
+        used = await _fill(live)
+        try:
+            await _no_more_disk(live, used)
+            # A version of the full machine, then the removal of each version.
+            extra = await live.versions.save(AGENT, "schedule")
+            assert await live.versions.unmount(AGENT)
+            for gone in (extra.id, result.broken, version.id):
+                await live.versions.delete(AGENT, gone)
+                await _good_pool(live)
+                await _no_more_disk(live, used)
+            code, _ = await _probe(live, PLACES, SOURCES)
+            assert code == 0
+        finally:
+            await sh(live, "rm -rf /root/fill* /root/h21043; sync")
+        # A restart keeps the filter.
+        await live.machines.stop(AGENT)
+        await live.machines.start(AGENT)
+        await _wait_running(live)
+        await _no_subvolume(live)
+    finally:
+        await live.versions.unmount(AGENT)
+        for snap in await live.machines.snapshots(AGENT):
+            await live.versions.delete(AGENT, str(snap["name"]))
+        await live.machines.apply_limits(AGENT)
+        await sh(live, "rm -rf /root/fill* /root/h21043; sync")
 
 
 async def test_opt_hagent_is_read_only(live: Live) -> None:

@@ -46,6 +46,7 @@ from hagent_app.machine.allowlist import (
     MANAGED_KEY,
     META_DEVICE,
     OPT_DEVICE,
+    RAW_SECCOMP,
     RETIRED_DEVICES,
     ROOT_DEVICE,
     MachinePaths,
@@ -408,6 +409,8 @@ class Machines:
         async with self._lock(paths.machine):
             # A disk device with no source stops the start.
             self._meta_dir(paths)
+            # No start without the filter: an Incus error here ends the start.
+            await self._add_filter(paths)
             self.start_disk_full.discard(agent_id)
             try:
                 return await self._start(agent_id, paths)
@@ -436,6 +439,19 @@ class Machines:
                 if result is None:
                     raise
                 return result
+
+    async def _add_filter(self, paths: MachinePaths) -> None:
+        """Give the machine the seccomp filter when it lacks it (TASK-210.43):
+        an earlier app version made it. The filter refuses the btrfs ioctls
+        that make a subvolume, because the data of a new subvolume does not
+        count against the disk limit. Incus loads the filter at the start."""
+        data = await self._incus.instance(paths.machine)
+        if (data.get("config") or {}).get("raw.seccomp") == RAW_SECCOMP:
+            return
+        _LOG.warning("machine %s gets the seccomp filter", paths.machine)
+        await self._incus.patch(
+            paths.machine, {"config": {"raw.seccomp": RAW_SECCOMP}}, paths
+        )
 
     async def _start_when_idle(self, agent_id: str, paths: MachinePaths) -> StartResult:
         """Start again after a failed start. Incus first cleans up for about
@@ -601,6 +617,7 @@ class Machines:
             "security.idmap.isolated": "true",
             "security.idmap.base": str(base),
             "raw.lxc": paths.raw_lxc(),
+            "raw.seccomp": RAW_SECCOMP,
             "boot.autostart": "false",
             "security.guestapi": "false",
             MANAGED_KEY: "true",
@@ -897,6 +914,9 @@ class Machines:
             want = {
                 "limits.memory": f"{limits.memory_mib}MiB",
                 "limits.cpu.allowance": f"{limits.cpu_percent}ms/100ms",
+                # A machine of an earlier app version gets the filter
+                # (TASK-210.43). It holds from the next start.
+                "raw.seccomp": RAW_SECCOMP,
             }
             body: dict[str, Any] = {}
             changed = {k: v for k, v in want.items() if config.get(k) != v}

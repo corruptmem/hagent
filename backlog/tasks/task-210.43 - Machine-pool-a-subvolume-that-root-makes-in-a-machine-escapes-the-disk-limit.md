@@ -1,9 +1,11 @@
 ---
 id: TASK-210.43
 title: 'Machine pool: a subvolume that root makes in a machine escapes the disk limit'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-12 00:07'
+updated_date: '2026-12-12 02:26'
 labels:
   - machine
   - security
@@ -26,3 +28,14 @@ Root in a machine agent can run `btrfs subvolume create` in its own file tree. b
 - [ ] #3 Versions, revert and version removal of a machine still work, and its disk limit holds after each of them
 - [ ] #4 design-machine.md section 6 states the rule and the reason
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Lab on the VM: compare a level-1 qgroup, squota and a seccomp filter on the btrfs subvolume and snapshot ioctls.
+2. Chosen: raw.seccomp. It holds the Incus default lines and refuses the four create ioctls with EPERM (masked compare of the low 32 bits, all ABIs).
+3. Outer shell: the instance config, the allowlist, the converge patch and each start set the filter. reset_after_restore sets it after a revert.
+4. Unit tests: policy text, allowlist, instance config, start patch.
+5. Real Incus tests: criterion 2 (EPERM for each ioctl, ABI and place; no more disk) and criterion 3 (old version without the filter, revert, removal, limit).
+6. design-machine section 6, changes fragment, checks, commit, report.
+<!-- SECTION:PLAN:END -->

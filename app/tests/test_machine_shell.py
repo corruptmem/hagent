@@ -20,7 +20,9 @@ from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.machine.allowlist import (
     CHANNEL_DEVICE,
     EGRESS_DEVICE,
+    RAW_SECCOMP,
     ROOT_DEVICE,
+    SUBVOLUME_IOCTLS,
     ForbiddenConfigError,
     check_create,
     paths_for,
@@ -99,7 +101,7 @@ def test_the_body_of_the_outer_shell_passes(shell: Shell) -> None:
         (lambda b: b["config"].update({"security.nesting": "true"}), "allowlist"),
         (lambda b: b["config"].update({"raw.idmap": "both 0 0"}), "allowlist"),
         (lambda b: b["config"].update({"raw.apparmor": "x"}), "allowlist"),
-        (lambda b: b["config"].update({"raw.seccomp": "x"}), "allowlist"),
+        (lambda b: b["config"].update({"raw.seccomp": "x"}), "raw.seccomp"),
         (lambda b: b["config"].update({"linux.kernel_modules": "x"}), "allowlist"),
         (lambda b: b["config"].update({"environment.TOKEN": "x"}), "allowlist"),
         (
@@ -184,6 +186,7 @@ async def test_a_refused_patch_sends_no_request(shell: Shell) -> None:
     paths = shell.machines.paths("a1")
     for body in (
         {"config": {"security.privileged": "true"}},
+        {"config": {"raw.seccomp": "2\ndenylist\n"}},
         {"devices": {"host": {"type": "disk", "source": "/", "path": "/host"}}},
         {"devices": {ROOT_DEVICE: {"type": "disk", "path": "/", "pool": "x"}}},
         {"description": "x"},
@@ -261,6 +264,7 @@ async def test_provision_builds_a_machine_without_profile_or_nic(shell: Shell) -
     channel_dir = shell.config.channel_dir(machine.name)
     assert channel_dir.is_dir()
     assert f"{channel_dir} run/hagent none bind,ro" in config["raw.lxc"]
+    assert config["raw.seccomp"] == RAW_SECCOMP
     assert data["devices"]["hagent-channel"]["connect"] == (
         f"unix:{channel_dir}/hagent.sock"
     )
@@ -275,6 +279,58 @@ async def test_provision_builds_a_machine_without_profile_or_nic(shell: Shell) -
     again = await shell.machines.provision("a1")
     assert again == machine
     assert len([w for w in shell.fake.writes() if w[0] == "POST"]) == 1
+
+
+def test_the_seccomp_filter_refuses_the_subvolume_ioctls() -> None:
+    """TASK-210.43: the filter keeps the default lines of Incus and refuses
+    the four ioctls that make a btrfs subvolume or snapshot. It compares only
+    the low 32 bits, because the kernel ignores the high bits."""
+    assert SUBVOLUME_IOCTLS == (0x50009401, 0x5000940E, 0x50009417, 0x50009418)
+    lines = RAW_SECCOMP.splitlines()
+    assert lines[:3] == ["2", "denylist", "[all]"]
+    for call in (
+        "kexec_load",
+        "open_by_handle_at",
+        "init_module",
+        "finit_module",
+        "delete_module",
+    ):
+        assert f"{call} errno 38" in lines
+    assert lines[-4:] == [
+        f"ioctl errno 1 [1,{n},SCMP_CMP_MASKED_EQ,4294967295]"
+        for n in (1342215169, 1342215182, 1342215191, 1342215192)
+    ]
+
+
+async def test_a_start_gives_an_old_machine_the_filter_first(shell: Shell) -> None:
+    """TASK-210.43: a machine of an earlier app version has no filter. The
+    start adds it before Incus starts the machine, so the filter holds from
+    the first boot."""
+    machine = await shell.machines.provision("a1")
+    shell.fake.instances[machine.name]["config"].pop("raw.seccomp")
+    shell.fake.requests.clear()
+    await shell.machines.start("a1")
+    writes = shell.fake.writes()
+    assert writes[0][0] == "PATCH"
+    assert writes[0][2] == {"config": {"raw.seccomp": RAW_SECCOMP}}
+    assert writes[1][0] == "PUT"
+    assert shell.fake.instances[machine.name]["config"]["raw.seccomp"] == RAW_SECCOMP
+    # The next start sends no patch.
+    await shell.machines.stop("a1")
+    shell.fake.requests.clear()
+    await shell.machines.start("a1")
+    assert [w[0] for w in shell.fake.writes()] == ["PUT"]
+
+
+async def test_the_converge_patch_gives_a_running_machine_the_filter(
+    shell: Shell,
+) -> None:
+    machine = await shell.machines.provision("a1")
+    await shell.machines.start("a1")
+    shell.fake.instances[machine.name]["config"]["raw.seccomp"] = ""
+    assert await shell.machines.apply_limits("a1")
+    assert shell.fake.instances[machine.name]["config"]["raw.seccomp"] == RAW_SECCOMP
+    assert not await shell.machines.apply_limits("a1")
 
 
 async def test_each_machine_gets_its_own_pinned_idmap_range(shell: Shell) -> None:
