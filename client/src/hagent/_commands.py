@@ -607,9 +607,22 @@ _DATA = r"""{
      "string",
      "null"
     ]
+   },
+   {
+    "choices": [
+     "price",
+     "tier"
+    ],
+    "default": null,
+    "name": "sort",
+    "required": false,
+    "types": [
+     "string",
+     "null"
+    ]
    }
   ],
-  "description": "List the chat models that the app knows: provider, model ID, context window, prices (USD per million tokens, or null), 'price_known' (false: a call usually fails), reasoning efforts, 'allowed' (false: the setting allowed_models refuses it), the operator 'tier' (light, standard, heavy) and 'note', and 'usage': the measured use by all agents for each purpose (job) in the window of the argument usage (7d, 30d or none): calls, error rate and classes, time to first token, decode rate and USD per call, null below 20 samples. Compare models only for the same purpose. Filters: provider, text (ID or name), reasoning, purpose, limit (1 to 200, default 50). Read only, no cost.",
+  "description": "List the chat models the app knows: provider, model ID, context window, prices (USD/M tokens, or null), 'price_known' (false: a call usually fails), 'has_key' (false: no API key), reasoning efforts, 'allowed' (false: not in allowed_models), operator 'tier' and 'note', and 'usage' of all agents per purpose in the window usage (7d, 30d or none): calls, errors, time to first token, decode rate, USD per call, null below 20 samples. Compare models per purpose only. Filters: provider, text (ID or name), reasoning, purpose, limit (1 to 200, default 50). Sort: price (input+output rate, cheapest first) or tier (light first). Read only, no cost.",
   "writes": false
  },
  "logs.errors": {

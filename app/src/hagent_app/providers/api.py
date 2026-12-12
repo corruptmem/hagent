@@ -8,15 +8,21 @@ other management route.
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
 from hagent_app.http.errors import ApiError, json_response
-from hagent_app.providers.catalogue import CATALOGUE_PROVIDERS
+from hagent_app.providers.catalogue import (
+    CATALOGUE_PROVIDERS,
+    CATALOGUE_SORTS,
+    CatalogueSort,
+)
 from hagent_app.providers.usage import DEFAULT_WINDOW, UsageWindow
 
 if TYPE_CHECKING:
+    from hagent_app.providers.catalogue import CatalogueEntry
     from hagent_app.providers.service import ProvidersComponent
 
 MAX_LIMIT = 5000
@@ -25,6 +31,19 @@ _LIMIT = re.compile(r"[0-9]{1,4}")
 # A meter purpose, for example code_sub_agent (TASK-222).
 _PURPOSE = re.compile(r"[a-z0-9_]{1,64}")
 USAGE_WINDOWS: tuple[UsageWindow, ...] = ("none", "7d", "30d")
+# The rank of each operator tier for the sort "tier": light first, then no
+# tier last.
+_TIER_RANK = {"light": 0, "standard": 1, "heavy": 2}
+
+
+def _price_key(entry: CatalogueEntry) -> tuple[int, Decimal]:
+    """The sort key of ``price``: the input rate plus the output rate (USD
+    per million tokens), lowest first. A model with no input or no output
+    rate goes last."""
+    rates = entry.rates
+    if rates is None or rates.input is None or rates.output is None:
+        return (1, Decimal(0))
+    return (0, rates.input + rates.output)
 
 
 async def catalogue_listing(  # noqa: PLR0913 - keyword-only filters
@@ -36,9 +55,15 @@ async def catalogue_listing(  # noqa: PLR0913 - keyword-only filters
     limit: int | None = None,
     usage: UsageWindow = DEFAULT_WINDOW,
     purpose: str | None = None,
+    sort: CatalogueSort | None = None,
 ) -> dict[str, Any]:
     """The catalogue entries that match the filters, and the state of each
-    source. ``total`` counts the matches before the limit. Each entry has:
+    source. ``total`` counts the matches before the limit. ``sort``
+    (TASK-226) orders all matches before the limit: ``price`` by the input
+    rate plus the output rate, lowest first, models with no rate last;
+    ``tier`` by the operator tier: light, standard, heavy, then no tier.
+    The sort is stable, so ties keep the catalogue order. Without ``sort``
+    the catalogue order stays. Each entry has:
 
     - ``allowed``: the list of allowed models of one harness or more allows
       it; ``allowed_kinds`` names those harnesses;
@@ -51,10 +76,23 @@ async def catalogue_listing(  # noqa: PLR0913 - keyword-only filters
     - ``usage`` (TASK-222, not with ``usage="none"``): the measured use of
       the model in the window, for each purpose (``providers/usage.py``),
       or ``None`` when the window has no call of it. ``purpose`` keeps one
-      purpose only. The figures are an aggregate over all agents."""
+      purpose only. The figures are an aggregate over all agents;
+    - ``has_key`` (TASK-229): an API key is set for the provider of the
+      model. The app does not call the provider to test the key. The key
+      value never appears."""
     entries = providers.catalogue.search(
         provider=provider, text=text, reasoning=reasoning
     )
+    if sort == "price":
+        entries = sorted(entries, key=_price_key)
+    elif sort == "tier":
+        entries = sorted(
+            entries,
+            key=lambda e: _TIER_RANK.get(
+                providers.model_label(e.provider, e.model)["tier"] or "",
+                len(_TIER_RANK),
+            ),
+        )
     shown = entries if limit is None else entries[:limit]
     snapshot = await providers.model_usage(usage)
     models: list[dict[str, Any]] = []
@@ -67,6 +105,9 @@ async def catalogue_listing(  # noqa: PLR0913 - keyword-only filters
             "allowed_kinds": kinds,
             # TASK-223: the operator tier and note (setting model_labels).
             **providers.model_label(e.provider, e.model),
+            # TASK-229: a key is set for the provider. Only a bool: the key
+            # value never leaves the key source.
+            "has_key": providers.has_key(e.provider),
         }
         if usage != "none":
             data["usage"] = (
@@ -129,6 +170,10 @@ class CatalogueApi:
         purpose = query.get("purpose") or None
         if purpose is not None and not _PURPOSE.fullmatch(purpose):
             raise ApiError(400, "invalid_query", "purpose is not a meter purpose")
+        raw_sort = query.get("sort") or None
+        if raw_sort is not None and raw_sort not in CATALOGUE_SORTS:
+            msg = f"sort must be one of {', '.join(CATALOGUE_SORTS)}"
+            raise ApiError(400, "invalid_query", msg)
         return json_response(
             await catalogue_listing(
                 self._providers,
@@ -138,6 +183,7 @@ class CatalogueApi:
                 limit=limit,
                 usage=raw_usage,
                 purpose=purpose,
+                sort=raw_sort,
             )
         )
 

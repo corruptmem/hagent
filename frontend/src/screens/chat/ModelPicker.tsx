@@ -9,6 +9,7 @@ import {
   type ReasoningEffort,
 } from "../../api/types";
 import { choiceLabel, effortsOf } from "./modelChoice";
+import { noKey, usableFirst } from "../../components/modelKey";
 
 /** The most models that the list shows at one time. */
 const SHOWN = 60;
@@ -66,16 +67,22 @@ export function ModelPicker({
   }, [catalogues]);
   const loading = open && catalogues.some((c) => c.isPending);
   const q = query.trim().toLowerCase();
-  const found = models
-    .filter(
+  const chosen: { provider: string; model: string } | null =
+    choice && !choice.effortOnly ? choice : fallback;
+  const isChoice = (m: CatalogueModel) =>
+    choice != null &&
+    !choice.effortOnly &&
+    choice.provider === m.provider &&
+    choice.model === m.model;
+  const found = usableFirst(
+    models.filter(
       (m) =>
         !q ||
         m.model.toLowerCase().includes(q) ||
         (m.name ?? "").toLowerCase().includes(q),
-    )
-    .slice(0, SHOWN);
-  const chosen: { provider: string; model: string } | null =
-    choice && !choice.effortOnly ? choice : fallback;
+    ),
+    isChoice,
+  ).slice(0, SHOWN);
   const entry = models.find(
     (m) => m.provider === chosen?.provider && m.model === chosen.model,
   );
@@ -221,18 +228,24 @@ export function ModelPicker({
           {loading ? <p className="meta">Loading models…</p> : null}
           <ul className="model-list" aria-label="Models">
             {found.map((m) => {
-              const on =
-                choice != null &&
-                !choice.effortOnly &&
-                choice.provider === m.provider &&
-                choice.model === m.model;
+              const on = isChoice(m);
+              const missing = noKey(m);
               return (
                 <li key={`${m.provider}/${m.model}`}>
                   <button
                     type="button"
-                    className="menu-item model-row"
+                    className={
+                      missing
+                        ? "menu-item model-row no-key"
+                        : "menu-item model-row"
+                    }
                     aria-pressed={on}
-                    title={m.note ?? undefined}
+                    disabled={missing}
+                    title={
+                      missing
+                        ? "No API key for this provider"
+                        : (m.note ?? undefined)
+                    }
                     onClick={() => {
                       pickModel(m);
                     }}
@@ -240,6 +253,7 @@ export function ModelPicker({
                     <span className="menu-item-main">
                       <span className="menu-item-name">{m.model}</span>
                       <span className="menu-item-sub">
+                        {missing ? "No key · " : ""}
                         {m.provider}
                         {m.tier ? ` · ${m.tier}` : ""}
                         {m.context_window

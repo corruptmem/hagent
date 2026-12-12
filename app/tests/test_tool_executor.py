@@ -2390,6 +2390,14 @@ async def test_list_models_reads_the_catalogue_with_no_model_call(
     assert h.models.listed_usage[-1] == ("30d", "code_sub_agent")
     bad = await h.call(agent, "self.list_models", {"usage": "1d"})
     assert bad.error_code == "invalid_arguments"
+    # TASK-226: the sort passes through; no sort keeps the catalogue order.
+    assert h.models.listed_sort == [None, None]
+    for sort in ("price", "tier"):
+        sorted_ = await h.call(agent, "self.list_models", {"sort": sort})
+        assert sorted_.ok, sorted_.error
+        assert h.models.listed_sort[-1] == sort
+    wrong = await h.call(agent, "self.list_models", {"sort": "name"})
+    assert wrong.error_code == "invalid_arguments"
     assert h.models.calls == []
     assert h.store_calls() == []
     assert h.ha.ha_commands() == []

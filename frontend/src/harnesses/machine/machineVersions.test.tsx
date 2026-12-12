@@ -9,7 +9,12 @@ import { join } from "node:path";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
+import {
+  AGENT_ID,
+  fakeApi,
+  makeAgent,
+  MODEL_CATALOGUE,
+} from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import type { MachineVersions } from "./MachineVersions";
 
@@ -303,6 +308,61 @@ describe("the /versions panel (TASK-210.7, TASK-231.10)", () => {
         chat: { provider: "openai", model: "gpt-6.2-sol" },
       },
     });
+  });
+
+  it("shows a model with no key as not usable (TASK-229)", async () => {
+    const agent = makeAgent();
+    const sol = MODEL_CATALOGUE.models[0];
+    if (!sol) throw new Error("no model");
+    const machine = {
+      ...agent,
+      definition: {
+        ...agent.definition,
+        kind: "machine",
+        models: {
+          ...agent.definition.models,
+          chat: { provider: "openai", model: "gpt-6.2-sol" },
+        },
+      },
+    };
+    const catalogue = {
+      ...MODEL_CATALOGUE,
+      total: 2,
+      models: [
+        { ...sol, has_key: false },
+        { ...sol, model: "gpt-6-mars", has_key: false, note: null },
+      ],
+    };
+    const { calls } = fakeApi((call) => {
+      const path = call.path.split("?")[0] ?? "";
+      if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
+        return { status: 200, body: machine };
+      if (call.method === "GET" && path === `${BASE}/versions`)
+        return { status: 200, body: versions(null) };
+      if (call.method === "GET" && path === "/api/models/catalogue")
+        return { status: 200, body: catalogue };
+      return undefined;
+    });
+    renderApp(PANEL);
+    const panel = (await screen.findByRole("heading", { name: "Chat model" }))
+      .parentElement as HTMLElement;
+    // The current model stays visible, with its key state.
+    expect(await within(panel).findByText("No key")).toBeVisible();
+    expect(panel).toHaveTextContent("openai / gpt-6.2-sol");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Change" }),
+    );
+    const list = await within(panel).findByRole("list", { name: "Models" });
+    const mars = await within(list).findByRole("button", {
+      name: /gpt-6-mars/,
+    });
+    expect(mars).toBeDisabled();
+    expect(mars).toHaveTextContent("No key · openai");
+    const current = within(list).getByRole("button", { name: /gpt-6.2-sol/ });
+    expect(current).toHaveAttribute("aria-pressed", "true");
+    expect(current).toHaveTextContent("No key");
+    await userEvent.click(mars);
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
   });
 
   it("shows the error of a failed catalogue request (TASK-210.13)", async () => {

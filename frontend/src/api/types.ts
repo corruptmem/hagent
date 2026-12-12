@@ -76,6 +76,9 @@ export interface CatalogueModel {
   /** The measured use of the model (TASK-222), or null with no call in
    * the window. An older app has no field. */
   usage?: ModelUsage | null;
+  /** True when an API key is set for the provider (TASK-229). False: a
+   * call fails. An older app has no field. */
+  has_key?: boolean;
 }
 
 /** The weight class of a model in the judgement of the operator

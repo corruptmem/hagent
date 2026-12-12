@@ -38,7 +38,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from genai_prices.data_snapshot import get_snapshot
 from pydantic_ai.profiles.openai import openai_model_profile
@@ -55,6 +55,10 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 CATALOGUE_PROVIDERS = ("openai", "openrouter", "anthropic")
+# TASK-226: the sort orders of a listing (``api.catalogue_listing``).
+# Without one, the catalogue order stays.
+type CatalogueSort = Literal["price", "tier"]
+CATALOGUE_SORTS: tuple[CatalogueSort, ...] = ("price", "tier")
 
 
 @dataclass(frozen=True, slots=True)

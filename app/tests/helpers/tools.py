@@ -617,6 +617,7 @@ class FakeModels:
     # The filters of each list_models call (TASK-157): no model call.
     listed: list[tuple[Any, ...]] = field(default_factory=list)
     listed_usage: list[tuple[Any, ...]] = field(default_factory=list)
+    listed_sort: list[str | None] = field(default_factory=list)
     # The models ("<provider>:<model>") that the app does not know: a
     # pipeline write refuses them (model_unknown).
     unknown: set[str] = field(default_factory=set)
@@ -640,9 +641,11 @@ class FakeModels:
         limit: int,
         usage: str = "7d",
         purpose: str | None = None,
+        sort: str | None = None,
     ) -> dict[str, Any]:
         self.listed.append((provider, text, reasoning, limit))
         self.listed_usage.append((usage, purpose))
+        self.listed_sort.append(sort)
         return {
             "sources": {},
             "refresh_enabled": False,

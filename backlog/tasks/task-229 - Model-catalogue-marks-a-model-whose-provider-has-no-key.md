@@ -1,9 +1,11 @@
 ---
 id: TASK-229
 title: Model catalogue marks a model whose provider has no key
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 01:48'
+updated_date: '2026-12-12 09:03'
 labels:
   - frontend
   - providers
@@ -26,3 +28,25 @@ The model catalogue (`GET api/models/catalogue`) does not say if the provider of
 - [ ] #4 docs/api.md describes the new catalogue field
 - [ ] #5 Tests cover the API field and both pickers
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add has_key to each catalogue model: true when an API key is set for its provider. The app does not call the provider to test the key. The key value never appears.
+2. self.list_models and llm.list_models give the field too.
+3. ModelPicker and MachineChatModel show a model with no key muted with 'No key' and disabled. A current choice stays visible.
+4. Update docs/api.md, add changes/TASK-229.md, add API and UI tests, take screenshots.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built the catalogue field has_key.
+- Meaning: true when an API key is set for the provider (settings or options, ProvidersComponent.has_key). The app does not call the provider to test the key, so a wrong or expired key still gives true. The answer never holds the key value.
+- self.list_models and llm.list_models give the field, because they return catalogue_listing.
+- ModelPicker and MachineChatModel show a model with has_key false as disabled, muted, with 'No key' first in the sub-line. Models with a key come first. The current choice keeps its place, stays visible with its check and 'No key', and is not pickable.
+- MachineChatModel also loads the catalogue of the current provider when the panel is closed. It shows a 'No key' chip beside the current model.
+- An older app sends no has_key: the UI treats the model as usable.
+- Harness: ?fault=no-key marks vendor/model-mini. Screenshots (1440 and 390 px, dark) are in briefs/build-226-229-shots/ outside the repository.
+- Tests: test_catalogue_says_whether_the_provider_has_a_key (key value absent from the answer), and frontend tests in Refined.test.tsx and machineVersions.test.tsx. docs/api.md and changes/TASK-229.md updated.
+<!-- SECTION:NOTES:END -->

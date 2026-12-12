@@ -88,6 +88,7 @@ if TYPE_CHECKING:
     from hagent_app.pipeline.rules.spec import ModelAction
     from hagent_app.pipeline.turns.history import TurnHistory
     from hagent_app.pipeline.turns.models import TurnUsage
+    from hagent_app.providers.catalogue import CatalogueSort
     from hagent_app.providers.decisions import (
         DecisionClient,
         DecisionRequest,
@@ -180,6 +181,7 @@ class CatalogueLister(Protocol):
         limit: int | None,
         usage: UsageWindow,
         purpose: str | None,
+        sort: CatalogueSort | None,
     ) -> Awaitable[dict[str, Any]]: ...
 
 
@@ -310,9 +312,11 @@ class ModelAccess:
         limit: int,
         usage: UsageWindow = DEFAULT_WINDOW,
         purpose: str | None = None,
+        sort: CatalogueSort | None = None,
     ) -> dict[str, Any]:
         """The catalogue models that match (TASK-157), with the measured use
-        of each model (TASK-222). No model call, no cost. Raise
+        of each model (TASK-222), in the order ``sort`` (TASK-226). No model
+        call, no cost. Raise
         ``ModelCallError`` (``unavailable``)."""
         if self.catalogue is None:
             msg = "the model catalogue is not available"
@@ -324,6 +328,7 @@ class ModelAccess:
             limit=limit,
             usage=usage,
             purpose=purpose,
+            sort=sort,
         )
 
     # ------------------------------------------------------------ decide

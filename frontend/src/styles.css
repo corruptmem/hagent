@@ -5037,6 +5037,12 @@ main.main-chat .chat-thread {
   background: var(--hg-color-primary-tint);
 }
 
+/* A model whose provider has no API key (TASK-229): muted by the disabled
+ * button style, and not pickable. */
+.model-row.no-key {
+  cursor: not-allowed;
+}
+
 /* The machine screen (TASK-210.13): the chat model panel above the
  * versions. Its model list scrolls inside the panel. */
 .machine-screen {

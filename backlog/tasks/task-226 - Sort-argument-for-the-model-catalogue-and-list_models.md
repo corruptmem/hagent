@@ -1,9 +1,11 @@
 ---
 id: TASK-226
 title: Sort argument for the model catalogue and list_models
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-09 16:00'
+updated_date: '2026-12-12 09:03'
 labels: []
 dependencies: []
 priority: low
@@ -22,3 +24,25 @@ The research for TASK-222 proposed a sort argument (price or operator tier) for 
 - [ ] #2 docs/api.md describes the argument
 - [ ] #3 Tests cover each sort value and the default order
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add an optional sort argument (price, tier) to catalogue_listing. Sort all matches before the limit. Use a stable sort, so ties keep the current order.
+2. Pass it through GET api/models/catalogue, self.list_models and llm.list_models. A bad value gives the usual validation error.
+3. Regenerate the client library tool modules.
+4. Update docs/api.md and add changes/TASK-226.md. Add tests for each value and the default order.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built the optional argument sort for GET api/models/catalogue (query parameter), self.list_models and llm.list_models.
+- price: the input rate plus the output rate (USD per million tokens), lowest first. A model with no input or no output rate comes last.
+- tier: the operator tier (setting model_labels): light, standard, heavy, then no tier.
+- The sort is stable, so models with the same sort value keep the catalogue order. The app sorts all matches, then applies limit.
+- Without sort, the order does not change. A bad value gives 400 invalid_query (route) or invalid_arguments (tools).
+- The type CatalogueSort is in providers/catalogue.py. Regenerated the client modules and the template uv.lock hash.
+- The longer tool text pushed the default code-turn instructions over the 17,000-character bound (test_code_conversation). Rewrote the list_models text in shorter form with the same facts. The tier names are no longer listed in the tool text.
+- Tests: test_catalogue_sort (each value, default order, ties, sort before limit, bad values) and the pass-through test in test_tool_executor. docs/api.md and changes/TASK-226.md updated.
+<!-- SECTION:NOTES:END -->
