@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-12 00:48'
+updated_date: '2026-12-12 00:58'
 labels:
   - machine
   - security
@@ -62,4 +62,9 @@ Spec TASK-210.2 (docs/design-machine.md, sections 5.5, 7.3, 8, 10): ports add re
 - Found: an IP literal of the address of hagent on the egress list lets the machine reach the management API. design-machine section 10.2 now warns about it. The egress proxy does not refuse it yet.
 - Not built: rows of the /subscriptions panel for peer messages and webhooks; delivery of a code-agent peer message to the a2a port (it stays an inbox item); WebSocket upgrades on ui and api ports.
 - The real Incus tests of bind=host are in app/tests/test_machine_incus.py (TASK-210.6 block). The lead runs them on the VM. The machine image needs no change.
+
+2026-12-12 fix round (commit 6ce09e07, merge of main):
+- Incus run on the VM: the socket of a port device has uid 0, gid 0 and mode 644. Root in the machine is an unprivileged user of the host, so the machine cannot connect to the socket. The test now expects this. design-machine section 18.15 has the facts. Machine agents run only on the standalone install, where the app runs as root.
+- Egress: on the main HTTP port and the sandbox origin ports, an IP literal of the list opens nothing more. The address must be public and not in a network of the host. The rule refuses each private address on these ports, not only the addresses of the host: the app cannot know each of its own addresses. Other ports work as before. design-machine section 10.2 has the rule.
+- Merged main (two backlog commits, no conflict).
 <!-- SECTION:NOTES:END -->
