@@ -6197,7 +6197,13 @@ Fields with no machine equivalent:
 - `commit.dirty` is always false: the image has no git when the child
   starts.
 - An absolute path `/repo/...` in the repository code fails in the
-  machine. The relative path works.
+  machine. The relative path works. To keep such a repository unchanged,
+  put it at `/repo` in the machine (`path = "/repo"`). Only one repository
+  of a machine can use this.
+- An output or device key has at most 48 characters, also with the output
+  prefix. Choose a short prefix: the longest key of the repository plus
+  the prefix must fit. Two repositories that have the same device keys
+  need different prefixes.
 - A later task can add a channel path for triggers of the app. Then the
   subscriptions panel and the merge rules of the app apply.
 - `origin` of a change is `agent` only for a write of the same repository:
