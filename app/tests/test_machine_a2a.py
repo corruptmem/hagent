@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import socket
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -566,3 +567,61 @@ async def test_agents_lists_no_agent_that_is_off_and_no_sub_agent(env: Env) -> N
     await env.h.agents.set_enabled(receiver.id, False)
     _, found = await env.call(sender.id, "GET", "/agents")
     assert found["agents"] == []
+
+
+# ------------------------------------------- second review fixes (TASK-210.6)
+
+
+async def test_an_a2a_body_follows_the_channel_body_rules(
+    env: Env, a2a_port: Port
+) -> None:
+    """At most 100,000 values, as each other JSON route of the channel. The
+    refusal has the A2A shape, and nothing reaches the port."""
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    body = _send()
+    body["message"]["metadata"]["x"] = [0] * 100_001
+    url = f"/a2a/{receiver.id}/message:send"
+    got, found = await env.call(sender.id, "POST", url, body)
+    assert (got, _code(found)) == (400, "bad_request")
+    got, found = await env.call(
+        sender.id,
+        "POST",
+        url,
+        data=b"{not json",
+        headers={"Content-Type": "application/json"},
+    )
+    assert (got, _code(found)) == (400, "bad_request")
+    assert a2a_port.requests == []
+    assert await _calls(env) == []
+
+
+async def test_a_large_a2a_body_parses_off_the_event_loop(
+    env: Env, a2a_port: Port
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    raw = b"[" + b",".join([b"[]"] * 1_300_000) + b"]"
+    gaps: list[float] = []
+    stop = asyncio.Event()
+
+    async def tick() -> None:
+        last = time.monotonic()
+        while not stop.is_set():
+            await asyncio.sleep(0.001)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    ticker = asyncio.create_task(tick())
+    got, found = await env.call(
+        sender.id,
+        "POST",
+        f"/a2a/{receiver.id}/message:send",
+        data=raw,
+        headers={"Content-Type": "application/json"},
+    )
+    stop.set()
+    await ticker
+    assert (got, _code(found)) == (400, "bad_request")
+    # Before the fix, the parse on the loop gave a gap of 186 ms.
+    assert max(gaps) < 0.1
+    assert a2a_port.requests == []

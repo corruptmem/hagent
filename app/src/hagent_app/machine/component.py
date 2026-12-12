@@ -486,7 +486,13 @@ class MachineComponent:
     def _hook_parts(self) -> HookParts | None:
         if self._db is None or self._reader is None or self.machines is None:
             return None
-        return HookParts(self._db, self._reader, self.machines.port_path)
+        config = self.machines.config
+        return HookParts(
+            self._db,
+            self._reader,
+            self.machines.port_path,
+            range(config.origin_port_first, config.origin_port_last + 1),
+        )
 
     def db_parts(self) -> tuple[Database, AgentReader] | None:
         """The database and the agent reader, while the harness runs."""

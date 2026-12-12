@@ -55,7 +55,7 @@ from aiohttp import web
 
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
-from hagent_app.machine import port_proxy
+from hagent_app.machine import bodies, port_proxy
 from hagent_app.machine import ports as port_rows
 from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.peers.service import sent_in_window
@@ -80,7 +80,7 @@ CARD_PATH: Final = ".well-known/agent-card.json"
 SENDER_KEY: Final = "hagent.sender"
 MAX_TEXT: Final = 4000
 # The body of a call, as each other command of the channel (section 6).
-MAX_BODY: Final = 4 * 1024 * 1024
+MAX_BODY: Final = bodies.MAX_COMMAND_BYTES
 MAX_CARD: Final = 1024 * 1024
 RATE_WINDOW: Final = timedelta(hours=1)
 # A task ID in a path: one segment.
@@ -101,6 +101,8 @@ _ERRORS: Mapping[str, tuple[int, str, str]] = {
     "peer_rate_limit": (429, "RESOURCE_EXHAUSTED", "INVALID_REQUEST"),
     "bad_request": (400, "INVALID_ARGUMENT", "INVALID_PARAMS"),
     "too_large": (413, "INVALID_ARGUMENT", "INVALID_PARAMS"),
+    # The channel holds too many request bodies of all agents now.
+    "rate_limited": (429, "RESOURCE_EXHAUSTED", "INTERNAL_ERROR"),
     "not_supported": (400, "FAILED_PRECONDITION", "UNSUPPORTED_OPERATION"),
     "machine_busy": (503, "UNAVAILABLE", "INTERNAL_ERROR"),
     "unavailable": (503, "UNAVAILABLE", "INTERNAL_ERROR"),
@@ -508,7 +510,9 @@ class A2a:
         call to the port."""
         body = b""
         if operation in {"send", "stream"}:
-            body = json.dumps(with_sender(await _read_json(request), sender)).encode()
+            sent = with_sender(await _read_json(request), sender)
+            # A body of 100,000 values takes time to write: off the event loop.
+            body = await asyncio.to_thread(_dumps, sent)
         socket = self._parts.socket_of(receiver.id, port.key)
         call_id: int | None = None
         if operation in {"send", "stream"}:
@@ -644,14 +648,19 @@ def _operation(method: str, tail: str) -> str | None:
 
 
 async def _read_json(request: web.Request) -> Any:
+    """The JSON body of a send or a stream, by the body rules of the channel
+    (``bodies.read_json``): the ``Hold`` of the request counts its bytes, a
+    body has at most 4 MiB and 100,000 values, a large body parses off the
+    event loop, and a body that stops for 30 s ends. Each refusal has the A2A
+    error shape."""
     try:
-        raw = await port_proxy.read_body(request, MAX_BODY)
-    except port_proxy.BodyTooLargeError as err:
-        raise A2aError("too_large", str(err)) from err
-    try:
-        return json.loads(raw)
-    except ValueError as err:
-        raise A2aError("bad_request", "the body is not JSON") from err
+        return await bodies.read_json(request)
+    except bodies.BodyError as err:
+        raise A2aError(err.code, err.message) from err
+
+
+def _dumps(value: Any) -> bytes:
+    return json.dumps(value).encode()
 
 
 def _json(body: Any) -> web.Response:

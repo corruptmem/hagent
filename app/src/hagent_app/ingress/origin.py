@@ -93,6 +93,11 @@ def parse_origins(values: Iterable[str]) -> frozenset[str]:
         if parts.path not in {"", "/"} or parts.query or "@" in parts.netloc:
             msg = f"option 'ingress.ui_origins' is not an origin: {value!r}"
             raise ConfigError(msg)
+        try:
+            _ = parts.port
+        except ValueError:
+            msg = f"option 'ingress.ui_origins' has a bad port: {value!r}"
+            raise ConfigError(msg) from None
         hosts.add(parts.netloc.lower())
     return frozenset(hosts)
 

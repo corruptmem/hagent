@@ -11,7 +11,8 @@ The rules for each forward:
 
 - The request body is read in full, to a limit that the caller gives.
 - The request loses the hop-by-hop headers, ``Host``, ``Cookie``, the
-  ``Forwarded`` headers and each ``Hagent-*`` or ``X-Hagent-*`` header. The
+  ``Forwarded`` headers, each ``Hagent-*`` or ``X-Hagent-*`` header and each
+  header whose name has a ``_``. The
   port gets ``Host: 127.0.0.1:<port>``.
 - The answer loses the hop-by-hop headers, ``Set-Cookie``,
   ``Clear-Site-Data`` and ``Service-Worker-Allowed``. A browser keeps one
@@ -30,6 +31,7 @@ The rules for each forward:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
@@ -91,6 +93,8 @@ WEBHOOK_KEEP: Final = frozenset(
 )
 # The forwards that can be open at the same time for one port.
 MAX_OPEN: Final = 16
+# The time that a request body can stop, as ``bodies.IDLE_SECONDS``.
+IDLE_SECONDS: Final = 30.0
 
 
 class PortDownError(RuntimeError):
@@ -100,6 +104,11 @@ class PortDownError(RuntimeError):
 
 class BodyTooLargeError(ValueError):
     """The request body is larger than the limit."""
+
+
+class BodyTimeoutError(TimeoutError):
+    """No new part of the request body came for ``IDLE_SECONDS``, or the
+    body did not end before the deadline of the caller. Answer 408."""
 
 
 class PortBusyError(RuntimeError):
@@ -148,8 +157,11 @@ def request_headers(request: web.Request, port: int) -> CIMultiDict[str]:
     out: CIMultiDict[str] = CIMultiDict()
     for name, value in request.headers.items():
         lower = name.lower()
+        # A name with "_": a WSGI server reads "Hagent_Sender" as
+        # "Hagent-Sender". nginx drops such names too.
         if (
-            lower in _HOP
+            "_" in lower
+            or lower in _HOP
             or lower in _REQUEST_DROP
             or lower.startswith(("hagent-", "x-hagent-"))
         ):
@@ -178,19 +190,34 @@ def response_headers(
     return out
 
 
-async def read_body(request: web.Request, limit: int) -> bytes:
-    """The request body, at most ``limit`` bytes. Raise
-    ``BodyTooLargeError``."""
+async def read_body(
+    request: web.Request, limit: int, *, deadline: float | None = None
+) -> bytes:
+    """The request body, at most ``limit`` bytes. A body that sends no new
+    part for ``IDLE_SECONDS``, or that does not end before ``deadline`` (a
+    time of the event loop), ends. Raise ``BodyTooLargeError`` or
+    ``BodyTimeoutError``."""
     if request.content_length is not None and request.content_length > limit:
         msg = f"the body is larger than {limit} bytes"
         raise BodyTooLargeError(msg)
+    loop = asyncio.get_running_loop()
     data = bytearray()
-    async for chunk in request.content.iter_any():
+    while True:
+        wait = IDLE_SECONDS
+        if deadline is not None:
+            wait = min(wait, deadline - loop.time())
+        try:
+            async with asyncio.timeout(max(wait, 0.0)):
+                chunk = await request.content.readany()
+        except TimeoutError:
+            msg = "the request body stopped"
+            raise BodyTimeoutError(msg) from None
+        if not chunk:
+            return bytes(data)
         data += chunk
         if len(data) > limit:
             msg = f"the body is larger than {limit} bytes"
             raise BodyTooLargeError(msg)
-    return bytes(data)
 
 
 async def forward(  # noqa: PLR0913 - one request and its parts
@@ -204,12 +231,15 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     headers: Mapping[str, str] | None = None,
     keep: Collection[str] | None = None,
     total: float | None = None,
+    append: Mapping[str, str] | None = None,
 ) -> web.StreamResponse:
     """Send the request to the port behind ``socket`` and stream the answer.
     ``path_qs`` is the encoded path and query for the port. ``extra`` adds or
     replaces headers of the answer. ``headers`` replaces the request headers.
     ``keep`` is the list of answer headers that pass (``response_headers``).
-    ``total`` limits the whole call, in seconds.
+    ``total`` limits the whole call, in seconds. ``append`` adds headers next
+    to those of the port: a second ``Content-Security-Policy`` can only narrow
+    the first.
     Raise ``PortDownError`` when the port does not answer before the answer
     starts."""
     sent = request_headers(request, port) if headers is None else headers
@@ -239,6 +269,8 @@ async def forward(  # noqa: PLR0913 - one request and its parts
             )
             for name, value in (extra or {}).items():
                 response.headers[name] = value
+            for name, value in (append or {}).items():
+                response.headers.add(name, value)
             if upstream.headers.get("Content-Length") is not None:
                 response.content_length = int(upstream.headers["Content-Length"])
             await response.prepare(request)
@@ -247,7 +279,12 @@ async def forward(  # noqa: PLR0913 - one request and its parts
                     await response.write(chunk)
             except (aiohttp.ClientError, OSError, TimeoutError) as err:
                 # The answer started: the caller cannot get an error any more.
+                # Close the connection, so that the client does not wait for
+                # the rest or read the next answer as a part of this one.
                 _LOG.info("a port answer ended early: %s", err)
+                response.force_close()
+                if request.protocol is not None:
+                    request.protocol.force_close()
                 return response
             await response.write_eof()
             return response

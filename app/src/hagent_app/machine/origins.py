@@ -50,7 +50,7 @@ import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from aiohttp import web
 
@@ -135,6 +135,17 @@ MAX_PORT_BODY = 8 * 1024 * 1024
 # The headers of each answer of a ui or api port.
 # ``no-store``: a browser keeps the cache of an origin after the delete of
 # its agent, and a later agent can get the same origin (``_free_port``).
+# The policy of each ui and api answer (TASK-210.6, design-machine
+# sections 8 and 9). The machine has no network: one click on a ui link must
+# not give it the network of the browser of the operator. A page loads and
+# sends only to its own origin. The policy of the machine passes too, and a
+# browser applies both: the machine can only narrow this one.
+PORT_POLICY: Final = (
+    "default-src 'self' data: blob:; "
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; "
+    "style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; "
+    "frame-src 'self'; base-uri 'self'; worker-src 'self' blob:"
+)
 PORT_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -339,7 +350,9 @@ class SandboxOrigins:
 
         return handle
 
-    async def _port(self, request: web.Request, agent_id: str) -> web.StreamResponse:
+    async def _port(  # noqa: PLR0911 - one answer for each check
+        self, request: web.Request, agent_id: str
+    ) -> web.StreamResponse:
         """Forward a request of ``/<name>/...`` to the ui or api port
         ``<name>`` of the agent."""
         name = request.path.removeprefix("/").partition("/")[0]
@@ -353,12 +366,18 @@ class SandboxOrigins:
         raw = request.rel_url.raw_path.removeprefix("/").partition("/")[2]
         query = request.rel_url.raw_query_string
         path = "/" + raw
-        try:
-            body = await port_proxy.read_body(request, MAX_PORT_BODY)
-        except port_proxy.BodyTooLargeError:
-            return web.Response(status=413, text="too large", headers=_NOT_FOUND)
+        # The gate counts the request from the start: a slow body holds a
+        # socket and its bytes too.
         try:
             with self.gate.hold((agent_id, name)):
+                try:
+                    body = await port_proxy.read_body(request, MAX_PORT_BODY)
+                except port_proxy.BodyTooLargeError:
+                    return web.Response(
+                        status=413, text="too large", headers=_NOT_FOUND
+                    )
+                except port_proxy.BodyTimeoutError:
+                    return _closed(408, "the request body stopped")
                 return await port_proxy.forward(
                     request,
                     sock,
@@ -366,6 +385,7 @@ class SandboxOrigins:
                     f"{path}?{query}" if query else path,
                     body,
                     extra=PORT_HEADERS,
+                    append={"Content-Security-Policy": PORT_POLICY},
                 )
         except port_proxy.PortBusyError:
             return web.Response(
@@ -377,6 +397,14 @@ class SandboxOrigins:
             return web.Response(
                 status=502, text="the port does not answer", headers=_NOT_FOUND
             )
+
+
+def _closed(status: int, text: str) -> web.Response:
+    """An answer that closes the connection: the rest of the body would
+    follow."""
+    response = web.Response(status=status, text=text, headers=_NOT_FOUND)
+    response.force_close()
+    return response
 
 
 # The methods that a page of another origin can send with no effect: a
@@ -396,11 +424,9 @@ def _port_refusal(request: web.Request) -> str | None:
     if request.headers.get("Service-Worker", "").strip().lower() == "script":
         return "a service worker is not allowed"
     origin = request.headers.get("Origin")
-    if (
-        request.method not in SAFE_METHODS
-        and origin is not None
-        and origin != f"http://{request.host}"
-    ):
+    # A TLS proxy in front of the sandbox ports makes the origin "https".
+    own = {f"http://{request.host}", f"https://{request.host}"}
+    if request.method not in SAFE_METHODS and origin is not None and origin not in own:
         return "the request comes from another origin"
     return None
 

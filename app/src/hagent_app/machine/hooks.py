@@ -32,11 +32,13 @@ operator allows the address, and only after the opt-in.
 
 from __future__ import annotations
 
+import asyncio
 import collections
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
+from urllib.parse import urlsplit
 
 from aiohttp import web
 
@@ -67,6 +69,8 @@ class HookParts:
     db: Database
     reader: AgentReader
     socket_of: Callable[[str, str], str]
+    # The ports of the sandbox origins: a page there must not call a webhook.
+    origin_ports: range = range(0)
 
 
 def _text(status: int, text: str) -> web.Response:
@@ -94,6 +98,20 @@ def clean_tail(raw_tail: str, tail: str) -> bool:
     if parts[-1] == "":
         parts = parts[:-1]
     return all(p and p not in {".", ".."} for p in parts)
+
+
+def _from_sandbox(request: web.Request, ports: range) -> bool:
+    """The request comes from a page of a sandbox origin: its ``Origin`` has a
+    port of the range. A page of a ``ui`` port of one agent could else call
+    the webhooks of each agent from the browser of the operator."""
+    origin = request.headers.get("Origin")
+    if origin is None:
+        return False
+    try:
+        port = urlsplit(origin).port
+    except ValueError:
+        return False
+    return port is not None and port in ports
 
 
 class Hooks:
@@ -157,6 +175,8 @@ class Hooks:
             response = _text(405, "method not allowed")
             response.headers["Allow"] = ", ".join(port.methods)
             return response
+        if _from_sandbox(request, parts.origin_ports):
+            return _text(403, "a page of a sandbox origin cannot call a webhook")
         if not self._rate((agent_id, name)):
             response = _text(429, "too many calls")
             response.headers["Retry-After"] = str(int(WINDOW_SECONDS))
@@ -199,11 +219,19 @@ class Hooks:
         if not enabled:
             await record(503, "agent_off")
             return _text(503, "the agent is off")
+        # The time of the call covers the read of the body and the forward.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CALL_SECONDS
         try:
-            body = await port_proxy.read_body(request, MAX_BODY)
+            body = await port_proxy.read_body(request, MAX_BODY, deadline=deadline)
         except port_proxy.BodyTooLargeError:
             await record(413, "too_large")
             return _text(413, "the body is larger than 1 MiB")
+        except port_proxy.BodyTimeoutError:
+            await record(408, "timeout")
+            stopped = _text(408, "the request body stopped")
+            stopped.force_close()
+            return stopped
         query = request.rel_url.raw_query_string
         try:
             response = await port_proxy.forward(
@@ -214,7 +242,7 @@ class Hooks:
                 body,
                 extra=HEADERS,
                 keep=port_proxy.WEBHOOK_KEEP,
-                total=CALL_SECONDS,
+                total=max(deadline - loop.time(), 0.001),
             )
         except port_proxy.PortDownError:
             await record(502, "port_down")
