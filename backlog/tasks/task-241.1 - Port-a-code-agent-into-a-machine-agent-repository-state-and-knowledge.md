@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-12 00:01'
-updated_date: '2026-12-12 18:33'
+updated_date: '2026-12-12 19:18'
 labels:
   - machine
 dependencies: []
@@ -79,4 +79,11 @@ Review fixes (review-241.1):
 - data.text holds text, as in the router.
 - Pins and attention texts get the mark [<repo name>]. list_pins and unpin see only the pins of the repository. self.pin now gives the pin ID, not the message ID.
 - Section 20 names the differences in origin, trigger.debounce_seconds, the autumn cron hour, data.peer and the lease redelivery.
+
+VM test port 2026-12-12 (criterion #3), on the standalone VM after the update to main (TASK-241.3 and TASK-241.4 merged):
+- Test machine agent at the level read, scope sun.sun, no egress. A standalone Python 3.14 and the pydantic wheels went into the machine offline (the image has Python 3.13).
+- --check passed. One run (--once tick) read sun.sun, published sample_reading, and wrote the service call switch.turn_on switch.none only to sample_service_calls. The app log has no service call.
+- hagent-runner.service ran 2 scheduled runs in 140 s with no error, after one fix: the service starts in /, python -m puts the start folder on the path, and /hagent (the metadata folder) imported as an empty namespace package. Commit 4648425f fixes it, with a test.
+- The sample of the build report had no output name. The app and the runner both require name; real repositories give it.
+- Runner service disabled again after the test.
 <!-- SECTION:NOTES:END -->
