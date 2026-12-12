@@ -484,6 +484,25 @@ async def test_an_output_named_devices(env: Env) -> None:
     assert list(await env.outputs.specs(agent.id)) == ["devices"]
 
 
+async def test_an_output_named_values(env: Env) -> None:
+    """``values`` is a good output key: ``POST /outputs/values`` is the
+    many-key write, but the other methods reach the output."""
+    agent = await env.agent()
+    status, _, _ = await env.call(agent, "PUT", "/outputs/values", POWER)
+    assert status == 201
+    status, _, _ = await env.call(agent, "POST", "/outputs/values/value", {"value": 1})
+    assert status == 200
+    status, body, _ = await env.call(
+        agent, "POST", "/outputs/values", {"values": {"values": 2}}
+    )
+    assert (status, body["changed"]) == (200, ["values"])
+    (link,) = await env.outputs.link_outputs(agent.id)
+    assert link["value"] == 2
+    status, _, _ = await env.call(agent, "DELETE", "/outputs/values")
+    assert status == 204
+    assert await env.outputs.specs(agent.id) == {}
+
+
 # ------------------------------------------------------------------- scope
 
 
