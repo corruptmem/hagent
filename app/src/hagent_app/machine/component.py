@@ -38,6 +38,7 @@ from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.machine import egress_log, states
+from hagent_app.machine.a2a import A2a, A2aParts, Submit
 from hagent_app.machine.bodies import Total
 from hagent_app.machine.browse import BrowseError, MachineFiles
 from hagent_app.machine.browse_api import BrowseApi
@@ -211,6 +212,11 @@ class MachineComponent:
         self.traces: Traces | None = None
         self.ui: MachineUi | None = None
         self.origins: SandboxOrigins | None = None
+        # The agent calls over A2A (TASK-210.6), and the submit of the router
+        # that the app binds: a SendMessage to an agent of another kind becomes
+        # a peer invocation.
+        self.a2a: A2a | None = None
+        self.submit: Submit | None = None
         self._providers = providers
         self._tools = tools
         self._relay: ModelRelay | None = None
@@ -318,6 +324,15 @@ class MachineComponent:
             ctx.db, self._reader, self.messages, self.inbox, self.ha.view
         )
         self.origins = SandboxOrigins(ctx.db, config)
+        self.a2a = A2a(
+            A2aParts(
+                db=ctx.db,
+                reader=self._reader,
+                socket_of=machines.port_path,
+                ensure=self.ensure,
+                submit=lambda: self.submit,
+            )
+        )
         self.versions = MachineVersions(
             ctx.db,
             config,
@@ -342,6 +357,7 @@ class MachineComponent:
                 options=self.options,
                 files=self.files,
                 requests=self.requests,
+                a2a=self.a2a,
             ),
             total,
         )
@@ -359,7 +375,7 @@ class MachineComponent:
             await self._incus.close()
             self._incus = self.machines = self.channel = self.browse = None
             self.records = self.monitor = self.logs = self.egress = None
-            self.endpoints = self.ui = self.origins = None
+            self.endpoints = self.ui = self.origins = self.a2a = None
             self.traces = None
             self.versions = None
             self.inbox = self.messages = self.options = None

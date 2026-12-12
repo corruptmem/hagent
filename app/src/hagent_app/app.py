@@ -485,6 +485,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     agents.definition_check.kind_checks[MACHINE.kind] = machine.limit_check
     rules.forks = pipeline_harness.forks
     sub_agents.peers.use_router(router)
+    # A SendMessage of a machine agent to an agent of another kind becomes a
+    # peer invocation (TASK-210.6).
+    machine.submit = router.submit
     sub_agents.service.history = turns.history
     rules.sub_agents = sub_agents.service
     pipeline_harness.prompt_settings = pipeline_settings.prompt_text

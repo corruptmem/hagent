@@ -29,6 +29,7 @@ from hagent_app import json_text
 from hagent_app.common.traces import current_trace
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
+from hagent_app.machine.a2a import A2aRoutes
 from hagent_app.machine.bodies import (
     BODIES,
     HOLD,
@@ -66,6 +67,7 @@ from hagent_app.providers.relay import (
 
 if TYPE_CHECKING:
     from hagent_app.ha.client import HAClient
+    from hagent_app.machine.a2a import A2a
     from hagent_app.machine.files import Files
     from hagent_app.machine.ha_api import HAGateway
     from hagent_app.machine.inbox import Inbox
@@ -89,11 +91,7 @@ MAX_MODEL_CALLS = 16
 LINGER_SECONDS = 2.0
 
 # The paths of later tasks, by prefix.
-LATER_PATHS: tuple[tuple[str, str], ...] = (
-    ("/outputs", "TASK-210.4"),
-    ("/agents", "TASK-210.6"),
-    ("/a2a/", "TASK-210.6"),
-)
+LATER_PATHS: tuple[tuple[str, str], ...] = (("/outputs", "TASK-210.4"),)
 
 # The codes of section 4.2 that the channel uses so far, with their HTTP
 # status. The surface refusals carry ``x-should-retry: false``.
@@ -171,6 +169,8 @@ class ChannelServices:
     requests: Requests | None = None
     # The versions and the backup exclusions (TASK-210.7).
     versions: MachineVersions | None = None
+    # The agent calls over A2A (TASK-210.6).
+    a2a: A2a | None = None
 
 
 def _no_retry(response: web.StreamResponse, code: str | None) -> None:
@@ -327,6 +327,8 @@ class ChannelServer:
             RequestRoutes(services.requests, channel_error, lambda r: r.app[AGENT]).add(
                 app
             )
+        if services.a2a is not None:
+            A2aRoutes(services.a2a, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.versions is not None:
             VersionRoutes(services.versions, channel_error, lambda r: r.app[AGENT]).add(
                 app

@@ -41,6 +41,7 @@ async def _routes() -> list[dict[str, Any]]:
         "versions",
         "options",
         "files",
+        "a2a",
     )
     services = cast("Any", ChannelServices)(**{n: MagicMock() for n in names})
     server = ChannelServer(facts, services)

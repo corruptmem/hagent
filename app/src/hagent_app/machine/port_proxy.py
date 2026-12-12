@@ -1,0 +1,217 @@
+"""The HTTP forward from the app to a port of a machine (design-machine
+sections 7.3 and 8, TASK-210.6).
+
+The outer shell forwards each declared port from a UNIX socket in the host
+directory of the machine (an Incus proxy device with ``bind=host``). This
+module sends one HTTP request to such a socket and streams the answer back.
+The caller chooses the socket from the agent and the port row, never from the
+request. So a request can reach only the port that the caller checked.
+
+The rules for each forward:
+
+- The request body is read in full, to a limit that the caller gives.
+- The request loses the hop-by-hop headers, ``Host``, ``Cookie``, the
+  ``Forwarded`` headers and each ``Hagent-*`` or ``X-Hagent-*`` header. The
+  port gets ``Host: 127.0.0.1:<port>``.
+- The answer loses the hop-by-hop headers, ``Set-Cookie`` and
+  ``Clear-Site-Data``. A browser keeps one cookie jar for each host name,
+  for all ports. So a cookie of one agent would reach the UI and the pages of
+  each other agent on the same host.
+- The answer is not decoded: the bytes and ``Content-Encoding`` pass as they
+  are.
+- WebSocket upgrades do not pass.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from typing import Final
+
+import aiohttp
+from aiohttp import web
+from multidict import CIMultiDict
+
+_LOG = logging.getLogger(__name__)
+
+CONNECT_SECONDS: Final = 10.0
+# The time between two reads of the answer. A ui page can hold a stream (SSE)
+# open, so there is no total limit.
+READ_SECONDS: Final = 300.0
+
+# RFC 9110 section 7.6.1, and the headers that name the client.
+_HOP = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "content-length",
+    }
+)
+_REQUEST_DROP = frozenset(
+    {
+        "host",
+        "cookie",
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-real-ip",
+        "origin-agent-cluster",
+    }
+)
+_RESPONSE_DROP = frozenset({"set-cookie", "clear-site-data"})
+
+
+class PortDownError(RuntimeError):
+    """The port does not answer: no socket, or nothing listens in the
+    machine."""
+
+
+class BodyTooLargeError(ValueError):
+    """The request body is larger than the limit."""
+
+
+def request_headers(request: web.Request, port: int) -> CIMultiDict[str]:
+    """The headers that go to the port."""
+    out: CIMultiDict[str] = CIMultiDict()
+    for name, value in request.headers.items():
+        lower = name.lower()
+        if (
+            lower in _HOP
+            or lower in _REQUEST_DROP
+            or lower.startswith(("hagent-", "x-hagent-"))
+        ):
+            continue
+        out.add(name, value)
+    out["Host"] = f"127.0.0.1:{port}"
+    return out
+
+
+def response_headers(headers: Mapping[str, str]) -> CIMultiDict[str]:
+    """The headers of the answer that go back to the caller."""
+    out: CIMultiDict[str] = CIMultiDict()
+    for name, value in headers.items():
+        lower = name.lower()
+        if lower in _HOP or lower in _RESPONSE_DROP:
+            continue
+        out.add(name, value)
+    return out
+
+
+async def read_body(request: web.Request, limit: int) -> bytes:
+    """The request body, at most ``limit`` bytes. Raise
+    ``BodyTooLargeError``."""
+    if request.content_length is not None and request.content_length > limit:
+        msg = f"the body is larger than {limit} bytes"
+        raise BodyTooLargeError(msg)
+    data = bytearray()
+    async for chunk in request.content.iter_any():
+        data += chunk
+        if len(data) > limit:
+            msg = f"the body is larger than {limit} bytes"
+            raise BodyTooLargeError(msg)
+    return bytes(data)
+
+
+async def forward(  # noqa: PLR0913 - one request and its parts
+    request: web.Request,
+    socket: str,
+    port: int,
+    path_qs: str,
+    body: bytes,
+    *,
+    extra: Mapping[str, str] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> web.StreamResponse:
+    """Send the request to the port behind ``socket`` and stream the answer.
+    ``path_qs`` is the path and the query for the port. ``extra`` adds or
+    replaces headers of the answer. ``headers`` replaces the request headers.
+    Raise ``PortDownError`` when the port does not answer before the answer
+    starts."""
+    sent = request_headers(request, port) if headers is None else headers
+    connector = aiohttp.UnixConnector(path=socket)
+    timeout = aiohttp.ClientTimeout(
+        total=None, sock_connect=CONNECT_SECONDS, sock_read=READ_SECONDS
+    )
+    session = aiohttp.ClientSession(
+        connector=connector, timeout=timeout, auto_decompress=False
+    )
+    try:
+        try:
+            upstream = await session.request(
+                request.method,
+                f"http://127.0.0.1:{port}{path_qs}",
+                headers=sent,
+                data=body if body or request.method not in {"GET", "HEAD"} else None,
+                allow_redirects=False,
+            )
+        except (aiohttp.ClientError, OSError, TimeoutError) as err:
+            msg = f"the port does not answer: {err}"
+            raise PortDownError(msg) from err
+        async with upstream:
+            response = web.StreamResponse(
+                status=upstream.status, headers=response_headers(upstream.headers)
+            )
+            for name, value in (extra or {}).items():
+                response.headers[name] = value
+            if upstream.headers.get("Content-Length") is not None:
+                response.content_length = int(upstream.headers["Content-Length"])
+            await response.prepare(request)
+            try:
+                async for chunk in upstream.content.iter_any():
+                    await response.write(chunk)
+            except (aiohttp.ClientError, OSError, TimeoutError) as err:
+                # The answer started: the caller cannot get an error any more.
+                _LOG.info("a port answer ended early: %s", err)
+                return response
+            await response.write_eof()
+            return response
+    finally:
+        await session.close()
+
+
+async def fetch(  # noqa: PLR0913 - one request and its parts
+    socket: str,
+    port: int,
+    method: str,
+    path: str,
+    *,
+    body: bytes | None = None,
+    headers: Mapping[str, str] | None = None,
+    limit: int,
+    seconds: float = 60.0,
+) -> tuple[int, CIMultiDict[str], bytes]:
+    """Send one request to a port and read the whole answer, at most
+    ``limit`` bytes. Raise ``PortDownError`` or ``BodyTooLargeError``."""
+    connector = aiohttp.UnixConnector(path=socket)
+    timeout = aiohttp.ClientTimeout(total=seconds, sock_connect=CONNECT_SECONDS)
+    sent: CIMultiDict[str] = CIMultiDict(headers or {})
+    sent["Host"] = f"127.0.0.1:{port}"
+    try:
+        async with (
+            aiohttp.ClientSession(connector=connector, timeout=timeout) as session,
+            session.request(
+                method,
+                f"http://127.0.0.1:{port}{path}",
+                headers=sent,
+                data=body,
+                allow_redirects=False,
+            ) as upstream,
+        ):
+            data = bytearray()
+            async for chunk in upstream.content.iter_any():
+                data += chunk
+                if len(data) > limit:
+                    msg = f"the answer is larger than {limit} bytes"
+                    raise BodyTooLargeError(msg)
+            return upstream.status, CIMultiDict(upstream.headers), bytes(data)
+    except (aiohttp.ClientError, OSError, TimeoutError) as err:
+        msg = f"the port does not answer: {err}"
+        raise PortDownError(msg) from err

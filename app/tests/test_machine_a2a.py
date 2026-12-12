@@ -1,0 +1,445 @@
+"""Agent calls over A2A from a machine (TASK-210.6, design-machine section
+5.5).
+
+A test HTTP server on the loopback stands in for the ``a2a`` port of a
+receiver machine: the fake Incus forwards the host socket of the port to it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+import aiohttp
+import pytest
+from aiohttp import web
+from hagent_app.agents import Agent, AgentDefinition
+from hagent_app.peers.rules import sender_refusal
+from test_machine_chat import Env
+from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
+
+CARD = {
+    "name": "Receiver",
+    "description": "x",
+    "version": "1",
+    "supportedInterfaces": [
+        {
+            "url": "http://127.0.0.1:9000",
+            "protocolBinding": "HTTP+JSON",
+            "protocolVersion": "1.0",
+        },
+        {"url": "grpc://127.0.0.1:9001", "protocolBinding": "GRPC"},
+    ],
+    "signatures": [{"protected": "x", "signature": "y"}],
+    "capabilities": {"streaming": True},
+    "skills": [],
+}
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+@dataclass
+class Port:
+    """The a2a port of the receiver machine."""
+
+    port: int
+    requests: list[tuple[str, str, Any, dict[str, str]]] = field(default_factory=list)
+
+
+@pytest.fixture
+async def a2a_port() -> AsyncIterator[Port]:
+    found = Port(_free_port())
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        raw = await request.read()
+        body = json.loads(raw) if raw else None
+        found.requests.append(
+            (request.method, request.path_qs, body, dict(request.headers))
+        )
+        if request.path == "/.well-known/agent-card.json":
+            return web.json_response(CARD)
+        if request.path == "/message:send":
+            task = {
+                "id": "t1",
+                "contextId": "c1",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+            }
+            response = web.json_response({"task": task})
+            response.set_cookie("session", "secret")
+            return response
+        if request.path == "/message:stream":
+            stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await stream.prepare(request)
+            for state in ("TASK_STATE_WORKING", "TASK_STATE_COMPLETED"):
+                event = {"statusUpdate": {"taskId": "t1", "status": {"state": state}}}
+                await stream.write(f"data: {json.dumps(event)}\n\n".encode())
+            await stream.write_eof()
+            return stream
+        if request.path == "/tasks/t1":
+            return web.json_response({"id": "t1"})
+        return web.json_response({"error": "no"}, status=404)
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", found.port)
+    await site.start()
+    try:
+        yield found
+    finally:
+        await runner.cleanup()
+
+
+def _card_requests(port: Port) -> list[Any]:
+    return [r for r in port.requests if r[1] != "/.well-known/agent-card.json"]
+
+
+async def _peers(env: Env, agent: Agent, **peers: Any) -> Agent:
+    data = (await env.h.agents.get(agent.id)).definition.to_data()
+    data["peers"].update(peers)
+    return await env.h.agents.update(
+        agent.id, AgentDefinition.from_json(json.dumps(data))
+    )
+
+
+async def _pair(env: Env, *, port: int | None) -> tuple[Agent, Agent]:
+    """A sender machine and a receiver machine that allow the link. The
+    receiver declares an a2a port on ``port``."""
+    env.machine.submit = env.router.submit
+    receiver = await env.machine_agent(name="Receiver")
+    sender = await env.machine_agent(name="Sender", peers={"send_to": [receiver.id]})
+    receiver = await _peers(env, receiver, accept_from=[sender.id])
+    if port is not None:
+        status, found = await env.call(
+            receiver.id, "PUT", "/ports/calls", {"port": port, "mode": "a2a"}
+        )
+        assert status == 201, found
+    return sender, receiver
+
+
+def _send(
+    text: str = "hello", metadata: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    return {
+        "message": {
+            "messageId": "m1",
+            "role": "ROLE_USER",
+            "parts": [{"text": text}],
+            "metadata": metadata or {},
+        }
+    }
+
+
+async def _calls(env: Env) -> list[Any]:
+    return [
+        dict(r) for r in await env.db("SELECT * FROM machine_port_calls ORDER BY id")
+    ]
+
+
+def _code(body: Any) -> str:
+    (detail,) = body["error"]["details"]
+    assert detail["@type"] == "type.googleapis.com/google.rpc.ErrorInfo"
+    assert detail["domain"] == "a2a-protocol.org"
+    return str(detail["metadata"]["hagent_code"])
+
+
+# --------------------------------------------------------------- refusals
+
+
+@pytest.mark.parametrize("cut", ["send_to", "accept_from", "receiver_off"])
+async def test_a_refused_call_reaches_no_agent_and_costs_nothing(
+    env: Env, a2a_port: Port, cut: str
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    if cut == "send_to":
+        await _peers(env, sender, send_to=[])
+        code, status = "peer_not_allowed", 403
+    elif cut == "accept_from":
+        await _peers(env, receiver, accept_from=[])
+        code, status = "peer_not_accepted", 403
+    else:
+        await env.h.agents.set_enabled(receiver.id, False)
+        code, status = "peer_off", 409
+    invocations = await env.db("SELECT COUNT(*) FROM invocations")
+    items = "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = ? AND kind != 'wake'"
+    for method, path, body in (
+        ("POST", "message:send", _send()),
+        ("POST", "message:stream", _send()),
+        ("GET", ".well-known/agent-card.json", None),
+        ("GET", "tasks/t1", None),
+        ("POST", "tasks/t1:cancel", {}),
+        ("DELETE", "tasks/t1", None),
+    ):
+        got, found = await env.call(
+            sender.id, method, f"/a2a/{receiver.id}/{path}", body
+        )
+        assert (got, _code(found)) == (status, code), (path, found)
+        assert found["error"]["details"][0]["reason"] == "INVALID_REQUEST"
+    # Nothing reached the port, the router or the inbox, and no record
+    # counts for the hourly limit.
+    assert a2a_port.requests == []
+    assert await env.db("SELECT COUNT(*) FROM invocations") == invocations
+    assert (await env.db(items, receiver.id))[0][0] == 0
+    assert await _calls(env) == []
+
+
+async def test_a_refused_call_to_an_agent_of_another_kind_submits_nothing(
+    env: Env,
+) -> None:
+    env.machine.submit = env.router.submit
+    code = await env.h.agent(name="Code")
+    sender = await env.machine_agent(name="Sender", peers={"send_to": [code.id]})
+    before = await env.db("SELECT COUNT(*) FROM invocations")
+    got, found = await env.call(
+        sender.id, "POST", f"/a2a/{code.id}/message:send", _send()
+    )
+    assert (got, _code(found)) == (403, "peer_not_accepted")
+    assert await env.db("SELECT COUNT(*) FROM invocations") == before
+
+
+async def test_an_unknown_agent_and_a_path_without_an_agent(env: Env) -> None:
+    sender = await env.machine_agent(name="Sender")
+    got, found = await env.call(sender.id, "POST", "/a2a/nobody/message:send", _send())
+    assert (got, _code(found)) == (403, "peer_not_allowed")
+    got, found = await env.call(sender.id, "GET", "/a2a")
+    assert _code(found) == "not_supported"
+
+
+# --------------------------------------------------------- machine receiver
+
+
+async def test_the_card_names_only_the_channel(env: Env, a2a_port: Port) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    got, card = await env.call(
+        sender.id, "GET", f"/a2a/{receiver.id}/.well-known/agent-card.json"
+    )
+    assert got == 200, card
+    assert card["supportedInterfaces"] == [
+        {
+            "url": f"http://127.0.0.1:3180/a2a/{receiver.id}",
+            "protocolBinding": "HTTP+JSON",
+            "protocolVersion": "1.0",
+        }
+    ]
+    assert "signatures" not in card
+    assert card["name"] == "Receiver"
+
+
+async def test_send_message_reaches_the_port_with_the_sender(
+    env: Env, a2a_port: Port
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    forged = {"agent_id": receiver.id, "name": "Someone else"}
+    got, found = await env.call(
+        sender.id,
+        "POST",
+        f"/a2a/{receiver.id}/message:send",
+        _send(metadata={"hagent.sender": forged, "keep": 1}),
+        headers={"Hagent-Agent": "forged", "Cookie": "a=b"},
+    )
+    assert got == 200, found
+    assert found["task"]["id"] == "t1"
+    (request,) = _card_requests(a2a_port)
+    method, path, body, headers = request
+    assert (method, path) == ("POST", "/message:send")
+    metadata = body["message"]["metadata"]
+    assert metadata["hagent.sender"] == {"agent_id": sender.id, "name": "Sender"}
+    assert metadata["keep"] == 1
+    assert "Hagent-Agent" not in headers
+    assert "Cookie" not in headers
+    (call,) = await _calls(env)
+    assert call["kind"] == "a2a"
+    assert (call["sender_id"], call["agent_id"]) == (sender.id, receiver.id)
+    assert (call["status"], call["counted"]) == (200, 1)
+
+
+async def test_the_answer_passes_without_cookies(env: Env, a2a_port: Port) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    connector = aiohttp.UnixConnector(path=str(env.sock(sender.id)))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.post(
+            f"http://127.0.0.1:3180/a2a/{receiver.id}/message:send", json=_send()
+        ) as response,
+    ):
+        assert response.status == 200
+        assert "Set-Cookie" not in response.headers
+
+
+async def test_a_stream_passes_event_by_event(env: Env, a2a_port: Port) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    got, text = await env.call(
+        sender.id, "POST", f"/a2a/{receiver.id}/message:stream", _send()
+    )
+    assert got == 200
+    assert text.count("data: ") == 2
+    assert "TASK_STATE_COMPLETED" in text
+
+
+async def test_get_task_passes(env: Env, a2a_port: Port) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    got, found = await env.call(sender.id, "GET", f"/a2a/{receiver.id}/tasks/t1")
+    assert (got, found) == (200, {"id": "t1"})
+    # A read does not count for the hourly limit.
+    assert await _calls(env) == []
+
+
+async def test_the_hourly_limit_of_the_pair(env: Env, a2a_port: Port) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    await _peers(env, receiver, max_per_hour=1)
+    url = f"/a2a/{receiver.id}/message:send"
+    got, _ = await env.call(sender.id, "POST", url, _send())
+    assert got == 200
+    got, found = await env.call(sender.id, "POST", url, _send())
+    assert (got, _code(found)) == (429, "peer_rate_limit")
+    assert len(_card_requests(a2a_port)) == 1
+    # Reads still pass.
+    got, _ = await env.call(sender.id, "GET", f"/a2a/{receiver.id}/tasks/t1")
+    assert got == 200
+
+
+async def test_a_port_that_does_not_answer_gives_machine_busy(env: Env) -> None:
+    sender, receiver = await _pair(env, port=_free_port())
+    assert env.machine.a2a is not None
+    env.machine.a2a.port_seconds = 0.3
+    got, found = await env.call(
+        sender.id, "POST", f"/a2a/{receiver.id}/message:send", _send()
+    )
+    assert (got, _code(found)) == (503, "machine_busy")
+    (call,) = await _calls(env)
+    assert call["code"] == "machine_busy"
+
+
+# ----------------------------------------------------- peer message receivers
+
+
+async def test_send_message_to_a_machine_without_an_a2a_port_is_a_peer_item(
+    env: Env,
+) -> None:
+    sender, receiver = await _pair(env, port=None)
+    got, found = await env.call(
+        sender.id, "POST", f"/a2a/{receiver.id}/message:send", _send("Is it cold?")
+    )
+    assert got == 200, found
+    task = found["task"]
+    assert task["status"]["state"] == "TASK_STATE_SUBMITTED"
+    (item,) = [i for i in await env.read(receiver.id, wait=25) if i["kind"] == "peer"]
+    assert item["invocation_id"] == task["id"]
+    assert item["data"]["text"] == "Is it cold?"
+    assert item["data"]["sender"] == {"agent_id": sender.id, "name": "Sender"}
+    # The other methods answer not_supported.
+    got, found = await env.call(sender.id, "GET", f"/a2a/{receiver.id}/tasks/x")
+    assert (got, _code(found)) == (400, "not_supported")
+    got, card = await env.call(
+        sender.id, "GET", f"/a2a/{receiver.id}/.well-known/agent-card.json"
+    )
+    assert card["supportedInterfaces"][0]["url"].endswith(f"/a2a/{receiver.id}")
+    assert card["skills"][0]["id"] == "message"
+
+
+async def test_send_message_to_a_pipeline_agent_is_a_peer_invocation(
+    env: Env,
+) -> None:
+    env.machine.submit = env.router.submit
+    code = await env.h.agent(name="Code")
+    sender = await env.machine_agent(name="Sender", peers={"send_to": [code.id]})
+    await _peers(env, code, accept_from=[sender.id])
+    got, found = await env.call(
+        sender.id, "POST", f"/a2a/{code.id}/message:send", _send("x" * 4000)
+    )
+    assert got == 200, found
+    invocation = found["task"]["id"]
+    (row,) = await env.db(
+        "SELECT source, request FROM invocations WHERE id = ?", invocation
+    )
+    assert row["source"] == "peer"
+    block = json.loads(row["request"])["caller"]["peer"]
+    assert block == {"agent_id": sender.id, "agent_name": "Sender", "depth": 1}
+
+    # More than 4000 characters is refused.
+    got, found = await env.call(
+        sender.id, "POST", f"/a2a/{code.id}/message:send", _send("x" * 4001)
+    )
+    assert (got, _code(found)) == (400, "bad_request")
+
+
+def test_a_machine_sender_needs_no_peer_tool_group() -> None:
+    """The router checks the sender again when a queued peer message starts:
+    a machine agent has no tool groups (TASK-210.6)."""
+
+    @dataclass
+    class _Agent:
+        definition: Any
+        enabled: bool = True
+        parent_agent_id: str | None = None
+        name: str = "Sender"
+
+    @dataclass
+    class _Tools:
+        peer: bool = False
+
+    @dataclass
+    class _Definition:
+        kind: str
+        tools: _Tools = field(default_factory=_Tools)
+
+    assert sender_refusal(_Agent(_Definition("machine"))) is None  # type: ignore[arg-type]
+    refusal = sender_refusal(_Agent(_Definition("pipeline")))  # type: ignore[arg-type]
+    assert refusal is not None
+    assert refusal[0] == "tool_off"
+
+
+# ------------------------------------------------------------------ /agents
+
+
+async def test_agents_lists_send_to(env: Env) -> None:
+    sender, receiver = await _pair(env, port=None)
+    got, found = await env.call(sender.id, "GET", "/agents")
+    assert got == 200
+    (entry,) = found["agents"]
+    assert entry["agent_id"] == receiver.id
+    assert entry["kind"] == "machine"
+    assert entry["a2a"] is True
+    got, one = await env.call(sender.id, "GET", f"/agents/{receiver.id}")
+    assert one == entry
+    # The receiver does not list the sender in send_to.
+    got, found = await env.call(receiver.id, "GET", f"/agents/{sender.id}")
+    assert got == 404
+    await _peers(env, receiver, accept_from=[])
+    got, found = await env.call(sender.id, "GET", "/agents")
+    assert found["agents"][0]["a2a"] is False
+
+
+async def test_a_queued_peer_message_of_a_machine_starts(env: Env) -> None:
+    """The router does not refuse the message at its start with tool_off."""
+    sender, receiver = await _pair(env, port=None)
+    _, found = await env.call(
+        sender.id, "POST", f"/a2a/{receiver.id}/message:send", _send()
+    )
+    invocation = found["task"]["id"]
+    items = [i for i in await env.read(receiver.id, wait=25) if i["kind"] == "peer"]
+    await env.ack(receiver.id, items[0]["id"])
+
+    async def ended() -> bool:
+        rows = await env.db(
+            "SELECT status, error_code FROM invocations WHERE id = ?", invocation
+        )
+        return rows[0]["status"] not in {"queued", "running"}
+
+    for _ in range(100):
+        if await ended():
+            break
+        await asyncio.sleep(0.05)
+    (row,) = await env.db(
+        "SELECT status, error_code FROM invocations WHERE id = ?", invocation
+    )
+    assert row["status"] == "ok", dict(row)
