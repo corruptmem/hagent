@@ -52,6 +52,7 @@ from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import Delivery, MachineHarness
+from hagent_app.machine.hooks import HookParts, Hooks
 from hagent_app.machine.inbox import Inbox, InboxError, leased, unread_since
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
@@ -217,6 +218,9 @@ class MachineComponent:
         # a peer invocation.
         self.a2a: A2a | None = None
         self.submit: Submit | None = None
+        # The webhook route of the main HTTP port (TASK-210.6). It keeps the
+        # call counts of the ports, so it lives as long as the component.
+        self.hooks = Hooks(self._hook_parts)
         self._providers = providers
         self._tools = tools
         self._relay: ModelRelay | None = None
@@ -445,7 +449,15 @@ class MachineComponent:
             *BrowseApi(self._browse_parts).routes(),
             *StatusApi(self._status_parts).routes(),
             web.get("/api/machine/pool", self._pool_route),
+            # The webhook ports (TASK-210.6): on the main HTTP port, outside
+            # /api/.
+            *self.hooks.routes(),
         ]
+
+    def _hook_parts(self) -> HookParts | None:
+        if self._db is None or self._reader is None or self.machines is None:
+            return None
+        return HookParts(self._db, self._reader, self.machines.port_path)
 
     def db_parts(self) -> tuple[Database, AgentReader] | None:
         """The database and the agent reader, while the harness runs."""
@@ -825,6 +837,61 @@ class MachineComponent:
 
     async def open_ports(self, agent_id: str) -> list[dict[str, Any]]:
         return [] if self.ui is None else await self.ui.ports(agent_id)
+
+    async def origin_port(self, agent_id: str) -> int | None:
+        """The port of the sandbox origin of the agent, or ``None`` before the
+        app gave one."""
+        if self._db is None:
+            return None
+        row = await self._db.run(
+            lambda c: c.execute(
+                "SELECT port FROM machine_origins WHERE agent_id = ?", (agent_id,)
+            ).fetchone()
+        )
+        return None if row is None else int(row["port"])
+
+    async def decide_port(
+        self, agent_id: str, name: str, seen: Any, *, open_port: bool
+    ) -> dict[str, Any]:
+        """The opt-in of the operator on a webhook port (TASK-210.6)."""
+        if self.ui is None:
+            raise ApiError(
+                503, "harness_unavailable", "the machine harness does not run"
+            )
+        return await self.ui.decide(agent_id, name, seen, open_port=open_port)
+
+    async def port_calls(
+        self, agent_id: str, kind: str | None, limit: int, before: int | None
+    ) -> list[dict[str, Any]]:
+        """The records of the webhook and A2A calls of the agent, newest
+        first: the calls that it received, and the A2A calls that it sent."""
+        if self._db is None:
+            return []
+        sql = (
+            "SELECT * FROM machine_port_calls WHERE (agent_id = ? OR sender_id = ?)"
+            " AND (? IS NULL OR kind = ?) AND (? IS NULL OR id < ?)"
+            " ORDER BY id DESC LIMIT ?"
+        )
+        rows = await self._db.run(
+            lambda c: c.execute(
+                sql, (agent_id, agent_id, kind, kind, before, before, limit)
+            ).fetchall()
+        )
+        return [
+            {
+                "id": r["id"],
+                "kind": r["kind"],
+                "at": r["at"],
+                "direction": "in" if r["agent_id"] == agent_id else "out",
+                "port": r["port"],
+                "peer": r["sender_id"] if r["agent_id"] == agent_id else r["agent_id"],
+                "method": r["method"],
+                "path": r["path"],
+                "status": r["status"],
+                "code": r["code"],
+            }
+            for r in rows
+        ]
 
     async def sub_agents(self, agent_id: str) -> list[dict[str, Any]]:
         """The sub-agents of the agent with their spend of today."""

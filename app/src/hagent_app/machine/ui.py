@@ -140,3 +140,47 @@ class MachineUi:
                 # next start removes the device (``forward_missing``).
                 _LOG.exception("cannot remove the device of port %s", name)
             return found
+
+    async def decide(
+        self, agent_id: str, name: str, seen: Any, *, open_port: bool
+    ) -> dict[str, Any]:
+        """The decision of the operator on a webhook port. ``seen`` holds the
+        port, the methods and the path that the operator saw: a declaration
+        that changed since then raises ``PortError`` with ``conflict``. Only
+        the management API calls this; the channel has no route to it."""
+        async with self._locks.setdefault(agent_id, asyncio.Lock()):
+
+            def run(conn: Any) -> dict[str, Any]:
+                with transaction(conn):
+                    port = port_rows.named(conn, agent_id, name)
+                    if port is None:
+                        raise port_rows.PortError("not_found", "no port with this name")
+                    if port.mode != "webhook":
+                        msg = "only a webhook port needs an opt-in"
+                        raise port_rows.PortError("bad_request", msg)
+                    if not _same(port, seen):
+                        msg = "the agent changed the port; read it again"
+                        raise port_rows.PortError("conflict", msg)
+                    opt_in = port_rows.decide(conn, agent_id, port, open_port=open_port)
+                return port.to_json(port_rows.state_of(port, opt_in))
+
+            found = await self._db.run(run)
+        _LOG.info(
+            "the operator turned the webhook port %s of agent %s %s",
+            name,
+            agent_id,
+            "on" if open_port else "off",
+        )
+        return found
+
+
+def _same(port: port_rows.Port, seen: Any) -> bool:
+    if not isinstance(seen, dict):
+        return False
+    methods = seen.get("methods")
+    return (
+        seen.get("port") == port.port
+        and seen.get("path") == port.path
+        and isinstance(methods, list)
+        and sorted(methods) == sorted(port.methods)
+    )

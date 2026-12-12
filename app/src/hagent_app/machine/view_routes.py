@@ -79,7 +79,7 @@ class ViewRoutes:
         except OriginError as err:
             raise ApiError(503, "origin_unavailable", str(err)) from err
         token = origins.tokens.make(agent.id, ui_origin)
-        origin = f"{request.scheme}://{_hostname(request.host)}:{port}"
+        origin = f"{request.scheme}://{hostname(request.host)}:{port}"
         return json_response(
             {
                 "agent_id": agent.id,
@@ -132,7 +132,7 @@ def _request(body: Any) -> tuple[str, Mapping[str, Any]]:
     return str(method), params
 
 
-def _hostname(host: str) -> str:
+def hostname(host: str) -> str:
     """The host of a ``Host`` header without its port."""
     if host.startswith("["):
         return host[: host.index("]") + 1]

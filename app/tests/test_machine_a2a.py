@@ -140,9 +140,18 @@ def _send(
 
 
 async def _calls(env: Env) -> list[Any]:
-    return [
-        dict(r) for r in await env.db("SELECT * FROM machine_port_calls ORDER BY id")
-    ]
+    """The call records, once each has its status: the app writes the status
+    after the answer."""
+    rows: list[Any] = []
+    for _ in range(200):
+        rows = [
+            dict(r)
+            for r in await env.db("SELECT * FROM machine_port_calls ORDER BY id")
+        ]
+        if all(r["status"] for r in rows):
+            break
+        await asyncio.sleep(0.02)
+    return rows
 
 
 def _code(body: Any) -> str:
