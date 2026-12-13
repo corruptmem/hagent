@@ -376,9 +376,13 @@ class Channel:
         read: Sequence[str] = (),
         control: Sequence[str] = (),
         services: Sequence[str] = (),
+        any_service: bool = False,
     ) -> Request:
         """``read`` and ``control`` hold entity IDs (``light.hall``) and
-        domains (``light``). ``services`` holds exact service names."""
+        domains (``light``). ``services`` holds exact service names. A
+        grant gives exactly these parts. A control target needs a service:
+        name it, or ask for ``any_service`` (each service that is not
+        indirect)."""
         data = self.call(
             "POST",
             "/requests",
@@ -386,10 +390,9 @@ class Channel:
                 "kind": "ha_scope",
                 "reason": reason,
                 "ha": {
-                    "level": "control" if control else "read",
                     "read": _parts(read),
                     "control": _parts(control),
-                    "services": list(services),
+                    "services": {"any": any_service, "allow": list(services)},
                 },
             },
         )

@@ -1796,10 +1796,9 @@ Request object:
 ```json
 {"id": "req-<32 hex>", "kind": "ha_scope", "state": "open",
  "reason": "I need the outdoor temperature to plan the heating.",
- "ha": {"level": "read",
-        "read": {"entities": ["sensor.outdoor_temperature"], "domains": []},
+ "ha": {"read": {"entities": ["sensor.outdoor_temperature"], "domains": []},
         "control": {"entities": [], "domains": []},
-        "services": []},
+        "services": {"any": false, "allow": []}},
  "message_id": "post-<32 hex>", "created_at": "2026-12-10T10:00:00Z",
  "expires_at": "2026-12-17T10:00:00Z",
  "decision": null}
@@ -1810,26 +1809,28 @@ Request object:
   operator granted a part of the request (below). `revoked` means that the
   operator undid a grant after the expiry (below, "Undo").
 - `reason` is model text, 1 to 2000 characters.
-- `ha.level` is the level that the request needs: `read` or `control`.
-  It must be `control` when `ha.control` is not empty. The app raises the
-  level of the definition to it, never lowers it.
 - `ha.read` holds what the agent wants to read, `ha.control` what it
   wants to control. Each holds `entities` and `domains`: at most 200
   entity IDs and 20 domains in the request. The first version takes no
   devices, areas, floors or labels.
-- `ha.services` holds at most 50 exact service names, as `tools.ha.services`
-  of the definition. A wildcard fails.
+- `ha.services` has the shape of `tools.ha.services` (design section 8):
+  `allow` holds at most 50 exact service names, and `any` asks for each
+  service that is not indirect. A wildcard fails.
+- A request has no level (TASK-248.2). The parts say what the agent asks
+  for. A body from before TASK-248.2 has `level` (`read` or `control`) and
+  a list of services. The app checks the level and drops it, and the list
+  becomes `allow`. A stored request of that form comes back in the current
+  shape. The level never gives control or `any`, so an old open request
+  never gives more than its named parts.
 - `message_id` is the chat message of the request (below).
 - `decision` is `null`, or `{"by": "<HA user ID or operator>", "at":
   "<time>", "note": "<text or null>", "version": <definition version or
   null>, "granted": <ha or null>, "not_granted": <ha or null>}`.
-  `granted` and `not_granted` have the shape of `ha`, with one change:
-  the `level` of `not_granted` can be `null`. For `approved`, `granted`
-  is the whole request, and `not_granted` has empty lists and the level
-  `null`. For `partially_approved`, `granted` is the part that the
-  operator approved, and `not_granted` is the rest of the request. The
-  `level` of `not_granted` is the requested level when the operator
-  lowered the level, else `null`. An entity or domain of `ha.control`
+  `granted` and `not_granted` have the shape of `ha`. For `approved`,
+  `granted` is the whole request, and `not_granted` has empty lists and
+  `any` false. For `partially_approved`, `granted` is the part that the
+  operator approved, and `not_granted` is the rest of the request. An
+  entity or domain of `ha.control`
   that the operator granted for read only is in `granted.read` and also
   in `not_granted.control`. For `denied` and `expired`, both are `null`.
 - `undos` lists the undos of the decisions on the request, oldest first
@@ -1854,12 +1855,14 @@ Rules of `POST /requests`:
   nothing is left, the request fails with `conflict` ("the scope already
   holds it"). `GET /self/scope` already shows the scope, so this tells
   the agent nothing new.
-- `request_not_allowed` (403): a kind other than `ha_scope`, the level
+- The app keeps a service name in the request unless `allow` already has
+  the exact name. An exact name permits more than `any`: a call with no
+  target, and a call on an entity of another domain. It keeps `any`
+  unless `any` is already on. An admin agent holds each part.
+- `request_not_allowed` (403): a kind other than `ha_scope`, the old level
   `admin` or `none`, a service of an indirect domain (`docs/api.md`, "HA
-  scope") without its exact name, `all: true`, a `control` part with
-  the level `read`, a `read` domain when the current level or
-  `ha.level` is `control`, or a request with only services at the current
-  level `none` (a higher level needs a scope).
+  scope") without its exact name, `all: true`, or a request with only
+  services from an agent with no HA access (services need a scope).
 - `rate_limited`: more than 10 open requests, or more than 30 new
   requests in 24 hours, for one agent. These limits only stop a runaway.
 - `bad_request`: the shape, the lengths or the forms above.
@@ -1877,92 +1880,64 @@ The chat and the decision:
 - The operator approves or denies the request in the chat (section
   18.1). Only the management API decides a request. The channel has no
   route for it.
-- **The grant.** TASK-248.1 changed the definition: `tools.ha` has a
-  `read` and a `control` scope and `services` `{any, allow}` (design
-  section 8). An approval adds the `ha.control` targets to
-  `tools.ha.control`, the `ha.read` targets to `tools.ha.read`, and the
-  services to `allow`. No level rise exists: a grant never makes the read
-  scope controllable, so `newly_controllable` is always empty. `any`
-  follows the old rules of the list below. TASK-248.2 maps the request
-  itself to the new model; until then the rules below keep their
-  meaning on the new fields, with "level" read as the summary level
-  of `permissions.json`. The old text:
-  The definition has one level (`tools.ha.level`) and one
-  scope (`tools.ha.scope`). The read scope is that scope plus
-  `inputs.entities` and the outputs (`docs/api.md`, "Agent definition").
-  So the app maps the request onto the current definition, not onto the
-  definition of the request time. The new level `L` is the higher of the
-  current level and `ha.level`.
-  - `ha.control` entities and domains go into `tools.ha.scope`.
-  - At `L` = `read`: `ha.read` entities and domains go into
-    `tools.ha.scope`.
-  - At `L` = `control`: `ha.read` entities go into `inputs.entities`, so
-    that the agent can read them and not control them. A `ha.read`
-    domain has no read-only place at `control`. The request route refuses
-    it with `request_not_allowed` when the level is already `control`, or
-    when the request itself asks for `control`. An
-    approval that meets it (the level rose after the request) fails, and
-    the request stays open.
-  - `ha.services` go into `tools.ha.services`. At `read` they are
-    response-only services, at `control` control services, as the
-    definition defines them. At `control`, an empty list permits each
-    service that is not indirect. A list with entries permits only those.
-    So the first entry takes the other services away. The grant tells the
-    operator (`services_narrowed`, section 18.1).
-  - A rise from `read` to `control` gives control of each entity that
-    the current scope already holds. The grant lists them. It also names
-    the scope targets that can get more entities later (areas, devices,
-    domains, floors, labels or `all`).
-- The app computes the grant again at each read of the request card.
-  The card shows the grant, not the request text: what the agent will
-  read, what it will control, the services, the level change, and each
-  entity that a level rise makes controllable.
+- **The grant.** The definition has a `read` and a `control` scope and
+  `services` `{any, allow}` (design section 8, TASK-248). An approval adds
+  exactly the approved parts to the current definition:
+  - `ha.control` entities and domains go into `tools.ha.control`.
+  - `ha.read` entities and domains go into `tools.ha.read`. A read domain
+    next to control is fine.
+  - `ha.services.allow` names go into `tools.ha.services.allow`.
+  - `ha.services.any` sets `tools.ha.services.any` to true. It never
+    covers an indirect service.
+
+  An approval never takes a part away, and it changes no other field. No
+  level rise exists: an approval never makes a read target controllable.
+  A part that the current scope already holds adds nothing. A control
+  target needs a service: the agent names each service that the job calls,
+  or it asks for `any`. The grant says when the agent can call no service
+  on a new control target, and when `any` is already on for it.
+- The app computes the grant again at each read of the request card. The
+  card shows the grant, not the request text: what the agent will read,
+  what it will control, the services and `any` (section 18.1, `changes`).
 - **Partial approval** (decision D8). The default is the whole request:
   the operator approves all of it or denies all of it. The operator can
   also expand the card and approve a subset: a part of the entities,
-  domains and services, and a lower level. The approve route then takes
+  domains and services, and `any` only when the request asks for it. A
+  requested control target can go to read only. The approve route then takes
   `subset`, an object with the shape of `ha` (section 18.1). Rules:
   - Each entity and domain of `subset.read` is in `ha.read` or in
     `ha.control`. Read access is a part of control access, so the
     operator can grant a requested control entity for read only.
   - Each entity and domain of `subset.control` is in `ha.control`.
   - Each service of `subset.services` is in `ha.services`.
-  - `subset.level` is `read` or `control`, and not higher than
-    `ha.level`. It must be `control` when `subset.control` is not empty.
+  - `subset.services.any` is true only when `ha.services.any` is true.
+    The app checks an old `level` field and ignores it.
   - At least one entity, domain or service is in the subset. To grant
     nothing, the operator denies the request.
   - A subset that breaks a rule fails with 400 `bad_request`, and the
     request stays open. The error names the first part that is not in
     the request.
   - The app maps the subset onto the current definition with the grant
-    rules above, in place of the whole request. So `newly_controllable`
-    comes from `subset.level`. A `ha.read` domain that has no place at
-    `control` does not block a partial approval when the operator leaves
-    it out.
+    rules above, in place of the whole request.
   - The result never gives control of a requested entity or domain that
     `subset.control` does not hold, unless the agent controlled it before.
-    A level rise opens the whole current scope, so it can open such a
-    part. The check also covers each entity of a requested domain. The
-    approval then fails with 400 `bad_request`, and the request stays open.
+    A domain of the subset can hold such a part. The check also covers
+    each entity of a requested domain. The approval then fails with 400
+    `bad_request`, and the request stays open.
   - The result never gives read access to a requested entity or domain that
     the subset holds neither in `read` nor in `control`, unless the agent
     could read it before. A domain of the subset gives access to each of
-    its entities. A rise from `none` makes the inputs and the outputs
-    readable. The check also covers each entity of a requested domain. The
+    its entities. A first HA access makes the inputs readable. The check also covers each entity of a requested domain. The
     approval then fails with 400 `bad_request`, and the request stays open.
   - The result never permits a requested service that `subset.services`
-    leaves out. At `control`, an empty services list permits each service
-    that is not indirect. So the app also refuses a subset that leaves out
-    a requested service, direct or indirect, when the approval raises the
-    level to `control` with an empty list (`services_unlimited`). The
-    same applies when the agent is already at `control` with an empty list
-    and the approval adds control of a new part. The
-    approval then fails with 400 `bad_request`, and the request stays open.
-    An output is an exception: the agent can call each direct service of
-    its domain on it, with any services list. The agent had this access
-    before the approval.
-  - A subset that holds the whole request at the requested level is a
-    full approval: the state is `approved`.
+    leaves out, when the agent could not call it before. For example, a
+    first read access opens the data-only services of the read path. When
+    the result adds control with `any` on, the app also refuses a subset
+    that leaves out a requested service that is not indirect: the agent
+    could call it on the new control. The approval then fails with 400
+    `bad_request`, and the request stays open.
+  - A subset that holds the whole request is a full approval: the state
+    is `approved`.
 - **Approve.** The app saves the grant as a new definition version
   through the normal definition save. A
   partial grant goes through the same save. A version has `note` (at most
@@ -1973,9 +1948,9 @@ The chat and the decision:
     <parts>."
   - partial approval: "Harness request req-<ID>, partly approved.
     Granted: <parts>. Not granted: <parts>."
-  - A part is an entity ID, a domain (`light.*`), a service name, or the
-    level ("control level"). An entity of `ha.control` that the operator
-    granted for read only shows as "<entity ID> (read only)".
+  - A part is an entity ID, a domain (`light.*`), a service name, or
+    "any service". An entity of `ha.control` that the operator granted
+    for read only shows as "<entity ID> (read only)".
   - When the note is longer than 2000 characters, the app cuts each list
     and ends it with "and <n> more". The request object, which
     `request_id` names, holds the full lists.
@@ -1997,10 +1972,8 @@ The chat and the decision:
   puts a `request_decision` item with `expired` into the inbox.
 - The item of an approval is the only item about the new scope: the app
   puts no `definition_changed` wake (section 11.1). `granted` names the
-  approved parts of the request. An approval can change more: a service
-  in an empty list takes the other services away, and a higher level
-  opens control of the whole scope. `GET /self/scope` gives the result at
-  once. The prompt of the default agent says so.
+  approved parts of the request, and the approval changes nothing else.
+  `GET /self/scope` gives the result at once.
 - The operator can change the scope in the definition at any time.
 - **Undo** (TASK-210.42). The decided card has an Undo button. Only the
   management API undoes a decision (`docs/api.md`, `.../undo`). The channel
@@ -2008,9 +1981,10 @@ The chat and the decision:
   `partially_approved` and `denied`.
   - An undo of a grant writes a new definition version. The version takes
     back each part that is still from the grant, and nothing else. The
-    parts of a grant are the entries of `tools.ha.scope.entities`,
-    `tools.ha.scope.domains`, `inputs.entities` and `tools.ha.services`
-    that the grant version added, and its level change. A part is still
+    parts of a grant are the entries of `tools.ha.read` and
+    `tools.ha.control` (entities and domains), `inputs.entities` and
+    `tools.ha.services.allow` that the grant version added, and its change
+    of `tools.ha.services.any`. A part is still
     from the grant when each version since the grant holds it, and no later
     grant of another request names it. A later grant is a grant that still
     holds and has a higher definition version, or no version (the version
@@ -2018,8 +1992,15 @@ The chat and the decision:
     why.
   - Each entity that a later grant names keeps its current read and
     control access. A granted domain names each entity of the domain. The
-    app keeps the entity part, the domain part or the level that the
-    entity needs, and says which grant needs it.
+    app keeps the entity part, the domain part or `any` that the entity
+    needs, and says which grant needs it. A later grant from before
+    TASK-248.2 at the level `control` counts as a grant that needs `any`.
+  - A grant from before TASK-248 could raise the level from `read` to
+    `control`. On load, such a grant moved the read scope into
+    `tools.ha.control` (entities, domains, devices, areas, floors, labels
+    or `all`). The undo moves each such target back to `tools.ha.read`
+    (text: "<target> (control back to read only)"), with the same rules as
+    each other part.
   - The app checks the result against the resolved access of the current
     definition and of the versions before and after the grant (the rules of
     `agent_scope`, as /permissions uses them). The result never gives an
@@ -2027,16 +2008,20 @@ The chat and the decision:
     entity and service that the grant did not change. For services, the
     app compares each pair of a service and an entity by the rules of
     `check_service_call`: the control path, and the read path with its
-    response-only services and `READ_ALLOWLIST`. A level that goes back
-    from `control` to `read` can open the read path of an allowlisted
-    service, because at `read` a services list does not limit it. When the earlier
-    level breaks this rule, the app keeps the level and says why. When the
-    services list without the parts of the grant breaks it, the app keeps
-    these services and says why. When the result still breaks the rule, the
-    undo fails with `conflict` and the reason.
-  - When the last target of the scope goes, the inputs become the scope at
-    the level `read`. With no input either, the level is `none`. This is
-    the rule of /permissions (section 18.14).
+    response-only services and `READ_ALLOWLIST`. An agent with no control
+    target has the read path with no services limit. So an undo that takes
+    the last control target away can open an allowlisted service on a read
+    entity. When the earlier `any` value breaks this rule, the app keeps
+    `any` and says why. When the loss of the last control target breaks
+    it, the app keeps the control parts and says why, if another part can
+    still go back. When the services list without the parts of the grant
+    breaks it, the app keeps these services and says why. When the result
+    still breaks the rule, or the undo would take nothing back, the undo
+    fails with `conflict` and the reason.
+  - When the last target of the read and the control scope goes, the
+    inputs become the read scope. With no input either, the agent has no
+    HA access and no services. This is the rule of /permissions (section
+    18.14).
   - The version has a note and no `request_id`. So the agent sees the
     change as each other definition change: `/hagent/permissions.json`
     and a `definition_changed` wake. A call outside the new scope never
@@ -3728,18 +3713,19 @@ of another harness.
 
 The UI form of a request adds `entities`: for each requested entity, the
 entity ID, the friendly name and `known` (HA knows it). It also adds
-`grant`: `{"base_version", "level_from", "level_to", "scope_add",
-"inputs_add", "services_add", "services_to", "services_narrowed",
-"services_unlimited", "newly_controllable", "newly_controllable_targets"}`,
-the changes that an approval of the whole request makes now (section 5.10).
+`grant`: `{"base_version", "read_add", "control_add", "services_add",
+"services_any", "changes"}`, the changes that an approval of the whole
+request makes now (section 5.10, TASK-248.2).
 
-- `services_to` is the services list after the approval.
-  `services_narrowed` is true when that list limits a control that had no
-  limit before. `services_unlimited` is true for a rise to `control` with
-  an empty list. The card then says that the agent can call each service
-  that is not indirect.
-- `newly_controllable_targets` names the scope targets of a level rise,
-  for example `{"areas": ["kitchen"]}` or `{"all": true}`.
+- `read_add` and `control_add` hold the entities and domains that go into
+  `tools.ha.read` and `tools.ha.control`. `services_add` holds the names
+  that go into `tools.ha.services.allow`. `services_any` is `{"from",
+  "to"}`: `tools.ha.services.any` before and after.
+- `changes` is app text, one line for each change, for example "Control:
+  4 entities" and "Services: input_number.set_value". A last line says
+  when `any` is already on for new control targets, or when the agent can
+  call no service on them. The card shows the lines. No level-rise
+  warning exists.
 - `grant` is `null` for a decided request, and when the app cannot
   approve the whole request now. `grant_problem` then gives `{"code",
   "message"}` for an open request, else `null`.
@@ -3819,7 +3805,8 @@ where a point says otherwise:
   friendly names (an entity that HA does not know is marked), the
   services, and Approve and Deny with an optional note. Approve grants
   the whole request. The operator can expand the card: each entity,
-  domain and service then has a checkbox, and the level has a choice.
+  domain and service then has a checkbox, and so has `any` when the
+  request asks for it (TASK-248.2).
   The card shows the grant of the selection, and the button reads
   "Approve selected" (decision D8). A decided card shows the decision,
   what the operator granted and what not.
@@ -3850,7 +3837,11 @@ the agent and are not checked.
 ### 18.4 Build notes of TASK-210.16
 
 The spec was silent on these points. The build chose the simplest safe
-option for each one:
+option for each one. TASK-248.2 replaced the request model (section 5.10):
+a request has no level, and the notes below on levels, outputs, an empty
+services list and `services_unlimited` describe the model before it. The
+notes on the decision, the transaction, the limits, the refused parts and
+`base_version` still hold.
 
 - **Merged trigger.** A trigger that merges into a waiting item ends its
   own invocation at once with the status `ok` and the result null. The

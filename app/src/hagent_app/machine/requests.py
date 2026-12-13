@@ -71,19 +71,39 @@ def parse_id(value: Any) -> str | None:
     return None if found is None else found[1]
 
 
+def _decision_json(decision: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """A stored decision with ``granted`` and ``not_granted`` in the current
+    shape (``grants.normal_json``)."""
+    if decision is None:
+        return None
+    return {
+        **decision,
+        "granted": grants.normal_json(decision.get("granted")),
+        "not_granted": grants.normal_json(decision.get("not_granted")),
+    }
+
+
 def request_json(row: sqlite3.Row) -> dict[str, Any]:
-    """The request object of section 5.10."""
+    """The request object of section 5.10. A request from before TASK-248.2
+    has ``level`` and a list of services; it comes back in the current
+    shape."""
+    undos = [
+        {**u, "decided": _decision_json(u.get("decided"))}
+        for u in json.loads(row["undos"])
+    ]
     return {
         "id": request_id(row["id"]),
         "kind": row["kind"],
         "state": row["state"],
         "reason": row["reason"],
-        "ha": json.loads(row["ha"]),
+        "ha": grants.normal_json(json.loads(row["ha"])),
         "message_id": post_id(row["message_id"]),
         "created_at": row["created_at"],
         "expires_at": row["expires_at"],
-        "decision": None if row["decision"] is None else json.loads(row["decision"]),
-        "undos": json.loads(row["undos"]),
+        "decision": None
+        if row["decision"] is None
+        else _decision_json(json.loads(row["decision"])),
+        "undos": undos,
     }
 
 
@@ -293,7 +313,6 @@ class Requests:
         access = grants.without_held(wanted, agent.definition, self.view().snapshot)
         if access is None:
             raise RequestError("conflict", "the scope already holds it")
-        grants.check_read_domains(access, agent.definition)
         grants.check_needs_scope(access, agent.definition)
         title = grants.title(access)
         ha = json_text.dumps(access.to_json())
