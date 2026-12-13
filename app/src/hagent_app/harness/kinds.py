@@ -226,6 +226,8 @@ MACHINE = HarnessDescriptor(
             "machine.egress",
             "machine.notify_critical",
             "machine.limits",
+            # TASK-241.7: the remote of each registered repository.
+            "machine.repos",
         }
     ),
     # The definition view shows only the fields that the machine path reads

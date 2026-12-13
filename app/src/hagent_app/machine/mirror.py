@@ -552,23 +552,28 @@ class Mirror:
         now = self._clock().isoformat()
         try:
             tip = await read_tip(reader, path, self.limits)
+            seen = state.machine_commit
             state = state.but(machine_commit=tip.commit, seen_at=now)
-            if tip.commit is None or (
-                tip.commit == state.commit and not state.diverged
+            # No new commit: the mirror has it, or it diverged and the
+            # machine still has the same commit.
+            if (
+                tip.commit is None
+                or (tip.commit == state.commit and not state.diverged)
+                or (state.diverged and tip.commit == seen and state.error is None)
             ):
                 state = state.but(error=None, failures=0, retry_at=None)
             else:
                 state = await self._copy(reader, paths, tip, lock, state)
         except MirrorError as err:
-            state = self._failed(state, f"{err.code}: {err.message}")
+            state = self.failed(state, f"{err.code}: {err.message}")
         except SftpError as err:
             code = "no_access" if err.denied else "read_failed"
-            state = self._failed(state, f"{code}: the machine could not read a file")
+            state = self.failed(state, f"{code}: the machine could not read a file")
         state = state.but(attempt_at=now)
         await asyncio.to_thread(self.save, agent_id, name, state)
         return state
 
-    def _failed(self, state: MirrorState, text: str) -> MirrorState:
+    def failed(self, state: MirrorState, text: str) -> MirrorState:
         """``state`` with an error and the time of the next try: the delay
         doubles with each failure in a row (``BASE_DELAY`` to
         ``MAX_DELAY``)."""

@@ -356,6 +356,21 @@ class ManageWriterComponent:
                 "the push of an agent: a person changes it in the management UI",
             )
 
+    @staticmethod
+    def _keep_machine_repos(
+        before: Mapping[str, Any], after: Mapping[str, Any]
+    ) -> None:
+        """Only a person sets the remotes of the mirrors of a machine agent
+        (TASK-241.7), for the reason of ``_keep_remote``. A copy has none
+        (``agents.store.copy_agent``)."""
+        if dict(before) != dict(after):
+            raise StoreError(
+                "person_only_field",
+                "only a person changes machine.repos, the GitHub repositories "
+                "that get the push of the repositories of a machine: a person "
+                "changes it in the management UI",
+            )
+
     async def plan_create_agent(self, patch: Mapping[str, Any]) -> ChangePlan:
         """A new agent from the new-agent defaults and the merge patch."""
         kind = patch.get("kind")
@@ -367,6 +382,7 @@ class ManageWriterComponent:
         self._keep_limits(MachineLimits(), definition.machine.limits)
         self._keep_judge(True, definition.trajectory_judge.enabled)
         self._keep_remote(None, definition.remote)
+        self._keep_machine_repos({}, definition.machine.repos)
         data = definition.to_data()
         return _plan(
             "agent.create",
@@ -397,6 +413,9 @@ class ManageWriterComponent:
             definition.trajectory_judge.enabled,
         )
         self._keep_remote(agent.definition.remote, definition.remote)
+        self._keep_machine_repos(
+            agent.definition.machine.repos, definition.machine.repos
+        )
         try:
             await self._service().reader.check_draft(agent_id, definition)
         except AgentError as err:

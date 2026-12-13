@@ -828,7 +828,8 @@ def copy_agent(
     The copy of a pipeline agent gets its own private store. The copy of a
     code agent gets none. Shared attachments stay. The copy has no remote
     (TASK-66.11.1): one remote holds the repository of one agent, and two
-    agents that push ``main`` to one remote refuse each other. With
+    agents that push ``main`` to one remote refuse each other. The copy of a
+    machine agent has no ``machine.repos`` for the same reason (TASK-241.7). With
     ``base_version``, the source must be at that version: the copy then
     holds exactly that definition. The copy of a sub-agent is a sub-agent
     of the same parent, so it stays under the same guardrails.
@@ -838,6 +839,10 @@ def copy_agent(
     data = source.definition.to_data()
     data["name"] = name if name is not None else _copy_name(conn, source.name)
     data.pop("remote", None)
+    # The same for the remotes of the mirrors of a machine (TASK-241.7).
+    machine = data.get("machine")
+    if isinstance(machine, dict):
+        machine.pop("repos", None)
     try:
         definition = AgentDefinition.model_validate(data, strict=False, by_alias=True)
     except ValidationError as err:
@@ -1003,6 +1008,9 @@ def _delete_one(
     # snapshots go with the machine.
     conn.execute("DELETE FROM machine_versions WHERE agent_id = ?", (agent.id,))
     conn.execute("DELETE FROM machine_backup WHERE agent_id = ?", (agent.id,))
+    # The registered repositories (TASK-241.7). The machine component
+    # deletes their mirrors.
+    conn.execute("DELETE FROM machine_repos WHERE agent_id = ?", (agent.id,))
 
 
 # ------------------------------------------------------------------ diff

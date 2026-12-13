@@ -57,7 +57,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from hagent_app.repos import brain_repo
 from hagent_app.repos.git import PUSH_REJECTED, REMOTE_PROTOCOLS, Git, GitError
@@ -77,8 +77,6 @@ from hagent_app.repos.remote import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from hagent_app.repos.service import RepoService
 
 _LOG = logging.getLogger(__name__)
 
@@ -114,6 +112,36 @@ PUBLIC_CHECK_FAILED = (
 )
 SECRET_FAILED = "push_secret_failed"  # noqa: S105 - the prefix of a message
 type SecretSource = Callable[[str], PushSecret | Awaitable[PushSecret | None] | None]
+
+
+class PushPaths(Protocol):
+    """The folders of one pushed repository."""
+
+    @property
+    def git_dir(self) -> Path: ...
+
+    @property
+    def brain_dir(self) -> Path: ...
+
+
+class PushSource(Protocol):
+    """The repositories that a ``RemotePusher`` pushes, by key.
+    ``RepoService`` gives the repositories of code agents (the key is the
+    agent ID). The mirrors of machine repositories (TASK-241.7,
+    ``machine/repos.py``) give one more source, with no brain branch."""
+
+    @property
+    def root(self) -> Path: ...
+
+    def paths(self, agent_id: str) -> PushPaths: ...
+
+    def git(self, agent_id: str) -> Git: ...
+
+    def brain_git(self, agent_id: str) -> Git: ...
+
+    def lock(self, agent_id: str) -> asyncio.Lock: ...
+
+    async def brain_head(self, agent_id: str) -> str | None: ...
 
 
 def _secret_error(err: Exception) -> str:
@@ -163,7 +191,7 @@ class RemotePusher:
 
     def __init__(
         self,
-        service: RepoService,
+        service: PushSource,
         *,
         remote: Callable[[str], RemoteConfig | None],
         secret: SecretSource,

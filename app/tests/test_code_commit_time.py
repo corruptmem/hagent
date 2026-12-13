@@ -24,9 +24,11 @@ from hagent_app.agents.store import get_agent
 from hagent_app.app import App, AppContext
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
-from hagent_app.repos import ReposComponent, RepoService, agent_git
+from hagent_app.repos import agent_git
 from hagent_app.repos.brain import CHAT_FILE
+from hagent_app.repos.component import ReposComponent
 from hagent_app.repos.git import BRANCH_REF
+from hagent_app.repos.service import RepoService
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA

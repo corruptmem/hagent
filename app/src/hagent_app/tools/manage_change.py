@@ -364,12 +364,14 @@ def _own_core(ctx: ToolContext, agent_id: str) -> None:
 # tools: two agents with it could otherwise widen each other.
 # ``trajectory_judge`` is the operator switch of the trajectory judge
 # (TASK-242). ``remote`` is the GitHub repository of a code agent
-# (TASK-66.11.1).
+# (TASK-66.11.1). ``machine.repos`` holds the GitHub repositories of the
+# mirrors of a machine agent (TASK-241.7).
 PERSON_ONLY_FIELDS = (
     "operator_instructions",
     "tools.manage",
     "trajectory_judge",
     "remote",
+    "machine.repos",
 )
 
 

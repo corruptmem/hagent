@@ -43,8 +43,9 @@ from hagent_app.config import Config
 from hagent_app.envs.builder import BuildError
 from hagent_app.envs.requirements import RequirementError
 from hagent_app.http import HttpServer
-from hagent_app.repos import ReposComponent, RepoService, agent_git, render
 from hagent_app.repos import accepted as accepted_mod
+from hagent_app.repos import agent_git, render
+from hagent_app.repos.component import ReposComponent
 from hagent_app.repos.guarded import guarded_changes
 from hagent_app.repos.render import (
     AGENT_TOML,
@@ -55,6 +56,7 @@ from hagent_app.repos.render import (
     definition_data,
     operator_block,
 )
+from hagent_app.repos.service import RepoService
 from hagent_app.settings import SettingsComponent
 from hagent_app.skills_library import shadowed_name
 from helpers.agents import definition

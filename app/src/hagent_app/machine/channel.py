@@ -51,6 +51,7 @@ from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
 from hagent_app.machine.output_routes import OutputRoutes
+from hagent_app.machine.repo_routes import RepoRoutes
 from hagent_app.machine.request_routes import RequestRoutes
 from hagent_app.machine.sockets import give_socket
 from hagent_app.machine.trace_routes import PREFIX as TRACE_PREFIX
@@ -75,6 +76,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.inbox import Inbox
     from hagent_app.machine.messages import Messages
     from hagent_app.machine.options import Options
+    from hagent_app.machine.repos import MachineRepos
     from hagent_app.machine.requests import Requests
     from hagent_app.machine.traces import Traces
     from hagent_app.machine.ui import MachineUi
@@ -179,6 +181,8 @@ class ChannelServices:
     a2a: A2a | None = None
     # The managed outputs and devices (TASK-241.4).
     outputs: OutputsComponent | None = None
+    # The registered git repositories (TASK-241.7).
+    repos: MachineRepos | None = None
 
 
 def _no_retry(response: web.StreamResponse, code: str | None) -> None:
@@ -345,6 +349,8 @@ class ChannelServer:
             OutputRoutes(services.outputs, channel_error, lambda r: r.app[AGENT]).add(
                 app
             )
+        if services.repos is not None:
+            RepoRoutes(services.repos, channel_error, lambda r: r.app[AGENT]).add(app)
         app.router.add_route("*", "/{tail:.*}", self._other)
         runner = web.AppRunner(
             app,

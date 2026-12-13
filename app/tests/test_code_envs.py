@@ -39,7 +39,7 @@ from hagent_app.envs.builder import (
 from hagent_app.envs.check import SandboxImportCheck, check_uid_key
 from hagent_app.envs.service import RETRY_MISSING_SECONDS
 from hagent_app.http import HttpServer
-from hagent_app.repos import ReposComponent
+from hagent_app.repos.component import ReposComponent
 from hagent_app.repos.git import OPERATOR
 from hagent_app.repos.render import LOCK, PYPROJECT
 from hagent_app.sandbox.launcher import (

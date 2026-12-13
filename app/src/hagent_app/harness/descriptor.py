@@ -208,6 +208,8 @@ HARNESS_FIELDS = frozenset(
         "trajectory_judge.enabled",
         # TASK-66.11.1: the remote of a code agent.
         "remote",
+        # TASK-241.7: the remotes of the repositories of a machine agent.
+        "machine.repos",
     }
 )
 

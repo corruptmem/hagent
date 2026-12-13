@@ -229,10 +229,10 @@ async def test_a_hostile_configuration_has_no_effect(
     assert not marker.exists()
     paths = mirror.paths("a1", "climate")
     for repo_dir in (paths.mirror, paths.quarantine):
-        config = (repo_dir / "config").read_text()
-        assert "fsmonitor" not in config
-        assert "touch" not in config
-        assert "origin" not in config
+        text = (repo_dir / "config").read_text()
+        assert "fsmonitor" not in text
+        assert "touch" not in text
+        assert "origin" not in text
         assert not (repo_dir / "hooks").exists()
         assert not (repo_dir / "info" / "attributes").exists()
 

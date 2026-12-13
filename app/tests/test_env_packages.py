@@ -43,8 +43,9 @@ from hagent_app.envs.packages import (
 from hagent_app.envs.requirements import Package
 from hagent_app.envs.service import EnvService
 from hagent_app.http import HttpServer
-from hagent_app.repos import ReposComponent, RepoService
+from hagent_app.repos.component import ReposComponent
 from hagent_app.repos.git import BRANCH_REF, Git
+from hagent_app.repos.service import RepoService
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA

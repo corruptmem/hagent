@@ -35,9 +35,8 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.app import App, AppContext
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
-from hagent_app.repos import ReposComponent, RepoService
 from hagent_app.repos import service as repo_service
-from hagent_app.repos.component import REPACK_HOUR
+from hagent_app.repos.component import REPACK_HOUR, ReposComponent
 from hagent_app.repos.git import (
     APP,
     REPACK_ARGS,
@@ -46,6 +45,7 @@ from hagent_app.repos.git import (
     GitError,
     hardened_options,
 )
+from hagent_app.repos.service import RepoService
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
