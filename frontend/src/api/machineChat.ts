@@ -170,36 +170,43 @@ export interface AccessTargets {
   domains: string[];
 }
 
-/** The HA access of a harness request (design-machine section 5.10). */
+/** The services of a harness request (TASK-248.2): `allow` names exact
+ * services, and `any` asks for each service that is not indirect. */
+export interface RequestServices {
+  any: boolean;
+  allow: string[];
+}
+
+/** The HA access of a harness request (design-machine section 5.10). It
+ * maps directly onto `tools.ha` (TASK-248.2): no level. A stored request
+ * from before TASK-248.2 can still have `level` and a list of services;
+ * the card reads both forms (`RequestCard.tsx`). */
 export interface HaAccess {
-  level: "read" | "control";
   read: AccessTargets;
   control: AccessTargets;
-  services: string[];
+  services: RequestServices | string[];
+  /** Only in a stored request from before TASK-248.2. */
+  level?: string | null;
 }
 
-/** The part of a request that the operator did not grant. `level` is the
- * requested level when the operator lowered it, else null. */
-export interface HaRest extends Omit<HaAccess, "level"> {
-  level: HaAccess["level"] | null;
-}
+/** The part of a request that the operator did not grant, in the shape
+ * of `HaAccess`. */
+export type HaRest = HaAccess;
 
-/** What an approval changes in the definition now. */
+/** What an approval changes in the definition now (TASK-248.2). */
 export interface RequestGrant {
   base_version: number;
-  level_from: string;
-  level_to: string;
-  scope_add: AccessTargets;
-  inputs_add: string[];
+  /** Goes into `tools.ha.read`. */
+  read_add: AccessTargets;
+  /** Goes into `tools.ha.control`. */
+  control_add: AccessTargets;
+  /** Goes into `tools.ha.services.allow`. */
   services_add: string[];
-  services_to: string[];
-  /** The services list now limits a control that had no limit. */
-  services_narrowed: boolean;
-  /** A rise to control with no services list: no limit on the services. */
-  services_unlimited: boolean;
-  newly_controllable: string[];
-  /** The scope targets of the rise: `all`, `areas`, `domains` and more. */
-  newly_controllable_targets: Record<string, string[] | boolean>;
+  /** `tools.ha.services.any` before and after. */
+  services_any: { from: boolean; to: boolean };
+  /** The app text of the card: one line for each change, for example
+   * "Control: 4 entities" and "Services: input_number.set_value". */
+  changes: string[];
 }
 
 /** Why the app cannot approve now. */

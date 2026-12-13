@@ -32,7 +32,7 @@ export const SECTIONS: Section[] = [
   {
     id: "io",
     title: SECTION.io,
-    prefixes: ["inputs", "outputs", "result"],
+    prefixes: ["inputs", "result"],
   },
   {
     id: "tools",
