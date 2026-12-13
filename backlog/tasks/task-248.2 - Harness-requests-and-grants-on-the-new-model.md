@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-13 23:25'
+updated_date: '2026-12-13 23:33'
 labels:
   - machine
 dependencies: []
@@ -47,4 +47,9 @@ Build 2026-12-13 (commits 1474582d, a0939e9d on ha-requests):
 - P4 stays as documented: a fix needs a runtime clamp of the child services; the conversion cannot know the parent. The refusal is safe.
 - F8 (on_timeout, has_outputs): not in the request path; left as behaviour change 8.
 - Merge order: the frontend card (TASK-248.3) reads the old grant fields. Ship 248.2 and 248.3 together.
+
+Review fix 2026-12-13 (b2641478):
+- The refusal check of a subset now counts the control path and the read path of the domain of the service apart (grants._opens_service). My first version compared 'permitted for some entity' before and after; a wildcard (lock.*) or the read path (weather.get_forecasts on a new weather entity) then let a refused service pass. Both are tests now.
+- Behaviour change for the lead: a first control grant without any closes the data-only services of the read path (for example weather.get_forecasts) unless allow names them. The card line 'Read data services: ...' says so. A route test proves the 403.
+- Merge order: the card iterates ha.services as a list, and request_json returns each row in the new shape. With this branch alone, each request card fails, also decided ones. Ship with TASK-248.3.
 <!-- SECTION:NOTES:END -->
