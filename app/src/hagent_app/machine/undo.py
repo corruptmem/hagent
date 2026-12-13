@@ -58,7 +58,7 @@ take back another part. Else it is refused.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -114,6 +114,16 @@ class LaterGrant:
     # True when the grant can need ``tools.ha.services.any``: it gave
     # control or ``any``, or it is an old grant at the level control.
     needs_any: bool = False
+
+    @classmethod
+    def from_json(cls, request_id: str, granted: Mapping[str, Any]) -> LaterGrant:
+        """A stored ``decision.granted``. An old grant at the level control
+        could give ``any``; to keep more is the safe side of an undo."""
+        access = Access.from_json(granted)
+        needs_any = bool(access.control or access.any_) or (
+            granted.get("level") == "control"
+        )
+        return cls(request_id, access, needs_any=needs_any)
 
 
 @dataclass(frozen=True, slots=True)

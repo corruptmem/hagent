@@ -1858,7 +1858,8 @@ Rules of `POST /requests`:
 - The app keeps a service name in the request unless `allow` already has
   the exact name. An exact name permits more than `any`: a call with no
   target, and a call on an entity of another domain. It keeps `any`
-  unless `any` is already on. An admin agent holds each part.
+  unless `any` is already on next to a control target. An admin agent
+  holds each part.
 - `request_not_allowed` (403): a kind other than `ha_scope`, the old level
   `admin` or `none`, a service of an indirect domain (`docs/api.md`, "HA
   scope") without its exact name, `all: true`, or a request with only
@@ -1890,8 +1891,13 @@ The chat and the decision:
   - `ha.services.any` sets `tools.ha.services.any` to true. It never
     covers an indirect service.
 
-  An approval never takes a part away, and it changes no other field. No
-  level rise exists: an approval never makes a read target controllable.
+  An approval never takes a part away, and it changes no other field. One
+  exception: at the first control target of the agent, `any` goes off
+  unless the operator approves `any`. With no control target, `any` has
+  no effect (the read path has no services limit). An old read agent has
+  `any` on after the conversion of TASK-248.1, and a first control must
+  not make it count without approval. No level rise exists: an approval
+  never makes a read target controllable.
   A part that the current scope already holds adds nothing. A control
   target needs a service: the agent names each service that the job calls,
   or it asks for `any`. The grant says when the agent can call no service

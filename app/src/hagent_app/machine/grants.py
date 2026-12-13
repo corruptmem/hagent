@@ -17,8 +17,10 @@ The definition has a ``read`` and a ``control`` scope and the services
 directly (TASK-248.2). An approval adds exactly the approved parts: the
 control targets to ``control``, the read targets to ``read``, the service
 names to ``allow``, and ``any`` only when the operator approves it. No
-approval takes a part away, and no approval gives a part that the request
-does not name. A request has no level.
+approval gives a part that the request does not name. No approval takes a
+part away, with one exception: a first control turns ``any`` off unless
+the operator approves it, because ``any`` had no effect before (``merge``).
+A request has no level.
 
 Before TASK-248.2, a request had a level and a list of services. Such a
 request converts on load (``Access.from_json``): the level goes, and the
@@ -366,8 +368,8 @@ def without_held(
 
     A service name is held only when ``allow`` has the exact name: an exact
     name also permits a call with no target and a call on an entity of
-    another domain, which ``any`` does not. ``any`` is held when it is on.
-    An admin agent holds each part."""
+    another domain, which ``any`` does not. ``any`` is held when it is on
+    and the agent has a control target. An admin agent holds each part."""
     ha = definition.tools.ha
     if ha.admin:
         return None
@@ -394,7 +396,10 @@ def without_held(
         ),
     )
     services = tuple(n for n in access.services if n not in ha.services.allow)
-    left = Access(read, control, services, access.any_ and not ha.services.any_)
+    # ``any`` with no control target has no effect, and a first control
+    # turns it off (``merge``). So only ``any`` next to control holds it.
+    any_held = ha.services.any_ and not ha.control.empty
+    left = Access(read, control, services, access.any_ and not any_held)
     return left or None
 
 
@@ -504,7 +509,9 @@ class Grant:
     ``read_add`` goes into ``tools.ha.read``, ``control_add`` into
     ``tools.ha.control`` and ``services_add`` into
     ``tools.ha.services.allow``. ``any_from`` and ``any_to`` are
-    ``tools.ha.services.any`` before and after. ``changes`` is the app
+    ``tools.ha.services.any`` before and after. ``any`` goes off only at
+    a first control, where it had no effect before (``merge``). ``changes``
+    is the app
     text of the card: one line for each change, and a line on the services
     of new control (``changes_text``)."""
 
@@ -589,7 +596,13 @@ def merge(
         ),
     )
     services_add = tuple(n for n in access.services if n not in ha.services.allow)
-    any_to = ha.services.any_ or access.any_
+    # ``any`` of an agent with no control target has no effect: the read
+    # path has no services limit then (``read_service_permitted``). A
+    # converted old read agent has it on. A first control would make it
+    # count, and nobody approved that. So a first control keeps ``any``
+    # only when the operator approves it.
+    first_control = ha.control.empty and bool(control_add)
+    any_to = (ha.services.any_ and not first_control) or access.any_
     merged = _apply(definition, read_add, control_add, services_add, any_=any_to)
     after = agent_scope(merged, view.snapshot)
     _check_refused(asked, access, before, after, unlimited=any_to and bool(control_add))
@@ -790,9 +803,14 @@ def changes_text(grant: Grant, after: AgentDefinition) -> tuple[str, ...]:
         lines.append(f"Services: {_cut(list(grant.services_add), MAX_SHOWN)}")
     if grant.any_to and not grant.any_from:
         lines.append("Any service: on (each service that is not indirect)")
+    if grant.any_from and not grant.any_to:
+        lines.append(
+            "Any service: off (it had no effect with no control target; the "
+            "agent calls only the listed services)"
+        )
     if grant.control_add:
         services = after.tools.ha.services
-        if grant.any_from:
+        if grant.any_from and grant.any_to:
             lines.append(
                 "Any service stays on: the agent can call each service that "
                 "is not indirect on the new control targets"

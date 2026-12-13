@@ -1,5 +1,5 @@
-"""TASK-210.42: the undo of a decision on a harness request (design-machine
-section 5.10).
+"""TASK-210.42 and TASK-248.2: the undo of a decision on a harness request
+(design-machine section 5.10).
 
 The test plays the agent over its UNIX socket, and the operator over the
 management API (``test_machine_requests.py`` has the fixture). The rules:
@@ -139,9 +139,12 @@ async def test_an_undo_of_a_partial_grant(env: Env) -> None:
 
 async def test_an_undo_of_a_first_control_grant(env: Env) -> None:
     """TASK-248.1: no level rise. The grant never gave control of the read
-    scope, and the undo takes only the control entity back."""
+    scope, and the undo takes only the control entity back. The request
+    asks for ``any``, which the old read agent had already (TASK-248.2)."""
     agent = await env.agent(READ_LOCK)
-    found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
+    found = await env.ask(
+        agent, control={"entities": ["light.hall"]}, services={"any": True, "allow": []}
+    )
     assert (await env.decide(agent, found, "approve"))[0] == 200
     assert await env.turn_on(agent, "light.hall") == 200
     assert await env.service(agent, "lock.unlock", "lock.front") == 403
@@ -161,7 +164,9 @@ async def test_an_undo_keeps_a_later_edit(env: Env) -> None:
     """The operator gave control of the kitchen light after the grant. The
     undo takes only the part of the grant back."""
     agent = await env.agent(READ_LOCK)
-    found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
+    found = await env.ask(
+        agent, control={"entities": ["light.hall"]}, services={"any": True, "allow": []}
+    )
     assert (await env.decide(agent, found, "approve"))[0] == 200
     await _edit(env, agent, "control", entities=["light.hall", "light.kitchen"])
     status, done = await _undo(env, agent, found)
@@ -205,7 +210,9 @@ async def test_an_undo_keeps_the_part_of_a_later_grant(env: Env) -> None:
     agent = await env.agent(READ_LOCK)
     first = await env.ask(agent, read={"entities": ["light.hall"]})
     assert (await env.decide(agent, first, "approve"))[0] == 200
-    second = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
+    second = await env.ask(
+        agent, control={"entities": ["light.hall"]}, services={"any": True, "allow": []}
+    )
     assert (await env.decide(agent, second, "approve"))[0] == 200
     status, done = await _undo(env, agent, first)
     assert status == 200
@@ -222,31 +229,51 @@ async def test_an_undo_keeps_the_part_of_a_later_grant(env: Env) -> None:
 
 
 async def test_an_undo_never_opens_all_services(env: Env) -> None:
-    """The grant put the first entries into an empty list at control, so
-    ``any`` became false. ``any`` back would let the agent call each direct
-    service. The undo keeps ``any`` false and the services, and takes the
-    light back."""
+    """The first control grant of an old read agent turned ``any`` off
+    (TASK-248.2). The operator then gave control of the kitchen light. ``any``
+    back would let the agent call each direct service on it. The undo keeps
+    ``any`` false, and takes the light and its service back."""
+    agent = await env.agent(READ_LOCK)
+    found = await env.ask(
+        agent, control={"entities": ["light.hall"]}, services=["light.turn_on"]
+    )
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    await _edit(env, agent, "control", entities=["light.hall", "light.kitchen"])
+    status, done = await _undo(env, agent, found)
+    assert status == 200, done
+    (undo,) = done["undos"]
+    assert undo["taken_back"] == ["light.hall", "light.turn_on"]
+    assert [k["part"] for k in undo["kept"]] == ["any service"]
+    assert "each direct service" in undo["kept"][0]["reason"]
+    ha = (await env.current(agent)).definition.tools.ha
+    assert ha.control.entities == ("light.kitchen",)
+    assert (ha.services.any_, ha.services.allow) == (False, ())
+    env.h.ha.commands.clear()
+    assert await env.service(agent, "light.toggle", "light.kitchen") == 403
+    assert await env.turn_on(agent, "light.kitchen") == 403
+    assert await env.turn_on(agent, "light.hall") == 403
+    assert env.ha_calls() == []
+
+
+async def test_an_undo_takes_the_services_back(env: Env) -> None:
+    """``any`` was on before the grant, and the grant kept it (TASK-248.2).
+    The undo takes the light and the named services back."""
     agent = await env.agent(KITCHEN)
     found = await env.ask(
         agent,
-        level="control",
         control={"entities": ["light.hall"]},
         services=["light.turn_on", "script.turn_on"],
     )
     assert (await env.decide(agent, found, "approve"))[0] == 200
     status, done = await _undo(env, agent, found)
-    assert status == 200
+    assert status == 200, done
     (undo,) = done["undos"]
-    assert undo["taken_back"] == ["light.hall"]
-    kept = [k["part"] for k in undo["kept"]]
-    assert kept == ["any service", "light.turn_on", "script.turn_on"]
-    assert "each direct service" in undo["kept"][0]["reason"]
+    assert undo["taken_back"] == ["light.hall", "light.turn_on", "script.turn_on"]
+    assert undo["kept"] == []
     ha = (await env.current(agent)).definition.tools.ha
-    assert ha.control.entities == ("light.kitchen",)
-    assert not ha.services.any_
-    assert ha.services.allow == ("light.turn_on", "script.turn_on")
+    assert (ha.services.any_, ha.services.allow) == (True, ())
     env.h.ha.commands.clear()
-    assert await env.service(agent, "light.toggle", "light.kitchen") == 403
+    assert await env.service(agent, "script.turn_on", "light.kitchen") == 403
     assert await env.turn_on(agent, "light.hall") == 403
     assert env.ha_calls() == []
 
@@ -276,7 +303,7 @@ async def test_an_undo_of_a_denial_opens_the_request_again(env: Env) -> None:
     status, done = await _undo(env, agent, found)
     assert (status, done["state"], done["decision"]) == (200, "open", None)
     assert done["undos"][0]["decision"] == "denied"
-    assert done["grant"]["scope_add"]["entities"] == ["light.hall"]
+    assert done["grant"]["control_add"]["entities"] == ["light.hall"]
     assert await _open_pins(env) == 1
     assert (await env.current(agent)).version == 1
     assert await env.turn_on(agent, "light.hall") == 403
@@ -392,17 +419,14 @@ async def _forecast(env: Env, agent: Agent) -> int:
 async def test_an_undo_never_opens_a_data_only_service(env: Env) -> None:
     """Review B1: ``READ_ALLOWLIST`` opens ``weather.get_forecasts`` on
     each read entity of an agent with no control target. The first control
-    grant with a service set ``any`` false and gave a control target. A
-    later grant adds ``weather.home`` to the read scope. With the control
-    target, the services close the read path. The undo takes the control
-    target back, which opens the read path on ``weather.home`` (TASK-248.1
-    review, F4). So the undo refuses, and nothing changes."""
+    grant gave a control target and a service, with ``any`` off. A later
+    grant adds ``weather.home`` to the read scope. With the control target,
+    the services close the read path. Without it, the read path opens on
+    ``weather.home`` (TASK-248.1 review, F4). So the undo keeps the control
+    target with the reason, and takes the service back (TASK-248.2)."""
     agent = await env.agent(READ_LOCK)
     first = await env.ask(
-        agent,
-        level="control",
-        control={"entities": ["light.hall"]},
-        services=["light.turn_on"],
+        agent, control={"entities": ["light.hall"]}, services=["light.turn_on"]
     )
     assert (await env.decide(agent, first, "approve"))[0] == 200
     second = await env.ask(agent, read={"entities": ["weather.home"]})
@@ -410,13 +434,16 @@ async def test_an_undo_never_opens_a_data_only_service(env: Env) -> None:
     assert await _forecast(env, agent) == 403
 
     status, done = await _undo(env, agent, first)
-    assert status == 409, done
-    assert done["error"]["code"] == "conflict"
-    assert "weather.get_forecasts on weather.home" in done["error"]["message"]
+    assert status == 200, done
+    (undo,) = done["undos"]
+    assert undo["taken_back"] == ["light.turn_on"]
+    kept = {k["part"]: k["reason"] for k in undo["kept"]}
+    assert "weather.get_forecasts on weather.home" in kept["light.hall"]
+    assert "any service" in kept
     env.h.ha.commands.clear()
     assert await _forecast(env, agent) == 403
+    assert await env.turn_on(agent, "light.hall") == 403
     assert env.ha_calls() == []
-    assert await env.turn_on(agent, "light.hall") == 200
 
 
 async def test_an_undo_keeps_the_access_of_a_later_grant(env: Env) -> None:

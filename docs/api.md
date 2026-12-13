@@ -3624,7 +3624,10 @@ of `state` is `open`.
   `read_add` to `tools.ha.read`, `control_add` to `tools.ha.control`,
   `services_add` to `tools.ha.services.allow`. `services_any` gives
   `tools.ha.services.any` before (`from`) and after (`to`). An approval
-  never takes a part away.
+  never takes a part away, with one exception: at the first control of an
+  agent, `any` goes off unless the operator approves it. `any` has no
+  effect with no control target, and an old read agent has it on after
+  the conversion of TASK-248.1. The card says so.
 - `changes` is app text for the card, one line for each change, for
   example `Control: 4 entities` and `Services: input_number.set_value`.
   A last line says which services the agent can call on new control

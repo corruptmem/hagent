@@ -318,13 +318,5 @@ def _later_grants(conn: sqlite3.Connection, row: sqlite3.Row) -> list[undo.Later
         version = decision.get("version")
         granted = decision.get("granted")
         if (version is None or version > number) and granted:
-            access = Access.from_json(granted)
-            # A grant from before TASK-248.2 at the level control could give
-            # ``any``. To keep more is the safe side of an undo.
-            needs_any = bool(access.control or access.any_) or (
-                granted.get("level") == "control"
-            )
-            found.append(
-                undo.LaterGrant(request_json(other)["id"], access, needs_any=needs_any)
-            )
+            found.append(undo.LaterGrant.from_json(request_json(other)["id"], granted))
     return found
