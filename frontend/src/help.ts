@@ -1579,7 +1579,7 @@ export const MACHINE_REPO_TEXT = {
   allowPublicHelp:
     "The repository can hold notes and data of your home. The app pushes to a public repository only when this is on.",
   diverged:
-    "The machine rewrote main. The app keeps the old commits and does not push the new history. Restore the old history in the machine, or remove and register the repository again.",
+    "The machine rewrote main. The app keeps the old commits and does not push the new history: it never forces. Restore the old history in the machine.",
 } as const;
 
 export const NOTES = {

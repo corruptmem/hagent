@@ -6464,9 +6464,14 @@ machine").
 - SHA-256 repositories and reftable repositories are refused.
 - A repository of more than 200 000 object files is refused. A
   `git gc` in the machine packs loose objects.
-- The quarantine keeps each copied pack. A `git repack` in the machine
-  makes a new pack, so the quarantine can hold the same objects two times
-  until the next failure deletes it.
+- Nothing repacks the mirror (`gc.auto=0`). Each fetch adds objects, so
+  the mirror only grows. The quarantine has no such growth: each sync
+  deletes the files that the machine no longer has.
 - The log lines of the pusher say "code agent" for a mirror too.
 - After a rewrite of `main`, the operator must restore the old history in
-  the machine, or delete and register the repository again.
+  the machine. A delete and a new registration give a new mirror, but the
+  push of the new history then fails: the app never forces, and the GitHub
+  branch keeps the old history. The operator must then reset the GitHub
+  branch by hand.
+- A save of a remote is a definition change. So, as for each definition
+  change, the app saves a machine version first (section 11).
