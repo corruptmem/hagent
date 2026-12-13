@@ -1,9 +1,11 @@
 ---
 id: TASK-66.11.1
 title: 'GitHub App manifest flow: connect hagent to GitHub without a copied key'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-13 17:03'
+updated_date: '2026-12-13 17:12'
 labels:
   - code-first
 dependencies: []

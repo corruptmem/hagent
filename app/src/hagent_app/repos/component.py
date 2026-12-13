@@ -23,7 +23,11 @@ the pass at the quiet hour logs a warning, once a day.
 each code agent with a remote after each commit (``RepoService.on_commit``),
 and each maintenance pass runs ``RemotePusher.maintain`` (the daily public
 check and a nudge). ``remote`` and ``push_secret`` give the remote and the
-secret of an agent. Both default to ``None`` for each agent: no push.
+secret of an agent. ``remote`` reads the field ``remote`` of the agent
+definition (TASK-66.11.1): the component keeps it for each code agent at
+start and after each agent change, and a new or changed remote gets a
+push at once. ``push_secret`` defaults to ``None`` (no push). The app sets
+it to the installation token of the GitHub App (``github/component.py``).
 
 **Size warning** (TASK-66.21): each pass, and one pass at start, measure
 the git directory of each code agent (``size_warning``). A change of the
@@ -43,7 +47,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from hagent_app.agents.service import AgentReader
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.repos.api import RepoApi
-from hagent_app.repos.push import PushOptions, RemotePusher
+from hagent_app.repos.push import PushOptions, RemotePusher, SecretSource
+from hagent_app.repos.remote import RemoteConfig
 from hagent_app.repos.service import ROOT_DIR, RepoService
 from hagent_app.sandbox.service import SandboxUids
 from hagent_app.settings.model import DEFAULT_REPO_GIT_WARNING_MB
@@ -53,9 +58,9 @@ if TYPE_CHECKING:
 
     from aiohttp import web
 
+    from hagent_app.agents.models import Agent
     from hagent_app.app import AppContext
     from hagent_app.http.events import ChangeEvent, ChangeEvents
-    from hagent_app.repos.remote import PushSecret, RemoteConfig
 
 _LOG = logging.getLogger(__name__)
 _SYNC_ACTIONS = frozenset({"created", "updated"})
@@ -80,10 +85,11 @@ class ReposComponent:
     ) -> None:
         self._events = events
         # The remote and the push secret of an agent (TASK-66.11). The
-        # sources are an open decision of the operator, so the app sets
-        # none: no agent pushes.
-        self.remote: Callable[[str], RemoteConfig | None] = lambda _id: None
-        self.push_secret: Callable[[str], PushSecret | None] = lambda _id: None
+        # remote comes from the definition (``_remotes``). The app sets the
+        # secret source; the default gives none: no agent pushes.
+        self._remotes: dict[str, RemoteConfig] = {}
+        self.remote: Callable[[str], RemoteConfig | None] = self._remotes.get
+        self.push_secret: SecretSource = lambda _id: None
         self.push_options = PushOptions()
         self._pusher: RemotePusher | None = None
         # Code agents are always on (TASK-82.1).
@@ -137,6 +143,7 @@ class ReposComponent:
             self._unsubscribe = self._events.subscribe(self._on_change)
         agents = await AgentReader(ctx.db).list_agents()
         for agent in agents:
+            self._remember(agent.id, agent)
             if has(agent.definition, Feature.REPOSITORY):
                 self._schedule(agent.id)
         self.start_timer()
@@ -175,7 +182,23 @@ class ReposComponent:
             # that remove the tasks run only on the next loop step.
             await asyncio.sleep(0)
 
+    def _remember(self, agent_id: str, agent: Agent | None) -> bool:
+        """Keep the remote of ``agent`` (``None``: a removed agent). Return
+        ``True`` when it changed."""
+        config = None
+        if agent is not None and has(agent.definition, Feature.REPOSITORY):
+            remote = agent.definition.remote
+            if remote is not None:
+                config = RemoteConfig(remote.url, remote.push, remote.allow_public)
+        old = self._remotes.pop(agent_id, None)
+        if config is not None:
+            self._remotes[agent_id] = config
+        return old != config
+
     def _on_change(self, event: ChangeEvent) -> None:
+        if event.topic == "agents" and event.action == "deleted":
+            self._remotes.pop(event.id, None)
+            return
         if event.topic != "agents" or event.action not in _SYNC_ACTIONS:
             return
         self._schedule(event.id)
@@ -192,9 +215,15 @@ class ReposComponent:
         if service is None:
             return
         try:
+            agent = await AgentReader(service.database).get(agent_id)
+            changed = self._remember(agent_id, agent)
             await service.sync(agent_id)
         except Exception:
             _LOG.exception("cannot sync the repository of agent %s", agent_id)
+            return
+        # A new or changed remote gets a push now, not at the next commit.
+        if changed and self._pusher is not None and agent_id in self._remotes:
+            self._pusher.nudge(agent_id)
 
     async def _maintain(self) -> None:
         """Measure the sizes, then run one maintenance pass each

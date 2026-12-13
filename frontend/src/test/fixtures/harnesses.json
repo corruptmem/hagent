@@ -28,6 +28,7 @@
         "machine.notify_critical",
         "models.jobs",
         "operator_instructions",
+        "remote",
         "trajectory_judge.enabled"
       ],
       "hidden_fields": [],
@@ -74,6 +75,7 @@
         "library_skills",
         "models.jobs",
         "operator_instructions",
+        "remote",
         "trajectory_judge.enabled"
       ],
       "other_fields": [
@@ -150,6 +152,7 @@
         "models.cache_lifetime",
         "models.jobs",
         "models.summary",
+        "remote",
         "scheduling",
         "tool_results",
         "trajectory_judge.enabled"

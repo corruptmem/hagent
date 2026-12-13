@@ -8,8 +8,12 @@ missed nudge heals at the next pass.
 
 Inputs: ``remote`` gives the remote of an agent (``RemoteConfig``) or
 ``None``, and ``secret`` gives its push secret (``PushSecret``) or
-``None``. With no remote (the default), ``nudge`` and ``maintain`` do
-nothing: no git command runs, no task starts and no state file is written.
+``None``. ``secret`` can be a coroutine function: the GitHub App makes an
+installation token over the network (TASK-66.11.1). A failure of
+``secret`` is a push failure: the error text holds only its ``message``
+attribute or the name of its type, and the push backs off. With no
+remote (the default), ``nudge`` and ``maintain`` do nothing: no git
+command runs, no task starts and no state file is written.
 
 Rules:
 
@@ -27,7 +31,9 @@ Rules:
   the HTTPS form of the URL (``remote.anonymous_url``). If that works, the
   remote is public. The app pushes to a public remote only when the
   operator sets ``allow_public``. A change of the result logs a warning
-  and sets ``changed_at``.
+  and sets ``changed_at``. With no result (the first check failed), the
+  push fails closed: no push, the error ``PUBLIC_CHECK_FAILED`` and a
+  retry with backoff, which runs the check again.
 - A remote with other commits refuses the push (no force). The app never
   fetches, so the error stays until the operator acts.
 - **Brain branch** (TASK-228). After the push of ``main``, the same pass
@@ -46,8 +52,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -100,6 +107,20 @@ PUBLIC_REMOTE = (
     "(chat text, tool results, Home Assistant states and step logs)"
 )
 NO_SECRET = "no_push_secret: the agent has no push secret"  # noqa: S105 - a message
+# A git failure, so it backs off: the check runs again at the retry.
+PUBLIC_CHECK_FAILED = (
+    "public_check_failed: the app cannot tell whether the remote is public, "
+    "so it does not push"
+)
+SECRET_FAILED = "push_secret_failed"  # noqa: S105 - the prefix of a message
+type SecretSource = Callable[[str], PushSecret | Awaitable[PushSecret | None] | None]
+
+
+def _secret_error(err: Exception) -> str:
+    """The text of a failure of the secret source: its ``message``
+    attribute (``GitHubError`` holds no secret in it), else the type."""
+    message = getattr(err, "message", None)
+    return message if isinstance(message, str) else type(err).__name__
 
 
 async def _root(git: Git, head: str) -> str | None:
@@ -145,7 +166,7 @@ class RemotePusher:
         service: RepoService,
         *,
         remote: Callable[[str], RemoteConfig | None],
-        secret: Callable[[str], PushSecret | None],
+        secret: SecretSource,
         options: PushOptions | None = None,
         clock: Callable[[], datetime] = _now,
     ) -> None:
@@ -379,14 +400,33 @@ class RemotePusher:
             await self._save(git_dir, state)
             return state
 
+    async def _gate(
+        self, agent_id: str, config: RemoteConfig, state: PushState
+    ) -> PushSecret | PushState:
+        """The push secret of ``agent_id`` when the push may run, else the
+        new state: a public remote with no ``allow_public``, no result of
+        the public check (fail closed), a failed secret source or no
+        secret."""
+        if state.visibility == "public" and not config.allow_public:
+            return state.but(error=PUBLIC_REMOTE, retry_at=None)
+        if state.visibility is None:
+            return self._failed(agent_id, state, PUBLIC_CHECK_FAILED, self._clock())
+        try:
+            found = self._secret(agent_id)
+            secret = await found if inspect.isawaitable(found) else found
+        except Exception as err:
+            text = f"{SECRET_FAILED}: {_secret_error(err)}"
+            return self._failed(agent_id, state, text, self._clock())
+        if secret is None:
+            return state.but(error=NO_SECRET, retry_at=None)
+        return secret
+
     async def _attempt(
         self, agent_id: str, git_dir: Path, config: RemoteConfig, state: PushState
     ) -> PushState:
-        if state.visibility == "public" and not config.allow_public:
-            return state.but(error=PUBLIC_REMOTE, retry_at=None)
-        secret = self._secret(agent_id)
-        if secret is None:
-            return state.but(error=NO_SECRET, retry_at=None)
+        secret = await self._gate(agent_id, config, state)
+        if isinstance(secret, PushState):
+            return secret
         git = self._service.git(agent_id)
         # Wait for a commit or a repack to end. The network step runs
         # without the lock.

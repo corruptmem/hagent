@@ -42,6 +42,7 @@ from hagent_app.repos import push as push_module
 from hagent_app.repos.git import APP, Git, GitError
 from hagent_app.repos.push import (
     NO_SECRET,
+    PUBLIC_CHECK_FAILED,
     PUBLIC_REMOTE,
     PushOptions,
     RemotePusher,
@@ -1152,3 +1153,140 @@ def test_the_state_file_is_app_private(tmp_path: Path) -> None:
     assert load_state(tmp_path).url == "https://example.invalid/o/r.git"
     path.write_text("not json")
     assert load_state(tmp_path).url is None
+
+
+# ------------------------------------------ TASK-66.11.1: the sources
+
+
+async def test_an_async_secret_source_gives_the_push_secret(rig: Rig) -> None:
+    """The GitHub App makes a token over the network: the source can be a
+    coroutine function."""
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), allow_public=True)
+    calls: list[str] = []
+
+    async def secret(agent: str) -> PushSecret | None:
+        calls.append(agent)
+        await asyncio.sleep(0)
+        return PushSecret("token", TOKEN)
+
+    pusher = RemotePusher(
+        rig.service,
+        remote=rig.sources.remote,
+        secret=secret,
+        options=LOCAL,
+        clock=rig.clock,
+    )
+    state = await pusher.push(agent_id)
+    assert state is not None and state.error is None
+    assert calls == [agent_id]
+    assert _head_of(bare) == await rig.service.git(agent_id).head()
+
+
+_MINT_TEXT = "the installation token: GitHub answered HTTP 502"
+
+
+class _MintError(Exception):
+    def __init__(self, message: str) -> None:
+        super().__init__(message + " " + TOKEN)
+        self.message = message
+
+
+async def test_a_failed_secret_source_is_a_push_failure(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed token mint does not raise: the push keeps the message of
+    the error (never the rest of its text) and backs off."""
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), allow_public=True)
+
+    async def secret(_agent: str) -> PushSecret | None:
+        raise _MintError(_MINT_TEXT)
+
+    pusher = RemotePusher(
+        rig.service,
+        remote=rig.sources.remote,
+        secret=secret,
+        options=LOCAL,
+        clock=rig.clock,
+    )
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert state.error == (
+        "push_secret_failed: the installation token: GitHub answered HTTP 502"
+    )
+    assert state.failures == 1
+    assert state.retry_at == (rig.clock.now + timedelta(seconds=60)).isoformat()
+    assert _head_of(bare) is None
+    assert TOKEN not in caplog.text
+    await pusher.stop()
+
+
+async def test_a_failed_public_check_fails_closed(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Batch 6 review: with no result of the first public check, the app
+    does not push. It retries with backoff, and the retry checks again."""
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri())
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+
+    down = "the network is down"
+
+    async def broken(*_args: Any, **_kwargs: Any) -> bool:
+        raise GitError(down)
+
+    monkeypatch.setattr(Git, "ls_remote", broken)
+    pusher = rig.pusher()
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert state.visibility is None
+    assert (state.error, state.failures) == (PUBLIC_CHECK_FAILED, 1)
+    assert state.retry_at is not None
+    assert _head_of(bare) is None
+    # The check works again: the bare repository is public, so the push
+    # still waits for allow_public.
+    monkeypatch.undo()
+    rig.clock.now += timedelta(minutes=2)
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert (state.visibility, state.error) == ("public", PUBLIC_REMOTE)
+    assert _head_of(bare) is None
+    await pusher.stop()
+
+
+async def test_the_remote_comes_from_the_definition(rig: Rig) -> None:
+    """The repos component reads the remote of each code agent from its
+    definition, after each change."""
+    url = "https://github.com/example-owner/heating"
+    async with rig.session.post(
+        rig.base + "/api/agents",
+        json={
+            "definition": definition(kind="code", name="Heating", remote={"url": url})
+        },
+    ) as resp:
+        data = await resp.json()
+        assert resp.status == 201, data
+    await rig.repos.idle()
+    agent_id = str(data["id"])
+    assert rig.repos.remote(agent_id) == RemoteConfig(url)
+    new = dict(data["definition"])
+    new["remote"] = {"url": url, "push": False, "allow_public": True}
+    async with rig.session.put(
+        f"{rig.base}/api/agents/{agent_id}",
+        json={"definition": new, "base_version": data["version"]},
+    ) as resp:
+        assert resp.status == 200, await resp.json()
+    await rig.repos.idle()
+    assert rig.repos.remote(agent_id) == RemoteConfig(url, False, True)
+    del new["remote"]
+    async with rig.session.put(
+        f"{rig.base}/api/agents/{agent_id}",
+        json={"definition": new, "base_version": data["version"] + 1},
+    ) as resp:
+        assert resp.status == 200, await resp.json()
+    await rig.repos.idle()
+    assert rig.repos.remote(agent_id) is None

@@ -29,6 +29,8 @@ The rules reject these changes:
   library ``hagent``, ``pip`` or ``uv``) in ``[project].dependencies``. The
   app sets these entries (``envs/requirements.py``).
 - A private skill with the name of a library skill or an app skill.
+- A change of ``[core.remote]`` (TASK-66.11.1), its removal included:
+  only the operator sets the remote and ``allow_public``.
 
 Each other change is accepted. The brain folder ``.hagent/`` is not a
 guarded path: no agent write reaches it (``repos/brain.py``).
@@ -465,6 +467,14 @@ class GuardChecker:
             )
         except (DefinitionInvalidError, ValueError) as err:
             return f"the core is not a valid definition: {str(err)[:300]}"
+        if definition.remote != agent.definition.remote:
+            # TASK-66.11.1: the remote and allow_public are operator
+            # settings. An agent could else push the home data to another
+            # repository or to a public one.
+            return (
+                "only the operator sets [core.remote]: change it back, or ask "
+                "the operator"
+            )
         if self.check_definition is not None:
             errors = self.check_definition(definition)
             if errors:

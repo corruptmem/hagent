@@ -126,6 +126,9 @@ LEFT_OUT: Mapping[str, str] = {
     "machine agents (TASK-210.30); it can hold a deploy key during a fetch",
     "sandbox-probe": "a work folder of the sandbox check",
     "sandbox-rules": "a work folder of the sandbox",
+    # The name is text here, as TEMPLATE_KEYS: github/store.py GITHUB_FILE.
+    "github-app.json": "the private key of the GitHub App (TASK-66.11.1); "
+    "connect GitHub again after a restore on another host",
 }
 
 
