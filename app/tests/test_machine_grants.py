@@ -225,21 +225,22 @@ def test_a_control_grant_next_to_a_read_scope_with_all() -> None:
     assert not merged.tools.ha.control.all
 
 
-def test_a_service_grant_never_narrows_any() -> None:
-    """TASK-248.1: ``any`` permits each service that is not indirect. An
-    indirect service goes into ``allow`` and takes no other service away."""
+def test_a_service_in_an_empty_list_narrows_control_and_the_grant_says_so() -> None:
+    """At control, ``any`` with an empty list permits each service that is
+    not indirect. A granted service makes the list limit the agent, as the
+    old list did. So the request keeps each named service, and the grant
+    tells the operator."""
     current = _def(tools__ha=_scope("control", entities=["light.hall"]))
     asked = _access("control", services=["light.turn_on", "script.morning"])
-    left = grants.without_held(asked, current, snapshot())
-    assert left == _access("control", services=["script.morning"])
-    assert left is not None
-    grant, merged = grants.merge(left, left, current, 1, _view())
-    assert not grant.services_narrowed
-    assert grant.services_to == ("script.morning",)
+    assert grants.without_held(asked, current, snapshot()) == asked
+    grant, merged = grants.merge(asked, asked, current, 1, _view())
+    assert grant.services_narrowed
+    assert grant.services_to == ("light.turn_on", "script.morning")
     services = merged.tools.ha.services
-    assert service_permitted(services, "script", "morning")
-    assert service_permitted(services, "light", "turn_off")
-    # With no indirect service, the list stays empty.
+    assert not services.any_
+    assert service_permitted(services, "light", "turn_on")
+    assert not service_permitted(services, "light", "turn_off")
+    # With no indirect service, nothing is missing.
     plain = _access("control", services=["light.turn_on"])
     assert grants.without_held(plain, current, snapshot()) is None
 
@@ -522,10 +523,9 @@ def test_a_refused_indirect_service_never_opens_the_direct_services(
 def test_a_refused_service_never_opens_a_new_part_at_control(
     new: Any, allowed: list[str]
 ) -> None:
-    """The agent is at control with ``any``. The new part gets each direct
-    service, so a refused service would still be callable, or the refused
-    indirect service is left out while the new part gets each direct
-    service. The app refuses such a subset."""
+    """The agent is at control with ``any`` and an empty list. The full
+    approval limits the list. Without script.turn_on the list stays empty,
+    so the new part would get each direct service."""
     current = _def(tools__ha=_scope("control", entities=["light.kitchen"]))
     asked = _access(
         "control", control=new, services=["light.turn_on", "script.turn_on"]
@@ -540,12 +540,8 @@ def test_a_refused_service_never_opens_a_new_part_at_control(
     with pytest.raises(RequestError) as err:
         grants.merge(asked, subset, current, 1, _view())
     assert "script.turn_on" in err.value.message
-    # The full approval keeps any: no approval takes a service away
-    # (TASK-248.1).
-    grant, merged = grants.merge(asked, asked, current, 1, _view())
-    assert grant.services_unlimited
-    assert service_permitted(merged.tools.ha.services, "lock", "unlock")
-    assert service_permitted(merged.tools.ha.services, "script", "turn_on")
+    _, merged = grants.merge(asked, asked, current, 1, _view())
+    assert not service_permitted(merged.tools.ha.services, "lock", "unlock")
 
 
 def test_a_refused_service_without_new_control_is_no_problem() -> None:
@@ -760,8 +756,7 @@ def test_a_rise_with_an_empty_list_says_so() -> None:
     for current, unlimited in (
         (_def(), True),
         (_def(tools__ha=read), True),
-        # New control next to any (TASK-248.1).
-        (_def(tools__ha=control), True),
+        (_def(tools__ha=control), False),
         (_def(tools__ha=listed), False),
     ):
         grant, _ = grants.merge(asked, asked, current, 1, _view())

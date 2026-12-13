@@ -14,16 +14,16 @@ Terms:
 The definition has a ``read`` and a ``control`` scope and the services
 ``any`` and ``allow`` (TASK-248). An approval adds the granted control
 targets to ``control`` and the granted read targets to ``read``. It adds
-the granted services to ``allow``. It changes ``any`` only for a first
-access, by the old level rules (``convert_legacy_ha``): a first read
-access gets ``any`` true; a first control gets ``any`` true only with an
-empty ``allow`` (the old rise to the level control). After that, no
-approval changes ``any``, so an approval never takes a service away from
-an agent with control (``services_narrowed`` stays false).
-``services_unlimited`` says that the new control comes with ``any``. A
-level rise no longer exists: the grant controls only the granted targets
-(``newly_controllable`` stays empty). TASK-248.2 maps the request itself
-to the new model.
+the granted services to ``allow``. ``any`` follows the old rules of the
+services list (``convert_legacy_ha``), so a grant gives the same services
+as before TASK-248: a first read access gets ``any`` true; a first
+control gets ``any`` true only with an empty ``allow`` (the old rise to
+the level control, ``services_unlimited``). An agent with control, ``any``
+and an empty ``allow`` gets ``any`` false when the grant adds a service:
+the old empty list became a list that limits the agent
+(``services_narrowed``). A level rise no longer exists: the grant
+controls only the granted targets (``newly_controllable`` stays empty).
+TASK-248.2 maps the request itself to the new model.
 
 A partial approval never opens a part that the operator refused, for read
 or for control: ``merge`` compares the result with the whole request
@@ -39,7 +39,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from hagent_app.agents.definition import INDIRECT_DOMAINS, AgentDefinition
+from hagent_app.agents.definition import INDIRECT_DOMAINS, AgentDefinition, HAServices
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
@@ -320,9 +320,14 @@ def _has_domain(scope: ResolvedScope, domain: str) -> bool:
 def missing_services(
     definition: AgentDefinition, level: str, services: Iterable[str]
 ) -> tuple[str, ...]:
-    """The services that the definition does not permit at ``level``: at
-    ``control`` by ``service_permitted``, at ``read`` by the read path
-    (``allow`` or ``READ_ALLOWLIST``)."""
+    """The services that the definition does not permit at ``level``, by
+    the old rules of the services list (``convert_legacy_ha``).
+
+    Control with ``any`` and an empty ``allow`` permits each service that
+    is not indirect. When the request also names an indirect service, the
+    grant makes ``allow`` limit the agent, so each named service must then
+    be in it. A first control permits only what ``allow`` names: the old
+    rise from the level read kept the read list."""
     ha = definition.tools.ha
     names = tuple(services)
     if ha.admin:
@@ -330,6 +335,16 @@ def missing_services(
     if not ha.enabled:
         return names
     if level == "control":
+        if ha.control.empty:
+            listed = HAServices.model_construct(any_=False, allow=ha.services.allow)
+            return tuple(
+                n
+                for n in names
+                if not listed.allow or not service_permitted(listed, *n.split(".", 1))
+            )
+        if ha.services.any_ and not ha.services.allow:
+            indirect = any(domain_of(n) in INDIRECT_DOMAINS for n in names)
+            return names if indirect else ()
         return tuple(
             n for n in names if not service_permitted(ha.services, *n.split(".", 1))
         )
@@ -610,16 +625,23 @@ def merge(
     services = missing_services(definition, level, access.services)
     allow = ha.services.allow
     services_to = (*allow, *(s for s in services if s not in allow))
-    if level == "control" and ha.control.empty:
-        # A first control follows the old rise to the level control: an
-        # empty services list permits each service that is not indirect.
+    first_control = level == "control" and ha.control.empty
+    # The old rules on the services list (``convert_legacy_ha``): at
+    # control, an empty list permits each service that is not indirect, and
+    # a granted service makes the list limit the agent again.
+    narrowed = (
+        not first_control
+        and ha.services.any_
+        and not allow
+        and bool(services_to)
+        and level == "control"
+    )
+    if first_control:
         any_ = not services_to
     elif not ha.enabled:
-        # A first read access follows the old level read
-        # (``convert_legacy_ha``).
         any_ = True
     else:
-        any_ = ha.services.any_
+        any_ = ha.services.any_ and not narrowed
     grant = Grant(
         version,
         level_from,
@@ -628,11 +650,13 @@ def merge(
         read_add.entities if level == "control" else (),
         services,
         services_to,
-        services_unlimited=any_ and bool(control_add),
+        services_narrowed=narrowed,
+        services_unlimited=first_control and any_,
     )
     merged = _apply(definition, grant, read_add, any_=any_)
     after = agent_scope(merged, view.snapshot)
-    unlimited = grant.services_unlimited
+    # New control next to ``any``, from a first control or a new part.
+    unlimited = any_ and bool(control_add)
     _check_refused(asked, access, before, after, unlimited=unlimited)
     _check_result(access, after)
     return grant, merged

@@ -43,11 +43,12 @@ When the check fails with ``any`` set back, the undo keeps ``any`` and
 says why. When it still fails, the undo is refused with the reason.
 
 A grant of the old model (before TASK-248) could raise the level from
-``read`` to ``control``. On load, V-1 holds the scope in ``read`` and V in
-``control``. Its undo takes the control entries back, which also takes
-the read access away that V-1 gave; the check refuses that, so such an
-undo ends with ``conflict``. TASK-248.2 can move such entries back to
-``read``.
+``read`` to ``control``. On load, V-1 holds the scope in ``read`` and V
+holds it in ``control``, so V no longer has the read targets of V-1. The
+undo refuses such a grant with ``conflict``: the operator takes it back
+in /permissions. A grant of the new model never moves a read target, so
+it always keeps the read scope of V-1. TASK-248.2 can move such entries
+back to ``read``.
 """
 
 from __future__ import annotations
@@ -529,6 +530,24 @@ def _for_later(  # noqa: PLR0913 - the parts of one undo
             return taken, level, kept
 
 
+def _refuse_old_rise(before: AgentDefinition, grant: AgentDefinition) -> None:
+    """Refuse the undo of a level rise of the old model (module text)."""
+    old, new = before.tools.ha, grant.tools.ha
+    if old.admin or new.admin or not old.control.empty or new.control.empty:
+        return
+    kept = (old.read.all and not new.read.all) or any(
+        not set(getattr(old.read, key)) <= set(getattr(new.read, key))
+        for key in _TARGET_KEYS[1:]
+    )
+    if kept:
+        msg = (
+            "the undo cannot take the grant back: the grant raised the level "
+            "from read to control before TASK-248; change the access in "
+            "/permissions"
+        )
+        raise RequestError("conflict", msg)
+
+
 def plan(
     history: Sequence[Version],
     later: Sequence[LaterGrant],
@@ -549,6 +568,7 @@ def plan(
             "undo changes; try again when HA is connected"
         )
         raise RequestError("ha_unavailable", msg)
+    _refuse_old_rise(history[0].definition, history[1].definition)
     current = history[-1].definition
     taken, kept = _list_parts(history, later)
     level, held = _any_part(history, later)

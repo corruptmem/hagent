@@ -256,7 +256,7 @@ CASES = [
         {
             "name": "A",
             "instructions": "x",
-            "core": {"tools": {"ha": {"level": "admin"}}},
+            "core": {"tools": {"ha": {"admin": True}}},
         },
         "exceeds_parent",
     ),

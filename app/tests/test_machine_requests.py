@@ -488,7 +488,7 @@ async def test_approve_makes_a_version_and_the_agent_gets_the_scope(
     await wait_until(lambda: json.loads(path.read_text())["definition_version"] == 2)
     ha = json.loads(path.read_text())["ha"]
     assert ha["level"] == "control"
-    assert "light.hall" in ha["scope"]["entities"]
+    assert "light.hall" in ha["control"]["entities"]
     # The scope is open at once, without the wait for the cache.
     assert await env.turn_on(agent, "light.hall") == 200
     assert len(env.h.ha.commands_of("call_service")) == 1
@@ -593,8 +593,8 @@ async def test_a_subset_opens_only_its_parts(env: Env) -> None:
         "services": [],
     }
     definition = (await env.current(agent)).definition
-    assert definition.inputs.entities == ("light.hall",)
-    assert definition.tools.ha.scope.entities == ("light.kitchen",)
+    assert definition.tools.ha.read.entities == ("light.hall",)
+    assert definition.tools.ha.control.entities == ("light.kitchen",)
     assert (await env.call(agent, "GET", "/ha/api/states/light.hall"))[0] == 200
     assert (await env.call(agent, "GET", "/ha/api/states/lock.front"))[0] == 404
     assert await env.turn_on(agent, "light.hall") == 403
@@ -602,28 +602,23 @@ async def test_a_subset_opens_only_its_parts(env: Env) -> None:
     assert env.ha_calls() == []
 
 
-async def test_a_refused_part_never_reaches_ha_after_a_rise(env: Env) -> None:
-    """Review B1: the agent reads the lock. The operator approves only the
-    light, but the level control would open the lock too."""
+async def test_a_refused_part_never_reaches_ha_after_a_partial_approval(
+    env: Env,
+) -> None:
+    """Review B1, on the model of TASK-248.1: the agent reads the lock. The
+    operator approves only the light. No level rise exists, so the lock
+    stays read only and a call on it never reaches HA."""
     agent = await env.agent(READ_LOCK)
     found = await env.ask(
         agent, level="control", control={"entities": ["light.hall", "lock.front"]}
     )
     subset = {"level": "control", "control": {"entities": ["light.hall"]}}
-    for dry_run in (True, False):
-        status, body = await env.decide(
-            agent, found, "approve", subset=subset, dry_run=dry_run
-        )
-        assert (status, body["error"]["code"]) == (400, "bad_request")
-        assert "lock.front" in body["error"]["message"]
-    assert (await env.current(agent)).version == 1
-    assert await env.items(agent) == []
-    assert (await env.call(agent, "GET", "/requests"))[1]["requests"] == [found]
+    status, body = await env.decide(agent, found, "approve", subset=subset)
+    assert (status, body["state"]) == (200, "partially_approved")
     assert await env.service(agent, "lock.unlock", "lock.front") == 403
     assert env.ha_calls() == []
-    # The same call passes after the full approval, so the 403 is the scope.
-    assert (await env.decide(agent, found, "approve"))[0] == 200
-    assert await env.service(agent, "lock.unlock", "lock.front") == 200
+    # The approved part passes, so the 403 is the scope.
+    assert await env.turn_on(agent, "light.hall") == 200
     assert len(env.h.ha.commands_of("call_service")) == 1
 
 
@@ -743,13 +738,15 @@ async def test_a_bad_decision_keeps_the_request_open(env: Env) -> None:
     assert env.ha_calls() == []
 
 
-async def test_a_level_rise_shows_what_becomes_controllable(env: Env) -> None:
+async def test_a_first_control_grant_controls_only_its_parts(env: Env) -> None:
+    """TASK-248.1: no level rise. The read scope stays read only."""
     agent = await env.agent(READ_LOCK)
     await env.ask(agent, level="control", control={"entities": ["light.hall"]})
     _, listed = await env.manage(agent, "GET", "/requests")
     grant = listed["requests"][0]["grant"]
     assert (grant["level_from"], grant["level_to"]) == ("read", "control")
-    assert grant["newly_controllable"] == ["lock.front"]
+    assert grant["newly_controllable"] == []
+    assert grant["scope_add"]["entities"] == ["light.hall"]
 
 
 async def test_an_approval_after_the_operator_gave_the_scope(env: Env) -> None:
@@ -757,7 +754,7 @@ async def test_an_approval_after_the_operator_gave_the_scope(env: Env) -> None:
     agent = await env.agent(KITCHEN)
     found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
     data = json.loads((await env.current(agent)).definition.to_json())
-    data["tools"]["ha"]["scope"]["entities"] = ["light.kitchen", "light.hall"]
+    data["tools"]["ha"]["control"]["entities"] = ["light.kitchen", "light.hall"]
     await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
     status, done = await env.decide(agent, found, "approve")
     assert (status, done["state"], done["decision"]["version"]) == (
@@ -769,11 +766,12 @@ async def test_an_approval_after_the_operator_gave_the_scope(env: Env) -> None:
 
 
 async def test_a_grant_without_a_place_fails_and_stays_open(env: Env) -> None:
-    """The level rose after the request: a read domain has no place."""
+    """The agent got control after the request: a read domain has no
+    place (TASK-248.2 reviews this rule)."""
     agent = await env.agent(READ_LOCK)
     found = await env.ask(agent, read={"domains": ["sensor"]})
     data = json.loads((await env.current(agent)).definition.to_json())
-    data["tools"]["ha"]["level"] = "control"
+    data["tools"]["ha"]["control"]["entities"] = ["light.kitchen"]
     await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
     status, body = await env.decide(agent, found, "approve")
     assert (status, body["error"]["code"]) == (422, "definition_invalid")
@@ -886,3 +884,32 @@ async def test_an_approval_never_changes_the_egress_list(env: Env) -> None:
     now = await env.current(agent)
     assert now.version == 2
     assert now.definition.machine.egress == ("a.example:443",)
+
+
+MIXED = {
+    "read": {"all": True},
+    "control": {
+        "entities": ["light.hall", "light.kitchen", "switch.kettle", "lock.front"]
+    },
+    "services": {"any": True},
+}
+
+
+async def test_a_mixed_scope_never_controls_a_fifth_entity(env: Env) -> None:
+    """TASK-248.1, through the HA API of the channel: read all, control 4
+    entities. A control call on a fifth entity never reaches HA."""
+    agent = await env.agent(MIXED)
+    path = "/ha/api/services/light/turn_on"
+    for body in (
+        {"entity_id": "light.bedroom"},
+        {"entity_id": ["light.hall", "light.bedroom"]},
+        {"area_id": "bedroom"},
+        {},
+    ):
+        status, _ = await env.call(agent, "POST", path, body)
+        assert status == 403, body
+    assert await env.service(agent, "homeassistant.turn_on", "light.bedroom") == 403
+    assert env.ha_calls() == []
+    assert (await env.call(agent, "GET", "/ha/api/states/light.bedroom"))[0] == 200
+    assert await env.turn_on(agent, "light.hall") == 200
+    assert len(env.h.ha.commands_of("call_service")) == 1

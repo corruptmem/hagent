@@ -48,6 +48,25 @@ def _def(
     return AgentDefinition.from_json(json.dumps(data))
 
 
+def _new(  # noqa: PLR0913 - the parts of the new form
+    read: tuple[str, ...] = (),
+    control: tuple[str, ...] = (),
+    *,
+    control_domains: tuple[str, ...] = (),
+    inputs: tuple[str, ...] = (),
+    any_: bool = True,
+    allow: tuple[str, ...] = (),
+) -> AgentDefinition:
+    """A definition in the new form of TASK-248."""
+    ha = {
+        "read": {"entities": list(read)},
+        "control": {"entities": list(control), "domains": list(control_domains)},
+        "services": {"any": any_, "allow": list(allow)},
+    }
+    data = definition(tools__ha=ha, inputs__entities=list(inputs))
+    return AgentDefinition.from_json(json.dumps(data))
+
+
 def _plan(*versions: AgentDefinition, later: tuple[Any, ...] = ()) -> undo.Plan:
     """The undo of the grant of the second version. The first version is
     V-1 (number 1)."""
@@ -135,19 +154,16 @@ def test_the_check_keeps_the_domain_of_a_later_grant() -> None:
 
 
 def test_a_domain_that_a_later_grant_names_stays() -> None:
-    """Second review I1 (``combo.py``): grant A adds the domain ``light``.
-    The operator lowers the level, and grant B (``control.domains:
-    ["light"]``) raises it again and adds no domain, because ``light`` is
-    there. The undo of A keeps ``light.*`` for B, by its name."""
+    """Second review I1 (``combo.py``): grant A adds the domain ``light``,
+    and grant B names ``control.domains: ["light"]`` too. The undo of A
+    keeps ``light.*`` for B, by its name."""
     before = _def("control", ("light.kitchen",))
     grant = _def("control", ("light.kitchen",), domains=("light",))
-    lowered = _def("read", ("light.kitchen",), domains=("light",))
-    raised = _def("control", ("light.kitchen",), domains=("light",))
     later = (_later("req-b", level="control", control={"domains": ["light"]}),)
-    found = _plan(before, grant, lowered, raised, later=later)
+    found = _plan(before, grant, grant, later=later)
     assert found.taken == ()
     assert found.kept == (("light.*", "the grant of req-b holds it too"),)
-    assert found.definition.tools.ha.scope.domains == ("light",)
+    assert found.definition.tools.ha.control.domains == ("light",)
 
 
 def test_an_undo_of_a_services_only_grant() -> None:
@@ -159,37 +175,50 @@ def test_an_undo_of_a_services_only_grant() -> None:
     )
     found = _plan(before, grant)
     assert (found.taken, found.kept) == (("light.turn_off",), ())
-    assert found.definition.tools.ha.services == ("light.turn_on",)
+    assert found.definition.tools.ha.services.allow == ("light.turn_on",)
 
 
-def test_a_level_back_to_read_never_opens_a_data_only_service() -> None:
-    """Review B1: at ``read``, ``READ_ALLOWLIST`` opens
-    ``weather.get_forecasts`` on each read entity. At ``control``, the
-    services list limits it. So the level stays, and then the services."""
-    before = _def("read", ("lock.front",))
-    grant = _def("control", ("lock.front", "light.hall"), services=("light.turn_on",))
-    current = _def(
-        "control",
-        ("lock.front", "light.hall"),
-        inputs=("weather.home",),
-        services=("light.turn_on",),
+def test_any_back_never_opens_a_data_only_service() -> None:
+    """Review B1: on the read path ``any`` and ``READ_ALLOWLIST`` open
+    ``weather.get_forecasts`` on each read entity. A first control grant
+    with a service set ``any`` false. A later read entity makes ``any``
+    back wider, so ``any`` stays false."""
+    before = _new(("lock.front",))
+    grant = _new(("lock.front",), ("light.hall",), any_=False, allow=("light.turn_on",))
+    current = _new(
+        ("lock.front", "weather.home"),
+        ("light.hall",),
+        any_=False,
+        allow=("light.turn_on",),
     )
     found = _plan(before, grant, current)
-    assert found.taken == ("light.hall",)
-    assert [p for p, _ in found.kept] == ["control level", "light.turn_on"]
+    assert found.taken == ("light.hall", "light.turn_on")
+    assert [p for p, _ in found.kept] == ["any service"]
     assert "weather.get_forecasts on weather.home" in found.kept[0][1]
     after = found.definition.tools.ha
-    assert (after.level, after.services) == ("control", ("light.turn_on",))
+    assert (after.access_level, after.services.any_) == ("read", False)
 
 
-def test_a_level_back_to_read_without_a_new_input() -> None:
-    """The same grant with no later input: V-1 and the result read the same
-    entities, so the level goes back."""
+def test_any_goes_back_without_a_new_read_entity() -> None:
+    """The same grant with no later read entity: V-1 and the result read
+    the same entities, so ``any`` goes back."""
+    before = _new(("lock.front",))
+    grant = _new(("lock.front",), ("light.hall",), any_=False, allow=("light.turn_on",))
+    found = _plan(before, grant)
+    assert found.taken == ("any service", "light.hall", "light.turn_on")
+    after = found.definition.tools.ha
+    assert (after.access_level, after.services.any_) == ("read", True)
+
+
+def test_an_undo_of_an_old_level_rise_is_refused() -> None:
+    """A grant of the old model raised the level: V holds the read scope
+    of V-1 in ``control``. The undo refuses it (module text)."""
     before = _def("read", ("lock.front",))
     grant = _def("control", ("lock.front", "light.hall"), services=("light.turn_on",))
-    found = _plan(before, grant)
-    assert found.taken == ("control level", "light.hall", "light.turn_on")
-    assert found.definition.tools.ha.level == "read"
+    with pytest.raises(RequestError) as err:
+        _plan(before, grant)
+    assert err.value.code == "conflict"
+    assert "before TASK-248" in err.value.message
 
 
 def test_a_domain_stays_for_an_entity_of_a_later_grant() -> None:
@@ -204,29 +233,29 @@ def test_a_domain_stays_for_an_entity_of_a_later_grant() -> None:
     assert found.kept == (("light.*", "the grant of req-b needs read of light.lounge"),)
 
 
-def test_a_level_stays_for_a_later_grant() -> None:
-    """A later grant at ``control`` keeps the level of this grant."""
-    before = _def("read", ("light.kitchen",))
-    grant = _def("control", ("light.kitchen", "light.hall"))
-    current = _def("control", ("light.kitchen", "light.hall", "lock.front"))
+def test_any_stays_for_a_later_grant() -> None:
+    """A later grant of control keeps the ``any`` of this grant."""
+    before = _new(("light.kitchen",), any_=False)
+    grant = _new(("light.kitchen",), ("light.hall",))
+    current = _new(("light.kitchen",), ("light.hall", "lock.front"))
     later = (_later("req-b", level="control", control={"entities": ["lock.front"]}),)
     found = _plan(before, grant, current, later=later)
-    assert ("control level", "the grant of req-b needs it") in found.kept
+    assert ("any service", "the grant of req-b needs it") in found.kept
     assert found.taken == ("light.hall",)
 
 
-def test_a_level_that_changed_later_stays() -> None:
-    before = _def("read", ("light.kitchen",))
-    grant = _def("control", ("light.kitchen", "light.hall"))
-    lowered = _def("read", ("light.kitchen", "light.hall"))
+def test_any_that_changed_later_stays() -> None:
+    before = _new(("light.kitchen",), any_=False)
+    grant = _new(("light.kitchen",), ("light.hall",))
+    lowered = _new(("light.kitchen",), ("light.hall",), any_=False)
     found = _plan(before, grant, lowered, grant)
-    assert ("control level", "the level changed in version 3") in found.kept
-    assert found.definition.tools.ha.level == "control"
+    assert ("any service", "it changed in version 3") in found.kept
+    assert found.definition.tools.ha.services.any_
 
 
 def test_the_last_scope_target_makes_the_inputs_the_scope() -> None:
     """The rule of /permissions: with no scope target left, the inputs
-    become the scope at ``read``."""
+    become the read scope."""
     before = _def("control", ("light.kitchen",), inputs=("sensor.lounge_temp",))
     grant = _def(
         "control", ("light.kitchen", "light.hall"), inputs=("sensor.lounge_temp",)
@@ -234,8 +263,8 @@ def test_the_last_scope_target_makes_the_inputs_the_scope() -> None:
     current = _def("control", ("light.hall",), inputs=("sensor.lounge_temp",))
     found = _plan(before, grant, current)
     after = found.definition
-    assert after.tools.ha.scope.entities == ("sensor.lounge_temp",)
-    assert (after.tools.ha.level, after.inputs.entities) == ("read", ())
+    assert after.tools.ha.read.entities == ("sensor.lounge_temp",)
+    assert (after.tools.ha.access_level, after.inputs.entities) == ("read", ())
 
 
 def test_no_registry_refuses_the_undo() -> None:
@@ -303,14 +332,15 @@ def _edit(rng: random.Random, d: AgentDefinition) -> AgentDefinition:
     data = d.to_data()
     ha = data["tools"]["ha"]
     lists = [
-        (ha["scope"]["entities"], ENTS),
-        (ha["scope"]["domains"], DOMS),
+        (ha["read"]["entities"], ENTS),
+        (ha["control"]["entities"], ENTS),
+        (ha["control"]["domains"], DOMS),
         (data["inputs"]["entities"], ENTS),
-        (ha["services"], SVCS),
+        (ha["services"]["allow"], SVCS),
     ]
-    choice = rng.randrange(5)
-    if choice == 4:
-        ha["level"] = rng.choice(["read", "control"])
+    choice = rng.randrange(6)
+    if choice == 5:
+        ha["services"]["any"] = not ha["services"]["any"]
     else:
         target, pool = lists[choice]
         name = rng.choice(pool)

@@ -1697,8 +1697,9 @@ class AgentDefinition(_Model):
                 cls.__name__,
                 [
                     {
-                        "type": PydanticCustomError("legacy_ha", "{reason}"),
-                        "ctx": {"reason": str(err)},
+                        "type": PydanticCustomError(
+                            "legacy_ha", "{reason}", {"reason": str(err)}
+                        ),
                         "loc": ("tools", "ha"),
                         "input": data,
                     }
