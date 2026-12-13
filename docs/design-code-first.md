@@ -4795,9 +4795,14 @@ below).
   `https://host/owner/repo`), before the first push to a URL and then
   once a day. A public remote gets a push only when the operator sets
   `allow_public`. A change of the result logs a warning.
-  When the first check gives no result (a git error), the push fails
-  closed: no push, the error `public_check_failed` and a retry with
-  backoff, which runs the check again.
+  The check has three results (TASK-66.11.1). A read that works: public.
+  A read that the remote refuses with no credential (GitHub answers 401,
+  and git cannot ask for a user name), or a missing repository: private.
+  Each other failure (a network failure, a server error, a refused
+  protocol, a time limit) gives no result. With no result at the first
+  check, the push fails closed: no push, the error `public_check_failed`
+  and a retry with backoff, which runs the check again. A daily check
+  with no result keeps the last result.
 - The state is JSON in the git directory (`hagent-push.json`). The
   storage route shows it (`docs/api.md`, "Show the git size").
 - **Brain branch** (TASK-228). After the push of `main` (or when `main`

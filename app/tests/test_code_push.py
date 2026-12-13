@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import socket
 import stat
 import subprocess
 from collections.abc import AsyncIterator, Iterator
@@ -33,6 +34,7 @@ from typing import Any
 
 import aiohttp
 import pytest
+from aiohttp import web
 from hagent_app.agents import AgentsComponent
 from hagent_app.app import App
 from hagent_app.config import Config
@@ -1025,7 +1027,9 @@ async def test_a_remote_step_refuses_other_protocols(rig: Rig) -> None:
     agent_id = await rig.create()
     bare = rig.bare()
     git = rig.service.git(agent_id)
-    assert not await git.ls_remote(bare.as_uri())
+    # A refused protocol is no result of the public check (fail closed).
+    with pytest.raises(GitError):
+        await git.ls_remote(bare.as_uri())
     with pytest.raises(GitError):
         await git.push(bare.as_uri())
     assert _head_of(bare) is None
@@ -1290,3 +1294,59 @@ async def test_the_remote_comes_from_the_definition(rig: Rig) -> None:
         assert resp.status == 200, await resp.json()
     await rig.repos.idle()
     assert rig.repos.remote(agent_id) is None
+
+
+# ---------------------------- TASK-66.11.1: the public check of real git
+
+
+@pytest.fixture
+async def http_remote() -> AsyncIterator[str]:
+    """A local HTTP server that answers each git request as GitHub answers
+    a private (or missing) repository with no credential: 401."""
+
+    async def refuse(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=401, headers={"WWW-Authenticate": 'Basic realm="GitHub"'}
+        )
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", refuse)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    try:
+        yield f"http://127.0.0.1:{port}/example-owner/heating.git"
+    finally:
+        await runner.cleanup()
+
+
+async def test_the_public_check_reads_a_refusal_as_private(
+    rig: Rig, http_remote: str
+) -> None:
+    """Real git against a server that asks for a credential: private."""
+    agent_id = await rig.create()
+    git = rig.service.git(agent_id)
+    with credential(None, rig.tmp / "scratch", rig.tmp / "known") as cred:
+        public = await git.ls_remote(http_remote, env=cred.env, protocols=("http",))
+    assert public is False
+
+
+async def test_the_public_check_has_no_result_on_a_network_failure(
+    rig: Rig,
+) -> None:
+    """Real git against a closed port: no result, so the push fails closed
+    (before TASK-66.11.1 this counted as private)."""
+    agent_id = await rig.create()
+    git = rig.service.git(agent_id)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}/example-owner/heating.git"
+    with (
+        credential(None, rig.tmp / "scratch", rig.tmp / "known") as cred,
+        pytest.raises(GitError) as err,
+    ):
+        await git.ls_remote(url, env=cred.env, protocols=("http",))
+    assert err.value.code == "ls_remote_failed"

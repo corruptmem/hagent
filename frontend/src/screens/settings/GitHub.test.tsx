@@ -1,4 +1,6 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -13,6 +15,7 @@ import {
 } from "../../api/github";
 import { fakeApi, GITHUB_OFF, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
+import { GitHub } from "./general/GitHub";
 import { settingsBody } from "../../test/settings";
 
 // The GitHub connection (TASK-66.11.1): the Settings › GitHub page, the
@@ -208,6 +211,27 @@ describe("Settings › GitHub", () => {
       "https://github.com/apps/hagent-abc123/installations/new?state=s2",
     );
     vi.restoreAllMocks();
+  });
+
+  it("posts a return one time in React StrictMode", async () => {
+    takeReturn(fakeWindow("https://hagent.example/?installation_id=42"));
+    const { calls } = api((call) =>
+      call.method === "POST" && call.path === "/api/github/installed"
+        ? { status: 200, body: CONNECTED }
+        : undefined,
+    );
+    const client = new QueryClient();
+    render(
+      <StrictMode>
+        <QueryClientProvider client={client}>
+          <GitHub />
+        </QueryClientProvider>
+      </StrictMode>,
+    );
+    expect(await screen.findByText("The App is installed.")).toBeVisible();
+    expect(
+      calls.filter((c) => c.path === "/api/github/installed"),
+    ).toHaveLength(1);
   });
 
   it("finishes the install step", async () => {

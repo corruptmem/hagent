@@ -50,14 +50,15 @@ function ReturnStep({ found }: { found: GitHubReturn }) {
       );
       return null;
     },
-    onSettled: () => {
-      finishReturn();
-    },
   });
   const { mutate } = step;
   useEffect(() => {
-    // Once: a state works one time.
-    if (pendingReturn() === found) mutate();
+    // Once: a state works one time. The return leaves the store before
+    // the post, so a second run of the effect (React StrictMode) posts
+    // nothing.
+    if (pendingReturn() !== found) return;
+    finishReturn();
+    mutate();
   }, [found, mutate]);
   if (step.isPending || step.isIdle) {
     return (
