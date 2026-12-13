@@ -69,7 +69,7 @@ Sources:
 | Lease | The time for which the inbox gives an item to the agent. The agent acknowledges (acks) the item before the lease ends, or the item comes back. |
 | Turn | The work of the agent for one inbox item, or work that the agent starts itself. One trace ID identifies a turn (section 5.11). |
 | Harness request | A request of the agent to the outer shell to change a limit of the agent, for example more HA scope. The operator decides it (section 5.10). |
-| Partial approval | An approval of a harness request that grants only a part of it: some entities, domains or services, or a lower level. The request state is then `partially_approved` (section 5.10). |
+| Partial approval | An approval of a harness request that grants only a part of it: some entities, domains or services, `any` or not, or read in place of control for a target. The request state is then `partially_approved` (section 5.10). |
 | OpenTelemetry (OTel) | An open standard for traces, metrics and logs. |
 | Trace | A tree of spans with one trace ID. |
 | Span | One timed step of a trace, with a name, attributes and a parent span. |
@@ -1907,7 +1907,10 @@ The chat and the decision:
   A part that the current scope already holds adds nothing. A control
   target needs a service: the agent names each service that the job calls,
   or it asks for `any`. The grant says when the agent can call no service
-  on a new control target, and when `any` is already on for it.
+  on a new control target, and when `any` is already on for it or starts
+  to count only now. It also names the inputs that a first HA access
+  makes readable, and each indirect service name: an exact name permits a
+  call with no target.
 - The app computes the grant again at each read of the request card. The
   card shows the grant, not the request text: what the agent will read,
   what it will control, the services and `any` (section 18.1, `changes`).
@@ -3654,8 +3657,8 @@ operator, 2026-12-10.
 
 The default is approve all or deny all, with an optional note. The
 operator can also expand the request card and approve a subset: a part
-of the entities, domains and services, and a lower level (section 5.10,
-"Partial approval").
+of the entities, domains and services, read in place of control for a
+target, and `any` or not (section 5.10, "Partial approval").
 
 - The approve route takes an optional `subset` (section 18.1). A subset
   that is not a subset of the request fails with 400 `bad_request`.

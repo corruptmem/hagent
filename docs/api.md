@@ -3633,10 +3633,17 @@ of `state` is `open`.
 - `changes` is app text for the card, one line for each change, for
   example `Control: 4 entities` and `Services: input_number.set_value`.
   A line says which services the agent can call on new control
-  targets: `Any service stays on: ...` when `any` is already on, or `No
-  service: ...` when the services are empty. `Any service: off ...` and
-  `Read data services: ...` name the effects of a first control target. The list is empty when the
-  approval changes nothing now.
+  targets: `Any service stays on: ...` when `any` is already on,
+  `Any service: on (now counts for the new control targets ...)` when
+  the operator approves a latent `any` at a first control target, `No
+  service: ...` when the services are empty, or `No service on <targets>:
+  ...` when `any` is off and `allow` names no service of the domain of a
+  new target. `Any service: off ...` and `Read data services: ...` name
+  the effects of a first control target. `Read: the <n> inputs become
+  readable too` names the inputs that a first HA access makes readable.
+  `Indirect services: ...` names each new indirect service, which can run
+  with no target. The list is empty when the approval changes nothing
+  now.
 - `grant` is null for a decided request, and when the app cannot approve
   the whole request now. `grant_problem` then gives `code` and `message`.
   The app runs the checks of a definition edit for it. So it also shows a

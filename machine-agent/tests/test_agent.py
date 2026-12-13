@@ -2083,7 +2083,31 @@ async def test_the_tools_ask_a_question_and_request_scope(settings: Settings) ->
     assert datetime.fromisoformat(question["expires_at"]) > datetime.now(UTC)
     (request,) = [c for c in fake.calls if c.path == "/requests"]
     assert request.body["reason"] == "To plan."
+    assert request.body["ha"]["services"] == {"any": False, "allow": []}
     assert fake.posted("step") == []
+
+
+async def test_the_scope_request_tool_asks_for_any_service(
+    settings: Settings,
+) -> None:
+    """Review L3: the tool takes ``any_service``."""
+    fake = FakeChannel()
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is not None:
+            return "Asked."
+        return {
+            "request_ha_scope": {
+                "reason": "To heat.",
+                "control": ["climate.lounge"],
+                "any_service": True,
+            }
+        }
+
+    item = fake.put("message", {"text": "Set it up."})
+    await _do(settings, fake, script, item)
+    (request,) = [c for c in fake.calls if c.path == "/requests"]
+    assert request.body["ha"]["services"] == {"any": True, "allow": []}
 
 
 async def test_a_refusal_is_the_result_of_the_tool(settings: Settings) -> None:

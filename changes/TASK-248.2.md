@@ -25,5 +25,12 @@
   /permissions". When the loss of the last control target would open a
   data-only service on the read path, the undo keeps the control target
   with the reason and takes the other parts back.
-- The machine client library (`request_ha_scope`) sends the new shape and
-  takes `any_service`.
+- The machine client library sends the new shape. The `Channel` method,
+  the module helper `request_ha_scope` and the chat tool
+  `request_ha_scope` take `any_service`.
+- The request card names more effects: the inputs that a first HA access
+  makes readable, each indirect service name (it can run with no target),
+  `any` that counts only from a first control, and a new control target
+  with no listed service of its domain.
+- A new request and the reopen of an undone denial see an open request of
+  the old form as the same request.

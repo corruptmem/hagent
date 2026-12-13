@@ -165,12 +165,13 @@ async def ask_operator(
     return await _ask_channel(call)
 
 
-async def request_ha_scope(
+async def request_ha_scope(  # noqa: PLR0913, PLR0917 - the parts of a request
     ctx: RunContext[Turn],
     reason: str,
     read: list[str] | None = None,
     control: list[str] | None = None,
     services: list[str] | None = None,
+    any_service: bool = False,
 ) -> str:
     """Ask the operator for more Home Assistant access. The call does not
     wait. The decision comes later as an inbox item of the kind
@@ -183,12 +184,20 @@ async def request_ha_scope(
         services: Exact service names (`light.turn_on`). The grant gives
             exactly what you name: a control target needs a service that
             your scope permits, so name each service that the job calls.
+        any_service: Ask for each service that is not indirect, on your
+            control targets. Use it only when the job calls many services.
+            Scripts, automations, scenes and other indirect services still
+            need their exact names in `services`.
     """
     channel = ctx.deps.channel
 
     def call() -> str:
         found = channel.request_ha_scope(
-            reason, read=read or (), control=control or (), services=services or ()
+            reason,
+            read=read or (),
+            control=control or (),
+            services=services or (),
+            any_service=any_service,
         )
         return f"Requested. The request is {found.id}, state {found.state}."
 
