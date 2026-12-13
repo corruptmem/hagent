@@ -3624,15 +3624,18 @@ of `state` is `open`.
   `read_add` to `tools.ha.read`, `control_add` to `tools.ha.control`,
   `services_add` to `tools.ha.services.allow`. `services_any` gives
   `tools.ha.services.any` before (`from`) and after (`to`). An approval
-  never takes a part away, with one exception: at the first control of an
-  agent, `any` goes off unless the operator approves it. `any` has no
-  effect with no control target, and an old read agent has it on after
-  the conversion of TASK-248.1. The card says so.
+  takes no part away, with two effects of a first control target. First,
+  `any` goes off unless the operator approves it: `any` has no effect with
+  no control target, and an old read agent has it on after the conversion
+  of TASK-248.1. Second, the read path then needs `services` too, so
+  without `any` a data service on a read target (for example
+  `weather.get_forecasts`) needs a listed name. The card says both.
 - `changes` is app text for the card, one line for each change, for
   example `Control: 4 entities` and `Services: input_number.set_value`.
-  A last line says which services the agent can call on new control
+  A line says which services the agent can call on new control
   targets: `Any service stays on: ...` when `any` is already on, or `No
-  service: ...` when the services are empty. The list is empty when the
+  service: ...` when the services are empty. `Any service: off ...` and
+  `Read data services: ...` name the effects of a first control target. The list is empty when the
   approval changes nothing now.
 - `grant` is null for a decided request, and when the app cannot approve
   the whole request now. `grant_problem` then gives `code` and `message`.
@@ -3677,11 +3680,11 @@ a `request_decision` item into the inbox.
   the subset does not control, unless the agent controlled it before. The
   result must not give read access to a requested entity or domain that the
   subset leaves out, unless the agent could read it before. The result must
-  not permit a requested service that the subset leaves out, when the
-  agent could not call it before. When the result adds control with
-  `services.any` on, the app refuses each subset that leaves out a
-  requested service that is not indirect: the agent could call it on the
-  new control.
+  not permit a requested service that the subset leaves out on a part
+  that the approval adds: a new control target of the domain of the
+  service with `services.any` or a wildcard, a new read target of the
+  domain with a data-only service, or a permission that is new for the
+  targets of the domain.
 - `dry_run: true` saves nothing. It returns `{"grant": <grant or null>,
   "grant_problem": <problem or null>}` for the subset. `grant_problem` has
   the code `definition_invalid`. Each other error is an error response, as

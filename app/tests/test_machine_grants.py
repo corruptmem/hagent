@@ -246,6 +246,8 @@ def test_a_control_grant_controls_only_the_granted_targets() -> None:
         "Any service: off (it had no effect with no control target; the agent "
         "calls only the listed services)",
         "No service: the agent cannot call a service on the new control targets",
+        "Read data services: with a control target, a data service on a read "
+        "target (for example weather.get_forecasts) needs a listed service",
     )
     assert merged.tools.ha.services.empty
     control = agent_scope(merged, snapshot()).control
@@ -582,22 +584,68 @@ def test_a_refused_indirect_service_stays_closed(
 @pytest.mark.parametrize("new", [{"entities": ["lock.front"]}, {"domains": ["lock"]}])
 def test_a_refused_service_never_opens_a_new_part_at_control(new: Any) -> None:
     """The agent has control with ``any`` on. New control then comes with
-    each direct service, so a subset that refuses a direct service fails.
-    A refused indirect service stays closed, so it is no problem."""
+    each direct service of its domain, so a subset that refuses such a
+    service fails. A refused indirect service stays closed, and a refused
+    service of another domain opens nothing new: no problem."""
     current = _def(tools__ha=_scope("control", entities=["light.kitchen"]))
     asked = _access(
-        "control", control=new, services=["light.turn_on", "script.turn_on"]
+        "control",
+        control=new,
+        services=["lock.lock", "light.turn_on", "script.turn_on"],
     )
     subset = grants.parse_subset(_ha("control", control=new), asked)
     with pytest.raises(RequestError) as err:
         grants.merge(asked, subset, current, 1, _view())
     assert err.value.code == "bad_request"
-    assert "light.turn_on" in err.value.message
+    assert "lock.lock" in err.value.message
     subset = grants.parse_subset(
-        _ha("control", control=new, services=["light.turn_on"]), asked
+        _ha("control", control=new, services=["lock.lock"]), asked
     )
     _, merged = grants.merge(asked, subset, current, 1, _view())
-    assert not service_permitted(merged.tools.ha.services, "script", "turn_on")
+    services = merged.tools.ha.services
+    assert not service_permitted(services, "script", "turn_on")
+    assert "light.turn_on" not in services.allow
+
+
+def test_a_refused_service_never_opens_through_a_wildcard() -> None:
+    """Advisor probe: ``lock.*`` in ``allow`` permits lock.unlock on each new
+    lock. A subset that refuses lock.unlock and adds a lock fails."""
+    current = _def(tools__ha=_scope("control", ["lock.*"], entities=["light.kitchen"]))
+    asked = _access(control={"entities": ["lock.front"]}, services=["lock.unlock"])
+    subset = grants.parse_subset({"control": {"entities": ["lock.front"]}}, asked)
+    with pytest.raises(RequestError) as err:
+        grants.merge(asked, subset, current, 1, _view())
+    assert "lock.unlock" in err.value.message
+    # Read only for the lock opens no control path.
+    read = grants.parse_subset({"read": {"entities": ["lock.front"]}}, asked)
+    _, merged = grants.merge(asked, read, current, 1, _view())
+    assert not agent_scope(merged, snapshot()).control.contains("lock.front")
+
+
+def test_a_refused_data_service_never_opens_on_a_new_read_target() -> None:
+    """Advisor probe: a read agent with a lock. ``weather.get_forecasts`` is
+    in ``READ_ALLOWLIST``, but the agent reads no weather entity. A subset
+    that adds ``weather.home`` and refuses the service fails."""
+    current = _def(tools__ha=_scope("read", entities=["lock.front"]))
+    asked = _access(
+        read={"entities": ["weather.home"]}, services=["weather.get_forecasts"]
+    )
+    subset = grants.parse_subset({"read": {"entities": ["weather.home"]}}, asked)
+    with pytest.raises(RequestError) as err:
+        grants.merge(asked, subset, current, 1, _view())
+    assert "weather.get_forecasts" in err.value.message
+
+
+def test_a_refused_service_next_to_old_access_is_no_problem() -> None:
+    """The agent controls a light with ``any``. A subset that adds only a
+    read entity of another domain opens no refused service."""
+    current = _def(tools__ha=_scope("control", entities=["light.kitchen"]))
+    asked = _access(
+        read={"entities": ["sensor.lounge_temp"]}, services=["light.turn_off"]
+    )
+    subset = grants.parse_subset({"read": {"entities": ["sensor.lounge_temp"]}}, asked)
+    grant, _ = grants.merge(asked, subset, current, 1, _view())
+    assert grant.read_add.entities == ("sensor.lounge_temp",)
 
 
 def test_a_refused_service_without_new_control_is_no_problem() -> None:
@@ -810,14 +858,17 @@ def test_the_card_says_which_services_new_control_gets() -> None:
     read = _scope("read", entities=["light.kitchen"])
     control = _scope("control", entities=["light.kitchen"])
     listed = _scope("read", ["media_player.browse_media"], entities=["light.kitchen"])
-    for current, last in (
-        (_def(), "No service: "),
-        (_def(tools__ha=read), "No service: "),
-        (_def(tools__ha=control), "Any service stays on: "),
-        (_def(tools__ha=listed), "Any service: off "),
+    for current, starts in (
+        (_def(), ("No service: ",)),
+        (_def(tools__ha=read), ("No service: ", "Read data services: ")),
+        (_def(tools__ha=control), ("Any service stays on: ",)),
+        (_def(tools__ha=listed), ("Any service: off ", "Read data services: ")),
     ):
         grant, _ = grants.merge(asked, asked, current, 1, _view())
-        assert grant.changes[-1].startswith(last)
+        for start in starts:
+            assert any(line.startswith(start) for line in grant.changes), start
+        closes = any(line.startswith("Read data") for line in grant.changes)
+        assert closes is ("Read data services: " in starts)
         assert grant.to_json()["changes"] == list(grant.changes)
         assert "level" not in json.dumps(grant.to_json())
 

@@ -1015,3 +1015,46 @@ async def test_any_service_needs_its_own_approval(env: Env) -> None:
     assert env.ha_calls() == []
     assert await env.turn_on(agent, "light.hall") == 200
     assert len(env.h.ha.commands_of("call_service")) == 1
+
+
+async def test_a_refused_service_never_opens_through_a_wildcard(env: Env) -> None:
+    """``lock.*`` in ``allow`` would permit lock.unlock on a new lock. The
+    subset that refuses lock.unlock fails, and the call never reaches HA."""
+    agent = await env.agent(
+        {
+            "level": "control",
+            "scope": {"entities": ["light.kitchen"]},
+            "services": ["lock.*"],
+        }
+    )
+    lock = {"entities": ["lock.front"]}
+    found = await env.ask(agent, control=lock, services=["lock.unlock"])
+    status, body = await env.decide(agent, found, "approve", subset={"control": lock})
+    assert (status, body["error"]["code"]) == (400, "bad_request")
+    assert "lock.unlock" in body["error"]["message"]
+    assert await env.service(agent, "lock.unlock", "lock.front") == 403
+    assert env.ha_calls() == []
+
+
+async def test_a_first_control_closes_the_read_data_services(env: Env) -> None:
+    """With a control target, the read path needs a listed service. The
+    card says so, and the data service never reaches HA after the grant."""
+    agent = await env.agent({"level": "read", "scope": {"entities": ["weather.home"]}})
+    found = await env.ask(
+        agent, control={"entities": ["light.hall"]}, services=["light.turn_on"]
+    )
+    _, listed = await env.manage(agent, "GET", "/requests")
+    assert listed["requests"][0]["grant"]["changes"][-1].startswith(
+        "Read data services: "
+    )
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    env.h.ha.commands.clear()
+    status, _ = await env.call(
+        agent,
+        "POST",
+        "/ha/api/services/weather/get_forecasts?return_response",
+        {"entity_id": "weather.home", "type": "daily"},
+    )
+    assert status == 403
+    assert env.ha_calls() == []
+    assert await env.turn_on(agent, "light.hall") == 200

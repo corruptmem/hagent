@@ -54,6 +54,7 @@ from hagent_app.tools.scope import (
     AgentScope,
     ResolvedScope,
     agent_scope,
+    read_service_permitted,
     scope_needs_registry,
     service_permitted,
 )
@@ -605,7 +606,7 @@ def merge(
     any_to = (ha.services.any_ and not first_control) or access.any_
     merged = _apply(definition, read_add, control_add, services_add, any_=any_to)
     after = agent_scope(merged, view.snapshot)
-    _check_refused(asked, access, before, after, unlimited=any_to and bool(control_add))
+    _check_refused(asked, access, before, after)
     _check_result(access, after)
     grant = Grant(
         version,
@@ -615,7 +616,11 @@ def merge(
         ha.services.any_,
         any_to,
     )
-    grant = replace(grant, changes=changes_text(grant, merged))
+    # With a first control target, the read path needs ``services`` too
+    # (``read_service_permitted``). Without ``any``, the data services of
+    # the read targets then need a listed name.
+    closes = first_control and before.can_read and not any_to
+    grant = replace(grant, changes=changes_text(grant, merged, closes_read=closes))
     return grant, merged
 
 
@@ -701,13 +706,66 @@ def _refused_read(
     )
 
 
-def _permits_service(scope: AgentScope, name: str) -> bool:
-    """True if the scope permits the service for some entity."""
-    if not scope.has_control:
-        return scope.can_read and (
-            name in scope.services.allow or name in READ_ALLOWLIST
+def _in_domain(scope: ResolvedScope, domain: str) -> bool:
+    """True if the scope holds a target of the domain."""
+    return (
+        scope.all
+        or domain in scope.domains
+        or any(domain_of(e) == domain for e in scope.entities)
+    )
+
+
+def _new_in_domain(before: ResolvedScope, after: ResolvedScope, domain: str) -> bool:
+    """True if ``after`` holds a target of the domain that ``before`` does
+    not hold."""
+    if (after.all and not before.all) or (
+        domain in after.domains and not _has_domain(before, domain)
+    ):
+        return True
+    return any(
+        domain_of(e) == domain and not before.contains(e) for e in after.entities
+    )
+
+
+def _control_path(scope: AgentScope, name: str) -> bool:
+    """True if the services permit ``name`` on a control target of its
+    domain. ``any`` and a wildcard permit no call on another domain."""
+    return scope.has_control and service_permitted(scope.services, *name.split(".", 1))
+
+
+def _read_path(scope: AgentScope, name: str) -> bool:
+    """True if ``name`` passes the read path on a read target of its
+    domain: ``READ_ALLOWLIST`` or an exact name, and the services when the
+    agent has a control target."""
+    domain, service = name.split(".", 1)
+    return (
+        scope.can_read
+        and (name in READ_ALLOWLIST or name in scope.services.allow)
+        and read_service_permitted(
+            scope.services, domain, service, has_control=scope.has_control
         )
-    return service_permitted(scope.services, *name.split(".", 1))
+    )
+
+
+def _opens_service(before: AgentScope, after: AgentScope, name: str) -> bool:
+    """True if the result permits ``name`` on a target where the agent
+    could not call it before: on a new target of its domain, or on each
+    target of its domain when the permission itself is new. The control
+    path and the read path count apart."""
+    domain = domain_of(name)
+    read_before = before.read if before.can_read else NOTHING
+    read_after = after.read if after.can_read else NOTHING
+    for path, old, new in (
+        (_control_path, before.control, after.control),
+        (_read_path, read_before, read_after),
+    ):
+        if not path(after, name):
+            continue
+        if _new_in_domain(old, new, domain):
+            return True
+        if not path(before, name) and _in_domain(new, domain):
+            return True
+    return False
 
 
 def _check_refused(
@@ -715,19 +773,16 @@ def _check_refused(
     access: Access,
     before: AgentScope,
     after: AgentScope,
-    *,
-    unlimited: bool,
 ) -> None:
     """The result opens no part of the request that the operator refused or
     granted for read only. Raise ``bad_request``.
 
     A domain of the subset can make a refused part readable or
-    controllable. ``any`` permits each service that is not indirect, and a
-    first read access opens the data-only services of the read path
-    (``READ_ALLOWLIST``). So a refusal of one part can have no effect. The
-    app then refuses the subset. ``unlimited`` is true when the approval
-    gives new control with ``any``: the agent can then call each refused
-    service that is not indirect on the new control."""
+    controllable. ``any`` and a wildcard of ``allow`` permit a refused
+    service on new control of its domain, and the read path permits a
+    data-only service (``READ_ALLOWLIST``) on a new read target. So a
+    refusal of one part can have no effect. The app then refuses the
+    subset (``_opens_service``)."""
     opened = _refused_control(asked, access, before, after)
     if opened is not None:
         msg = (
@@ -748,17 +803,10 @@ def _check_refused(
     for name in asked.services:
         if name in access.services:
             continue
-        if _permits_service(after, name) and not _permits_service(before, name):
+        if _opens_service(before, after, name):
             msg = (
                 f"the approval does not allow the service {name!r}, but the agent "
-                "could call it after the approval. Allow the service too, "
-                "or allow less access"
-            )
-            raise _bad(msg)
-        if unlimited and domain_of(name) not in INDIRECT_DOMAINS:
-            msg = (
-                f"the approval does not allow the service {name!r}, but the new "
-                "control comes with any service that is not indirect. Allow the "
+                "could call it on a part that the approval adds. Allow the "
                 "service too, or allow less access"
             )
             raise _bad(msg)
@@ -789,11 +837,14 @@ def _targets_text(targets: Targets) -> str:
     return " and ".join(counts)
 
 
-def changes_text(grant: Grant, after: AgentDefinition) -> tuple[str, ...]:
+def changes_text(
+    grant: Grant, after: AgentDefinition, *, closes_read: bool = False
+) -> tuple[str, ...]:
     """The lines of the card: what the approval changes, for example
-    "Control: 4 entities" and "Services: input_number.set_value". A last
-    line says which services the agent can call on new control targets.
-    Empty when the approval changes nothing."""
+    "Control: 4 entities" and "Services: input_number.set_value". A line
+    says which services the agent can call on new control targets.
+    ``closes_read`` adds a line: a first control target makes the read path
+    need a listed service. Empty when the approval changes nothing."""
     lines = []
     if grant.read_add:
         lines.append(f"Read: {_targets_text(grant.read_add)}")
@@ -819,6 +870,12 @@ def changes_text(grant: Grant, after: AgentDefinition) -> tuple[str, ...]:
             lines.append(
                 "No service: the agent cannot call a service on the new control targets"
             )
+    if closes_read:
+        lines.append(
+            "Read data services: with a control target, a data service on "
+            "a read target (for example weather.get_forecasts) needs a "
+            "listed service"
+        )
     return tuple(lines)
 
 

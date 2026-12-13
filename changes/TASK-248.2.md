@@ -10,7 +10,9 @@
 - At the first control target of an agent, `any` goes off unless the
   operator approves it. An old read agent has `any` on after the
   conversion of TASK-248.1, with no effect, and a control grant must not
-  make it count without approval.
+  make it count without approval. With a control target, a data service
+  on a read target (for example `weather.get_forecasts`) needs a listed
+  service. The card says both.
 - The request card gets the grant as `read_add`, `control_add`,
   `services_add`, `services_any` and `changes`, app text such as "Control:
   4 entities" and "Services: input_number.set_value". The level fields and

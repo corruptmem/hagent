@@ -440,6 +440,9 @@ def _request(rng: random.Random) -> dict[str, Any]:
         if rng.random() < 0.7:
             pool = [s for s in SVCS if not s.startswith("climate.")]
             ha["services"] = rng.sample(pool, rng.randrange(1, 3))
+    if rng.random() < 0.25:
+        # TASK-248.2: a request for ``any``.
+        ha["services"] = {"any": True, "allow": ha.get("services", [])}
     return ha
 
 
@@ -491,7 +494,11 @@ def _broken(seed: int) -> str | None:
         return None
     versions, granted = found
     number, _, _ = rng.choice(granted)
-    later = [undo.LaterGrant(i, a) for n, i, a in granted if n > number]
+    later = [
+        undo.LaterGrant(i, a, needs_any=bool(a.control or a.any_))
+        for n, i, a in granted
+        if n > number
+    ]
     history = [
         undo.Version(n, versions[n - 1]) for n in range(number - 1, len(versions) + 1)
     ]

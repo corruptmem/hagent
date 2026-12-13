@@ -1891,13 +1891,19 @@ The chat and the decision:
   - `ha.services.any` sets `tools.ha.services.any` to true. It never
     covers an indirect service.
 
-  An approval never takes a part away, and it changes no other field. One
-  exception: at the first control target of the agent, `any` goes off
-  unless the operator approves `any`. With no control target, `any` has
-  no effect (the read path has no services limit). An old read agent has
-  `any` on after the conversion of TASK-248.1, and a first control must
-  not make it count without approval. No level rise exists: an approval
-  never makes a read target controllable.
+  An approval changes no other field. It takes no part away, with two
+  effects of a first control target:
+  - `any` goes off unless the operator approves `any`. With no control
+    target, `any` has no effect (the read path has no services limit). An
+    old read agent has `any` on after the conversion of TASK-248.1, and a
+    first control must not make it count without approval.
+  - With a control target, the read path needs `services` too
+    (`read_service_permitted`). So without `any`, a data service on a read
+    target (for example `weather.get_forecasts`) then needs its name in
+    `allow`. The card says so ("Read data services: ...").
+
+  No level rise exists: an approval never makes a read target
+  controllable.
   A part that the current scope already holds adds nothing. A control
   target needs a service: the agent names each service that the job calls,
   or it asks for `any`. The grant says when the agent can call no service
@@ -1936,12 +1942,12 @@ The chat and the decision:
     its entities. A first HA access makes the inputs readable. The check also covers each entity of a requested domain. The
     approval then fails with 400 `bad_request`, and the request stays open.
   - The result never permits a requested service that `subset.services`
-    leaves out, when the agent could not call it before. For example, a
-    first read access opens the data-only services of the read path. When
-    the result adds control with `any` on, the app also refuses a subset
-    that leaves out a requested service that is not indirect: the agent
-    could call it on the new control. The approval then fails with 400
-    `bad_request`, and the request stays open.
+    leaves out on a part that the approval adds. The check counts the
+    control path and the read path of the domain of the service apart: a
+    new control target of the domain with `any` or a wildcard, a new read
+    target of the domain with a data-only service (`READ_ALLOWLIST`), or a
+    permission that is new for the targets of the domain. The approval then
+    fails with 400 `bad_request`, and the request stays open.
   - A subset that holds the whole request is a full approval: the state
     is `approved`.
 - **Approve.** The app saves the grant as a new definition version
