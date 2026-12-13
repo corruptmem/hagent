@@ -1,9 +1,11 @@
 ---
 id: TASK-66.11.1
 title: 'GitHub App manifest flow: connect hagent to GitHub without a copied key'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-13 17:03'
+updated_date: '2026-12-13 17:21'
 labels:
   - code-first
 dependencies: []
@@ -30,3 +32,9 @@ The operator decided (2026-12-13, design-code-first section 21) that the app pus
 - [ ] #7 Tests use no network: GitHub API calls go to a fake server
 - [ ] #8 docs/api.md and design-code-first section 21 describe the routes and the flow
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator 2026-12-13: no 'use an existing App' import. The operator deletes the hand-made App and uses Connect GitHub only.
+<!-- SECTION:NOTES:END -->
