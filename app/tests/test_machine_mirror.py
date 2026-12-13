@@ -10,10 +10,11 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import stat
 import subprocess
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from hagent_app.machine.mirror import (
@@ -22,9 +23,13 @@ from hagent_app.machine.mirror import (
     Mirror,
     MirrorError,
     MirrorLimits,
+    list_objects,
     read_tip,
 )
 from hagent_app.machine.sftp import Attrs, SftpError
+
+if TYPE_CHECKING:
+    from hagent_app.machine.browse import Reader
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="no git")
 
@@ -34,12 +39,23 @@ _NO_FILE = 2
 class LocalReader:
     """The read calls of ``SftpClient`` on a local folder. A path names a
     file below ``root``. As the SFTP server of Incus, ``open`` follows a
-    link; ``lstat`` does not."""
+    link; ``lstat`` does not. It counts the open file and directory
+    handles, as the SFTP server holds them."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self.opened: list[bytes] = []
         self._files: dict[bytes, Any] = {}
+        self._made = 0
+        self.open_dirs = 0
+        self.most_open = 0
+
+    @property
+    def open_now(self) -> int:
+        return len(self._files) + self.open_dirs
+
+    def _count(self) -> None:
+        self.most_open = max(self.most_open, self.open_now)
 
     def _path(self, path: bytes) -> str:
         return os.fsdecode(self.root) + os.fsdecode(path)
@@ -62,16 +78,26 @@ class LocalReader:
             names = sorted(os.listdir(self._path(path)))  # noqa: PTH208
         except FileNotFoundError:
             raise SftpError(_NO_FILE) from None
-        for name in names:
-            full = self._path(path) + "/" + name
-            yield os.fsencode(name), self._attrs(os.lstat(full))
+        self.open_dirs += 1
+        self._count()
+        try:
+            for name in names:
+                full = self._path(path) + "/" + name
+                yield os.fsencode(name), self._attrs(os.lstat(full))
+        finally:
+            self.open_dirs -= 1
 
     async def open(self, path: bytes) -> tuple[bytes, Attrs]:
         self.opened.append(path)
-        handle = os.fsencode(str(len(self._files)))
+        self._made += 1
+        handle = os.fsencode(str(self._made))
         file = Path(self._path(path)).open("rb")  # noqa: ASYNC230, SIM115 - a fake
         self._files[handle] = file
+        self._count()
         return handle, self._attrs(os.fstat(file.fileno()))
+
+    async def close(self, handle: bytes) -> None:
+        self._files.pop(handle).close()
 
     async def read(self, handle: bytes, offset: int, count: int) -> bytes:
         file = self._files[handle]
@@ -124,9 +150,15 @@ def mirror(tmp_path: Path) -> Mirror:
 PATH = b"/srv/climate-agent"
 
 
-async def sync(mirror: Mirror, machine: Path, path: bytes = PATH) -> Any:
+async def sync(
+    mirror: Mirror,
+    machine: Path,
+    path: bytes = PATH,
+    reader: LocalReader | None = None,
+    name: str = "climate",
+) -> Any:
     return await mirror.sync(
-        LocalReader(machine), "a1", "climate", path, asyncio.Lock()
+        reader or LocalReader(machine), "a1", name, path, asyncio.Lock()
     )
 
 
@@ -319,6 +351,59 @@ async def test_too_many_files_is_refused(tmp_path: Path, machine: Path) -> None:
     state = await sync(mirror, machine)
     assert state.error is not None
     assert state.error.startswith("too_large")
+
+
+async def test_a_listing_stops_at_the_entry_limit() -> None:
+    """Review finding H1: names that are no object count too, and the
+    listing stops at the limit. It never reads or keeps all entries."""
+    folder = Attrs(stat.S_IFDIR | 0o755, 0, 0)
+    file = Attrs(stat.S_IFREG | 0o644, 1, 0)
+    seen = [0]
+
+    class Junk:
+        async def lstat(self, path: bytes) -> Attrs:
+            return folder
+
+        async def entries(self, path: bytes) -> AsyncGenerator[tuple[bytes, Attrs]]:
+            if path.endswith(b"objects"):
+                yield b"ab", folder
+                return
+            for number in range(500_000):
+                seen[0] += 1
+                yield b"junk%d" % number, file
+
+    with pytest.raises(MirrorError) as err:
+        await list_objects(cast("Reader", Junk()), b"/r/.git", MirrorLimits(files=10))
+    assert err.value.code == "too_large"
+    assert seen[0] <= 10
+
+
+async def test_handles_are_closed_during_a_sync(mirror: Mirror, machine: Path) -> None:
+    """Review finding M2: a sync of many objects keeps few handles open."""
+    repo = machine / "srv" / "climate-agent"
+    for number in range(40):
+        commit(repo, f"f{number}.txt", str(number))
+    reader = LocalReader(machine)
+    state = await sync(mirror, machine, reader=reader)
+    assert state.error is None
+    assert len(reader.opened) >= 100
+    assert reader.most_open <= 2
+    assert reader.open_now == 0
+
+
+async def test_the_repositories_of_an_agent_share_a_byte_limit(
+    tmp_path: Path, machine: Path
+) -> None:
+    """Review finding L2: all quarantines and mirrors of one agent count."""
+    commit(machine / "srv" / "climate-agent")
+    first = Mirror(tmp_path / "mirrors")
+    assert (await sync(first, machine)).error is None
+    folder = tmp_path / "mirrors" / "a1"
+    used = sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())
+    second = Mirror(tmp_path / "mirrors", MirrorLimits(agent_bytes=used + 10))
+    state = await sync(second, machine, name="other")
+    assert state.error is not None
+    assert state.error.startswith("too_large: the repositories of this machine")
 
 
 async def test_a_rewritten_main_is_shown_not_forced(

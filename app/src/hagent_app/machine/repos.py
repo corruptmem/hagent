@@ -16,10 +16,20 @@ Rules:
   change a remote.
 - The registration checks through SFTP that the path holds a ``.git``
   folder (``mirror.read_tip``). Each sync checks it again.
-- One sync of a repository runs at a time. The poll (``POLL_SECONDS``)
-  reads the ref files of each registered repository of a running machine,
-  and syncs on a change. ``POST /self/repos/{name}/sync`` asks for a sync
-  now. A sync after a failure waits for ``retry_at`` of the mirror state.
+- One sync of a repository runs at a time. Each sync is a task of its own
+  (``nudge``). At most ``AGENT_SYNCS`` syncs of one agent and
+  ``ALL_SYNCS`` syncs of all agents run at a time, so a slow machine cannot
+  hold the syncs of the other agents. A nudge during a sync never spins: the
+  task waits for the lock, or the running task syncs once more.
+- The poll (``POLL_SECONDS``) nudges each registered repository. The sync
+  reads the ref files and copies on a change. ``POST
+  /self/repos/{name}/sync`` asks for a sync now. A sync after a failure
+  waits for ``retry_at`` of the mirror state.
+- The maintenance pass of the push (the public check) has its own timer
+  (``MAINTAIN_SECONDS``). It never waits for a sync.
+- The machine sees only the code of a sync error and a fixed text. The
+  text of git can name paths of the app; it stays in the management view
+  and the log.
 - The pusher key of a repository is ``<agent ID>/<name>``. The push has no
   brain branch.
 """
@@ -28,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import re
 import sqlite3
@@ -60,6 +71,28 @@ POLL_SECONDS = 60.0
 MAINTAIN_SECONDS = 3600.0
 # The time limit of the check of a registration.
 CHECK_SECONDS = 15.0
+# The syncs that run at a time: of one agent, and of all agents. Both stay
+# below the read places of ``MachineFiles`` (``BrowseLimits``), so a sync
+# does not get ``busy`` from the other syncs.
+AGENT_SYNCS = 1
+ALL_SYNCS = 2
+# The fixed text of each sync error code for the machine (``_channel_view``).
+_CHANNEL_TEXT = {
+    "no_repository": "the path holds no git repository",
+    "git_file": "the .git entry is a file; register the folder of the git directory",
+    "unsupported_repository": "shallow, reftable and SHA-256 repositories are"
+    " not supported",
+    "unsupported_head": "HEAD must name refs/heads/main",
+    "bad_repository": "the repository has a file that git does not expect",
+    "too_large": "the repository is above a limit of the app",
+    "changed": "the repository changed during the copy; the app tries again",
+    "git_failed": "git refused the copied objects",
+    "timeout": "the sync took longer than its limit",
+    "read_failed": "the app could not read a file of the machine",
+    "no_access": "the app may not read a file of the machine",
+    "busy": "too many reads of the machine run now; the app tries again",
+}
+_OTHER_TEXT = "the sync failed"
 
 type Connect = Callable[[str], AbstractAsyncContextManager[Reader]]
 type SecretFor = Callable[[str], Awaitable[PushSecret | None]]
@@ -259,6 +292,7 @@ class MachineRepos:
         secret_for: Callable[[], SecretFor] = lambda: _no_secret,
         push_options: PushOptions | None = None,
         poll_seconds: float = POLL_SECONDS,
+        maintain_seconds: float = MAINTAIN_SECONDS,
         clock: Callable[[], datetime] = _now,
     ) -> None:
         self._db = db
@@ -266,19 +300,22 @@ class MachineRepos:
         self._connect = connect
         self._secret_for = secret_for
         self._poll_seconds = poll_seconds
+        self._maintain_seconds = maintain_seconds
         self._clock = clock
         self._remotes: dict[str, dict[str, RemoteConfig]] = {}
         self._ref_locks: dict[str, asyncio.Lock] = {}
         self._sync_locks: dict[str, asyncio.Lock] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._again: set[str] = set()
-        self._maintained: datetime | None = None
+        self._agent_slots: dict[str, asyncio.Semaphore] = {}
+        self._all_slots = asyncio.Semaphore(ALL_SYNCS)
         self.pusher = RemotePusher(
             _Source(mirror, self._ref_lock),
             remote=self._remote_of,
             secret=self._secret_of,
             options=push_options,
             clock=clock,
+            label="repository",
         )
 
     # -------------------------------------------------------- remotes
@@ -319,9 +356,53 @@ class MachineRepos:
         return self._sync_locks.setdefault(key, asyncio.Lock())
 
     async def forget(self, agent_id: str) -> None:
-        """The agent is gone: drop its remotes and its mirrors."""
+        """The agent is gone (its rows went with it): drop its remotes, stop
+        its syncs and pushes, then delete its mirrors. The delete runs under
+        each sync lock and ref lock of the agent, so no running step writes
+        the folder again."""
         self._remotes.pop(agent_id, None)
-        await asyncio.to_thread(self.mirror.remove_agent, agent_id)
+        prefix = key_of(agent_id, "")
+        keys = {
+            k
+            for k in (*self._tasks, *self._sync_locks, *self._ref_locks)
+            if k.startswith(prefix)
+        }
+        tasks = [t for k in keys if (t := self._tasks.pop(k, None)) is not None]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks)
+        for key in keys:
+            await self.pusher.forget(key)
+        async with contextlib.AsyncExitStack() as held:
+            for key in sorted(keys):
+                await held.enter_async_context(self._sync_lock(key))
+                await held.enter_async_context(self._ref_lock(key))
+            await asyncio.to_thread(self.mirror.remove_agent, agent_id)
+        for key in keys:
+            self._sync_locks.pop(key, None)
+            self._ref_locks.pop(key, None)
+            self._again.discard(key)
+        self._agent_slots.pop(agent_id, None)
+
+    async def sweep(self) -> None:
+        """At start: delete each mirror folder that has no registration (an
+        agent deleted while a sync ran, or before this check existed)."""
+        found = await self._db.run(all_repos)
+        known = {key_of(agent_id, reg.name) for agent_id, reg in found}
+        for key in await asyncio.to_thread(self.mirror.folders):
+            if key in known:
+                continue
+            agent_id, name = _split(key)
+            async with self._sync_lock(key):
+                again = await self._db.run(
+                    functools.partial(get_repo, agent_id=agent_id, name=name)
+                )
+                if again is None:
+                    _LOG.info("machine repository %s: no registration; removed", key)
+                    await asyncio.to_thread(self.mirror.remove, agent_id, name)
+            self._sync_locks.pop(key, None)
+        await asyncio.to_thread(self.mirror.remove_empty)
 
     # -------------------------------------------------------- channel
 
@@ -391,7 +472,7 @@ class MachineRepos:
             "mirrored": state.commit,
             "mirrored_at": state.mirrored_at,
             "diverged": state.diverged,
-            "error": state.error,
+            "error": channel_error(state.error),
         }
 
     async def ask_sync(self, agent_id: str, name: object) -> dict[str, Any]:
@@ -406,70 +487,92 @@ class MachineRepos:
     # ----------------------------------------------------------- sync
 
     def nudge(self, agent_id: str, name: str) -> None:
-        """Start a sync of the repository soon. It must not block."""
+        """Start a sync of the repository soon. It must not block. A nudge
+        while the task of the repository runs asks it for one more sync."""
         key = key_of(agent_id, name)
         task = self._tasks.get(key)
         if task is not None and not task.done():
             self._again.add(key)
             return
-        with contextlib.suppress(RuntimeError):
+        try:
             loop = asyncio.get_running_loop()
-            self._tasks[key] = loop.create_task(self._run(agent_id, name))
+        except RuntimeError:
+            return
+        task = loop.create_task(self._run(agent_id, name))
+        self._tasks[key] = task
+        task.add_done_callback(lambda done: self._done(key, done))
+
+    def _done(self, key: str, task: asyncio.Task[None]) -> None:
+        if self._tasks.get(key) is task:
+            del self._tasks[key]
+
+    def _agent_slot(self, agent_id: str) -> asyncio.Semaphore:
+        return self._agent_slots.setdefault(agent_id, asyncio.Semaphore(AGENT_SYNCS))
 
     async def _run(self, agent_id: str, name: str) -> None:
+        """The syncs of one nudge. It waits for the lock and the slots (it
+        never spins). A nudge that comes before the sync starts is part of
+        this sync; one that comes during it gives one more sync."""
         key = key_of(agent_id, name)
         while True:
-            self._again.discard(key)
             try:
-                await self.sync(agent_id, name)
+                async with (
+                    self._sync_lock(key),
+                    self._agent_slot(agent_id),
+                    self._all_slots,
+                ):
+                    self._again.discard(key)
+                    await self._sync(agent_id, name)
             except Exception:
                 _LOG.exception("machine repository %s: the sync failed", key)
             if key not in self._again:
                 return
 
     async def sync(self, agent_id: str, name: str) -> MirrorState | None:
-        """One sync of the repository, unless one runs or its retry time is
-        not there. Return the new state, or ``None`` with no sync."""
-        key = key_of(agent_id, name)
-        lock = self._sync_lock(key)
+        """One sync of the repository now, unless one runs or its retry
+        time is not there. Return the new state, or ``None`` with no sync.
+        The poll and the nudges use ``nudge``; this is for tests."""
+        lock = self._sync_lock(key_of(agent_id, name))
         if lock.locked():
-            self._again.add(key)
             return None
         async with lock:
-            found = await self._db.run(lambda c: get_repo(c, agent_id, name))
-            if found is None:
-                return None
-            state = await asyncio.to_thread(self.mirror.state, agent_id, name)
-            retry = _time(state.retry_at)
-            if retry is not None and self._clock() < retry:
-                return None
-            before = state.commit
-            try:
-                async with (
-                    asyncio.timeout(self.mirror.limits.sync_seconds),
-                    self._connect(agent_id) as reader,
-                ):
-                    state = await self.mirror.sync(
-                        reader,
-                        agent_id,
-                        name,
-                        found.path.encode(),
-                        self._ref_lock(key),
-                    )
-            except BrowseError as err:
-                if err.code == "machine_not_running":
-                    return None
-                state = await self._failed(agent_id, name, f"{err.code}: {err.message}")
-            except TimeoutError:
-                state = await self._failed(
-                    agent_id, name, "timeout: the sync took longer than its limit"
-                )
-            if state.commit is not None and (
-                state.commit != before or state.error is None
+            return await self._sync(agent_id, name)
+
+    async def _sync(self, agent_id: str, name: str) -> MirrorState | None:
+        """One sync. The caller holds the sync lock of the repository."""
+        key = key_of(agent_id, name)
+        found = await self._db.run(lambda c: get_repo(c, agent_id, name))
+        if found is None:
+            return None
+        state = await asyncio.to_thread(self.mirror.state, agent_id, name)
+        retry = _time(state.retry_at)
+        if retry is not None and self._clock() < retry:
+            return None
+        before = state.commit
+        try:
+            async with (
+                asyncio.timeout(self.mirror.limits.sync_seconds),
+                self._connect(agent_id) as reader,
             ):
-                # The pusher does nothing when the remote has the commit.
-                self.pusher.nudge(key)
-            return state
+                state = await self.mirror.sync(
+                    reader,
+                    agent_id,
+                    name,
+                    found.path.encode(),
+                    self._ref_lock(key),
+                )
+        except BrowseError as err:
+            if err.code == "machine_not_running":
+                return None
+            state = await self._failed(agent_id, name, f"{err.code}: {err.message}")
+        except TimeoutError:
+            state = await self._failed(
+                agent_id, name, "timeout: the sync took longer than its limit"
+            )
+        if state.commit is not None and (state.commit != before or state.error is None):
+            # The pusher does nothing when the remote has the commit.
+            self.pusher.nudge(key)
+        return state
 
     async def _failed(self, agent_id: str, name: str, text: str) -> MirrorState:
         def write() -> MirrorState:
@@ -483,8 +586,19 @@ class MachineRepos:
     # ----------------------------------------------------------- poll
 
     async def run(self) -> None:
-        """The poll: each ``poll_seconds``, a sync of each registered
-        repository, and each hour the maintenance pass of the push."""
+        """At start the sweep of old folders. Then two timers: each
+        ``poll_seconds`` a nudge of each registered repository, and each
+        ``maintain_seconds`` the maintenance pass of the push. The pass
+        never waits for a sync."""
+        try:
+            await self.sweep()
+        except Exception:
+            _LOG.exception("the sweep of machine repository folders failed")
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self._poll_loop())
+            group.create_task(self._maintain_loop())
+
+    async def _poll_loop(self) -> None:
         while True:
             try:
                 await self.poll()
@@ -492,20 +606,29 @@ class MachineRepos:
                 _LOG.exception("the poll of machine repositories failed")
             await asyncio.sleep(self._poll_seconds)
 
+    async def _maintain_loop(self) -> None:
+        while True:
+            try:
+                await self.maintain()
+            except Exception:
+                _LOG.exception("the push maintenance of machine repositories failed")
+            await asyncio.sleep(self._maintain_seconds)
+
     async def poll(self) -> None:
+        """A nudge of each registered repository. It does not wait for the
+        syncs."""
         found = await self._db.run(all_repos)
         for agent_id, reg in found:
-            await self.sync(agent_id, reg.name)
-        now = self._clock()
-        if (
-            self._maintained is None
-            or (now - self._maintained).total_seconds() >= MAINTAIN_SECONDS
-        ):
-            self._maintained = now
-            for agent_id, reg in found:
-                key = key_of(agent_id, reg.name)
-                if self._remote_of(key) is not None:
-                    await self.pusher.maintain(key)
+            self.nudge(agent_id, reg.name)
+
+    async def maintain(self) -> None:
+        """The maintenance pass of the push (the public check) of each
+        repository with a remote."""
+        found = await self._db.run(all_repos)
+        for agent_id, reg in found:
+            key = key_of(agent_id, reg.name)
+            if self._remote_of(key) is not None:
+                await self.pusher.maintain(key)
 
     async def stop(self) -> None:
         tasks = list(self._tasks.values())
@@ -580,6 +703,16 @@ class MachineRepos:
 
         await asyncio.to_thread(clear)
         self.nudge(agent_id, name)
+
+
+def channel_error(error: str | None) -> str | None:
+    """The sync error for the machine: its code and a fixed text."""
+    if error is None:
+        return None
+    code = error.partition(":")[0].strip()
+    if code in _CHANNEL_TEXT:
+        return f"{code}: {_CHANNEL_TEXT[code]}"
+    return f"failed: {_OTHER_TEXT}"
 
 
 def _push_view(state: PushState | None, remote: RemoteConfig | None) -> dict[str, Any]:

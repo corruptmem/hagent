@@ -4357,8 +4357,10 @@ run.
   `git_file` (the `.git` entry is a file), `unsupported_repository`
   (shallow, reftable or SHA-256), `unsupported_head` (HEAD does not name
   `refs/heads/main`), `bad_repository`, `too_large`, `changed`,
-  `git_failed` (also a corrupt object), `timeout`, `read_failed` and
-  `no_access`.
+  `git_failed` (also a corrupt object), `timeout`, `read_failed`,
+  `no_access` and `busy` (too many reads of the machine run now). This
+  view keeps the full text. The channel view of the machine gets only the
+  code and a fixed text.
 - `remote`: `null` with no remote; then no push runs.
 - `push`: the state of the push to the current remote, as in the storage
   view of a code agent (`pushed`, `error`, `retry_at`, `visibility`).

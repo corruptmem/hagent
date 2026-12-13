@@ -41,7 +41,11 @@ Rules:
   says ``diverged``. The app never forces.
 - A failed check or fetch deletes the quarantine, so a bad object does not
   stay. The next sync copies again.
-- A sync has limits for files, bytes per file, total bytes and time.
+- A sync has limits for files, bytes per file, total bytes and time. The
+  file limit counts each entry of ``objects/``, also a name that is no
+  object, so a listing never grows without a bound. All repositories of one
+  agent share one more byte limit (``agent_bytes``).
+- Each file and directory handle of the machine is closed after its use.
 """
 
 from __future__ import annotations
@@ -53,7 +57,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -101,11 +105,14 @@ MAX_DELAY = 3600.0
 class MirrorLimits:
     """The runaway limits of one sync (design-machine section 21.5)."""
 
+    # The entries of ``objects/`` that a listing reads (each name counts).
     files: int = 200_000
     loose_bytes: int = 64 * MIB
     pack_bytes: int = 1024 * MIB
     # The bytes of the quarantine, and of the mirror.
     total_bytes: int = 2048 * MIB
+    # The bytes of all quarantines and mirrors of one agent.
+    agent_bytes: int = 8192 * MIB
     ref_bytes: int = 1 * MIB
     # The whole sync, and one read call.
     sync_seconds: float = 900.0
@@ -207,6 +214,15 @@ class MirrorPaths:
         return self.folder / "home"
 
 
+def _safe_part(part: str) -> bool:
+    """A name that is one folder below its parent."""
+    return bool(part) and "/" not in part and part not in {".", ".."}
+
+
+def _plain_dir(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink() and path.name not in {".", ".."}
+
+
 def _join(base: bytes, *parts: bytes) -> bytes:
     return base.rstrip(b"/") + b"".join(b"/" + p for p in parts)
 
@@ -234,14 +250,17 @@ async def _small(reader: Reader, path: bytes, limit: int) -> bytes | None:
     if attrs.size > limit:
         raise MirrorError("too_large", "a ref file is above its limit")
     handle, attrs = await reader.open(path)
-    if not attrs.is_file:
-        raise MirrorError("bad_repository", "a git file is not a regular file")
-    data = b""
-    while len(data) <= limit:
-        part = await reader.read(handle, len(data), limit + 1 - len(data))
-        if not part:
-            break
-        data += part
+    try:
+        if not attrs.is_file:
+            raise MirrorError("bad_repository", "a git file is not a regular file")
+        data = b""
+        while len(data) <= limit:
+            part = await reader.read(handle, len(data), limit + 1 - len(data))
+            if not part:
+                break
+            data += part
+    finally:
+        await reader.close(handle)
     if len(data) > limit:
         raise MirrorError("too_large", "a ref file is above its limit")
     return data
@@ -310,11 +329,24 @@ async def read_tip(reader: Reader, path: bytes, limits: MirrorLimits) -> Tip:
     return Tip(git_dir, None if packed is None else _packed(packed))
 
 
-async def _all(
-    entries: AsyncGenerator[tuple[bytes, Attrs]],
-) -> list[tuple[bytes, Attrs]]:
-    async with contextlib.aclosing(entries) as found:
-        return [entry async for entry in found]
+class _Listing:
+    """The entries of the directories of one listing, as they come. Each
+    entry counts against ``limit``, also a name that is no object, so a
+    hostile folder cannot make the app keep or read an unbounded list."""
+
+    def __init__(self, reader: Reader, limit: int) -> None:
+        self._reader = reader
+        self._limit = limit
+        self.seen = 0
+
+    async def entries(self, path: bytes) -> AsyncIterator[tuple[bytes, Attrs]]:
+        async with contextlib.aclosing(self._reader.entries(path)) as found:
+            async for entry in found:
+                self.seen += 1
+                if self.seen > self._limit:
+                    msg = "the objects folder has too many entries"
+                    raise MirrorError("too_large", msg)
+                yield entry
 
 
 async def list_objects(
@@ -323,30 +355,31 @@ async def list_objects(
     """The object files of the repository by their name under ``objects/``
     (``ab/cdef...`` or ``pack/pack-<hex>.pack``), with their path and size.
     Only regular files with a name of the fixed list count. Raise
-    ``MirrorError`` above the file limit."""
+    ``MirrorError`` when the entries of the folders (each name, also a name
+    that is no object) go above the file limit."""
     objects = _join(git_dir, b"objects")
     attrs = await _lstat(reader, objects)
     if attrs is None or not attrs.is_dir:
         raise MirrorError("bad_repository", "the repository has no objects folder")
     found: dict[str, tuple[bytes, int]] = {}
-
-    def add(name: str, path: bytes, size: int) -> None:
-        if len(found) >= limits.files:
-            raise MirrorError("too_large", "the repository has too many object files")
-        found[name] = (path, size)
-
-    for name, entry in await _all(reader.entries(objects)):
-        if _LOOSE_DIR.fullmatch(name) and entry.is_dir:
-            folder = _join(objects, name)
-            for leaf, item in await _all(reader.entries(folder)):
-                if _LOOSE.fullmatch(leaf) and item.is_file:
-                    key = f"{name.decode()}/{leaf.decode()}"
-                    add(key, _join(folder, leaf), item.size)
-        elif name == b"pack" and entry.is_dir:
-            folder = _join(objects, b"pack")
-            for leaf, item in await _all(reader.entries(folder)):
-                if _PACK.fullmatch(leaf) and item.is_file:
-                    add(f"pack/{leaf.decode()}", _join(folder, leaf), item.size)
+    listing = _Listing(reader, limits.files)
+    # The folders to read after the top: a directory handle of the top
+    # stays open only while the top is read.
+    folders: list[bytes] = []
+    async for name, entry in listing.entries(objects):
+        if entry.is_dir and (_LOOSE_DIR.fullmatch(name) or name == b"pack"):
+            folders.append(name)
+    for name in folders:
+        folder = _join(objects, name)
+        async for leaf, item in listing.entries(folder):
+            if not item.is_file:
+                continue
+            if name == b"pack":
+                if _PACK.fullmatch(leaf):
+                    found[f"pack/{leaf.decode()}"] = (_join(folder, leaf), item.size)
+            elif _LOOSE.fullmatch(leaf):
+                key = f"{name.decode()}/{leaf.decode()}"
+                found[key] = (_join(folder, leaf), item.size)
     return found
 
 
@@ -519,12 +552,39 @@ class Mirror:
     def remove(self, agent_id: str, name: str) -> None:
         """Delete the mirror of one repository (a delete of its
         registration)."""
-        shutil.rmtree(self.paths(agent_id, name).folder, ignore_errors=True)
+        if _safe_part(agent_id) and _safe_part(name):
+            shutil.rmtree(self.paths(agent_id, name).folder, ignore_errors=True)
 
     def remove_agent(self, agent_id: str) -> None:
         """Delete each mirror of an agent (a delete of the agent)."""
-        if agent_id and "/" not in agent_id and agent_id not in {".", ".."}:
+        if _safe_part(agent_id):
             shutil.rmtree(self.root / agent_id, ignore_errors=True)
+
+    def folders(self) -> list[str]:
+        """The folder of each mirror as ``<agent ID>/<name>``: the direct
+        folders of ``root`` and their direct folders. A link counts as no
+        folder."""
+        found: list[str] = []
+        if not self.root.is_dir():
+            return found
+        for agent in self.root.iterdir():
+            if not _plain_dir(agent):
+                continue
+            found.extend(
+                f"{agent.name}/{repo.name}"
+                for repo in agent.iterdir()
+                if _plain_dir(repo)
+            )
+        return sorted(found)
+
+    def remove_empty(self) -> None:
+        """Delete each agent folder that holds nothing."""
+        if not self.root.is_dir():
+            return
+        for agent in self.root.iterdir():
+            if _plain_dir(agent):
+                with contextlib.suppress(OSError):
+                    agent.rmdir()
 
     async def head(self, agent_id: str, name: str) -> str | None:
         """``main`` of the mirror, or ``None``."""
@@ -606,12 +666,11 @@ class Mirror:
             await self._index_packs(paths, listed)
             await asyncio.to_thread(_write_ref, paths.quarantine, tip.commit)
             return await self._fetch(paths, tip.commit, lock, state)
-        except MirrorError as err:
-            if err.code not in {"read_failed", "no_access"}:
-                # A bad object or a limit: copy again from nothing next time.
-                await asyncio.to_thread(
-                    shutil.rmtree, paths.quarantine, ignore_errors=True
-                )
+        except MirrorError:
+            # A bad object or a limit: copy again from nothing next time. A
+            # read fault of the machine (``SftpError``) or a time limit keeps
+            # the copied files, so the next sync goes on from them.
+            await asyncio.to_thread(shutil.rmtree, paths.quarantine, ignore_errors=True)
             raise
 
     async def _init(self, paths: MirrorPaths) -> None:
@@ -635,6 +694,8 @@ class Mirror:
     ) -> None:
         have = await asyncio.to_thread(_local_objects, quarantine)
         total = await asyncio.to_thread(_size, quarantine)
+        # All quarantines and mirrors of the agent (L2): a runaway bound.
+        agent_total = await asyncio.to_thread(_size, quarantine.parent.parent)
         for name, (path, size) in sorted(listed.items()):
             if name in have:
                 continue
@@ -648,6 +709,10 @@ class Mirror:
             total += size
             if total > self.limits.total_bytes:
                 raise MirrorError("too_large", "the repository is above its limit")
+            agent_total += size
+            if agent_total > self.limits.agent_bytes:
+                msg = "the repositories of this machine are above their limit"
+                raise MirrorError("too_large", msg)
             await self._copy_file(reader, path, quarantine / "objects" / name, size)
 
     async def _copy_file(
@@ -659,6 +724,14 @@ class Mirror:
             if not attrs.is_file:
                 raise MirrorError("bad_repository", "an object is not a regular file")
             handle, attrs = await reader.open(path)
+        try:
+            await self._read_into(reader, handle, attrs, target, size)
+        finally:
+            await reader.close(handle)
+
+    async def _read_into(
+        self, reader: Reader, handle: bytes, attrs: Attrs, target: Path, size: int
+    ) -> None:
         if not attrs.is_file or attrs.size != size:
             raise MirrorError("changed", "an object file changed during the copy")
         temp = target.with_name(_TEMP + target.name)

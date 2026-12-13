@@ -117,6 +117,9 @@ class Disk:
     connections: int = 0
     # The connections that are open now.
     live: int = 0
+    # The directory handles that are open now (an OPENDIR without a CLOSE).
+    open_dirs: int = 0
+    handle_count: int = 0
 
     def add(self, path: bytes, node: Node) -> None:
         parts = path.split(b"/")[1:]
@@ -182,17 +185,26 @@ class Disk:
                 )
             await send(answer[0], number + answer[1])
 
-    async def _answer(  # noqa: PLR0911 - one return for each call
+    async def _answer(  # noqa: PLR0911, PLR0912 - one return for each call
         self, kind: int, path: bytes, rest: bytes, handles: dict[bytes, Any]
     ) -> tuple[int, bytes]:
-        handle = str(len(handles)).encode()
+        self.handle_count += 1
+        handle = str(self.handle_count).encode()
         match kind:
+            case 4:
+                closed = handles.pop(path, None)
+                if closed is None:
+                    raise RefusedError(4)
+                if not isinstance(closed, Node):
+                    self.open_dirs -= 1
+                return 101, struct.pack(">I", 0) + _s(b"") + _s(b"")
             case 7:
                 return 105, _attrs(self.get(path, follow=False))
             case 19:
                 target = self.get(path, follow=False).target
                 return 104, struct.pack(">I", 1) + _s(target) * 2 + struct.pack(">I", 0)
             case 11:
+                self.open_dirs += 1
                 handles[handle] = iter(self._children(path))
                 return 102, _s(handle)
             case 12:
@@ -424,6 +436,8 @@ async def test_the_operator_lists_a_directory_and_reads_a_file(env: Env) -> None
     )
     # The app only reads: no write call of SFTP and no change in Incus.
     assert {kind for kind, _ in env.disk.calls} <= {3, 7, 11, 19}
+    # Each directory handle is closed (TASK-241.7, M2).
+    assert env.disk.open_dirs == 0
     assert {method for method, _, _ in env.fake.requests} == {"GET"}
 
 
@@ -704,6 +718,9 @@ async def test_a_directory_with_100000_entries_stops_at_the_limit(env: Env) -> N
     env.disk.add(b"/many", Node(stat.S_IFDIR, names=names))
     status, body = await env.view(b"/many")
     assert (status, len(body["entries"]), body["more"]) == (200, 2000, True)
+    # TASK-241.7 (M2): the client closes the directory handle, also when
+    # it stops early.
+    assert env.disk.open_dirs == 0
     # The app did not ask for the rest.
     assert made[0] < 2500
 

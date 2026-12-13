@@ -506,6 +506,8 @@ class Reader(Protocol):
 
     async def read(self, handle: bytes, offset: int, count: int) -> bytes: ...
 
+    async def close(self, handle: bytes) -> None: ...
+
 
 async def walk(
     sftp: Reader, path: bytes, *, links: int, parts: int

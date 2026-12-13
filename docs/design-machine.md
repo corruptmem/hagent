@@ -6307,12 +6307,19 @@ a `.git` file, a shallow repository or a HEAD that does not name
 (section 21.3). An SFTP fault gives 502 `upstream_error`.
 
 The view of the channel holds `name`, `path`, `mirrored` (the commit of
-the mirror), `mirrored_at`, `diverged` and `error`. It has no remote.
+the mirror), `mirrored_at`, `diverged` and `error`. It has no remote. The
+`error` of the channel view is the error code and a fixed text for that
+code, for example `git_failed: git refused the copied objects`. An unknown
+code gives `failed: the sync failed`. The output of git can name paths of
+the app, so it goes only to the management view and the log.
 
 The table `machine_repos` keeps the registrations. The delete of an agent
-removes its rows, its quarantines and its mirrors. The export of the app
-data (TASK-209.3) leaves out the folder `machine-repos/`: the machine holds
-the source.
+removes its rows. Then the app cancels the syncs and pushes of the agent,
+takes the sync lock and the ref lock of each of its repositories, and
+deletes its quarantines and mirrors. So no running sync writes the folder
+again. At start, the app deletes each folder of `machine-repos/` that has
+no registration. The export of the app data (TASK-209.3) leaves out the
+folder `machine-repos/`: the machine holds the source.
 
 ### 21.3 Mirror
 
@@ -6354,36 +6361,61 @@ of the quarantine), `gc.auto=0`, fsck on, and the memory limits and the
 process-group kill of the skill fetch (`GitFetcher`). The global and
 system configs are off.
 
-A failure deletes the quarantine, except `read_failed` and `no_access`. So
-the next sync starts clean. The state of each mirror is in `mirror.json`:
+A mirror error (each code above, also `too_large`, `changed` and
+`git_failed`) deletes the quarantine. So the next sync starts clean. A
+fault of the read keeps the copied files, so the next sync goes on from
+them: `read_failed`, `no_access`, `timeout` (the sync limit or a read
+limit) and `busy` (too many reads of the machine run, section 18). The state of each mirror is in `mirror.json`:
 the commit, the machine commit, `diverged`, the error and the retry time.
 A failure waits 60 s, then doubles the wait up to 1 hour.
 
 ### 21.4 Trigger
 
-The app polls each registered repository every 60 s. It reads the commit
-of `main` through SFTP. When the mirror has the commit, no copy runs. When
-`diverged` is set and the machine commit did not change, no copy runs.
-`POST /self/repos/{name}/sync` and the "Copy now" button of the panel ask
-for a sync at once. A stopped machine is no error: the poll skips it.
+Every 60 s the poll asks for a sync of each registered repository. Each
+sync is a task of its own. The poll does not wait for the syncs. The sync
+reads the commit of `main` through SFTP. When the mirror has the commit,
+no copy runs. When `diverged` is set and the machine commit did not
+change, no copy runs. `POST /self/repos/{name}/sync` and the "Copy now"
+button of the panel ask for a sync at once. A stopped machine is no error:
+the sync skips it.
+
+One sync of a repository runs at a time. A request for a sync while one
+runs gives one more sync after it, not a sync for each request. A request
+waits for the lock of the repository; it never spins. At most 1 sync of
+one agent and 2 syncs of all agents run at a time. So a slow machine holds
+1 place at most, and the other agents still get their syncs. Both numbers
+are below the read places of section 18 (3 for one agent, 8 for all), so a
+sync does not get `busy` from the other syncs.
+
+The maintenance pass of the push (the public check of each remote) has its
+own timer: once at start, then each hour. It never waits for a sync.
 
 ### 21.5 Limits
 
 | Limit | Value |
 | --- | --- |
 | Repositories of a machine | 16 |
-| Object files of one repository | 200 000 |
+| Entries of `objects/` that a listing reads (each name counts, also a name that is no object) | 200 000 |
 | One loose object | 64 MiB |
 | One pack | 1 GiB |
 | All copied files of one repository | 2 GiB |
+| All quarantines and mirrors of one agent | 8 GiB |
 | A ref file (`HEAD`, a ref, `packed-refs`) | 1 MiB |
 | One sync | 900 s |
 | One SFTP read | 30 s |
 | One git process | 600 s |
 | Syncs of one repository at a time | 1 |
+| Syncs of one agent at a time | 1 |
+| Syncs of all agents at a time | 2 |
 
 A file over a limit gives `too_large`. A sync over the time gives
-`timeout`.
+`timeout`. The limits are runaway bounds, far above the use of a normal
+repository. Without the bound for each agent, 16 repositories could keep
+16 × (2 + 2) GiB = 64 GiB on `/data`. The listing reads the entries as
+they come and stops at the limit, so a folder with millions of other names
+costs no memory. The app closes each file and directory handle of the
+machine after its use, so a sync of many objects keeps at most 2 handles
+open in the SFTP server.
 
 ### 21.6 Registration by the runner
 
@@ -6452,6 +6484,14 @@ machine").
 - **The runner registers top levels.** The lead decided this on
   2026-12-13: the Climate machine has one repository with two runner
   folders.
+- **The fetch and the ref update stay inside `GIT_WRITES`.** The export
+  of the app data leaves out `machine-repos/`, but the hot backup of HA
+  copies `/data` with the `backup_exclude` list of `hagent/config.yaml`,
+  and that list does not hold `machine-repos/`. So the backup copies the
+  mirrors. The write gate pauses the fetch while the backup copies, so the
+  backup gets no ref without its objects. A fetch can hold the gate for
+  up to 600 s (the git limit); the pause waits up to 630 s. To drop the
+  gate, first add `machine-repos/` to `backup_exclude`.
 - **`hagent_app.repos` imports nothing in `__init__`.** The machine
   harness imports `repos.push`. A package import pulled in the code
   harness, and the harness reach test refused it.
@@ -6467,7 +6507,6 @@ machine").
 - Nothing repacks the mirror (`gc.auto=0`). Each fetch adds objects, so
   the mirror only grows. The quarantine has no such growth: each sync
   deletes the files that the machine no longer has.
-- The log lines of the pusher say "code agent" for a mirror too.
 - After a rewrite of `main`, the operator must restore the old history in
   the machine. A delete and a new registration give a new mirror, but the
   push of the new history then fails: the app never forces, and the GitHub

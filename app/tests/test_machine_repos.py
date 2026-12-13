@@ -9,12 +9,13 @@ test reaches a network, a real machine or GitHub.
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,14 @@ from hagent_app.agents.definition import AgentDefinition, MachineRepoSettings
 from hagent_app.machine.browse import BrowseError, Reader
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.mirror import Mirror
-from hagent_app.machine.repos import MachineRepos, RepoError, key_of
+from hagent_app.machine.repos import (
+    MachineRepos,
+    RepoError,
+    channel_error,
+    delete_repo,
+    key_of,
+    put_repo,
+)
 from hagent_app.manage.writer import ManageWriterComponent as ManageWriter
 from hagent_app.repos.push import PushOptions
 from hagent_app.repos.remote import PushSecret, RemoteConfig
@@ -406,24 +414,212 @@ async def test_the_channel_routes(env: Env) -> None:
     assert await env.repos.channel_list(env.agent_id) == []
 
 
-async def test_the_maintenance_pass_runs_hourly(env: Env) -> None:
+async def test_the_maintenance_pass_checks_each_remote(env: Env) -> None:
     commit(env.repo)
     env.push_to_local()
     await register(env)
     await env.repos.idle()
     calls: list[str] = []
-    real = env.repos.pusher.maintain
 
     async def counted(key: str) -> None:
         calls.append(key)
-        await real(key)
 
     env.repos.pusher.maintain = counted  # type: ignore[method-assign, assignment]
-    await env.repos.poll()
-    await env.repos.poll()
+    await env.repos.maintain()
     assert calls == [key_of(env.agent_id, "climate-agent")]
-    maintained = env.repos._maintained
-    assert maintained is not None
-    env.repos._maintained = maintained - timedelta(hours=2)
-    await env.repos.poll()
-    assert len(calls) == 2
+
+
+# ------------------------------------------------- review findings (fix)
+
+
+async def _wait_for(check: Any, seconds: float = 10.0) -> None:
+    async with asyncio.timeout(seconds):
+        while not await check():  # noqa: ASYNC110 - a poll of a test
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.timeout(20)
+async def test_a_nudge_during_a_held_lock_waits_and_syncs_once(env: Env) -> None:
+    """Review finding C1: a nudge while the sync lock is held must not spin.
+    The event loop keeps running, and exactly one sync runs after the
+    release."""
+    commit(env.repo)
+    await register(env)
+    await env.repos.idle()
+    syncs: list[str] = []
+    real = env.repos._sync
+
+    async def counted(agent_id: str, name: str) -> Any:
+        syncs.append(name)
+        return await real(agent_id, name)
+
+    env.repos._sync = counted  # type: ignore[method-assign]
+    ticks = [0]
+
+    async def ticker() -> None:
+        while True:
+            ticks[0] += 1
+            await asyncio.sleep(0)
+
+    lock = env.repos._sync_lock(key_of(env.agent_id, "climate-agent"))
+    await lock.acquire()
+    tick_task = asyncio.create_task(ticker())
+    try:
+        for _ in range(3):
+            env.repos.nudge(env.agent_id, "climate-agent")
+            assert (await env.repos.ask_sync(env.agent_id, "climate-agent"))["queued"]
+        before = ticks[0]
+        await asyncio.sleep(0.05)
+        assert ticks[0] > before + 5
+        assert syncs == []
+    finally:
+        lock.release()
+    await env.repos.idle()
+    tick_task.cancel()
+    assert syncs == ["climate-agent"]
+
+
+async def _second_agent(env: Env, name: str) -> str:
+    data = definition(kind="machine", name=name)
+    agent = await env.db.run(
+        lambda c: store.create_agent(c, AgentDefinition.from_json(json.dumps(data)))
+    )
+    return agent.id
+
+
+@pytest.mark.timeout(30)
+async def test_a_slow_machine_delays_no_other_sync_and_no_maintenance(
+    env: Env,
+) -> None:
+    """Review finding M1: the syncs of a slow machine (two slow
+    repositories) do not hold the sync of another agent or the maintenance
+    pass of the push."""
+    slow = await _second_agent(env, "Slow")
+    for name in ("one", "two"):
+        await env.db.run(
+            functools.partial(
+                put_repo, agent_id=slow, name=name, path=f"/srv/{name}", now="2026"
+            )
+        )
+    hold = asyncio.Event()
+    inside = [0]
+    most = [0]
+    real_connect = env.repos._connect
+
+    @asynccontextmanager
+    async def connect(agent_id: str) -> AsyncIterator[Reader]:
+        if agent_id != slow:
+            async with real_connect(agent_id) as reader:
+                yield reader
+            return
+        inside[0] += 1
+        most[0] = max(most[0], inside[0])
+        try:
+            await hold.wait()
+        finally:
+            inside[0] -= 1
+        yield LocalReader(env.machine)
+
+    env.repos._connect = connect
+    calls: list[str] = []
+
+    async def counted(key: str) -> None:
+        calls.append(key)
+
+    env.repos.pusher.maintain = counted  # type: ignore[method-assign, assignment]
+    env.repos._poll_seconds = 0.02
+    env.repos._maintain_seconds = 0.02
+    first = commit(env.repo)
+    await env.db.run(
+        lambda c: put_repo(
+            c, env.agent_id, "climate-agent", "/srv/climate-agent", "2026-12-13"
+        )
+    )
+    env.push_to_local()
+    task = asyncio.create_task(env.repos.run())
+    try:
+
+        async def mirrored() -> bool:
+            head = await env.repos.mirror.head(env.agent_id, "climate-agent")
+            return head == first and inside[0] == 1
+
+        await _wait_for(mirrored)
+
+        async def maintained() -> bool:
+            return len(calls) >= 3
+
+        await _wait_for(maintained)
+        # One sync of the slow agent at a time; the other one waits.
+        assert most[0] == 1
+        assert inside[0] == 1
+    finally:
+        task.cancel()
+        await asyncio.wait([task])
+        hold.set()
+
+
+async def test_forget_stops_the_syncs_and_leaves_no_folder(env: Env) -> None:
+    """Review finding L1: a delete of the agent cancels its running sync,
+    and the sync does not write the folder again."""
+    commit(env.repo)
+    await register(env)
+    await env.repos.idle()
+    folder = env.repos.mirror.root / env.agent_id
+    assert folder.is_dir()
+    started = asyncio.Event()
+
+    @asynccontextmanager
+    async def connect(_agent_id: str) -> AsyncIterator[Reader]:
+        started.set()
+        await asyncio.Event().wait()
+        yield LocalReader(env.machine)  # never reached
+
+    env.repos._connect = connect
+    commit(env.repo, "b.txt", "two")
+    env.repos.nudge(env.agent_id, "climate-agent")
+    await started.wait()
+    await env.db.run(lambda c: delete_repo(c, env.agent_id, "climate-agent"))
+    await env.repos.forget(env.agent_id)
+    assert not folder.exists()
+    key = key_of(env.agent_id, "climate-agent")
+    for table in (
+        env.repos._tasks,
+        env.repos._sync_locks,
+        env.repos._ref_locks,
+    ):
+        assert key not in table
+    await env.repos.idle()
+    assert not folder.exists()
+
+
+async def test_the_sweep_removes_folders_without_a_registration(env: Env) -> None:
+    commit(env.repo)
+    await register(env)
+    await env.repos.idle()
+    root = env.repos.mirror.root
+    ghost = root / "ghost-agent" / "old"
+    ghost.mkdir(parents=True)
+    (ghost / "mirror.json").write_text("{}")
+    other = root / env.agent_id / "gone"
+    other.mkdir()
+    await env.repos.sweep()
+    assert not (root / "ghost-agent").exists()
+    assert not other.exists()
+    assert (root / env.agent_id / "climate-agent" / "mirror.git").is_dir()
+
+
+async def test_the_machine_sees_a_fixed_error_text(env: Env) -> None:
+    """Review finding L3: the stderr of git stays out of the channel view."""
+    commit(env.repo)
+    await register(env)
+    await env.repos.idle()
+    stderr = "git_failed: fatal: /data/machine-repos/x/quarantine.git: bad object"
+    mirror = env.repos.mirror
+    state = mirror.state(env.agent_id, "climate-agent")
+    mirror.save(env.agent_id, "climate-agent", state.but(error=stderr))
+    view = await env.repos.channel_get(env.agent_id, "climate-agent")
+    assert view["error"] == "git_failed: git refused the copied objects"
+    [management] = await env.repos.view(env.agent_id)
+    assert management["mirror"]["error"] == stderr
+    assert channel_error("odd text /data/x") == "failed: the sync failed"
+    assert channel_error(None) is None
