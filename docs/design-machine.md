@@ -6101,6 +6101,20 @@ inbox = false                       # default false; at most one repo
 debounce_seconds = 5.0              # default 5.0
 ```
 
+Optional `[[git]]` tables name the git repositories that the app pushes
+(section 21.6). Without them, the runner registers the git top level of
+each `[[repo]]` path.
+
+```toml
+[[git]]
+name = "climate-agent"              # a-z, 0-9, _ and -
+path = "/srv/climate-agent"         # the folder that holds .git
+```
+
+A `[[git]]` table takes only `name` and `path`. An unknown key, a bad name,
+a relative path or two tables with the same name stop the runner with a
+configuration error.
+
 ### 20.8 Procedure for a move
 
 The steps move one code agent into a machine agent. Two code agents go into
@@ -6250,3 +6264,209 @@ Fields with no machine equivalent:
   runs. With the drop-in of the runner (or of a template agent), the unit
   does not start, so the last check of the script fails. The files of the
   new image are then in place already.
+
+## 21. Git repositories of a machine (TASK-241.7)
+
+The operator can push a git repository that is in a machine to GitHub.
+The app pushes, not the machine. The machine never gets a GitHub token.
+
+### 21.1 Terms
+
+- **Machine repository**: a git repository in the machine that the machine
+  registered through its channel. It has a name and a path.
+- **Quarantine**: a bare repository of the app for each machine
+  repository. The app copies the git files of the machine into it. A bare
+  repository is a git repository with no working tree.
+- **Mirror**: a second bare repository of the app for each machine
+  repository. It gets the commits of the quarantine through `git fetch`.
+  The push sends `main` of the mirror.
+- **Sync**: one copy into the quarantine and one fetch into the mirror.
+- **Top level**: the folder that holds the `.git` folder of a repository.
+
+### 21.2 Registration
+
+The machine registers each repository through the channel:
+
+| Route | Effect |
+| --- | --- |
+| `GET /self/repos` | The registered repositories. |
+| `GET /self/repos/{name}` | One repository. |
+| `PUT /self/repos/{name}` | Registers or moves the repository. The body is `{"path": "/srv/climate-agent"}`. 201 for a new one, 200 for a known one. |
+| `DELETE /self/repos/{name}` | Removes the registration, the quarantine and the mirror. 204. |
+| `POST /self/repos/{name}/sync` | Asks for a sync soon. 202. |
+
+A name has 1 to 64 characters: `a-z`, `0-9`, `_` and `-`. It starts with a
+letter or a digit. A path is absolute and has no `..` part. A machine has
+at most 16 repositories (a runaway bound). The 17th gives 413 `too_large`.
+
+The body of `PUT` takes only `path`. A body with `remote` or another key
+gives 400 `bad_request`. Before the app stores the registration, it reads
+the repository through SFTP (15 s at most). A path that has no repository,
+a `.git` file, a shallow repository or a HEAD that does not name
+`refs/heads/main` gives 400 `bad_request` with the mirror code
+(section 21.3). An SFTP fault gives 502 `upstream_error`.
+
+The view of the channel holds `name`, `path`, `mirrored` (the commit of
+the mirror), `mirrored_at`, `diverged` and `error`. It has no remote.
+
+The table `machine_repos` keeps the registrations. The delete of an agent
+removes its rows, its quarantines and its mirrors. The export of the app
+data (TASK-209.3) leaves out the folder `machine-repos/`: the machine holds
+the source.
+
+### 21.3 Mirror
+
+The machine is hostile. So the app reads only the git files that it needs,
+and no git process of the app reads a file of the machine.
+
+1. **Read.** The app reads through SFTP as the browse of the machine does
+   (section 18). It follows links to the folder of the repository. Then it
+   reads `.git` with `lstat`: a `.git` file or link gives `git_file`.
+2. **Checks.** A `shallow` file or a reftable repository gives
+   `unsupported_repository`. `HEAD` must be the text
+   `ref: refs/heads/main`, else `unsupported_head`. The app reads the
+   commit of `main` from `refs/heads/main` or from `packed-refs`, in
+   Python. A SHA-256 object name gives `unsupported_repository`.
+3. **Copy.** The app copies only regular files with the names of git
+   objects: loose objects (`objects/xx/<38 hex>`) and packs
+   (`objects/pack/pack-<40 hex>.pack`). It never copies `config`, `hooks/`,
+   `info/`, `objects/info/alternates` or an index file. A link in
+   `objects/` is not copied. The app copies only names that the quarantine
+   does not have yet. It writes each file to a temporary name and renames
+   it at the end. A short read gives `changed`.
+4. **Index.** For each new pack, the app runs
+   `git index-pack --strict --threads=1`. The app writes the `.idx` itself:
+   it never takes the `.idx` of the machine.
+5. **Ref.** The app writes `refs/heads/main` and `HEAD` of the quarantine
+   itself.
+6. **Fetch.** `git fetch` copies `main` of the quarantine into the
+   staging ref `refs/hagent/incoming` of the mirror, with
+   `transfer.fsckObjects`. A corrupt object stops the fetch
+   (`git_failed`).
+7. **Fast-forward only.** When `main` of the mirror is an ancestor of the
+   new commit, `git update-ref` moves `main` with a compare-and-swap. Else
+   the app sets `diverged` and keeps `main`. It never forces. The state
+   ends when `main` of the machine is a descendant of the mirror again.
+
+Each git process of the app has its own config: `core.hooksPath=/dev/null`,
+`core.fsmonitor=false`, `protocol.allow=never` (only `file` for the fetch
+of the quarantine), `gc.auto=0`, fsck on, and the memory limits and the
+process-group kill of the skill fetch (`GitFetcher`). The global and
+system configs are off.
+
+A failure deletes the quarantine, except `read_failed` and `no_access`. So
+the next sync starts clean. The state of each mirror is in `mirror.json`:
+the commit, the machine commit, `diverged`, the error and the retry time.
+A failure waits 60 s, then doubles the wait up to 1 hour.
+
+### 21.4 Trigger
+
+The app polls each registered repository every 60 s. It reads the commit
+of `main` through SFTP. When the mirror has the commit, no copy runs. When
+`diverged` is set and the machine commit did not change, no copy runs.
+`POST /self/repos/{name}/sync` and the "Copy now" button of the panel ask
+for a sync at once. A stopped machine is no error: the poll skips it.
+
+### 21.5 Limits
+
+| Limit | Value |
+| --- | --- |
+| Repositories of a machine | 16 |
+| Object files of one repository | 200 000 |
+| One loose object | 64 MiB |
+| One pack | 1 GiB |
+| All copied files of one repository | 2 GiB |
+| A ref file (`HEAD`, a ref, `packed-refs`) | 1 MiB |
+| One sync | 900 s |
+| One SFTP read | 30 s |
+| One git process | 600 s |
+| Syncs of one repository at a time | 1 |
+
+A file over a limit gives `too_large`. A sync over the time gives
+`timeout`.
+
+### 21.6 Registration by the runner
+
+The runner of section 20 registers the repositories when it starts. One git
+repository can hold several `[[repo]]` folders, for example the subtrees
+`fusion/` and `heating/` of `/srv/climate-agent`. So the runner does not
+register each `[[repo]]` path. It resolves each path, then walks up to the
+first folder with a `.git` folder: the top level. It registers each top
+level once, with the folder name as the repository name. For `/repo`, a
+link to `/srv/climate-agent/fusion`, the name is `climate-agent`.
+
+The runner skips a path with a log line when:
+
+- the `.git` entry is a file (a `gitdir:` link) or a link,
+- the path is in no git repository,
+- the folder name is no valid name, or
+- two top levels have the same folder name.
+
+`[[git]]` tables of `runner.toml` (section 20.7) replace the discovery.
+
+The registration runs in a thread of its own, so it never stops a child.
+When the channel does not answer, the runner tries again after 2 s, then
+doubles the wait up to 60 s. A refusal of the app (`bad_request`,
+`too_large`) is logged and not tried again.
+
+### 21.7 Remote and push
+
+The operator sets one remote for each repository in the definition:
+`machine.repos.<name>.remote` with `url`, `push` and `allow_public`. The
+rules are those of the `remote` field of a code agent (design-code-first
+section 21): a GitHub repository over HTTPS only, only a person changes
+it, and a copy of the agent has none. A `manage` tool that changes it gets
+`person_only_field`. The definition change wakes no turn of the agent.
+
+`RemotePusher` pushes `main` of the mirror. It uses a `PushSource`, so
+the code agents and the mirrors share one pusher. Each mirror has no brain
+branch. The backoff, the check of a public repository and the
+fail-closed rules apply.
+
+The token comes from `GitHubComponent.push_secret_for(url)`. It is an
+installation token with `contents: write`, narrowed to the one repository
+of the remote. A URL with no repository name gives `bad_remote`. It never
+falls back to a token for all repositories.
+
+The /repos panel of the machine agent lists each repository: the copied
+commit, the pushed commit, `diverged`, the errors, the remote control and
+"Copy now". The management routes are in `docs/api.md` ("Repositories of a
+machine").
+
+### 21.8 Decisions
+
+- **Copy objects, not a clone.** A `git clone` or `git fetch` from the
+  folder of the machine runs git on files that the machine controls
+  (`config`, hooks, alternates). The app copies only object files and then
+  fetches from its own quarantine. So no file of the machine reaches the
+  config of a git process.
+- **The app writes the `.idx`.** An index of the machine could point at
+  other data. `index-pack --strict` builds it from the pack and checks
+  each object.
+- **Refs in Python.** HEAD and the refs are short text. Python reads them
+  with a size limit, so the app runs no git command on them.
+- **Staging ref and compare-and-swap.** The fetch never moves `main`. Only
+  the ancestry check moves it, under the lock of the repository.
+- **Delete the quarantine on a failure.** A bad copy then cannot stay for
+  the next sync.
+- **The runner registers top levels.** The lead decided this on
+  2026-12-13: the Climate machine has one repository with two runner
+  folders.
+- **`hagent_app.repos` imports nothing in `__init__`.** The machine
+  harness imports `repos.push`. A package import pulled in the code
+  harness, and the harness reach test refused it.
+
+### 21.9 Known gaps
+
+- Only `main` goes to the remote. Other branches and tags stay in the
+  machine.
+- A `.git` file (a worktree or a submodule) is refused.
+- SHA-256 repositories and reftable repositories are refused.
+- A repository of more than 200 000 object files is refused. A
+  `git gc` in the machine packs loose objects.
+- The quarantine keeps each copied pack. A `git repack` in the machine
+  makes a new pack, so the quarantine can hold the same objects two times
+  until the next failure deletes it.
+- The log lines of the pusher say "code agent" for a mirror too.
+- After a rewrite of `main`, the operator must restore the old history in
+  the machine, or delete and register the repository again.
