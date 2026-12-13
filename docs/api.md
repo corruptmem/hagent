@@ -4835,31 +4835,48 @@ save. The panel edits these fields:
 
 | Panel part | Fields |
 |---|---|
-| Home Assistant | `tools.ha.level`, `tools.ha.scope`, `tools.ha.services` (a change of the level clears it), `inputs.entities`. A row with Control is in `tools.ha.scope` at the level `control`. A row with Read is in `inputs.entities`, or in the scope at the level `read`. TASK-248.3 moves the panel to the new form of `tools.ha` (see "HA scope"). |
+| Home Assistant | `tools.ha.read`, `tools.ha.control`, `inputs.entities`, `inputs.devices`. A row with Control is in `tools.ha.control`. A row with Read is in `tools.ha.read`, or in the inputs (TASK-248.3). |
+| Services | `tools.ha.services.any` ("Any service"), `tools.ha.services.allow` (TASK-248.3). |
 | Peer agents | `peers.send_to`, `peers.accept_from` |
 | Network | `machine.egress` (design-machine section 10). A save reaches the egress proxy at once. |
 
 The panel shows the real access of each entity, with the rules of the scope
-check: an output has Control, and a domain, a device, an area, a floor, a label
-or `all` of the scope covers its entities. The panel reads the members of devices, areas,
-floors and labels from `GET api/ha/catalog`. When the definition names such a
-target, the HA edits stay off while the catalogue loads, fails or is stale. A change gives or takes access
-only for the row that the operator changed. The panel refuses each other
-change with a reason and saves nothing. Examples:
+check: a domain, a device, an area, a floor, a label or `all` of a scope
+covers its entities, and control implies read. The panel reads the members
+of devices, areas, floors and labels from `GET api/ha/catalog`. When the
+definition names such a target, the HA edits stay off while the catalogue
+loads, fails or is stale. A change gives or takes access only for the row
+that the operator changed. The panel refuses each other change with a
+reason and saves nothing. The rules:
 
-- At the level `read`, Control of one entity needs the level `control`. That
-  level gives Control of each target of the scope. So the panel first moves
-  each other entity and device of the scope to `inputs`. It refuses the change
-  when the scope also has a domain, an area, a floor, a label or `all`.
-- Read of an entity that keeps Control through an output or another target
-  changes nothing, so the panel refuses it.
-- The panel never changes `tools.ha.services`. It refuses a change of the
-  level while the list is not empty. A Control row shows the list
-  ("Control: lock.lock only").
-- At the level `none`, the inputs give no Read. The first new row clears
-  `inputs.entities` and `inputs.devices`, so that the new level gives Read
-  to the new row only.
-- At the level `admin`, the panel changes nothing.
+- The Read or Control switch of a row moves its name from one scope to the
+  other: Control puts it into `tools.ha.control` and takes it out of
+  `tools.ha.read`. Read does the opposite. The switch works for entities,
+  domains, devices, areas, floors, labels and "All entities". There is no
+  level, so no other row changes.
+- Read of a row that keeps Control through another target changes nothing,
+  so the panel refuses it. Such a row has no switch.
+- "All entities" sets `read.all` or `control.all`. The app refuses `all`
+  with a list in the same scope, so the lists of that scope go. The other
+  scope stays: "Read all entities, Control 4 entities" is possible.
+- A removal takes the name out of `read`, `control` and the inputs. The
+  panel asks first when the removal cuts the HA access of the agent: the
+  row "All entities", or the last target.
+- The inputs give Read only while the agent has a read or control target.
+  With no target, the first new row clears `inputs.entities` and
+  `inputs.devices`, so that it gives Read to the new row only. When a
+  removal leaves no target, the inputs go into `read` too and keep their
+  Read. When nothing is left, the panel also clears `tools.ha.services`:
+  the app refuses services with no target.
+- The switches never change `tools.ha.services`. A Control row shows the
+  list when `any` is off ("Control: lock.lock only").
+- The Services part edits `any` and `allow`. "Any service" never covers
+  the indirect services (for example `script.*`, `automation.*` and
+  `scene.*`): each needs its exact name in `allow`. The panel refuses a
+  wildcard of an indirect domain, as the app does. It asks first before it
+  turns `any` off. It suggests names from the `services` list of the
+  catalogue. The services need a read or control target.
+- With `tools.ha.admin`, the panel changes nothing.
 
 A peer edit applies only the added and the removed agents to the newest
 list. The allowed models are a setting of the machine type
