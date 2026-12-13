@@ -29,8 +29,10 @@ from typing import Any
 
 from hagent_runner import config as config_module
 from hagent_runner import spec as spec_module
+from hagent_runner.channel import SocketHttp
 from hagent_runner.child import StartError, check_debounce
 from hagent_runner.config import Config, ConfigError, Repo
+from hagent_runner.gitrepos import GitRepo, discover, register
 
 _LOG = logging.getLogger("hagent_runner")
 # The folder that holds the package hagent_runner.
@@ -182,8 +184,28 @@ class Supervisor:
             self.stopping.wait(wait)
             wait = min(LAST_WAIT, wait * 2)
 
+    def git_repos(self) -> list[GitRepo]:
+        """The git repositories that the app pushes: the [[git]] tables, or
+        the top level of each [[repo]] path (TASK-241.7)."""
+        if self.config.git:
+            return list(self.config.git)
+        found, notes = discover([repo.path for repo in self.config.repos])
+        for note in notes:
+            _LOG.warning("git repository: %s", note)
+        return found
+
+    def _register(self) -> None:
+        try:
+            register(SocketHttp(), self.git_repos(), self.stopping)
+        except Exception:
+            # A fault here must never stop a child.
+            _LOG.exception("the registration of the git repositories failed")
+
     def run(self) -> None:
         default_agent(any(repo.inbox for repo in self.config.repos))
+        threading.Thread(
+            target=self._register, name="register-git", daemon=True
+        ).start()
         threads = [
             threading.Thread(target=self._keep, args=(repo,), name=f"keep-{repo.name}")
             for repo in self.config.repos
