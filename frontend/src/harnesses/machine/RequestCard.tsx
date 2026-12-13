@@ -451,6 +451,8 @@ function OpenRequest({
 /** What an approval changes, in the words of the app (`grant.changes`),
  * for example "Control: 4 entities" and "Services: input_number.set_value". */
 function GrantEffects({ grant }: { grant: RequestGrant }) {
+  // An app before TASK-248.2 sends no change lines: the parts say enough.
+  if (grant.changes === undefined) return null;
   if (!grant.changes.length) {
     return <p>The approval changes nothing: the agent has this access.</p>;
   }

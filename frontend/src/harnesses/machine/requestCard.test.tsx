@@ -275,6 +275,27 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     });
   });
 
+  it("renders a grant of an app before TASK-248.2 (no change lines)", async () => {
+    const { calls } = app(
+      makeRequest({
+        grant: {
+          base_version: 3,
+          level_from: "read",
+          level_to: "control",
+          scope_add: { entities: ["light.hall"], domains: [] },
+          services_add: [],
+          services_to: [],
+        } as unknown as RequestGrant,
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByText("Control Hall (light.hall)")).toBeVisible();
+    expect(view.queryByRole("list", { name: "Changes" })).toBeNull();
+    await userEvent.click(view.getByRole("button", { name: "Deny" }));
+    expect(calls.some((c) => c.path.endsWith("/deny"))).toBe(true);
+  });
+
   it("reads a stored request from before TASK-248.2 (level, a list)", async () => {
     app(
       makeRequest({

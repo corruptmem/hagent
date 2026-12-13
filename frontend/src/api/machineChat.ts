@@ -205,8 +205,9 @@ export interface RequestGrant {
   /** `tools.ha.services.any` before and after. */
   services_any: { from: boolean; to: boolean };
   /** The app text of the card: one line for each change, for example
-   * "Control: 4 entities" and "Services: input_number.set_value". */
-  changes: string[];
+   * "Control: 4 entities" and "Services: input_number.set_value". An app
+   * before TASK-248.2 sends none: the card then shows only the parts. */
+  changes?: string[];
 }
 
 /** Why the app cannot approve now. */

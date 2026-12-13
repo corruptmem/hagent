@@ -1,6 +1,6 @@
 import type { ValidationIssue } from "./api/types";
 
-/** Read the value at a dotted path, for example "tools.ha.level". */
+/** Read the value at a dotted path, for example "tools.ha.services.any". */
 export function getPath(value: unknown, path: string): unknown {
   let current: unknown = value;
   for (const part of path.split(".")) {
