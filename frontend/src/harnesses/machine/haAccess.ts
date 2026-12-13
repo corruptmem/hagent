@@ -14,9 +14,12 @@
  *   implies read.
  * - `admin` gives each entity.
  *
- * The panel shows the rows and makes no HA change: TASK-248.3 brings the
- * edits for the new form. Each change function throws `AccessError` with
- * the reason. The app checks each saved definition (`PUT api/agents/{id}`).
+ * Each edit maps a row directly to `read` or `control` (TASK-248.3): a
+ * switch moves the name from one scope to the other, and no other row
+ * changes. The services are a separate part (`services.any` and
+ * `services.allow`). Each change function throws `AccessError` with the
+ * reason when it cannot make the change. The app checks each saved
+ * definition (`PUT api/agents/{id}`).
  */
 import type {
   AgentDefinition,
@@ -97,12 +100,6 @@ export interface HaRow {
 
 /** A change that the panel does not make. The text tells the operator why. */
 export class AccessError extends Error {}
-
-/** The reason of each refused HA change until TASK-248.3. */
-export const EDITS_OFF =
-  "The Home Assistant edits of this panel are off: the app moved to " +
-  "per-target Read and Control (TASK-248), and the panel gets the new " +
-  "edits in TASK-248.3.";
 
 const LISTS = [
   "entities",
@@ -302,55 +299,440 @@ export function haRows(
   return rows;
 }
 
-function editsOff(): never {
-  throw new AccessError(EDITS_OFF);
+const EMPTY_SCOPE: HaScope = {
+  all: false,
+  entities: [],
+  devices: [],
+  areas: [],
+  floors: [],
+  labels: [],
+  domains: [],
+};
+
+function without(list: readonly string[], name: string): string[] {
+  return list.filter((n) => n !== name);
 }
 
-/** True when the panel can switch the row between Read and Control. Off
- * until TASK-248.3. */
-export const canSwitch: (
-  definition: AgentDefinition,
-  row: HaRow,
-) => boolean = () => false;
+function withName(list: readonly string[], name: string): string[] {
+  return list.includes(name) ? [...list] : [...list, name];
+}
 
-/** True when the panel can add or remove rows. Off until TASK-248.3. */
-export const canRemove: (
-  definition: AgentDefinition,
-  row?: HaRow,
-) => boolean = () => false;
+function listText(sources: readonly Source[]): string {
+  return sources.map(sourceText).join(", ");
+}
 
-/** Give one entity or domain Read or Control. Off until TASK-248.3. */
-export const setAccess: (
+function copyScope(scope: HaScope): HaScope {
+  return {
+    all: scope.all,
+    entities: [...scope.entities],
+    devices: [...scope.devices],
+    areas: [...scope.areas],
+    floors: [...scope.floors],
+    labels: [...scope.labels],
+    domains: [...scope.domains],
+  };
+}
+
+/** A copy of the HA part and of the inputs, for one change. */
+interface Parts {
+  read: HaScope;
+  control: HaScope;
+  services: { any: boolean; allow: string[] };
+  inputs: { entities: string[]; devices: string[] };
+}
+
+function parts(definition: AgentDefinition): Parts {
+  const ha = definition.tools.ha;
+  return {
+    read: copyScope(ha.read),
+    control: copyScope(ha.control),
+    services: { any: ha.services.any, allow: [...ha.services.allow] },
+    inputs: {
+      entities: [...definition.inputs.entities],
+      devices: [...definition.inputs.devices],
+    },
+  };
+}
+
+/** The new definition, or the same object when nothing changed. */
+function build(definition: AgentDefinition, p: Parts): AgentDefinition {
+  const next: AgentDefinition = {
+    ...definition,
+    tools: {
+      ...definition.tools,
+      ha: {
+        read: p.read,
+        control: p.control,
+        services: p.services,
+        admin: false,
+      },
+    },
+    inputs: { ...definition.inputs, ...p.inputs },
+  };
+  const same =
+    JSON.stringify(next.tools.ha) === JSON.stringify(definition.tools.ha) &&
+    JSON.stringify(next.inputs) === JSON.stringify(definition.inputs);
+  return same ? definition : next;
+}
+
+function checkAdmin(definition: AgentDefinition) {
+  if (definition.tools.ha.admin) {
+    throw new AccessError(
+      "The agent has admin access: it has each entity and each service. " +
+        "Change admin in the definition first.",
+    );
+  }
+}
+
+/**
+ * The inputs give Read only while the agent has a read or a control
+ * target. When a removal leaves no target, the inputs go into the read
+ * scope too, so that they keep their Read. They also stay inputs. With no
+ * input either, the services go: the app refuses services with no target,
+ * and the agent has no HA access left.
+ */
+function settle(p: Parts): Parts {
+  if (hasTarget(p.read) || hasTarget(p.control)) return p;
+  const { entities, devices } = p.inputs;
+  if (entities.length || devices.length) {
+    return {
+      ...p,
+      read: { ...EMPTY_SCOPE, entities: [...entities], devices: [...devices] },
+    };
+  }
+  return { ...p, services: { any: false, allow: [] } };
+}
+
+/** The access of a row's own name, from the scopes and the inputs. Null:
+ * no access. */
+function ownAccess(
+  definition: AgentDefinition,
+  row: { kind: TargetKind; name: string },
+  reg: Registry | null,
+): { access: Access | null; control: Source[] } {
+  const ha = definition.tools.ha;
+  if (row.kind === "entities") {
+    const { control, read } = entitySources(definition, row.name, reg);
+    if (control.length) return { access: "control", control };
+    return { access: read.length ? "read" : null, control };
+  }
+  if (row.kind === "all") {
+    if (ha.control.all)
+      return { access: "control", control: [{ kind: "all", name: "" }] };
+    return { access: ha.read.all ? "read" : null, control: [] };
+  }
+  const control: Source[] = [];
+  if (ha.control.all) control.push({ kind: "all", name: "" });
+  if (ha.control[row.kind].includes(row.name))
+    control.push({ kind: row.kind, name: row.name });
+  if (control.length) return { access: "control", control };
+  const read =
+    ha.read.all ||
+    ha.read[row.kind].includes(row.name) ||
+    (row.kind === "devices" && definition.inputs.devices.includes(row.name));
+  // A read target gives the inputs no Read without a target.
+  return { access: read && enabled(ha) ? "read" : null, control };
+}
+
+/** True when the panel can switch the row between Read and Control. A row
+ * with Control from another source has no switch: Read would change
+ * nothing. */
+export function canSwitch(definition: AgentDefinition, row: HaRow): boolean {
+  if (definition.tools.ha.admin) return false;
+  return row.via === null && row.own;
+}
+
+/** True when the panel can add or remove rows, or remove this row. */
+export function canRemove(definition: AgentDefinition, row?: HaRow): boolean {
+  if (definition.tools.ha.admin) return false;
+  return row === undefined || row.own;
+}
+
+/**
+ * Give one row Read or Control. Control puts the name into `control` and
+ * takes it out of `read`: control implies read. Read puts it into `read`
+ * and takes it out of `control`. A Read fails when another target keeps
+ * the Control of the row. The inputs change only for the first target.
+ */
+export function setAccess(
   definition: AgentDefinition,
   row: { kind: TargetKind; name: string },
   access: Access,
-  reg?: Registry | null,
-) => AgentDefinition = editsOff;
+  reg: Registry | null = null,
+): AgentDefinition {
+  checkAdmin(definition);
+  const now = ownAccess(definition, row, reg);
+  if (now.access === access) return definition;
+  const p = parts(definition);
+  if (!enabled(definition.tools.ha)) {
+    // The first target. With no target, the inputs give no Read, and the
+    // panel says "The agent cannot read Home Assistant". The first target
+    // would give them Read, so they go.
+    p.inputs = { entities: [], devices: [] };
+  }
+  if (row.kind === "all") {
+    if (access === "control") {
+      p.control = { ...EMPTY_SCOPE, all: true };
+      p.read = { ...p.read, all: false };
+    } else {
+      // Read of all entities holds each read target: the app refuses
+      // `all` with a list.
+      p.control = { ...p.control, all: false };
+      p.read = { ...EMPTY_SCOPE, all: true };
+    }
+    return build(definition, p);
+  }
+  const kind = row.kind;
+  if (access === "control") {
+    p.control = { ...p.control, [kind]: withName(p.control[kind], row.name) };
+    p.read = { ...p.read, [kind]: without(p.read[kind], row.name) };
+    return build(definition, p);
+  }
+  p.control = { ...p.control, [kind]: without(p.control[kind], row.name) };
+  if (!p.read.all) {
+    p.read = { ...p.read, [kind]: withName(p.read[kind], row.name) };
+  }
+  const next = build(definition, p);
+  const left = ownAccess(next, row, reg).control;
+  if (left.length) {
+    throw new AccessError(
+      `${row.name} keeps Control through ${listText(left)}, so Read here ` +
+        "would change nothing. Remove that first.",
+    );
+  }
+  return next;
+}
 
-/** Take one target away. Off until TASK-248.3. */
-export const removeTarget: (
+/** Take one target away: from `read`, from `control` and from the
+ * inputs. An entity that keeps access through another target fails. */
+export function removeTarget(
   definition: AgentDefinition,
   row: { kind: TargetKind; name: string },
-  reg?: Registry | null,
-) => AgentDefinition = editsOff;
+  reg: Registry | null = null,
+): AgentDefinition {
+  checkAdmin(definition);
+  let p = parts(definition);
+  if (row.kind === "all") {
+    if (!p.read.all && !p.control.all) return definition;
+    p.read = { ...p.read, all: false };
+    p.control = { ...p.control, all: false };
+  } else {
+    const kind = row.kind;
+    p.read = { ...p.read, [kind]: without(p.read[kind], row.name) };
+    p.control = { ...p.control, [kind]: without(p.control[kind], row.name) };
+    if (kind === "entities" || kind === "devices") {
+      p.inputs = { ...p.inputs, [kind]: without(p.inputs[kind], row.name) };
+    }
+  }
+  if (build(definition, p) === definition) return definition;
+  // With no target before, the inputs had no Read: they get none now.
+  if (enabled(definition.tools.ha)) p = settle(p);
+  const next = build(definition, p);
+  if (row.kind === "entities") {
+    const left = entitySources(next, row.name, reg);
+    const stays = left.control.length ? left.control : left.read;
+    if (stays.length) {
+      throw new AccessError(
+        `${row.name} keeps ${left.control.length ? "Control" : "Read"} ` +
+          `through ${listText(stays)}. Remove that first.`,
+      );
+    }
+  }
+  return next;
+}
 
-/** Add all entities with Read or Control. Off until TASK-248.3. */
-export const addAll: (
+/**
+ * Give each entity Read or Control (`read.all` or `control.all`,
+ * TASK-246). The app refuses `all` with a list in the same scope, so the
+ * lists of that scope go: `all` holds each of their entities. The other
+ * scope and the inputs stay. So "Read all, Control 4 entities" is
+ * possible.
+ */
+export function addAll(
   definition: AgentDefinition,
   access: Access,
-) => AgentDefinition = editsOff;
+): AgentDefinition {
+  checkAdmin(definition);
+  const p = parts(definition);
+  if (p.control.all || (access === "read" && p.read.all)) {
+    throw new AccessError(
+      "The agent already has all entities. Use its row instead.",
+    );
+  }
+  if (access === "control") {
+    p.control = { ...EMPTY_SCOPE, all: true };
+    p.read = { ...p.read, all: false };
+  } else {
+    p.read = { ...EMPTY_SCOPE, all: true };
+  }
+  return build(definition, p);
+}
 
-/** The effect of a removal in words. No removal until TASK-248.3. */
-export const removalEffect: (
+/** The effect of a removal in words, when it cuts the HA access of the
+ * agent: the row "All entities", or the last target. Null for another
+ * removal. */
+export function removalEffect(
   before: AgentDefinition,
   after: AgentDefinition,
   row: { kind: TargetKind },
-) => string | null = () => null;
+): string | null {
+  if (enabled(before.tools.ha) && !enabled(after.tools.ha)) {
+    const services = before.tools.ha.services;
+    const list =
+      services.any || services.allow.length
+        ? " The services go too: the app keeps no services without a target."
+        : "";
+    return (
+      "The agent loses all Home Assistant access: it can read no entity " +
+      `and call no service.${list}`
+    );
+  }
+  if (row.kind === "all") {
+    return (
+      "The agent loses the access to all entities. It keeps only the " +
+      "access of the other rows."
+    );
+  }
+  return null;
+}
 
-/** Add an entity or a domain. Off until TASK-248.3. */
-export const addTarget: (
+/** The access of a domain row that the operator typed. */
+function domainAccess(definition: AgentDefinition, name: string): Source[] {
+  const { read, control } = definition.tools.ha;
+  const found: Source[] = [];
+  for (const scope of [control, read]) {
+    if (scope.all) found.push({ kind: "all", name: "" });
+    if (scope.domains.includes(name)) found.push({ kind: "domains", name });
+  }
+  return found;
+}
+
+/** Add an entity or a domain that the operator typed or picked. */
+export function addTarget(
   definition: AgentDefinition,
   name: string,
   access: Access,
-  reg?: Registry | null,
-) => AgentDefinition = editsOff;
+  reg: Registry | null = null,
+): AgentDefinition {
+  const kind = kindOf(name);
+  if (kind === null) {
+    throw new AccessError(
+      `${name} is not an entity ID (light.hall) or a domain (light).`,
+    );
+  }
+  checkAdmin(definition);
+  const has =
+    kind === "entities"
+      ? (() => {
+          const s = entitySources(definition, name, reg);
+          return s.control.length ? s.control : s.read;
+        })()
+      : domainAccess(definition, name);
+  if (has.length) {
+    throw new AccessError(
+      `The agent already has access to ${name} through ${listText(has)}. ` +
+        "Use its row instead.",
+    );
+  }
+  return setAccess(definition, { kind, name }, access, reg);
+}
+
+/**
+ * Services that run other actions or select other things through their
+ * data. `services.any` and a wildcard never permit them: each needs its
+ * exact name in `services.allow`. A copy of `INDIRECT_DOMAINS` of the app
+ * (`app/src/hagent_app/agents/definition.py`).
+ */
+export const INDIRECT_DOMAINS: ReadonlySet<string> = new Set([
+  "script",
+  "automation",
+  "scene",
+  "homeassistant",
+  "shell_command",
+  "rest_command",
+  "python_script",
+  "pyscript",
+  "hassio",
+  "notify",
+  "recorder",
+  "zwave_js",
+  "zha",
+  "matter",
+  "knx",
+  "mqtt",
+  "group",
+  "logger",
+  "system_log",
+  "backup",
+  "hagent",
+]);
+
+const SERVICE = /^([a-z0-9_]+)\.([a-z0-9_]+|\*)$/;
+
+/** True when `name` is a service that `any` never permits. */
+export function isIndirect(name: string): boolean {
+  return INDIRECT_DOMAINS.has(name.split(".", 1)[0] ?? "");
+}
+
+function checkServices(definition: AgentDefinition) {
+  checkAdmin(definition);
+  if (!enabled(definition.tools.ha)) {
+    throw new AccessError(
+      "The services need a Read or Control target. Add one first.",
+    );
+  }
+}
+
+function withServices(
+  definition: AgentDefinition,
+  services: { any: boolean; allow: string[] },
+): AgentDefinition {
+  return build(definition, { ...parts(definition), services });
+}
+
+/** Turn "Any service" on or off (`services.any`). The list stays: it
+ * names the indirect services, which `any` never permits. */
+export function setAnyService(
+  definition: AgentDefinition,
+  any: boolean,
+): AgentDefinition {
+  checkServices(definition);
+  const { allow } = definition.tools.ha.services;
+  return withServices(definition, { any, allow: [...allow] });
+}
+
+/** Add a service (`domain.service` or `domain.*`) to `services.allow`. */
+export function addService(
+  definition: AgentDefinition,
+  name: string,
+): AgentDefinition {
+  const match = SERVICE.exec(name);
+  if (!match) {
+    throw new AccessError(
+      `${name} is not a service (light.turn_on) or a domain wildcard ` +
+        "(light.*).",
+    );
+  }
+  if (match[2] === "*" && isIndirect(name)) {
+    throw new AccessError(
+      `${name}: a wildcard never permits a ${match[1] ?? ""} service. Add ` +
+        "each service by its full name.",
+    );
+  }
+  checkServices(definition);
+  const { any, allow } = definition.tools.ha.services;
+  if (allow.includes(name)) {
+    throw new AccessError(`${name} is already in the list.`);
+  }
+  return withServices(definition, { any, allow: [...allow, name] });
+}
+
+/** Take a service out of `services.allow`. */
+export function removeService(
+  definition: AgentDefinition,
+  name: string,
+): AgentDefinition {
+  checkAdmin(definition);
+  const { any, allow } = definition.tools.ha.services;
+  return withServices(definition, { any, allow: without(allow, name) });
+}

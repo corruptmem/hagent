@@ -160,31 +160,389 @@ afterEach(() => {
 });
 
 describe("/permissions (TASK-210.28)", () => {
-  it("shows the HA rows and makes no HA change until TASK-248.3", async () => {
+  it("switches an entity to Control with one save of the definition (TASK-248.3)", async () => {
     const { saves } = app(machine());
     const panel = await open("permissions", "Permissions");
-    expect(
-      await panel.findByText(/Home Assistant edits of this panel are off/),
-    ).toBeVisible();
-    const rows = within(
-      await panel.findByRole("list", { name: "Home Assistant" }),
-    ).getAllByRole("listitem");
-    expect(rows.map((r) => r.textContent)).toEqual([
-      expect.stringContaining("light.hall"),
-      expect.stringContaining("sun.sun"),
+    expect(panel.queryByText(/edits of this panel are off/)).toBeNull();
+    const sun = within(
+      await panel.findByRole("group", { name: "Access to sun.sun" }),
+    );
+    expect(sun.getByRole("button", { name: "Read" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await userEvent.click(sun.getByRole("button", { name: "Control" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    const [save] = saves();
+    expect(save?.base_version).toBe(2);
+    // No level step: only sun.sun joins the control scope.
+    expect(save?.definition.tools.ha.control.entities).toEqual([
+      "light.hall",
+      "sun.sun",
     ]);
-    expect(rows[0]).toHaveTextContent("Control");
-    expect(rows[1]).toHaveTextContent("Read");
-    for (const row of rows) {
-      for (const button of within(row).queryAllByRole("button"))
-        expect(button).toBeDisabled();
-    }
-    expect(
-      panel.queryByRole("button", { name: /Add an entity or domain/ }),
-    ).toBeNull();
-    const list = within(panel.getByRole("list", { name: "Home Assistant" }));
-    expect(list.queryByRole("button", { name: /^Remove / })).toBeNull();
+    expect(save?.definition.tools.ha.read).toEqual(EMPTY);
+    expect(save?.definition.tools.ha.services).toEqual({
+      any: true,
+      allow: [],
+    });
+    // The input stays: it feeds the rules stage.
+    expect(save?.definition.inputs.entities).toEqual(["sun.sun"]);
+    expect(save?.definition.machine.egress).toEqual(["github.com:443"]);
+  });
+
+  it("switches a Control row to Read: read all, control the rest", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({
+            read: { ...EMPTY, all: true },
+            control: { ...EMPTY, entities: ["light.hall", "lock.front_door"] },
+          }),
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    const lock = within(
+      await panel.findByRole("group", { name: "Access to lock.front_door" }),
+    );
+    await userEvent.click(lock.getByRole("button", { name: "Read" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha).toEqual(
+      ha({
+        read: { ...EMPTY, all: true },
+        control: { ...EMPTY, entities: ["light.hall"] },
+      }),
+    );
+  });
+
+  it("says why a Read would change nothing, and saves nothing", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({
+            control: {
+              ...EMPTY,
+              entities: ["lock.front_door"],
+              domains: ["lock"],
+            },
+          }),
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    const lock = within(
+      await panel.findByRole("group", { name: "Access to lock.front_door" }),
+    );
+    await userEvent.click(lock.getByRole("button", { name: "Read" }));
+    expect(await panel.findByRole("alert")).toHaveTextContent(
+      "lock.front_door keeps Control through lock",
+    );
     expect(saves()).toEqual([]);
+  });
+
+  it("adds an entity with Read, and removes one", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: /Add an entity or domain/ }),
+    );
+    await userEvent.type(
+      panel.getByRole("combobox", { name: "Entity ID or domain" }),
+      "lock.front_door",
+    );
+    await userEvent.click(panel.getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha.read.entities).toEqual([
+      "lock.front_door",
+    ]);
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Remove sun.sun" }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(2);
+    });
+    expect(saves()[1]?.definition.inputs.entities).toEqual([]);
+    expect(saves()[1]?.base_version).toBe(3);
+  });
+
+  it("adds all entities with Read as one save (TASK-246)", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({ services: { any: false, allow: [] } }),
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    expect(
+      await panel.findByText("The agent cannot read Home Assistant."),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      panel.getByRole("button", { name: /Add an entity or domain/ }),
+    );
+    await userEvent.click(
+      panel.getByRole("checkbox", { name: "All entities" }),
+    );
+    expect(
+      panel.queryByRole("combobox", { name: "Entity ID or domain" }),
+    ).toBeNull();
+    await userEvent.click(panel.getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha).toEqual(
+      ha({
+        read: { ...EMPTY, all: true },
+        services: { any: false, allow: [] },
+      }),
+    );
+    expect(
+      await panel.findByRole("button", { name: "Remove All entities" }),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      panel.getByRole("button", { name: /Add an entity or domain/ }),
+    );
+    expect(panel.queryByRole("checkbox", { name: "All entities" })).toBeNull();
+  });
+
+  it("adds all entities with Control as one save (TASK-246)", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({ read: { ...EMPTY, entities: ["sun.sun"] } }),
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: /Add an entity or domain/ }),
+    );
+    await userEvent.click(
+      panel.getByRole("checkbox", { name: "All entities" }),
+    );
+    const access = within(panel.getByRole("group", { name: "Access" }));
+    await userEvent.click(access.getByRole("button", { name: "Control" }));
+    await userEvent.click(panel.getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha).toEqual(
+      ha({
+        read: { ...EMPTY, entities: ["sun.sun"] },
+        control: { ...EMPTY, all: true },
+      }),
+    );
+  });
+
+  it("asks before it removes all entities or the last target (TASK-246)", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({ control: { ...EMPTY, all: true } }),
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Remove All entities" }),
+    );
+    let ask = await screen.findByRole("dialog", {
+      name: "Remove All entities?",
+    });
+    expect(ask).toHaveTextContent("The agent loses all Home Assistant access");
+    expect(ask).toHaveTextContent("The services go too");
+    await userEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Remove All entities?" }),
+    ).toBeNull();
+    expect(saves()).toEqual([]);
+    await userEvent.click(
+      panel.getByRole("button", { name: "Remove All entities" }),
+    );
+    ask = await screen.findByRole("dialog", { name: "Remove All entities?" });
+    await userEvent.click(within(ask).getByRole("button", { name: "Remove" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha).toEqual(
+      ha({ services: { any: false, allow: [] } }),
+    );
+  });
+
+  it("asks before it removes all entities with Read while others keep Control", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({
+            read: { ...EMPTY, all: true },
+            control: { ...EMPTY, entities: ["light.hall"] },
+          }),
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Remove All entities" }),
+    );
+    const ask = await screen.findByRole("dialog", {
+      name: "Remove All entities?",
+    });
+    expect(ask).toHaveTextContent("loses the access to all entities");
+    await userEvent.click(within(ask).getByRole("button", { name: "Remove" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha).toEqual(
+      ha({ control: { ...EMPTY, entities: ["light.hall"] } }),
+    );
+  });
+
+  it("edits the services: Any service, add from the catalogue, remove", async () => {
+    const { saves } = app(machine(), {
+      "/api/ha/catalog": {
+        stale: false,
+        entities: [],
+        devices: [],
+        areas: [],
+        floors: [],
+        labels: [],
+        domains: ["light"],
+        services: ["light.turn_on", "light.turn_off", "script.night"],
+      },
+    });
+    const panel = await open("permissions", "Permissions");
+    expect(
+      await panel.findByText(/Any service never covers scripts, automations/),
+    ).toBeVisible();
+    const any = panel.getByRole("checkbox", { name: "Any service" });
+    expect(any).toBeChecked();
+    // Turning Any off asks first: it cuts access.
+    await userEvent.click(any);
+    const ask = await screen.findByRole("dialog", {
+      name: "Turn off Any service?",
+    });
+    expect(ask).toHaveTextContent("The agent can then call no service.");
+    await userEvent.click(
+      within(ask).getByRole("button", { name: "Turn off" }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha.services).toEqual({
+      any: false,
+      allow: [],
+    });
+    expect(
+      await panel.findByText(/can call no service yet/),
+    ).toBeInTheDocument();
+    // Add a service; the catalogue gives suggestions.
+    await userEvent.click(panel.getByRole("button", { name: /Add a service/ }));
+    const field = panel.getByRole("combobox", { name: "Service" });
+    await userEvent.type(field, "light.");
+    const options = document.querySelectorAll(
+      `#${CSS.escape(field.getAttribute("list") ?? "")} option`,
+    );
+    expect([...options].map((o) => o.getAttribute("value"))).toEqual([
+      "light.turn_on",
+      "light.turn_off",
+    ]);
+    await userEvent.type(field, "turn_on");
+    await userEvent.click(panel.getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(2);
+    });
+    expect(saves()[1]?.definition.tools.ha.services).toEqual({
+      any: false,
+      allow: ["light.turn_on"],
+    });
+    expect(saves()[1]?.definition.tools.ha.control).toEqual({
+      ...EMPTY,
+      entities: ["light.hall"],
+    });
+    // The rows show the limit.
+    expect(
+      await panel.findByText("Control: light.turn_on only"),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      panel.getByRole("button", { name: "Remove light.turn_on" }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(3);
+    });
+    expect(saves()[2]?.definition.tools.ha.services.allow).toEqual([]);
+    // Any on again needs no question.
+    await userEvent.click(panel.getByRole("checkbox", { name: "Any service" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(4);
+    });
+    expect(saves()[3]?.definition.tools.ha.services.any).toBe(true);
+  });
+
+  it("refuses a wildcard of an indirect service, and marks an indirect name", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({
+            control: { ...EMPTY, entities: ["light.hall"] },
+            services: { any: true, allow: ["script.night"] },
+          }),
+        },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    const list = within(
+      await panel.findByRole("list", { name: "Allowed services" }),
+    );
+    expect(
+      list.getByText(/Indirect: Any service does not cover it/),
+    ).toBeVisible();
+    await userEvent.click(panel.getByRole("button", { name: /Add a service/ }));
+    await userEvent.type(
+      panel.getByRole("combobox", { name: "Service" }),
+      "script.*",
+    );
+    await userEvent.click(panel.getByRole("button", { name: "Add" }));
+    expect(await panel.findByRole("alert")).toHaveTextContent(
+      "a wildcard never permits a script service",
+    );
+    expect(saves()).toEqual([]);
+  });
+
+  it("offers no services edit without a target", async () => {
+    app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({ services: { any: false, allow: [] } }),
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    expect(
+      await panel.findByText(/The services need a Read or Control target/),
+    ).toBeVisible();
+    expect(panel.getByRole("checkbox", { name: "Any service" })).toBeDisabled();
+    expect(panel.queryByRole("button", { name: /Add a service/ })).toBeNull();
   });
 
   it("allows and removes a host", async () => {
@@ -278,7 +636,7 @@ describe("/permissions (TASK-210.28)", () => {
     expect(saves()[1]?.definition.peers.accept_from).toEqual([lights]);
   });
 
-  it("shows Control of an old output and the services limit with no switch", async () => {
+  it("shows Control of an old output and the services limit, with a switch", async () => {
     // An old output is a control entity since TASK-248.1.
     app(
       machine({
@@ -306,7 +664,16 @@ describe("/permissions (TASK-210.28)", () => {
     expect(lock).toHaveTextContent("Control: lock.lock only");
     expect(heater).toHaveTextContent("Control: lock.lock only");
     expect(heater).toHaveTextContent("switch.heater");
-    expect(within(heater).queryByRole("button")).toBeNull();
+    // An old output is an own control entity: it has a switch and a bin.
+    const access = within(heater).getByRole("group", {
+      name: "Access to switch.heater",
+    });
+    expect(
+      within(access).getByRole("button", { name: "Control" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(heater).getByRole("button", { name: "Remove switch.heater" }),
+    ).toBeVisible();
   });
 
   it("keeps the HA edits off until the catalogue answers (I1)", async () => {
@@ -422,6 +789,8 @@ describe("/permissions (TASK-210.28)", () => {
     expect(
       panel.queryByRole("button", { name: "Remove All entities" }),
     ).not.toBeInTheDocument();
+    expect(panel.getByText("Admin: each service.")).toBeVisible();
+    expect(panel.queryByRole("checkbox", { name: "Any service" })).toBeNull();
   });
 });
 
