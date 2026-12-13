@@ -46,6 +46,7 @@ from hagent_app.agents.definition import (
     INDIRECT_DOMAINS,
     READ_ALLOWLIST,
     AgentDefinition,
+    HAServices,
 )
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
@@ -620,7 +621,13 @@ def merge(
     # (``read_service_permitted``). Without ``any``, the data services of
     # the read targets then need a listed name.
     closes = first_control and before.can_read and not any_to
-    grant = replace(grant, changes=changes_text(grant, merged, closes_read=closes))
+    # A first HA access makes the inputs readable too (``agent_scope``).
+    inputs = definition.inputs
+    inputs_read = 0 if before.can_read else len(inputs.entities) + len(inputs.devices)
+    effects = CardEffects(
+        closes_read=closes, first_control=first_control, inputs_read=inputs_read
+    )
+    grant = replace(grant, changes=changes_text(grant, merged, effects))
     return grant, merged
 
 
@@ -837,21 +844,87 @@ def _targets_text(targets: Targets) -> str:
     return " and ".join(counts)
 
 
+@dataclass(frozen=True, slots=True)
+class CardEffects:
+    """The effects of an approval that the grant alone does not show.
+
+    ``closes_read``: a first control target makes the read path need a
+    listed service. ``first_control``: the approval gives the first control
+    target, so ``any`` starts to count only now. ``inputs_read``: the number
+    of inputs (entities and devices) that a first HA access makes
+    readable."""
+
+    closes_read: bool = False
+    first_control: bool = False
+    inputs_read: int = 0
+
+
+def _no_service_targets(grant: Grant, services: HAServices) -> list[str]:
+    """The new control targets on which ``services`` permits no service:
+    ``any`` is off and ``allow`` names no service of their domain."""
+    if services.any_:
+        return []
+    named = {domain_of(n) for n in services.allow}
+    targets = [
+        *grant.control_add.entities,
+        *(f"{d}.*" for d in grant.control_add.domains),
+    ]
+    return [t for t in targets if domain_of(t) not in named]
+
+
+def _new_control_lines(
+    grant: Grant, after: AgentDefinition, *, first: bool
+) -> list[str]:
+    """The line on the services of the new control targets."""
+    services = after.tools.ha.services
+    if grant.any_from and grant.any_to and first:
+        return [
+            "Any service: on (now counts for the new control targets: the "
+            "agent can call each service that is not indirect on them)"
+        ]
+    if grant.any_from and grant.any_to:
+        return [
+            "Any service stays on: the agent can call each service that "
+            "is not indirect on the new control targets"
+        ]
+    if services.empty:
+        return [
+            "No service: the agent cannot call a service on the new control targets"
+        ]
+    if none := _no_service_targets(grant, services):
+        return [
+            f"No service on {_cut(none, MAX_SHOWN)}: the list names no "
+            "service of its domain"
+        ]
+    return []
+
+
 def changes_text(
-    grant: Grant, after: AgentDefinition, *, closes_read: bool = False
+    grant: Grant, after: AgentDefinition, effects: CardEffects | None = None
 ) -> tuple[str, ...]:
     """The lines of the card: what the approval changes, for example
     "Control: 4 entities" and "Services: input_number.set_value". A line
-    says which services the agent can call on new control targets.
-    ``closes_read`` adds a line: a first control target makes the read path
-    need a listed service. Empty when the approval changes nothing."""
+    says which services the agent can call on new control targets, and a
+    line names each indirect service, which runs with no target. Empty
+    when the approval changes nothing."""
+    effects = effects or CardEffects()
     lines = []
     if grant.read_add:
         lines.append(f"Read: {_targets_text(grant.read_add)}")
+    if effects.inputs_read:
+        count = _count(effects.inputs_read, "input becomes", "inputs become")
+        lines.append(f"Read: the {count} readable too")
     if grant.control_add:
         lines.append(f"Control: {_targets_text(grant.control_add)}")
     if grant.services_add:
         lines.append(f"Services: {_cut(list(grant.services_add), MAX_SHOWN)}")
+    # Each indirect name, uncut: an exact name permits a call with no
+    # target, for example homeassistant.restart.
+    indirect = [n for n in grant.services_add if domain_of(n) in INDIRECT_DOMAINS]
+    if indirect:
+        lines.append(
+            f"Indirect services: {', '.join(indirect)} (each can run with no target)"
+        )
     if grant.any_to and not grant.any_from:
         lines.append("Any service: on (each service that is not indirect)")
     if grant.any_from and not grant.any_to:
@@ -860,17 +933,8 @@ def changes_text(
             "agent calls only the listed services)"
         )
     if grant.control_add:
-        services = after.tools.ha.services
-        if grant.any_from and grant.any_to:
-            lines.append(
-                "Any service stays on: the agent can call each service that "
-                "is not indirect on the new control targets"
-            )
-        elif services.empty:
-            lines.append(
-                "No service: the agent cannot call a service on the new control targets"
-            )
-    if closes_read:
+        lines += _new_control_lines(grant, after, first=effects.first_control)
+    if effects.closes_read:
         lines.append(
             "Read data services: with a control target, a data service on "
             "a read target (for example weather.get_forecasts) needs a "

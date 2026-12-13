@@ -16,7 +16,7 @@ from hagent_app.machine import grants
 from hagent_app.machine.grants import Access, HAView, RequestError
 from hagent_app.tools.scope import NOTHING, agent_scope, service_permitted
 from helpers.agents import definition
-from helpers.home import ENTITIES, snapshot
+from helpers.home import DEV_THERMO, ENTITIES, snapshot
 
 KNOWN = frozenset(e["entity_id"] for e in ENTITIES)
 
@@ -276,7 +276,10 @@ def test_a_granted_service_never_takes_any_away() -> None:
     assert grants.without_held(asked, current, snapshot()) == asked
     grant, merged = grants.merge(asked, asked, current, 1, _view())
     assert grant.services_add == ("light.turn_on", "script.morning")
-    assert grant.changes == ("Services: light.turn_on, script.morning",)
+    assert grant.changes == (
+        "Services: light.turn_on, script.morning",
+        "Indirect services: script.morning (each can run with no target)",
+    )
     services = merged.tools.ha.services
     assert services.any_
     assert services.allow == ("light.turn_on", "script.morning")
@@ -871,6 +874,86 @@ def test_the_card_says_which_services_new_control_gets() -> None:
         assert closes is ("Read data services: " in starts)
         assert grant.to_json()["changes"] == list(grant.changes)
         assert "level" not in json.dumps(grant.to_json())
+
+
+def test_a_first_control_with_any_says_that_any_now_counts() -> None:
+    """Review N2: an old read agent has ``any`` with no effect. The
+    operator approves ``any`` with a first control: the line says that
+    ``any`` counts only now."""
+    current = _def(tools__ha=_scope("read", entities=["light.kitchen"]))
+    asked = grants.parse_access(
+        {
+            "control": {"entities": ["light.hall"]},
+            "services": {"any": True, "allow": []},
+        }
+    )
+    grant, _ = grants.merge(asked, asked, current, 1, _view())
+    assert (grant.any_from, grant.any_to) == (True, True)
+    assert grant.changes == (
+        "Control: 1 entity",
+        "Any service: on (now counts for the new control targets: the agent "
+        "can call each service that is not indirect on them)",
+    )
+
+
+def test_the_card_names_a_new_target_with_no_service() -> None:
+    """Review N2: ``allow`` names no service of the domain of a new
+    control target, and ``any`` is off."""
+    current = _def(
+        tools__ha=_scope("control", ["light.turn_on"], entities=["light.kitchen"])
+    )
+    asked = _access(control={"entities": ["lock.front", "light.hall"]})
+    grant, _ = grants.merge(asked, asked, current, 1, _view())
+    assert grant.changes == (
+        "Control: 2 entities",
+        "No service on lock.front: the list names no service of its domain",
+    )
+    asked = _access(control={"entities": ["light.hall"]})
+    grant, _ = grants.merge(asked, asked, current, 1, _view())
+    assert grant.changes == ("Control: 1 entity",)
+    # A domain target.
+    asked = _access(control={"domains": ["lock"]})
+    grant, _ = grants.merge(asked, asked, current, 1, _view())
+    assert grant.changes[-1] == (
+        "No service on lock.*: the list names no service of its domain"
+    )
+
+
+def test_the_card_marks_each_indirect_service() -> None:
+    """Review L5: an exact indirect name runs with no target. The card names
+    each one on its own line, also past the cut of the services line."""
+    current = _def(tools__ha=_scope("control", entities=["light.kitchen"]))
+    names = [f"light.s{i}" for i in range(6)]
+    asked = _access(services=[*names, "homeassistant.restart", "script.morning"])
+    grant, _ = grants.merge(asked, asked, current, 1, _view())
+    assert grant.changes == (
+        "Services: homeassistant.restart, light.s0, light.s1, light.s2, "
+        "light.s3, and 3 more",
+        "Indirect services: homeassistant.restart, script.morning (each can run "
+        "with no target)",
+    )
+    asked = _access(services=["light.turn_on"])
+    grant, _ = grants.merge(asked, asked, current, 1, _view())
+    assert grant.changes == ("Services: light.turn_on",)
+
+
+def test_a_first_ha_access_names_the_inputs() -> None:
+    """Review L1: with no HA access, the inputs are not readable. The first
+    access makes them readable, and the card says so."""
+    current = _def(
+        inputs__entities=["weather.home", "lock.front"], inputs__devices=[DEV_THERMO]
+    )
+    asked = _access(read={"entities": ["sensor.lounge_temp"]})
+    grant, merged = grants.merge(asked, asked, current, 1, _view())
+    assert grant.changes == (
+        "Read: 1 entity",
+        "Read: the 3 inputs become readable too",
+    )
+    assert agent_scope(merged, snapshot()).read.contains("weather.home")
+    # An agent that can read already: no line.
+    asked = _access(read={"entities": ["light.hall"]})
+    grant, _ = grants.merge(asked, asked, merged, 2, _view())
+    assert grant.changes == ("Read: 1 entity",)
 
 
 def test_not_granted_is_the_rest() -> None:
