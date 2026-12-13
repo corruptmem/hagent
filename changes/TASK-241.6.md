@@ -1,0 +1,1 @@
+- Machine default image version 7 has git, for the repositories of the agent in the machine. The image has no git credential and no remote configuration.

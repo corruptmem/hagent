@@ -72,6 +72,25 @@ echo machine > "$root/etc/hostname"
 printf 'IMAGE_ALIAS=%s\nIMAGE_VERSION=%s\nSNAPSHOT=%s\n' \
     "$IMAGE_ALIAS" "$IMAGE_VERSION" "$SNAPSHOT" > "$root/etc/hagent-image"
 
+# git, for the repositories of the agent (TASK-241.6). The app pushes a
+# repository to a remote, never the machine: so the image has no git
+# credential helper and no remote configuration. The check fails the build.
+if [ -s "$root/etc/gitconfig" ]; then
+    echo "the image has a system git configuration" >&2
+    exit 1
+fi
+chroot "$root" sh -ec '
+    git --version
+    dir=$(mktemp -d)
+    git -C "$dir" init -q -b main
+    echo check > "$dir/file"
+    git -C "$dir" add file
+    git -C "$dir" -c user.name=build -c user.email=build@example.invalid \
+        commit -q -m check
+    test "$(git -C "$dir" rev-list --count HEAD)" = 1
+    rm -r "$dir"
+'
+
 # The package lists of the build, for the record.
 chroot "$root" dpkg-query -W -f '${Package} ${Version}\n' > /out/packages.txt
 chroot "$root" "$venv/bin/pip" freeze --all --disable-pip-version-check \

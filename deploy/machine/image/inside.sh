@@ -19,7 +19,7 @@ apt-get -qq -o Acquire::Check-Valid-Until=false update
 apt-get -qq install -y --no-install-recommends mmdebstrap xz-utils >/dev/null
 
 # Packages on top of minbase (Essential and Priority required).
-packages=systemd-sysv,dbus,ca-certificates,curl,python3,python3-venv,procps,iproute2,less,jq,tzdata
+packages=systemd-sysv,dbus,ca-certificates,curl,git,python3,python3-venv,procps,iproute2,less,jq,tzdata
 
 mmdebstrap --quiet --variant=minbase --mode=root --format=tar \
     --aptopt='Acquire::Check-Valid-Until "false"' \

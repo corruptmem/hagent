@@ -250,8 +250,11 @@ Reasons:
 `hagent-default` (setting `machine.image`).
 
 - Content: Debian 13 `minbase` with `systemd-sysv`, `dbus`,
-  `ca-certificates`, `curl`, `python3` (3.13), `python3-venv`, `procps`,
-  `iproute2`, `less`, `jq` and `tzdata`. uv is in `/usr/local/bin`.
+  `ca-certificates`, `curl`, `git`, `python3` (3.13), `python3-venv`,
+  `procps`, `iproute2`, `less`, `jq` and `tzdata`. uv is in `/usr/local/bin`.
+- git is for the repositories of the agent in the machine. The image has no
+  git credential and no remote configuration. The machine does not push: the
+  app pushes a registered repository (TASK-241.7). Image version 7 adds git.
   Unpacked size: 363 MiB.
 - `/usr/bin/hagent` is a symlink to `/opt/hagent/hagent`. `/opt/hagent`
   is an empty mount point. The disk device of the outer shell covers it,
