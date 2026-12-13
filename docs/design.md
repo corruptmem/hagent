@@ -1448,9 +1448,13 @@ control scope of the parent. `any` needs `any` in the parent. For `allow`:
   parent `allow`.
 - An exact name of a direct service passes when the parent `allow` names
   it or the parent has `any`. An exact name also permits a call with no
-  target or on another domain. This keeps the stored sub-agents of the old
-  model working: an empty old list of the parent permitted each direct
-  name of the child.
+  target or on another domain. This keeps most stored sub-agents of the
+  old model working: an empty old list of the parent permitted each
+  direct name of the child. One stored pair still fails: a parent at
+  `control` with a services list and outputs, and a child with outputs
+  and no list. The child converts to `any: true`, and the parent has
+  `any: false`. The router refuses each invocation of such a child with
+  `exceeds_parent`. TASK-248.2 handles this pair.
 - A name in the built-in allowlist of data-only services passes when the
   parent has the read path for it: a read or control target, and, with a
   control target, `services` that permit it.

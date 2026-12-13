@@ -919,18 +919,24 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
 **Implementation (TASK-210.4).**
 
 - Service calls go through the tool executor (`ha.call_service`) with the
-  origin `machine`. So a call of an agent with outputs and the level
-  `none` can still change its own outputs, as design section 8 permits.
-  Reads need the level `read`, `control` or `admin`.
+  origin `machine`. So the agent can call a service on a control target,
+  as design section 8 permits. Reads need a read or control target, or
+  `admin`.
 - `POST /ha/api/services/...` answers `[]`, or
   `{"changed_states": [], "service_response": ...}` with
   `return_response`. The channel does not collect the changed states.
   The REST body holds the target keys (`entity_id`, `device_id`,
   `area_id`, `floor_id`, `label_id`) and the service data together. The
   channel splits them before the scope check.
-- `GET /ha/api/services` lists a service when the services list of the
-  scope permits it, and the domain is a domain of the control scope or
-  of an output, or the service is response-only and on the read path.
+- `GET /ha/api/services` lists a service in one of two cases
+  (TASK-248.1):
+  - `services` permits it, and its domain is a domain of the control
+    scope (a domain, or the domain of a control entity).
+  - It can take the read path. That is, it is response-only and not
+    indirect, it is in the built-in data-only list or `allow` names it
+    exactly, and the agent has a read target. An agent with no control
+    target needs no more. An agent with a control target also needs
+    `services` to permit it.
 - `subscribe_entities` sends the first states as `a` (add), then each
   change of an entity in the scope as `a` with the full new state, or as
   `r` (remove). It sends no `c` (diff) messages. An optional

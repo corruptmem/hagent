@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-13 22:53'
+updated_date: '2026-12-13 22:57'
 labels:
   - security
 dependencies: []
@@ -66,4 +66,7 @@ Behaviour change 8 (F8): an old control agent with scope.entities and no outputs
 Deploy notes:
 - F5: after the first save in the new form, a rollback needs a restore of the database backup. The old app cannot load the new form, and the old monitor reads the new baseline format as a wrong set. It would then send a false scope-grew notification for each agent.
 - F10: the monitor takes a new baseline with no report at the first check after the upgrade. Growth while the app was stopped for the upgrade is never reported. This occurs once.
+
+Deploy note (F2, P4): before the release, check the live sub-agents for a parent at control with a services list and outputs, and a child with outputs and no services list. Such a child fails each invocation with exceeds_parent after the upgrade, until TASK-248.2.
+GET /ha/api/services follows read_service_permitted (F4). The docs in design-machine.md section 5.9 now say so. The F4 undo refusal points to /permissions, but the HA edits there are off until TASK-248.3. So today the operator cannot take back such a grant in the UI.
 <!-- SECTION:NOTES:END -->
