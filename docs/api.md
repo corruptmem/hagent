@@ -5407,6 +5407,133 @@ no rows of a deleted agent or of a removed output.
 
 Deleting an agent deletes its outputs and their write history.
 
+### Entities that the agent changed
+
+TASK-245. These routes list the HA entities that the agent changed with
+its service calls, or would change. The /outputs panel of a machine agent
+and the Outputs tab of a code agent show them in the card "Entities the
+agent changed".
+
+Terms:
+
+- **Change row**: a permitted row of the audit log of the agent that is an
+  HA action (see `view=actions` in "Audit log"): a call of
+  `ha.call_service` or `ha.admin_change` that is not a read. `output.set`
+  is not in the list: the outputs list shows the values of the outputs. A
+  denied call is not in the list. A row of status `dry_run` is in the list
+  only when it is a shadow write of a code agent in shadow mode. A test
+  invocation also gives `dry_run`: such a row is not in the list.
+- **Record write**: a value of the testing output of a code-agent runner
+  (design-machine 20.6). A repository with `testing = true` writes each
+  service call as one value of the output `<prefix><testing_output>`, and
+  does not send it to HA. The app finds such an output by the attributes
+  of its newest write: `domain`, `service` and `seq`.
+- **Target**: what a call acts on, as one text:
+  - an entity ID, for example `light.hall`;
+  - `all` for the target `all`;
+  - `area:<id>`, `device:<id>`, `floor:<id>` or `label:<id>` for a target
+    of the admin path, which keeps the target as given;
+  - `service:<domain>.<service>` for a call with no target;
+  - `command:<type>` for an admin command with no `entity_id`.
+
+  The scope check writes the resolved entity IDs into the target of each
+  call that is not on the admin path. So a call to an area shows its
+  entities. A call with no target and an `entity_id` in its data shows
+  that entity.
+- **Would change**: a call that reached no HA entity: a record write, or a
+  shadow write.
+
+`GET api/agents/{id}/outputs/changed?days=&limit=&offset=` returns the
+targets of the calls of the agent in the last `days` days, newest first:
+
+```json
+{"items": [{"target": "light.hall", "kind": "entity",
+            "entity_id": "light.hall", "source": "audit",
+            "last_service": "light.turn_on", "last_at": "...",
+            "last_status": "ok", "last_error": null,
+            "would_change": false, "count": 3, "would_change_count": 0}],
+ "total": 1, "next_offset": null, "since": "...", "days": 7,
+ "truncated": false, "skipped": 0}
+```
+
+- One item for each target and source. `source` is `audit` (change rows)
+  or `testing` (record writes). A call to two entities counts for each.
+- `kind` is `entity`, `all`, `area`, `device`, `floor`, `label`, `service`
+  or `command`. `entity_id` is the entity ID for the kind `entity`, else
+  `null`.
+- `last_status` is the status of the newest call: `ok`, `error`,
+  `pending` (the call has not finished), `dry_run` (a shadow write) or
+  `recorded` (a record write). `last_error` is its error text, or `null`.
+- `would_change` is `true` when the newest call reached no HA entity.
+  `count` counts the calls in the window. `would_change_count` counts the
+  would-change calls among them.
+- The route returns no state and no name. The UI reads them from the HA
+  catalogue (`GET api/ha/catalog`).
+- `days` is 1 to 90 (default 7). `limit` is 1 to 500 (default 100; a
+  larger value counts as 500). `offset` is 0 or more. `next_offset` is the
+  `offset` of the next page, or `null`.
+- The app reads at most 20000 change rows and 20000 record writes of each
+  record output in the window, newest first. Past that bound,
+  `truncated` is `true`.
+- `last_at` of a record write is the attribute `at` of the value when it
+  is an ISO time that is not after the write time, in UTC. Else it is the
+  write time. The window and the order use this time.
+- `skipped` counts the values of a record output that have another shape,
+  and the targets over 255 characters. The list leaves them out: the
+  history route refuses such a target.
+- `last_error` passes the redaction of the audit view (see "Audit log").
+
+Errors: `bad_request` (400) for a bad parameter, `agent_not_found` (404).
+
+`GET api/agents/{id}/outputs/changed/calls?target=&source=&before=&limit=`
+returns the calls of the agent to one target, newest first. `target` is a
+target of the list, 1 to 255 characters. It is a query parameter because
+a target can hold `/` (an admin command type):
+
+```json
+{"items": [{"id": 41, "source": "audit", "at": "...",
+            "service": "light.turn_on", "summary": "brightness 40",
+            "status": "ok", "would_change": false, "error": null,
+            "context_id": "<HA context ID>", "invocation_id": "<32 hex>",
+            "origin": "machine", "targets": ["light.hall"],
+            "truncated": false}],
+ "next_before": 17}
+```
+
+- `source` is `audit` (the default) or `testing`. `before` is a row ID of
+  that source: only older calls. `next_before` is the `before` of the next
+  page, or `null` on the last page. `limit` is 1 to 500 (default 100).
+- `summary` is a short text of the service data, at most 160 characters,
+  without `entity_id`. It also leaves out each key that names a secret:
+  a key with the part `code`, `pin`, `password`, `passwd`, `passcode`,
+  `passphrase`, `token`, `secret`, `key`, `apikey`, `auth` or
+  `credential(s)`. A part is a piece of the key between two characters
+  that are not a letter or a digit, so `access_token` has the part
+  `token`. A nested value shows as `…`. `summary` and `error` pass the
+  redaction of the audit view. A record write whose
+  data the runner cut shows `data too long; the runner cut it`, never the
+  cut JSON text.
+- `context_id` is the HA context ID of the call, or `null`. `origin` is
+  `machine`, `code` or `null`. `invocation_id` is `null` when the call had
+  no invocation.
+- `truncated` is `true` for a record write whose target or data the
+  runner cut. The target then comes from the state of the value.
+- The order of the audit source is the call time, then the row ID: the
+  order of the index `tool_audit_ha_change`. `before` is the row ID of
+  the last call of the page before.
+- The app reads at most 20000 change rows for one page. When it stops at
+  that bound, `next_before` names the last row that it read, and the page
+  can be short or empty. The UI then still offers the older calls.
+- `output_writes` keeps at most 2000 rows for each output, so the history
+  of record writes has at most 2000 calls for each record output.
+- An unknown target gives an empty list.
+
+Errors: `bad_request` (400) for a bad parameter or a missing `target`,
+`agent_not_found` (404).
+
+The index `tool_audit_ha_change` holds the change rows of each agent, so
+the list does not read the read rows of a machine agent or a code agent.
+
 ## Workspaces
 
 Each agent has one analysis workspace (design section 13.5).

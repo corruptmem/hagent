@@ -1,15 +1,24 @@
 /**
- * The /outputs panel (TASK-210.28): the HA devices of the agent with their
- * entities, then the entities without a device of their own. Each row has
- * the name, the entity ID, the state and its time. A press on a managed
- * output opens its write history.
+ * The /outputs panel (TASK-210.28, TASK-245): one section for each HA
+ * device of the agent, then the section "Entities without a device", then
+ * the section "Entities the agent changed". Each section is collapsed at
+ * first: its header shows the name and the count of entities. Each row has
+ * the name, the entity ID, the state and its time.
+ *
+ * A press on a row opens its history directly below the row; a second
+ * press or Close closes it. One row is open at a time.
+ *
+ * - A managed output: the chart for a numeric value, else a timeline of
+ *   the last 10 changes.
+ * - An entity of the definition field `outputs`: the calls of the agent to
+ *   it.
  *
  * The managed outputs come from `GET api/agents/{id}/outputs`. The HA
  * entities of the definition field `outputs` are entities that the agent
  * may write but does not own. Their state comes from the HA catalogue.
  */
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { haCatalogQuery } from "../../../api/machinePermissions";
 import { outputStatesQuery, type OutputState } from "../../../api/outputs";
 import { agentQuery } from "../../../api/queries";
@@ -17,8 +26,12 @@ import { formatDate } from "../../../components/dateTime";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
+import { ChangedEntities } from "../../../screens/outputs/ChangedEntities";
 import { groupByDevice, valueText } from "../../../screens/outputs/format";
-import { OutputHistory } from "../../../screens/outputs/OutputHistory";
+import {
+  ChangedHistory,
+  InlineOutputHistory,
+} from "../../../screens/outputs/InlineHistory";
 import type { PanelProps } from "./registry";
 
 export default function OutputsPanel({ agentId }: PanelProps) {
@@ -29,6 +42,8 @@ export default function OutputsPanel({ agentId }: PanelProps) {
     ...haCatalogQuery(),
     enabled: entities.length > 0,
   });
+  // The open row: `output:<key>`, `entity:<entity ID>` or a key of
+  // ChangedEntities.
   const [selected, setSelected] = useState<string | null>(null);
   if (!outputs.data)
     return outputs.error ? <ErrorMessage error={outputs.error} /> : <Loading />;
@@ -37,89 +52,146 @@ export default function OutputsPanel({ agentId }: PanelProps) {
   const groups = groupByDevice(items, devices);
   const loose = groups.find((g) => g.device === null)?.items ?? [];
   const states = new Map(catalog.data?.entities.map((e) => [e.entity_id, e]));
-  const open = items.find((o) => o.key === selected) ?? null;
-  if (!items.length && !entities.length && !devices.length)
-    return (
-      <EmptyState>The agent has no entities in Home Assistant.</EmptyState>
-    );
+  const toggle = (key: string) => {
+    setSelected((current) => (current === key ? null : key));
+  };
+  const close = () => {
+    setSelected(null);
+  };
+  const outputRow = (o: OutputState) => (
+    <OutputRow
+      key={o.key}
+      output={o}
+      open={selected === `output:${o.key}`}
+      onToggle={() => {
+        toggle(`output:${o.key}`);
+      }}
+    >
+      <InlineOutputHistory agentId={agentId} output={o} onClose={close} />
+    </OutputRow>
+  );
+  const looseCount = loose.length + entities.length;
   return (
     <div className="machine-outputs">
+      {!items.length && !entities.length && !devices.length ? (
+        <EmptyState>The agent has no entities in Home Assistant.</EmptyState>
+      ) : null}
       {groups.map((g) =>
         g.device === null ? null : (
-          <section
+          <Section
             key={g.device.key}
-            className="machine-output-device"
-            aria-label={g.device.name}
+            name={g.device.name}
+            sub={deviceLine(g.device.spec.suggested_area, g.items.length)}
+            icon
           >
-            <header>
-              <span className="machine-output-device-icon" aria-hidden="true">
-                <Icon name="monitor" size={15} />
-              </span>
-              <span>
-                <span className="machine-output-device-name">
-                  {nameText(g.device.name, 120)}
-                </span>
-                <span className="machine-output-device-sub">
-                  {deviceLine(g.device.spec.suggested_area, g.items.length)}
-                </span>
-              </span>
-            </header>
-            <ul>
-              {g.items.map((o) => (
-                <OutputRow key={o.key} output={o} onOpen={setSelected} />
-              ))}
+            <ul aria-label={`Entities of ${g.device.name}`}>
+              {g.items.map(outputRow)}
             </ul>
-          </section>
+          </Section>
         ),
       )}
-      {loose.length || entities.length ? (
-        <ul
-          className="machine-output-loose"
-          aria-label="Entities without a device"
-        >
-          {loose.map((o) => (
-            <OutputRow key={o.key} output={o} onOpen={setSelected} />
-          ))}
-          {entities.map((id) => {
-            const found = states.get(id);
-            return (
-              <li key={id} className="machine-output-row">
-                <span className="machine-output-text">
-                  <span className="machine-output-name">
-                    {nameText(found?.name ?? id, 120)}
-                  </span>
-                  <code>{id}</code>
-                </span>
-                <span className="machine-output-state">
-                  <span className="machine-output-value">
-                    {found?.state == null
-                      ? "unknown"
-                      : nameText(found.state, 60)}
-                  </span>
-                </span>
-              </li>
-            );
-          })}
-        </ul>
+      {looseCount ? (
+        <Section name="Entities without a device" sub={countLine(looseCount)}>
+          <ul
+            className="machine-output-loose"
+            aria-label="Entities without a device"
+          >
+            {loose.map(outputRow)}
+            {entities.map((id) => {
+              const found = states.get(id);
+              const key = `entity:${id}`;
+              const open = selected === key;
+              const name = found?.name ?? id;
+              return (
+                <li key={id} className="machine-output-row">
+                  <button
+                    type="button"
+                    className="machine-output-open"
+                    aria-expanded={open}
+                    aria-label={`${name}: ${open ? "hide" : "show"} the history`}
+                    onClick={() => {
+                      toggle(key);
+                    }}
+                  >
+                    <span className="machine-output-text">
+                      <span className="machine-output-name">
+                        {nameText(name, 120)}
+                      </span>
+                      <code>{id}</code>
+                    </span>
+                    <span className="machine-output-state">
+                      <span className="machine-output-value">
+                        {found?.state == null
+                          ? "unknown"
+                          : nameText(found.state, 60)}
+                      </span>
+                    </span>
+                  </button>
+                  {open ? (
+                    <ChangedHistory
+                      agentId={agentId}
+                      target={id}
+                      source="audit"
+                      title={name}
+                      onClose={close}
+                    />
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
       ) : null}
+      <ChangedEntities
+        agentId={agentId}
+        selected={selected}
+        onSelect={setSelected}
+      />
       <ErrorMessage error={catalog.error} />
-      {open ? (
-        <OutputHistory
-          key={open.key}
-          agentId={agentId}
-          output={open}
-          onClose={() => {
-            setSelected(null);
-          }}
-        />
-      ) : null}
     </div>
   );
 }
 
+/** A section that is collapsed at first (native details and summary). */
+function Section({
+  name,
+  sub,
+  icon = false,
+  children,
+}: {
+  name: string;
+  sub: string;
+  icon?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section className="machine-output-section" aria-label={name}>
+      <details>
+        <summary>
+          {icon ? (
+            <span className="machine-output-device-icon" aria-hidden="true">
+              <Icon name="monitor" size={15} />
+            </span>
+          ) : null}
+          <span>
+            <span className="machine-output-section-name">
+              {nameText(name, 120)}
+            </span>
+            <span className="machine-output-device-sub">{sub}</span>
+          </span>
+        </summary>
+        {children}
+      </details>
+    </section>
+  );
+}
+
+function countLine(count: number): string {
+  return `${String(count)} ${count === 1 ? "entity" : "entities"}`;
+}
+
 function deviceLine(area: string | undefined, count: number): string {
-  const entities = `${String(count)} ${count === 1 ? "entity" : "entities"}`;
-  return ["Device", area ? nameText(area, 60) : null, entities]
+  return ["Device", area ? nameText(area, 60) : null, countLine(count)]
     .filter(Boolean)
     .join(" · ");
 }
@@ -133,10 +205,14 @@ function timeText(at: string, now = Date.now()): string {
 
 function OutputRow({
   output,
-  onOpen,
+  open,
+  onToggle,
+  children,
 }: {
   output: OutputState;
-  onOpen: (key: string) => void;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
 }) {
   const at = output.changed_at ?? output.last?.written_at ?? null;
   const value = output.last ? output.last.value : output.value;
@@ -145,10 +221,9 @@ function OutputRow({
       <button
         type="button"
         className="machine-output-open"
-        aria-label={`${output.name}: show the history`}
-        onClick={() => {
-          onOpen(output.key);
-        }}
+        aria-expanded={open}
+        aria-label={`${output.name}: ${open ? "hide" : "show"} the history`}
+        onClick={onToggle}
       >
         <span className="machine-output-text">
           <span className="machine-output-name">
@@ -165,6 +240,7 @@ function OutputRow({
           ) : null}
         </span>
       </button>
+      {open ? children : null}
     </li>
   );
 }

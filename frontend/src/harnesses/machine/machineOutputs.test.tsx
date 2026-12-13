@@ -1,0 +1,511 @@
+/**
+ * TASK-245: the /outputs panel of a machine agent.
+ *
+ * - Each section is collapsed at first: the devices, the entities without
+ *   a device and the entities that the agent changed.
+ * - A press on a row opens its history directly below the row. A second
+ *   press or Close closes it. One row is open at a time.
+ * - A numeric output shows the chart only. Another output shows a timeline
+ *   of its last 10 changes, not the full list of writes.
+ * - The section "Entities the agent changed" shows each target with its
+ *   current state from the HA catalogue, the last service and the result.
+ *   A call of the testing switch has the mark "would change". A press
+ *   opens the calls in pages, as short text, never JSON. The app reads
+ *   the list only while the section is open, and in pages. A bad time
+ *   shows as "unknown time". A history page that stops at the scan bound
+ *   with no call still offers the older calls.
+ */
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChangedCall, ChangedTarget } from "../../api/changedEntities";
+import type { OutputState, OutputWrite } from "../../api/outputs";
+import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
+import { renderApp } from "../../test/render";
+
+const BASE = `/api/agents/${AGENT_ID}`;
+const INV = "a".repeat(32);
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function write(id: number, value: OutputWrite["value"]): OutputWrite {
+  return {
+    id,
+    key: "k",
+    invocation_id: INV,
+    written_at: new Date(Date.now() - id * 60_000).toISOString(),
+    value,
+    shadow: false,
+    changed: true,
+  };
+}
+
+function output(
+  key: string,
+  value: string | number,
+  spec: Record<string, unknown> = {},
+): OutputState {
+  const last = write(1, value);
+  return {
+    id: key,
+    agent_id: AGENT_ID,
+    key,
+    name: `Name ${key}`,
+    platform: "sensor",
+    spec,
+    value,
+    value_at: last.written_at,
+    last_confirmed: last.written_at,
+    unique_id: key,
+    created_at: last.written_at,
+    updated_at: last.written_at,
+    required: false,
+    stale_after_seconds: null,
+    last_live: last,
+    last_shadow: null,
+    mode: "live",
+    last,
+    changed_at: last.written_at,
+    freshness: null,
+    entity_id: `sensor.watch_${key}`,
+  };
+}
+
+function target(change: Partial<ChangedTarget>): ChangedTarget {
+  return {
+    target: "light.hall",
+    kind: "entity",
+    entity_id: "light.hall",
+    source: "audit",
+    last_service: "light.turn_on",
+    last_at: new Date(Date.now() - 300_000).toISOString(),
+    last_status: "ok",
+    last_error: null,
+    would_change: false,
+    count: 3,
+    would_change_count: 0,
+    ...change,
+  };
+}
+
+function call(id: number, change: Partial<ChangedCall> = {}): ChangedCall {
+  return {
+    id,
+    source: "audit",
+    at: new Date(Date.now() - id * 60_000).toISOString(),
+    service: "light.turn_on",
+    summary: `brightness ${String(id)}`,
+    status: "ok",
+    would_change: false,
+    error: null,
+    context_id: `ctx-${String(id)}`,
+    invocation_id: INV,
+    origin: "machine",
+    targets: ["light.hall"],
+    truncated: false,
+    ...change,
+  };
+}
+
+const CHANGED = [
+  target({}),
+  target({
+    target: "climate.lounge",
+    entity_id: "climate.lounge",
+    source: "testing",
+    last_service: "climate.set_temperature",
+    last_status: "recorded",
+    would_change: true,
+    would_change_count: 2,
+  }),
+  target({
+    target: "area:kitchen",
+    kind: "area",
+    entity_id: null,
+    last_status: "error",
+  }),
+];
+
+const CATALOG = {
+  stale: false,
+  entities: [
+    {
+      entity_id: "light.hall",
+      name: "Hall light",
+      domain: "light",
+      state: "on",
+      device_id: null,
+      area_id: null,
+      labels: [],
+      disabled: false,
+    },
+  ],
+  devices: [],
+  areas: [],
+  floors: [],
+  labels: [],
+  domains: ["light"],
+  services: [],
+};
+
+type Reply = { status: number; body: unknown } | undefined;
+
+function app(
+  extra: (path: string, search: URLSearchParams) => Reply = () => undefined,
+) {
+  const agent = makeAgent();
+  const machine = {
+    ...agent,
+    definition: {
+      ...agent.definition,
+      kind: "machine",
+      machine: { notify_critical: false },
+      outputs: ["switch.pump"],
+    },
+  };
+  const outputs = {
+    items: [
+      output("flow", 21.5, { unit: "°C", state_class: "measurement" }),
+      output("mode", "heat"),
+      output("state", "idle"),
+    ],
+    devices: [],
+  };
+  const modeWrites = Array.from({ length: 14 }, (_, i) =>
+    write(i + 1, `mode ${String(i + 1)}`),
+  );
+  return fakeApi((c) => {
+    const [path = "", query = ""] = c.path.split("?");
+    const search = new URLSearchParams(query);
+    if (c.method !== "GET") return { status: 200, body: {} };
+    const own = extra(path, search);
+    if (own) return own;
+    const bodies: Record<string, unknown> = {
+      [BASE]: machine,
+      [`${BASE}/machine/chat`]: {
+        agent_id: AGENT_ID,
+        next_cursor: null,
+        entries: [],
+      },
+      [`${BASE}/machine/requests`]: { requests: [] },
+      [`${BASE}/machine/problems`]: { problems: [], waiting: 0 },
+      [`${BASE}/machine/options`]: { options: [], version: 0 },
+      [`${BASE}/pins`]: { agent_id: AGENT_ID, pins: [] },
+      [`${BASE}/outputs`]: outputs,
+      [`${BASE}/outputs/flow/history`]: {
+        items: [write(1, 21.5), write(2, 20)],
+        next_before: null,
+      },
+      [`${BASE}/outputs/mode/history`]: {
+        items: modeWrites,
+        next_before: null,
+      },
+      // An output that the code confirms: no change in its newest writes.
+      [`${BASE}/outputs/state/history`]: {
+        items: Array.from({ length: 100 }, (_, i) => ({
+          ...write(i + 1, "idle"),
+          changed: false,
+        })),
+        next_before: 1,
+      },
+      [`${BASE}/outputs/changed`]: {
+        items: CHANGED,
+        total: 3,
+        next_offset: null,
+        since: "2026-12-06T10:00:00+00:00",
+        days: 7,
+        truncated: false,
+        skipped: 0,
+      },
+      "/api/ha/catalog": CATALOG,
+    };
+    const target = search.get("target");
+    if (path === `${BASE}/outputs/changed/calls` && target === "light.hall") {
+      const before = search.get("before");
+      expect(search.get("source")).toBe("audit");
+      return {
+        status: 200,
+        body:
+          before === null
+            ? {
+                items: [
+                  call(1),
+                  call(2, { status: "error", error: "HA said no" }),
+                ],
+                next_before: 2,
+              }
+            : { items: [call(3)], next_before: null },
+      };
+    }
+    if (
+      path === `${BASE}/outputs/changed/calls` &&
+      target === "climate.lounge"
+    ) {
+      expect(search.get("source")).toBe("testing");
+      return {
+        status: 200,
+        body: {
+          items: [
+            call(1, {
+              source: "testing",
+              service: "climate.set_temperature",
+              summary: "temperature 21",
+              status: "recorded",
+              would_change: true,
+              context_id: null,
+            }),
+          ],
+          next_before: null,
+        },
+      };
+    }
+    if (path === `${BASE}/outputs/changed/calls` && target === "switch.pump")
+      return { status: 200, body: { items: [], next_before: null } };
+    const body = bodies[path];
+    return body === undefined ? undefined : { status: 200, body };
+  });
+}
+
+const openPanel = async () => {
+  renderApp(`/agents/${AGENT_ID}/chat?view=outputs`);
+  return within(await screen.findByRole("dialog", { name: "Outputs" }));
+};
+
+async function expand(name: string) {
+  const section = within(await screen.findByRole("region", { name }));
+  await userEvent.click(
+    section.getByText(name, { selector: ".machine-output-section-name" }),
+  );
+  return section;
+}
+
+describe("/outputs sections (TASK-245)", () => {
+  it("collapses each section at first", async () => {
+    app();
+    const panel = await openPanel();
+    const loose = within(
+      await panel.findByRole("region", { name: "Entities without a device" }),
+    );
+    expect(loose.getByText("4 entities")).toBeVisible();
+    expect(loose.getByText("sensor.watch_flow")).not.toBeVisible();
+    const changed = within(
+      panel.getByRole("region", { name: "Entities the agent changed" }),
+    );
+    // The app reads the list only while the section is open.
+    expect(changed.queryByText("light.hall")).toBeNull();
+    expect(changed.queryByText("3 entities in 7 days")).toBeNull();
+    await expand("Entities the agent changed");
+    expect(await changed.findByText("3 entities in 7 days")).toBeVisible();
+    expect(changed.getByText("light.hall")).toBeVisible();
+    const details = document.querySelectorAll(".machine-outputs details");
+    expect(details).toHaveLength(2);
+    expect(details[0]).not.toHaveAttribute("open");
+  });
+
+  it("opens the history of a row inline, one at a time", async () => {
+    app();
+    const panel = await openPanel();
+    const loose = await expand("Entities without a device");
+    const flow = loose.getByRole("button", {
+      name: "Name flow: show the history",
+    });
+    await userEvent.click(flow);
+    const flowRow = flow.closest("li");
+    expect(flowRow).not.toBeNull();
+    // Directly below the row: inside its list item.
+    const history = within(
+      await within(flowRow as HTMLElement).findByRole("region", {
+        name: "History of Name flow",
+      }),
+    );
+    // A numeric output: the chart only, no list of writes.
+    expect(await history.findByRole("img")).toBeVisible();
+    expect(history.queryByRole("list")).toBeNull();
+    expect(flow).toHaveAttribute("aria-expanded", "true");
+
+    // Another row closes the first.
+    await userEvent.click(
+      loose.getByRole("button", { name: "Name mode: show the history" }),
+    );
+    expect(
+      panel.queryByRole("region", { name: "History of Name flow" }),
+    ).toBeNull();
+    const mode = within(
+      await panel.findByRole("region", { name: "History of Name mode" }),
+    );
+    // Not numeric: a timeline of the last 10 changes.
+    const timeline = within(
+      await mode.findByRole("list", { name: "Last changes" }),
+    );
+    expect(timeline.getAllByRole("listitem")).toHaveLength(10);
+    expect(timeline.getByText("mode 1")).toBeVisible();
+    expect(timeline.queryByText("mode 11")).toBeNull();
+    expect(mode.queryByRole("img")).toBeNull();
+
+    // A second press closes it.
+    await userEvent.click(
+      loose.getByRole("button", { name: "Name mode: hide the history" }),
+    );
+    expect(
+      panel.queryByRole("region", { name: "History of Name mode" }),
+    ).toBeNull();
+
+    // Only confirmations: a note, not an empty list.
+    await userEvent.click(
+      loose.getByRole("button", { name: "Name state: show the history" }),
+    );
+    const state = within(
+      await panel.findByRole("region", { name: "History of Name state" }),
+    );
+    expect(
+      await state.findByText(
+        "No change in the last 100 writes. The agent confirmed the value idle.",
+      ),
+    ).toBeVisible();
+    expect(state.queryByRole("list")).toBeNull();
+
+    // Close closes it too. An entity of the definition outputs shows the
+    // calls of the agent.
+    await userEvent.click(
+      loose.getByRole("button", { name: "switch.pump: show the history" }),
+    );
+    const pump = within(
+      await panel.findByRole("region", { name: "History of switch.pump" }),
+    );
+    expect(await pump.findByText("No calls of the agent.")).toBeVisible();
+    await userEvent.click(pump.getByRole("button", { name: "Close" }));
+    expect(
+      panel.queryByRole("region", { name: "History of switch.pump" }),
+    ).toBeNull();
+  });
+
+  it("lists the entities that the agent changed, with their calls", async () => {
+    app();
+    await openPanel();
+    const changed = await expand("Entities the agent changed");
+    const rows = within(
+      changed.getByRole("list", { name: "Entities the agent changed" }),
+    ).getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    const hall = within(rows[0] as HTMLElement);
+    expect(await hall.findByText("Hall light")).toBeVisible();
+    expect(hall.getByText("on")).toBeVisible();
+    expect(hall.getByText("done")).toBeVisible();
+    expect(hall.getByText(/light\.turn_on/)).toBeVisible();
+    const lounge = within(rows[1] as HTMLElement);
+    expect(lounge.getByText("would change")).toBeVisible();
+    expect(lounge.getByText(/climate\.set_temperature/)).toBeVisible();
+    const kitchen = within(rows[2] as HTMLElement);
+    expect(kitchen.getByText("Area kitchen")).toBeVisible();
+    expect(kitchen.getByText("failed")).toBeVisible();
+
+    await userEvent.click(
+      hall.getByRole("button", { name: "Hall light: show the calls" }),
+    );
+    const history = within(
+      await hall.findByRole("region", { name: "History of Hall light" }),
+    );
+    const calls = within(await history.findByRole("list", { name: "Calls" }));
+    expect(calls.getAllByRole("listitem")).toHaveLength(2);
+    expect(calls.getByText(/brightness 1/)).toBeVisible();
+    expect(calls.getByText("ctx-1")).toBeVisible();
+    expect(calls.getByText("HA said no")).toBeVisible();
+    expect(calls.getAllByRole("link")[0]).toHaveAttribute(
+      "href",
+      expect.stringContaining(INV),
+    );
+    expect(history.queryByText(/[{}]/)).toBeNull();
+    await userEvent.click(
+      history.getByRole("button", { name: "Load older calls" }),
+    );
+    expect(await calls.findByText(/brightness 3/)).toBeVisible();
+    expect(
+      history.queryByRole("button", { name: "Load older calls" }),
+    ).toBeNull();
+
+    // A call of the testing switch.
+    await userEvent.click(
+      lounge.getByRole("button", { name: "climate.lounge: show the calls" }),
+    );
+    const record = within(
+      await lounge.findByRole("region", { name: "History of climate.lounge" }),
+    );
+    expect(await record.findByText(/temperature 21/)).toBeVisible();
+    expect(
+      within(record.getByRole("list", { name: "Calls" })).getByText(
+        "would change",
+      ),
+    ).toBeVisible();
+  });
+
+  it("shows a bad time as text and pages the list", async () => {
+    let lists = 0;
+    app((path, search) => {
+      if (path === `${BASE}/outputs/changed`) {
+        lists += 1;
+        const offset = search.get("offset");
+        expect(search.get("limit")).toBe("500");
+        const items =
+          offset === "0"
+            ? [target({ last_at: "x" })]
+            : [target({ target: "light.desk", entity_id: "light.desk" })];
+        return {
+          status: 200,
+          body: {
+            items,
+            total: 2,
+            next_offset: offset === "0" ? 1 : null,
+            since: "2026-12-06T10:00:00+00:00",
+            days: 7,
+            truncated: false,
+            skipped: 0,
+          },
+        };
+      }
+      if (path === `${BASE}/outputs/changed/calls`) {
+        // The first page stops at the scan bound with no call.
+        const body =
+          search.get("before") === null
+            ? { items: [], next_before: 50 }
+            : { items: [call(7, { at: "not a time" })], next_before: null };
+        return { status: 200, body };
+      }
+      return undefined;
+    });
+    await openPanel();
+    expect(lists).toBe(0);
+    const changed = await expand("Entities the agent changed");
+    expect(await changed.findByText(/unknown time/)).toBeVisible();
+    expect(changed.getByText("1 of 2")).toBeVisible();
+    await userEvent.click(
+      changed.getByRole("button", { name: "Show more entities" }),
+    );
+    expect(
+      await changed.findByRole("button", {
+        name: "light.desk: show the calls",
+      }),
+    ).toBeVisible();
+    expect(
+      changed.queryByRole("button", { name: "Show more entities" }),
+    ).toBeNull();
+
+    await userEvent.click(
+      changed.getByRole("button", { name: "Hall light: show the calls" }),
+    );
+    const history = within(
+      await changed.findByRole("region", { name: "History of Hall light" }),
+    );
+    expect(
+      await history.findByText(
+        "No calls in the newest rows that the app read.",
+      ),
+    ).toBeVisible();
+    await userEvent.click(
+      history.getByRole("button", { name: "Load older calls" }),
+    );
+    expect(await history.findByText(/brightness 7/)).toBeVisible();
+    expect(history.getByText("unknown time")).toBeVisible();
+  });
+});
