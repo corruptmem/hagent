@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-13 23:17'
+updated_date: '2026-12-13 23:23'
 labels:
   - frontend
 dependencies: []
@@ -42,4 +42,6 @@ Built on branch ha-ui (deb6fcc9, a6006351, dda1fb41). Not merged.
 - RequestCard: built against the shape of the TASK-248.2 working tree (not yet committed there): ha = {read, control, services {any, allow}}, no level; grant = {base_version, read_add, control_add, services_add, services_any {from, to}, changes}. The card shows grant.changes. Any service is its own part. A stored request with level and a services list still renders.
 - Checks: npm run check passes (91 files, 1107 tests). Structure tests pass (43).
 - Open: changes/TASK-248.md still says the HA edits are off until TASK-248.3. Drop that bullet at the merge.
+
+Follow-up 886429d1: the card shows only the parts when the grant has no change lines (an app before TASK-248.2), so it does not crash. npm run check: 91 files, 1108 tests. Report: briefs/build-248.3-report.md.
 <!-- SECTION:NOTES:END -->
