@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-13 16:47'
-updated_date: '2026-12-13 19:24'
+updated_date: '2026-12-13 19:45'
 labels:
   - machine
   - code-first
@@ -68,4 +68,6 @@ Design changes from the brief, and why:
 Tests: test_machine_mirror (20), test_machine_repos (22), test_machine_repos_component (1), test_github_app (+1), runner test_runner (+9), frontend machineRepos.test.tsx (5). The touched tests plus the structure tests gave 763 passed and 1 skipped. npm run check passed (1095). Ruff and strict mypy passed.
 
 Known gaps: only main is pushed. A .git file, SHA-256 and reftable are refused. Nothing repacks the mirror. The pusher log says 'code agent' for a mirror. A remote save takes a machine version, as each definition change does. No test runs SFTP against a real machine.
+
+Review fix (commit 5e593e2b). C1: a nudge waits for the sync lock and never spins. A nudge before the sync starts joins that sync. A nudge during the sync gives one more sync. H1: the listing of objects/ reads the entries as they come. Each name counts against the file limit, also a name that is no object. M1: the poll only nudges. Each sync is a task of its own. At most 1 sync of one agent and 2 syncs of all agents run at a time. The push maintenance has its own timer. M2: SftpClient.close and Reader.close close each file and directory handle in a finally, with a limit of 5 s. L1: forget cancels the syncs and pushes of the agent and deletes its folder under its sync and ref locks. A sweep at start deletes folders with no registration. L2: all quarantines and mirrors of one agent have a bound of 8 GiB. L3: the channel view gives the error code and a fixed text only. N1: docs list busy and the cases that keep the quarantine; the dead check is gone. N2: the fetch stays in GIT_WRITES, because the HA hot backup copies machine-repos/ (it is not in backup_exclude). Section 21.8 states the reason. The pusher log lines say repository for a mirror. Tests: 151 passed (mirror, repos, repos component, browse, api doc); earlier run with push, structure and backup tests: 374 passed.
 <!-- SECTION:NOTES:END -->
