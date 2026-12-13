@@ -339,6 +339,32 @@ async def test_an_undo_of_a_denial_fails_when_the_agent_asked_again(
     assert again["id"] in body["error"]["message"]
 
 
+async def test_an_undo_of_a_denial_sees_an_old_open_twin(env: Env) -> None:
+    """Review L2: the open twin is in the old form (``level`` and a list).
+    The undo of the denial still sees it and does not open a second card."""
+    agent = await env.agent(KITCHEN)
+    hall = {"entities": ["light.hall"]}
+    found = await env.ask(agent, control=hall, services=["light.turn_on"])
+    assert (await env.decide(agent, found, "deny"))[0] == 200
+    again = await env.ask(agent, control=hall, services=["light.turn_on"])
+    old = {
+        "level": "control",
+        "read": {"entities": [], "domains": []},
+        "control": {"entities": ["light.hall"], "domains": []},
+        "services": ["light.turn_on"],
+    }
+    await env.h.db.run(
+        lambda c: c.execute(
+            "UPDATE machine_requests SET ha = ? WHERE id = ?",
+            (json.dumps(old), again["id"].removeprefix("req-")),
+        ).connection.commit()
+    )
+    status, body = await _undo(env, agent, found)
+    assert (status, body["error"]["code"]) == (409, "conflict")
+    assert again["id"] in body["error"]["message"]
+    assert await _open_pins(env) == 1
+
+
 async def test_an_undo_of_a_grant_after_the_expiry_revokes_it(env: Env) -> None:
     """The scope goes back also after the expiry. The request cannot open
     again, so its state is ``revoked``."""
@@ -474,3 +500,85 @@ async def test_an_undo_keeps_the_access_of_a_later_grant(env: Env) -> None:
         }
     ]
     assert await env.turn_on(agent, "light.lounge") == 200
+
+
+async def test_an_undo_of_an_old_level_rise_moves_control_back(env: Env) -> None:
+    """Review M2: a grant of the old model raised the level of a read agent
+    to control. V-1 and V are stored in the old form. The undo moves the
+    target back from ``control`` to ``read``, and a control call on it
+    never reaches HA (TASK-248.2)."""
+    agent = await env.agent(READ_LOCK)
+    found = await env.ask(
+        agent, control={"entities": ["lock.front"]}, services=["lock.unlock"]
+    )
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    # The old form of V-1, V and the decision: a level rise.
+    old = {
+        1: READ_LOCK,
+        2: {
+            "level": "control",
+            "scope": {"entities": ["lock.front"]},
+            "services": ["lock.unlock"],
+        },
+    }
+    granted = {
+        "level": "control",
+        "read": {"entities": ["lock.front"], "domains": []},
+        "control": {"entities": [], "domains": []},
+        "services": ["lock.unlock"],
+    }
+
+    def store(conn: Any) -> None:
+        for version, ha in old.items():
+            (row,) = conn.execute(
+                "SELECT definition FROM agent_versions WHERE agent_id = ?"
+                " AND version = ?",
+                (agent.id, version),
+            ).fetchall()
+            data = json.loads(row["definition"])
+            data["tools"]["ha"] = ha
+            conn.execute(
+                "UPDATE agent_versions SET definition = ? WHERE agent_id = ?"
+                " AND version = ?",
+                (json.dumps(data), agent.id, version),
+            )
+        (row,) = conn.execute(
+            "SELECT decision FROM machine_requests WHERE id = ?",
+            (found["id"].removeprefix("req-"),),
+        ).fetchall()
+        decision = json.loads(row["decision"])
+        decision["granted"] = granted
+        conn.execute(
+            "UPDATE machine_requests SET decision = ? WHERE id = ?",
+            (json.dumps(decision), found["id"].removeprefix("req-")),
+        )
+        conn.commit()
+
+    await env.h.db.run(store)
+    stored = await env.db(
+        "SELECT definition FROM agent_versions WHERE agent_id = ? AND version = 2",
+        agent.id,
+    )
+    assert json.loads(stored[0]["definition"])["tools"]["ha"]["level"] == "control"
+    # V gives the lock service on the moved target.
+    assert await env.service(agent, "lock.unlock", "lock.front") == 200
+
+    status, done = await _undo(env, agent, found)
+    assert status == 200, done
+    (undo,) = done["undos"]
+    assert undo["taken_back"] == [
+        "any service",
+        "lock.front (control back to read only)",
+        "lock.unlock",
+    ]
+    assert undo["kept"] == []
+    ha = (await env.current(agent)).definition.tools.ha
+    assert ha.control.empty
+    assert ha.read.entities == ("lock.front",)
+    assert ha.services.allow == ()
+    env.h.ha.commands.clear()
+    for name in ("lock.unlock", "lock.lock"):
+        assert await env.service(agent, name, "lock.front") == 403
+    assert env.ha_calls() == []
+    # The read access of V-1 stays.
+    assert (await env.call(agent, "GET", "/ha/api/states/lock.front"))[0] == 200

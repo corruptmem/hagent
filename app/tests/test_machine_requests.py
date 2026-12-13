@@ -339,6 +339,39 @@ async def test_the_same_request_counts_once(env: Env) -> None:
     assert len(env.notifier.notices) == 1
 
 
+async def test_an_old_open_request_counts_once(env: Env) -> None:
+    """Review L2: an open request of the old form and a new request for the
+    same parts are the same request."""
+    agent = await env.agent()
+    first = await env.ask(agent, read={"entities": ["light.hall"]})
+    old = {
+        "level": "read",
+        "read": {"entities": ["light.hall"], "domains": []},
+        "control": {"entities": [], "domains": []},
+        "services": [],
+    }
+    await env.h.db.run(
+        lambda c: c.execute(
+            "UPDATE machine_requests SET ha = ?", (json.dumps(old),)
+        ).connection.commit()
+    )
+    (row,) = await env.db("SELECT ha FROM machine_requests")
+    assert json.loads(row["ha"])["level"] == "read"
+    status, body = await env.call(
+        agent,
+        "POST",
+        "/requests",
+        {
+            "kind": "ha_scope",
+            "reason": REASON,
+            "ha": {"read": {"entities": ["light.hall"]}},
+        },
+    )
+    assert (status, body["id"]) == (200, first["id"])
+    assert len(await env.db("SELECT id FROM machine_requests")) == 1
+    assert len(env.notifier.notices) == 1
+
+
 async def test_the_limits_of_the_requests(env: Env) -> None:
     """AC 3: 10 open and 30 new in 24 hours. A refused request makes no
     card, no notice and no HA call. A retry of an open one still works."""

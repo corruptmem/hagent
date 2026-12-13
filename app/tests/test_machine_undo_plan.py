@@ -282,6 +282,57 @@ def test_an_old_level_rise_of_an_area_moves_back() -> None:
     assert (after.read.areas, after.control.areas) == (("kitchen",), ())
 
 
+def _all(ha: dict[str, Any]) -> AgentDefinition:
+    return AgentDefinition.from_json(json.dumps(definition(tools__ha=ha)))
+
+
+def test_an_old_level_rise_of_all_entities_moves_back() -> None:
+    """Review M2: V-1 reads all entities. The old rise gave control of all
+    entities with ``any``. The undo moves ``all`` back to ``read``, and the
+    result equals V-1."""
+    before = _all({"level": "read", "scope": {"all": True}})
+    grant = _all({"control": {"all": True}, "services": {"any": True, "allow": []}})
+    found = _plan(before, grant)
+    assert found.taken == ("all entities (control back to read only)",)
+    assert found.kept == ()
+    assert found.definition.tools.ha == before.tools.ha
+    _, control, _ = _access(found.definition)
+    assert control == frozenset()
+
+
+def test_an_old_level_rise_of_all_entities_keeps_control_for_the_read_path() -> None:
+    """Review M2, the kept case: V-1 reads all entities with ``any``. V
+    controls all entities with ``light.turn_on`` only. With no control
+    target, the read path would permit weather.get_forecasts, which V does
+    not. So the undo keeps ``control.all`` and ``any`` off, and takes back
+    only light.turn_on. The result is never wider than V."""
+    before = _all({"level": "read", "scope": {"all": True}})
+    grant = _all(
+        {"level": "control", "scope": {"all": True}, "services": ["light.turn_on"]}
+    )
+    found = _plan(before, grant)
+    assert found.taken == ("light.turn_on",)
+    reason = "it would permit weather.get_forecasts on weather.home"
+    assert found.kept == (
+        ("any service", f"the old value would break a rule: {reason}"),
+        (
+            "all entities (control back to read only)",
+            "without it the agent has no control target, so the read path "
+            f"has no services limit: {reason}",
+        ),
+    )
+    ha = found.definition.tools.ha
+    assert ha.control.all
+    assert not ha.read.all
+    assert (ha.services.any_, ha.services.allow) == (False, ())
+    read, control, calls = _access(found.definition)
+    v_read, v_control, v_calls = _access(grant)
+    assert read <= v_read
+    assert control <= v_control
+    assert calls <= v_calls
+    assert calls == frozenset()
+
+
 def test_a_moved_target_stays_for_a_later_grant() -> None:
     """A later grant names the moved entity: it keeps its control."""
     before = _def("read", ("lock.front",))
