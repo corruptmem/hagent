@@ -57,7 +57,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -339,7 +339,7 @@ class _Listing:
         self._limit = limit
         self.seen = 0
 
-    async def entries(self, path: bytes) -> AsyncIterator[tuple[bytes, Attrs]]:
+    async def entries(self, path: bytes) -> AsyncGenerator[tuple[bytes, Attrs]]:
         async with contextlib.aclosing(self._reader.entries(path)) as found:
             async for entry in found:
                 self.seen += 1
@@ -366,20 +366,25 @@ async def list_objects(
     # The folders to read after the top: a directory handle of the top
     # stays open only while the top is read.
     folders: list[bytes] = []
-    async for name, entry in listing.entries(objects):
-        if entry.is_dir and (_LOOSE_DIR.fullmatch(name) or name == b"pack"):
-            folders.append(name)
+    async with contextlib.aclosing(listing.entries(objects)) as top:
+        async for name, entry in top:
+            if entry.is_dir and (_LOOSE_DIR.fullmatch(name) or name == b"pack"):
+                folders.append(name)
     for name in folders:
         folder = _join(objects, name)
-        async for leaf, item in listing.entries(folder):
-            if not item.is_file:
-                continue
-            if name == b"pack":
-                if _PACK.fullmatch(leaf):
-                    found[f"pack/{leaf.decode()}"] = (_join(folder, leaf), item.size)
-            elif _LOOSE.fullmatch(leaf):
-                key = f"{name.decode()}/{leaf.decode()}"
-                found[key] = (_join(folder, leaf), item.size)
+        async with contextlib.aclosing(listing.entries(folder)) as leaves:
+            async for leaf, item in leaves:
+                if not item.is_file:
+                    continue
+                if name == b"pack":
+                    if _PACK.fullmatch(leaf):
+                        found[f"pack/{leaf.decode()}"] = (
+                            _join(folder, leaf),
+                            item.size,
+                        )
+                elif _LOOSE.fullmatch(leaf):
+                    key = f"{name.decode()}/{leaf.decode()}"
+                    found[key] = (_join(folder, leaf), item.size)
     return found
 
 

@@ -6316,8 +6316,9 @@ the app, so it goes only to the management view and the log.
 The table `machine_repos` keeps the registrations. The delete of an agent
 removes its rows. Then the app cancels the syncs and pushes of the agent,
 takes the sync lock and the ref lock of each of its repositories, and
-deletes its quarantines and mirrors. So no running sync writes the folder
-again. At start, the app deletes each folder of `machine-repos/` that has
+deletes its quarantines and mirrors. A file step that already runs in a
+thread can still end after the delete and write a file; the sweep at the
+next start removes it. At start, the app deletes each folder of `machine-repos/` that has
 no registration. The export of the app data (TASK-209.3) leaves out the
 folder `machine-repos/`: the machine holds the source.
 
@@ -6361,11 +6362,13 @@ of the quarantine), `gc.auto=0`, fsck on, and the memory limits and the
 process-group kill of the skill fetch (`GitFetcher`). The global and
 system configs are off.
 
-A mirror error (each code above, also `too_large`, `changed` and
-`git_failed`) deletes the quarantine. So the next sync starts clean. A
-fault of the read keeps the copied files, so the next sync goes on from
-them: `read_failed`, `no_access`, `timeout` (the sync limit or a read
-limit) and `busy` (too many reads of the machine run, section 18). The state of each mirror is in `mirror.json`:
+A mirror error in steps 3 to 7 (the listing, the copy, the index, the ref
+and the fetch, for example `too_large`, `changed` or `git_failed`) deletes
+the quarantine. So the next sync starts clean. A refusal of the checks in
+steps 1 and 2 changes nothing in the quarantine. A fault of the read keeps
+the copied files, so the next sync goes on from them: `read_failed`,
+`no_access`, `timeout` (the sync limit or a read limit) and `busy` (too
+many reads of the machine run, section 18). The state of each mirror is in `mirror.json`:
 the commit, the machine commit, `diverged`, the error and the retry time.
 A failure waits 60 s, then doubles the wait up to 1 hour.
 
