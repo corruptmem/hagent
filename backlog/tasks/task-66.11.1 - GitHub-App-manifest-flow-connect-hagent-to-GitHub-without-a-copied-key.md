@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 17:03'
-updated_date: '2026-12-13 17:54'
+updated_date: '2026-12-13 18:10'
 labels:
   - code-first
 dependencies: []
@@ -59,4 +59,14 @@ Deviation from AC2 (operator decision needed): GitHub does not document that the
 Not verified (no live run): HA keeps the query on the panel address until the frame loads; GitHub accepts http or LAN return addresses; the install URL form and setup_action. After an install, the first push waits for the next commit or the hourly pass.
 
 Correction: test_code_push.py has 57 tests (not 59).
+
+Review fixes (commit 15b968d9, review-66.11.1-report.md):
+- L1: component.created checks the code format before the GitHub call. A bad code gives 400 bad_code. docs/api.md now gives 400 invalid_code, 400 bad_code, 502 bad_key and 409 connection_changed.
+- L2, N2, N4: one asyncio.Lock (_write) covers the credential writes of created and installed, and disconnect. A counter (_epoch) goes up at each write and each disconnect. After the GitHub call, a return stores nothing when the counter changed (409 connection_changed). Tests: a disconnect during the install check, a disconnect during the conversion, two conversions at the same time.
+- L3: FlowStates.find and FlowStates.use. The install return uses up its state only after a successful installation check. Tests: 404, another App and an extra permission each leave the install step open.
+- L4: the token request sends permissions contents: write, and repositories: [name] when the remote of the agent is a GitHub URL (GitHubComponent.remote, bound to repos.remote in app.py). The app refuses a token answer with another permission or with no permissions field. One cached token for each narrowing. A repository outside the installation now fails at the token call (HTTP 422, push_secret_failed).
+- L6: design section 21 notes the limit of the in-memory token list after a restart.
+- N1: store.save syncs the temp file before the rename and the folder after it.
+- N3: the flow.py comment no longer states setup_action as fact.
+- Not changed: the UI still posts installation_id with no user action (L3 UI part). L3 makes that harmless.
 <!-- SECTION:NOTES:END -->

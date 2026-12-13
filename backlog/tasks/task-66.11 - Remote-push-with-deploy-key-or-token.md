@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-13 17:53'
+updated_date: '2026-12-13 18:10'
 labels:
   - code-first
 dependencies:
@@ -71,4 +71,6 @@ Batch 6 review (2026-12-09): the push machinery is merged and safe while no sour
 Operator decisions 2026-12-13 (design-code-first section 21 updated): GitHub only, HTTPS. Credential: a private GitHub App with one permission (repository contents read and write), no webhook, installed on the agent repositories only; the app mints a one-hour installation token for each push, user name x-access-token. Setup by the App manifest flow (new subtask), so the operator never copies a key. Store: App ID, private key and installation ID in the data folder, mode 0600, write-only (no route returns them), never in a sandbox, machine or repository; key and tokens join inspect_secrets. Remote settings (url, push, allow_public) in the definition and agent.toml [core] with a form control. Host keys: not applicable (HTTPS). Diverged remote: no force, no mirror; show the refused push. AC1 still needs new wording (the code_agents flag is gone).
 
 2026-12-13 TASK-66.11.1 built the sources (branch github-app): remote from the definition field remote (code agents, [core.remote], operator only), push secret = GitHub App installation token. Fixed the batch-6 review item 2: the public check now has three results and the first push fails closed with no result (real-git tests). Item 1 (SSH key in the export) stays open: SSH has no source. Open: AC1 still needs new wording (the code_agents flag is gone); AC3: the visibility warning is still only a log line and changed_at, no repair issue or UI warning.
+
+Review L5 of TASK-66.11.1 (commit 15b968d9): Git.ls_remote counts only an HTTP 401 answer as private ("could not read Username", "terminal prompts disabled", "returned error: 401"). A 403, a 404 and each other failure give no result, so the first push fails closed. Real-git tests cover 401, 403, 404 and a closed port. Design section 21 states the rule.
 <!-- SECTION:NOTES:END -->
