@@ -21,16 +21,18 @@ import {
 import type { Agent, AgentDefinition } from "../../../api/types";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
-import { Icon, Loading } from "../../../components/ui";
+import { Dialog, Icon, Loading } from "../../../components/ui";
 import { changeDefinition } from "../changeDefinition";
 import {
   AccessError,
+  addAll,
   addTarget,
   canRemove,
   canSwitch,
   haRows,
   needsRegistry,
   registryOf,
+  removalEffect,
   removeTarget,
   setAccess,
   sourceText,
@@ -195,7 +197,9 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
           until it is current.
         </p>
       ) : null}
-      {editable ? <AddTarget saving={saving} reg={reg} /> : null}
+      {editable ? (
+        <AddTarget saving={saving} reg={reg} hasAll={d.tools.ha.scope.all} />
+      ) : null}
     </Section>
   );
 }
@@ -227,8 +231,25 @@ function HaRowView({
   const busy = saving.busy === key;
   const name = row.kind === "all" ? "All entities" : row.name;
   const switchable = canSwitch(definition, row);
+  // The effect of a removal that cuts the HA access of the agent. The
+  // dialog names it before the save (TASK-246).
+  const [effect, setEffect] = useState<string | null>(null);
   const set = (access: Access) => {
     void saving.save(key, (d) => setAccess(d, row, access, reg));
+  };
+  const remove = () => {
+    setEffect(null);
+    void saving.save(key, (d) => removeTarget(d, row, reg));
+  };
+  const askRemove = () => {
+    let text: string | null = null;
+    try {
+      text = removalEffect(definition, removeTarget(definition, row, reg), row);
+    } catch {
+      // The save shows the refusal.
+    }
+    if (text === null) remove();
+    else setEffect(text);
   };
   return (
     <li className="machine-permission-row" aria-busy={busy}>
@@ -278,12 +299,41 @@ function HaRowView({
           aria-label={`Remove ${name}`}
           title="Remove"
           disabled={saving.busy !== null}
-          onClick={() => {
-            void saving.save(key, (d) => removeTarget(d, row, reg));
-          }}
+          onClick={askRemove}
         >
           <Icon name="trash" size={15} />
         </button>
+      ) : null}
+      {effect !== null ? (
+        <Dialog
+          label={`Remove ${name}?`}
+          onClose={() => {
+            setEffect(null);
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setEffect(null);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={saving.busy !== null}
+                onClick={remove}
+              >
+                Remove
+              </button>
+            </>
+          }
+        >
+          <p>{effect}</p>
+          <p>A revert in /versions gives the access back.</p>
+        </Dialog>
       ) : null}
     </li>
   );
@@ -292,9 +342,20 @@ function HaRowView({
 /** The most suggestions in the list of the field. */
 const SUGGESTIONS = 50;
 
-function AddTarget({ saving, reg }: { saving: Saving; reg: Registry | null }) {
+function AddTarget({
+  saving,
+  reg,
+  hasAll,
+}: {
+  saving: Saving;
+  reg: Registry | null;
+  hasAll: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
+  // "All entities" in place of a typed name (TASK-246).
+  const [all, setAll] = useState(false);
+  const everything = all && !hasAll;
   const [access, setAccessChoice] = useState<Access>("read");
   const catalog = useQuery(haCatalogQuery());
   const list = useId();
@@ -329,34 +390,53 @@ function AddTarget({ saving, reg }: { saving: Saving; reg: Registry | null }) {
   const submit = async (e: SyntheticEvent) => {
     e.preventDefault();
     const name = text.trim();
-    if (!name) return;
-    const done = await saving.save(`ha add ${name}`, (d) =>
-      addTarget(d, name, access, reg),
-    );
+    if (!everything && !name) return;
+    const done = everything
+      ? await saving.save("ha add all", (d) => addAll(d, access))
+      : await saving.save(`ha add ${name}`, (d) =>
+          addTarget(d, name, access, reg),
+        );
     if (done) {
       setText("");
+      setAll(false);
       setOpen(false);
     }
   };
   return (
     <form className="machine-permission-form" onSubmit={(e) => void submit(e)}>
-      <input
-        aria-label="Entity ID or domain"
-        placeholder="light.hall or light"
-        list={list}
-        value={text}
-        autoFocus
-        onChange={(e) => {
-          setText(e.target.value);
-        }}
-      />
-      <datalist id={list}>
-        {suggestions.map((s) => (
-          <option key={s} value={s}>
-            {nameText(names.get(s) ?? "", 80)}
-          </option>
-        ))}
-      </datalist>
+      {hasAll ? null : (
+        <label className="machine-permission-all">
+          <input
+            type="checkbox"
+            checked={all}
+            onChange={(e) => {
+              setAll(e.target.checked);
+            }}
+          />
+          All entities
+        </label>
+      )}
+      {everything ? null : (
+        <>
+          <input
+            aria-label="Entity ID or domain"
+            placeholder="light.hall or light"
+            list={list}
+            value={text}
+            autoFocus
+            onChange={(e) => {
+              setText(e.target.value);
+            }}
+          />
+          <datalist id={list}>
+            {suggestions.map((s) => (
+              <option key={s} value={s}>
+                {nameText(names.get(s) ?? "", 80)}
+              </option>
+            ))}
+          </datalist>
+        </>
+      )}
       <span className="machine-access" role="group" aria-label="Access">
         {(["read", "control"] as const).map((a) => (
           <button
@@ -372,7 +452,10 @@ function AddTarget({ saving, reg }: { saving: Saving; reg: Registry | null }) {
           </button>
         ))}
       </span>
-      <button type="submit" disabled={!text.trim() || saving.busy !== null}>
+      <button
+        type="submit"
+        disabled={(!everything && !text.trim()) || saving.busy !== null}
+      >
         Add
       </button>
       <button
@@ -381,6 +464,7 @@ function AddTarget({ saving, reg }: { saving: Saving; reg: Registry | null }) {
         onClick={() => {
           setOpen(false);
           setText("");
+          setAll(false);
         }}
       >
         Cancel

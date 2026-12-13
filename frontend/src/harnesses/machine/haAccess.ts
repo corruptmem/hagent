@@ -592,6 +592,74 @@ export function removeTarget(
     : next;
 }
 
+/**
+ * Give each entity Read or Control (`tools.ha.scope.all`, TASK-246). The
+ * app refuses a scope with `all` and a list, so the lists go. `all` holds
+ * each of their entities, so no entity loses access. The inputs stay: they
+ * keep Read when the operator removes "All entities" later. At the level
+ * `none` the inputs had no effect, so they go, as for the first row.
+ *
+ * Read at the level `control` would end the Control of each target of the
+ * scope, so it fails. Control gives Control of each entity: that is the
+ * choice of the operator.
+ */
+export function addAll(
+  definition: AgentDefinition,
+  access: Access,
+): AgentDefinition {
+  checkLevel(definition);
+  const p = parts(definition);
+  if (p.scope.all) {
+    throw new AccessError(
+      "The agent already has all entities. Use its row instead.",
+    );
+  }
+  if (p.level === "none") {
+    return build(definition, {
+      level: access,
+      scope: { ...EMPTY_SCOPE, all: true },
+      inputs: { entities: [], devices: [] },
+    });
+  }
+  if (access === "read" && p.level === "control") {
+    throw new AccessError(
+      "All entities with Read would end the Control of the other targets. " +
+        "Add all entities with Control, or give the other targets Read first.",
+    );
+  }
+  return build(definition, {
+    ...p,
+    level: access,
+    scope: { ...EMPTY_SCOPE, all: true },
+  });
+}
+
+/** The effect of a removal in words, when it cuts the HA access of the
+ * agent: the row "All entities", or the last target, which takes the level
+ * to `none`. Null for another removal. */
+export function removalEffect(
+  before: AgentDefinition,
+  after: AgentDefinition,
+  row: { kind: TargetKind },
+): string | null {
+  const outputs = after.outputs.length
+    ? " Its outputs keep Control: the field outputs of the definition holds them."
+    : "";
+  if (before.tools.ha.level !== "none" && after.tools.ha.level === "none") {
+    return (
+      "The agent loses all Home Assistant access: it can read no entity " +
+      `and call no service.${outputs}`
+    );
+  }
+  if (row.kind === "all") {
+    return (
+      "The agent loses the access to all entities. It keeps only the " +
+      `access of the other rows.${outputs}`
+    );
+  }
+  return null;
+}
+
 /** Add an entity or a domain that the operator typed or picked. */
 export function addTarget(
   definition: AgentDefinition,
