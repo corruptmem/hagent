@@ -45,15 +45,20 @@ says why. When it still fails, the undo is refused with the reason.
 A grant of the old model (before TASK-248) could raise the level from
 ``read`` to ``control``. On load, V-1 holds the scope in ``read`` and V
 holds it in ``control``, so V no longer has the read targets of V-1. The
-undo refuses such a grant with ``conflict``: the operator takes it back
-in /permissions. A grant of the new model never moves a read target, so
-it always keeps the read scope of V-1. TASK-248.2 can move such entries
-back to ``read``.
+undo moves each such target back from ``control`` to ``read`` (a **move**
+part), with the same rules as each other part. A grant of the new model
+never moves a read target, so it has no move part.
+
+An agent with no control target has the read path with no services limit
+(``read_service_permitted``). So an undo that takes the last control
+target away can open a data-only service on a read entity. The check then
+fails. The undo keeps the control parts and says why, when it can still
+take back another part. Else it is refused.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -85,6 +90,8 @@ _FIELDS = (
     "services",
 )
 _ANY_TEXT = "any service"
+# The scope keys of a move part (an old level rise), after ``all``.
+_MOVE_KEYS = ("entities", "devices", "areas", "floors", "labels", "domains")
 # A probe entity for each domain in a scope: the check covers a domain also
 # when HA knows none of its entities.
 _PROBE = "hagent_undo_probe"
@@ -104,6 +111,19 @@ class LaterGrant:
 
     request_id: str
     granted: Access
+    # True when the grant can need ``tools.ha.services.any``: it gave
+    # control or ``any``, or it is an old grant at the level control.
+    needs_any: bool = False
+
+    @classmethod
+    def from_json(cls, request_id: str, granted: Mapping[str, Any]) -> LaterGrant:
+        """A stored ``decision.granted``. An old grant at the level control
+        could give ``any``; to keep more is the safe side of an undo."""
+        access = Access.from_json(granted)
+        needs_any = bool(access.control or access.any_) or (
+            granted.get("level") == "control"
+        )
+        return cls(request_id, access, needs_any=needs_any)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,27 +143,36 @@ class Plan:
         }
 
 
+def _moved_values(definition: AgentDefinition, key: str) -> tuple[str, ...]:
+    """The control targets of ``key`` (``all`` gives ``("all",)``)."""
+    control = definition.tools.ha.control
+    if key == "all":
+        return ("all",) if control.all else ()
+    values: tuple[str, ...] = getattr(control, key)
+    return values
+
+
 def _values(definition: AgentDefinition, field: str) -> tuple[str, ...]:
-    ha = definition.tools.ha
-    match field:
-        case "read.entities":
-            return ha.read.entities
-        case "read.domains":
-            return ha.read.domains
-        case "control.entities":
-            return ha.control.entities
-        case "control.domains":
-            return ha.control.domains
-        case "inputs.entities":
-            return definition.inputs.entities
-        case _:
-            return ha.services.allow
+    if field.startswith("move."):
+        return _moved_values(definition, field.removeprefix("move."))
+    if field == "services":
+        return definition.tools.ha.services.allow
+    if field == "inputs.entities":
+        return definition.inputs.entities
+    kind, _, key = field.partition(".")
+    values: tuple[str, ...] = getattr(getattr(definition.tools.ha, kind), key)
+    return values
 
 
 def _text(field: str, name: str) -> str:
     """The form of a part in the text: an entity ID, a domain
     (``light.*``), a service name, or an entity with "(read only)" for an
-    input."""
+    input. A move part says that control goes back to read only."""
+    if field.startswith("move."):
+        key = field.removeprefix("move.")
+        shown = {"entities": name, "domains": f"{name}.*", "all": "all entities"}
+        text = shown.get(key, f"{key.removesuffix('s')} {name}")
+        return f"{text} (control back to read only)"
     if field.endswith(".domains"):
         text = f"{name}.*"
         return f"{text} (read only)" if field.startswith("read.") else text
@@ -171,7 +200,7 @@ def _any_needed(later: Sequence[LaterGrant]) -> str | None:
     """The ID of a later grant of control, which can need ``any``, or
     ``None``."""
     for grant in later:
-        if grant.granted.level == "control":
+        if grant.needs_any:
             return grant.request_id
     return None
 
@@ -394,6 +423,17 @@ def _build(
         gone.setdefault(field, set()).add(name)
     for field, (holder, key) in lists.items():
         holder[key] = [n for n in holder[key] if n not in gone.get(field, ())]
+    for field, name in taken:
+        if not field.startswith("move."):
+            continue
+        key = field.removeprefix("move.")
+        if key == "all":
+            ha["control"]["all"] = False
+            ha["read"]["all"] = True
+            continue
+        ha["control"][key] = [n for n in ha["control"][key] if n != name]
+        if name not in ha["read"][key]:
+            ha["read"][key] = [*ha["read"][key], name]
     if any_ is not None:
         ha["services"]["any"] = any_
     _without_empty_scope(data)
@@ -434,21 +474,51 @@ def _missing_in(history: Sequence[Version], field: str, name: str) -> int | None
     return None
 
 
+def _old_rise_moves(history: Sequence[Version]) -> set[tuple[str, str]]:
+    """The move parts of a grant of an old level rise: each read target of
+    V-1 that V holds in ``control`` and not in ``read``."""
+    old, new = history[0].definition.tools.ha, history[1].definition.tools.ha
+    if old.admin or new.admin or not old.control.empty or new.control.empty:
+        return set()
+    moves = set()
+    if old.read.all and not new.read.all and new.control.all:
+        moves.add(("move.all", "all"))
+    for key in _MOVE_KEYS:
+        read, control = set(getattr(new.read, key)), set(getattr(new.control, key))
+        moves |= {
+            (f"move.{key}", n)
+            for n in getattr(old.read, key)
+            if n not in read and n in control
+        }
+    return moves
+
+
 def _list_parts(
-    history: Sequence[Version], later: Sequence[LaterGrant]
+    history: Sequence[Version],
+    later: Sequence[LaterGrant],
+    moves: set[tuple[str, str]],
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """The list parts of the grant: the ones to take back (field, name), and
-    the ones to keep (text, reason)."""
+    the ones to keep (text, reason). A control part that ``moves`` names
+    is a move part."""
     before, grant = history[0].definition, history[1].definition
     current = history[-1].definition
     taken: list[tuple[str, str]] = []
     kept: list[tuple[str, str]] = []
-    for field in _FIELDS:
+    move_fields = tuple(f"move.{k}" for k in ("all", *_MOVE_KEYS[1:-1]))
+    for field in (*_FIELDS, *move_fields):
         old = set(_values(before, field))
         for name in _values(grant, field):
-            if name in old:
+            part = field
+            if field.startswith("control."):
+                moved = f"move.{field.removeprefix('control.')}"
+                if (moved, name) in moves:
+                    part = moved
+            if (field.startswith("move.") and (field, name) not in moves) or (
+                name in old
+            ):
                 continue
-            text = _text(field, name)
+            text = _text(part, name)
             missing = _missing_in(history[2:], field, name)
             again = _named_by(later, field, name)
             if name not in _values(current, field):
@@ -459,7 +529,7 @@ def _list_parts(
             elif again is not None:
                 kept.append((text, f"the grant of {again} holds it too"))
             else:
-                taken.append((field, name))
+                taken.append((part, name))
     return taken, kept
 
 
@@ -536,22 +606,20 @@ def _for_later(  # noqa: PLR0913 - the parts of one undo
             return taken, level, kept
 
 
-def _refuse_old_rise(before: AgentDefinition, grant: AgentDefinition) -> None:
-    """Refuse the undo of a level rise of the old model (module text)."""
-    old, new = before.tools.ha, grant.tools.ha
-    if old.admin or new.admin or not old.control.empty or new.control.empty:
-        return
-    kept = (old.read.all and not new.read.all) or any(
-        not set(getattr(old.read, key)) <= set(getattr(new.read, key))
-        for key in _TARGET_KEYS[1:]
-    )
-    if kept:
-        msg = (
-            "the undo cannot take the grant back: the grant raised the level "
-            "from read to control before TASK-248; change the access in "
-            "/permissions"
-        )
-        raise RequestError("conflict", msg)
+def _control_parts(taken: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [p for p in taken if p[0].startswith(("control.", "move."))]
+
+
+def _ends_control(
+    current: AgentDefinition, taken: Sequence[tuple[str, str]], level: bool | None
+) -> bool:
+    """True when the undo takes the last control target away."""
+    if current.tools.ha.control.empty:
+        return False
+    try:
+        return _build(current, taken, level).tools.ha.control.empty
+    except DefinitionInvalidError:
+        return False
 
 
 def plan(
@@ -574,9 +642,8 @@ def plan(
             "undo changes; try again when HA is connected"
         )
         raise RequestError("ha_unavailable", msg)
-    _refuse_old_rise(history[0].definition, history[1].definition)
     current = history[-1].definition
-    taken, kept = _list_parts(history, later)
+    taken, kept = _list_parts(history, later, _old_rise_moves(history))
     level, held = _any_part(history, later)
     level_text = _ANY_TEXT
     if held is not None:
@@ -606,12 +673,36 @@ def plan(
         level = None
         kept.append((level_text, f"the old value would break a rule: {problem}"))
         result, problem = attempt(level)
+    control = _control_parts(taken)
+    rest = [p for p in taken if p not in control]
+    kept_control: str | None = None
+    if (
+        result is None
+        and control
+        and (rest or services or level is not None)
+        and _ends_control(current, [*taken, *services], level)
+    ):
+        # Without a control target, the read path has no services limit
+        # (module text). Keep the control parts when another part can
+        # still go back.
+        reason = (
+            "without it the agent has no control target, so the read path "
+            f"has no services limit: {problem}"
+        )
+        kept += [(_text(f, n), reason) for f, n in control]
+        taken = rest
+        kept_control = problem
+        result, problem = attempt(level)
     if result is None and services:
         reason = f"the list without them would break a rule: {problem}"
         kept += [(_text(f, n), reason) for f, n in services]
         services = []
         result, problem = attempt(level)
     taken += services
+    if result is not None and kept_control is not None and not taken and level is None:
+        # The undo would take nothing back. Refuse it, so that the request
+        # does not open again while the grant holds.
+        result, problem = None, kept_control
     if result is None:
         raise RequestError(
             "conflict", f"the undo cannot take the grant back: {problem}"

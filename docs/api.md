@@ -3590,19 +3590,18 @@ of `state` is `open`.
 ```json
 {"id": "req-<32 hex>", "kind": "ha_scope", "state": "open",
  "reason": "I need the hall light for the night mode.",
- "ha": {"level": "control",
-        "read": {"entities": [], "domains": []},
+ "ha": {"read": {"entities": [], "domains": []},
         "control": {"entities": ["light.<room>"], "domains": []},
-        "services": []},
+        "services": {"any": false, "allow": ["light.turn_on"]}},
  "message_id": "post-<32 hex>", "created_at": "...", "expires_at": "...",
  "decision": null,
  "entities": [{"entity_id": "light.<room>", "name": "Hall", "known": true}],
- "grant": {"base_version": 3, "level_from": "read", "level_to": "control",
-           "scope_add": {"entities": ["light.<room>"], "domains": []},
-           "inputs_add": [], "services_add": [], "services_to": [],
-           "services_narrowed": false, "services_unlimited": true,
-           "newly_controllable": ["lock.<door>"],
-           "newly_controllable_targets": {"areas": ["kitchen"]}},
+ "grant": {"base_version": 3,
+           "read_add": {"entities": [], "domains": []},
+           "control_add": {"entities": ["light.<room>"], "domains": []},
+           "services_add": ["light.turn_on"],
+           "services_any": {"from": false, "to": false},
+           "changes": ["Control: 1 entity", "Services: light.turn_on"]},
  "grant_problem": null}
 ```
 
@@ -3610,17 +3609,34 @@ of `state` is `open`.
   `expired`, `withdrawn` or `revoked`. An open request expires after 7
   days. `revoked` means that the operator undid a grant after the expiry.
 - `reason` is text of the agent. Show it as text, not as a fact.
+- `ha` holds what the agent asks for (TASK-248.2). `read` and `control`
+  hold entities and domains. `services.allow` holds exact service names,
+  and `services.any` asks for each service that is not indirect. A request
+  has no level. A request from before TASK-248.2 had `level` and a list of
+  services. The app returns it in this shape: the list becomes
+  `services.allow`, and the level goes. The level never gives control or
+  `any`.
 - `entities` gives the friendly name of each requested entity. `known` is
   false when HA has no such entity, and null while the states are not
   loaded.
-- `grant` is what an approval of the whole request changes now.
-  `newly_controllable` lists the entities that the agent only reads now
-  and can control after a rise of the level.
-  `newly_controllable_targets` names the scope targets (or `all`) that can
-  get more entities later. `services_narrowed` is true when `services_to`
-  limits a control that had no limit before. `services_unlimited` is true
-  for a rise to `control` with an empty `services_to`: the agent can then
-  call each service that is not indirect.
+- `grant` is what an approval of the whole request changes now. An
+  approval adds exactly the parts of the grant to the definition:
+  `read_add` to `tools.ha.read`, `control_add` to `tools.ha.control`,
+  `services_add` to `tools.ha.services.allow`. `services_any` gives
+  `tools.ha.services.any` before (`from`) and after (`to`). An approval
+  takes no part away, with two effects of a first control target. First,
+  `any` goes off unless the operator approves it: `any` has no effect with
+  no control target, and an old read agent has it on after the conversion
+  of TASK-248.1. Second, the read path then needs `services` too, so
+  without `any` a data service on a read target (for example
+  `weather.get_forecasts`) needs a listed name. The card says both.
+- `changes` is app text for the card, one line for each change, for
+  example `Control: 4 entities` and `Services: input_number.set_value`.
+  A line says which services the agent can call on new control
+  targets: `Any service stays on: ...` when `any` is already on, or `No
+  service: ...` when the services are empty. `Any service: off ...` and
+  `Read data services: ...` name the effects of a first control target. The list is empty when the
+  approval changes nothing now.
 - `grant` is null for a decided request, and when the app cannot approve
   the whole request now. `grant_problem` then gives `code` and `message`.
   The app runs the checks of a definition edit for it. So it also shows a
@@ -3628,8 +3644,9 @@ of `state` is `open`.
 - `decision` is null, or `{"by", "at", "note", "version", "granted",
   "not_granted"}`. `version` is the new definition version, or null.
   `granted` and `not_granted` have the shape of `ha`. Both are null for a
-  denied or expired request. `not_granted.level` is the requested level
-  when the operator lowered it, else null.
+  denied or expired request. For a full approval, `not_granted` has empty
+  lists and `services.any` false. An old decision comes back in the
+  current shape, as `ha` does.
 - `undos` lists the undos of the decisions on the request, oldest first
   (TASK-210.42). Each entry is `{"by", "at", "decision", "decided",
   "version", "taken_back", "kept"}`. `decision` is the undone state
@@ -3637,14 +3654,16 @@ of `state` is `open`.
   undone `decision` object. `version` is the definition version of the
   undo, or null when it changed nothing. `taken_back` lists the parts that
   the undo took back, as text (for example `light.<room>`, `light.*`,
-  `light.<room> (read only)` or `control level`). `kept` lists `{"part",
-  "reason"}` for each part of the grant that the undo kept.
+  `light.<room> (read only)`, `any service`, or `light.<room> (control
+  back to read only)` for an old level rise). An undo before TASK-248.2
+  can name `control level`. `kept` lists `{"part", "reason"}` for each
+  part of the grant that the undo kept.
 
 `POST api/agents/{id}/machine/requests/{request_id}/approve`
 
 ```json
 {"note": "Only at night.", "base_version": 3, "dry_run": false,
- "subset": {"level": "read", "read": {"entities": ["light.<room>"]}}}
+ "subset": {"read": {"entities": ["light.<room>"]}}}
 ```
 
 `base_version` is required, except with `dry_run: true`. The other fields
@@ -3654,17 +3673,18 @@ a `request_decision` item into the inbox.
 - `subset` is the part that the operator approves, in the shape of `ha`.
   Without it, the app grants the whole request. A requested control entity
   can be in `subset.read`: the agent then gets read access only.
+  `subset.services.any` can be true only when the request asks for it. The
+  app checks an old `level` field and ignores it.
 - The app refuses a subset that opens a part that the subset leaves out.
   The result must not give control of a requested entity or domain that
   the subset does not control, unless the agent controlled it before. The
   result must not give read access to a requested entity or domain that the
   subset leaves out, unless the agent could read it before. The result must
-  not permit a requested service that the subset leaves out. When the grant
-  has `services_unlimited`, or adds control of a new part while the services
-  list stays empty, the app refuses each subset that leaves out a requested
-  service. The services list does not limit an output: the agent
-  can call each direct service of its domain on it, before and after the
-  approval.
+  not permit a requested service that the subset leaves out on a part
+  that the approval adds: a new control target of the domain of the
+  service with `services.any` or a wildcard, a new read target of the
+  domain with a data-only service, or a permission that is new for the
+  targets of the domain.
 - `dry_run: true` saves nothing. It returns `{"grant": <grant or null>,
   "grant_problem": <problem or null>}` for the subset. `grant_problem` has
   the code `definition_invalid`. Each other error is an error response, as
@@ -3706,18 +3726,25 @@ undoes a decision. The channel of the agent has no such route.
   The version has no `request_id`, so the agent gets a `definition_changed`
   wake.
 - Each entity that a later grant names keeps its current read and control
-  access. The app keeps the part (an entity, a domain or the level) that
+  access. The app keeps the part (an entity, a domain or `any`) that
   the entity needs, and gives the reason in `kept`.
+- A grant from before TASK-248 could raise the level from read to
+  control. Such a grant moved the read scope into `tools.ha.control`. The
+  undo moves each such target back to `tools.ha.read`, with the same rules
+  as each other part.
 - The result never gives the agent an access that it does not have now,
   and it keeps the access of each entity and service that the grant did not
   change. The app compares each pair of a service and an entity, by the
-  control path and by the read path of the service check. The read path
-  includes the data-only services that the read level permits without a
-  services list. When the earlier level would break this rule, the app keeps the
-  level. When the services list without the parts of the grant would break
-  it, the app keeps these services. For example, an empty services list at
-  `control` permits each direct service. When the result still breaks the
-  rule, the undo fails with 409 `conflict` and the reason.
+  control path and by the read path of the service check. An agent with
+  no control target has the read path with no services limit: the
+  data-only services of `READ_ALLOWLIST` and each exact name of `allow`.
+  When the earlier `any` value would break this rule, the app keeps
+  `any`. When the undo would take the last control target away and that
+  breaks the rule, the app keeps the control parts, if it can still take
+  back another part. When the services without the parts of the grant
+  would break it, the app keeps these services. When the result still
+  breaks the rule, or the undo would take nothing back, the undo fails
+  with 409 `conflict` and the reason.
 - Before `expires_at`, the request is `open` again: `decision` is null,
   and the card is pinned again. The operator can decide it again.
 - After `expires_at`, an undo of a grant still takes the scope back. The

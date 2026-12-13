@@ -75,7 +75,8 @@ def _plan(*versions: AgentDefinition, later: tuple[Any, ...] = ()) -> undo.Plan:
 
 
 def _later(request_id: str, **ha: Any) -> undo.LaterGrant:
-    return undo.LaterGrant(request_id, grants.parse_access(ha))
+    """A stored grant; ``level`` gives the old form."""
+    return undo.LaterGrant.from_json(request_id, ha)
 
 
 def _problem(
@@ -182,9 +183,10 @@ def test_any_back_never_opens_a_data_only_service() -> None:
     """Review B1: ``READ_ALLOWLIST`` opens ``weather.get_forecasts`` on
     each read entity of an agent with no control target. A first control
     grant with a service set ``any`` false. A later grant reads
-    ``weather.home``. The undo takes the control target back, so the read
-    path opens on ``weather.home`` whatever ``any`` is (TASK-248.1 review,
-    F4). The undo refuses."""
+    ``weather.home``. Without the control target, the read path opens on
+    ``weather.home`` whatever ``any`` is (TASK-248.1 review, F4). The undo
+    keeps the control target and ``any`` with the reason, and takes the
+    service back (TASK-248.2)."""
     before = _new(("lock.front",))
     grant = _new(("lock.front",), ("light.hall",), any_=False, allow=("light.turn_on",))
     current = _new(
@@ -193,6 +195,37 @@ def test_any_back_never_opens_a_data_only_service() -> None:
         any_=False,
         allow=("light.turn_on",),
     )
+    found = _plan(before, grant, current)
+    assert found.taken == ("light.turn_on",)
+    kept = dict(found.kept)
+    assert "weather.get_forecasts on weather.home" in kept["light.hall"]
+    assert "no control target" in kept["light.hall"]
+    assert "any service" in kept
+    after = found.definition.tools.ha
+    assert after.control.entities == ("light.hall",)
+    assert (after.services.any_, after.services.allow) == (False, ())
+    scope = agent_scope(found.definition, SNAPSHOT)
+    for response in (False, True):
+        with pytest.raises(ScopeDeniedError):
+            check_service_call(
+                scope,
+                SNAPSHOT,
+                KNOWN,
+                "weather",
+                "get_forecasts",
+                data={"type": "daily"},
+                target={"entity_id": "weather.home"},
+                return_response=response,
+            )
+
+
+def test_the_control_part_stays_only_when_another_part_goes() -> None:
+    """The same case with no service in the grant: the undo would take
+    nothing back. It is refused, so that the request does not open again
+    while the grant holds."""
+    before = _new(("lock.front",))
+    grant = _new(("lock.front",), ("light.hall",), any_=False)
+    current = _new(("lock.front", "weather.home"), ("light.hall",), any_=False)
     with pytest.raises(RequestError) as err:
         _plan(before, grant, current)
     assert err.value.code == "conflict"
@@ -210,15 +243,56 @@ def test_any_goes_back_without_a_new_read_entity() -> None:
     assert (after.access_level, after.services.any_) == ("read", True)
 
 
-def test_an_undo_of_an_old_level_rise_is_refused() -> None:
+def test_an_undo_of_an_old_level_rise_moves_the_scope_back() -> None:
     """A grant of the old model raised the level: V holds the read scope
-    of V-1 in ``control``. The undo refuses it (module text)."""
+    of V-1 in ``control``. The undo moves it back to ``read``
+    (TASK-248.2)."""
     before = _def("read", ("lock.front",))
     grant = _def("control", ("lock.front", "light.hall"), services=("light.turn_on",))
-    with pytest.raises(RequestError) as err:
-        _plan(before, grant)
-    assert err.value.code == "conflict"
-    assert "before TASK-248" in err.value.message
+    found = _plan(before, grant)
+    assert found.taken == (
+        "any service",
+        "lock.front (control back to read only)",
+        "light.hall",
+        "light.turn_on",
+    )
+    assert found.kept == ()
+    after = found.definition.tools.ha
+    assert after.read.entities == ("lock.front",)
+    assert after.control.empty
+    assert after == before.tools.ha
+    scope = agent_scope(found.definition, SNAPSHOT)
+    assert scope.read.contains("lock.front")
+    assert not scope.control.contains("lock.front")
+
+
+def test_an_old_level_rise_of_an_area_moves_back() -> None:
+    before = definition(tools__ha={"level": "read", "scope": {"areas": ["kitchen"]}})
+    grant = definition(
+        tools__ha={
+            "level": "control",
+            "scope": {"areas": ["kitchen"], "entities": ["light.hall"]},
+            "services": ["light.turn_on"],
+        }
+    )
+    versions = [AgentDefinition.from_json(json.dumps(d)) for d in (before, grant)]
+    found = _plan(*versions)
+    assert "area kitchen (control back to read only)" in found.taken
+    after = found.definition.tools.ha
+    assert (after.read.areas, after.control.areas) == (("kitchen",), ())
+
+
+def test_a_moved_target_stays_for_a_later_grant() -> None:
+    """A later grant names the moved entity: it keeps its control."""
+    before = _def("read", ("lock.front",))
+    grant = _def("control", ("lock.front", "light.hall"), services=("lock.lock",))
+    later = (_later("req-b", level="control", control={"entities": ["lock.front"]}),)
+    found = _plan(before, grant, later=later)
+    assert (
+        "lock.front (control back to read only)",
+        "the grant of req-b holds it too",
+    ) in (found.kept)
+    assert "lock.front" in found.definition.tools.ha.control.entities
 
 
 def test_a_domain_stays_for_an_entity_of_a_later_grant() -> None:
@@ -366,6 +440,9 @@ def _request(rng: random.Random) -> dict[str, Any]:
         if rng.random() < 0.7:
             pool = [s for s in SVCS if not s.startswith("climate.")]
             ha["services"] = rng.sample(pool, rng.randrange(1, 3))
+    if rng.random() < 0.25:
+        # TASK-248.2: a request for ``any``.
+        ha["services"] = {"any": True, "allow": ha.get("services", [])}
     return ha
 
 
@@ -417,7 +494,11 @@ def _broken(seed: int) -> str | None:
         return None
     versions, granted = found
     number, _, _ = rng.choice(granted)
-    later = [undo.LaterGrant(i, a) for n, i, a in granted if n > number]
+    later = [
+        undo.LaterGrant(i, a, needs_any=bool(a.control or a.any_))
+        for n, i, a in granted
+        if n > number
+    ]
     history = [
         undo.Version(n, versions[n - 1]) for n in range(number - 1, len(versions) + 1)
     ]

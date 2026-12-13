@@ -180,8 +180,9 @@ async def request_ha_scope(
         reason: Why the job needs the access. The operator reads it.
         read: What to read: entity IDs (`sensor.outdoor`) or domains (`sensor`).
         control: What to control: entity IDs or domains.
-        services: Exact service names (`light.turn_on`), when the scope limits
-            the services.
+        services: Exact service names (`light.turn_on`). The grant gives
+            exactly what you name: a control target needs a service that
+            your scope permits, so name each service that the job calls.
     """
     channel = ctx.deps.channel
 

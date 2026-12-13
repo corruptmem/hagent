@@ -137,7 +137,7 @@ class RequestDecisions:
 
         def done(conn: sqlite3.Connection, version: int | None) -> dict[str, Any]:
             rest: Access = parts["rest"]
-            whole = not rest and rest.level is None
+            whole = not rest
             return end(
                 conn,
                 parts["row"],
@@ -316,10 +316,7 @@ def _later_grants(conn: sqlite3.Connection, row: sqlite3.Row) -> list[undo.Later
     ).fetchall():
         decision = json.loads(other["decision"])
         version = decision.get("version")
-        if (version is None or version > number) and decision.get("granted"):
-            found.append(
-                undo.LaterGrant(
-                    request_json(other)["id"], Access.from_json(decision["granted"])
-                )
-            )
+        granted = decision.get("granted")
+        if (version is None or version > number) and granted:
+            found.append(undo.LaterGrant.from_json(request_json(other)["id"], granted))
     return found

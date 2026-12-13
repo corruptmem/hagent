@@ -6,28 +6,31 @@ snapshot and the request, and it does no I/O. It never calls HA.
 Terms:
 
 - **Access** (``Access``): the ``ha`` object of a request, of a subset and
-  of a decision: a level, what to read, what to control, and the services.
+  of a decision: what to read, what to control, the exact service names
+  (``services``) and ``any`` (each service that is not indirect).
 - **Held part**: a part of a request that the current scope already gives.
 - **Grant** (``Grant``): the changes that an approval makes to the current
   definition. The operator sees the grant, not the request text.
 
 The definition has a ``read`` and a ``control`` scope and the services
-``any`` and ``allow`` (TASK-248). An approval adds the granted control
-targets to ``control`` and the granted read targets to ``read``. It adds
-the granted services to ``allow``. ``any`` follows the old rules of the
-services list (``convert_legacy_ha``), so a grant gives the same services
-as before TASK-248: a first read access gets ``any`` true; a first
-control gets ``any`` true only with an empty ``allow`` (the old rise to
-the level control, ``services_unlimited``). An agent with control, ``any``
-and an empty ``allow`` gets ``any`` false when the grant adds a service:
-the old empty list became a list that limits the agent
-(``services_narrowed``). A level rise no longer exists: the grant
-controls only the granted targets (``newly_controllable`` stays empty).
-TASK-248.2 maps the request itself to the new model.
+``any`` and ``allow`` (TASK-248). A request maps onto these fields
+directly (TASK-248.2). An approval adds exactly the approved parts: the
+control targets to ``control``, the read targets to ``read``, the service
+names to ``allow``, and ``any`` only when the operator approves it. No
+approval gives a part that the request does not name. No approval takes a
+part away, with one exception: a first control turns ``any`` off unless
+the operator approves it, because ``any`` had no effect before (``merge``).
+A request has no level.
 
-A partial approval never opens a part that the operator refused, for read
-or for control: ``merge`` compares the result with the whole request
-(``_check_refused``).
+Before TASK-248.2, a request had a level and a list of services. Such a
+request converts on load (``Access.from_json``): the level goes, and the
+list becomes ``services``. The conversion never gives control or ``any``
+from the old level, so an old open request never gives more than its
+named parts.
+
+A partial approval never opens a part that the operator refused, for read,
+for control or for a service: ``merge`` compares the result with the whole
+request (``_check_refused``).
 """
 
 from __future__ import annotations
@@ -43,16 +46,15 @@ from hagent_app.agents.definition import (
     INDIRECT_DOMAINS,
     READ_ALLOWLIST,
     AgentDefinition,
-    HAServices,
 )
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
-    EVERYTHING,
     NOTHING,
     AgentScope,
     ResolvedScope,
     agent_scope,
+    read_service_permitted,
     scope_needs_registry,
     service_permitted,
 )
@@ -66,12 +68,14 @@ MAX_SERVICES = 50
 # HA limits an entity ID to 255 characters.
 MAX_NAME = 255
 MAX_VERSION_NOTE = 2000
+# The service names that the card text names before "and <n> more".
+MAX_SHOWN = 5
 _ENTITY = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 _DOMAIN = re.compile(r"[a-z0-9_]+")
 _SERVICE = re.compile(r"([a-z0-9_]+)\.([a-z0-9_]+|\*)")
-_ORDER = {"none": 0, "read": 1, "control": 2, "admin": 3}
-# The scope targets that can hold more than the listed entities.
-_OPEN_TARGETS = ("domains", "devices", "areas", "floors", "labels")
+# The levels of a request body before TASK-248.2. The app checks and drops
+# the field.
+_OLD_LEVELS = ("read", "control")
 
 
 class RequestError(Exception):
@@ -89,11 +93,6 @@ def _bad(message: str) -> RequestError:
 
 def _not_allowed(message: str) -> RequestError:
     return RequestError("request_not_allowed", message)
-
-
-def higher(a: str, b: str) -> str:
-    """The higher of two HA levels."""
-    return a if _ORDER[a] >= _ORDER[b] else b
 
 
 def domain_of(name: str) -> str:
@@ -116,38 +115,58 @@ class Targets:
     def to_json(self) -> dict[str, Any]:
         return {"entities": list(self.entities), "domains": list(self.domains)}
 
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any] | None) -> Targets:
+        if not data:
+            return cls()
+        return cls(tuple(data.get("entities") or ()), tuple(data.get("domains") or ()))
+
 
 @dataclass(frozen=True, slots=True)
 class Access:
-    """The ``ha`` object. ``level`` is ``None`` only in ``not_granted``."""
+    """The ``ha`` object. ``services`` holds exact service names (they go
+    into ``tools.ha.services.allow``). ``any_`` asks for each service that
+    is not indirect (``tools.ha.services.any``)."""
 
-    level: str | None
     read: Targets = Targets()
     control: Targets = Targets()
     services: tuple[str, ...] = ()
+    any_: bool = False
 
     def __bool__(self) -> bool:
-        return bool(self.read or self.control or self.services)
+        return bool(self.read or self.control or self.services or self.any_)
 
     def to_json(self) -> dict[str, Any]:
         return {
-            "level": self.level,
             "read": self.read.to_json(),
             "control": self.control.to_json(),
-            "services": list(self.services),
+            "services": {"any": self.any_, "allow": list(self.services)},
         }
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> Access:
-        """A stored access object. ``parse_access`` checked it before."""
+        """A stored access object. ``parse_access`` checked it before.
+
+        A stored object from before TASK-248.2 has ``level`` and a list of
+        services. The level goes, and the list becomes ``services``. So the
+        object never asks for control or ``any`` that it does not name."""
+        services = data.get("services") or ()
+        if isinstance(services, Mapping):
+            names = tuple(services.get("allow") or ())
+            any_ = services.get("any") is True
+        else:
+            names, any_ = tuple(services), False
         return cls(
-            data["level"],
-            Targets(tuple(data["read"]["entities"]), tuple(data["read"]["domains"])),
-            Targets(
-                tuple(data["control"]["entities"]), tuple(data["control"]["domains"])
-            ),
-            tuple(data["services"]),
+            Targets.from_json(data.get("read")),
+            Targets.from_json(data.get("control")),
+            names,
+            any_,
         )
+
+
+def normal_json(data: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """A stored ``ha`` object in the current shape (``Access.from_json``)."""
+    return None if data is None else Access.from_json(data).to_json()
 
 
 def _names(value: Any, what: str, form: re.Pattern[str]) -> tuple[str, ...]:
@@ -184,7 +203,7 @@ def _targets(value: Any, what: str) -> Targets:
     )
 
 
-def _services(value: Any, what: str) -> tuple[str, ...]:
+def _service_names(value: Any, what: str) -> tuple[str, ...]:
     found = _names(value or [], what, _SERVICE)
     for name in found:
         if name.endswith(".*"):
@@ -199,8 +218,30 @@ def _services(value: Any, what: str) -> tuple[str, ...]:
     return found
 
 
+def _services(value: Any, what: str) -> tuple[tuple[str, ...], bool]:
+    """``{"any": <bool>, "allow": [<name>]}``. A list is the form before
+    TASK-248.2: the exact names, with ``any`` false."""
+    if value is None or isinstance(value, list):
+        return _service_names(value, what), False
+    if not isinstance(value, Mapping):
+        msg = f"{what} must be an object with any and allow"
+        raise _bad(msg)
+    unknown = sorted(set(value) - {"any", "allow"})
+    if unknown:
+        msg = f"{what} takes only any and allow, not {unknown[0]!r}"
+        raise _bad(msg)
+    any_ = value.get("any", False)
+    if not isinstance(any_, bool):
+        msg = f"{what}.any must be true or false"
+        raise _bad(msg)
+    return _service_names(value.get("allow"), f"{what}.allow"), any_
+
+
 def parse_access(value: Any, what: str = "ha") -> Access:
-    """Check the form of an ``ha`` object. Raise ``RequestError``."""
+    """Check the form of an ``ha`` object. Raise ``RequestError``.
+
+    A body from before TASK-248.2 has ``level``. The app checks the value
+    and drops it: the named parts say what the request asks for."""
     if not isinstance(value, Mapping):
         msg = f"{what} must be an object"
         raise _bad(msg)
@@ -211,26 +252,24 @@ def parse_access(value: Any, what: str = "ha") -> Access:
     if unknown:
         msg = f"{what} has the unknown field {unknown[0]!r}"
         raise _bad(msg)
-    level = value.get("level")
-    if level in ("none", "admin"):
-        msg = f"{what}.level: a request cannot ask for the level {level!r}"
-        raise _not_allowed(msg)
-    if level not in ("read", "control"):
-        msg = f"{what}.level must be read or control"
-        raise _bad(msg)
+    if "level" in value:
+        level = value["level"]
+        if level in ("none", "admin"):
+            msg = f"{what}.level: a request cannot ask for the level {level!r}"
+            raise _not_allowed(msg)
+        if level not in _OLD_LEVELS:
+            msg = f"{what}.level is an old field; leave it out"
+            raise _bad(msg)
     read = _targets(value.get("read"), f"{what}.read")
     control = _targets(value.get("control"), f"{what}.control")
-    services = _services(value.get("services"), f"{what}.services")
+    services, any_ = _services(value.get("services"), f"{what}.services")
     if len(set(read.entities) | set(control.entities)) > MAX_ENTITIES:
         msg = f"{what} has more than {MAX_ENTITIES} entities"
         raise _bad(msg)
     if len(set(read.domains) | set(control.domains)) > MAX_DOMAINS:
         msg = f"{what} has more than {MAX_DOMAINS} domains"
         raise _bad(msg)
-    if control and level != "control":
-        msg = f"{what}.control needs the level control"
-        raise _not_allowed(msg)
-    found = Access(level, read, control, services)
+    found = Access(read, control, services, any_)
     if not found:
         msg = f"{what} names no entity, domain or service"
         raise _bad(msg)
@@ -321,51 +360,20 @@ def _has_domain(scope: ResolvedScope, domain: str) -> bool:
     return scope.all or domain in scope.domains
 
 
-def missing_services(
-    definition: AgentDefinition, level: str, services: Iterable[str]
-) -> tuple[str, ...]:
-    """The services that the definition does not permit at ``level``, by
-    the old rules of the services list (``convert_legacy_ha``).
-
-    Control with ``any`` and an empty ``allow`` permits each service that
-    is not indirect. When the request also names an indirect service, the
-    grant makes ``allow`` limit the agent, so each named service must then
-    be in it. A first control permits only what ``allow`` names: the old
-    rise from the level read kept the read list."""
-    ha = definition.tools.ha
-    names = tuple(services)
-    if ha.admin:
-        return ()
-    if not ha.enabled:
-        return names
-    if level == "control":
-        if ha.control.empty:
-            listed = HAServices.model_construct(any_=False, allow=ha.services.allow)
-            return tuple(
-                n
-                for n in names
-                if not listed.allow or not service_permitted(listed, *n.split(".", 1))
-            )
-        if ha.services.any_ and not ha.services.allow:
-            indirect = any(domain_of(n) in INDIRECT_DOMAINS for n in names)
-            return names if indirect else ()
-        return tuple(
-            n for n in names if not service_permitted(ha.services, *n.split(".", 1))
-        )
-    return tuple(
-        n for n in names if n not in ha.services.allow and n not in READ_ALLOWLIST
-    )
-
-
 def without_held(
     access: Access, definition: AgentDefinition, snapshot: RegistrySnapshot | None
 ) -> Access | None:
     """The access without the parts that the current scope holds, or
     ``None`` when nothing is left. What the agent asks to control is not
-    in ``read`` again. With nothing to control and no service left, the
-    level is ``read``: a request never raises the level for nothing. An
-    output of an indirect domain is not held for control."""
-    assert access.level is not None  # noqa: S101 - parse_access gives a level
+    in ``read`` again.
+
+    A service name is held only when ``allow`` has the exact name: an exact
+    name also permits a call with no target and a call on an entity of
+    another domain, which ``any`` does not. ``any`` is held when it is on
+    and the agent has a control target. An admin agent holds each part."""
+    ha = definition.tools.ha
+    if ha.admin:
+        return None
     scope = current_scope(definition, snapshot)
     control = Targets(
         tuple(e for e in access.control.entities if not scope.control.contains(e)),
@@ -388,31 +396,17 @@ def without_held(
             and d not in access.control.domains
         ),
     )
-    level = higher(definition.tools.ha.access_level, access.level)
-    services = missing_services(definition, level, access.services)
-    left = Access(access.level, read, control, services)
-    if not left:
-        return None
-    return left if control or services else replace(left, level="read")
-
-
-def check_read_domains(access: Access, definition: AgentDefinition) -> None:
-    """A request at ``control`` takes no read-only domain. The new model
-    has a place for it (``tools.ha.read.domains``); TASK-248.2 decides
-    whether a request can ask for one."""
-    assert access.level is not None  # noqa: S101 - parse_access gives a level
-    level = higher(definition.tools.ha.access_level, access.level)
-    if level == "control" and access.read.domains:
-        msg = (
-            f"the domain {access.read.domains[0]!r} cannot be read-only at the "
-            "level control; name its entities"
-        )
-        raise _not_allowed(msg)
+    services = tuple(n for n in access.services if n not in ha.services.allow)
+    # ``any`` with no control target has no effect, and a first control
+    # turns it off (``merge``). So only ``any`` next to control holds it.
+    any_held = ha.services.any_ and not ha.control.empty
+    left = Access(read, control, services, access.any_ and not any_held)
+    return left or None
 
 
 def check_needs_scope(access: Access, definition: AgentDefinition) -> None:
-    """At the level ``none`` the scope is empty, and a higher level needs a
-    scope. So no approval of only services can work."""
+    """An agent with no HA access has no scope, and services need a scope.
+    So no approval of only services can work."""
     if not definition.tools.ha.enabled and not (access.read or access.control):
         msg = (
             "the agent has no HA scope, so a request must name an entity or a "
@@ -431,10 +425,8 @@ def parse_subset(value: Any, request: Access) -> Access:
         subset = parse_access(value, "subset")
     except RequestError as err:
         raise _bad(err.message) from None
-    assert subset.level is not None  # noqa: S101 - parse_access gives a level
-    assert request.level is not None  # noqa: S101 - a request has a level
-    if _ORDER[subset.level] > _ORDER[request.level]:
-        msg = f"subset.level {subset.level!r} is higher than the request"
+    if subset.any_ and not request.any_:
+        msg = "subset.services.any: the request does not ask for any service"
         raise _bad(msg)
     allowed = (
         (
@@ -457,7 +449,7 @@ def parse_subset(value: Any, request: Access) -> Access:
             subset.control.domains,
             set(request.control.domains),
         ),
-        ("subset.services", subset.services, set(request.services)),
+        ("subset.services.allow", subset.services, set(request.services)),
     )
     for what, names, pool in allowed:
         for name in names:
@@ -486,7 +478,6 @@ def not_granted(request: Access, granted: Access) -> Access:
     """The rest of the request. An entity of ``control`` that the operator
     granted for read only stays in ``not_granted.control``."""
     return Access(
-        request.level if granted.level != request.level else None,
         Targets(
             _minus(request.read.entities, granted.read.entities),
             _minus(request.read.domains, granted.read.domains),
@@ -496,6 +487,7 @@ def not_granted(request: Access, granted: Access) -> Access:
             _minus(request.control.domains, granted.control.domains),
         ),
         _minus(request.services, granted.services),
+        request.any_ and not granted.any_,
     )
 
 
@@ -515,43 +507,31 @@ class HAView:
 class Grant:
     """The changes of an approval to the current definition.
 
-    ``level_from`` and ``level_to`` are the highest access before and
-    after (``HATools.access_level``). ``scope_add`` holds the targets that
-    go into the scope of the granted level: ``control`` at ``control``,
-    else ``read``. ``inputs_add`` holds the read-only entities of a grant
-    at ``control``; they go into ``tools.ha.read.entities``.
-    ``services_to`` is ``tools.ha.services.allow`` after the approval.
-    ``services_unlimited`` is true when the grant gives new control and
-    ``any`` is true: the agent can then call each service that is not
-    indirect on it. ``services_narrowed`` and ``newly_controllable`` stay
-    empty in the model of TASK-248: no approval takes a service away, and
-    no level rise exists."""
+    ``read_add`` goes into ``tools.ha.read``, ``control_add`` into
+    ``tools.ha.control`` and ``services_add`` into
+    ``tools.ha.services.allow``. ``any_from`` and ``any_to`` are
+    ``tools.ha.services.any`` before and after. ``any`` goes off only at
+    a first control, where it had no effect before (``merge``). ``changes``
+    is the app
+    text of the card: one line for each change, and a line on the services
+    of new control (``changes_text``)."""
 
     base_version: int
-    level_from: str
-    level_to: str
-    scope_add: Targets = Targets()
-    inputs_add: tuple[str, ...] = ()
+    read_add: Targets = Targets()
+    control_add: Targets = Targets()
     services_add: tuple[str, ...] = ()
-    services_to: tuple[str, ...] = ()
-    services_narrowed: bool = False
-    services_unlimited: bool = False
-    newly_controllable: tuple[str, ...] = ()
-    newly_controllable_targets: Mapping[str, Any] | None = None
+    any_from: bool = False
+    any_to: bool = False
+    changes: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
             "base_version": self.base_version,
-            "level_from": self.level_from,
-            "level_to": self.level_to,
-            "scope_add": self.scope_add.to_json(),
-            "inputs_add": list(self.inputs_add),
+            "read_add": self.read_add.to_json(),
+            "control_add": self.control_add.to_json(),
             "services_add": list(self.services_add),
-            "services_to": list(self.services_to),
-            "services_narrowed": self.services_narrowed,
-            "services_unlimited": self.services_unlimited,
-            "newly_controllable": list(self.newly_controllable),
-            "newly_controllable_targets": dict(self.newly_controllable_targets or {}),
+            "services_any": {"from": self.any_from, "to": self.any_to},
+            "changes": list(self.changes),
         }
 
 
@@ -593,23 +573,13 @@ def merge(
     and ``RequestError``: ``bad_request`` when the result would open a part
     of the request that the operator refused or granted for read only;
     ``ha_unavailable`` when the app cannot resolve the current scope."""
-    assert access.level is not None  # noqa: S101 - a granted part has a level
     ha = definition.tools.ha
     if ha.admin:
-        return Grant(version, "admin", "admin"), definition
+        text = ("No change: the agent has admin access",)
+        return Grant(version, changes=text), definition
     if view.snapshot is None and _needs_registry(definition):
         raise _unavailable()
-    level_from = ha.access_level
-    level = higher(level_from, access.level)
     before = agent_scope(definition, view.snapshot)
-    if level == "control":
-        for domain in access.read.domains:
-            if not _has_domain(before.read, domain):
-                msg = (
-                    f"the domain {domain!r} cannot be read-only at the level "
-                    "control; leave it out of the approval"
-                )
-                raise _invalid(msg, ["tools", "ha", "read", "domains"])
     control_add = Targets(
         tuple(e for e in access.control.entities if not before.control.contains(e)),
         tuple(d for d in access.control.domains if not _has_domain(before.control, d)),
@@ -626,58 +596,48 @@ def merge(
             if not (before.can_read and _has_domain(before.read, d))
         ),
     )
-    services = missing_services(definition, level, access.services)
-    allow = ha.services.allow
-    services_to = (*allow, *(s for s in services if s not in allow))
-    first_control = level == "control" and ha.control.empty
-    # The old rules on the services list (``convert_legacy_ha``): at
-    # control, an empty list permits each service that is not indirect, and
-    # a granted service makes the list limit the agent again.
-    narrowed = (
-        not first_control
-        and ha.services.any_
-        and not allow
-        and bool(services_to)
-        and level == "control"
-    )
-    if first_control:
-        any_ = not services_to
-    elif not ha.enabled:
-        any_ = True
-    else:
-        any_ = ha.services.any_ and not narrowed
+    services_add = tuple(n for n in access.services if n not in ha.services.allow)
+    # ``any`` of an agent with no control target has no effect: the read
+    # path has no services limit then (``read_service_permitted``). A
+    # converted old read agent has it on. A first control would make it
+    # count, and nobody approved that. So a first control keeps ``any``
+    # only when the operator approves it.
+    first_control = ha.control.empty and bool(control_add)
+    any_to = (ha.services.any_ and not first_control) or access.any_
+    merged = _apply(definition, read_add, control_add, services_add, any_=any_to)
+    after = agent_scope(merged, view.snapshot)
+    _check_refused(asked, access, before, after)
+    _check_result(access, after)
     grant = Grant(
         version,
-        level_from,
-        level,
-        control_add if level == "control" else read_add,
-        read_add.entities if level == "control" else (),
-        services,
-        services_to,
-        services_narrowed=narrowed,
-        services_unlimited=first_control and any_,
+        read_add,
+        control_add,
+        services_add,
+        ha.services.any_,
+        any_to,
     )
-    merged = _apply(definition, grant, read_add, any_=any_)
-    after = agent_scope(merged, view.snapshot)
-    # New control next to ``any``, from a first control or a new part.
-    unlimited = any_ and bool(control_add)
-    _check_refused(asked, access, before, after, unlimited=unlimited)
-    _check_result(access, after)
+    # With a first control target, the read path needs ``services`` too
+    # (``read_service_permitted``). Without ``any``, the data services of
+    # the read targets then need a listed name.
+    closes = first_control and before.can_read and not any_to
+    grant = replace(grant, changes=changes_text(grant, merged, closes_read=closes))
     return grant, merged
 
 
 def _apply(
-    definition: AgentDefinition, grant: Grant, read_add: Targets, *, any_: bool
+    definition: AgentDefinition,
+    read_add: Targets,
+    control_add: Targets,
+    services_add: tuple[str, ...],
+    *,
+    any_: bool,
 ) -> AgentDefinition:
     data = definition.to_data()
     ha = data["tools"]["ha"]
-    key = "control" if grant.level_to == "control" else "read"
-    scope = ha[key]
-    scope["entities"] = [*scope["entities"], *grant.scope_add.entities]
-    scope["domains"] = [*scope["domains"], *grant.scope_add.domains]
-    if key == "control":
-        ha["read"]["entities"] = [*ha["read"]["entities"], *read_add.entities]
-    ha["services"] = {"any": any_, "allow": list(grant.services_to)}
+    for key, add in (("read", read_add), ("control", control_add)):
+        ha[key]["entities"] = [*ha[key]["entities"], *add.entities]
+        ha[key]["domains"] = [*ha[key]["domains"], *add.domains]
+    ha["services"] = {"any": any_, "allow": [*ha["services"]["allow"], *services_add]}
     try:
         return AgentDefinition.model_validate(data, strict=False, by_alias=True)
     except ValidationError as err:
@@ -746,13 +706,66 @@ def _refused_read(
     )
 
 
-def _permits_service(scope: AgentScope, name: str) -> bool:
-    """True if the scope permits the service for some entity."""
-    if not scope.has_control:
-        return scope.can_read and (
-            name in scope.services.allow or name in READ_ALLOWLIST
+def _in_domain(scope: ResolvedScope, domain: str) -> bool:
+    """True if the scope holds a target of the domain."""
+    return (
+        scope.all
+        or domain in scope.domains
+        or any(domain_of(e) == domain for e in scope.entities)
+    )
+
+
+def _new_in_domain(before: ResolvedScope, after: ResolvedScope, domain: str) -> bool:
+    """True if ``after`` holds a target of the domain that ``before`` does
+    not hold."""
+    if (after.all and not before.all) or (
+        domain in after.domains and not _has_domain(before, domain)
+    ):
+        return True
+    return any(
+        domain_of(e) == domain and not before.contains(e) for e in after.entities
+    )
+
+
+def _control_path(scope: AgentScope, name: str) -> bool:
+    """True if the services permit ``name`` on a control target of its
+    domain. ``any`` and a wildcard permit no call on another domain."""
+    return scope.has_control and service_permitted(scope.services, *name.split(".", 1))
+
+
+def _read_path(scope: AgentScope, name: str) -> bool:
+    """True if ``name`` passes the read path on a read target of its
+    domain: ``READ_ALLOWLIST`` or an exact name, and the services when the
+    agent has a control target."""
+    domain, service = name.split(".", 1)
+    return (
+        scope.can_read
+        and (name in READ_ALLOWLIST or name in scope.services.allow)
+        and read_service_permitted(
+            scope.services, domain, service, has_control=scope.has_control
         )
-    return service_permitted(scope.services, *name.split(".", 1))
+    )
+
+
+def _opens_service(before: AgentScope, after: AgentScope, name: str) -> bool:
+    """True if the result permits ``name`` on a target where the agent
+    could not call it before: on a new target of its domain, or on each
+    target of its domain when the permission itself is new. The control
+    path and the read path count apart."""
+    domain = domain_of(name)
+    read_before = before.read if before.can_read else NOTHING
+    read_after = after.read if after.can_read else NOTHING
+    for path, old, new in (
+        (_control_path, before.control, after.control),
+        (_read_path, read_before, read_after),
+    ):
+        if not path(after, name):
+            continue
+        if _new_in_domain(old, new, domain):
+            return True
+        if not path(before, name) and _in_domain(new, domain):
+            return True
+    return False
 
 
 def _check_refused(
@@ -760,17 +773,16 @@ def _check_refused(
     access: Access,
     before: AgentScope,
     after: AgentScope,
-    *,
-    unlimited: bool,
 ) -> None:
     """The result opens no part of the request that the operator refused or
     granted for read only. Raise ``bad_request``.
 
-    ``any`` permits each service that is not indirect, and a domain of the
-    subset can make a refused part readable or controllable. So a refusal
-    of one part can have no effect, or open more than the full approval.
-    The app then refuses the subset. ``unlimited`` is true when the
-    approval gives new control with ``any``."""
+    A domain of the subset can make a refused part readable or
+    controllable. ``any`` and a wildcard of ``allow`` permit a refused
+    service on new control of its domain, and the read path permits a
+    data-only service (``READ_ALLOWLIST``) on a new read target. So a
+    refusal of one part can have no effect. The app then refuses the
+    subset (``_opens_service``)."""
     opened = _refused_control(asked, access, before, after)
     if opened is not None:
         msg = (
@@ -791,17 +803,10 @@ def _check_refused(
     for name in asked.services:
         if name in access.services:
             continue
-        if _permits_service(after, name):
+        if _opens_service(before, after, name):
             msg = (
                 f"the approval does not allow the service {name!r}, but the agent "
-                "could still call it after the approval. Allow the service too, "
-                "or allow less access"
-            )
-            raise _bad(msg)
-        if unlimited:
-            msg = (
-                f"the approval does not allow the service {name!r}, but the new "
-                "control comes with any service that is not indirect. Allow the "
+                "could call it on a part that the approval adds. Allow the "
                 "service too, or allow less access"
             )
             raise _bad(msg)
@@ -809,8 +814,7 @@ def _check_refused(
 
 def _check_result(access: Access, after: AgentScope) -> None:
     """The resolved result holds each granted part."""
-    held = after.control if access.level == "control" else EVERYTHING
-    missing = [e for e in access.control.entities if not held.contains(e)]
+    missing = [e for e in access.control.entities if not after.control.contains(e)]
     missing += [e for e in access.read.entities if not after.read.contains(e)]
     if missing:
         msg = f"the definition cannot give access to {missing[0]!r}"
@@ -824,20 +828,68 @@ def _count(number: int, one: str, many: str) -> str:
     return f"{number} {one if number == 1 else many}"
 
 
+def _targets_text(targets: Targets) -> str:
+    counts = []
+    if targets.entities:
+        counts.append(_count(len(targets.entities), "entity", "entities"))
+    if targets.domains:
+        counts.append(_count(len(targets.domains), "domain", "domains"))
+    return " and ".join(counts)
+
+
+def changes_text(
+    grant: Grant, after: AgentDefinition, *, closes_read: bool = False
+) -> tuple[str, ...]:
+    """The lines of the card: what the approval changes, for example
+    "Control: 4 entities" and "Services: input_number.set_value". A line
+    says which services the agent can call on new control targets.
+    ``closes_read`` adds a line: a first control target makes the read path
+    need a listed service. Empty when the approval changes nothing."""
+    lines = []
+    if grant.read_add:
+        lines.append(f"Read: {_targets_text(grant.read_add)}")
+    if grant.control_add:
+        lines.append(f"Control: {_targets_text(grant.control_add)}")
+    if grant.services_add:
+        lines.append(f"Services: {_cut(list(grant.services_add), MAX_SHOWN)}")
+    if grant.any_to and not grant.any_from:
+        lines.append("Any service: on (each service that is not indirect)")
+    if grant.any_from and not grant.any_to:
+        lines.append(
+            "Any service: off (it had no effect with no control target; the "
+            "agent calls only the listed services)"
+        )
+    if grant.control_add:
+        services = after.tools.ha.services
+        if grant.any_from and grant.any_to:
+            lines.append(
+                "Any service stays on: the agent can call each service that "
+                "is not indirect on the new control targets"
+            )
+        elif services.empty:
+            lines.append(
+                "No service: the agent cannot call a service on the new control targets"
+            )
+    if closes_read:
+        lines.append(
+            "Read data services: with a control target, a data service on "
+            "a read target (for example weather.get_forecasts) needs a "
+            "listed service"
+        )
+    return tuple(lines)
+
+
 def title(access: Access) -> str:
     """The app text of the pin and the notice, for example "HA access
     request: read 1 entity". It holds no text of the agent."""
     parts = []
     for verb, targets in (("read", access.read), ("control", access.control)):
-        counts = []
-        if targets.entities:
-            counts.append(_count(len(targets.entities), "entity", "entities"))
-        if targets.domains:
-            counts.append(_count(len(targets.domains), "domain", "domains"))
-        if counts:
-            parts.append(f"{verb} {' and '.join(counts)}")
+        if targets:
+            parts.append(f"{verb} {_targets_text(targets)}")
     if access.services:
         parts.append(f"call {_count(len(access.services), 'service', 'services')}")
+    if access.any_:
+        parts.append("call any service")
     return f"HA access request: {', '.join(parts)}"
 
 
@@ -851,24 +903,29 @@ def version_note(request_id: str, request: Access, granted: Access) -> str:
     """The note of the definition version of an approval, at most
     ``MAX_VERSION_NOTE`` characters."""
     rest = not_granted(request, granted)
-    read_only = {*request.control.entities, *request.control.domains}
+    asked_control = {*request.control.entities, *request.control.domains}
+    granted_read = {*granted.read.entities, *granted.read.domains}
 
-    def parts(access: Access, mark: str) -> list[str]:
-        found = [f"{access.level} level"] if access.level == "control" else []
+    def shown(name: str) -> str:
+        return name if "." in name else f"{name}.*"
+
+    def parts(access: Access, *, given: bool) -> list[str]:
+        found = []
         for targets, control in ((access.read, False), (access.control, True)):
             for name in (*targets.entities, *targets.domains):
-                shown = name if "." in name else f"{name}.*"
-                marked = name in read_only and (
-                    not control
-                    if mark == "read only"
-                    else control
-                    and name in (*granted.read.entities, *granted.read.domains)
-                )
-                found.append(f"{shown} ({mark})" if marked else shown)
-        return [*found, *access.services]
+                if given and not control and name in asked_control:
+                    found.append(f"{shown(name)} (read only)")
+                elif not given and control and name in granted_read:
+                    found.append(f"{shown(name)} (control)")
+                else:
+                    found.append(shown(name))
+        found += access.services
+        if access.any_:
+            found.append("any service")
+        return found
 
-    given, left = parts(granted, "read only"), parts(rest, "control")
-    whole = not rest and rest.level is None
+    given, left = parts(granted, given=True), parts(rest, given=False)
+    whole = not rest
     state = "approved" if whole else "partly approved"
     for keep in range(max(len(given), len(left)), -1, -1):
         text = f"Harness request {request_id}, {state}. Granted: {_cut(given, keep)}."

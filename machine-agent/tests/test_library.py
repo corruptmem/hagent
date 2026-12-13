@@ -77,16 +77,18 @@ def test_a_scope_request_splits_entities_and_domains(fake: FakeChannel) -> None:
         "kind": "ha_scope",
         "reason": "Plan the heating.",
         "ha": {
-            "level": "read",
             "read": {"entities": ["sensor.outdoor"], "domains": ["weather"]},
             "control": {"entities": [], "domains": []},
-            "services": [],
+            "services": {"any": False, "allow": []},
         },
     }
     channel.request_ha_scope("x", control=["light.*"], services=["light.turn_on"])
     ha = fake.calls[1].body["ha"]
-    assert ha["level"] == "control"
+    assert "level" not in ha
     assert ha["control"] == {"entities": [], "domains": ["light"]}
+    assert ha["services"] == {"any": False, "allow": ["light.turn_on"]}
+    channel.request_ha_scope("x", control=["light.hall"], any_service=True)
+    assert fake.calls[2].body["ha"]["services"] == {"any": True, "allow": []}
 
 
 def test_an_item_ends_with_an_ack_or_a_result(fake: FakeChannel) -> None:
