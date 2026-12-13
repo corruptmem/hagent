@@ -46,6 +46,7 @@ const ALL = {
   labels: [],
   domains: [],
 };
+const NONE = { ...ALL, all: false };
 
 function definition(change: Partial<AgentDefinition>): AgentDefinition {
   return {
@@ -53,7 +54,12 @@ function definition(change: Partial<AgentDefinition>): AgentDefinition {
     models: { ...DEFAULTS.models, chat: MODEL },
     tools: {
       ...DEFAULTS.tools,
-      ha: { level: "read", scope: ALL, services: [] },
+      ha: {
+        read: ALL,
+        control: NONE,
+        services: { any: true, allow: [] },
+        admin: false,
+      },
     },
     ...change,
   };
@@ -85,9 +91,13 @@ const seeds: AgentSeed[] = [
       tools: {
         ...DEFAULTS.tools,
         ha: {
-          level: "control",
-          scope: { ...ALL, all: false, domains: ["climate", "sensor"] },
-          services: ["climate.set_temperature", "climate.set_hvac_mode"],
+          read: NONE,
+          control: { ...NONE, domains: ["climate", "sensor"] },
+          services: {
+            any: false,
+            allow: ["climate.set_temperature", "climate.set_hvac_mode"],
+          },
+          admin: false,
         },
       },
     }),
@@ -130,7 +140,12 @@ const seeds: AgentSeed[] = [
         self: true,
         workspace: true,
         sandbox: true,
-        ha: { level: "read", scope: ALL, services: [] },
+        ha: {
+          read: ALL,
+          control: NONE,
+          services: { any: true, allow: [] },
+          admin: false,
+        },
       },
       knowledge: [
         { store_id: STORE_ENERGY, access: "read_write", inject_main: true },
@@ -155,7 +170,12 @@ const seeds: AgentSeed[] = [
       assist: { enabled: true },
       tools: {
         ...DEFAULTS.tools,
-        ha: { level: "control", scope: ALL, services: [] },
+        ha: {
+          read: NONE,
+          control: ALL,
+          services: { any: true, allow: [] },
+          admin: false,
+        },
       },
       knowledge: [
         { store_id: STORE_ASSIST, access: "read_write", inject_main: true },
@@ -234,9 +254,10 @@ const seeds: AgentSeed[] = [
       tools: {
         ...DEFAULTS.tools,
         ha: {
-          level: "control",
-          scope: { ...ALL, all: false, entities: ["light.hall"] },
-          services: [],
+          read: NONE,
+          control: { ...NONE, entities: ["light.hall"] },
+          services: { any: true, allow: [] },
+          admin: false,
         },
       },
       inputs: {

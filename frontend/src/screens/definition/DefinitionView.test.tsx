@@ -78,7 +78,7 @@ describe("definition view", () => {
         p !== "library_skills" &&
         !onlyForCode(p),
     );
-    expect(paths).toContain("tools.ha.scope.labels");
+    expect(paths).toContain("tools.ha.control.labels");
     expect(paths.filter((p) => !rowOf(container, p))).toEqual([]);
     // The job models are only for a code agent (TASK-143).
     for (const path of ONLY_FOR_CODE) {

@@ -192,11 +192,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "Devices whose entities go into every invocation of the agent, as input entities do. Type a device name, then select it. A change starts a new history epoch.",
     example: "<device name>",
   },
-  outputs: {
-    label: "Output entities (the agent can set them)",
-    help: "Entities that the agent can set, with a tool call in a turn or with the writes of a rule. This works at every HA access level, also at none. Each call must use a service of the same domain as the entity, for example light.turn_on for a light. Indirect services such as script services are not permitted. An agent with outputs cannot use the parallel mode. A change starts a new history epoch.",
-    example: "light.<room>, climate.<room>",
-  },
   "result.type": {
     label: "Result type",
     help: "What the agent returns to the caller. none: no result. text: plain text. structured: a JSON object that matches the result schema. A change starts a new history epoch.",
@@ -339,48 +334,86 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Carried reasoning per epoch (characters)",
     help: "When the stored reasoning of the current history epoch reaches this many characters, later turns of the epoch keep no reasoning. Stored reasoning stays in each prompt until the epoch ends, so the provider prompt cache keeps working. Each model request of a turn sends it again, mostly from the cache. A new epoch drops all of it. A change of a non-zero value applies to new turns only. 0 also stops the replays that are already stored. 0 to 10,000,000.",
   },
-  "tools.ha.level": {
-    label: "Home Assistant access",
-    help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) on them. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
+  "tools.ha.read.all": {
+    label: "Read: all of Home Assistant",
+    help: "On: the agent can read the states, history and statistics, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) for every entity. Off: only for the targets below. The app checks each tool call against the scope before it acts. A change starts a new history epoch.",
   },
-  "tools.ha.scope.all": {
-    label: "All of Home Assistant",
-    help: "Only for read and control. On: the scope holds every entity. Off: the scope holds only the entities, devices, areas, floors, labels and domains below. The read and control levels need this box or at least one item in the lists. The app checks each tool call against the scope before it acts. A change starts a new history epoch.",
-  },
-  "tools.ha.scope.entities": {
-    label: "Allowed entities",
-    help: "Entities in the scope. Only for read and control. A change starts a new history epoch.",
+  "tools.ha.read.entities": {
+    label: "Read: entities",
+    help: "The agent can read the states, history and statistics, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) for these entities. A change starts a new history epoch.",
     example: "light.<room>, sensor.<room>_temperature",
   },
-  "tools.ha.scope.devices": {
-    label: "Allowed devices",
-    help: "Devices in the scope: each entity of each device. Only for read and control. Type a device name, then select it. A change starts a new history epoch.",
+  "tools.ha.read.devices": {
+    label: "Read: devices",
+    help: "The agent can read the states, history and statistics, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) for these devices: each entity of each device. Type a device name, then select it. A change starts a new history epoch.",
     example: "<device name>",
   },
-  "tools.ha.scope.areas": {
-    label: "Allowed areas",
-    help: "Areas in the scope: each entity in each area. Only for read and control. When you move an entity to another area, the scope changes too. HA then gets a notification if the scope grows. A change starts a new history epoch.",
+  "tools.ha.read.areas": {
+    label: "Read: areas",
+    help: "The agent can read the states, history and statistics, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) for these areas: each entity in each area. When you move an entity to another area, the scope changes too, and HA gets a notification if the scope grows. A change starts a new history epoch.",
     example: "kitchen, living_room",
   },
-  "tools.ha.scope.floors": {
-    label: "Allowed floors",
-    help: "Floors in the scope: each entity on each floor. Only for read and control. A change starts a new history epoch.",
+  "tools.ha.read.floors": {
+    label: "Read: floors",
+    help: "The agent can read the states, history and statistics, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) for these floors: each entity on each floor. A change starts a new history epoch.",
     example: "ground_floor",
   },
-  "tools.ha.scope.labels": {
-    label: "Allowed labels",
-    help: "HA labels in the scope: each entity with the label. Only for read and control. A label is a quick way to give an agent a set of entities. A change starts a new history epoch.",
+  "tools.ha.read.labels": {
+    label: "Read: labels",
+    help: "The agent can read the states, history and statistics, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) for these HA labels: each entity with the label. A change starts a new history epoch.",
     example: "<label>, climate_control",
   },
-  "tools.ha.scope.domains": {
-    label: "Allowed domains",
-    help: "Domains in the scope: each entity of the domain. Only for read and control. A change starts a new history epoch.",
+  "tools.ha.read.domains": {
+    label: "Read: domains",
+    help: "The agent can read the states, history and statistics, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) for these domains: each entity of the domain. A change starts a new history epoch.",
     example: "light, sensor",
   },
-  "tools.ha.services": {
-    label: "Allowed services (read and control access)",
-    help: "The services that the agent can call. For control: empty permits each service that a target in the scope accepts, except the indirect services. Indirect services can run other actions, for example script and automation services. Name each one exactly: a wildcard such as script.* does not permit them. For read: the agent can call weather.get_forecasts, calendar.get_events, todo.get_items and schedule.get_schedule. Name each other response-only service here, exactly, to permit it. Only name a service that only reads data. A change starts a new history epoch.",
+  "tools.ha.control.all": {
+    label: "Control: all of Home Assistant",
+    help: "On: the agent can call services on them. Control also gives read for every entity. Off: only for the targets below. The app checks each tool call against the scope before it acts. A change starts a new history epoch.",
+  },
+  "tools.ha.control.entities": {
+    label: "Control: entities",
+    help: "The agent can call services on them. Control also gives read for these entities. A change starts a new history epoch.",
+    example: "light.<room>, sensor.<room>_temperature",
+  },
+  "tools.ha.control.devices": {
+    label: "Control: devices",
+    help: "The agent can call services on them. Control also gives read for these devices: each entity of each device. Type a device name, then select it. A change starts a new history epoch.",
+    example: "<device name>",
+  },
+  "tools.ha.control.areas": {
+    label: "Control: areas",
+    help: "The agent can call services on them. Control also gives read for these areas: each entity in each area. When you move an entity to another area, the scope changes too, and HA gets a notification if the scope grows. A change starts a new history epoch.",
+    example: "kitchen, living_room",
+  },
+  "tools.ha.control.floors": {
+    label: "Control: floors",
+    help: "The agent can call services on them. Control also gives read for these floors: each entity on each floor. A change starts a new history epoch.",
+    example: "ground_floor",
+  },
+  "tools.ha.control.labels": {
+    label: "Control: labels",
+    help: "The agent can call services on them. Control also gives read for these HA labels: each entity with the label. A change starts a new history epoch.",
+    example: "<label>, climate_control",
+  },
+  "tools.ha.control.domains": {
+    label: "Control: domains",
+    help: "The agent can call services on them. Control also gives read for these domains: each entity of the domain. A change starts a new history epoch.",
+    example: "light, sensor",
+  },
+  "tools.ha.services.any": {
+    label: "Any direct service",
+    help: "On: the agent can call each service on its control targets, except the indirect services. Indirect services can run other actions, for example script and automation services: name each one exactly in the allowed services. Off: only the allowed services. A change starts a new history epoch.",
+  },
+  "tools.ha.services.allow": {
+    label: "Allowed services",
+    help: "More services that the agent can call: an exact name (light.turn_on) or a domain wildcard (light.*). A call with no target, or on an entity of another domain, needs the exact name. A wildcard such as script.* never permits an indirect service. For an agent with only read targets: name each response-only service beyond the built-in data-only services here, exactly. A change starts a new history epoch.",
     example: "light.turn_on, climate.set_temperature, script.<name>",
+  },
+  "tools.ha.admin": {
+    label: "Home Assistant admin",
+    help: "Full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. Admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
   },
   knowledge: {
     label: "Attached stores",
@@ -482,12 +515,6 @@ export const DEFINITION_OPTIONS = {
     none: "none: no result",
     text: "text",
     structured: "structured: JSON object",
-  },
-  "tools.ha.level": {
-    none: "none: no HA tools",
-    read: "read",
-    control: "control",
-    admin: "admin: full access",
   },
   "retrieval.mode": {
     off: "off",

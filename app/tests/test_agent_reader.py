@@ -80,9 +80,9 @@ async def test_reader_results_are_immutable(db: Database) -> None:
     with pytest.raises(ValidationError):
         agent.definition.budget.daily_usd = 99  # type: ignore[misc]
     with pytest.raises(ValidationError):
-        agent.definition.tools.ha.level = "admin"  # type: ignore[misc]
+        agent.definition.tools.ha.admin = True  # type: ignore[misc]
     with pytest.raises(AttributeError):
-        agent.definition.outputs.append("light.y")  # type: ignore[attr-defined]
+        agent.definition.tools.ha.control.entities.append("light.y")  # type: ignore[attr-defined]
     # The schema is a plain dict. A change to it stays in the caller's copy.
     assert agent.definition.result.schema_ is not None
     agent.definition.result.schema_["type"] = "array"

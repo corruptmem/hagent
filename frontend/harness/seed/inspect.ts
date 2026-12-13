@@ -2,6 +2,9 @@ import type {
   AuditEntry,
   CostReport,
   CostTotals,
+  HaLevel,
+  HaScope,
+  HaTools,
   InvocationCounts,
   InvocationListItem,
   InvocationPath,
@@ -940,6 +943,17 @@ export function triggersOf(params: URLSearchParams): Triggers {
   };
 }
 
+/** The summary level of the app (TASK-248): admin, control (a control
+ * target), read (only read targets) or none. */
+function levelOf(ha: HaTools | undefined): HaLevel {
+  const has = (s: HaScope) =>
+    s.all || s.entities.length > 0 || s.domains.length > 0;
+  if (!ha) return "none";
+  if (ha.admin) return "admin";
+  if (has(ha.control)) return "control";
+  return has(ha.read) ? "read" : "none";
+}
+
 export function permissionsOf(id: string): Permissions {
   const agent = AGENTS[id];
   const ha = agent?.definition.tools.ha;
@@ -948,11 +962,10 @@ export function permissionsOf(id: string): Permissions {
     version: agent?.version ?? 1,
     registry_stale: false,
     ha: {
-      level: ha?.level ?? "none",
-      services: ha?.services ?? [],
-      outputs: [],
+      level: levelOf(ha),
+      services: ha?.services ?? { any: false, allow: [] },
       read: {
-        all: ha?.scope.all ?? false,
+        all: ha?.read.all ?? false,
         entities: [
           "sensor.hall_temperature",
           "sensor.bedroom_temperature",
@@ -960,7 +973,7 @@ export function permissionsOf(id: string): Permissions {
           "climate.bedroom",
           "binary_sensor.window_landing",
         ],
-        domains: ha?.scope.domains ?? [],
+        domains: ha?.read.domains ?? [],
       },
       control: {
         all: false,

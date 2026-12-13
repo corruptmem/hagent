@@ -1263,16 +1263,21 @@ skill never grants a tool or a scope.
 sender lists the receiver, and the core of the receiver lists the sender.
 `peer.send` is audited. A test invocation sends no message.
 
-**`ha`** — Home Assistant, at one of four levels:
+**`ha`** — Home Assistant, per target (TASK-248). `tools.ha` has four
+fields:
 
-| Level | Permitted |
+| Field | Permitted |
 |---|---|
-| `none` | Nothing. The agent receives only its inputs. |
-| `read` | Read states, history and statistics, and find entities by description (`ha.find_entities`). Call response-only services on entities in the scope (see the rules below). The scope limits this to listed entities, devices, areas, labels or domains, or allows all. |
-| `control` | `read`, plus service calls on permitted targets. The scope can also list permitted services. |
-| `admin` | Full access to HA: all entities, all services, and changes to HA configuration, including automations, scripts, helpers, scenes and dashboards. `admin` has no narrower form. |
+| `read` | A scope. Read states, history and statistics, and find entities by description (`ha.find_entities`). Call response-only services on these entities (see the rules below). |
+| `control` | A scope. Service calls on these entities. Control implies read. |
+| `services` | `{any, allow}`. `any: true` permits each service that is not indirect. `allow` names more services: exact names or domain wildcards. Each indirect service must be in `allow` by its exact name. |
+| `admin` | Full access to HA: all entities, all services, and changes to HA configuration, including automations, scripts, helpers, scenes and dashboards. `admin` has no narrower form. With `admin`, the other fields are empty. |
 
-An output attachment is a short form of `control` for one entity.
+A **scope** lists entities, devices, areas, floors, labels or domains, or
+sets `all`. So one agent can read the whole home and control 4 entities.
+The read scope of the agent is `read`, `control` and its inputs together.
+An agent with no target and no `admin` has no HA access: it receives only
+its inputs.
 
 `admin` is a blanket scope on purpose. An agent that can write automations
 or scripts can make HA do anything, because HA runs them with full rights.
@@ -1314,40 +1319,103 @@ A narrowed `admin` would therefore be a false limit.
   entity needs a declared entity target that accepts the entity domain. A
   data key that the service does not declare fails. Without metadata, the
   call fails.
-- **Other domains.** A service can act on an entity of another domain, for
-  example a recorder service on a light. The scope must name such a service
-  exactly. An output never permits it.
+- **Other domains and no target.** A service can act on an entity of
+  another domain, for example a recorder service on a light. A call can
+  also name no target. `allow` must name such a service exactly: `any` and
+  a domain wildcard never permit it.
 - **Response-only services.** A response-only service always returns
   data. HA declares it in the service metadata with
   `"response": {"optional": false}`, for example `weather.get_forecasts`,
   `calendar.get_events` or `todo.get_items`. HA does not promise that such
   a service changes nothing. Some integration services set lock
   credentials and are response-only. The rules for indirect services and
-  other domains stop those. At `read` and `control`,
-  `ha.call_service` permits such a service on entities in the read scope.
-  The read scope is the `read` or `control` scope, plus the inputs and the
-  outputs. The call must set `return_response`. It must name at least one
+  other domains stop those. `ha.call_service` permits such a service on
+  entities in the read scope (the **read path**). The call must set
+  `return_response`. It must name at least one
   target entity, and each target entity must have the service domain. Each
   entity that the call names, also in the service data and as a group
   member, must be in the read scope. The service must not be indirect. The
   service must be on the built-in allowlist of data-only services:
   `weather.get_forecasts`, `calendar.get_events`, `todo.get_items` and
   `schedule.get_schedule`. A definition adds another response-only service
-  when `tools.ha.services` names it exactly. The allowlist exists because
+  when `allow` names it exactly. The allowlist exists because
   response-only does not mean free of side effects, and
-  `media_player.browse_media` can list entities outside the scope. A
-  `control` services list limits these calls too. The declared target and
-  field checks and the template check apply. A service with an optional
-  response or no response fails at `read`. Without metadata, or with stale
-  registry data, the call fails. Such a call is a read: the audit log does
-  not record it as a change to HA, and a test invocation performs it, as
-  for the other read tools. At
-  `control`, a call on entities outside the control scope that is not
-  response-only fails as before.
+  `media_player.browse_media` can list entities outside the scope. For an
+  agent with a control target, `services` must permit the service too.
+  The declared target and field checks and the template check apply. A
+  service with an optional response or no response fails on the read
+  path. Without metadata, or with stale registry data, the call fails.
+  Such a call is a read: the audit log does not record it as a change to
+  HA, and a test invocation performs it, as for the other read tools. A
+  call on an entity outside the control scope that is not on the read
+  path fails.
 - **Scope changes.** A scope that uses areas, labels or devices changes when
   the user moves an entity. The runtime resolves each scope again when the HA
   registries change. If a scope grows, the runtime sends an HA notification
   and shows the change in the management UI.
+
+**The old form** (TASK-248.1). Before TASK-248, `tools.ha` had one
+`level` (`none`, `read`, `control` or `admin`), one `scope` and a
+`services` list, and the definition had `outputs`: entities that the
+agent controlled at each level. A pure function (`convert_legacy_ha`)
+converts the old form each time the app loads a definition: a stored
+version, an API body and `agent.toml`. The mapping:
+
+- level `none` gives no target; level `read` with scope S gives `read`
+  S; level `control` with scope S gives `control` S; level `admin` gives
+  `admin: true`;
+- the outputs go into `control.entities`. An output of an indirect domain
+  never permitted an indirect service, so it goes to `read.entities` (at
+  level `none` it goes away);
+- at `control`, an empty services list gives `any: true`, and a list L
+  gives `allow` L with `any: false`;
+- at `read`, the list keeps its meaning: `allow` L with `any: true`. With
+  no control target, `any` has no effect beyond the read path.
+
+A test (`app/tests/test_ha_permissions_matrix.py`) runs a copy of the old
+scope check and the new one over 400 generated old definitions with 60
+calls each. The decisions are the same, except with outputs of a direct
+domain:
+
+- **Narrower.** Old outputs bypassed the services list. At `control` with
+  a list, or at `read` with a list, a call on an output with a service
+  outside the list passed. Now the list limits each control target. At
+  `read` with outputs, the list gives way to `any`.
+- **Wider.** One call can now name a control-scope entity and an output
+  together, or a group output whose member is in the control scope, or
+  data that names an output of another domain. The old check took the
+  outputs path or the control path for the whole call. Each entity of such
+  a call was controllable alone before, so no call reaches an entity
+  outside the old control. Also, control implies read: an agent at level
+  `none` with outputs can now read the outputs and its inputs.
+
+The app converts on load and does not migrate the database. Reasons: the
+`agent.toml` files in the agent repositories and the old versions in the
+version history need the conversion in any case, and a SQL migration
+would be a second path with the same result. No SQL query reads the old
+fields of a stored definition. New saves store the new form.
+
+The rule "concurrency `parallel` only for an agent with no outputs" went
+with the field `outputs`. A load must not fail for a stored definition,
+and the converted form cannot tell an old output from a control entity.
+The managed outputs of section 11 keep their own rule (`parallel_agent`).
+
+**Grants.** A machine agent asks for access with a harness request
+(`docs/design-machine.md` section 5.10). An approval adds the granted
+control targets to `control` and the read targets to `read`. No level
+rise exists: a grant never makes the read scope controllable. `services`
+follows the old rules of the list: a first control with no service gets
+`any: true`; a granted service at control with `any: true` and an empty
+`allow` sets `any: false` (the old empty list got entries). The undo of a
+grant refuses a level rise of the old model with `conflict`. TASK-248.2
+maps the request itself to the new model.
+
+**Sub-agents.** The read scope of a sub-agent must be inside the read and
+the control scope of the parent. Its control scope must be inside the
+control scope of the parent. `any` needs `any` in the parent. An exact
+service needs the same exact name in the parent `allow`, because an
+exact name also permits a call with no target or on another domain. A
+domain wildcard needs `any` or the same wildcard in the parent.
 
 **Enforcement.** Through the Supervisor proxy, the app has administrator
 access to HA. HA tokens have no fine-grained scopes. The runtime therefore

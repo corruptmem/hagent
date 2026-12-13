@@ -382,9 +382,9 @@ them: the channel checks each call against the definition.
 | `brief.md` | The brief: the operator instructions, with no change. The file is empty when the agent has no brief. | `operator_instructions` |
 | `skills/<name>/` | One directory for each attached skill: `SKILL.md` and the other files of the skill (Agent Skills format). | `skills` and the skill library of the app |
 | `skills.json` | One entry for each attached skill that is on, also for a skill that the app left out. | as `skills/` |
-| `permissions.json` | The HA scope, the peer agents and the egress hosts. | `tools.ha`, `inputs`, `outputs`, `peers`, `machine.egress` |
+| `permissions.json` | The HA scope, the peer agents and the egress hosts. | `tools.ha`, `inputs`, `peers`, `machine.egress` |
 | `subscriptions.json` | The triggers of the app that wake the agent. | The trigger table |
-| `outputs.json` | The HA entities that the agent writes, and its managed outputs and devices. | `outputs` and the output tables |
+| `outputs.json` | The HA entities that the agent writes, and its managed outputs and devices. | `tools.ha.control.entities` and the output tables |
 | `budget.json` | The daily budget. | `budget.daily_usd`, else the default of the machine harness settings |
 
 Each JSON file is one object in UTF-8. `definition_version` is the version
@@ -418,19 +418,23 @@ that it does not know. A later task can add fields.
 ```json
 {"definition_version": 7,
  "ha": {"level": "control",
-        "scope": {"all": false, "entities": ["light.hall"], "devices": [],
-                  "areas": [], "floors": [], "labels": [], "domains": []},
+        "read": {"all": true, "entities": [], "devices": [], "areas": [],
+                 "floors": [], "labels": [], "domains": []},
+        "control": {"all": false, "entities": ["light.hall"], "devices": [],
+                    "areas": [], "floors": [], "labels": [], "domains": []},
+        "services": {"any": true, "allow": []}, "admin": false,
         "inputs": {"entities": ["sensor.outdoor_temperature"], "devices": []},
-        "outputs": [], "services": [],
         "live": "http://127.0.0.1:3180/self/scope"},
  "peers": {"send_to": [], "accept_from": [{"agent_id": "b4d5e6", "name": "Heating"}]},
  "egress": {"allow": ["deb.debian.org:443"]}}
 ```
 
-- The `ha` part is the scope as the definition states it. At the level
-  `control`, the agent can read and control the targets of `scope`, and
-  can read the `inputs`. `live` names the channel path that gives the
-  scope as entity IDs. These IDs change when HA changes, so they are not in
+- The `ha` part is `tools.ha` as the definition states it (TASK-248,
+  design section 8). The agent can read the targets of `read`, of
+  `control` and the `inputs`, and can control the targets of `control`.
+  `level` is a summary: `admin`, `control` (a control target), `read`
+  (only read targets) or `none`. `live` names the channel path that gives
+  the scope as entity IDs. These IDs change when HA changes, so they are not in
   the file.
 - `name` of a peer is `null` when the agent does not exist.
 - `egress.allow` is the egress allowlist of the definition (section 10). It is
@@ -454,7 +458,7 @@ that it does not know. A later task can add fields.
 
 ```json
 {"definition_version": 7,
- "entities": ["input_boolean.guest"],
+ "entities": ["light.hall"],
  "managed": {
    "outputs": [{"key": "target", "name": "Target", "platform": "sensor",
                 "unit": "°C", "device_class": "temperature",
@@ -1106,8 +1110,9 @@ budget day from the meter (TASK-210.4).
   (TASK-210.12).
 - `GET /self/scope` returns the resolved read and control scope as lists
   of entity IDs, and the allowed services: `{"level", "read", "control",
-  "outputs", "services"}`. The lists hold only entities that HA knows.
-  `services` is the services list of the scope (empty: no list).
+  "services"}`. The lists hold only entities that HA knows. `services` is
+  `{"any", "allow"}` of `tools.ha.services` (TASK-248). `level` is the
+  summary of `permissions.json`.
 - `GET /agents` lists the agents in `peers.send_to` that exist and are
   on: `agent_id`, `name`, `kind`, a short description and `a2a` (true
   when the agent accepts A2A calls, section 5.5). As built in TASK-210.6:
@@ -1730,7 +1735,7 @@ definition view. `app/tests/test_machine_fields.py` proves each read.
 |---|---|
 | `name`, `kind` | `GET /self`; the router picks the harness by the kind. |
 | `models.chat` | `GET /self` lists it first. The default agent takes the first model at each run. The machine screen shows it, and the operator changes it there. A model change from the machine screen removes `reasoning_effort`. |
-| `tools.ha.level`, `tools.ha.scope.*`, `tools.ha.services`, `inputs.*`, `outputs` | The HA path of the channel (section 5.2) and `GET /self/scope`. |
+| `tools.ha.read.*`, `tools.ha.control.*`, `tools.ha.services.any`, `tools.ha.services.allow`, `tools.ha.admin`, `inputs.*` | The HA path of the channel (section 5.2) and `GET /self/scope`. |
 | `skills` | The metadata directory (section 3.6): `skills/` and `skills.json`. |
 | `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads it. |
 | `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
@@ -1866,7 +1871,17 @@ The chat and the decision:
 - The operator approves or denies the request in the chat (section
   18.1). Only the management API decides a request. The channel has no
   route for it.
-- **The grant.** The definition has one level (`tools.ha.level`) and one
+- **The grant.** TASK-248.1 changed the definition: `tools.ha` has a
+  `read` and a `control` scope and `services` `{any, allow}` (design
+  section 8). An approval adds the `ha.control` targets to
+  `tools.ha.control`, the `ha.read` targets to `tools.ha.read`, and the
+  services to `allow`. No level rise exists: a grant never makes the read
+  scope controllable, so `newly_controllable` is always empty. `any`
+  follows the old rules of the list below. TASK-248.2 maps the request
+  itself to the new model; until then the rules below keep their
+  meaning on the new fields, with "level" read as the summary level
+  of `permissions.json`. The old text:
+  The definition has one level (`tools.ha.level`) and one
   scope (`tools.ha.scope`). The read scope is that scope plus
   `inputs.entities` and the outputs (`docs/api.md`, "Agent definition").
   So the app maps the request onto the current definition, not onto the

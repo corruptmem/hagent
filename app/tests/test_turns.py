@@ -575,9 +575,15 @@ async def test_base_change_starts_one_epoch_at_the_next_turn(h: Harness) -> None
     summary = Script(default=text("EPOCH-ONE"))
     run = runner(h, Models(chat, summary))
     await run.run_turn(agent, TurnInput("invoke", data={"n": 1}))
-    agent = await _edit(h, agent, outputs=["input_number.a"])
-    agent = await _edit(h, agent, outputs=["input_number.b"])
-    agent = await _edit(h, agent, outputs=["input_number.c"])
+    agent = await _edit(
+        h, agent, inputs={"entities": ["input_number.a"], "devices": []}
+    )
+    agent = await _edit(
+        h, agent, inputs={"entities": ["input_number.b"], "devices": []}
+    )
+    agent = await _edit(
+        h, agent, inputs={"entities": ["input_number.c"], "devices": []}
+    )
     # Nothing compacts before the next turn.
     assert summary.calls == []
     result = await run.run_turn(agent, TurnInput("invoke", data={"n": 2}))
@@ -644,7 +650,9 @@ async def test_new_epoch_starts_with_summary_and_latest_messages(h: Harness) -> 
         TurnInput("assist", data={"text": "c3-q1"}, conversation_id="c3"),
     ]:
         await run.run_turn(agent, t)
-    agent = await _edit(h, agent, outputs=["input_number.a"])
+    agent = await _edit(
+        h, agent, inputs={"entities": ["input_number.a"], "devices": []}
+    )
     result = await run.run_turn(agent, TurnInput("invoke", data={"n": "next"}))
     entries = chat.calls[-1].history
     assert entries[0].startswith("### Summary of epoch 1")
@@ -682,7 +690,9 @@ async def test_new_epoch_carries_the_chat_as_one_conversation(h: Harness) -> Non
         TurnInput("chat", data={"text": "chat-3"}, conversation_id="chat"),
     ]:
         await run.run_turn(agent, t)
-    agent = await _edit(h, agent, outputs=["input_number.a"])
+    agent = await _edit(
+        h, agent, inputs={"entities": ["input_number.a"], "devices": []}
+    )
     await run.run_turn(agent, TurnInput("invoke", data={"n": "next"}))
     carried = "\n".join(chat.calls[-1].history[1:])
     # The chat keeps its two latest messages. The Assist conversation with
@@ -712,7 +722,9 @@ async def test_turn_review_and_summary_calls_have_their_purpose(h: Harness) -> N
     summary = Script(default=_purpose_reply(summary_seen, "SUMMARY"))
     run = runner(h, Models(chat, summary))
     await run.run_turn(agent, TurnInput("invoke", data={"n": 1}))
-    agent = await _edit(h, agent, outputs=["input_number.a"])
+    agent = await _edit(
+        h, agent, inputs={"entities": ["input_number.a"], "devices": []}
+    )
     await run.run_turn(agent, TurnInput("invoke", data={"n": 2}))
     await run.run_turn(agent, TurnInput("review", data={}))
     # Task-59: a review is a convention. The manual review (source system)
@@ -838,7 +850,9 @@ async def test_concurrent_turns_get_into_the_history_in_finish_order(
     assert [e.turn_id for e in entries][-2:] == [fast.turn_id, late.turn_id]
 
     # Concurrent turns after a base change: one compaction.
-    agent = await _edit(h, agent, outputs=["input_number.a"])
+    agent = await _edit(
+        h, agent, inputs={"entities": ["input_number.a"], "devices": []}
+    )
     await asyncio.gather(
         *(run.run_turn(agent, TurnInput("invoke", data={"k": i})) for i in range(3))
     )

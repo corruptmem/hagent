@@ -570,22 +570,22 @@ def _scopes(definition: AgentDefinition) -> str:
     groups = [g for g in ("ha", "knowledge", "memory", "self") if tools.enabled(g)]
     lines = [f"Tool groups: {', '.join(groups) or 'none'}."]
     ha = tools.ha
-    if ha.admin:
-        lines.append("HA access: admin.")
-    elif ha.enabled:
-        parts = []
+    if ha.access_level != "none":
+        parts = [f"HA level: {ha.access_level}."]
         for name, scope in (("read", ha.read), ("control", ha.control)):
             if not scope.empty:
                 shown = dumps(scope.model_dump(exclude_defaults=True))
                 parts.append(f"HA {name} scope: {shown}.")
         allow = ", ".join(ha.services.allow)
-        if ha.services.any_:
+        if not ha.control.empty and ha.services.any_:
             parts.append(
                 "Services: each service that does not run other actions"
                 + (f", and {allow}." if allow else ".")
             )
-        else:
+        elif not ha.control.empty:
             parts.append(f"Services: {allow or 'none'}.")
+        elif allow:
+            parts.append(f"Extra services: {allow}.")
         lines.append(" ".join(parts))
     if tools.workspace:
         lines.append(_workspace_line(definition.workspace.eviction))

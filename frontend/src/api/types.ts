@@ -182,6 +182,21 @@ export interface HaScope {
 }
 
 export type HaLevel = "none" | "read" | "control" | "admin";
+
+/** The services of an agent (TASK-248): `any` permits each service that is
+ * not indirect; `allow` names more services. */
+export interface HaServices {
+  any: boolean;
+  allow: string[];
+}
+
+/** The HA access of an agent per target (TASK-248). Control implies read. */
+export interface HaTools {
+  read: HaScope;
+  control: HaScope;
+  services: HaServices;
+  admin: boolean;
+}
 export type StoreAccess = "read" | "read_write";
 
 export interface KnowledgeAttachment {
@@ -329,7 +344,10 @@ export interface AgentDefinition {
     )[];
   };
   inputs: { entities: string[]; devices: string[] };
-  outputs: string[];
+  /** Gone since TASK-248.1: the app sends no such field, and its entities
+   * are in `tools.ha.control.entities`. Only the outputs panel still reads
+   * it (TASK-245). */
+  outputs?: string[];
   result: { type: ResultType; schema: Record<string, unknown> | null };
   tools: {
     self: boolean;
@@ -341,7 +359,7 @@ export interface AgentDefinition {
     skill: boolean;
     /** The peer tools: messages to peer agents (task-55). */
     peer: boolean;
-    ha: { level: HaLevel; scope: HaScope; services: string[] };
+    ha: HaTools;
   };
   knowledge: KnowledgeAttachment[];
   retrieval: { mode: RetrievalMode; result_count: number; token_limit: number };
@@ -1749,8 +1767,7 @@ export interface Permissions {
   registry_stale: boolean;
   ha: {
     level: HaLevel;
-    services: string[];
-    outputs: string[];
+    services: HaServices;
     read?: ScopeView;
     control?: ScopeView;
     unavailable?: string;

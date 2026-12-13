@@ -25,6 +25,7 @@ import { Dialog, Icon, Loading } from "../../../components/ui";
 import { changeDefinition } from "../changeDefinition";
 import {
   AccessError,
+  EDITS_OFF,
   addAll,
   addTarget,
   canRemove,
@@ -156,6 +157,11 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
   const editable = canRemove(d) && !locked;
   return (
     <Section title="Home Assistant">
+      {!d.tools.ha.admin ? (
+        <p className="machine-rows-muted" role="status">
+          {EDITS_OFF}
+        </p>
+      ) : null}
       {rows.length ? (
         <ul className="machine-permission-rows" aria-label="Home Assistant">
           {rows.map((row) => (
@@ -198,20 +204,21 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
         </p>
       ) : null}
       {editable ? (
-        <AddTarget saving={saving} reg={reg} hasAll={d.tools.ha.scope.all} />
+        <AddTarget
+          saving={saving}
+          reg={reg}
+          hasAll={d.tools.ha.read.all || d.tools.ha.control.all}
+        />
       ) : null}
     </Section>
   );
 }
 
-/** The access of a row in words: "Control (output)", "Control (via
- * lock)" or "Read". */
+/** The access of a row in words: "Control (via lock)" or "Read". */
 function accessText(row: HaRow): string {
   const word = row.access === "read" ? "Read" : "Control";
   if (row.via === null) return word;
-  return row.via.kind === "output"
-    ? `${word} (output)`
-    : `${word} (via ${sourceText(row.via)})`;
+  return `${word} (via ${sourceText(row.via)})`;
 }
 
 function HaRowView({
