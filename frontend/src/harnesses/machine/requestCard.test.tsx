@@ -275,6 +275,29 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     });
   });
 
+  it("marks an indirect service: it can run with no target (review L5)", async () => {
+    app(
+      makeRequest({
+        ha: {
+          read: NONE,
+          control: { entities: ["light.hall"], domains: [] },
+          services: {
+            any: false,
+            allow: ["homeassistant.restart", "light.turn_on"],
+          },
+        },
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(
+      view.getByText(
+        "Call homeassistant.restart (indirect: can run with no target)",
+      ),
+    ).toBeVisible();
+    expect(view.getByText("Call light.turn_on")).toBeVisible();
+  });
+
   it("renders a grant of an app before TASK-248.2 (no change lines)", async () => {
     const { calls } = app(
       makeRequest({

@@ -596,6 +596,61 @@ export function removalEffect(
   return null;
 }
 
+/** True when the agent has a Control target. Without one, `services.any`
+ * has no effect: the read path has no services limit. */
+export function hasControl(definition: AgentDefinition): boolean {
+  const ha = definition.tools.ha;
+  return ha.admin || hasTarget(ha.control);
+}
+
+/** The effect on the services of a change that gives the agent its first
+ * Control target. */
+export interface FirstControl {
+  /** `services.any` is on. It had no effect with no Control target, and
+   * now it counts: the agent can call each direct service on the new
+   * target. */
+  any: boolean;
+  /** The agent could read before. With a Control target, the read path
+   * needs `services` too: without `any`, a data service on a Read row (for
+   * example weather.get_forecasts) then needs a listed name. */
+  closesRead: boolean;
+}
+
+/**
+ * The effect of a first Control target, or null for another change. The
+ * app applies the same rule to a harness request (`grants.merge`): there,
+ * a first control turns `any` off unless the operator approves it. Here
+ * the panel asks first (review M1 of TASK-248.2/248.3).
+ */
+export function firstControl(
+  before: AgentDefinition,
+  after: AgentDefinition,
+): FirstControl | null {
+  const b = before.tools.ha;
+  const a = after.tools.ha;
+  if (b.admin || a.admin || hasTarget(b.control) || !hasTarget(a.control))
+    return null;
+  const any = a.services.any;
+  const closesRead = enabled(b);
+  if (!any && !closesRead) return null;
+  return { any, closesRead };
+}
+
+/** The text of the question before a first Control target. */
+export function firstControlText(effect: FirstControl): string[] {
+  const data =
+    "With a Control row, a read data service such as " +
+    "weather.get_forecasts on a Read row needs a listed name.";
+  if (!effect.any) return [data];
+  const lines = [
+    "Any service is on. It had no effect with no Control row. Now the " +
+      "agent can call each direct service (not the indirect ones) on the " +
+      "new Control row.",
+  ];
+  if (effect.closesRead) lines.push(`If you turn Any service off: ${data}`);
+  return lines;
+}
+
 /** The access of a domain row that the operator typed. */
 function domainAccess(definition: AgentDefinition, name: string): Source[] {
   const { read, control } = definition.tools.ha;

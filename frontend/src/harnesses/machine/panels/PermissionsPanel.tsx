@@ -30,6 +30,9 @@ import {
   addTarget,
   canRemove,
   canSwitch,
+  firstControl,
+  firstControlText,
+  hasControl,
   haRows,
   needsRegistry,
   registryOf,
@@ -41,6 +44,7 @@ import {
   setAnyService,
   sourceText,
   type Access,
+  type FirstControl,
   type HaRow,
   type Registry,
 } from "../haAccess";
@@ -212,6 +216,7 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
         <AddTarget
           saving={saving}
           reg={reg}
+          definition={d}
           hasAll={d.tools.ha.read.all || d.tools.ha.control.all}
         />
       ) : null}
@@ -246,8 +251,14 @@ function HaRowView({
   // The effect of a removal that cuts the HA access of the agent. The
   // dialog names it before the save (TASK-246).
   const [effect, setEffect] = useState<string | null>(null);
+  // The effect of a first Control target on the services (review M1).
+  const [first, setFirst] = useState<FirstControl | null>(null);
+  const change: (access: Access) => Change = (access) => (d) =>
+    setAccess(d, row, access, reg);
   const set = (access: Access) => {
-    void saving.save(key, (d) => setAccess(d, row, access, reg));
+    const found = firstControlOf(definition, change(access));
+    if (found !== null) setFirst(found);
+    else void saving.save(key, change(access));
   };
   const remove = () => {
     setEffect(null);
@@ -347,7 +358,111 @@ function HaRowView({
           <p>A revert in /versions gives the access back.</p>
         </Dialog>
       ) : null}
+      {first !== null ? (
+        <FirstControlDialog
+          name={name}
+          effect={first}
+          saving={saving}
+          onClose={() => {
+            setFirst(null);
+          }}
+          onSave={(anyOff) => {
+            setFirst(null);
+            void saving.save(key, withAnyOff(change("control"), anyOff));
+          }}
+        />
+      ) : null}
     </li>
+  );
+}
+
+/** The effect of a change on the services when it gives the first Control
+ * target, or null. A change that fails gives null: the save shows the
+ * refusal. */
+function firstControlOf(
+  definition: AgentDefinition,
+  change: Change,
+): FirstControl | null {
+  try {
+    return firstControl(definition, change(definition));
+  } catch {
+    return null;
+  }
+}
+
+/** The change, then "Any service" off when `anyOff`: one save, so one
+ * version. */
+function withAnyOff(change: Change, anyOff: boolean): Change {
+  return anyOff ? (d) => setAnyService(change(d), false) : change;
+}
+
+/** The question before a first Control target (review M1). With "Any
+ * service" on, it offers to keep it or to turn it off. */
+function FirstControlDialog({
+  name,
+  effect,
+  saving,
+  onClose,
+  onSave,
+}: {
+  name: string;
+  effect: FirstControl;
+  saving: Saving;
+  onClose: () => void;
+  onSave: (anyOff: boolean) => void;
+}) {
+  return (
+    <Dialog
+      label={`Give Control of ${name}?`}
+      onClose={onClose}
+      actions={
+        <>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          {effect.any ? (
+            <>
+              <button
+                type="button"
+                disabled={saving.busy !== null}
+                onClick={() => {
+                  onSave(true);
+                }}
+              >
+                Turn Any service off
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={saving.busy !== null}
+                onClick={() => {
+                  onSave(false);
+                }}
+              >
+                Keep Any service
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="primary"
+              disabled={saving.busy !== null}
+              onClick={() => {
+                onSave(false);
+              }}
+            >
+              Give Control
+            </button>
+          )}
+        </>
+      }
+    >
+      <p>This is the first Control row of the agent.</p>
+      {firstControlText(effect).map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+      <p>A revert in /versions takes the change back.</p>
+    </Dialog>
   );
 }
 
@@ -357,10 +472,12 @@ const SUGGESTIONS = 50;
 function AddTarget({
   saving,
   reg,
+  definition,
   hasAll,
 }: {
   saving: Saving;
   reg: Registry | null;
+  definition: AgentDefinition;
   hasAll: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -369,6 +486,8 @@ function AddTarget({
   const [all, setAll] = useState(false);
   const everything = all && !hasAll;
   const [access, setAccessChoice] = useState<Access>("read");
+  // The effect of a first Control target on the services (review M1).
+  const [first, setFirst] = useState<FirstControl | null>(null);
   const catalog = useQuery(haCatalogQuery());
   const list = useId();
   if (!open) {
@@ -399,20 +518,28 @@ function AddTarget({
       ].slice(0, SUGGESTIONS)
     : [];
   const names = new Map(data?.entities.map((e) => [e.entity_id, e.name]));
-  const submit = async (e: SyntheticEvent) => {
-    e.preventDefault();
-    const name = text.trim();
-    if (!everything && !name) return;
-    const done = everything
-      ? await saving.save("ha add all", (d) => addAll(d, access))
-      : await saving.save(`ha add ${name}`, (d) =>
-          addTarget(d, name, access, reg),
-        );
+  const name = text.trim();
+  const change: Change = everything
+    ? (d) => addAll(d, access)
+    : (d) => addTarget(d, name, access, reg);
+  const add = async (anyOff: boolean) => {
+    setFirst(null);
+    const done = await saving.save(
+      everything ? "ha add all" : `ha add ${name}`,
+      withAnyOff(change, anyOff),
+    );
     if (done) {
       setText("");
       setAll(false);
       setOpen(false);
     }
+  };
+  const submit = async (e: SyntheticEvent) => {
+    e.preventDefault();
+    if (!everything && !name) return;
+    const found = firstControlOf(definition, change);
+    if (found !== null) setFirst(found);
+    else await add(false);
   };
   return (
     <form className="machine-permission-form" onSubmit={(e) => void submit(e)}>
@@ -482,6 +609,19 @@ function AddTarget({
         Cancel
       </button>
       <ErrorMessage error={catalog.error} />
+      {first !== null ? (
+        <FirstControlDialog
+          name={everything ? "all entities" : name}
+          effect={first}
+          saving={saving}
+          onClose={() => {
+            setFirst(null);
+          }}
+          onSave={(anyOff) => {
+            void add(anyOff);
+          }}
+        />
+      ) : null}
     </form>
   );
 }
@@ -493,7 +633,7 @@ function Services({ agent, saving }: { agent: Agent; saving: Saving }) {
   const { any, allow } = ha.services;
   const rows = haRows(agent.definition);
   const hasTarget = rows.length > 0;
-  const hasControl = rows.some((r) => r.access === "control");
+  const controlRows = rows.some((r) => r.access === "control");
   const [confirmOff, setConfirmOff] = useState(false);
   if (ha.admin) {
     return (
@@ -562,9 +702,13 @@ function Services({ agent, saving }: { agent: Agent; saving: Saving }) {
         <p className="machine-rows-muted" role="status">
           The services need a Read or Control target. Add one first.
         </p>
+      ) : any && !hasControl(agent.definition) ? (
+        <p className="machine-rows-muted" role="status">
+          Any service has no effect until a Control row exists.
+        </p>
       ) : !any && !allow.length ? (
         <p className="machine-rows-muted" role="status">
-          {hasControl
+          {controlRows
             ? "The agent can call no service yet: its Control rows do nothing."
             : "The agent can call no service."}
         </p>

@@ -337,6 +337,16 @@ describe("/permissions (TASK-210.28)", () => {
     const access = within(panel.getByRole("group", { name: "Access" }));
     await userEvent.click(access.getByRole("button", { name: "Control" }));
     await userEvent.click(panel.getByRole("button", { name: "Add" }));
+    // The first Control row: Any service starts to count (review M1).
+    const ask = await screen.findByRole("dialog", {
+      name: "Give Control of all entities?",
+    });
+    expect(ask).toHaveTextContent("Any service is on");
+    expect(ask).toHaveTextContent("weather.get_forecasts");
+    expect(saves()).toEqual([]);
+    await userEvent.click(
+      within(ask).getByRole("button", { name: "Keep Any service" }),
+    );
     await waitFor(() => {
       expect(saves()).toHaveLength(1);
     });
@@ -346,6 +356,117 @@ describe("/permissions (TASK-210.28)", () => {
         control: { ...EMPTY, all: true },
       }),
     );
+  });
+
+  it("asks before a first Control row with Any service on (review M1)", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({ read: { ...EMPTY, entities: ["lock.front_door"] } }),
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    expect(
+      await panel.findByText(
+        "Any service has no effect until a Control row exists.",
+      ),
+    ).toBeInTheDocument();
+    const lock = within(
+      await panel.findByRole("group", { name: "Access to lock.front_door" }),
+    );
+    await userEvent.click(lock.getByRole("button", { name: "Control" }));
+    let ask = await screen.findByRole("dialog", {
+      name: "Give Control of lock.front_door?",
+    });
+    expect(ask).toHaveTextContent(
+      "the agent can call each direct service (not the indirect ones)",
+    );
+    await userEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    expect(saves()).toEqual([]);
+    await userEvent.click(lock.getByRole("button", { name: "Control" }));
+    ask = await screen.findByRole("dialog", {
+      name: "Give Control of lock.front_door?",
+    });
+    await userEvent.click(
+      within(ask).getByRole("button", { name: "Turn Any service off" }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    // One save: the Control row and Any service off.
+    expect(saves()[0]?.definition.tools.ha).toEqual(
+      ha({
+        control: { ...EMPTY, entities: ["lock.front_door"] },
+        services: { any: false, allow: [] },
+      }),
+    );
+    expect(
+      panel.queryByText(
+        "Any service has no effect until a Control row exists.",
+      ),
+    ).toBeNull();
+  });
+
+  it("asks before a first Control row of a typed name, with Any service off", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({
+            read: { ...EMPTY, entities: ["sun.sun"] },
+            services: { any: false, allow: ["light.turn_on"] },
+          }),
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: /Add an entity or domain/ }),
+    );
+    await userEvent.type(
+      panel.getByRole("combobox", { name: "Entity ID or domain" }),
+      "light.hall",
+    );
+    const access = within(panel.getByRole("group", { name: "Access" }));
+    await userEvent.click(access.getByRole("button", { name: "Control" }));
+    await userEvent.click(panel.getByRole("button", { name: "Add" }));
+    const ask = await screen.findByRole("dialog", {
+      name: "Give Control of light.hall?",
+    });
+    expect(ask).toHaveTextContent(
+      "a read data service such as weather.get_forecasts on a Read row needs a listed name",
+    );
+    expect(ask).not.toHaveTextContent("Any service is on");
+    await userEvent.click(
+      within(ask).getByRole("button", { name: "Give Control" }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha).toEqual(
+      ha({
+        read: { ...EMPTY, entities: ["sun.sun"] },
+        control: { ...EMPTY, entities: ["light.hall"] },
+        services: { any: false, allow: ["light.turn_on"] },
+      }),
+    );
+  });
+
+  it("asks nothing when the agent has a Control row already", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    const sun = within(
+      await panel.findByRole("group", { name: "Access to sun.sun" }),
+    );
+    await userEvent.click(sun.getByRole("button", { name: "Control" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(screen.queryByRole("dialog", { name: /Give Control/ })).toBeNull();
   });
 
   it("asks before it removes all entities or the last target (TASK-246)", async () => {

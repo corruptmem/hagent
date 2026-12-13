@@ -4902,8 +4902,20 @@ reason and saves nothing. The rules:
   removal leaves no target, the inputs go into `read` too and keep their
   Read. When nothing is left, the panel also clears `tools.ha.services`:
   the app refuses services with no target.
-- The switches never change `tools.ha.services`. A Control row shows the
-  list when `any` is off ("Control: lock.lock only").
+- The switches never change `tools.ha.services` without a question. A
+  Control row shows the list when `any` is off ("Control: lock.lock
+  only").
+- A change that gives the agent its first Control target asks first: the
+  row switch, and the Add form with a name or with "All entities". With
+  `any` on, `any` starts to count: the agent can then call each direct
+  service on the new target. The dialog offers "Keep Any service" and
+  "Turn Any service off". The second saves the Control target and `any`
+  false in one version. With `any` off and a read target, the dialog says
+  that a read data service (for example `weather.get_forecasts`) then
+  needs a listed name. A harness request applies the same rule
+  (`any` goes off at a first control unless the operator approves it).
+- With `any` on and no Control target, the Services part says "Any
+  service has no effect until a Control row exists."
 - The Services part edits `any` and `allow`. "Any service" never covers
   the indirect services (for example `script.*`, `automation.*` and
   `scene.*`): each needs its exact name in `allow`. The panel refuses a

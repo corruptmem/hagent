@@ -11,6 +11,9 @@ import {
   addTarget,
   canRemove,
   canSwitch,
+  firstControl,
+  firstControlText,
+  hasControl,
   haRows,
   registryOf,
   removalEffect,
@@ -535,5 +538,51 @@ describe("haAccess", () => {
     const none = def("none", {}, [], [], { outputs: [] });
     expect(() => setAnyService(none, true)).toThrow(/Read or Control target/);
     expect(() => addService(none, "light.turn_on")).toThrow(AccessError);
+  });
+});
+
+describe("a first Control target (review M1 of TASK-248.2/248.3)", () => {
+  const reader = def("read", { entities: ["sun.sun"] }, [], [], {
+    outputs: [],
+  });
+
+  it("names the latent Any service and the read data services", () => {
+    expect(hasControl(reader)).toBe(false);
+    const next = setAccess(
+      reader,
+      { kind: "entities", name: "sun.sun" },
+      "control",
+    );
+    expect(hasControl(next)).toBe(true);
+    const effect = firstControl(reader, next);
+    expect(effect).toEqual({ any: true, closesRead: true });
+    if (!effect) throw new Error("no effect");
+    const text = firstControlText(effect);
+    expect(text[0]).toMatch(/^Any service is on/);
+    expect(text[1]).toMatch(/^If you turn Any service off: .*weather/);
+    // Any service off: only the read data services.
+    const off = setAnyService(reader, false);
+    const found = firstControl(off, addAll(off, "control"));
+    expect(found).toEqual({ any: false, closesRead: true });
+    if (!found) throw new Error("no effect");
+    expect(firstControlText(found)).toEqual([
+      "With a Control row, a read data service such as " +
+        "weather.get_forecasts on a Read row needs a listed name.",
+    ]);
+  });
+
+  it("is null for a later Control target and for a Read target", () => {
+    const control = def("control", { entities: ["light.hall"] });
+    const next = addTarget(control, "lock.front_door", "control");
+    expect(firstControl(control, next)).toBeNull();
+    expect(firstControl(reader, addTarget(reader, "light.hall", "read"))).toBe(
+      null,
+    );
+  });
+
+  it("names only Any service when the agent could read nothing", () => {
+    const none = def("none", {}, [], [], { outputs: [] });
+    const next = addTarget(none, "light.hall", "control");
+    expect(firstControl(none, next)).toEqual({ any: true, closesRead: false });
   });
 });

@@ -31,6 +31,7 @@ import { Loading } from "../../components/ui";
 import { chatTime } from "../../screens/inspect/format";
 import { AgentCard } from "./AgentCard";
 import { expiresIn } from "./expiry";
+import { isIndirect } from "./haAccess";
 
 type Choice = "control" | "read" | "grant" | "none";
 
@@ -122,7 +123,11 @@ function defaultChoice(part: Part): Choice {
 /** The name of a part, with the friendly name of an entity. */
 function partName(part: Part, request: HarnessRequest): string {
   if (part.group === "any") return "any service (not the indirect ones)";
-  if (part.group === "services") return part.name;
+  // An exact indirect name permits a call with no target (review L5).
+  if (part.group === "services")
+    return isIndirect(part.name)
+      ? `${part.name} (indirect: can run with no target)`
+      : part.name;
   if (part.field === "domains") return `all ${part.name} entities`;
   const found = request.entities.find((e) => e.entity_id === part.name);
   if (found?.name) return `${found.name} (${part.name})`;
