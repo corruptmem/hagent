@@ -1,0 +1,1 @@
+- The chat of a machine agent stays put while you read older entries (TASK-249). Before, each new entry and each draft update scrolled to the bottom. A button above the message box counts the new messages below the view ("1 new message", "3 new messages") and goes to the bottom; with none it says "Jump to latest". A send still goes to the bottom.

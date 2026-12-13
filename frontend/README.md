@@ -891,6 +891,16 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   the turn of the step.
 - The pins button is the top bar part of the harness (`topBar` in the
   registry). It is red when an open pin is `critical`.
+- The chat follows a new entry or more draft text only while the view is at
+  the bottom (48 px slack, `END_SLACK` in `src/screens/chat/scroll.ts`, the
+  same as the chat of a code agent). While the operator reads older entries,
+  the view stays put and the jump button (`chat-jump`) shows "N new
+  messages": the message entries below the newest entry that the operator
+  saw at the bottom. A step, a request, a wake line and more draft text do
+  not count. With no new message the button says "Jump to latest". A status
+  region announces the count. A send always goes to the bottom (TASK-249).
+- In tests, `layout.machine` (`src/test/layout.ts`) gives the machine chat
+  list a content height, because the list is not virtual.
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
   come from the app records (`turn`), never from the agent.
 - The screen has no tab strip (TASK-231.10). `/versions` shows the chat

@@ -1,0 +1,222 @@
+/**
+ * TASK-249: the chat of a machine agent stays put while the operator reads
+ * older entries. A button counts the new messages below the view and goes
+ * to the bottom. A send always goes to the bottom.
+ */
+import { act, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import {
+  machineChatKeys,
+  type MachineEntry,
+  type MachineMessageEntry,
+} from "../../api/machineChat";
+import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
+import { layout } from "../../test/layout";
+import { renderApp } from "../../test/render";
+
+const TURN = {
+  trace_id: null,
+  item_id: "inbox-1",
+  cause: "operator",
+  cause_text: "Operator message",
+  started_at: null,
+  ended_at: null,
+  cost_usd: null,
+  model_calls: null,
+};
+
+function message(
+  n: number,
+  text: string,
+  state: MachineMessageEntry["state"] = "final",
+): MachineMessageEntry {
+  return {
+    type: "message",
+    cursor: `c${n}`,
+    id: `post-${String(n).padStart(32, "0")}`,
+    role: "agent",
+    kind: "text",
+    text,
+    state,
+    created_at: `2026-12-10T10:${String(n).padStart(2, "0")}:00+00:00`,
+    turn: TURN,
+  };
+}
+
+function step(n: number, text: string): MachineEntry {
+  return {
+    type: "step",
+    cursor: `c${n}`,
+    id: `post-${String(n).padStart(32, "0")}`,
+    text,
+    at: `2026-12-10T10:${String(n).padStart(2, "0")}:00+00:00`,
+    turn: TURN,
+  };
+}
+
+/** The fake app. `chat.entries` is newest first, as the route answers. */
+function machineApp() {
+  const chat: { entries: MachineEntry[] } = {
+    entries: [message(2, "The hall is humid."), message(1, "Hello")],
+  };
+  const agent = makeAgent();
+  const api = fakeApi((call) => {
+    const path = call.path.split("?")[0] ?? "";
+    if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
+      return {
+        status: 200,
+        body: {
+          ...agent,
+          definition: { ...agent.definition, kind: "machine" },
+        },
+      };
+    if (
+      call.method === "GET" &&
+      path === `/api/agents/${AGENT_ID}/machine/chat`
+    )
+      return {
+        status: 200,
+        body: { agent_id: AGENT_ID, next_cursor: null, entries: chat.entries },
+      };
+    if (
+      call.method === "POST" &&
+      path === `/api/agents/${AGENT_ID}/chat/messages`
+    )
+      return {
+        status: 202,
+        body: { invocation_id: "i1", item_id: "inbox-2", options: {} },
+      };
+    return undefined;
+  });
+  return { ...api, chat };
+}
+
+async function openChat() {
+  const app = machineApp();
+  layout.machine = 2000;
+  const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
+  await screen.findByText("The hall is humid.");
+  const box = document.querySelector<HTMLElement>(".chat-scroll");
+  if (!box) throw new Error("no scroll box");
+  // 2000 px of content in a view of 600 px.
+  await waitFor(() => {
+    expect(box.scrollTop).toBe(1400);
+  });
+  /** Add entries (newest first) and reload the chat, as a change event. */
+  const arrive = async (entries: MachineEntry[], height: number) => {
+    layout.machine = height;
+    app.chat.entries = [...entries, ...app.chat.entries];
+    await act(() =>
+      queryClient.invalidateQueries({
+        queryKey: machineChatKeys.agent(AGENT_ID),
+      }),
+    );
+  };
+  const scrollUp = () => {
+    act(() => {
+      box.scrollTo({ top: 0 });
+    });
+  };
+  return { app, box, arrive, scrollUp };
+}
+
+describe("the scroll of the machine chat (TASK-249)", () => {
+  it("follows new entries and draft text at the bottom", async () => {
+    const { app, box, arrive } = await openChat();
+    await arrive([message(3, "Checking", "draft")], 2400);
+    await screen.findByText("Checking");
+    expect(box.scrollTop).toBe(1800);
+    // More draft text: the same entry grows.
+    app.chat.entries[0] = message(3, "Checking the vent", "draft");
+    await arrive([], 2600);
+    await screen.findByText("Checking the vent");
+    expect(box.scrollTop).toBe(2000);
+    expect(screen.queryByRole("button", { name: /latest|new message/ })).toBe(
+      null,
+    );
+  });
+
+  it("stays put while scrolled up and counts the new messages", async () => {
+    const { app, box, arrive, scrollUp } = await openChat();
+    scrollUp();
+    expect(
+      await screen.findByRole("button", { name: "Jump to latest" }),
+    ).toBeVisible();
+
+    await arrive([message(3, "Checking", "draft")], 2400);
+    await screen.findByText("Checking");
+    expect(box.scrollTop).toBe(0);
+    expect(screen.getByRole("button", { name: "1 new message" })).toBeVisible();
+    expect(
+      screen.getByText("1 new message", { selector: "[role=status]" }),
+    ).toBeInTheDocument();
+
+    // More draft text is no new message, and the view does not move.
+    app.chat.entries[0] = message(3, "Checking the vent", "draft");
+    await arrive([], 2600);
+    await screen.findByText("Checking the vent");
+    expect(box.scrollTop).toBe(0);
+    expect(screen.getByRole("button", { name: "1 new message" })).toBeVisible();
+
+    // A step is no message.
+    await arrive(
+      [message(5, "The vent is open."), step(4, "Open the vent")],
+      3000,
+    );
+    await screen.findByText("The vent is open.");
+    expect(box.scrollTop).toBe(0);
+    const jump = screen.getByRole("button", { name: "2 new messages" });
+    expect(
+      screen.getByText("2 new messages", { selector: "[role=status]" }),
+    ).toBeInTheDocument();
+
+    // The keyboard reaches the button.
+    jump.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(box.scrollTop).toBe(2400);
+    expect(screen.queryByRole("button", { name: /latest|new message/ })).toBe(
+      null,
+    );
+    expect(
+      screen.queryByText(/new message/, { selector: "[role=status]" }),
+    ).toBe(null);
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
+  });
+
+  it("goes to the bottom on a send while scrolled up", async () => {
+    const { app, box, arrive, scrollUp } = await openChat();
+    scrollUp();
+    await screen.findByRole("button", { name: "Jump to latest" });
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Message" }),
+      "Thanks{Enter}",
+    );
+    expect(box.scrollTop).toBe(1400);
+    expect(
+      app.calls.some(
+        (c) => c.method === "POST" && c.path.endsWith("/chat/messages"),
+      ),
+    ).toBe(true);
+    // The message of the operator arrives below: the view follows it.
+    await arrive(
+      [
+        {
+          type: "message",
+          cursor: "c3",
+          id: "inbox-2",
+          role: "operator",
+          kind: "message",
+          text: "Thanks",
+          created_at: "2026-12-10T10:03:00+00:00",
+        },
+      ],
+      2400,
+    );
+    await screen.findByText("Thanks");
+    expect(box.scrollTop).toBe(1800);
+    expect(screen.queryByRole("button", { name: /latest|new message/ })).toBe(
+      null,
+    );
+  });
+});
