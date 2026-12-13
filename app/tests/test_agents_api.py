@@ -746,3 +746,100 @@ async def test_no_agent_makes_a_machine_as_its_sub_agent(api: Api) -> None:
         await api.ctx.db.run(
             lambda c: store.create_agent(c, child, parent_agent_id=parent["id"])
         )
+
+
+OLD_HA = {
+    "level": "control",
+    "scope": {"entities": ["light.kitchen"]},
+    "services": ["light.turn_on"],
+}
+NEW_HA = {
+    "read": {
+        "all": False,
+        "entities": [],
+        "devices": [],
+        "areas": [],
+        "floors": [],
+        "labels": [],
+        "domains": [],
+    },
+    "control": {
+        "all": False,
+        "entities": ["light.kitchen", "input_boolean.guest"],
+        "devices": [],
+        "areas": [],
+        "floors": [],
+        "labels": [],
+        "domains": [],
+    },
+    "services": {"any": False, "allow": ["light.turn_on"]},
+    "admin": False,
+}
+
+
+def _old_form(data: dict[str, Any]) -> dict[str, Any]:
+    old: dict[str, Any] = json.loads(json.dumps(data))
+    old["tools"]["ha"] = OLD_HA
+    old["outputs"] = ["input_boolean.guest"]
+    return old
+
+
+async def test_a_stored_old_definition_loads_in_the_new_form(api: Api) -> None:
+    """TASK-248.1 AC3: a version row of the old form (before TASK-248) loads
+    and converts on each read path. No migration changes the row."""
+    agent = await api.create()
+    old = _old_form(agent["definition"])
+
+    def store_old(conn: Any) -> None:
+        conn.execute(
+            "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
+            (json.dumps(old), agent["id"]),
+        )
+
+    await api.ctx.db.run(store_old)
+    status, loaded = await api.call("GET", f"/api/agents/{agent['id']}")
+    assert status == 200, loaded
+    assert loaded["definition"]["tools"]["ha"] == NEW_HA
+    assert "outputs" not in loaded["definition"]
+    status, version = await api.call("GET", f"/api/agents/{agent['id']}/versions/1")
+    assert status == 200, version
+    assert version["definition"]["tools"]["ha"] == NEW_HA
+    # The converted form is the same definition: a save adds no version.
+    status, same = await api.call(
+        "PUT",
+        f"/api/agents/{agent['id']}",
+        {"definition": loaded["definition"], "base_version": 1},
+    )
+    assert (status, same["version"]) == (200, 1)
+    # The diff against the old row shows only the real change.
+    status, v2 = await api.put(loaded, budget__daily_usd=2)
+    assert status == 200, v2
+    status, diff = await api.call(
+        "GET", f"/api/agents/{agent['id']}/diff", **{"from": "1", "to": "2"}
+    )
+    assert status == 200, diff
+    assert diff["changes"] == [{"path": "budget.daily_usd", "old": None, "new": 2}]
+
+
+async def test_the_api_accepts_the_old_form_for_the_transition(api: Api) -> None:
+    """TASK-248.1: docs/api.md, "The old form". A body of the old form
+    converts and gives the new form back."""
+    full = (await api.create())["definition"]
+    status, created = await api.call(
+        "POST",
+        "/api/agents",
+        {"definition": {**_old_form(full), "name": "Old form"}},
+    )
+    assert status == 201, created
+    assert created["definition"]["tools"]["ha"] == NEW_HA
+    body = _old_form(created["definition"])
+    body["budget"]["daily_usd"] = 3
+    status, saved = await api.call(
+        "PUT",
+        f"/api/agents/{created['id']}",
+        {"definition": body, "base_version": created["version"]},
+    )
+    assert status == 200, saved
+    assert saved["definition"]["tools"]["ha"] == NEW_HA
+    assert saved["definition"]["budget"]["daily_usd"] == 3
+    assert "outputs" not in saved["definition"]

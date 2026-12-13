@@ -13,7 +13,14 @@ monitor then stores a new baseline and sends nothing. A scope with
 cannot grow.
 
 The monitor stores the last result in ``tool_scope_snapshots``. It can
-therefore find growth that happened while the app was stopped. After growth,
+therefore find growth that happened while the app was stopped.
+
+TASK-248.1 changed the model: an old output is a control entity, and
+control implies read, so the inputs of an old agent at level ``none`` with
+outputs are readable now. A baseline from before that change would report
+this as growth. So a baseline holds a format marker (``read_entities`` is
+an object with ``model``), and the monitor takes a new baseline without a
+report when it finds a baseline of the old form (a plain list). After growth,
 it stores the new result only when HA accepts the notification. If HA does
 not accept it, the next reload finds the same growth and sends it again.
 """
@@ -52,9 +59,15 @@ class ScopeGrowth:
     added_control: frozenset[str]
 
 
+# The format of a baseline of the model of TASK-248.
+_MODEL = 248
+
+
 def _load(
     conn: sqlite3.Connection, agent_id: str
 ) -> tuple[int, set[str], set[str]] | None:
+    """The stored baseline, or ``None`` when there is none or it has the
+    form from before TASK-248 (module text)."""
     row = conn.execute(
         "SELECT agent_version, read_entities, control_entities"
         " FROM tool_scope_snapshots WHERE agent_id = ?",
@@ -62,7 +75,10 @@ def _load(
     ).fetchone()
     if row is None:
         return None
-    return int(row[0]), set(json.loads(row[1])), set(json.loads(row[2]))
+    read = json.loads(row[1])
+    if not isinstance(read, dict) or read.get("model") != _MODEL:
+        return None
+    return int(row[0]), set(read["entities"]), set(json.loads(row[2]))
 
 
 def _store(
@@ -83,7 +99,7 @@ def _store(
         (
             agent_id,
             version,
-            json.dumps(sorted(read)),
+            json.dumps({"model": _MODEL, "entities": sorted(read)}),
             json.dumps(sorted(control)),
             datetime.now(UTC).isoformat(),
         ),
