@@ -613,6 +613,10 @@ form. For a transition, `POST api/agents` and `PUT api/agents/{id}`
 accept the old form, convert it and return the new form. TASK-248.4
 removes the old form from the API. A body with fields of both forms fails
 with `definition_invalid` (type `legacy_ha`, `loc` `["tools", "ha"]`).
+An empty top-level `outputs` list adds no access, so the app drops it,
+also next to `tools.ha` in the new form. A non-empty `outputs` list next
+to the new form fails as above. A malformed old field (for example a
+`level` that is not a string) fails with `definition_invalid` too.
 
 | Old form | New form |
 |---|---|
@@ -626,7 +630,9 @@ with `definition_invalid` (type `legacy_ha`, `loc` `["tools", "ha"]`).
 | level `read`, `services` L | `allow` L, `any: true`: the list keeps its meaning (response-only services of the read path). |
 
 The conversion gives the same decision for each call, except with direct
-outputs (design section 8, "The old form", lists the cases).
+outputs (design section 8, "The old form", lists the cases). One wider
+case uses a service that the old model refused: an indirect service that
+an old control list names exactly now also acts on each former output.
 
 The denial codes of the read path:
 

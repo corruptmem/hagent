@@ -6196,9 +6196,11 @@ one machine with two `[[repo]]` tables.
    agent.
 10. **Cut-over.** First set `testing = false` and the old output keys (an
    empty `output_prefix`, or the prefix of the old keys), and restart
-   `hagent-runner.service`. Then give the machine agent the level `control`
-   and the scope of the old agent. In the other order, the testing
-   repository stops at its start. Turn the old agent
+   `hagent-runner.service`. Then give the machine agent the HA access of
+   the old agent: `tools.ha.read`, `tools.ha.control` and
+   `tools.ha.services` (design section 8). In the other order, the testing
+   repository stops at its start: a control target gives the summary
+   level `control`. Turn the old agent
    off. It stays, so that it can take control again.
 
 ### 20.9 Fields of a code agent
@@ -6208,8 +6210,8 @@ Fields with a machine equivalent:
 | Code-agent field | Machine |
 |---|---|
 | `name` | `name` of the machine agent. |
-| `tools.ha.level`, `tools.ha.scope.*`, `tools.ha.services` | The same fields: the HA path of the channel reads them (section 5.9). |
-| `outputs` (HA entities) | The same field. |
+| `tools.ha.read`, `tools.ha.control`, `tools.ha.services`, `tools.ha.admin` | The same fields: the HA path of the channel reads them (section 5.9). |
+| The old `outputs` (HA entities) | `tools.ha.control.entities`. Since TASK-248.1 the definition has no `outputs` field: the app converts an old definition on load (design section 8, "The old form"). |
 | `agent.toml` `[outputs]`, `[devices]` | The child declares them with `PUT /outputs/...` under `output_prefix`. A device key and the `device` field of an output get the prefix too. |
 | `agent.toml` `[[triggers]]` (code delivery) | Local triggers of the child (section 20.3). |
 | `agent.toml` `entry`, `invocation` | The child reads them. |

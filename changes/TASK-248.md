@@ -13,3 +13,15 @@
 - The /permissions panel of a machine agent shows the HA access in the
   new form, but its HA edits are off until TASK-248.3. The peer and the
   network edits still work.
+- An indirect service that an old control list names exactly (for example
+  `homeassistant.turn_on`) now also acts on the former outputs of the
+  agent. Remove the name from `services.allow` to stop it.
+- An agent with no control target can always call the built-in data-only
+  services (for example `weather.get_forecasts`) on its read targets, with
+  any `services` value.
+- Stored sub-agents keep working: a parent with `services.any` permits an
+  exact name of a direct service in a sub-agent.
+- The /outputs panel of a machine agent lists the HA entities of
+  `tools.ha.control.entities`.
+- A rollback after the first save in the new form needs a restore of the
+  database backup.

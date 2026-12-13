@@ -945,7 +945,7 @@ write transaction of each create and copy (`sub_agent_limit`).
 | Part of the core | Rule |
 |---|---|
 | Tool groups | A group is on only when it is on for the ancestor. The `manage` and `peer` groups are always off, and the peer lists are empty (section 7.7). Assist is always off. |
-| HA | The level is at most the ancestor's level. A `read` or `control` scope names only targets that the ancestor's scope names (an entity can also be in a domain of the ancestor). Each service that the sub-agent's services list permits is permitted for the ancestor. At `control`, an empty list permits every service that is not indirect, so a sub-agent needs a list when the ancestor has one; `<domain>.*` needs `<domain>.*` (or an empty list) at the ancestor. A sub-agent at `read` has the built-in response-only services, so it cannot be below an ancestor at `control` with a services list. |
+| HA | The `read` scope names only targets that the ancestor's `read` or `control` scope names. The `control` scope names only targets that the ancestor's `control` scope names (an entity can also be in a domain of the ancestor). `services` permits only what the ancestor's `services` permit, and `admin` needs an `admin` ancestor. Section 8 ("Sub-agents") gives the rules for `services` (TASK-248.1). |
 | Inputs and outputs | Inputs that the ancestor reads, and outputs of the ancestor. |
 | Knowledge | Only stores attached to the ancestor, with at most the same access. The private store of the sub-agent is its own. |
 | Limits | The guardrail limits, the daily budget, the turn limits, the sandbox limits, the workspace quota, the queue size and the schedule limits (most schedules) are not higher. The schedule interval and the debounce are not shorter. A workspace quota is empty when the ancestor uses the quota of the settings. |
@@ -1374,7 +1374,8 @@ version, an API body and `agent.toml`. The mapping:
 
 A test (`app/tests/test_ha_permissions_matrix.py`) runs a copy of the old
 scope check and the new one over 400 generated old definitions with 60
-calls each. The decisions are the same, except with outputs of a direct
+calls each. For each wider decision, the test also compares the service
+with the old rules for each entity. The decisions are the same, except with outputs of a direct
 domain:
 
 - **Narrower.** Old outputs bypassed the services list. At `control` with
@@ -1386,14 +1387,41 @@ domain:
   data that names an output of another domain. The old check took the
   outputs path or the control path for the whole call. Each entity of such
   a call was controllable alone before, so no call reaches an entity
-  outside the old control. Also, control implies read: an agent at level
-  `none` with outputs can now read the outputs and its inputs.
+  outside the old control, and the old model permitted the service on
+  each entity alone. Also, control implies read: an agent at level `none`
+  with outputs can now read the outputs and its inputs.
+- **Wider, indirect service on a former output (F1, accepted).** An old
+  control list can name an indirect service exactly, for example
+  `homeassistant.turn_on` or `homeassistant.reload_config_entry`. The old
+  outputs path refused each indirect service. Now each former output is a
+  control target, and each permitted service applies to each control
+  target. So the named indirect service also acts on each former output.
+  Each such entity was controllable alone before. A service such as a
+  config entry reload acts on each entity of the integration. The
+  operator removes the name from `allow` to stop this. This is the only
+  wider class that uses a service that the old model refused on an
+  entity. A second sample of the matrix test gives weight to this class,
+  and a fixed test holds the probe of the review.
 
 The app converts on load and does not migrate the database. Reasons: the
 `agent.toml` files in the agent repositories and the old versions in the
 version history need the conversion in any case, and a SQL migration
 would be a second path with the same result. No SQL query reads the old
 fields of a stored definition. New saves store the new form.
+
+**Upgrade and rollback** (deploy notes of TASK-248.1):
+
+- **Rollback.** After the first save in the new form, the old app cannot
+  load that definition: the old model forbids the new keys. The scope
+  monitor also stores its baseline in a new format. The old monitor reads
+  that format as a wrong entity set and sends a false "scope grew"
+  notification for each agent. So a rollback after the first new save
+  needs a restore of the database backup.
+- **Scope monitor.** The first check after the upgrade takes a baseline
+  of the old format again, with no report. A scope that grew while the
+  app was stopped for the upgrade (for example a new device in a scoped
+  area) is in the new baseline, so the monitor never reports that growth.
+  This occurs once.
 
 The rule "concurrency `parallel` only for an agent with no outputs" went
 with the field `outputs`. A load must not fail for a stored definition,
@@ -1412,10 +1440,20 @@ maps the request itself to the new model.
 
 **Sub-agents.** The read scope of a sub-agent must be inside the read and
 the control scope of the parent. Its control scope must be inside the
-control scope of the parent. `any` needs `any` in the parent. An exact
-service needs the same exact name in the parent `allow`, because an
-exact name also permits a call with no target or on another domain. A
-domain wildcard needs `any` or the same wildcard in the parent.
+control scope of the parent. `any` needs `any` in the parent. For `allow`:
+
+- A domain wildcard needs `any` or the same wildcard in the parent. It is
+  never permitted for an indirect domain.
+- An exact name of an indirect service needs the same exact name in the
+  parent `allow`.
+- An exact name of a direct service passes when the parent `allow` names
+  it or the parent has `any`. An exact name also permits a call with no
+  target or on another domain. This keeps the stored sub-agents of the old
+  model working: an empty old list of the parent permitted each direct
+  name of the child.
+- A name in the built-in allowlist of data-only services passes when the
+  parent has the read path for it: a read or control target, and, with a
+  control target, `services` that permit it.
 
 **Enforcement.** Through the Supervisor proxy, the app has administrator
 access to HA. HA tokens have no fine-grained scopes. The runtime therefore
