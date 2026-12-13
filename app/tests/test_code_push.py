@@ -40,8 +40,9 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.app import App
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
-from hagent_app.repos import ReposComponent, RepoService, brain, brain_repo
+from hagent_app.repos import brain, brain_repo
 from hagent_app.repos import push as push_module
+from hagent_app.repos.component import ReposComponent
 from hagent_app.repos.git import APP, Git, GitError
 from hagent_app.repos.push import (
     NO_SECRET,
@@ -61,6 +62,7 @@ from hagent_app.repos.remote import (
     redact,
     store_state,
 )
+from hagent_app.repos.service import RepoService
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA

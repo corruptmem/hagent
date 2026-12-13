@@ -1568,6 +1568,20 @@ export const REMOTE_FIELDS = {
   },
 } satisfies Record<string, FieldText>;
 
+/** The repositories of a machine (TASK-241.7). */
+export const MACHINE_REPO_TEXT = {
+  intro:
+    "The git repositories that the machine registered. The app copies the commits of main from the machine and pushes them to the GitHub repository that you set. The machine never gets the GitHub token.",
+  empty:
+    "The machine registered no git repository. The runner registers the git repository of each agent folder when it starts.",
+  remoteHelp:
+    "Use https://github.com/<owner>/<repository>. Install the GitHub App on it. The app pushes main after each new commit. Only you change the remote: the agent cannot.",
+  allowPublicHelp:
+    "The repository can hold notes and data of your home. The app pushes to a public repository only when this is on.",
+  diverged:
+    "The machine rewrote main. The app keeps the old commits and does not push the new history: it never forces. Restore the old history in the machine.",
+} as const;
+
 export const NOTES = {
   operatorConflict:
     "The agent saved a newer version. Your text stays here. Save again.",

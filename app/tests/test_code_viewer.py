@@ -28,8 +28,10 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.app import App, AppContext
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
-from hagent_app.repos import ReposComponent, RepoService, viewer
+from hagent_app.repos import viewer
+from hagent_app.repos.component import ReposComponent
 from hagent_app.repos.git import Git, Identity
+from hagent_app.repos.service import RepoService
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA

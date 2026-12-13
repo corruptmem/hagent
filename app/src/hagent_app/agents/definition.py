@@ -1127,6 +1127,22 @@ class MachineLimits(_Model):
         return any(v is not None for v in (self.memory_mib, self.cpus, self.disk_gib))
 
 
+# The name of a repository that a machine registers (TASK-241.7): the slug of
+# the channel path ``/self/repos/{name}`` (``machine/repos.py``).
+MACHINE_REPO_NAME = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+# The most repositories of one machine (a runaway limit).
+MAX_MACHINE_REPOS = 16
+
+
+class MachineRepoSettings(_Model):
+    """The settings of one repository that a machine registered
+    (design-machine section 21). ``remote`` is the GitHub repository that
+    gets ``main`` of the mirror. Only a person sets it: the machine never
+    sets or changes it, and a copy of the agent drops it."""
+
+    remote: RemoteSettings | None = None
+
+
 class MachineFields(_Model):
     """The fields of a machine agent (design-machine section 5.9).
 
@@ -1148,6 +1164,15 @@ class MachineFields(_Model):
     notify_critical: bool = False
     # TASK-210.30: the limits of the machine. Only a person sets them.
     limits: MachineLimits = MachineLimits()
+    # TASK-241.7: the remote of each repository that the machine registers,
+    # by its name. Only a person sets it.
+    repos: Annotated[
+        dict[
+            Annotated[str, Field(pattern=MACHINE_REPO_NAME)],
+            MachineRepoSettings,
+        ],
+        Field(max_length=MAX_MACHINE_REPOS),
+    ] = Field(default_factory=dict)
 
 
 class TrajectoryJudgeSwitch(_Model):
@@ -1331,6 +1356,10 @@ class AgentDefinition(_Model):
             machine.pop("egress", None)
         if isinstance(machine, dict) and not DESCRIPTORS.takes(self, "machine.limits"):
             machine.pop("limits", None)
+        # No repository settings: no key, so the dump of each agent with
+        # none stays the same (TASK-241.7).
+        if isinstance(machine, dict) and not machine.get("repos"):
+            machine.pop("repos", None)
         if not DESCRIPTORS.takes(self, "trajectory_judge.enabled"):
             data.pop("trajectory_judge", None)
         # No remote: no key, so the dump of each agent with no remote stays
@@ -1372,6 +1401,15 @@ class AgentDefinition(_Model):
             msg = _not_a_field("models.summary", self.kind)
             if DESCRIPTORS.takes(self, "models.jobs"):
                 msg += ": the kind sets a model for each job in models.jobs"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _check_machine_repos(self) -> Self:
+        """The remotes of machine repositories are for machine agents
+        (TASK-241.7)."""
+        if self.machine.repos and not DESCRIPTORS.takes(self, "machine.repos"):
+            msg = _not_a_field("machine.repos", self.kind)
             raise ValueError(msg)
         return self
 

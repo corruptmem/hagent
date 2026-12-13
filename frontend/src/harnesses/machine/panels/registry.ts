@@ -88,6 +88,14 @@ export const PANELS: readonly PanelSpec[] = [
     content: load(() => import("./OutputsPanel")),
   },
   {
+    name: "repos",
+    title: "Repositories",
+    hint: "Git repositories and their GitHub remotes",
+    icon: "M6 3v12M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9c0 6-12 3-12 6",
+    aliases: ["repositories", "git"],
+    content: load(() => import("./ReposPanel")),
+  },
+  {
     name: "brief",
     title: "Brief",
     hint: "What you asked the agent to do",

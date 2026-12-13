@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from hagent_runner import config as config_module
+from hagent_runner import gitrepos
 from hagent_runner import spec as spec_module
 from hagent_runner.channel import ChannelError
 from hagent_runner.child import Child, Job, StartError, plain_result, read_commit
@@ -1246,3 +1247,109 @@ def test_child_skips_a_plain_hagent_folder_in_the_start_folder(
     Child(config, config.repo("ns"), http).prepare()
     assert getattr(sys.modules["hagent"], "REAL", False) is True
     assert str(start) not in sys.path
+
+
+# ------------------------------------------------- git repositories (TASK-241.7)
+
+
+def _git_tree(root: Path) -> Path:
+    """A git repository with two runner folders, as the Climate machine."""
+    top = root / "srv" / "climate-agent"
+    (top / ".git").mkdir(parents=True)
+    for name in ("fusion", "heating"):
+        (top / name).mkdir()
+    return top
+
+
+def test_one_git_repository_is_registered_once(tmp_path: Path) -> None:
+    top = _git_tree(tmp_path)
+    link = tmp_path / "repo"
+    link.symlink_to(top / "fusion")
+    found, notes = gitrepos.discover([link, top / "heating", top / "fusion"])
+    assert found == [gitrepos.GitRepo("climate-agent", top)]
+    assert notes == []
+
+
+def test_a_git_file_and_a_bad_name_are_skipped(tmp_path: Path) -> None:
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / ".git").write_text("gitdir: /elsewhere\n")
+    odd = tmp_path / "Odd Name"
+    (odd / ".git").mkdir(parents=True)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    found, notes = gitrepos.discover([linked, odd, plain])
+    assert found == []
+    assert len(notes) == 3
+    assert "file or a link" in notes[0]
+    assert "[[git]]" in notes[1]
+    assert "no git repository" in notes[2]
+
+
+def test_git_tables_replace_the_discovery(tmp_path: Path) -> None:
+    from hagent_runner.supervisor import Supervisor  # noqa: PLC0415
+
+    top = _git_tree(tmp_path)
+    raw = {
+        "repo": [{"name": "fusion", "path": str(top / "fusion"), "python": "py"}],
+        "git": [{"name": "climate", "path": "/srv/climate-agent"}],
+    }
+    config = config_module.parse(raw)
+    assert Supervisor(config, tmp_path / "runner.toml").git_repos() == [
+        gitrepos.GitRepo("climate", Path("/srv/climate-agent"))
+    ]
+    discovered = config_module.parse({"repo": raw["repo"]})
+    assert Supervisor(discovered, tmp_path / "runner.toml").git_repos() == [
+        gitrepos.GitRepo("climate-agent", top)
+    ]
+
+
+@pytest.mark.parametrize(
+    "git",
+    [
+        [{"name": "Bad", "path": "/srv/x"}],
+        [{"name": "x", "path": "srv/x"}],
+        [{"name": "x", "path": "/srv/x", "remote": "https://github.com/a/b"}],
+        [{"name": "x", "path": "/a"}, {"name": "x", "path": "/b"}],
+    ],
+)
+def test_bad_git_tables_are_refused(tmp_path: Path, git: list[Any]) -> None:
+    raw = {"repo": [{"name": "a", "path": str(tmp_path), "python": "py"}], "git": git}
+    with pytest.raises(config_module.ConfigError):
+        config_module.parse(raw)
+
+
+def test_the_registration_waits_for_the_channel() -> None:
+    http = FakeHttp()
+    answers: list[Any] = [
+        ChannelError("no_channel", "the channel failed"),
+        {"name": "climate-agent"},
+    ]
+
+    def put(method: str, path: str, body: Any = None, **_: Any) -> Any:
+        http.calls.append((method, path, body, None))
+        answer = answers.pop(0)
+        if isinstance(answer, ChannelError):
+            raise answer
+        return answer
+
+    http.request = put  # type: ignore[method-assign, assignment]
+    repos = [gitrepos.GitRepo("climate-agent", Path("/srv/climate-agent"))]
+    done = gitrepos.register(http, repos, threading.Event(), first_wait=0.01)
+    assert done == ["climate-agent"]
+    assert http.calls[-1] == (
+        "PUT",
+        "/self/repos/climate-agent",
+        {"path": "/srv/climate-agent"},
+        None,
+    )
+    assert len(http.calls) == 2
+
+
+def test_a_refused_registration_is_not_tried_again() -> None:
+    http = FakeHttp()
+    http.routes["PUT /self/repos/x"] = ChannelError("bad_request", "no .git", 400)
+    http.routes["PUT /self/repos/y"] = {"name": "y"}
+    repos = [gitrepos.GitRepo("x", Path("/x")), gitrepos.GitRepo("y", Path("/y"))]
+    assert gitrepos.register(http, repos, threading.Event()) == ["y"]
+    assert http.paths("PUT") == ["/self/repos/x", "/self/repos/y"]

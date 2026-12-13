@@ -12,6 +12,16 @@ One ``[[repo]]`` table for each code-agent repository::
     inbox = false                       # optional: this child reads the inbox
     debounce_seconds = 5.0              # optional: the least debounce
 
+Optional ``[[git]]`` tables name the git repositories that the app pushes
+(design-machine section 21.6)::
+
+    [[git]]
+    name = "climate-agent"              # a slug
+    path = "/srv/climate-agent"         # the folder that holds .git
+
+Without them, the runner registers the git top level of each ``[[repo]]``
+path (``gitrepos.py``).
+
 ``[runner]`` holds the settings of all children:
 
 - ``client`` (default ``/usr/local/lib/hagent-agent/client``): the folder
@@ -29,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hagent_runner.gitrepos import GitRepo
 from hagent_runner.spec import DEFAULT_DEBOUNCE
 from hagent_runner.transport import DEFAULT_TESTING_OUTPUT
 
@@ -65,6 +76,8 @@ class Config:
     client: Path = DEFAULT_CLIENT
     state: Path = DEFAULT_STATE
     extra: dict[str, Any] = field(default_factory=dict)
+    # The [[git]] tables (TASK-241.7). Empty: discover the top levels.
+    git: tuple[GitRepo, ...] = ()
 
     def repo(self, name: str) -> Repo:
         for repo in self.repos:
@@ -145,6 +158,24 @@ def _repo(item: Any) -> Repo:
     )
 
 
+def _git(item: Any) -> GitRepo:
+    if not isinstance(item, dict):
+        msg = "each [[git]] is a table"
+        raise ConfigError(msg)
+    name, path = item.get("name"), item.get("path")
+    if not isinstance(name, str) or not _NAME.match(name):
+        msg = "git.name takes a slug: a-z, 0-9, _ and -, at most 64 characters"
+        raise ConfigError(msg)
+    if not isinstance(path, str) or not Path(path).is_absolute():
+        msg = f"git {name}: path takes an absolute path"
+        raise ConfigError(msg)
+    unknown = sorted(set(item) - {"name", "path"})
+    if unknown:
+        msg = f"git {name}: unknown keys {', '.join(unknown)}"
+        raise ConfigError(msg)
+    return GitRepo(name, Path(path))
+
+
 def parse(raw: dict[str, Any]) -> Config:
     """The checked configuration of a parsed file."""
     items = raw.get("repo")
@@ -166,4 +197,12 @@ def parse(raw: dict[str, Any]) -> Config:
         raise ConfigError(msg)
     client = Path(str(runner.get("client", DEFAULT_CLIENT)))
     state = Path(str(runner.get("state", DEFAULT_STATE)))
-    return Config(repos=repos, client=client, state=state)
+    items = raw.get("git") or []
+    if not isinstance(items, list):
+        msg = "[[git]] is a list of tables"
+        raise ConfigError(msg)
+    git = tuple(_git(item) for item in items)
+    if len({g.name for g in git}) != len(git):
+        msg = "each git.name must be unique"
+        raise ConfigError(msg)
+    return Config(repos=repos, client=client, state=state, git=git)

@@ -51,7 +51,7 @@ from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
-from hagent_app.repos import ReposComponent
+from hagent_app.repos.component import ReposComponent
 from hagent_app.storage import Database, transaction
 from hagent_app.storage.modes import secure_data_folder
 from hagent_app.tools import ToolsComponent
@@ -499,6 +499,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # the machine settings in each save, and the default skills.
     http.add_routes(machine.new_agent_routes(agents))
     machine.type_budget = machine_settings.daily_budget_usd
+    # TASK-241.7: the push secret of the mirror of a machine repository: an
+    # installation token of the GitHub App for the one repository of its
+    # remote.
+    machine.repo_secret = github.push_secret_for
     # TASK-210.40: a change of the refused networks closes the open
     # connections of the egress proxy to an address that they refuse now.
     settings.subscribe(machine.settings_changed)

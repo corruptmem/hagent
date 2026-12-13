@@ -124,6 +124,8 @@ LEFT_OUT: Mapping[str, str] = {
     "skill-imports": "the work folder of the skill imports; the app fetches again",
     "machine-templates-git": "the work folder of the template fetches of new "
     "machine agents (TASK-210.30); it can hold a deploy key during a fetch",
+    "machine-repos": "the mirrors of the git repositories of machines "
+    "(TASK-241.7); the app copies them again from the machines",
     "sandbox-probe": "a work folder of the sandbox check",
     "sandbox-rules": "a work folder of the sandbox",
     # The name is text here, as TEMPLATE_KEYS: github/store.py GITHUB_FILE.

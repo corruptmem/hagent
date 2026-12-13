@@ -34,6 +34,9 @@ READ_BYTES = 32 * 1024
 # The longest file name of Linux.
 MAX_NAME = 255
 _MAX_ERROR_BODY = 64 * 1024
+# The time limit of the close of a handle. A close runs in a ``finally``,
+# also after the time limit of the caller, so it needs a limit of its own.
+CLOSE_SECONDS = 5.0
 
 _INIT, _VERSION = 1, 2
 _OPEN, _CLOSE, _READ, _LSTAT, _FSTAT = 3, 4, 5, 7, 8
@@ -150,6 +153,10 @@ class SftpClient:
         self._reader = reader
         self._writer = writer
         self._next = 0
+        # True while a call waits for its answer. A call that a time limit
+        # or a cancel stopped leaves it true: the stream is then out of step,
+        # and ``close`` sends nothing more.
+        self._pending = False
 
     def abort(self) -> None:
         """Drop the connection now (TASK-239). A call that waits fails with
@@ -179,8 +186,10 @@ class SftpClient:
 
     async def _call(self, kind: int, body: bytes, expected: int) -> _Fields:
         self._next += 1
+        self._pending = True
         await self._send(kind, struct.pack(">I", self._next) + body)
         answer, fields = await self._receive()
+        self._pending = False
         if fields.u32() != self._next:
             msg = "an answer has a wrong number"
             raise SftpProtocolError(msg)
@@ -211,25 +220,28 @@ class SftpClient:
         caller that stops early does not pay for the rest. A name above
         ``MAX_NAME`` is a protocol error: no file system has one."""
         handle = (await self._call(_OPENDIR, _text(path), _HANDLE)).text()
-        while True:
-            try:
-                fields = await self._call(_READDIR, _text(handle), _NAME)
-            except SftpError as err:
-                if err.code == _EOF:
+        try:
+            while True:
+                try:
+                    fields = await self._call(_READDIR, _text(handle), _NAME)
+                except SftpError as err:
+                    if err.code == _EOF:
+                        return
+                    raise
+                count = fields.u32()
+                if not count:
                     return
-                raise
-            count = fields.u32()
-            if not count:
-                return
-            for _ in range(count):
-                name = fields.text()
-                fields.text()  # the line of "ls -l"
-                attrs = fields.attrs()
-                if len(name) > MAX_NAME:
-                    msg = "a file name is too long"
-                    raise SftpProtocolError(msg)
-                if name not in {b"", b".", b".."} and b"/" not in name:
-                    yield name, attrs
+                for _ in range(count):
+                    name = fields.text()
+                    fields.text()  # the line of "ls -l"
+                    attrs = fields.attrs()
+                    if len(name) > MAX_NAME:
+                        msg = "a file name is too long"
+                        raise SftpProtocolError(msg)
+                    if name not in {b"", b".", b".."} and b"/" not in name:
+                        yield name, attrs
+        finally:
+            await self.close(handle)
 
     async def open(self, path: bytes) -> tuple[bytes, Attrs]:
         """Open a file to read. Return the handle and the facts of the open
@@ -237,6 +249,17 @@ class SftpClient:
         body = _text(path) + struct.pack(">II", _OPEN_READ, 0)
         handle = (await self._call(_OPEN, body, _HANDLE)).text()
         return handle, (await self._call(_FSTAT, _text(handle), _ATTRS)).attrs()
+
+    async def close(self, handle: bytes) -> None:
+        """Close a file or directory handle. It never raises: it runs in a
+        ``finally``, and the end of the connection closes each handle too.
+        After a stopped call it sends nothing (the stream is out of step).
+        It waits at most ``CLOSE_SECONDS``."""
+        if self._pending:
+            return
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(CLOSE_SECONDS):
+                await self._call(_CLOSE, _text(handle), _STATUS)
 
     async def read(self, handle: bytes, offset: int, count: int) -> bytes:
         """At most ``count`` bytes from ``offset``. Empty at the end."""

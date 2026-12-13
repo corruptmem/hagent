@@ -27,8 +27,16 @@ EVENT = "definition_changed"
 # the machine shows them. The agent can do nothing with such a change.
 # ``machine.limits`` (TASK-210.30) changes the machine itself: the agent sees the
 # new memory, CPU and disk in the machine.
+# ``machine.repos`` (TASK-241.7) holds the remotes of the mirrors: the app
+# pushes them; the machine never reads them.
 _UNSEEN = frozenset(
-    {"concurrency", "on_failure", "machine.notify_critical", "machine.limits"}
+    {
+        "concurrency",
+        "on_failure",
+        "machine.notify_critical",
+        "machine.limits",
+        "machine.repos",
+    }
 )
 # The fields of this section have different readers, so each one counts alone,
 # for example ``machine.egress``.

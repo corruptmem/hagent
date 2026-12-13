@@ -41,8 +41,9 @@ from hagent_app.config import Config
 from hagent_app.envs.builder import CACHE_DIR, ENVS_DIR
 from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.link.secret import SECRET_FILE, load_or_create_secret
-from hagent_app.repos import ReposComponent, RepoService
+from hagent_app.repos.component import ReposComponent
 from hagent_app.repos.git import BRANCH_REF, Git
+from hagent_app.repos.service import RepoService
 from hagent_app.sandbox.service import PROBE_DIR, SCRATCH_DIR
 from hagent_app.settings import SettingsComponent
 from hagent_app.skills.component import _IMPORTS_DIR

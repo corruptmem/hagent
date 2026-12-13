@@ -12,6 +12,9 @@ the installation tokens of the push (TASK-66.11.1).
   keeps each token (one for each repository set) until 5 minutes before
   its end, then makes a new one. A failure raises ``GitHubError``: the
   pusher keeps it as the push error and tries again with backoff.
+- ``push_secret_for`` gives the same token for one remote URL: the push of
+  the mirror of a machine repository (TASK-241.7). It covers only that
+  repository; a URL with no repository name raises ``GitHubError``.
 - ``secret_values`` gives the private key, each line of its body and each
   token that the component made in the last two hours. They join
   ``inspect_secrets``, so the redaction removes them from each response,
@@ -336,6 +339,22 @@ class GitHubComponent:
         remote = self.remote(agent_id)
         name = None if remote is None else repository_name(remote.url)
         token = await self.token(() if name is None else (name,))
+        return PushSecret("token", token, TOKEN_USER)
+
+    async def push_secret_for(self, url: str) -> PushSecret | None:
+        """The push secret of one GitHub remote (TASK-241.7: the mirror of a
+        machine repository). ``None`` with no installation. The token
+        covers only the repository of ``url``; a URL with no GitHub
+        repository name raises ``GitHubError`` and never gets a token for
+        each repository of the installation."""
+        creds = self.credentials()
+        if creds is None or creds.installation_id is None:
+            return None
+        name = repository_name(url)
+        if name is None:
+            msg = "the remote is not a GitHub repository"
+            raise GitHubError("bad_remote", msg)
+        token = await self.token((name,))
         return PushSecret("token", token, TOKEN_USER)
 
     def secret_values(self) -> list[str]:

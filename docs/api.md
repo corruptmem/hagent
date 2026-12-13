@@ -219,6 +219,7 @@ every default value.
 | `peers.max_per_hour` | integer | 12 | 1 to 120. The most messages from one sender to one receiver in one hour. The app uses the lower value of the sender and the receiver. |
 | `machine.egress` | list of text | `[]` | Only for the kind `machine`, else `definition_invalid`; the data of another kind does not have the key. At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only a person changes the list: a `manage` tool gets `person_only_field`. Design-machine section 10 has the rules. |
 | `machine.limits` | object | `{}` | Only for the kind `machine`, else `definition_invalid`. The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only a person changes the limits: a `manage` tool gets `person_only_field`. Design-machine section 19 has the rules. |
+| `machine.repos` | object | `{}` | TASK-241.7. Only for the kind `machine`, else `definition_invalid`. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). The data of an agent with no entry does not have the key. Only a person changes it: a `manage` tool gets `person_only_field`, and the channel has no route that sets it. A copy of an agent has none. |
 | `trajectory_judge.enabled` | boolean | `true` | TASK-242. Only for the kind `code`: another kind with `false` gives `definition_invalid`, and the data of another kind does not have the key. The operator switch of the **trajectory judge**: the harness `TrajectoryJudge`, a second model that reviews each turn and can steer the agent (design-code-first sections 11.2 and 19.1). `false` turns the judge off for this agent. Only a person changes the switch. The field is not in `[core]` of `agent.toml`, so a change of that file never changes it. A `manage` tool that changes it, makes a new agent with it off, or copies an agent with it off gets `person_only_field`. The definition model maps the old flag `capabilities.trajectory_judge` to nothing: migration `20261212045621_trajectory_judge_switch` mapped it once (see below). |
 | `remote` | object or missing | missing | TASK-66.11.1. Only for the kind `code`: another kind with a remote gives `definition_invalid`. The GitHub repository that gets the push of the agent repository (design-code-first section 21): `url` (`https://github.com/<owner>/<repository>`, optional `.git`; each other address gives `definition_invalid`), `push` (default `true`) and `allow_public` (default `false`: the second confirmation of the operator for a public repository, which then gets the code and the run history). Missing: no push. The data of an agent with no remote does not have the key. The field is in `[core.remote]` of `agent.toml`, but only a person changes it: the guard rejects each change of `[core.remote]` by the agent, its removal included. A `manage` tool that sets, changes or removes it, or makes a new agent with it, gets `person_only_field`. A copy of an agent has no remote. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
@@ -4317,6 +4318,62 @@ of the channel). A symbolic link goes in as a link. The app reads the
 snapshot directory of the pool, so the app container needs a read-only
 mount of it (`deploy/machine/README.md`). 503 `export_unavailable`
 without that mount.
+
+### Repositories of a machine
+
+The git repositories that a machine registers through its channel
+(`PUT /self/repos/{name}`, TASK-241.7, design-machine section 21). The app
+keeps a mirror of `main` of each one and pushes it to the remote that the
+operator sets in `machine.repos.<name>.remote` of the definition (change it
+with [Edit an agent](#edit-an-agent)). The push uses the GitHub App
+connection and the rules of the push of a code agent (design-code-first
+section 21). Each route gives 404 `not_found` for an agent of another
+harness, and 503 `harness_unavailable` while the machine harness does not
+run.
+
+`GET api/agents/{id}/machine/repos`
+
+```json
+{"repos": [{"name": "climate-agent", "path": "/srv/climate-agent",
+  "registered_at": "2026-12-13T18:00:00+00:00",
+  "mirror": {"commit": "3f1c...", "mirrored_at": "2026-12-13T18:01:00+00:00",
+   "machine_commit": "3f1c...", "seen_at": "2026-12-13T18:05:00+00:00",
+   "diverged": false, "error": null, "retry_at": null},
+  "remote": {"url": "https://github.com/owner/climate-agent", "push": true,
+   "allow_public": false},
+  "push": {"pushed": "3f1c...", "pushed_at": "2026-12-13T18:01:05+00:00",
+   "error": null, "retry_at": null, "visibility": "private",
+   "checked_at": "2026-12-13T18:01:03+00:00"}}]}
+```
+
+- `mirror.commit`: `main` of the mirror, the commit that the push sends.
+  `machine_commit`: `main` in the machine at the last read (`seen_at`).
+- `mirror.diverged`: `main` in the machine is no descendant of the mirror
+  (a rewrite of the history). The mirror keeps its `main` and the push
+  sends no new commit. The app never forces. The state ends when `main` in
+  the machine is a descendant of the mirror again.
+- `mirror.error`: the error of the last sync, as `<code>: <text>`, and
+  `retry_at`: the earliest next sync. The codes: `no_repository`,
+  `git_file` (the `.git` entry is a file), `unsupported_repository`
+  (shallow, reftable or SHA-256), `unsupported_head` (HEAD does not name
+  `refs/heads/main`), `bad_repository`, `too_large`, `changed`,
+  `git_failed` (also a corrupt object), `timeout`, `read_failed`,
+  `no_access` and `busy` (too many reads of the machine run now). This
+  view keeps the full text. The channel view of the machine gets only the
+  code and a fixed text.
+- `remote`: `null` with no remote; then no push runs.
+- `push`: the state of the push to the current remote, as in the storage
+  view of a code agent (`pushed`, `error`, `retry_at`, `visibility`).
+
+The machine has the channel routes `GET /self/repos`,
+`GET`, `PUT` and `DELETE /self/repos/{name}` and
+`POST /self/repos/{name}/sync` (design-machine section 21.2). No channel
+route sets or shows a remote.
+
+`POST api/agents/{id}/machine/repos/{name}/sync`
+
+A sync now, also before `retry_at`. 202 `{"queued": true}`, or 404
+`not_found` with no such repository.
 
 ### Files of a machine
 

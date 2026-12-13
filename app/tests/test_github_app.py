@@ -946,3 +946,26 @@ def test_the_store_syncs_the_file_before_the_rename(
     store.save(GitHubCredentials(APP_ID, SLUG, CLIENT_ID, None, PEM))
     assert len(synced) >= 1
     assert store.load() is not None
+
+
+async def test_the_token_of_a_machine_mirror_covers_one_repository(
+    rig: Rig,
+) -> None:
+    """TASK-241.7: the push secret of the mirror of a machine repository
+    names exactly the repository of its remote. A URL with no repository
+    name gets no token for each repository of the installation."""
+    await rig.installed()
+    rig.fake.requests.clear()
+    secret = await rig.github.push_secret_for(
+        "https://github.com/example-owner/climate-agent.git"
+    )
+    assert secret is not None and secret.value == TOKENS[0]
+    [mint] = rig.fake.requests
+    assert json.loads(mint.content) == {
+        "permissions": {"contents": "write"},
+        "repositories": ["climate-agent"],
+    }
+    with pytest.raises(GitHubError) as err:
+        await rig.github.push_secret_for("https://example.com/owner/repo")
+    assert err.value.code == "bad_remote"
+    assert len(rig.fake.requests) == 1

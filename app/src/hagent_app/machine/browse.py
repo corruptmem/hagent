@@ -38,11 +38,17 @@ import contextlib
 import stat
 import unicodedata
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import quote, unquote_to_bytes
 
 from aiohttp import ClientError
@@ -219,6 +225,9 @@ class MachineFiles:
         self._limits = limits or Limits()
         self._views: Counter[str] = Counter()
         self._downloads: Counter[str] = Counter()
+        # The reads of the repository mirror (TASK-241.7): their own places,
+        # so a long sync stops no view of the operator.
+        self._mirrors: Counter[str] = Counter()
         # The open SFTP connections of each agent, and the agents whose
         # machine stops now (TASK-239).
         self._open: dict[str, set[SftpClient]] = {}
@@ -290,6 +299,16 @@ class MachineFiles:
                     found, attrs.size, self._chunks(sftp, handle, attrs.size)
                 )
 
+    @asynccontextmanager
+    async def reader(self, agent_id: str) -> AsyncIterator[SftpClient]:
+        """An open connection for the mirror of a machine repository
+        (``mirror.py``, TASK-241.7). The caller sets the time limit. A stop
+        of the machine ends it, as it ends a view. Each fault is a
+        ``BrowseError`` with a fixed text."""
+        with self._slot(self._mirrors, agent_id), _errors():
+            async with self._connect(agent_id) as sftp:
+                yield sftp
+
     @contextlib.contextmanager
     def stopping(self, agent_id: str) -> Iterator[None]:
         """Hold it around a stop of the machine of the agent
@@ -311,7 +330,7 @@ class MachineFiles:
 
     def places(self) -> int:
         """The number of the requests that run now."""
-        return self._views.total() + self._downloads.total()
+        return self._views.total() + self._downloads.total() + self._mirrors.total()
 
     @contextlib.contextmanager
     def _slot(self, places: Counter[str], agent_id: str) -> Iterator[None]:
@@ -373,44 +392,9 @@ class MachineFiles:
                     del self._open[agent_id]
 
     async def _walk(self, sftp: SftpClient, path: bytes) -> tuple[bytes, Attrs]:
-        """Follow each link of ``path``. Return the path with no link, and
-        the facts of its end."""
-        todo = [p for p in path.split(b"/") if p][::-1]
-        done: list[bytes] = []
-        links = parts = 0
-        attrs = await sftp.lstat(b"/")
-        while todo:
-            parts += 1
-            if parts > self._limits.parts:
-                raise BrowseError("not_found", "the path has too many parts")
-            part = todo.pop()
-            if part == b".":
-                continue
-            if part == b"..":
-                # The app resolved each earlier part, so this is its parent.
-                del done[-1:]
-                attrs = await sftp.lstat(b"/" + b"/".join(done))
-                continue
-            here = b"/" + b"/".join([*done, part])
-            attrs = await sftp.lstat(here)
-            if attrs.is_link:
-                links += 1
-                if links > self._limits.links:
-                    raise BrowseError("not_found", "the path has too many links")
-                target = await sftp.readlink(here)
-                if target.startswith(b"/"):
-                    done = []
-                    attrs = await sftp.lstat(b"/")
-                todo.extend([p for p in target.split(b"/") if p][::-1])
-                continue
-            done.append(part)
-            if done[0] in KERNEL:
-                raise BrowseError(
-                    "kernel_files", "the app does not read the files of the kernel"
-                )
-            if todo and not attrs.is_dir:
-                raise BrowseError("not_found", "no file at this path")
-        return b"/" + b"/".join(done), attrs
+        return await walk(
+            sftp, path, links=self._limits.links, parts=self._limits.parts
+        )
 
     async def _directory(self, sftp: SftpClient, path: bytes) -> dict[str, Any]:
         """The entries. The client makes the path of an entry: the path of
@@ -505,6 +489,67 @@ class MachineFiles:
                 raise BrowseError("changed", "the file changed during the download")
             at += len(part)
             yield part
+
+
+class Reader(Protocol):
+    """The read calls of ``SftpClient`` that a walk and a copy use. The
+    mirror of machine repositories (``mirror.py``) reads through it; tests
+    give a local folder."""
+
+    async def lstat(self, path: bytes) -> Attrs: ...
+
+    async def readlink(self, path: bytes) -> bytes: ...
+
+    def entries(self, path: bytes) -> AsyncGenerator[tuple[bytes, Attrs]]: ...
+
+    async def open(self, path: bytes) -> tuple[bytes, Attrs]: ...
+
+    async def read(self, handle: bytes, offset: int, count: int) -> bytes: ...
+
+    async def close(self, handle: bytes) -> None: ...
+
+
+async def walk(
+    sftp: Reader, path: bytes, *, links: int, parts: int
+) -> tuple[bytes, Attrs]:
+    """Follow each link of ``path``, at most ``links`` links and ``parts``
+    parts. Return the path with no link, and the facts of its end."""
+    todo = [p for p in path.split(b"/") if p][::-1]
+    done: list[bytes] = []
+    found_links = found_parts = 0
+    attrs = await sftp.lstat(b"/")
+    while todo:
+        found_parts += 1
+        if found_parts > parts:
+            raise BrowseError("not_found", "the path has too many parts")
+        part = todo.pop()
+        if part == b".":
+            continue
+        if part == b"..":
+            # The walk resolved each earlier part, so this is its parent.
+            del done[-1:]
+            attrs = await sftp.lstat(b"/" + b"/".join(done))
+            continue
+        here = b"/" + b"/".join([*done, part])
+        attrs = await sftp.lstat(here)
+        if attrs.is_link:
+            found_links += 1
+            if found_links > links:
+                raise BrowseError("not_found", "the path has too many links")
+            target = await sftp.readlink(here)
+            if target.startswith(b"/"):
+                done = []
+                attrs = await sftp.lstat(b"/")
+            todo.extend([p for p in target.split(b"/") if p][::-1])
+            continue
+        done.append(part)
+        if done[0] in KERNEL:
+            raise BrowseError(
+                "kernel_files", "the app does not read the files of the kernel"
+            )
+        if todo and not attrs.is_dir:
+            raise BrowseError("not_found", "no file at this path")
+    return b"/" + b"/".join(done), attrs
 
 
 def _stops() -> BrowseError:

@@ -20,6 +20,14 @@ _ALIASES = frozenset({"/ha/api"})
 TEXTS: Mapping[str, str] = {
     "GET /self": "These facts and this list.",
     "GET /self/scope": "The entities and services of your HA scope.",
+    "GET /self/repos": "The git repositories that you registered, with the mirror.",
+    "GET /self/repos/<name>": "One registered git repository.",
+    "PUT /self/repos/<name>": (
+        "Register a git repository: {path}, the folder that holds .git. The"
+        " app mirrors main and pushes it to the remote of the operator."
+    ),
+    "DELETE /self/repos/<name>": "Remove a registration and its mirror.",
+    "POST /self/repos/<name>/sync": "Ask the app to read main now, after a commit.",
     "GET /llm/openai/v1/models": "The models that you can call.",
     "POST /llm/openai/v1/chat/completions": "OpenAI chat completions.",
     "POST /llm/openai/v1/responses": "OpenAI responses.",

@@ -65,6 +65,7 @@ from hagent_app.machine.limits import LimitCheck, effective
 from hagent_app.machine.limits import Limits as MachineLimits
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata
+from hagent_app.machine.mirror import Mirror
 from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origins import OriginError, SandboxOrigins, admission
@@ -81,6 +82,8 @@ from hagent_app.machine.problems import (
     inbox_problem,
     refused_call,
 )
+from hagent_app.machine.repo_api import RepoApi
+from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
 from hagent_app.machine.states import (
     OPERATOR,
@@ -138,6 +141,8 @@ METADATA_SECONDS = 60.0
 # The prune of unused and orphaned attachments.
 FILE_PRUNE_SECONDS = 3600.0
 FILES_DIR = "machine-files"
+# The mirrors of the registered git repositories (TASK-241.7).
+MIRROR_DIR = "machine-repos"
 # The prune of the spans: the retention and the size limits (TASK-210.18).
 TRACE_PRUNE_SECONDS = 3600.0
 # How long the chat route waits for the inbox item of a message.
@@ -220,6 +225,11 @@ class MachineComponent:
         # The managed outputs of ``/outputs`` (TASK-241.4). The app binds
         # them; without them the channel has no ``/outputs`` routes.
         self.outputs: OutputsComponent | None = None
+        # The registered git repositories and their push (TASK-241.7).
+        # ``repo_secret`` gives the push secret of a remote URL: the app
+        # binds the GitHub App. Without it no mirror is pushed.
+        self.repos: MachineRepos | None = None
+        self.repo_secret: SecretFor | None = None
         self._trace_limits = trace_limits
         # The refused networks of the egress proxy (TASK-210.40).
         self._refused_networks = refused_networks
@@ -365,6 +375,12 @@ class MachineComponent:
                 held=self.held,
             )
         )
+        self.repos = MachineRepos(
+            ctx.db,
+            Mirror(data_dir / MIRROR_DIR),
+            self.browse.reader,
+            secret_for=self._repo_secret,
+        )
         self.versions = MachineVersions(
             ctx.db,
             config,
@@ -391,6 +407,7 @@ class MachineComponent:
                 requests=self.requests,
                 a2a=self.a2a,
                 outputs=self.outputs,
+                repos=self.repos,
             ),
             total,
         )
@@ -413,6 +430,7 @@ class MachineComponent:
             self.versions = None
             self.inbox = self.messages = self.options = None
             self.files = self.requests = None
+            self.repos = None
             return
         await self.origins.start()
         self._harness = MachineHarness(self)
@@ -427,6 +445,7 @@ class MachineComponent:
             asyncio.create_task(self.records.run(), name="machine-states"),
             asyncio.create_task(self.records.follow(), name="machine-events"),
             asyncio.create_task(self.egress.run(), name="machine-egress"),
+            asyncio.create_task(self.repos.run(), name="machine-repos"),
         ]
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
 
@@ -484,6 +503,8 @@ class MachineComponent:
             await self.channel.close_all()
         if self.egress is not None:
             await self.egress.close_all()
+        if self.repos is not None:
+            await self.repos.stop()
         if self.origins is not None:
             await self.origins.stop()
             self.origins = None
@@ -503,11 +524,28 @@ class MachineComponent:
             *VersionApi(self._version_parts).routes(),
             *BrowseApi(self._browse_parts).routes(),
             *StatusApi(self._status_parts).routes(),
+            *RepoApi(self._repo_parts).routes(),
             web.get("/api/machine/pool", self._pool_route),
             # The webhook ports (TASK-210.6): on the main HTTP port, outside
             # /api/.
             *self.hooks.routes(),
         ]
+
+    def _repo_parts(self) -> tuple[AgentReader, MachineRepos] | None:
+        if self._reader is None or self.repos is None:
+            return None
+        return self._reader, self.repos
+
+    def _repo_secret(self) -> SecretFor:
+        """The push secret source of the mirrors (TASK-241.7)."""
+        bound = self.repo_secret
+        if bound is not None:
+            return bound
+
+        async def none(_url: str) -> None:
+            return None
+
+        return none
 
     def _hook_parts(self) -> HookParts | None:
         if self._db is None or self._reader is None or self.machines is None:
@@ -1036,6 +1074,8 @@ class MachineComponent:
                 return
             if not MACHINE.owns(agent.definition):
                 return
+            if self.repos is not None:
+                self.repos.set_remotes(agent_id, agent.definition.machine.repos)
             if self._config is not None:
                 limits = effective(self._config, agent.definition.machine.limits)
                 before = self._limits.get(agent_id)
@@ -1377,6 +1417,8 @@ class MachineComponent:
         await machines.remove(agent_id)
         self._failed.pop(agent_id, None)
         self._limits.pop(agent_id, None)
+        if self.repos is not None:
+            await self.repos.forget(agent_id)
         if self.templates is not None:
             await self.templates.forget(agent_id)
         if self._metadata is not None:

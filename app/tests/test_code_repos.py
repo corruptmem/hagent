@@ -43,9 +43,10 @@ from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.code.goal import operator_sha
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
-from hagent_app.repos import ReposComponent, RepoService, render
 from hagent_app.repos import git as git_module
+from hagent_app.repos import render
 from hagent_app.repos import service as repo_service
+from hagent_app.repos.component import ReposComponent
 from hagent_app.repos.git import APP, BRANCH_REF, BranchRefusedError, Git, GitError
 from hagent_app.repos.render import (
     AGENT_TOML,
@@ -61,7 +62,7 @@ from hagent_app.repos.render import (
     toml_document,
     with_core,
 )
-from hagent_app.repos.service import read_written, store_written
+from hagent_app.repos.service import RepoService, read_written, store_written
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA

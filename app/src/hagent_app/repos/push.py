@@ -57,7 +57,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from hagent_app.repos import brain_repo
 from hagent_app.repos.git import PUSH_REJECTED, REMOTE_PROTOCOLS, Git, GitError
@@ -77,8 +77,6 @@ from hagent_app.repos.remote import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from hagent_app.repos.service import RepoService
 
 _LOG = logging.getLogger(__name__)
 
@@ -114,6 +112,36 @@ PUBLIC_CHECK_FAILED = (
 )
 SECRET_FAILED = "push_secret_failed"  # noqa: S105 - the prefix of a message
 type SecretSource = Callable[[str], PushSecret | Awaitable[PushSecret | None] | None]
+
+
+class PushPaths(Protocol):
+    """The folders of one pushed repository."""
+
+    @property
+    def git_dir(self) -> Path: ...
+
+    @property
+    def brain_dir(self) -> Path: ...
+
+
+class PushSource(Protocol):
+    """The repositories that a ``RemotePusher`` pushes, by key.
+    ``RepoService`` gives the repositories of code agents (the key is the
+    agent ID). The mirrors of machine repositories (TASK-241.7,
+    ``machine/repos.py``) give one more source, with no brain branch."""
+
+    @property
+    def root(self) -> Path: ...
+
+    def paths(self, agent_id: str) -> PushPaths: ...
+
+    def git(self, agent_id: str) -> Git: ...
+
+    def brain_git(self, agent_id: str) -> Git: ...
+
+    def lock(self, agent_id: str) -> asyncio.Lock: ...
+
+    async def brain_head(self, agent_id: str) -> str | None: ...
 
 
 def _secret_error(err: Exception) -> str:
@@ -159,18 +187,22 @@ class PushOptions:
 
 
 class RemotePusher:
-    """Pushes the repository of each code agent with a remote."""
+    """Pushes the repository of each code agent with a remote. ``label``
+    names a key in the log lines ("code agent", or "repository" for the
+    mirrors of machine repositories)."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only options
         self,
-        service: RepoService,
+        service: PushSource,
         *,
         remote: Callable[[str], RemoteConfig | None],
         secret: SecretSource,
         options: PushOptions | None = None,
         clock: Callable[[], datetime] = _now,
+        label: str = "code agent",
     ) -> None:
         self._service = service
+        self._label = label
         self._remote = remote
         self._secret = secret
         self._options = options or PushOptions()
@@ -214,8 +246,8 @@ class RemotePusher:
         if checked is None or self._clock() - checked >= self._options.check_every:
             if self._lock(agent_id).locked():
                 _LOG.info(
-                    "code agent %s: a push runs; the public check waits for "
-                    "the next pass",
+                    "%s %s: a push runs; the public check waits for the next pass",
+                    self._label,
                     agent_id,
                 )
             else:
@@ -275,13 +307,27 @@ class RemotePusher:
         self._again.clear()
         await self.idle()
 
+    async def forget(self, agent_id: str) -> None:
+        """The key is gone: cancel its retry timer and its running push,
+        and drop its lock. The caller removed its remote first, so a later
+        nudge does nothing."""
+        handle = self._timers.pop(agent_id, None)
+        if handle is not None:
+            handle.cancel()
+        self._again.discard(agent_id)
+        task = self._tasks.pop(agent_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.wait([task])
+        self._busy.pop(agent_id, None)
+
     async def _run(self, agent_id: str) -> None:
         while True:
             self._again.discard(agent_id)
             try:
                 await self.push(agent_id)
             except Exception:
-                _LOG.exception("code agent %s: the push failed", agent_id)
+                _LOG.exception("%s %s: the push failed", self._label, agent_id)
             if agent_id not in self._again:
                 return
 
@@ -296,10 +342,10 @@ class RemotePusher:
                 return None
             check_url(config.url, local="file" in self._options.protocols)
         except RemoteUrlError as err:
-            _LOG.error("code agent %s: the remote is refused: %s", agent_id, err)
+            _LOG.error("%s %s: the remote is refused: %s", self._label, agent_id, err)
             return None
         except Exception:
-            _LOG.exception("code agent %s: cannot read the remote", agent_id)
+            _LOG.exception("%s %s: cannot read the remote", self._label, agent_id)
             return None
         return config
 
@@ -356,7 +402,8 @@ class RemotePusher:
                 )
         except GitError as err:
             _LOG.warning(
-                "code agent %s: the public check of the remote failed: %s",
+                "%s %s: the public check of the remote failed: %s",
+                self._label,
                 agent_id,
                 err,
             )
@@ -366,13 +413,14 @@ class RemotePusher:
         if state.visibility is not None and state.visibility != visibility:
             changed = now
             _LOG.warning(
-                "code agent %s: the remote is %s now; it was %s",
+                "%s %s: the remote is %s now; it was %s",
+                self._label,
                 agent_id,
                 visibility,
                 state.visibility,
             )
         elif state.visibility is None and public:
-            _LOG.warning("code agent %s: the remote is public", agent_id)
+            _LOG.warning("%s %s: the remote is public", self._label, agent_id)
         return state.but(visibility=visibility, checked_at=now, changed_at=changed)
 
     def _scratch(self) -> Path:
@@ -443,7 +491,7 @@ class RemotePusher:
         except (GitError, OSError) as err:
             return self._failed(agent_id, state, redact(str(err), secret), now)
         self._cancel_retry(agent_id)
-        _LOG.info("code agent %s: pushed %s to the remote", agent_id, head[:12])
+        _LOG.info("%s %s: pushed %s to the remote", self._label, agent_id, head[:12])
         state = state.but(
             pushed=head,
             pushed_at=now.isoformat(),
@@ -511,8 +559,9 @@ class RemotePusher:
                         raise
                     moved = brain_repo.remote_ref(root, head)
                     _LOG.warning(
-                        "code agent %s: the remote branch %s has other commits; "
+                        "%s %s: the remote branch %s has other commits; "
                         "the brain branch goes to %s",
+                        self._label,
                         agent_id,
                         target,
                         moved,
@@ -523,7 +572,8 @@ class RemotePusher:
             text = redact(str(err), secret)
             return self._brain_failed(agent_id, state, target, text, now)
         _LOG.info(
-            "code agent %s: pushed the brain branch %s to %s",
+            "%s %s: pushed the brain branch %s to %s",
+            self._label,
             agent_id,
             head[:12],
             target,
@@ -588,8 +638,9 @@ class RemotePusher:
         )
         retry = now + timedelta(seconds=delay)
         _LOG.warning(
-            "code agent %s: the push of the brain branch failed (%d in a row), "
+            "%s %s: the push of the brain branch failed (%d in a row), "
             "next try at %s or later: %s",
+            self._label,
             agent_id,
             failures,
             retry.isoformat(),
@@ -611,7 +662,8 @@ class RemotePusher:
         )
         retry = now + timedelta(seconds=delay)
         _LOG.warning(
-            "code agent %s: the push failed (%d in a row), next try at %s: %s",
+            "%s %s: the push failed (%d in a row), next try at %s: %s",
+            self._label,
             agent_id,
             failures,
             retry.isoformat(),
