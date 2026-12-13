@@ -99,6 +99,52 @@ describe("definition view", () => {
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
+  it("shows the per-target HA fields and no outputs field (TASK-248.3)", async () => {
+    const ha = {
+      read: { ...DEFAULTS.tools.ha.read, all: true },
+      control: { ...DEFAULTS.tools.ha.control, entities: ["light.hall"] },
+      services: { any: false, allow: ["light.turn_on"] },
+      admin: false,
+    };
+    for (const kind of ["pipeline", "code"] as const) {
+      const agent = makeAgent();
+      withAgent({
+        ...agent,
+        definition: {
+          ...agent.definition,
+          kind,
+          tools: { ...agent.definition.tools, ha },
+        },
+      });
+      const { container, unmount } = renderApp(
+        `/agents/${AGENT_ID}/chat?view=definition`,
+      );
+      await shown();
+      for (const path of [
+        "tools.ha.read.all",
+        "tools.ha.control.entities",
+        "tools.ha.services.any",
+        "tools.ha.services.allow",
+        "tools.ha.admin",
+      ]) {
+        expect(rowOf(container, path), `${kind} ${path}`).not.toBeNull();
+      }
+      expect(
+        container.querySelector('[data-path="tools.ha.control.entities"]'),
+      ).toHaveTextContent("light.hall");
+      expect(
+        container.querySelector('[data-path="tools.ha.services.allow"]'),
+      ).toHaveTextContent("light.turn_on");
+      for (const old of ["outputs", "tools.ha.level", "tools.ha.scope"]) {
+        expect(
+          container.querySelector(`[data-path^="${old}"]`),
+          `${kind} ${old}`,
+        ).toBeNull();
+      }
+      unmount();
+    }
+  });
+
   it("shows only the fields that the code runtime reads", async () => {
     withAgent(codeAgent());
     const { container } = renderApp(`/agents/${AGENT_ID}/chat?view=definition`);

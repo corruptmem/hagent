@@ -1,7 +1,7 @@
 /**
  * The /permissions panel (TASK-210.28): the HA entities and domains with
- * Read or Control, the allowed models, the peer agents and the hosts of the
- * egress allowlist.
+ * Read or Control, the HA services (TASK-248.3), the allowed models, the
+ * peer agents and the hosts of the egress allowlist.
  *
  * Each edit is one save of the definition (`changeDefinition.ts`): it makes
  * one version, so /versions can revert it. The app checks each save. The
@@ -25,17 +25,20 @@ import { Dialog, Icon, Loading } from "../../../components/ui";
 import { changeDefinition } from "../changeDefinition";
 import {
   AccessError,
-  EDITS_OFF,
   addAll,
+  addService,
   addTarget,
   canRemove,
   canSwitch,
   haRows,
   needsRegistry,
   registryOf,
+  isIndirect,
   removalEffect,
+  removeService,
   removeTarget,
   setAccess,
+  setAnyService,
   sourceText,
   type Access,
   type HaRow,
@@ -89,6 +92,7 @@ function Permissions({ agent }: { agent: Agent }) {
         <ErrorMessage error={error} />
       )}
       <HomeAssistant agent={agent} saving={saving} />
+      <Services agent={agent} saving={saving} />
       <Models agent={agent} />
       <Peers agent={agent} saving={saving} />
       <Network agent={agent} saving={saving} />
@@ -157,9 +161,10 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
   const editable = canRemove(d) && !locked;
   return (
     <Section title="Home Assistant">
-      {!d.tools.ha.admin ? (
+      {d.tools.ha.admin ? (
         <p className="machine-rows-muted" role="status">
-          {EDITS_OFF}
+          Admin: the agent has each entity and each service. Change admin in the
+          definition.
         </p>
       ) : null}
       {rows.length ? (
@@ -472,6 +477,200 @@ function AddTarget({
           setOpen(false);
           setText("");
           setAll(false);
+        }}
+      >
+        Cancel
+      </button>
+      <ErrorMessage error={catalog.error} />
+    </form>
+  );
+}
+
+/** The services that the agent can call: "Any service" (`services.any`)
+ * and the list (`services.allow`), TASK-248.3. */
+function Services({ agent, saving }: { agent: Agent; saving: Saving }) {
+  const ha = agent.definition.tools.ha;
+  const { any, allow } = ha.services;
+  const rows = haRows(agent.definition);
+  const hasTarget = rows.length > 0;
+  const hasControl = rows.some((r) => r.access === "control");
+  const [confirmOff, setConfirmOff] = useState(false);
+  if (ha.admin) {
+    return (
+      <Section title="Services">
+        <p className="machine-rows-muted">Admin: each service.</p>
+      </Section>
+    );
+  }
+  const setAny = (value: boolean) => {
+    setConfirmOff(false);
+    void saving.save("services any", (d) => setAnyService(d, value));
+  };
+  return (
+    <Section title="Services">
+      <label className="machine-permission-all">
+        <input
+          type="checkbox"
+          checked={any}
+          disabled={!hasTarget || saving.busy !== null}
+          onChange={(e) => {
+            if (e.target.checked) setAny(true);
+            else setConfirmOff(true);
+          }}
+        />
+        Any service
+      </label>
+      <p className="machine-rows-muted">
+        Any service never covers scripts, automations, scenes and other indirect
+        services. Add each of those by name.
+      </p>
+      {allow.length ? (
+        <ul className="machine-permission-rows" aria-label="Allowed services">
+          {allow.map((name) => (
+            <li
+              key={name}
+              className="machine-permission-row"
+              aria-busy={saving.busy === `service ${name}`}
+            >
+              <span className="machine-permission-name">
+                <code>{name}</code>
+                {isIndirect(name) ? (
+                  <span className="machine-permission-limit">
+                    Indirect: Any service does not cover it
+                  </span>
+                ) : null}
+              </span>
+              <button
+                type="button"
+                className="ghost icon-only machine-skill-bin"
+                aria-label={`Remove ${name}`}
+                title="Remove"
+                disabled={saving.busy !== null}
+                onClick={() => {
+                  void saving.save(`service ${name}`, (d) =>
+                    removeService(d, name),
+                  );
+                }}
+              >
+                <Icon name="trash" size={15} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {!hasTarget ? (
+        <p className="machine-rows-muted" role="status">
+          The services need a Read or Control target. Add one first.
+        </p>
+      ) : !any && !allow.length ? (
+        <p className="machine-rows-muted" role="status">
+          {hasControl
+            ? "The agent can call no service yet: its Control rows do nothing."
+            : "The agent can call no service."}
+        </p>
+      ) : null}
+      {hasTarget ? <AddService saving={saving} /> : null}
+      {confirmOff ? (
+        <Dialog
+          label="Turn off Any service?"
+          onClose={() => {
+            setConfirmOff(false);
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmOff(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={saving.busy !== null}
+                onClick={() => {
+                  setAny(false);
+                }}
+              >
+                Turn off
+              </button>
+            </>
+          }
+        >
+          <p>
+            {allow.length
+              ? `The agent can then call only these services: ${nameText(allow.join(", "), 400)}.`
+              : "The agent can then call no service."}
+          </p>
+          <p>A revert in /versions gives the access back.</p>
+        </Dialog>
+      ) : null}
+    </Section>
+  );
+}
+
+function AddService({ saving }: { saving: Saving }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const catalog = useQuery(haCatalogQuery());
+  const list = useId();
+  if (!open) {
+    return (
+      <button
+        type="button"
+        className="small machine-permission-add"
+        onClick={() => {
+          setOpen(true);
+        }}
+      >
+        <Icon name="plus" size={14} /> Add a service
+      </button>
+    );
+  }
+  const query = text.trim().toLowerCase();
+  const suggestions = (catalog.data?.services ?? [])
+    .filter((s) => s.includes(query))
+    .slice(0, SUGGESTIONS);
+  const submit = async (e: SyntheticEvent) => {
+    e.preventDefault();
+    const name = text.trim();
+    if (!name) return;
+    const done = await saving.save(`service add ${name}`, (d) =>
+      addService(d, name),
+    );
+    if (done) {
+      setText("");
+      setOpen(false);
+    }
+  };
+  return (
+    <form className="machine-permission-form" onSubmit={(e) => void submit(e)}>
+      <input
+        aria-label="Service"
+        placeholder="light.turn_on or light.*"
+        list={list}
+        value={text}
+        autoFocus
+        onChange={(e) => {
+          setText(e.target.value);
+        }}
+      />
+      <datalist id={list}>
+        {suggestions.map((s) => (
+          <option key={s} value={s} />
+        ))}
+      </datalist>
+      <button type="submit" disabled={!text.trim() || saving.busy !== null}>
+        Add
+      </button>
+      <button
+        type="button"
+        className="ghost"
+        onClick={() => {
+          setOpen(false);
+          setText("");
         }}
       >
         Cancel
