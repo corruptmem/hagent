@@ -843,3 +843,18 @@ async def test_the_api_accepts_the_old_form_for_the_transition(api: Api) -> None
     assert saved["definition"]["tools"]["ha"] == NEW_HA
     assert saved["definition"]["budget"]["daily_usd"] == 3
     assert "outputs" not in saved["definition"]
+
+
+@pytest.mark.parametrize("level", [[], {"a": 1}, 3])
+async def test_a_malformed_old_level_is_definition_invalid(
+    api: Api, level: Any
+) -> None:
+    """TASK-248.1 review, F6: a non-string old ``level`` gives
+    ``definition_invalid``, not an internal error."""
+    full = (await api.create())["definition"]
+    body = {**full, "name": "Bad level"}
+    body["tools"] = {**full["tools"], "ha": {"level": level}}
+    status, data = await api.call("POST", "/api/agents", {"definition": body})
+    assert status == 422, data
+    assert data["error"]["code"] == "definition_invalid"
+    assert data["error"]["details"][0]["type"] == "legacy_ha"

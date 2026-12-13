@@ -673,19 +673,27 @@ const device = (key: string, name: string): ManagedDevice => ({
 
 describe("/outputs (TASK-210.28)", () => {
   it("groups the outputs by device, then the entities with no device", async () => {
-    app(machine({ outputs: ["lock.front_door"] }), {
-      [`${BASE}/outputs`]: {
-        items: [
-          output("people", "presence", 2),
-          output("someone", "presence", true),
-          output("elevation", null, 14.2),
-          output("pressure", "boiler", 1.4),
-          // A device that the list lacks: the output has no device.
-          output("lost", "gone", "x"),
-        ],
-        devices: [device("presence", "Presence"), device("boiler", "Boiler")],
+    app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({ control: { ...EMPTY, entities: ["lock.front_door"] } }),
+        },
+      }),
+      {
+        [`${BASE}/outputs`]: {
+          items: [
+            output("people", "presence", 2),
+            output("someone", "presence", true),
+            output("elevation", null, 14.2),
+            output("pressure", "boiler", 1.4),
+            // A device that the list lacks: the output has no device.
+            output("lost", "gone", "x"),
+          ],
+          devices: [device("presence", "Presence"), device("boiler", "Boiler")],
+        },
       },
-    });
+    );
     const panel = await open("outputs", "Outputs");
     const presence = within(
       await panel.findByRole("region", { name: "Presence" }),

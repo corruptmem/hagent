@@ -818,6 +818,21 @@ def test_control_level_uses_the_read_scope_for_response_only_services() -> None:
     )
 
 
+def test_p7_a_new_read_only_definition_has_the_read_path() -> None:
+    """TASK-248.1 review, P7 (F4): an agent with no control target always
+    has the read path. The default services (``any`` false, an empty
+    ``allow``) do not stop it. ``READ_ALLOWLIST`` decides."""
+    scope = _read_scope(tools__ha={"read": {"entities": ["weather.home"]}})
+    assert not scope.services.any_
+    assert not scope.services.allow
+    call = _read_call(scope, "weather.get_forecasts", target=WEATHER)
+    assert call.path == "read"
+    # A response-only service beyond READ_ALLOWLIST still needs its name.
+    assert _read_denied(scope, "weather.any_target", target=WEATHER) == (
+        "not_allowlisted"
+    )
+
+
 @pytest.mark.parametrize(
     ("service", "kwargs", "code"),
     [

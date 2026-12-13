@@ -57,6 +57,11 @@ READ_SERVICES = [
 SEED = 2481
 DEFINITIONS = 400
 CALLS = 60
+# A second sample gives weight to the accepted wider class F1 (design
+# section 8): an old control list with an exact indirect name, direct
+# outputs, and calls of that service on the outputs.
+F1_DEFINITIONS = 60
+F1_SERVICES = ["homeassistant.turn_on", "script.turn_on", "scene.apply"]
 
 
 def _some[T](rng: random.Random, items: list[T], most: int) -> list[T]:
@@ -217,7 +222,49 @@ def _cases() -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     return cases
 
 
+def f1_definition(rng: random.Random) -> dict[str, Any]:
+    """An old control definition with an exact indirect name in its list
+    and outputs of a direct domain."""
+    services = sorted({rng.choice(F1_SERVICES), *_some(rng, CONTROL_SERVICES, 2)})
+    data = definition(
+        tools__ha={"level": "control", "scope": _scope(rng), "services": services}
+    )
+    data["outputs"] = _some(rng, ENTITY_IDS, 3) or ["switch.kettle"]
+    return data
+
+
+def f1_call(rng: random.Random, data: dict[str, Any]) -> dict[str, Any]:
+    """A call of an indirect service of the list on the outputs."""
+    indirect = [
+        n
+        for n in data["tools"]["ha"]["services"]
+        if n.split(".", 1)[0] in INDIRECT_DOMAINS
+    ]
+    outputs = data["outputs"]
+    return {
+        "name": rng.choice(indirect),
+        "target": {"entity_id": sorted(set(rng.sample(outputs, 1)))},
+        "data": {},
+        "return_response": False,
+    }
+
+
+def _f1_cases() -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    rng = random.Random(SEED + 2)  # noqa: S311 - a test matrix, not a secret
+    cases = []
+    for _ in range(F1_DEFINITIONS):
+        data = f1_definition(rng)
+        pool = _pool(data)
+        calls = [
+            f1_call(rng, data) if rng.random() < 0.3 else random_call(rng, pool)
+            for _ in range(CALLS)
+        ]
+        cases.append((data, calls))
+    return cases
+
+
 CASES = _cases()
+F1_CASES = _f1_cases()
 
 
 @dataclass
@@ -227,6 +274,7 @@ class Tally:
     same: int = 0
     narrowed: int = 0
     widened: int = 0
+    f1: int = 0
 
 
 def _old_control(scope: Any, data: dict[str, Any], entities: frozenset[str]) -> bool:
@@ -239,23 +287,39 @@ def _old_control(scope: Any, data: dict[str, Any], entities: frozenset[str]) -> 
     )
 
 
-def test_matrix_decides_alike() -> None:
-    """Old and new decide alike, with the listed exceptions.
+def _old_service_ok(scope: Any, data: dict[str, Any], name: str, entity: str) -> bool:
+    """True if the old model permitted the service ``name`` on ``entity``
+    alone: on the control scope by the services list, or on a direct
+    output with each direct service."""
+    domain = name.split(".", 1)[0]
+    listed = data["tools"]["ha"].get("services") or []
+    in_control = scope.level == "control" and scope.control.contains(entity)
+    if domain in INDIRECT_DOMAINS:
+        return in_control and name in listed
+    if entity in _direct_outputs(data):
+        return True
+    return in_control and (not listed or name in listed or f"{domain}.*" in listed)
 
-    - Exact: each definition with no output of a direct domain.
-    - Narrowed (new denies, old permits), only with direct outputs:
-      at ``control`` with a services list (the list now limits the former
-      outputs too), and at ``read`` with a services list (the list goes).
-    - Widened (new permits, old denies), only with direct outputs: a call
-      on entities that the old definition each controlled, by the control
-      scope or as an output, but not in one call. For example a former
-      output and an entity of the control scope in one target, a group
-      output whose member is in the control scope, or service data that
-      names a former output of another domain. The call never names an
-      entity that the old definition could not control.
-    """
+
+def _is_f1(
+    scope: Any, data: dict[str, Any], name: str, entities: frozenset[str]
+) -> bool:
+    """True for the accepted wider class F1: an indirect service that the
+    old control list names exactly, on entities that the old model either
+    permitted it on or that were outputs of a direct domain."""
+    domain = name.split(".", 1)[0]
+    listed = data["tools"]["ha"].get("services") or []
+    outputs = set(_direct_outputs(data))
+    return (
+        domain in INDIRECT_DOMAINS
+        and name in listed
+        and all(_old_service_ok(scope, data, name, e) or e in outputs for e in entities)
+    )
+
+
+def _run_matrix(cases: list[tuple[dict[str, Any], list[dict[str, Any]]]]) -> Tally:
     tally = Tally()
-    for data, calls in CASES:
+    for data, calls in cases:
         before = old.agent_scope(data, REG)
         loaded = AgentDefinition.from_json(json.dumps(data))
         after = new.agent_scope(loaded, REG)
@@ -275,14 +339,100 @@ def test_matrix_decides_alike() -> None:
                 tally.narrowed += 1
             elif now.allowed and not was.allowed:
                 assert _old_control(before, data, now.entities), f"widened:\n{context}"
-                assert call["name"].split(".", 1)[0] not in INDIRECT_DOMAINS, context
-                tally.widened += 1
+                name = call["name"]
+                if all(_old_service_ok(before, data, name, e) for e in now.entities):
+                    tally.widened += 1
+                else:
+                    assert _is_f1(before, data, name, now.entities), (
+                        f"widened to a service the old model refused:\n{context}"
+                    )
+                    tally.f1 += 1
             else:
                 pytest.fail(f"the prepared call changed:\n{context}")
+    return tally
+
+
+def test_matrix_decides_alike() -> None:
+    """Old and new decide alike, with the listed exceptions.
+
+    - Exact: each definition with no output of a direct domain.
+    - Narrowed (new denies, old permits), only with direct outputs:
+      at ``control`` with a services list (the list now limits the former
+      outputs too), and at ``read`` with a services list (the list goes).
+    - Widened (new permits, old denies), only with direct outputs: a call
+      on entities that the old definition each controlled, by the control
+      scope or as an output, but not in one call. For example a former
+      output and an entity of the control scope in one target, a group
+      output whose member is in the control scope, or service data that
+      names a former output of another domain. The call never names an
+      entity that the old definition could not control. The old model
+      permitted the service on each entity alone.
+    - F1, the accepted wider class: an indirect service that the old
+      control list names exactly now also acts on a former output. Each
+      such entity was controllable alone, and the new model permits each
+      permitted service on each control target. No other wider decision
+      uses a service that the old model refused on an entity.
+    """
+    tally = _run_matrix(CASES)
     # The matrix must exercise each class, and mostly the exact one.
     print(tally)
-    assert tally.same > 20 * (tally.narrowed + tally.widened)
+    assert tally.same > 20 * (tally.narrowed + tally.widened + tally.f1)
     assert tally.narrowed > 0
+
+
+def test_matrix_f1_class() -> None:
+    """The weighted sample finds the accepted class F1 and no other wider
+    decision on a service that the old model refused."""
+    tally = _run_matrix(F1_CASES)
+    print(tally)
+    assert tally.f1 > 0
+
+
+def test_f1_indirect_service_on_a_former_output() -> None:
+    """The fixed probe of the review (F1). The old check refused
+    ``homeassistant.turn_on`` on the output ``switch.kettle``. The new
+    check permits it on the control path: ``switch.kettle`` is a control
+    target, and the services name ``homeassistant.turn_on`` exactly. This
+    is the accepted behaviour of design section 8."""
+    data = definition(
+        tools__ha={
+            "level": "control",
+            "scope": {"entities": ["light.kitchen"]},
+            "services": ["light.turn_on", "homeassistant.turn_on"],
+        }
+    )
+    data["outputs"] = ["switch.kettle"]
+    call: dict[str, Any] = {
+        "name": "homeassistant.turn_on",
+        "target": {"entity_id": ["switch.kettle"]},
+        "data": {},
+        "return_response": False,
+    }
+    before = old.agent_scope(data, REG)
+    with pytest.raises(old.ScopeDeniedError) as denied:
+        old.check_service_call(
+            before,
+            REG,
+            KNOWN,
+            "homeassistant",
+            "turn_on",
+            target=call["target"],
+            group_members=GROUPS,
+        )
+    assert denied.value.code == "indirect_service"
+    after = new.agent_scope(AgentDefinition.from_json(json.dumps(data)), REG)
+    prepared = new.check_service_call(
+        after,
+        REG,
+        KNOWN,
+        "homeassistant",
+        "turn_on",
+        target=call["target"],
+        group_members=GROUPS,
+    )
+    assert prepared.path == "control"
+    assert prepared.entities == {"switch.kettle"}
+    assert _is_f1(before, data, call["name"], prepared.entities)
 
 
 def test_matrix_reads_alike() -> None:

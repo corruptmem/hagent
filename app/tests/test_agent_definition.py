@@ -316,6 +316,15 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         definition(tools__ha={"control": {"entities": ["light"]}}),
         "tools.ha.control.entities.0",
     ),
+    # A non-string old level is a validation error, not a TypeError
+    # (TASK-248.1 review, F6).
+    ("old level as list", definition(tools__ha={"level": []}), "tools.ha"),
+    ("old level as object", definition(tools__ha={"level": {"a": 1}}), "tools.ha"),
+    (
+        "new form with a non-empty outputs list",
+        definition(tools__ha={"read": {"all": True}}, outputs=["light.a", "light.b"]),
+        "tools.ha",
+    ),
     ("tool group not bool", definition(tools__memory="yes"), "tools.memory"),
     # Knowledge stores
     ("bad store id", definition(knowledge=[{"store_id": "x"}]), "knowledge.0.store_id"),
@@ -462,3 +471,14 @@ def test_the_model_never_maps_the_old_judge_flag(flag: bool) -> None:
     assert AgentDefinition.model_validate(
         definition(kind="code", capabilities={"trajectory_judge": flag})
     ).trajectory_judge.enabled
+
+
+def test_an_empty_outputs_list_next_to_the_new_form_is_dropped() -> None:
+    """TASK-248.1 review, F9: an empty ``outputs`` list adds no access. A
+    client that sends back a full old definition with an edited
+    ``tools.ha`` loads. A non-empty list stays refused (``INVALID``)."""
+    data = definition(tools__ha={"read": {"all": True}}, outputs=[])
+    loaded = AgentDefinition.from_json(json.dumps(data))
+    assert loaded.tools.ha.read.all
+    assert loaded.tools.ha.control.empty
+    assert "outputs" not in loaded.to_data()

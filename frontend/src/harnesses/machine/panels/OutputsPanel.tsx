@@ -37,7 +37,8 @@ import type { PanelProps } from "./registry";
 export default function OutputsPanel({ agentId }: PanelProps) {
   const agent = useQuery(agentQuery(agentId));
   const outputs = useQuery(outputStatesQuery(agentId));
-  const entities = agent.data?.definition.outputs ?? [];
+  // The external HA entities: the control entities of the agent (TASK-248.1).
+  const entities = agent.data?.definition.tools.ha.control.entities ?? [];
   const catalog = useQuery({
     ...haCatalogQuery(),
     enabled: entities.length > 0,

@@ -39,13 +39,17 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from hagent_app.agents.definition import INDIRECT_DOMAINS, AgentDefinition, HAServices
+from hagent_app.agents.definition import (
+    INDIRECT_DOMAINS,
+    READ_ALLOWLIST,
+    AgentDefinition,
+    HAServices,
+)
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
     EVERYTHING,
     NOTHING,
-    READ_ALLOWLIST,
     AgentScope,
     ResolvedScope,
     agent_scope,

@@ -59,14 +59,18 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from hagent_app.agents.definition import INDIRECT_DOMAINS, AgentDefinition
+from hagent_app.agents.definition import (
+    INDIRECT_DOMAINS,
+    READ_ALLOWLIST,
+    AgentDefinition,
+)
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.machine.grants import Access, RequestError
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
-    READ_ALLOWLIST,
     AgentScope,
     agent_scope,
+    read_service_permitted,
     service_permitted,
 )
 
@@ -212,7 +216,9 @@ def _mode(scope: AgentScope, snapshot: RegistrySnapshot, name: str) -> _Mode:
         and info.response_only
         and domain not in INDIRECT_DOMAINS
         and (name in READ_ALLOWLIST or name in scope.services.allow)
-        and permitted
+        and read_service_permitted(
+            scope.services, domain, service, has_control=scope.has_control
+        )
     )
     return _Mode(control=scope.has_control and permitted, read=read)
 

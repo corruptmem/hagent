@@ -179,10 +179,12 @@ def test_an_undo_of_a_services_only_grant() -> None:
 
 
 def test_any_back_never_opens_a_data_only_service() -> None:
-    """Review B1: on the read path ``any`` and ``READ_ALLOWLIST`` open
-    ``weather.get_forecasts`` on each read entity. A first control grant
-    with a service set ``any`` false. A later read entity makes ``any``
-    back wider, so ``any`` stays false."""
+    """Review B1: ``READ_ALLOWLIST`` opens ``weather.get_forecasts`` on
+    each read entity of an agent with no control target. A first control
+    grant with a service set ``any`` false. A later grant reads
+    ``weather.home``. The undo takes the control target back, so the read
+    path opens on ``weather.home`` whatever ``any`` is (TASK-248.1 review,
+    F4). The undo refuses."""
     before = _new(("lock.front",))
     grant = _new(("lock.front",), ("light.hall",), any_=False, allow=("light.turn_on",))
     current = _new(
@@ -191,12 +193,10 @@ def test_any_back_never_opens_a_data_only_service() -> None:
         any_=False,
         allow=("light.turn_on",),
     )
-    found = _plan(before, grant, current)
-    assert found.taken == ("light.hall", "light.turn_on")
-    assert [p for p, _ in found.kept] == ["any service"]
-    assert "weather.get_forecasts on weather.home" in found.kept[0][1]
-    after = found.definition.tools.ha
-    assert (after.access_level, after.services.any_) == ("read", False)
+    with pytest.raises(RequestError) as err:
+        _plan(before, grant, current)
+    assert err.value.code == "conflict"
+    assert "weather.get_forecasts on weather.home" in err.value.message
 
 
 def test_any_goes_back_without_a_new_read_entity() -> None:

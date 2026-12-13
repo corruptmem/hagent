@@ -26,6 +26,7 @@ from hagent_app.machine import ha_api, ha_routes
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.ha_api import HAGateway, HAServices, event_passes
 from hagent_app.tools.scope import agent_scope
+from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError
 from helpers.fake_incus import short_dir
 from helpers.tools import Harness, harness
@@ -899,3 +900,57 @@ async def test_a_message_type_that_is_not_a_text_is_refused(env: Env) -> None:
         assert reply["success"] is False
         assert reply["error"]["code"] == "invalid_format"
     assert states["success"] is True
+
+
+RESPONSE_ONLY = {"response": {"optional": False}}
+
+
+@pytest.mark.parametrize(
+    ("ha", "name", "info", "shown"),
+    [
+        # TASK-248.1 review, F4: no control target. The default services
+        # (any false, empty allow) do not hide a READ_ALLOWLIST service.
+        ({"read": {"all": True}}, "weather.get_forecasts", RESPONSE_ONLY, True),
+        # A response-only service beyond READ_ALLOWLIST needs its name.
+        ({"read": {"all": True}}, "weather.other", RESPONSE_ONLY, False),
+        # A service that can change HA never takes the read path.
+        ({"read": {"all": True}}, "light.turn_on", {}, False),
+        # An indirect name never takes the read path.
+        (
+            {"read": {"all": True}, "services": {"allow": ["script.get_data"]}},
+            "script.get_data",
+            RESPONSE_ONLY,
+            False,
+        ),
+        # With a control target, the services must permit it too.
+        (
+            {
+                "read": {"all": True},
+                "control": {"entities": ["light.hall"]},
+                "services": {"allow": ["light.turn_on"]},
+            },
+            "weather.get_forecasts",
+            RESPONSE_ONLY,
+            False,
+        ),
+        (
+            {
+                "read": {"all": True},
+                "control": {"entities": ["light.hall"]},
+                "services": {"allow": ["light.turn_on"]},
+            },
+            "light.turn_on",
+            {},
+            True,
+        ),
+    ],
+)
+def test_the_service_list_follows_the_read_path(
+    ha: dict[str, Any], name: str, info: dict[str, Any], shown: bool
+) -> None:
+    """``GET /ha/api/services`` lists a service exactly when the scope check
+    can permit a call of it (``tools/scope.py``)."""
+    loaded = AgentDefinition.from_json(json.dumps(definition(tools__ha=ha)))
+    scope = agent_scope(loaded, None)
+    domain, service = name.split(".", 1)
+    assert HAGateway._may_call(scope, domain, service, info) is shown

@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from hagent_app.agents.definition import INDIRECT_DOMAINS, READ_ALLOWLIST
 from hagent_app.ha import paging
 from hagent_app.ha.client import HAError, HATooLargeError
 from hagent_app.machine.grants import HAView
@@ -47,11 +48,11 @@ from hagent_app.tools.base import ToolContext
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import (
     ENTITY_ID,
-    READ_ALLOWLIST,
     AgentScope,
     ScopeDeniedError,
     agent_scope,
     check_read,
+    read_service_permitted,
     service_permitted,
 )
 
@@ -486,13 +487,16 @@ class HAGateway:
     def _may_call(scope: AgentScope, domain: str, service: str, info: Any) -> bool:
         if scope.admin:
             return True
-        if not service_permitted(scope.services, domain, service):
-            return False
         name = f"{domain}.{service}"
         control = scope.control
         domains = set(control.domains) | {e.split(".", 1)[0] for e in control.entities}
-        if scope.has_control and (control.all or domain in domains):
+        permitted = service_permitted(scope.services, domain, service)
+        if permitted and scope.has_control and (control.all or domain in domains):
             return True
+        if domain in INDIRECT_DOMAINS or not read_service_permitted(
+            scope.services, domain, service, has_control=scope.has_control
+        ):
+            return False
         response = info.get("response") if isinstance(info, Mapping) else None
         response_only = isinstance(response, Mapping) and not response.get(
             "optional", True

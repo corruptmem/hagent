@@ -99,6 +99,17 @@ INDIRECT_DOMAINS = frozenset(
         "hagent",
     }
 )
+# The response-only services that only read data. The read path permits
+# these. A definition adds others by name in ``tools.ha.services``
+# (``tools/scope.py``).
+READ_ALLOWLIST = frozenset(
+    {
+        "weather.get_forecasts",
+        "calendar.get_events",
+        "todo.get_items",
+        "schedule.get_schedule",
+    }
+)
 
 MAX_LIST = 500
 
@@ -560,7 +571,7 @@ def _old_ha_fields(
     level = old.pop("level", "none")
     scope = old.pop("scope", None) or {}
     services = old.pop("services", None) or ()
-    if level not in {"none", "read", "control", "admin"}:
+    if not isinstance(level, str) or level not in {"none", "read", "control", "admin"}:
         msg = f"unknown HA level {level!r}"
         raise ValueError(msg)
     if not isinstance(scope, Mapping) or not isinstance(services, (list, tuple)):
@@ -603,6 +614,9 @@ def convert_legacy_ha(data: Any) -> Any:
       call with no target, which the old outputs never permitted.
     - At ``none`` with direct outputs: ``any`` true.
 
+    An empty top-level ``outputs`` list adds no access. The conversion
+    drops it, also next to a ``tools.ha`` in the new form.
+
     Raise ``ValueError`` for data that mixes the old and the new form.
     """
     if not isinstance(data, Mapping):
@@ -616,6 +630,10 @@ def convert_legacy_ha(data: Any) -> Any:
     )
     if not legacy_ha and "outputs" not in data:
         return data
+    if not legacy_ha and data["outputs"] in ([], ()):
+        # An empty outputs list adds no access: drop it, also next to a
+        # tools.ha in the new form.
+        return {k: v for k, v in data.items() if k != "outputs"}
     if ha is not None and _NEW_HA_KEYS & set(ha):
         msg = (
             "tools.ha in the new form (read, control, admin) takes no old "

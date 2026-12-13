@@ -390,10 +390,13 @@ async def _forecast(env: Env, agent: Agent) -> int:
 
 
 async def test_an_undo_never_opens_a_data_only_service(env: Env) -> None:
-    """Review B1: on the read path ``any`` and ``READ_ALLOWLIST`` open
-    ``weather.get_forecasts`` on each read entity. The first control grant
-    with a service set ``any`` false. A later read entity makes ``any``
-    back wider, so the undo keeps ``any`` false."""
+    """Review B1: ``READ_ALLOWLIST`` opens ``weather.get_forecasts`` on
+    each read entity of an agent with no control target. The first control
+    grant with a service set ``any`` false and gave a control target. A
+    later grant adds ``weather.home`` to the read scope. With the control
+    target, the services close the read path. The undo takes the control
+    target back, which opens the read path on ``weather.home`` (TASK-248.1
+    review, F4). So the undo refuses, and nothing changes."""
     agent = await env.agent(READ_LOCK)
     first = await env.ask(
         agent,
@@ -407,15 +410,13 @@ async def test_an_undo_never_opens_a_data_only_service(env: Env) -> None:
     assert await _forecast(env, agent) == 403
 
     status, done = await _undo(env, agent, first)
-    assert status == 200, done
-    (last,) = done["undos"]
-    assert last["taken_back"] == ["light.hall", "light.turn_on"]
-    assert [k["part"] for k in last["kept"]] == ["any service"]
-    assert "weather.get_forecasts on weather.home" in last["kept"][0]["reason"]
+    assert status == 409, done
+    assert done["error"]["code"] == "conflict"
+    assert "weather.get_forecasts on weather.home" in done["error"]["message"]
     env.h.ha.commands.clear()
     assert await _forecast(env, agent) == 403
-    assert await env.turn_on(agent, "light.hall") == 403
     assert env.ha_calls() == []
+    assert await env.turn_on(agent, "light.hall") == 200
 
 
 async def test_an_undo_keeps_the_access_of_a_later_grant(env: Env) -> None:

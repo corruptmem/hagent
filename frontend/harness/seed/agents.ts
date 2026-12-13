@@ -255,7 +255,10 @@ const seeds: AgentSeed[] = [
         ...DEFAULTS.tools,
         ha: {
           read: NONE,
-          control: { ...NONE, entities: ["light.hall"] },
+          control: {
+            ...NONE,
+            entities: ["light.hall", "input_boolean.guest_mode"],
+          },
           services: { any: true, allow: [] },
           admin: false,
         },
@@ -264,7 +267,6 @@ const seeds: AgentSeed[] = [
         entities: ["sun.sun", "lock.front_door", "sensor.boiler_pressure"],
         devices: [],
       },
-      outputs: ["input_boolean.guest_mode"],
       peers: {
         ...DEFAULTS.peers,
         send_to: [HEATING],

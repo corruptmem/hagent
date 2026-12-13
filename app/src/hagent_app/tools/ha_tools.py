@@ -17,7 +17,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, JsonValue, StringConstraints
 
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.definition import READ_ALLOWLIST, AgentDefinition
 from hagent_app.ha import paging
 from hagent_app.ha.client import HAClient
 from hagent_app.outputs.store import new_context_id
@@ -33,7 +33,6 @@ from hagent_app.tools.base import (
 )
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
-    READ_ALLOWLIST,
     AgentScope,
     PreparedCall,
     ScopeDeniedError,

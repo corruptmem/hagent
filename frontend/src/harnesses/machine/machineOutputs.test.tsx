@@ -162,7 +162,16 @@ function app(
       ...agent.definition,
       kind: "machine",
       machine: { notify_critical: false },
-      outputs: ["switch.pump"],
+      tools: {
+        ...agent.definition.tools,
+        ha: {
+          ...agent.definition.tools.ha,
+          control: {
+            ...agent.definition.tools.ha.control,
+            entities: ["switch.pump"],
+          },
+        },
+      },
     },
   };
   const outputs = {

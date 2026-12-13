@@ -26,13 +26,13 @@ from urllib.parse import quote
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
+from hagent_app.agents.definition import READ_ALLOWLIST
 from hagent_app.http import HttpServer
 from hagent_app.inspection.api import HA_ACTION_TOOLS
 from hagent_app.outputs import changed, history
 from hagent_app.tools import ToolContext
 from hagent_app.tools.audit import AuditCall, AuditLog
 from hagent_app.tools.base import ShadowEntry
-from hagent_app.tools.scope import READ_ALLOWLIST
 from hagent_app.tools.shadow import insert as shadow_insert
 from test_backtest import Env, _start
 from yarl import URL

@@ -63,7 +63,7 @@ does not apply and:
 - the call sets ``return_response``;
 - the call names at least one target entity, and no ``all`` or ``none``;
 - the service is not indirect;
-- the services permit the service;
+- the agent has no control target, or the services permit the service;
 - every entity that the call names (target, service data and group
   members) is in the read scope;
 - each target entity has the domain of the service;
@@ -89,6 +89,7 @@ from typing import Any, Literal
 
 from hagent_app.agents.definition import (
     INDIRECT_DOMAINS,
+    READ_ALLOWLIST,
     AgentDefinition,
     HAScope,
     HAServices,
@@ -103,16 +104,6 @@ _TEMPLATE_MARKS = ("{{", "{%", "{#")
 _SPECIAL = frozenset({"all", "none"})
 MAX_DEPTH = 12
 MAX_GROUP_DEPTH = 5
-# The response-only services that only read data. The read path permits
-# these. A definition adds others by name in ``tools.ha.services``.
-READ_ALLOWLIST = frozenset(
-    {
-        "weather.get_forecasts",
-        "calendar.get_events",
-        "todo.get_items",
-        "schedule.get_schedule",
-    }
-)
 
 type Path = Literal["control", "read", "admin"]
 
@@ -407,6 +398,19 @@ def service_permitted(services: HAServices, domain: str, service: str) -> bool:
     if domain in INDIRECT_DOMAINS:
         return name in allow
     return services.any_ or name in allow or f"{domain}.*" in allow
+
+
+def read_service_permitted(
+    services: HAServices, domain: str, service: str, *, has_control: bool
+) -> bool:
+    """True if the services do not stop the read path for the service.
+
+    An agent with no control target always has the read path: the services
+    do not limit it. ``READ_ALLOWLIST`` or an exact name in ``allow`` then
+    decides (``_check_read_path``). An agent with a control target has the
+    read path only when the services permit the service too.
+    """
+    return not has_control or service_permitted(services, domain, service)
 
 
 def _as_list(key: str, value: Any) -> list[str]:
@@ -725,7 +729,9 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
         and not special
         and not data_refs.special
         and not indirect_service
-        and permitted
+        and read_service_permitted(
+            scope.services, domain, service, has_control=scope.has_control
+        )
         and scope.read.covers(refs_all)
     )
     if read_candidate and scope.has_control:

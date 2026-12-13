@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.definition import (
     INDIRECT_DOMAINS,
+    READ_ALLOWLIST,
     TOOL_GROUPS,
     AgentDefinition,
     HAScope,
@@ -163,22 +164,38 @@ def _check_ha(child: HATools, parent: HATools, name: str) -> list[dict[str, Any]
 
 
 def _parent_permits(parent: HATools, service: str) -> bool:
-    """True if the parent's services permit each service that the child
-    entry of ``allow`` permits (``tools/scope.py``, ``service_permitted``).
+    """True if the parent's services permit the child entry of ``allow``
+    (``tools/scope.py``, ``service_permitted``).
 
-    An exact name also lifts the rules for calls with no target, for
-    calls on another domain, and for response-only services beyond
-    ``READ_ALLOWLIST``. So an exact name needs the exact name in the
-    parent's ``allow``. ``<domain>.*`` needs ``any`` or ``<domain>.*`` in
-    the parent's ``allow``.
+    - ``<domain>.*`` needs ``any`` or ``<domain>.*`` in the parent's
+      ``allow``. It is never permitted for an indirect domain.
+    - An exact name of an indirect service needs the exact name in the
+      parent's ``allow``.
+    - An exact name of a direct service passes when the parent's ``allow``
+      names it or the parent has ``any``. The exact name also lifts the
+      rules for calls with no target and for calls on another domain. The
+      parent with ``any`` can make such calls on its control targets with
+      other services, so this keeps stored sub-agents of the old model
+      working (TASK-248.1).
+    - A name in ``READ_ALLOWLIST`` passes when the parent has the read
+      path for it: a read or control target, and, with a control target,
+      services that permit it.
     """
     domain, _, rest = service.partition(".")
     allow = parent.services.allow
-    if rest != "*":
+    if rest == "*":
+        if domain in INDIRECT_DOMAINS:
+            return False
+        return parent.services.any_ or service in allow
+    if service in allow or domain in INDIRECT_DOMAINS:
         return service in allow
-    if domain in INDIRECT_DOMAINS:
-        return False
-    return parent.services.any_ or service in allow
+    if parent.services.any_ or service not in READ_ALLOWLIST:
+        return parent.services.any_
+    if parent.control.empty:
+        return not parent.read.empty
+    # ``any`` is off and ``allow`` does not name it: only the wildcard of
+    # its domain can permit it.
+    return f"{domain}.*" in allow
 
 
 def _check_services(child: HATools, parent: HATools, name: str) -> list[dict[str, Any]]:

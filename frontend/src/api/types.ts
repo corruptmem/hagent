@@ -344,10 +344,6 @@ export interface AgentDefinition {
     )[];
   };
   inputs: { entities: string[]; devices: string[] };
-  /** Gone since TASK-248.1: the app sends no such field, and its entities
-   * are in `tools.ha.control.entities`. Only the outputs panel still reads
-   * it (TASK-245). */
-  outputs?: string[];
   result: { type: ResultType; schema: Record<string, unknown> | null };
   tools: {
     self: boolean;
