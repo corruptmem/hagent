@@ -260,6 +260,14 @@ export interface HarnessList {
 /** live, or shadow for a code agent (task-66.7). */
 export type AgentMode = "live" | "shadow";
 
+/** The remote of a code agent (TASK-66.11.1). */
+export interface AgentRemote {
+  /** https://github.com/<owner>/<repository> */
+  url: string;
+  push: boolean;
+  allow_public: boolean;
+}
+
 export interface AgentDefinition {
   name: string;
   /** Fixed when the agent is made. */
@@ -276,6 +284,9 @@ export interface AgentDefinition {
   /** The operator switch of the trajectory judge of a code agent
    * (TASK-242). Only a code agent has it. */
   trajectory_judge?: { enabled: boolean };
+  /** The GitHub remote of a code agent (TASK-66.11.1). Missing: no push.
+   * Only the operator sets it. */
+  remote?: AgentRemote | null;
   models: {
     /** The fallback model. */
     chat: ModelRef;

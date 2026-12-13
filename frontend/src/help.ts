@@ -784,6 +784,11 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
 
 /** The section titles and introductions of the settings screen. */
 export const SETTINGS_SECTIONS = {
+  github: {
+    title: "GitHub",
+    intro:
+      "A GitHub App is an integration that GitHub owns, not a user account. The app pushes the repository of each code agent with a remote to GitHub with a private GitHub App. The App has one permission: repository contents, read and write. It has no webhook. You install it only on the repositories of your agents. The app keeps the private key of the App in its data folder and never shows it.",
+  },
   keys: {
     title: "Providers and API keys",
     intro:
@@ -1544,6 +1549,25 @@ export const JUDGE_SWITCH: FieldText = {
   help: "The trajectory judge is a second model that reviews each turn and can steer the agent. On: the judge reviews and steers. Off: no review and no steer. Only you change this switch: the agent cannot.",
 };
 
+/**
+ * The remote of a code agent (TASK-66.11.1, the definition field
+ * `remote`). It has its own control, not a row of the definition view.
+ */
+export const REMOTE_FIELDS = {
+  url: {
+    label: "GitHub repository",
+    help: "The app pushes the code and the run history of this agent to this repository after each commit. Use https://github.com/<owner>/<repository>. Install the GitHub App on it. Only you change the remote: the agent cannot.",
+  },
+  push: {
+    label: "Push",
+    help: "On: the app pushes after each commit. Off: the app keeps the address and does not push.",
+  },
+  allowPublic: {
+    label: "Allow a public repository",
+    help: "The run history holds chat text, tool results and Home Assistant states of your home. The app pushes to a public repository only when this is on.",
+  },
+} satisfies Record<string, FieldText>;
+
 export const NOTES = {
   operatorConflict:
     "The agent saved a newer version. Your text stays here. Save again.",
@@ -1551,6 +1575,8 @@ export const NOTES = {
     "The agent saved a newer version. Your selection stays here. Save again.",
   judgeConflict:
     "The agent saved a newer version. The switch did not change. Try again.",
+  remoteConflict:
+    "The agent saved a newer version. Your remote stays here. Save again.",
   shadowMode:
     "Shadow mode: the app records each write of this code agent to HA or to other agents and carries out none. The agent still sets its own outputs.",
   refresh:

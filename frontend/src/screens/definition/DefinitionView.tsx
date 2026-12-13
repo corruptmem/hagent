@@ -29,6 +29,7 @@ import {
 } from "../../help";
 import { ago, useAgentNames, when } from "../inspect/format";
 import { LibrarySkills } from "./LibrarySkills";
+import { RemoteSetting } from "./RemoteSetting";
 import { type JobDefaults, SECTIONS, rowsOf, rowText } from "./rows";
 import "./definition.css";
 
@@ -84,6 +85,14 @@ export function DefinitionView({ agentId }: { agentId: string }) {
       ) : null}
       {takesField(harness, "trajectory_judge.enabled") ? (
         <JudgeSwitch
+          agent={a}
+          onReload={async () => {
+            await agent.refetch();
+          }}
+        />
+      ) : null}
+      {takesField(harness, "remote") ? (
+        <RemoteSetting
           agent={a}
           onReload={async () => {
             await agent.refetch();

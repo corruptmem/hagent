@@ -515,6 +515,73 @@ describe("definition view", () => {
     });
   });
 
+  it("sets the GitHub remote of a code agent (TASK-66.11.1)", async () => {
+    const agent = codeAgent();
+    let current = agent;
+    const { calls } = fakeApi((call) => {
+      if (call.path !== `/api/agents/${AGENT_ID}`) return undefined;
+      if (call.method === "PUT") {
+        const body = call.body as { definition: AgentDefinition };
+        current = { ...agent, definition: body.definition, version: 4 };
+      }
+      return { status: 200, body: current };
+    });
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
+    expect(
+      await screen.findByText("No remote: the app does not push."),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Set remote" }));
+    const form = screen.getByRole("form", { name: "Remote" });
+    // GitHub is not connected in the fake API: the form says so.
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "GitHub is not connected",
+    );
+    await userEvent.type(
+      within(form).getByLabelText("GitHub repository"),
+      "https://github.com/example-owner/heating",
+    );
+    const allow = within(form).getByRole("checkbox", {
+      name: "Allow a public repository",
+    });
+    expect(allow).not.toBeChecked();
+    expect(allow).toHaveAccessibleDescription(/run history/);
+    await userEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === "PUT")).toBe(true);
+    });
+    const put = calls.find((c) => c.method === "PUT")?.body as {
+      definition: AgentDefinition;
+    };
+    expect(put.definition).toEqual({
+      ...agent.definition,
+      remote: {
+        url: "https://github.com/example-owner/heating",
+        push: true,
+        allow_public: false,
+      },
+    });
+    expect(
+      await screen.findByText("https://github.com/example-owner/heating"),
+    ).toBeInTheDocument();
+    // Remove: the definition has no remote key.
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === "PUT")).toHaveLength(2);
+    });
+    const removed = calls.filter((c) => c.method === "PUT")[1]?.body as {
+      definition: AgentDefinition;
+    };
+    expect("remote" in removed.definition).toBe(false);
+  });
+
+  it("has no remote control for a pipeline agent", async () => {
+    withAgent(makeAgent());
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
+    await shown();
+    expect(screen.queryByRole("button", { name: "Set remote" })).toBeNull();
+    expect(document.querySelector('[data-path="remote"]')).toBeNull();
+  });
+
   it("has no judge switch for a pipeline agent", async () => {
     withAgent(makeAgent());
     renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
