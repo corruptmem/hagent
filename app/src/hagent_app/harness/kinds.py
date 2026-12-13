@@ -91,6 +91,8 @@ CODE = HarnessDescriptor(
             "library_skills",
             "models.jobs",
             "trajectory_judge.enabled",
+            # TASK-66.11.1: the remote of the agent repository.
+            "remote",
         }
     ),
     # The common fields that the code runtime does not read

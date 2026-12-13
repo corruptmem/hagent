@@ -713,6 +713,78 @@ async def test_a_core_that_fails_the_checks_is_rejected(env: Env) -> None:
     assert (await env.reread(agent)).version == agent.version
 
 
+_REMOTE = "https://github.com/example-owner/heating"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # allow_public on: the agent must not confirm a public remote.
+        ("allow_public = false", "allow_public = true"),
+        # Another repository.
+        (_REMOTE, "https://github.com/example-owner/other"),
+        # Push off.
+        ("push = true", "push = false"),
+    ],
+)
+async def test_the_agent_cannot_change_its_remote(env: Env, old: str, new: str) -> None:
+    """TASK-66.11.1: only the operator sets [core.remote]."""
+    agent = await env.agent(remote={"url": _REMOTE})
+    path = env.service.paths(agent.id).tree / AGENT_TOML
+    accepted = path.read_bytes()
+    text = accepted.decode()
+    assert "[core.remote]" in text
+    assert old in text
+    path.write_text(text.replace(old, new))
+    [record] = await env.checker().check(agent, source="command")
+    assert not record.accepted
+    assert "only the operator sets [core.remote]" in record.reason
+    assert path.read_bytes() == accepted
+    assert (await env.reread(agent)).version == agent.version
+
+
+async def test_the_agent_cannot_remove_or_add_a_remote(env: Env) -> None:
+    agent = await env.agent(remote={"url": _REMOTE})
+    path = env.service.paths(agent.id).tree / AGENT_TOML
+    accepted = path.read_bytes()
+    lines = accepted.decode().splitlines(keepends=True)
+    start = lines.index("[core.remote]\n")
+    end = start + 1
+    while end < len(lines) and lines[end].strip() and not lines[end].startswith("["):
+        end += 1
+    path.write_text("".join(lines[:start] + lines[end:]))
+    checker = env.checker()
+    [record] = await checker.check(agent, source="command")
+    assert not record.accepted
+    assert "[core.remote]" in record.reason
+    assert path.read_bytes() == accepted
+    # An agent with no remote cannot add one.
+    other = await env.agent(name="Lights")
+    other_path = env.service.paths(other.id).tree / AGENT_TOML
+    text = other_path.read_text()
+    assert "[core.remote]" not in text
+    end_marker = "# <<< hagent core."
+    other_path.write_text(
+        text.replace(end_marker, f'[core.remote]\nurl = "{_REMOTE}"\n\n{end_marker}')
+    )
+    [record] = await checker.check(other, source="command")
+    assert not record.accepted, record
+    assert "[core.remote]" in record.reason
+
+
+async def test_an_operator_remote_renders_and_is_no_agent_change(env: Env) -> None:
+    agent = await env.agent()
+    path = env.service.paths(agent.id).tree / AGENT_TOML
+    before = path.read_bytes()
+    assert b"remote" not in before
+    agent = await env.put(agent, remote={"url": _REMOTE, "allow_public": True})
+    text = path.read_text()
+    assert f'[core.remote]\nurl = "{_REMOTE}"\npush = true\nallow_public = true' in (
+        text
+    )
+    assert await env.checker().check(agent, source="turn_start") == []
+
+
 @pytest.mark.parametrize("rejected", [True, False])
 async def test_a_change_during_the_check_never_stays_unchecked(
     env: Env, rejected: bool, monkeypatch: pytest.MonkeyPatch

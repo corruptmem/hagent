@@ -1057,6 +1057,42 @@ type AgentKind = Annotated[
 ]
 
 
+# The remote of a code agent (TASK-66.11.1): a repository on GitHub, over
+# HTTPS. The app pushes only to GitHub (design-code-first 21).
+_GITHUB_REPO = re.compile(
+    r"https://github\.com/(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/"
+    r"(?P<repo>[A-Za-z0-9._-]{1,100}?)(?:\.git)?"
+)
+
+
+def _github_url(text: str) -> str:
+    match = _GITHUB_REPO.fullmatch(text)
+    if match is None or match["repo"] in {".", ".."}:
+        msg = (
+            "the remote must be a GitHub repository over HTTPS: "
+            "https://github.com/<owner>/<repository>"
+        )
+        raise PydanticCustomError("github_url", msg)
+    return text
+
+
+class RemoteSettings(_Model):
+    """The remote of a code agent (design-code-first 21, TASK-66.11).
+
+    - ``url``: the GitHub repository, ``https://github.com/<owner>/<repo>``.
+      The GitHub App of the installation must be installed on it.
+    - ``push``: after each commit, the app pushes ``main`` and the brain
+      branch (the run history) there.
+    - ``allow_public``: the second confirmation of the operator for a public
+      repository. Only the operator sets the remote: the app rejects each
+      change of ``[core.remote]`` by the agent.
+    """
+
+    url: Annotated[str, Field(max_length=300), AfterValidator(_github_url)]
+    push: bool = True
+    allow_public: bool = False
+
+
 def _egress_entry(text: str) -> str:
     try:
         return str(parse_entry(text))
@@ -1201,6 +1237,8 @@ class AgentDefinition(_Model):
     peers: Peers = Peers()
     # The fields of a machine agent (TASK-210.16).
     machine: MachineFields = MachineFields()
+    # The remote of a code agent (TASK-66.11.1). ``None``: no push.
+    remote: RemoteSettings | None = None
 
     @model_validator(mode="after")
     def _drop_approval(self) -> Self:
@@ -1295,6 +1333,10 @@ class AgentDefinition(_Model):
             machine.pop("limits", None)
         if not DESCRIPTORS.takes(self, "trajectory_judge.enabled"):
             data.pop("trajectory_judge", None)
+        # No remote: no key, so the dump of each agent with no remote stays
+        # the same (TASK-66.11.1).
+        if data.get("remote") is None:
+            data.pop("remote", None)
         for path in RUNTIME_FIELDS:
             if DESCRIPTORS.takes(self, path):
                 continue
@@ -1347,6 +1389,9 @@ class AgentDefinition(_Model):
             raise ValueError(msg)
         if self.machine.egress and not DESCRIPTORS.takes(self, "machine.egress"):
             msg = _not_a_field("machine.egress", self.kind)
+            raise ValueError(msg)
+        if self.remote is not None and not DESCRIPTORS.takes(self, "remote"):
+            msg = _not_a_field("remote", self.kind)
             raise ValueError(msg)
         if self.machine.limits.custom and not DESCRIPTORS.takes(self, "machine.limits"):
             msg = _not_a_field("machine.limits", self.kind)

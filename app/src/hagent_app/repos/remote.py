@@ -105,8 +105,8 @@ def anonymous_url(url: str) -> str:
     An SSH remote always asks for a key, so the check reads the HTTPS URL
     of the same host and path (``git@host:owner/repo.git`` gives
     ``https://host/owner/repo.git``). This holds for the common hosts. For
-    a host that serves HTTPS on another name, the check answers
-    ``private``.
+    a host that serves HTTPS on another name, the check has no result
+    (only an HTTP 401 counts as private), so the push fails closed.
     """
     scp = _SCP.match(url)
     if scp is not None:

@@ -43,6 +43,7 @@ from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.envs import EnvsComponent
+from hagent_app.github import GitHubComponent
 from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.harness.descriptor import DESCRIPTORS
@@ -257,6 +258,16 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         http.events, git_warning_mb=code_settings.repo_git_warning_mb
     )
     http.add_routes(repos.routes())
+    # TASK-66.11.1: the GitHub App of the installation. It gives the push
+    # secret of each code agent with a remote: an installation token.
+    github = GitHubComponent()
+    # Bound to the events only: ``inspect_secrets`` reaches this component,
+    # and no tool may reach the HTTP server (tests/test_tools_no_writer.py).
+    github.on_change = partial(http.events.publish, "github", "updated", "github")
+    http.add_routes(github.routes())
+    repos.push_secret = github.push_secret
+    # The token of a push covers only the repository of the remote (L4).
+    github.remote = repos.remote
     tools = ToolsComponent(http.events)
     # Managed outputs (task-64): the kind output of the self tools, the
     # values of output.set and rule writes, and the user routes.
@@ -632,7 +643,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
 
     def inspect_secrets() -> list[str]:
         # The link secret, the HA access token and every API key.
-        return [link.secret, *settings.secret_values()]
+        # TASK-66.11.1: the private key of the GitHub App and its tokens.
+        return [link.secret, *settings.secret_values(), *github.secret_values()]
 
     # The inspect views of the harnesses (TASK-243): the conversation turns
     # of code agents and the inbox items of machine agents. The inspect area
@@ -752,6 +764,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         diagnostics,
         backup,
         settings,
+        github,
         providers,
         guard,
         origin,

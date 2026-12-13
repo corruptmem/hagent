@@ -23,6 +23,7 @@ import { NetworkPage } from "./agentTypes/Network";
 import { PromptsPage } from "./agentTypes/Prompts";
 import { SkillsPage } from "./agentTypes/Skills";
 import { Appearance } from "./general/Appearance";
+import { GitHub } from "./general/GitHub";
 import { Notifications } from "./general/Notifications";
 import { Pricing } from "./general/Pricing";
 import { Providers } from "./general/Providers";
@@ -43,6 +44,7 @@ export const FIRST_PAGE = "appearance";
 export const GENERAL_PAGES: readonly SettingsPage[] = [
   { id: FIRST_PAGE, title: "Appearance", Content: Appearance },
   { id: "providers", title: "Providers", Content: Providers },
+  { id: "github", title: "GitHub", Content: GitHub },
   { id: "pricing", title: "Pricing", Content: Pricing },
   { id: "notifications", title: "Notifications", Content: Notifications },
   { id: "system", title: "System", Content: System },

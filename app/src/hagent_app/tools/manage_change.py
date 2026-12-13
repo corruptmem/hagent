@@ -363,8 +363,14 @@ def _own_core(ctx: ToolContext, agent_id: str) -> None:
 # operator section of a code agent. ``tools.manage`` turns on the change
 # tools: two agents with it could otherwise widen each other.
 # ``trajectory_judge`` is the operator switch of the trajectory judge
-# (TASK-242).
-PERSON_ONLY_FIELDS = ("operator_instructions", "tools.manage", "trajectory_judge")
+# (TASK-242). ``remote`` is the GitHub repository of a code agent
+# (TASK-66.11.1).
+PERSON_ONLY_FIELDS = (
+    "operator_instructions",
+    "tools.manage",
+    "trajectory_judge",
+    "remote",
+)
 
 
 def _no_person_only_fields(plan: ChangePlan) -> None:

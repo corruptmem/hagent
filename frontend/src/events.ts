@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { codeKeys } from "./api/code";
 import { keys } from "./api/queries";
+import { githubKey } from "./api/github";
 import { guardedKey } from "./api/guarded";
 import { machineChatKeys } from "./api/machineChat";
 import { pinKeys } from "./api/pins";
@@ -95,6 +96,9 @@ export function useChangeEvents(): void {
           void client.invalidateQueries({ queryKey: keys.librarySkills });
         } else if (event.topic === "knowledge") {
           void client.invalidateQueries({ queryKey: keys.knowledge });
+        } else if (event.topic === "github") {
+          // The GitHub connection changed (TASK-66.11.1).
+          void client.invalidateQueries({ queryKey: githubKey });
         } else if (event.topic === "settings") {
           void client.invalidateQueries({ queryKey: keys.settings });
           // The inherited prompts and the default budget of an agent follow

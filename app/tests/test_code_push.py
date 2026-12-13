@@ -21,8 +21,10 @@ the ``file`` protocol, which the app refuses. The hosts in the URLs are
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import shutil
+import socket
 import stat
 import subprocess
 from collections.abc import AsyncIterator, Iterator
@@ -33,6 +35,7 @@ from typing import Any
 
 import aiohttp
 import pytest
+from aiohttp import web
 from hagent_app.agents import AgentsComponent
 from hagent_app.app import App
 from hagent_app.config import Config
@@ -42,6 +45,7 @@ from hagent_app.repos import push as push_module
 from hagent_app.repos.git import APP, Git, GitError
 from hagent_app.repos.push import (
     NO_SECRET,
+    PUBLIC_CHECK_FAILED,
     PUBLIC_REMOTE,
     PushOptions,
     RemotePusher,
@@ -959,18 +963,24 @@ async def test_a_public_remote_needs_allow_public(
 
 
 async def test_the_daily_check_warns_when_the_visibility_changes(
-    rig: Rig, caplog: pytest.LogCaptureFixture
+    rig: Rig, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first check finds no repository (private). The next day the
-    repository reads with no credential (public): a warning, and the push
-    stops until the operator sets allow_public."""
+    """The first check gets a 401 (private). The next day the repository
+    reads with no credential (public): a warning, and the push stops until
+    the operator sets allow_public."""
     agent_id = await rig.create()
     path = rig.tmp / "later.git"
     rig.sources.remotes[agent_id] = RemoteConfig(path.as_uri())
     rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
-    pusher = rig.pusher()
-    await pusher.maintain(agent_id)
-    await pusher.idle()
+
+    async def private(_self: Git, _url: str, **_: Any) -> bool:
+        return False  # git ls-remote got HTTP 401
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Git, "ls_remote", private)
+        pusher = rig.pusher()
+        await pusher.maintain(agent_id)
+        await pusher.idle()
     first = await pusher.state(agent_id)
     assert first is not None
     assert (first.visibility, first.changed_at) == ("private", None)
@@ -1024,7 +1034,9 @@ async def test_a_remote_step_refuses_other_protocols(rig: Rig) -> None:
     agent_id = await rig.create()
     bare = rig.bare()
     git = rig.service.git(agent_id)
-    assert not await git.ls_remote(bare.as_uri())
+    # A refused protocol is no result of the public check (fail closed).
+    with pytest.raises(GitError):
+        await git.ls_remote(bare.as_uri())
     with pytest.raises(GitError):
         await git.push(bare.as_uri())
     assert _head_of(bare) is None
@@ -1152,3 +1164,221 @@ def test_the_state_file_is_app_private(tmp_path: Path) -> None:
     assert load_state(tmp_path).url == "https://example.invalid/o/r.git"
     path.write_text("not json")
     assert load_state(tmp_path).url is None
+
+
+# ------------------------------------------ TASK-66.11.1: the sources
+
+
+async def test_an_async_secret_source_gives_the_push_secret(rig: Rig) -> None:
+    """The GitHub App makes a token over the network: the source can be a
+    coroutine function."""
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), allow_public=True)
+    calls: list[str] = []
+
+    async def secret(agent: str) -> PushSecret | None:
+        calls.append(agent)
+        await asyncio.sleep(0)
+        return PushSecret("token", TOKEN)
+
+    pusher = RemotePusher(
+        rig.service,
+        remote=rig.sources.remote,
+        secret=secret,
+        options=LOCAL,
+        clock=rig.clock,
+    )
+    state = await pusher.push(agent_id)
+    assert state is not None and state.error is None
+    assert calls == [agent_id]
+    assert _head_of(bare) == await rig.service.git(agent_id).head()
+
+
+_MINT_TEXT = "the installation token: GitHub answered HTTP 502"
+
+
+class _MintError(Exception):
+    def __init__(self, message: str) -> None:
+        super().__init__(message + " " + TOKEN)
+        self.message = message
+
+
+async def test_a_failed_secret_source_is_a_push_failure(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed token mint does not raise: the push keeps the message of
+    the error (never the rest of its text) and backs off."""
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), allow_public=True)
+
+    async def secret(_agent: str) -> PushSecret | None:
+        raise _MintError(_MINT_TEXT)
+
+    pusher = RemotePusher(
+        rig.service,
+        remote=rig.sources.remote,
+        secret=secret,
+        options=LOCAL,
+        clock=rig.clock,
+    )
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert state.error == (
+        "push_secret_failed: the installation token: GitHub answered HTTP 502"
+    )
+    assert state.failures == 1
+    assert state.retry_at == (rig.clock.now + timedelta(seconds=60)).isoformat()
+    assert _head_of(bare) is None
+    assert TOKEN not in caplog.text
+    await pusher.stop()
+
+
+async def test_a_failed_public_check_fails_closed(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Batch 6 review: with no result of the first public check, the app
+    does not push. It retries with backoff, and the retry checks again."""
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri())
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+
+    down = "the network is down"
+
+    async def broken(*_args: Any, **_kwargs: Any) -> bool:
+        raise GitError(down)
+
+    monkeypatch.setattr(Git, "ls_remote", broken)
+    pusher = rig.pusher()
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert state.visibility is None
+    assert (state.error, state.failures) == (PUBLIC_CHECK_FAILED, 1)
+    assert state.retry_at is not None
+    assert _head_of(bare) is None
+    # The check works again: the bare repository is public, so the push
+    # still waits for allow_public.
+    monkeypatch.undo()
+    rig.clock.now += timedelta(minutes=2)
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert (state.visibility, state.error) == ("public", PUBLIC_REMOTE)
+    assert _head_of(bare) is None
+    await pusher.stop()
+
+
+async def test_the_remote_comes_from_the_definition(rig: Rig) -> None:
+    """The repos component reads the remote of each code agent from its
+    definition, after each change."""
+    url = "https://github.com/example-owner/heating"
+    async with rig.session.post(
+        rig.base + "/api/agents",
+        json={
+            "definition": definition(kind="code", name="Heating", remote={"url": url})
+        },
+    ) as resp:
+        data = await resp.json()
+        assert resp.status == 201, data
+    await rig.repos.idle()
+    agent_id = str(data["id"])
+    assert rig.repos.remote(agent_id) == RemoteConfig(url)
+    new = dict(data["definition"])
+    new["remote"] = {"url": url, "push": False, "allow_public": True}
+    async with rig.session.put(
+        f"{rig.base}/api/agents/{agent_id}",
+        json={"definition": new, "base_version": data["version"]},
+    ) as resp:
+        assert resp.status == 200, await resp.json()
+    await rig.repos.idle()
+    assert rig.repos.remote(agent_id) == RemoteConfig(url, False, True)
+    del new["remote"]
+    async with rig.session.put(
+        f"{rig.base}/api/agents/{agent_id}",
+        json={"definition": new, "base_version": data["version"] + 1},
+    ) as resp:
+        assert resp.status == 200, await resp.json()
+    await rig.repos.idle()
+    assert rig.repos.remote(agent_id) is None
+
+
+# ---------------------------- TASK-66.11.1: the public check of real git
+
+
+@contextlib.asynccontextmanager
+async def _status_server(status: int) -> AsyncIterator[str]:
+    """A local HTTP server that answers each git request with ``status``."""
+
+    async def refuse(_request: web.Request) -> web.Response:
+        challenge = {"WWW-Authenticate": 'Basic realm="GitHub"'}
+        headers = challenge if status == 401 else {}
+        return web.Response(status=status, headers=headers)
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", refuse)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    try:
+        yield f"http://127.0.0.1:{port}/example-owner/heating.git"
+    finally:
+        await runner.cleanup()
+
+
+@pytest.fixture
+async def http_remote() -> AsyncIterator[str]:
+    """A local HTTP server that answers each git request as GitHub answers
+    a private (or missing) repository with no credential: 401."""
+    async with _status_server(401) as url:
+        yield url
+
+
+async def test_the_public_check_reads_a_refusal_as_private(
+    rig: Rig, http_remote: str
+) -> None:
+    """Real git against a server that asks for a credential: private."""
+    agent_id = await rig.create()
+    git = rig.service.git(agent_id)
+    with credential(None, rig.tmp / "scratch", rig.tmp / "known") as cred:
+        public = await git.ls_remote(http_remote, env=cred.env, protocols=("http",))
+    assert public is False
+
+
+@pytest.mark.parametrize("status", [403, 404])
+async def test_the_public_check_has_no_result_on_403_or_404(
+    rig: Rig, status: int
+) -> None:
+    """Only a 401 counts as private. A rate limit or a proxy can answer 403
+    or 404 for a public repository: no result, so the push fails closed
+    (TASK-66.11.1 review L5)."""
+    agent_id = await rig.create()
+    git = rig.service.git(agent_id)
+    async with _status_server(status) as url:
+        with (
+            credential(None, rig.tmp / "scratch", rig.tmp / "known") as cred,
+            pytest.raises(GitError) as err,
+        ):
+            await git.ls_remote(url, env=cred.env, protocols=("http",))
+    assert err.value.code == "ls_remote_failed"
+
+
+async def test_the_public_check_has_no_result_on_a_network_failure(
+    rig: Rig,
+) -> None:
+    """Real git against a closed port: no result, so the push fails closed
+    (before TASK-66.11.1 this counted as private)."""
+    agent_id = await rig.create()
+    git = rig.service.git(agent_id)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}/example-owner/heating.git"
+    with (
+        credential(None, rig.tmp / "scratch", rig.tmp / "known") as cred,
+        pytest.raises(GitError) as err,
+    ):
+        await git.ls_remote(url, env=cred.env, protocols=("http",))
+    assert err.value.code == "ls_remote_failed"

@@ -55,6 +55,15 @@ export const MACHINE_NEW: MachineNew = {
   skills: [{ name: "tariff-math", description: "Tariffs.", source: null }],
   base: { name: "debian-13", label: "Debian 13" },
 };
+/** GET api/github with no connection (TASK-66.11.1). */
+export const GITHUB_OFF = {
+  connected: false,
+  slug: null,
+  owner: null,
+  installed: false,
+  manage_url: null,
+  app_url: null,
+};
 export const AGENT_ID = "a".repeat(32);
 export const STORE_ID = "b".repeat(32);
 
@@ -280,6 +289,9 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: CACHE_LIFETIMES };
       case "GET /api/agents/library-skills":
         return { status: 200, body: { skills: LIBRARY_SKILLS } };
+      // No GitHub connection (TASK-66.11.1).
+      case "GET /api/github":
+        return { status: 200, body: GITHUB_OFF };
       case "GET /api/machine/new":
         return { status: 200, body: MACHINE_NEW };
       case `GET /api/agents/${AGENT_ID}`:

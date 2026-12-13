@@ -206,6 +206,8 @@ HARNESS_FIELDS = frozenset(
         # TASK-242: the operator switch of the trajectory judge of a code
         # agent.
         "trajectory_judge.enabled",
+        # TASK-66.11.1: the remote of a code agent.
+        "remote",
     }
 )
 

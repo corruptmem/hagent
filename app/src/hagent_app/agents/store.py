@@ -826,7 +826,9 @@ def copy_agent(
     """Create a new agent from the current definition of another agent.
 
     The copy of a pipeline agent gets its own private store. The copy of a
-    code agent gets none. Shared attachments stay. With
+    code agent gets none. Shared attachments stay. The copy has no remote
+    (TASK-66.11.1): one remote holds the repository of one agent, and two
+    agents that push ``main`` to one remote refuse each other. With
     ``base_version``, the source must be at that version: the copy then
     holds exactly that definition. The copy of a sub-agent is a sub-agent
     of the same parent, so it stays under the same guardrails.
@@ -835,6 +837,7 @@ def copy_agent(
     _check_base(source, base_version)
     data = source.definition.to_data()
     data["name"] = name if name is not None else _copy_name(conn, source.name)
+    data.pop("remote", None)
     try:
         definition = AgentDefinition.model_validate(data, strict=False, by_alias=True)
     except ValidationError as err:

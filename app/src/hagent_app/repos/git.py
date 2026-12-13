@@ -293,6 +293,19 @@ NOT_BRAIN = ("--", ":(top)", f":(top,exclude,icase){BRAIN_DIR}")
 OPERATOR = Identity("operator", "operator@hagent.invalid")
 
 
+# The stderr texts of ``git ls-remote`` (lower case) for an HTTP 401 answer
+# to a read with no credential. GitHub answers 401 for a private repository
+# and for a missing one. git then asks for a user name, which the prompt
+# settings refuse. Only these texts make a remote private. A 403, a 404 and
+# each other failure give no result (fail closed): a rate limit or a proxy
+# can answer 403 or 404 for a public repository (TASK-66.11.1 review L5).
+_REFUSED_READ = (
+    "could not read username",
+    "terminal prompts disabled",
+    "returned error: 401",
+)
+
+
 class GitError(RuntimeError):
     """A git command failed. ``code`` is a stable identifier."""
 
@@ -1230,11 +1243,15 @@ class Git:
         seconds: float = LS_REMOTE_SECONDS,
     ) -> bool:
         """True when ``git ls-remote`` of ``url`` works with the credential
-        of ``env`` and ``config`` (none for the public check). A refusal, a
-        missing repository and a network failure all give ``False``. A time
-        limit raises ``GitError``."""
+        of ``env`` and ``config`` (none for the public check). ``False``
+        only for an HTTP 401 answer (the remote asks for a credential;
+        GitHub answers 401 for a private and for a missing repository).
+        Each other failure (a 403, a 404, a network failure, a server
+        error, a time limit) raises ``GitError``: the check has no result,
+        and the caller must not take the remote as private (TASK-66.11.1,
+        fail closed)."""
         args = ("ls-remote", "--quiet", "--heads", "--", url)
-        code, _out, _err = await self._exec(
+        code, _out, err = await self._exec(
             args,
             None,
             internal=True,
@@ -1243,7 +1260,13 @@ class Git:
             config=(*_protocol_config(protocols), *config),
             env=env,
         )
-        return code == 0
+        if code == 0:
+            return True
+        text = err.decode("utf-8", errors="replace").strip()
+        if any(marker in text.lower() for marker in _REFUSED_READ):
+            return False
+        msg = f"git ls-remote has no result: {text[:300]}"
+        raise GitError(msg, "ls_remote_failed")
 
     async def tree_with(
         self,
