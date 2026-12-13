@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 16:47'
-updated_date: '2026-12-13 16:47'
+updated_date: '2026-12-13 16:54'
 labels:
   - machine
 dependencies: []
@@ -37,3 +37,9 @@ The machine default image (deploy/machine/image/inside.sh) has no git. A code-ag
 3. Docs: design-machine 3.5 image contents; changes fragment.
 4. Build the image (mise run machine-image) and confirm packages.txt lists git.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built: git in inside.sh packages, IMAGE_VERSION 7, customize.sh check (git --version, a commit in a new repository, fails on a non-empty /etc/gitconfig), design-machine 3.5, changes fragment. Image build 2026-12-13 passed: git 1:2.47.3-0+deb13u1 and git-man in packages.txt, fingerprint 65861c40. Commit 9d63cd8c. Not yet imported on the VM; the Climate machine gets it when it is made again (cutover).
+<!-- SECTION:NOTES:END -->
