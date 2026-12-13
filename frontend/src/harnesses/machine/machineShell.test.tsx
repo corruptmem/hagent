@@ -147,6 +147,7 @@ const NAMES = [
   "permissions",
   "subscriptions",
   "outputs",
+  "repos",
   "brief",
   "budget",
   "report",

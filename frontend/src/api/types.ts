@@ -412,7 +412,16 @@ export interface AgentDefinition {
     /** The limits of the machine (TASK-210.30). Each null or absent field
      * takes the machine setting. Only a machine agent has them. */
     limits?: MachineLimits;
+    /** The git repositories of the machine that the app pushes
+     * (TASK-241.7). Only the operator sets a remote. The app leaves the
+     * field out when it is empty. */
+    repos?: Record<string, MachineRepoSettings>;
   };
+}
+
+/** The settings of one git repository of a machine (TASK-241.7). */
+export interface MachineRepoSettings {
+  remote?: AgentRemote | null;
 }
 
 /** The limits of one machine (docs/api.md, "machine.limits"). */
