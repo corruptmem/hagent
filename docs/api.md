@@ -220,6 +220,7 @@ every default value.
 | `machine.egress` | list of text | `[]` | Only for the kind `machine`, else `definition_invalid`; the data of another kind does not have the key. At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only a person changes the list: a `manage` tool gets `person_only_field`. Design-machine section 10 has the rules. |
 | `machine.limits` | object | `{}` | Only for the kind `machine`, else `definition_invalid`. The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only a person changes the limits: a `manage` tool gets `person_only_field`. Design-machine section 19 has the rules. |
 | `trajectory_judge.enabled` | boolean | `true` | TASK-242. Only for the kind `code`: another kind with `false` gives `definition_invalid`, and the data of another kind does not have the key. The operator switch of the **trajectory judge**: the harness `TrajectoryJudge`, a second model that reviews each turn and can steer the agent (design-code-first sections 11.2 and 19.1). `false` turns the judge off for this agent. Only a person changes the switch. The field is not in `[core]` of `agent.toml`, so a change of that file never changes it. A `manage` tool that changes it, makes a new agent with it off, or copies an agent with it off gets `person_only_field`. The definition model maps the old flag `capabilities.trajectory_judge` to nothing: migration `20261212045621_trajectory_judge_switch` mapped it once (see below). |
+| `remote` | object or missing | missing | TASK-66.11.1. Only for the kind `code`: another kind with a remote gives `definition_invalid`. The GitHub repository that gets the push of the agent repository (design-code-first section 21): `url` (`https://github.com/<owner>/<repository>`, optional `.git`; each other address gives `definition_invalid`), `push` (default `true`) and `allow_public` (default `false`: the second confirmation of the operator for a public repository, which then gets the code and the run history). Missing: no push. The data of an agent with no remote does not have the key. The field is in `[core.remote]` of `agent.toml`, but only a person changes it: the guard rejects each change of `[core.remote]` by the agent, its removal included. A `manage` tool that sets, changes or removes it, or makes a new agent with it, gets `person_only_field`. A copy of an agent has no remote. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
 
 TASK-82.1 removed `worker.*` and `capabilities.*` from the definition. A
@@ -2330,8 +2331,13 @@ The **push state** has these fields. Each time is ISO 8601 text, or `null`.
 | `brain_error` | The error of the last push of the brain branch, or `null` after a push that worked. It holds no secret. A failure of the brain push does not change `error`, `failures` or `retry_at`. The Code tab footer shows it. |
 | `brain_failures`, `brain_retry_at` | The failed brain pushes in a row, and the earliest time of the next one. The delay doubles as for `main`. The next push of `main` or the hourly pass after that time tries again. |
 
-The app has no source for the remote and the push secret yet (an open
-decision of the operator), so `push` is `null` for each agent.
+The remote comes from the definition field `remote` (TASK-66.11.1). The
+push secret is an installation token of the GitHub App (see "GitHub
+connection"). Two more errors: `public_check_failed: ...`: the public
+check gave no result, so the app does not push (it fails closed) and
+tries again with backoff. `push_secret_failed: ...`: the app could not
+make an installation token; the text names the GitHub call and its HTTP
+status only.
 
 A **repack** puts each object of the git directory into one new pack, with
 the delta compression of git, and deletes the old packs and the loose
@@ -7474,6 +7480,94 @@ that phone cannot act on it.
 Errors: 400 `invalid_body` (the body is not `{"key": ...}`), 404
 `not_found` (an unknown provider), 422 `invalid_key`.
 
+## GitHub connection
+
+TASK-66.11.1, design-code-first section 21. The app pushes the repository
+of each code agent with a remote (definition field `remote`) to GitHub. It
+uses a private **GitHub App**: an integration that GitHub owns, not a user
+account. The operator makes the App with the **manifest flow**: the browser
+posts a description of the App (the manifest) to GitHub, the operator
+confirms, and GitHub sends the browser back with a one-time code. The app
+exchanges the code for the App ID, the client ID and the private key.
+
+The App has one permission, repository contents (read and write), and no
+webhook. For each push the app makes an installation token (valid for one
+hour) and gives it to git as the password of the user `x-access-token`.
+
+No route, error text, log line or change event holds the App ID, the
+client ID, the private key, the installation ID or a token. The app keeps
+them in `github-app.json` in the data folder, mode 0600. The export of the
+data folder leaves the file out.
+
+The **connection state** (the body of `GET api/github` and of several
+routes below):
+
+| Field | Meaning |
+|---|---|
+| `connected` | `true` when the app holds an App. |
+| `slug` | The URL name of the App, or `null`. |
+| `owner` | The GitHub account or organization that owns the App, or `null`. |
+| `installed` | `true` when the App is installed (the app holds an installation). |
+| `manage_url` | The install page of the App: `https://github.com/apps/<slug>/installations/new`. There the operator picks the repositories. `null` with no App. |
+| `app_url` | The public page of the App, or `null`. |
+
+Routes:
+
+- `GET api/github` gives the connection state.
+- `POST api/github/connect` with `{"return_url": "<address>",
+  "organization": "<name>" | null}` starts the flow. The response is
+  `{"action": "<URL>", "manifest": "<JSON text>"}`. The UI posts a form
+  with the field `manifest` to `action` in the top window. `action` is
+  `https://github.com/settings/apps/new?state=<state>`, or
+  `https://github.com/organizations/<organization>/settings/apps/new?state=<state>`.
+  The manifest sets `public: false`, `default_permissions: {"contents":
+  "write"}`, `hook_attributes: {"url": <return_url>, "active": false}`,
+  `redirect_url`, `setup_url` and `url` to `return_url`, `setup_on_update:
+  false` and a name `hagent-<6 hex>`.
+  - `return_url` is the address that GitHub sends the browser back to. It
+    must be an `http` or `https` address with no query, no fragment and no
+    user, on the origin of the request (the `Origin` header). On a
+    standalone install, it is the UI origin and its base path. On an HA app
+    install, the UI runs in the Ingress frame of the HA page, so it sends
+    the address of the HA page (the Ingress panel).
+  - Errors: 403 `origin_required` (no `Origin` header), 403
+    `foreign_return_url`, 400 `invalid_return_url`, 400
+    `invalid_organization`, 409 `already_connected`.
+- `POST api/github/created` with `{"code": "<code>", "state": "<state>"}`
+  takes the return of the manifest flow. The app uses up the state, then
+  exchanges the code at `POST https://api.github.com/app-manifests/{code}/conversions`.
+  It stores the App ID, the slug, the client ID, the owner and the private
+  key. It does not store the client secret or the webhook secret. The
+  response is `{"install_url": "<URL>", "github": <connection state>}`:
+  the install page of the App with a new state.
+  - A wrong, used or expired state gives 400 `bad_state`, with no call to
+    GitHub and no stored change. A state lives for one hour and works one
+    time, also when the step then fails.
+  - A failed exchange stores nothing: 502 `github_unreachable`,
+    `github_refused`, `github_bad_answer` or `github_permissions` (the App
+    has a permission other than contents and metadata). 400 `bad_code`: the
+    code has characters other than letters, digits, `_` and `-`.
+- `POST api/github/install` starts a new install step (for example after
+  the operator removed the installation on GitHub). The response is
+  `{"install_url": "<URL>"}`. Error: 409 `not_connected`.
+- `POST api/github/installed` with `{"installation_id": "<number>",
+  "state": "<state>" | null}` takes the return of the install step (the
+  setup URL of the App). GitHub does not document that the install page
+  passes `state` on to the setup URL. So a missing state uses up the newest
+  open install step, and a given state must match. Then the app reads
+  `GET https://api.github.com/app/installations/{installation_id}` with a
+  JWT of the App: the installation must belong to the App (`app_id`) and
+  have no other permission. The response is the connection state.
+  - Errors: 400 `bad_state`, 400 `invalid_installation` (not a positive
+    number), 400 `foreign_installation`, 400 `github_permissions`, 409
+    `not_connected`, 502 for a failed call to GitHub. Each error stores
+    nothing.
+- `DELETE api/github` removes the stored credentials and ends each open
+  step. The App stays on GitHub: the operator deletes it there. The
+  response is the connection state.
+
+Each change of the connection sends the change event `github` `updated`.
+
 ## UI files
 
 `GET {tail}`: each path that does not start with `api/` is a UI path.
@@ -9295,6 +9389,7 @@ Each later message has this form:
 | `knowledge` | `file_changed`, `file_deleted`, `item_deleted`, `document_changed` | `path`. `id` is the store ID. |
 | `knowledge` | `settings_changed` | none. `id` is `settings`. |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
+| `github` | `updated` | none. `id` is `github`. The app sends it after each change of the GitHub connection (TASK-66.11.1). |
 | `rules` | `updated` | `agent_id`, `version`. The app sends it after a rollback or a state change through the API. `id` is the rule ID. |
 | `pipeline` | `updated` | `version`. The app sends it after a pipeline rollback (the route or `self.rollback_pipeline`), a change of the pipeline settings, and an automatic rollback. `id` is the agent ID. The app also sends `rules` `updated` with `agent_id`. A handler change sends only the `rules` events. |
 | `rules` | `deleted` | `agent_id`. The app sends it after a delete through the API. `id` is the rule ID. |

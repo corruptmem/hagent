@@ -542,6 +542,42 @@ async def test_no_change_tool_changes_the_trajectory_judge_switch(
     assert ok.ok, ok.error
 
 
+async def test_no_change_tool_sets_a_remote(running: Running) -> None:
+    """TASK-66.11.1: only a person sets the remote of a code agent. An agent
+    with the manage group cannot set, change or remove it, and cannot make a
+    new agent with one. A copy has no remote."""
+    admin = await running.admin()
+    url = "https://github.com/example-owner/heating"
+    plain = await running.agent(name="Plain", kind="code")
+    pushed = await running.agent(name="Pushed", kind="code", remote={"url": url})
+    to_plain = {"agent_id": plain.id, "base_version": plain.version}
+    to_pushed = {"agent_id": pushed.id, "base_version": pushed.version}
+    calls: list[tuple[str, dict[str, Any]]] = [
+        (
+            "manage.create_agent",
+            {"definition": {"name": "New", "kind": "code", "remote": {"url": url}}},
+        ),
+        ("manage.update_agent", {**to_plain, "changes": {"remote": {"url": url}}}),
+        (
+            "manage.update_agent",
+            {**to_pushed, "changes": {"remote": {"allow_public": True}}},
+        ),
+        ("manage.update_agent", {**to_pushed, "changes": {"remote": None}}),
+    ]
+    for tool, args in calls:
+        result = await running.call(admin, tool, args)
+        assert result.error_code == "person_only_field", (tool, args, result)
+        assert "remote" in (result.error or "")
+    copy = await running.call(admin, "manage.copy_agent", {"agent_id": pushed.id})
+    assert copy.ok, copy.error
+    agents = await running.agents.list_agents()
+    copied = [a for a in agents if a.id not in {plain.id, pushed.id, admin.id}]
+    assert [a.definition.remote for a in copied] == [None]
+    current = await running.agents.get(pushed.id)
+    assert current.definition.remote is not None
+    assert not current.definition.remote.allow_public
+
+
 @pytest.mark.parametrize(
     "path",
     ["trajectory_judge.enabled", "trajectory_judge", "operator_instructions"],

@@ -4756,9 +4756,10 @@ until the switch.
   check each day and warns when the result changes.
 - The app never fetches from the remote (section 7.2).
 
-**As built (TASK-66.11, part).** The push machinery is in place. The
-sources of the remote and of the secret are open (see below), so no agent
-pushes yet.
+**As built (TASK-66.11).** The push machinery is in place. TASK-66.11.1
+adds its sources: the remote comes from the definition, and the secret is
+an installation token of the GitHub App (see "As built (TASK-66.11.1)"
+below).
 
 - `RemotePusher` (`app/src/hagent_app/repos/push.py`) pushes `main` of an
   agent with a remote. `RepoService` calls it after each commit that
@@ -4794,6 +4795,9 @@ pushes yet.
   `https://host/owner/repo`), before the first push to a URL and then
   once a day. A public remote gets a push only when the operator sets
   `allow_public`. A change of the result logs a warning.
+  When the first check gives no result (a git error), the push fails
+  closed: no push, the error `public_check_failed` and a retry with
+  backoff, which runs the check again.
 - The state is JSON in the git directory (`hagent-push.json`). The
   storage route shows it (`docs/api.md`, "Show the git size").
 - **Brain branch** (TASK-228). After the push of `main` (or when `main`
@@ -4842,6 +4846,105 @@ Decisions of the operator (2026-12-13):
   app shows the refused push. The operator fixes the remote by hand.
 - **User name of a token.** `x-access-token`, the name that GitHub gives
   for an installation token.
+
+**As built (TASK-66.11.1).** The GitHub App, its manifest flow and the
+sources of the push.
+
+Sources (GitHub documentation, read on 2026-12-13):
+
+- "Registering a GitHub App from a manifest":
+  https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest
+- "Generating a JSON Web Token (JWT) for a GitHub App":
+  https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app
+- "Generating an installation access token for a GitHub App":
+  https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app
+- "Authenticating as a GitHub App installation" (user name
+  `x-access-token`, the token as the HTTPS password):
+  https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
+- "About the setup URL":
+  https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/about-the-setup-url
+
+The parts:
+
+- **The package `hagent_app/github/`.** `flow.py` holds the one-time
+  states, the return address and the manifest. `client.py` holds the
+  three GitHub calls. `jwt.py` signs the JWT. `store.py` keeps the
+  credentials. `component.py` and `api.py` hold the flow and the routes
+  (`docs/api.md`, "GitHub connection").
+- **The manifest.** The browser posts the form field `manifest` (a JSON
+  text) to `https://github.com/settings/apps/new?state=<state>`, or to
+  `/organizations/<org>/settings/apps/new` for an organization. The
+  manifest sets `public: false`, `default_permissions: {contents: write}`
+  (GitHub adds `metadata: read` to each App), `hook_attributes.active:
+  false`, `default_events: []`, and the return address as `url`,
+  `hook_attributes.url`, `redirect_url` and `setup_url`. The docs name
+  `hook_attributes.url` as required, so the app sets it, with the hook
+  off. App names are unique on GitHub, so the name is `hagent-<6 hex>`.
+- **The conversion.** `POST /app-manifests/{code}/conversions` needs no
+  credential other than the code (valid for one hour). The app keeps `id`,
+  `slug`, `client_id`, `owner.login` and `pem`. It does not keep
+  `client_secret` or `webhook_secret`. An App with a permission other
+  than contents and metadata is refused, and nothing is stored.
+- **One-time states.** Each step makes a random state of 256 bits. It
+  lives for one hour, in memory, and works one time: the return uses it up
+  before the call to GitHub, so a replay fails also after a failed step.
+  An app restart ends each open step.
+- **The install step.** The browser goes to
+  `https://github.com/apps/<slug>/installations/new?state=<state>`.
+  GitHub sends it back to the setup URL with `installation_id`. The docs
+  do not say that GitHub passes the state on, and they warn that a person
+  can forge `installation_id`. So the app accepts a missing state when an
+  install step is open (a given state must match), and then reads
+  `GET /app/installations/{id}` with a JWT of the App. The installation
+  must belong to the App (`app_id`) and have no other permission. This is
+  the one difference from the rule "each redirect step checks its state"
+  of TASK-66.11.1 AC2.
+- **The return address.** GitHub sends the browser back to the page that
+  started the flow. The UI sends that address as `return_url`, and the app
+  accepts it only on the origin of the request (`Origin`). On a
+  standalone install the Origin guard admits only a UI origin, so the
+  address is the UI origin and its base path. Behind HA Ingress the UI
+  runs in a frame of the HA page, on the HA origin. GitHub refuses to show
+  its pages in a frame, so the UI posts the form, and opens the install
+  page, in the top window. The return address is the address of the HA
+  page (the Ingress panel), which the frame can read because it has the
+  same origin. When the browser comes back, HA opens the panel and the UI
+  in its frame. The UI reads `code` and `state` (or `installation_id`)
+  from its own address, else from the address of the HA page, because HA
+  may not pass the query on to the frame. It removes them from the
+  address, opens Settings › GitHub and posts them to the API. So the flow
+  needs no route that GitHub reaches, and no Ingress session in the
+  return address.
+- **The store.** `github-app.json` in the data folder, mode 0600 (a new
+  file with `O_EXCL`, then a rename). No route returns the App ID, the
+  client ID, the key or the installation ID. The export of the data folder
+  leaves the file out; an HA backup keeps it.
+- **Tokens.** The JWT is RS256 (PKCS #1 v1.5, SHA-256), `iat` 60 s before
+  now, `exp` 9 minutes after now, `iss` the client ID (GitHub recommends
+  the client ID over the App ID). `POST
+  /app/installations/{id}/access_tokens` gives a token for one hour. The
+  app keeps it until 5 minutes before its end. The token format can
+  change (GitHub started a longer format on 2026-04-27), so the app
+  assumes no length and no pattern: the redaction gets each exact value.
+  The `cryptography` package signs the JWT: the lock file had no JWT
+  package.
+- **Redaction.** `inspect_secrets` gets the private key, each line of its
+  body, the current token and each token of the last two hours. httpx2
+  logs the URL of each request, and the URL of a GitHub call holds the
+  code or the installation ID, so a filter drops these log records.
+- **The push.** The repos component keeps the remote of each code agent
+  from its definition, at start and after each agent change. A new or
+  changed remote gets a push at once. The secret source is
+  `GitHubComponent.push_secret`: `None` with no installation
+  (`no_push_secret`), else a token. A failed token call is a push failure
+  with backoff (`push_secret_failed`). The Settings › GitHub page shows
+  the connection and the Manage on GitHub link.
+- **Only the operator sets the remote.** The remote is in `[core.remote]`
+  of `agent.toml`, but the guard rejects each change of it by the agent,
+  its removal included. A `manage` tool that sets or changes it gets
+  `person_only_field`, and a copy of an agent has no remote. Else an agent
+  could push the data of the home to another repository, or confirm a
+  public one. The control is a part of the definition view of the agent.
 
 ## 22. Build order
 

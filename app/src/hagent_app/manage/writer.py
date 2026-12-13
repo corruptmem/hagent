@@ -36,7 +36,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from hagent_app.agents.definition import MachineLimits
+from hagent_app.agents.definition import MachineLimits, RemoteSettings
 from hagent_app.agents.models import Agent, AgentError
 from hagent_app.agents.store import diff_definitions, flatten_paths, parse_definition
 from hagent_app.common.author import authored
@@ -341,6 +341,21 @@ class ManageWriterComponent:
                 "management UI",
             )
 
+    @staticmethod
+    def _keep_remote(
+        before: RemoteSettings | None, after: RemoteSettings | None
+    ) -> None:
+        """Only a person sets the remote of a code agent (TASK-66.11.1): an
+        agent could else push the data of the home to another repository,
+        or confirm a public one (``allow_public``). A copy has no remote
+        (``agents.store.copy_agent``)."""
+        if before != after:
+            raise StoreError(
+                "person_only_field",
+                "only a person changes remote, the GitHub repository that gets "
+                "the push of an agent: a person changes it in the management UI",
+            )
+
     async def plan_create_agent(self, patch: Mapping[str, Any]) -> ChangePlan:
         """A new agent from the new-agent defaults and the merge patch."""
         kind = patch.get("kind")
@@ -351,6 +366,7 @@ class ManageWriterComponent:
         self._keep_egress((), definition.machine.egress)
         self._keep_limits(MachineLimits(), definition.machine.limits)
         self._keep_judge(True, definition.trajectory_judge.enabled)
+        self._keep_remote(None, definition.remote)
         data = definition.to_data()
         return _plan(
             "agent.create",
@@ -380,6 +396,7 @@ class ManageWriterComponent:
             agent.definition.trajectory_judge.enabled,
             definition.trajectory_judge.enabled,
         )
+        self._keep_remote(agent.definition.remote, definition.remote)
         try:
             await self._service().reader.check_draft(agent_id, definition)
         except AgentError as err:

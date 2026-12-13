@@ -261,7 +261,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # TASK-66.11.1: the GitHub App of the installation. It gives the push
     # secret of each code agent with a remote: an installation token.
     github = GitHubComponent()
-    github.on_change = lambda: http.events.publish("github", "updated", "github")
+    # Bound to the events only: ``inspect_secrets`` reaches this component,
+    # and no tool may reach the HTTP server (tests/test_tools_no_writer.py).
+    github.on_change = partial(http.events.publish, "github", "updated", "github")
     http.add_routes(github.routes())
     repos.push_secret = github.push_secret
     tools = ToolsComponent(http.events)
