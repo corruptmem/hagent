@@ -218,6 +218,12 @@ To test the build with the app, run `npm run build`. The app serves
   in the Outputs tab and in the /outputs panel of a machine agent. It reads
   `GET api/agents/{id}/outputs/changed`, and the HA catalogue for the name
   and the state. A press on a row opens its calls inline below the row.
+  The card reads the list only while it is open, 100 targets for each
+  page ("Show more entities"). The list and the histories have their own
+  query key (`changedEntities`), not the outputs key: the `outputs` events
+  and the invocation events do not refetch them. An open list refreshes
+  once a minute (`CHANGED_STALE_MS`). A time that is not valid shows as
+  "unknown time" (`validTime`), because the date format throws on it.
   The /outputs panel of a machine agent collapses each card at first
   (native `details`). Its inline history of an output shows the chart for
   a numeric output, else the last 10 changes, never the full list of

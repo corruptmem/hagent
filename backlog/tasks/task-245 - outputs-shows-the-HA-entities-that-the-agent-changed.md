@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:17'
-updated_date: '2026-12-13 20:43'
+updated_date: '2026-12-13 21:04'
 labels:
   - machine
   - frontend
@@ -60,4 +60,14 @@ Review fixes 2026-12-13:
 - A record write whose data the runner cut now shows 'data too long; the runner cut it', never the cut JSON text.
 - The inline timeline of an output with only confirmations in its newest 100 writes shows a note, not an empty list.
 - The code-agent Outputs tab now shows the same change rows twice: in 'Other HA actions' and in 'Entities the agent changed'. The lead decides if one goes.
+
+Review fixes (findings 1-8 of the review report):
+- History: one statement reads the change rows in the order of the partial index (created_at, then id), at most MAX_SCAN rows for one page. SQLite sorts nothing. The probe is the quoted JSON string, so light.l3 does not match light.l30. A test counts the SQLite VM steps: 2000 near-match rows cost the same as 100.
+- Record time: the attribute at counts only when datetime.fromisoformat reads it and it is not after written_at; it is stored in UTC. Else written_at. The list sorts and windows by this time. The UI shows 'unknown time' for a bad time.
+- Record writes: the list pages through all writes of each record output in steps of history.MAX_PAGE, up to MAX_SCAN. truncated is correct. docs/api.md matches.
+- Secrets: summaries, errors and last_error pass scheduler.redact. data_summary leaves out keys that name a secret (code, pin, password, token, secret, key and similar parts). The redact import waits for the first call, because the scheduler package imports the tools package.
+- UI: an empty history page with next_before shows a note and 'Load older calls'. The list reads only while its section is open, has its own query key (changedEntities) with staleTime 60 s and a 60 s refresh while open, and pages by next_offset (100 for each page, 'Show more entities').
+- Targets over 255 characters are left out and count in skipped.
+- The code-agent Outputs tab keeps 'Other HA actions' and the new card. The operator decides later.
+Known limit (finding 9): record_history can miss calls of a second record output above next_before when the first output fills the page. Each repository has one record output, so no change.
 <!-- SECTION:NOTES:END -->

@@ -307,7 +307,7 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
       case `GET /api/agents/${AGENT_ID}/pins?state=open`:
         return { status: 200, body: { agent_id: AGENT_ID, pins: [] } };
       // No entity that the agent changed (TASK-245).
-      case `GET /api/agents/${AGENT_ID}/outputs/changed?limit=500`:
+      case `GET /api/agents/${AGENT_ID}/outputs/changed?limit=100&offset=0`:
         return {
           status: 200,
           body: {

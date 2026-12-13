@@ -1,13 +1,22 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { changedQuery, type ChangedTarget } from "../../api/changedEntities";
+import {
+  CHANGED_STALE_MS,
+  changedQuery,
+  type ChangedTarget,
+} from "../../api/changedEntities";
 import { haCatalogQuery } from "../../api/machinePermissions";
 import type { CatalogEntity } from "../../api/types";
 import { formatDate } from "../../components/dateTime";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { nameText } from "../../components/plainText";
 import { Loading, StatusChip } from "../../components/ui";
-import { callResult, changedKey, targetLabel } from "./changedFormat";
+import {
+  callResult,
+  changedKey,
+  targetLabel,
+  validTime,
+} from "./changedFormat";
 import { ChangedHistory } from "./InlineHistory";
 
 /**
@@ -16,10 +25,13 @@ import { ChangedHistory } from "./InlineHistory";
  * (7 days), newest first. A call of a code-agent runner in testing mode,
  * or of a code agent in shadow mode, has the mark "would change". The name
  * and the current state come from the HA catalogue. The section is
- * collapsed at first. A press on a row opens its calls directly below it.
+ * collapsed at first, and the app reads the list only while it is open
+ * (the list reads many audit rows). A press on a row opens its calls
+ * directly below it.
  */
 
 function timeText(at: string, now = Date.now()): string {
+  if (!validTime(at)) return "unknown time";
   const date = new Date(at);
   return now - date.getTime() < 86_400_000
     ? formatDate(date, "clock")
@@ -44,8 +56,14 @@ export function ChangedEntities({
   const [own, setOwn] = useState<string | null>(null);
   const selected = selectedProp === undefined ? own : selectedProp;
   const onSelect = onSelectProp ?? setOwn;
-  const list = useQuery(changedQuery(agentId));
-  const items = list.data?.items ?? [];
+  const [open, setOpen] = useState(false);
+  const list = useInfiniteQuery({
+    ...changedQuery(agentId),
+    enabled: open,
+    refetchInterval: open ? CHANGED_STALE_MS : false,
+  });
+  const items = list.data?.pages.flatMap((p) => p.items) ?? [];
+  const head = list.data?.pages[0];
   const catalog = useQuery({
     ...haCatalogQuery(),
     enabled: items.some((i) => i.entity_id !== null),
@@ -56,24 +74,28 @@ export function ChangedEntities({
       className="machine-output-section"
       aria-label="Entities the agent changed"
     >
-      <details>
+      <details
+        onToggle={(event) => {
+          setOpen(event.currentTarget.open);
+        }}
+      >
         <summary>
           <span className="machine-output-section-name">
             Entities the agent changed
           </span>
-          {list.data ? (
+          {head ? (
             <span className="machine-output-device-sub">
-              {countText(list.data.total, list.data.days)}
+              {countText(head.total, head.days)}
             </span>
           ) : null}
         </summary>
         <ErrorMessage error={list.error} />
-        {list.isPending ? (
+        {!open ? null : list.isPending ? (
           <Loading />
         ) : items.length === 0 ? (
           list.isError ? null : (
             <p className="muted">
-              The agent changed no entity in the last {String(list.data.days)}{" "}
+              The agent changed no entity in the last {String(head?.days ?? 7)}{" "}
               days.
             </p>
           )
@@ -101,7 +123,22 @@ export function ChangedEntities({
             })}
           </ul>
         )}
-        {list.data?.truncated ? (
+        {list.hasNextPage ? (
+          <p className="muted">
+            {String(items.length)} of {String(head?.total ?? items.length)}{" "}
+            <button
+              type="button"
+              className="link"
+              disabled={list.isFetchingNextPage}
+              onClick={() => {
+                void list.fetchNextPage();
+              }}
+            >
+              Show more entities
+            </button>
+          </p>
+        ) : null}
+        {head?.truncated ? (
           <p className="muted">
             The window holds more calls than the app reads. The list shows the
             newest.

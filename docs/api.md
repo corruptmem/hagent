@@ -5475,8 +5475,13 @@ targets of the calls of the agent in the last `days` days, newest first:
 - The app reads at most 20000 change rows and 20000 record writes of each
   record output in the window, newest first. Past that bound,
   `truncated` is `true`.
-- `skipped` counts the values of a record output that have another shape.
-  The list leaves them out.
+- `last_at` of a record write is the attribute `at` of the value when it
+  is an ISO time that is not after the write time, in UTC. Else it is the
+  write time. The window and the order use this time.
+- `skipped` counts the values of a record output that have another shape,
+  and the targets over 255 characters. The list leaves them out: the
+  history route refuses such a target.
+- `last_error` passes the redaction of the audit view (see "Audit log").
 
 Errors: `bad_request` (400) for a bad parameter, `agent_not_found` (404).
 
@@ -5499,7 +5504,13 @@ a target can hold `/` (an admin command type):
   that source: only older calls. `next_before` is the `before` of the next
   page, or `null` on the last page. `limit` is 1 to 500 (default 100).
 - `summary` is a short text of the service data, at most 160 characters,
-  without `entity_id`. A nested value shows as `…`. A record write whose
+  without `entity_id`. It also leaves out each key that names a secret:
+  a key with the part `code`, `pin`, `password`, `passwd`, `passcode`,
+  `passphrase`, `token`, `secret`, `key`, `apikey`, `auth` or
+  `credential(s)`. A part is a piece of the key between two characters
+  that are not a letter or a digit, so `access_token` has the part
+  `token`. A nested value shows as `…`. `summary` and `error` pass the
+  redaction of the audit view. A record write whose
   data the runner cut shows `data too long; the runner cut it`, never the
   cut JSON text.
 - `context_id` is the HA context ID of the call, or `null`. `origin` is
@@ -5507,9 +5518,12 @@ a target can hold `/` (an admin command type):
   no invocation.
 - `truncated` is `true` for a record write whose target or data the
   runner cut. The target then comes from the state of the value.
+- The order of the audit source is the call time, then the row ID: the
+  order of the index `tool_audit_ha_change`. `before` is the row ID of
+  the last call of the page before.
 - The app reads at most 20000 change rows for one page. When it stops at
   that bound, `next_before` names the last row that it read, and the page
-  can be short.
+  can be short or empty. The UI then still offers the older calls.
 - `output_writes` keeps at most 2000 rows for each output, so the history
   of record writes has at most 2000 calls for each record output.
 - An unknown target gives an empty list.

@@ -1,6 +1,5 @@
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions } from "@tanstack/react-query";
 import { request } from "./client";
-import { keys } from "./queries";
 
 /**
  * The HA entities that an agent changed or would change (TASK-245,
@@ -71,14 +70,28 @@ export interface ChangedHistoryPage {
 
 /** The first page of a history: a short timeline. */
 export const CHANGED_PAGE = 10;
+/** The targets in one page of the list. */
+export const CHANGED_LIST_PAGE = 100;
+/** The list and the histories read many audit rows, so they do not follow
+ * each invocation. They refresh at most once a minute, and when a section
+ * opens again after that time. */
+export const CHANGED_STALE_MS = 60_000;
 
 function changedPath(agentId: string): string {
   return `api/agents/${encodeURIComponent(agentId)}/outputs/changed`;
 }
 
 export const changedApi = {
-  list: (agentId: string) =>
-    request<ChangedList>("GET", `${changedPath(agentId)}?limit=500`),
+  list: (agentId: string, offset: number) => {
+    const search = new URLSearchParams({
+      limit: String(CHANGED_LIST_PAGE),
+      offset: String(offset),
+    });
+    return request<ChangedList>(
+      "GET",
+      `${changedPath(agentId)}?${search.toString()}`,
+    );
+  },
   history: (
     agentId: string,
     target: string,
@@ -100,12 +113,15 @@ export const changedApi = {
   },
 };
 
-/** Under the outputs key, so the `outputs` events and the invocation
- * events update it. */
+/** Not under the outputs key: the `outputs` events and the invocation
+ * events do not refetch it (`CHANGED_STALE_MS`). */
 export const changedQuery = (agentId: string) =>
-  queryOptions({
-    queryKey: [...keys.agentOutputs(agentId), "changed"] as const,
-    queryFn: () => changedApi.list(agentId),
+  infiniteQueryOptions({
+    queryKey: ["changedEntities", agentId] as const,
+    queryFn: ({ pageParam }) => changedApi.list(agentId, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last: ChangedList) => last.next_offset,
+    staleTime: CHANGED_STALE_MS,
   });
 
 export const changedHistoryQuery = (
@@ -114,14 +130,10 @@ export const changedHistoryQuery = (
   source: ChangeSource,
 ) =>
   infiniteQueryOptions({
-    queryKey: [
-      ...keys.agentOutputs(agentId),
-      "changed-history",
-      target,
-      source,
-    ] as const,
+    queryKey: ["changedEntities", agentId, "history", target, source] as const,
     queryFn: ({ pageParam }) =>
       changedApi.history(agentId, target, source, pageParam),
     initialPageParam: null as number | null,
     getNextPageParam: (last: ChangedHistoryPage) => last.next_before,
+    staleTime: CHANGED_STALE_MS,
   });

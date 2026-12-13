@@ -567,3 +567,230 @@ async def test_the_list_uses_the_partial_index(env: Env) -> None:
         return " ".join(str(r[-1]) for r in rows)
 
     assert "tool_audit_ha_change" in await env.h.db.run(plan)
+
+
+# ------------------------------------------------------ bounds and secrets
+
+
+async def _bulk(env: Env, agent: Agent, entity: str, count: int) -> list[int]:
+    """``count`` change rows of ``entity``, one second apart, oldest first.
+    Return their IDs."""
+    start = datetime.now(UTC) - timedelta(days=1)
+    request = json.dumps(
+        _service("light", "turn_on", {"entity_id": entity}), sort_keys=True
+    )
+
+    def run(conn: sqlite3.Connection) -> list[int]:
+        ids = []
+        for i in range(count):
+            cur = conn.execute(
+                "INSERT INTO tool_audit (created_at, finished_at, agent_id,"
+                " agent_version, invocation_id, tool, level, request, decision,"
+                " status) VALUES (?, ?, ?, ?, 'inv-1', 'ha.call_service',"
+                " 'control', ?, 'allowed', 'ok')",
+                (
+                    (start + timedelta(seconds=i)).isoformat(),
+                    (start + timedelta(seconds=i)).isoformat(),
+                    agent.id,
+                    agent.version,
+                    request,
+                ),
+            )
+            ids.append(int(cur.lastrowid or 0))
+        return ids
+
+    return await env.h.db.run(run)
+
+
+def _steps(conn: sqlite3.Connection, agent: Agent, target: str) -> tuple[Any, int]:
+    """The result of ``audit_history`` and the count of SQLite VM steps (in
+    units of 100) that it took."""
+    steps = 0
+
+    def count() -> int:
+        nonlocal steps
+        steps += 1
+        return 0
+
+    conn.set_progress_handler(count, 100)
+    try:
+        result = changed.audit_history(conn, agent.id, target, limit=10)
+    finally:
+        conn.set_progress_handler(None, 0)
+    return result, steps
+
+
+async def test_the_history_reads_a_bounded_number_of_rows(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The quoted probe does not match a longer ID, and the index gives the
+    # order, so SQLite sorts nothing.
+    assert changed._probe("light.l3") == '"light.l3"'
+    assert changed._probe("service:light.turn_on") == '"turn_on"'
+    assert changed._probe("area:kitchen") == '"kitchen"'
+
+    def plan(conn: sqlite3.Connection) -> str:
+        sql = changed._history_sql(cursor=True)
+        args = [*sorted(changed.READ_SERVICES), "p", "a", "t", 1, 10]
+        rows = conn.execute(f"EXPLAIN QUERY PLAN {sql}", args)
+        return " ".join(str(r[-1]) for r in rows)
+
+    text = await env.h.db.run(plan)
+    assert "tool_audit_ha_change" in text
+    assert "TEMP B-TREE" not in text
+
+    monkeypatch.setattr(changed, "MAX_SCAN", 50)
+    small = await env.agent(name="Small")
+    large = await env.agent(name="Large")
+    # One call of the target, then many calls of near-match IDs.
+    [old] = await _bulk(env, large, "light.l3", 1)
+    await _bulk(env, small, "light.l30", 100)
+    near = await _bulk(env, large, "light.l31", 2000)
+
+    (items, next_before), small_steps = await env.h.db.run(
+        lambda c: _steps(c, small, "light.l3")
+    )
+    assert items == []
+    (items, next_before), large_steps = await env.h.db.run(
+        lambda c: _steps(c, large, "light.l3")
+    )
+    # The page stops at the bound: the work does not grow with the table.
+    assert items == []
+    assert next_before == near[-50]
+    assert large_steps < 2 * small_steps + 10
+
+    # The pages go on from the bound and reach the old call.
+    found: list[changed.Call] = []
+    pages = 0
+    while next_before is not None and not found:
+
+        def page(
+            conn: sqlite3.Connection, before: int = next_before
+        ) -> tuple[list[changed.Call], int | None]:
+            return changed.audit_history(
+                conn, large.id, "light.l3", before=before, limit=10
+            )
+
+        found, next_before = await env.h.db.run(page)
+        pages += 1
+    assert [c.id for c in found] == [old]
+    # 2001 rows: the first page read 50, so 1951 rows give 40 more pages.
+    assert pages == 40
+
+
+def _value(seq: int) -> tuple[str, bool, dict[str, Any]]:
+    state, attrs = _entry("light", "turn_on", ["light.a"], seq % 60)
+    return state, True, attrs
+
+
+async def test_the_list_reads_each_record_write(
+    env: Env, api: TestClient[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await env.agent()
+    await _create_record(env, agent)
+    stamp = datetime.now(UTC).isoformat()
+
+    def run(conn: sqlite3.Connection) -> None:
+        for i in range(1200):
+            history.record(
+                conn,
+                agent_id=agent.id,
+                writes=[(RECORD["key"], *_value(i))],
+                invocation_id=None,
+                written_at=stamp,
+                shadow=False,
+            )
+
+    await env.h.db.run(run)
+    body = await _list(api, agent)
+    [item] = body["items"]
+    assert item["count"] == 1200
+    assert body["truncated"] is False
+    monkeypatch.setattr(changed, "MAX_SCAN", 1000)
+    body = await _list(api, agent)
+    assert body["items"][0]["count"] == 1000
+    assert body["truncated"] is True
+
+
+def test_the_time_of_a_record_write() -> None:
+    written = "2026-12-13T11:00:00+00:00"
+    assert changed.record_time("2026-12-13T10:00:00+00:00", written) == (
+        "2026-12-13T10:00:00+00:00"
+    )
+    # Another offset becomes UTC, so that the times sort as text.
+    assert changed.record_time("2026-12-13T11:30:00+01:00", written) == (
+        "2026-12-13T10:30:00+00:00"
+    )
+    # Not a time, not text, or after the write: the write time.
+    for bad in ("x", "", None, 3, "2026-12-14T00:00:00+00:00"):
+        assert changed.record_time(bad, written) == written
+    state, attrs = _entry("light", "turn_on", ["light.a"], 1)
+    write = history.Write(
+        1, "x", "k", None, written, state, False, True, dict(attrs, at="x")
+    )
+    call = changed.parse_record(write)
+    assert call is not None
+    assert call.at == written
+
+
+async def test_a_record_time_that_is_not_a_time_shows_the_write_time(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.agent()
+    await _create_record(env, agent)
+    state, attrs = _entry("light", "turn_on", ["light.a"], 1)
+    await _record(env, agent, (state, dict(attrs, at="x")))
+    body = await _list(api, agent)
+    [item] = body["items"]
+    assert datetime.fromisoformat(item["last_at"])
+    page = await _history(api, agent, "light.a", source="testing")
+    assert datetime.fromisoformat(page["items"][0]["at"])
+
+
+def test_the_summary_leaves_out_secrets() -> None:
+    data = {
+        "code": "1234",
+        "brightness": 40,
+        "access_token": "abc",
+        "PIN": 9,
+        "user-password": "x",
+        "api_key": "k",
+        "message": "HAGENT_ACCEPT_" + "a" * 32,
+    }
+    assert changed.data_summary(data) == "brightness 40, message [redacted]"
+    for key in ("code", "pin", "token", "secret", "key", "Password", "auth_token"):
+        assert changed.secret_key(key), key
+    for key in ("brightness", "keyboard", "temperature", "coder"):
+        assert not changed.secret_key(key), key
+
+
+async def test_the_routes_redact_secrets(env: Env, api: TestClient[Any, Any]) -> None:
+    agent = await env.agent()
+    action = "HAGENT_REJECT_" + "b" * 32
+    row = await _row(
+        env,
+        agent,
+        _service("lock", "unlock", {"entity_id": "lock.front"}, {"code": "1234"}),
+        status=None,
+    )
+    await AuditLog(env.h.db).finish(row, "error", error=f"failed {action}")
+    body = await _list(api, agent)
+    [item] = body["items"]
+    assert item["last_error"] == "failed [redacted]"
+    page = await _history(api, agent, "lock.front")
+    [entry] = page["items"]
+    assert entry["summary"] == ""
+    assert entry["error"] == "failed [redacted]"
+    assert "1234" not in json.dumps(page)
+    assert action not in json.dumps(body)
+
+
+async def test_a_long_target_is_skipped(env: Env, api: TestClient[Any, Any]) -> None:
+    agent = await env.agent()
+    long = "light." + "x" * changed.MAX_TARGET
+    await _row(
+        env, agent, _service("light", "turn_on", {"entity_id": [long, "light.short"]})
+    )
+    body = await _list(api, agent)
+    assert [i["target"] for i in body["items"]] == ["light.short"]
+    assert body["skipped"] == 1

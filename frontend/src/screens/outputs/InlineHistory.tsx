@@ -10,7 +10,7 @@ import { outputHistoryQuery, type OutputState } from "../../api/outputs";
 import { nameText } from "../../components/plainText";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { EmptyState, Loading, StatusChip } from "../../components/ui";
-import { callResult, TIMELINE_CHANGES } from "./changedFormat";
+import { callResult, TIMELINE_CHANGES, validTime } from "./changedFormat";
 import { InvocationLink } from "../inspect/common";
 import { when } from "../inspect/format";
 import { isNumeric, valueText } from "./format";
@@ -42,10 +42,12 @@ function Head({ title, onClose }: { title: string; onClose: () => void }) {
 }
 
 function Time({ at, invocationId }: { at: string; invocationId: unknown }) {
+  // A bad time throws in the date format, so it shows as a word.
+  const text = validTime(at) ? when(at) : "unknown time";
   return isInvocationId(invocationId) ? (
-    <InvocationLink invocationId={invocationId}>{when(at)}</InvocationLink>
+    <InvocationLink invocationId={invocationId}>{text}</InvocationLink>
   ) : (
-    <>{when(at)}</>
+    <>{text}</>
   );
 }
 
@@ -160,15 +162,22 @@ export function ChangedHistory({
       <ErrorMessage error={history.error} />
       {history.isPending ? (
         <Loading />
-      ) : calls.length === 0 ? (
-        <EmptyState>No calls of the agent.</EmptyState>
       ) : (
         <>
-          <ol className="inline-timeline" aria-label="Calls">
-            {calls.map((c) => (
-              <CallRow key={`${c.source}-${String(c.id)}`} call={c} />
-            ))}
-          </ol>
+          {calls.length > 0 ? (
+            <ol className="inline-timeline" aria-label="Calls">
+              {calls.map((c) => (
+                <CallRow key={`${c.source}-${String(c.id)}`} call={c} />
+              ))}
+            </ol>
+          ) : history.hasNextPage ? (
+            // The app stopped at its scan bound before it found a call.
+            <EmptyState>
+              No calls in the newest rows that the app read.
+            </EmptyState>
+          ) : (
+            <EmptyState>No calls of the agent.</EmptyState>
+          )}
           {history.hasNextPage ? (
             <button
               type="button"

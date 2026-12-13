@@ -10,7 +10,10 @@
  * - The section "Entities the agent changed" shows each target with its
  *   current state from the HA catalogue, the last service and the result.
  *   A call of the testing switch has the mark "would change". A press
- *   opens the calls in pages, as short text, never JSON.
+ *   opens the calls in pages, as short text, never JSON. The app reads
+ *   the list only while the section is open, and in pages. A bad time
+ *   shows as "unknown time". A history page that stops at the scan bound
+ *   with no call still offers the older calls.
  */
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -147,7 +150,11 @@ const CATALOG = {
   services: [],
 };
 
-function app() {
+type Reply = { status: number; body: unknown } | undefined;
+
+function app(
+  extra: (path: string, search: URLSearchParams) => Reply = () => undefined,
+) {
   const agent = makeAgent();
   const machine = {
     ...agent,
@@ -173,6 +180,8 @@ function app() {
     const [path = "", query = ""] = c.path.split("?");
     const search = new URLSearchParams(query);
     if (c.method !== "GET") return { status: 200, body: {} };
+    const own = extra(path, search);
+    if (own) return own;
     const bodies: Record<string, unknown> = {
       [BASE]: machine,
       [`${BASE}/machine/chat`]: {
@@ -284,11 +293,15 @@ describe("/outputs sections (TASK-245)", () => {
     const changed = within(
       panel.getByRole("region", { name: "Entities the agent changed" }),
     );
+    // The app reads the list only while the section is open.
+    expect(changed.queryByText("light.hall")).toBeNull();
+    expect(changed.queryByText("3 entities in 7 days")).toBeNull();
+    await expand("Entities the agent changed");
     expect(await changed.findByText("3 entities in 7 days")).toBeVisible();
-    expect(changed.getByText("light.hall")).not.toBeVisible();
+    expect(changed.getByText("light.hall")).toBeVisible();
     const details = document.querySelectorAll(".machine-outputs details");
     expect(details).toHaveLength(2);
-    for (const d of details) expect(d).not.toHaveAttribute("open");
+    expect(details[0]).not.toHaveAttribute("open");
   });
 
   it("opens the history of a row inline, one at a time", async () => {
@@ -425,5 +438,74 @@ describe("/outputs sections (TASK-245)", () => {
         "would change",
       ),
     ).toBeVisible();
+  });
+
+  it("shows a bad time as text and pages the list", async () => {
+    let lists = 0;
+    app((path, search) => {
+      if (path === `${BASE}/outputs/changed`) {
+        lists += 1;
+        const offset = search.get("offset");
+        expect(search.get("limit")).toBe("100");
+        const items =
+          offset === "0"
+            ? [target({ last_at: "x" })]
+            : [target({ target: "light.desk", entity_id: "light.desk" })];
+        return {
+          status: 200,
+          body: {
+            items,
+            total: 2,
+            next_offset: offset === "0" ? 1 : null,
+            since: "2026-12-06T10:00:00+00:00",
+            days: 7,
+            truncated: false,
+            skipped: 0,
+          },
+        };
+      }
+      if (path === `${BASE}/outputs/changed/calls`) {
+        // The first page stops at the scan bound with no call.
+        const body =
+          search.get("before") === null
+            ? { items: [], next_before: 50 }
+            : { items: [call(7, { at: "not a time" })], next_before: null };
+        return { status: 200, body };
+      }
+      return undefined;
+    });
+    await openPanel();
+    expect(lists).toBe(0);
+    const changed = await expand("Entities the agent changed");
+    expect(await changed.findByText(/unknown time/)).toBeVisible();
+    expect(changed.getByText("1 of 2")).toBeVisible();
+    await userEvent.click(
+      changed.getByRole("button", { name: "Show more entities" }),
+    );
+    expect(
+      await changed.findByRole("button", {
+        name: "light.desk: show the calls",
+      }),
+    ).toBeVisible();
+    expect(
+      changed.queryByRole("button", { name: "Show more entities" }),
+    ).toBeNull();
+
+    await userEvent.click(
+      changed.getByRole("button", { name: "Hall light: show the calls" }),
+    );
+    const history = within(
+      await changed.findByRole("region", { name: "History of Hall light" }),
+    );
+    expect(
+      await history.findByText(
+        "No calls in the newest rows that the app read.",
+      ),
+    ).toBeVisible();
+    await userEvent.click(
+      history.getByRole("button", { name: "Load older calls" }),
+    );
+    expect(await history.findByText(/brightness 7/)).toBeVisible();
+    expect(history.getByText("unknown time")).toBeVisible();
   });
 });

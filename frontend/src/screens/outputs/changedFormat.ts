@@ -50,3 +50,9 @@ export function callResult(call: {
       return [call.status, "neutral"];
   }
 }
+
+/** true for a text that `new Date` reads as a time. A bad time throws in
+ * `Intl.DateTimeFormat.format`, so each time passes this check first. */
+export function validTime(at: string): boolean {
+  return !Number.isNaN(new Date(at).getTime());
+}

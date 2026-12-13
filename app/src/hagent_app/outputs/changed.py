@@ -36,19 +36,28 @@ Terms:
 - **Would change**: a call that reached no HA entity: a record write, or
   a change row of a shadow write.
 
-Bounds: the list reads at most ``MAX_SCAN`` change rows and record
-writes in the window, newest first. Past that bound, the response has
-``truncated: true``. ``output_writes`` keeps at most 2000 rows for each
-output, so the record history of an output is at most that long.
+Bounds: the list reads at most ``MAX_SCAN`` change rows and
+``MAX_SCAN`` record writes of each record output in the window, newest
+first. Past that bound, the response has ``truncated: true``.
+``output_writes`` keeps at most 2000 rows for each output, so the record
+history of an output is at most that long. The history reads at most
+``MAX_SCAN`` change rows for one page, in the order of the partial index.
+A target over ``MAX_TARGET`` characters is left out and counts as
+skipped: the history route refuses such a target.
+
+Secrets: each summary and error text passes ``scheduler.redact``. The
+summary leaves out each data key that names a secret (``SECRET_PARTS``),
+for example ``code`` of ``lock.unlock``.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from hagent_app.outputs import history, store
@@ -97,7 +106,6 @@ MAX_DAYS = 90
 MAX_SCAN = 20_000
 DEFAULT_PAGE = 100
 MAX_PAGE = 500
-_BATCH = 200
 SUMMARY_CHARS = 160
 MAX_TARGET = 255
 # The summary of a record write whose data the runner cut: the cut text is
@@ -105,6 +113,26 @@ MAX_TARGET = 255
 CUT_DATA = "data too long; the runner cut it"
 # The attributes that mark a record write of the runner (design-machine 20.6).
 RECORD_MARKS = ("domain", "service", "seq")
+# A data key with one of these parts (split at each character that is not a
+# letter or a digit) names a secret. The summary leaves it out.
+SECRET_PARTS: frozenset[str] = frozenset(
+    {
+        "apikey",
+        "auth",
+        "code",
+        "credential",
+        "credentials",
+        "key",
+        "passcode",
+        "passphrase",
+        "passwd",
+        "password",
+        "pin",
+        "secret",
+        "token",
+    }
+)
+_KEY_PARTS = re.compile(r"[^a-z0-9]+")
 
 type Source = Literal["audit", "testing"]
 SOURCES: frozenset[str] = frozenset({"audit", "testing"})
@@ -133,6 +161,8 @@ class Call:
     invocation_id: str | None = None
     origin: str | None = None
     truncated: bool = False
+    # The targets over ``MAX_TARGET`` characters that ``targets`` leaves out.
+    dropped: int = 0
 
     def public(self) -> dict[str, Any]:
         """The JSON form of one history entry."""
@@ -144,7 +174,7 @@ class Call:
             "summary": data_summary(self.data),
             "status": self.status,
             "would_change": self.would_change,
-            "error": self.error,
+            "error": _error_text(self.error),
             "context_id": self.context_id,
             "invocation_id": self.invocation_id,
             "origin": self.origin,
@@ -187,6 +217,13 @@ def call_targets(tool: str, request: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def bounded_targets(targets: tuple[str, ...]) -> tuple[tuple[str, ...], int]:
+    """The targets of at most ``MAX_TARGET`` characters, and the count of
+    the longer ones. The history route refuses a longer target."""
+    kept = tuple(t for t in targets if len(t) <= MAX_TARGET)
+    return kept, len(targets) - len(kept)
+
+
 def target_kind(target: str) -> str:
     """``entity``, ``all``, or the prefix of the key (``area`` and so on)."""
     if target == "all":
@@ -217,19 +254,43 @@ def _value_text(value: Any) -> str:
     return "…"
 
 
+def secret_key(key: Any) -> bool:
+    """True when a data key names a secret, for example ``code``,
+    ``pin``, ``access_token`` or ``password``."""
+    parts = _KEY_PARTS.split(str(key).lower())
+    return any(p in SECRET_PARTS for p in parts)
+
+
 def data_summary(data: Any, limit: int = SUMMARY_CHARS) -> str:
     """A short text of the service data, for example ``brightness 40,
-    transition 2``. It leaves out ``entity_id``. Nested values show as
-    ``…``."""
+    transition 2``. It leaves out ``entity_id`` and each key that names a
+    secret (``secret_key``). Nested values show as ``…``. The text passes
+    ``redact``."""
     if isinstance(data, str):
         text = data
     elif isinstance(data, Mapping):
         text = ", ".join(
-            f"{k} {_value_text(v)}" for k, v in data.items() if k != "entity_id"
+            f"{k} {_value_text(v)}"
+            for k, v in data.items()
+            if k != "entity_id" and not secret_key(k)
         )
     else:
         text = ""
+    text = redact_text(text)
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def redact_text(text: str) -> str:
+    """``scheduler.redact.redact_text``. The scheduler package imports the
+    tools package, and the tools package imports this package. So the
+    import waits for the first call."""
+    from hagent_app.scheduler.redact import redact_text as run  # noqa: PLC0415
+
+    return run(text)
+
+
+def _error_text(error: str | None) -> str | None:
+    return None if error is None else redact_text(error)
 
 
 # ------------------------------------------------------------- change rows
@@ -243,12 +304,14 @@ def _audit_call(row: sqlite3.Row) -> Call:
     if tool == "ha.admin_change" and isinstance(request, Mapping):
         data = {k: v for k, v in request.items() if k != "type"}
     origin = "machine" if row["machine"] else row["origin"]
+    targets, dropped = bounded_targets(call_targets(tool, request))
     return Call(
         id=int(row["id"]),
         source="audit",
         at=row["created_at"],
         service=_service(tool, request),
-        targets=call_targets(tool, request),
+        targets=targets,
+        dropped=dropped,
         data=data,
         status=row["status"],
         would_change=shadow,
@@ -306,13 +369,36 @@ def _json_text(value: Any) -> tuple[Any, bool]:
         return None, False
 
 
+def _utc(text: str) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC)
+
+
+def record_time(at: Any, written_at: str) -> str:
+    """The time of a record write: the attribute ``at`` when it is an ISO
+    time that is not after ``written_at``, else ``written_at``. The time
+    is in UTC, so that it sorts as text with the times of change rows."""
+    written = _utc(written_at)
+    moment = _utc(at) if isinstance(at, str) else None
+    if moment is None or (written is not None and moment > written):
+        moment = written
+    return written_at if moment is None else moment.isoformat()
+
+
 def parse_record(write: history.Write) -> Call | None:
     """The call of one record write, or ``None`` for an unknown shape.
 
     A cut ``target`` (``truncated``) does not parse. Then the entity IDs
     come from the state: ``<domain>.<service>`` and then the IDs, joined
     with commas. A cut last ID (it ends with ``…``) is left out. A cut
-    ``data`` shows as ``CUT_DATA``, never as the cut JSON text.
+    ``data`` shows as ``CUT_DATA``, never as the cut JSON text. The time
+    comes from ``record_time``: the machine writes ``at``, so a text that
+    is not a time never reaches the UI.
     """
     attrs = write.attributes
     domain, service = attrs.get("domain"), attrs.get("service")
@@ -337,14 +423,15 @@ def parse_record(write: history.Write) -> Call | None:
         "target": target,
         "data": data if isinstance(data, Mapping) else {},
     }
-    at = attrs.get("at")
     invocation = attrs.get("invocation_id")
+    targets, dropped = bounded_targets(call_targets("ha.call_service", request))
     return Call(
         id=write.id,
         source="testing",
-        at=at if isinstance(at, str) and at else write.written_at,
+        at=record_time(attrs.get("at"), write.written_at),
         service=f"{domain}.{service}",
-        targets=call_targets("ha.call_service", request),
+        targets=targets,
+        dropped=dropped,
         data=data,
         status="recorded",
         would_change=True,
@@ -353,35 +440,49 @@ def parse_record(write: history.Write) -> Call | None:
     )
 
 
+def _record_writes(
+    conn: sqlite3.Connection, agent_id: str, key: str, before: int | None
+) -> Iterable[history.Write]:
+    """The writes of one output, newest first, below the ID ``before``, in
+    pages of ``history.MAX_PAGE``."""
+    cursor = before
+    while True:
+        writes = history.page(
+            conn, agent_id, key, before=cursor, limit=history.MAX_PAGE
+        )
+        yield from writes
+        if len(writes) < history.MAX_PAGE:
+            return
+        cursor = writes[-1].id
+
+
 def record_calls(
     conn: sqlite3.Connection, agent_id: str, since: str, limit: int = MAX_SCAN
 ) -> tuple[list[Call], int, bool]:
     """The record writes of the agent since ``since``, newest first; the
-    count of skipped values; and whether the bound cut the list."""
+    count of skipped values; and whether the bound cut the list.
+
+    The function reads at most ``limit`` writes of each record output in
+    the window. A write time is never before its call time
+    (``record_time``), so the window of ``written_at`` holds each call of
+    the window.
+    """
     calls: list[Call] = []
     skipped = 0
     cut = False
     for key in record_keys(conn, agent_id):
-        rows = conn.execute(
-            "SELECT id FROM output_writes WHERE agent_id = ? AND key = ?"
-            " AND written_at >= ? ORDER BY id DESC LIMIT ?",
-            (agent_id, key, since, limit + 1),
-        ).fetchall()
-        if len(rows) > limit:
-            cut = True
-        ids = [int(r[0]) for r in rows[:limit]]
-        if not ids:
-            continue
-        writes = history.page(conn, agent_id, key, before=ids[0] + 1, limit=len(ids))
-        for write in writes:
+        for read, write in enumerate(_record_writes(conn, agent_id, key, None)):
+            if write.written_at < since:
+                break
+            if read == limit:
+                cut = True
+                break
             call = parse_record(write)
             if call is None:
                 skipped += 1
-            else:
+            elif call.at >= since:
                 calls.append(call)
     calls.sort(key=lambda c: c.at, reverse=True)
-    if len(calls) > limit:
-        calls, cut = calls[:limit], True
     return calls, skipped, cut
 
 
@@ -390,6 +491,7 @@ def record_calls(
 
 def _group(calls: Iterable[Call]) -> list[dict[str, Any]]:
     """One item for each target and source, newest call first."""
+    calls = sorted(calls, key=lambda c: c.at, reverse=True)
     last: dict[tuple[str, str], Call] = {}
     count: dict[tuple[str, str], int] = {}
     would: dict[tuple[str, str], int] = {}
@@ -409,7 +511,7 @@ def _group(calls: Iterable[Call]) -> list[dict[str, Any]]:
             "last_service": call.service,
             "last_at": call.at,
             "last_status": call.status,
-            "last_error": call.error,
+            "last_error": _error_text(call.error),
             "would_change": call.would_change,
             "count": count[(target, source)],
             "would_change_count": would[(target, source)],
@@ -432,8 +534,10 @@ def changed(  # noqa: PLR0913 - the window and the page
     since = (now - timedelta(days=days)).isoformat()
     audit = audit_calls(conn, agent_id, since, MAX_SCAN + 1)
     cut = len(audit) > MAX_SCAN
-    records, skipped, records_cut = record_calls(conn, agent_id, since)
-    items = _group([*audit[:MAX_SCAN], *records])
+    records, skipped, records_cut = record_calls(conn, agent_id, since, MAX_SCAN)
+    kept = [*audit[:MAX_SCAN], *records]
+    items = _group(kept)
+    skipped += sum(c.dropped for c in kept)
     page = items[offset : offset + limit]
     more = offset + limit < len(items)
     return {
@@ -451,11 +555,35 @@ def changed(  # noqa: PLR0913 - the window and the page
 
 
 def _probe(target: str) -> str:
-    """The text that the stored request of a call to ``target`` holds."""
+    """The JSON string that the stored request of a call to ``target``
+    holds, with its quotes. The audit log writes the request with
+    ``json.dumps`` (ASCII escapes), so the probe uses the same form. The
+    quotes stop a match of a longer ID: ``"light.l3"`` is not in
+    ``"light.l30"``."""
     _prefix, sep, rest = target.partition(":")
     if target.startswith("service:"):
-        return rest.partition(".")[2] or rest
-    return rest if sep else target
+        rest = rest.partition(".")[2] or rest
+    return json.dumps(rest if sep else target)
+
+
+def _history_sql(cursor: bool) -> str:
+    """One statement that reads the change rows of the agent in the order
+    of the partial index ``tool_audit_ha_change`` (``created_at``, then the
+    row ID), at most ``?`` rows. ``hit`` is 1 for a row that counts and
+    whose request holds the probe. So the work of one page has a bound,
+    and SQLite sorts nothing."""
+    services = ", ".join("?" for _ in READ_SERVICES)
+    clause = _NOT_READ.format(marks=services)
+    where = _INDEXED
+    if cursor:
+        where += " AND (created_at, id) < (?, ?)"
+    return (
+        f"SELECT {_AUDIT_COLUMNS}, {_SHADOW} AS shadow,"  # noqa: S608
+        f" ({clause} AND (status != 'dry_run' OR {_SHADOW})"
+        " AND instr(request, ?) > 0) AS hit"
+        f" FROM tool_audit WHERE {where}"
+        " ORDER BY created_at DESC, id DESC LIMIT ?"
+    )
 
 
 def audit_history(
@@ -467,31 +595,38 @@ def audit_history(
     limit: int = DEFAULT_PAGE,
 ) -> tuple[list[Call], int | None]:
     """The change rows of the agent that name ``target``, newest first,
-    below the row ID ``before``; and the ``before`` of the next page."""
-    probe = _probe(target)
-    sql, args = _audit_sql(" AND id < ? AND instr(request, ?) > 0")
-    sql += " ORDER BY id DESC LIMIT ?"
+    below the row ``before``; and the ``before`` of the next page.
+
+    The order is the order of the index: ``created_at``, then the row ID.
+    ``before`` is a row ID; its ``created_at`` gives the cursor. The
+    function reads at most ``MAX_SCAN`` rows for one page. When it stops
+    at that bound, the next page goes on from the last row that it read.
+    """
+    args: list[Any] = [*sorted(READ_SERVICES), _probe(target), agent_id]
+    if before is not None:
+        row = conn.execute(
+            "SELECT created_at FROM tool_audit WHERE id = ? AND agent_id = ?",
+            (before, agent_id),
+        ).fetchone()
+        if row is None:
+            return [], None
+        args += [row[0], before]
+    rows = conn.execute(_history_sql(before is not None), [*args, MAX_SCAN])
     found: list[Call] = []
-    cursor = before if before is not None else 2**62
-    scanned = 0
-    while len(found) <= limit and scanned < MAX_SCAN:
-        rows = conn.execute(sql, [agent_id, *args, cursor, probe, _BATCH]).fetchall()
-        if not rows:
-            break
-        for row in rows:
-            scanned += 1
-            cursor = int(row["id"])
-            call = _audit_call(row)
-            if target in call.targets:
-                found.append(call)
-                if len(found) > limit:
-                    break
-        if len(rows) < _BATCH:
-            break
-    if len(found) > limit:
-        return found[:limit], found[limit - 1].id
+    read = 0
+    last: int | None = None
+    for row in rows:
+        read += 1
+        last = int(row["id"])
+        if not row["hit"]:
+            continue
+        call = _audit_call(row)
+        if target in call.targets:
+            found.append(call)
+            if len(found) > limit:
+                return found[:limit], found[limit - 1].id
     # The scan bound stops a long search: the next page goes on from there.
-    return found, cursor if scanned >= MAX_SCAN else None
+    return found, last if read >= MAX_SCAN else None
 
 
 def record_history(
@@ -506,18 +641,17 @@ def record_history(
     below the write ID ``before``; and the ``before`` of the next page."""
     found: list[Call] = []
     for key in record_keys(conn, agent_id):
-        cursor = before
-        while True:
-            writes = history.page(
-                conn, agent_id, key, before=cursor, limit=history.MAX_PAGE
-            )
-            for write in writes:
-                call = parse_record(write)
-                if call is not None and target in call.targets:
-                    found.append(call)
-            if len(writes) < history.MAX_PAGE or len(found) > limit:
-                break
-            cursor = writes[-1].id
+        # Known limit: with two record outputs, the first can fill the page,
+        # and the calls of the second above ``next_before`` are not read.
+        # Each repository has one record output.
+        mine = 0
+        for write in _record_writes(conn, agent_id, key, before):
+            call = parse_record(write)
+            if call is not None and target in call.targets:
+                found.append(call)
+                mine += 1
+                if mine > limit:
+                    break
     found.sort(key=lambda c: c.id, reverse=True)
     if len(found) > limit:
         return found[:limit], found[limit - 1].id
