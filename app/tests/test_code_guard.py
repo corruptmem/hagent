@@ -248,11 +248,11 @@ def test_an_old_ha_core_converts_and_renders_the_new_form() -> None:
     ``[core.tools.ha]`` and ``outputs``. It parses to the same definition as
     the new form, so the guard sees no new core and no wider reach, and the
     app renders the new form."""
-    old = {
+    old: dict[str, Any] = {
         "tools": {"ha": {"level": "read", "scope": {"domains": ["sensor"]}}},
         "outputs": ["light.hall"],
     }
-    new = {
+    new: dict[str, Any] = {
         "tools": {
             "ha": {
                 "read": {"domains": ["sensor"]},
