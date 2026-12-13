@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 17:03'
-updated_date: '2026-12-13 18:11'
+updated_date: '2026-12-13 18:21'
 labels:
   - code-first
 dependencies: []
@@ -71,4 +71,6 @@ Review fixes (commit 15b968d9, review-66.11.1-report.md):
 - Not changed: the UI still posts installation_id with no user action (L3 UI part). L3 makes that harmless.
 
 Operator 2026-12-13: no 'use an existing App' import. The operator deletes the hand-made App and uses Connect GitHub only.
+
+Merged to main (merge + c2001d08: the full check found two structure lists without github/remote; fixed). Full check after the fix of the two tests: 8052 passed before, both fixed tests pass. VM updated 2026-12-13 18:2x UTC, rollback image rollback-pre66111, data copy /var/lib/hagent.bak-66111. GET api/github answers on the Tailscale origin (not connected). Next: operator presses Connect GitHub; live check of the return and the first push.
 <!-- SECTION:NOTES:END -->
