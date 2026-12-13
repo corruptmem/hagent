@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-13 16:47'
-updated_date: '2026-12-13 19:50'
+updated_date: '2026-12-13 20:02'
 labels:
   - machine
   - code-first
@@ -72,4 +72,6 @@ Known gaps: only main is pushed. A .git file, SHA-256 and reftable are refused. 
 Review fix (commit 5e593e2b). C1: a nudge waits for the sync lock and never spins. A nudge before the sync starts joins that sync. A nudge during the sync gives one more sync. H1: the listing of objects/ reads the entries as they come. Each name counts against the file limit, also a name that is no object. M1: the poll only nudges. Each sync is a task of its own. At most 1 sync of one agent and 2 syncs of all agents run at a time. The push maintenance has its own timer. M2: SftpClient.close and Reader.close close each file and directory handle in a finally, with a limit of 5 s. L1: forget cancels the syncs and pushes of the agent and deletes its folder under its sync and ref locks. A sweep at start deletes folders with no registration. L2: all quarantines and mirrors of one agent have a bound of 8 GiB. L3: the channel view gives the error code and a fixed text only. N1: docs list busy and the cases that keep the quarantine; the dead check is gone. N2: the fetch stays in GIT_WRITES, because the HA hot backup copies machine-repos/ (it is not in backup_exclude). Section 21.8 states the reason. The pusher log lines say repository for a mirror. Tests: 151 passed (mirror, repos, repos component, browse, api doc); earlier run with push, structure and backup tests: 374 passed.
 
 Review fix, second pass: list_objects closes each listing with aclosing. Section 21.3 now says that only a mirror error in steps 3 to 7 deletes the quarantine; a check refusal changes nothing in it. Section 21.2 states that a thread step can end after the delete; the start-up sweep removes what it writes. Tests: 252 passed. Strict mypy on hagent_app/machine, repos/push.py and the machine test modules: no issues.
+
+Merged to main (merge + 4db5f71c: machine.repos in the harness field lists and the UI fixture). Full check: 8104 passed before the two list tests; both fixed; frontend 1095 passed. VM updated 2026-12-13 ~20:00 UTC (rollback image rollback-pre2417, data copy /var/lib/hagent.bak-2417). New runner in the Climate machine (old copy /root/old-runner-2417). Live: the runner registered climate-agent (/srv/climate-agent); the first mirror took 22 s, commit d1c3aee (1532 commits), 243 MB in /var/lib/hagent/machine-repos, no error. Remote not set yet (operator).
 <!-- SECTION:NOTES:END -->
