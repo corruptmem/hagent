@@ -88,7 +88,7 @@ async def test_a_new_definition_version_is_not_growth(h: Harness) -> None:
     agent = await h.agent(**KITCHEN)
     await monitor.check(h.registry.current())
     data = agent.definition.to_data()
-    data["tools"]["ha"]["scope"]["areas"] = ["kitchen", "lounge"]
+    data["tools"]["ha"]["control"]["areas"] = ["kitchen", "lounge"]
     await h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
     h.reset()
     assert await monitor.check(h.registry.current()) == []

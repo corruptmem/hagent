@@ -339,7 +339,8 @@ def agent_snapshot(  # noqa: PLR0913
         "enabled": agent.enabled,
         "version": agent.version,
         "assist": definition.assist.enabled,
-        "has_outputs": bool(definition.outputs),
+        # The control entities replace the old outputs (TASK-248.1).
+        "has_outputs": bool(definition.tools.ha.control.entities),
         "result_type": definition.result.type,
         "status": status,
         "running": running,

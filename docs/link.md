@@ -114,7 +114,7 @@ user deleted while the link was down.
 | `enabled` | True if the agent is on. |
 | `version` | The current definition version. |
 | `assist` | True if the definition allows Assist. Only then does the integration add a conversation entity. |
-| `has_outputs` | True if the definition has outputs. |
+| `has_outputs` | True if the definition lists control entities (`tools.ha.control.entities`, the old outputs). |
 | `result_type` | `none`, `text` or `structured`. |
 | `status` | `idle`, `running`, `budget_spent`, `off` or `error`. A machine agent also has `stopped` and `unavailable` (revision 16, see "Status of a machine agent"). |
 | `running` | The number of invocations of the agent that run now. |
@@ -638,7 +638,7 @@ arrive in another order.
 | `caller` | Optional metadata of the caller, for history only. The app does not check it. |
 | `wait` | `true` (default): answer with the result. `false`: answer at once. |
 | `timeout` | The longest wait in seconds, from 0 to 3600. The default is 30. |
-| `on_timeout` | `cancel` or `continue`. The default is `cancel` for agents with outputs and `continue` for other agents. |
+| `on_timeout` | `cancel` or `continue`. The default is `cancel` for agents that list control entities (`tools.ha.control.entities`) and `continue` for other agents. |
 
 Attachment rules:
 

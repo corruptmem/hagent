@@ -277,13 +277,45 @@ async def _accept_from(env: Env) -> Pair:
     return await read(env, first), await read(env, second)
 
 
-# A read scope with one entity. A scope probe adds one target to it.
+# A scope with one entity. A scope probe adds one target to it.
 _KETTLE = {"entities": ["switch.kettle"]}
-_READ = {"tools__ha__level": "read", "tools__ha__scope": _KETTLE}
+_TARGETS: dict[str, Any] = {
+    "all": True,
+    "entities": ["switch.kettle", "light.hall"],
+    "devices": [DEV_BEDROOM],
+    "areas": ["lounge"],
+    "floors": ["upstairs"],
+    "labels": ["quiet"],
+    "domains": ["lock"],
+}
 
 
-def _target(**target: Any) -> dict[str, Any]:
-    return {"tools__ha__scope": {**_KETTLE, **target}}
+def _ha_probes() -> dict[str, Probe]:
+    """The probes of the HA rows (TASK-248): each target of the read and
+    the control scope, the services and admin."""
+    probes: dict[str, Probe] = {}
+    for scope in ("read", "control"):
+        base = {f"tools__ha__{scope}": _KETTLE, "tools__ha__services": {"any": True}}
+        for target, value in _TARGETS.items():
+            changed = {target: value} if target == "all" else {**_KETTLE, target: value}
+            probes[f"tools.ha.{scope}.{target}"] = _pair(
+                base, {f"tools__ha__{scope}": changed}, _scope(scope)
+            )
+    control = {"tools__ha__control": _KETTLE}
+    probes["tools.ha.services.any"] = _pair(
+        {**control, "tools__ha__services": {"allow": ["switch.turn_on"]}},
+        {"tools__ha__services": {"any": True}},
+        _scope("services"),
+    )
+    probes["tools.ha.services.allow"] = _pair(
+        {**control, "tools__ha__services": {"any": True}},
+        {"tools__ha__services": {"any": True, "allow": ["script.turn_on"]}},
+        _scope("services"),
+    )
+    probes["tools.ha.admin"] = _pair(
+        {}, {"tools__ha__admin": True}, _facts("ha", "level")
+    )
+    return probes
 
 
 class _Notices:
@@ -365,30 +397,9 @@ PROBES: dict[str, Probe] = {
         {"models": {"chat": {"provider": "openai", "model": "gpt-5.2"}}},
         _facts("models", 0),
     ),
-    "tools.ha.level": _pair(
-        _READ, {"tools__ha__level": "control"}, _facts("ha", "level")
-    ),
-    "tools.ha.scope.all": _pair(
-        _READ, {"tools__ha__scope": {"all": True}}, _scope("read")
-    ),
-    "tools.ha.scope.entities": _pair(
-        _READ, _target(entities=["switch.kettle", "light.hall"]), _scope("read")
-    ),
-    "tools.ha.scope.devices": _pair(
-        _READ, _target(devices=[DEV_BEDROOM]), _scope("read")
-    ),
-    "tools.ha.scope.areas": _pair(_READ, _target(areas=["lounge"]), _scope("read")),
-    "tools.ha.scope.floors": _pair(_READ, _target(floors=["upstairs"]), _scope("read")),
-    "tools.ha.scope.labels": _pair(_READ, _target(labels=["quiet"]), _scope("read")),
-    "tools.ha.scope.domains": _pair(_READ, _target(domains=["lock"]), _scope("read")),
-    "tools.ha.services": _pair(
-        {**_READ, "tools__ha__level": "control"},
-        {"tools__ha__services": ["script.turn_on"]},
-        _scope("services"),
-    ),
+    **_ha_probes(),
     "inputs.entities": _pair({}, {"inputs__entities": ["light.hall"]}, _scope("read")),
     "inputs.devices": _pair({}, {"inputs__devices": [DEV_BEDROOM]}, _scope("read")),
-    "outputs": _pair({}, {"outputs": ["input_boolean.guest"]}, _scope("outputs")),
     "guardrails.max_output_changes": _output_changes,
     "skills": _skills,
     "peers.accept_from": _accept_from,

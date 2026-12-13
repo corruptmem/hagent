@@ -1909,7 +1909,9 @@ async def test_services_list_adds_a_response_only_service(h: Harness) -> None:
     assert [c["domain"] for c in calls] == ["custom_x", "calendar"]
 
 
-async def test_output_entity_can_be_set_without_control(h: Harness) -> None:
+async def test_an_old_output_converts_to_a_control_entity(h: Harness) -> None:
+    """An old definition with outputs loads with the outputs as control
+    entities (TASK-248.1): the call passes on the control path."""
     agent = await h.agent(outputs=["input_boolean.guest"])
     result = await h.call(
         agent,
@@ -1923,7 +1925,7 @@ async def test_output_entity_can_be_set_without_control(h: Harness) -> None:
     assert result.ok, result.error
     assert h.ha.states["input_boolean.guest"]["state"] == "on"
     entry = (await h.audit.entries(agent.id))[0]
-    assert entry.level == "outputs"
+    assert entry.level == "control"
 
 
 async def test_history_reply_is_limited_to_the_checked_entities(h: Harness) -> None:

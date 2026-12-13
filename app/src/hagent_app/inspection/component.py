@@ -147,10 +147,10 @@ class InspectComponent:
         stale = registry is None or registry.stale
         snapshot = registry.last() if registry is not None else None
         known = sorted(state.entity_id for state in self._ctx.states)
+        services = definition.tools.ha.services
         ha: dict[str, Any] = {
-            "level": definition.tools.ha.level,
-            "services": list(definition.tools.ha.services),
-            "outputs": list(definition.outputs),
+            "level": definition.tools.ha.access_level,
+            "services": {"any": services.any_, "allow": list(services.allow)},
         }
         try:
             scope = agent_scope(definition, snapshot)

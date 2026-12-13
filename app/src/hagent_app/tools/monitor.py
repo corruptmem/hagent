@@ -129,7 +129,7 @@ class ScopeMonitor:
             if scope.admin:
                 continue
             read = scope.read.entity_set(known)
-            control = scope.control.entity_set(known) | scope.outputs
+            control = scope.control.entity_set(known)
             store = partial(
                 _store,
                 agent_id=agent.id,

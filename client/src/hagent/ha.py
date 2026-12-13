@@ -49,10 +49,10 @@ def call_service(
     return_response: bool | Unset = UNSET,
 ) -> Any:
     """Call a Home Assistant service. Name the target entities. The call must stay
-    inside your scope and outputs. With read access, you can call only data-only
-    services: weather.get_forecasts, calendar.get_events, todo.get_items,
-    schedule.get_schedule, and the response-only services that your definition names.
-    Set return_response to true and name target entities in your read scope.
+    inside your control scope. With read access, you can call only data-only services:
+    weather.get_forecasts, calendar.get_events, todo.get_items, schedule.get_schedule,
+    and the response-only services that your definition names. Set return_response to
+    true and name target entities in your read scope.
     """
     return call("ha.call_service", _models.HaCallService, locals())
 

@@ -109,7 +109,7 @@ def test_service_target_resolution_is_unchanged() -> None:
 
 
 def _read_scope(scope: HAScope, reg: RegistrySnapshot) -> AgentScope:
-    return AgentScope("read", resolve_scope(scope, reg), NOTHING, frozenset())
+    return AgentScope(resolve_scope(scope, reg), NOTHING, has_read=True)
 
 
 def test_an_area_read_scope_keeps_the_target_rules() -> None:

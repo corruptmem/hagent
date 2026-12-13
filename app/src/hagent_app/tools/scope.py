@@ -15,27 +15,34 @@ Terms:
 - **Indirect service**: a service that runs other actions, for example
   ``script.turn_on``. A ``control`` scope permits one only by its exact name.
 
-Rules for ``read`` and ``control``. The check denies a call when:
+The HA access of a definition (``tools.ha``, TASK-248): a ``read``
+scope, a ``control`` scope, the services (``any`` and ``allow``) and the
+``admin`` flag. Control implies read. The inputs are in the read scope.
+
+A service call needs a permitted service (``service_permitted``) and
+targets in the control scope (the control path), or a response-only
+service on targets in the read scope (the read path). The check denies a
+call when:
 
 - the registry is stale and the call or the scope needs registry data;
 - HA does not have the service;
 - the target has an unknown key, a value that is not text, or an unknown
   device, area, floor or label;
-- the target or the service data names ``all`` or ``none``, unless the scope
-  sets ``all``;
+- the target or the service data names ``all`` or ``none``, unless the
+  control scope sets ``all``;
 - the service data contains a template (``{{``, ``{%`` or ``{#``);
 - an entity in the target, or a known entity or device in the service data,
   is outside the scope;
-- the service is indirect and the scope does not name it;
-- the scope lists services and the service is not one of them;
-- the call resolves to no entity, unless the scope names the service
+- the service is indirect and ``allow`` does not name it;
+- ``any`` is false and ``allow`` does not permit the service;
+- the call resolves to no entity, unless ``allow`` names the service
   exactly. Services such as ``mqtt.publish`` or ``recorder.purge`` have no
   target, so this rule stops them;
 - HA declares no metadata for the service (``get_services``);
 - the call has target entities, and the service declares no entity target
   that accepts the domain of each one;
 - an explicit target entity has a domain other than the service domain,
-  unless the scope names the service exactly (``domain.service``, not
+  unless ``allow`` names the service exactly (``domain.service``, not
   ``domain.*``);
 - the service data has a key that the service does not declare as a field.
   Some services take fields that select other things (domains, globs,
@@ -45,29 +52,25 @@ Rules for ``read`` and ``control``. The check denies a call when:
 ``group.set`` and ``group.remove`` name a group by ``object_id``. The check
 treats it as the entity ``group.<object_id>``.
 
-An output is a short form of ``control`` for one entity. A call whose
-entities are all outputs passes without a ``control`` level, unless the
-service is indirect or its domain differs from the domain of an output.
-
 A **response-only service** always returns data. HA declares it with
 ``"response": {"optional": false}``, for example ``weather.get_forecasts``.
 HA does not promise that it changes nothing: ``matter.set_lock_credential``
 is response-only. The indirect and domain rules below stop such services.
-At the ``read`` and ``control`` levels, the read scope permits such a call
-(the read path) when no control or outputs path applies and:
+The read scope permits such a call (the read path) when the control path
+does not apply and:
 
 - HA declares metadata for the service, and the response is required;
 - the call sets ``return_response``;
 - the call names at least one target entity, and no ``all`` or ``none``;
 - the service is not indirect;
+- the services permit the service;
 - every entity that the call names (target, service data and group
   members) is in the read scope;
 - each target entity has the domain of the service;
-- the service is in ``READ_ALLOWLIST``, or the services list names it
-  exactly. Response-only does not mean free of side effects, and
+- the service is in ``READ_ALLOWLIST``, or ``allow`` names it exactly.
+  Response-only does not mean free of side effects, and
   ``media_player.browse_media`` can list entities outside the scope, so
   the read path does not trust the HA metadata alone;
-- for ``control``, the services list (if any) permits the service;
 - the declared target and field checks pass.
 
 A service with an optional response or no response, and a call without
@@ -84,7 +87,12 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from hagent_app.agents.definition import INDIRECT_DOMAINS, AgentDefinition, HAScope
+from hagent_app.agents.definition import (
+    INDIRECT_DOMAINS,
+    AgentDefinition,
+    HAScope,
+    HAServices,
+)
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 
 # Use fullmatch: "$" in Python also matches before a final newline.
@@ -106,8 +114,7 @@ READ_ALLOWLIST = frozenset(
     }
 )
 
-type Level = Literal["none", "read", "control", "admin"]
-type Path = Literal["control", "outputs", "read", "admin"]
+type Path = Literal["control", "read", "admin"]
 
 
 class ScopeDeniedError(Exception):
@@ -141,6 +148,15 @@ class ResolvedScope:
         """The permitted entities among ``known``, plus the listed ones."""
         return frozenset(e for e in known if self.contains(e)) | self.entities
 
+    def union(self, other: ResolvedScope) -> ResolvedScope:
+        """The entities and domains that either scope permits."""
+        if self.all or other.all:
+            return EVERYTHING
+        return ResolvedScope(
+            entities=self.entities | other.entities,
+            domains=self.domains | other.domains,
+        )
+
 
 NOTHING = ResolvedScope()
 EVERYTHING = ResolvedScope(all=True)
@@ -172,61 +188,97 @@ def resolve_scope(scope: HAScope, reg: RegistrySnapshot | None) -> ResolvedScope
     return ResolvedScope(entities=frozenset(entities), domains=frozenset(scope.domains))
 
 
+NO_SERVICES = HAServices()
+
+
 @dataclass(frozen=True, slots=True)
 class AgentScope:
-    """The resolved HA scope of one agent definition."""
+    """The resolved HA access of one agent definition.
 
-    level: Level
+    ``read`` holds the read scope, the control scope and the inputs:
+    control implies read. ``has_read`` is true when the definition sets a
+    read or a control scope; the inputs alone give no HA read tools.
+    ``has_control`` is true when it sets a control scope.
+    """
+
     read: ResolvedScope
     control: ResolvedScope
-    outputs: frozenset[str]
-    services: tuple[str, ...] = ()
-
-    @property
-    def admin(self) -> bool:
-        """True for the blanket ``admin`` scope."""
-        return self.level == "admin"
+    services: HAServices = NO_SERVICES
+    admin: bool = False
+    has_read: bool = False
+    has_control: bool = False
 
     @property
     def can_call_services(self) -> bool:
         """True if the agent can call services at all.
 
-        At the ``read`` level, only response-only services pass (the read
+        With a read scope only, only response-only services pass (the read
         path of ``check_service_call``).
         """
-        return self.level in {"read", "control", "admin"} or bool(self.outputs)
+        return self.admin or self.has_read
 
     @property
     def can_read(self) -> bool:
         """True if the agent has the HA read tools."""
-        return self.level in {"read", "control", "admin"}
+        return self.admin or self.has_read
+
+    @property
+    def access_level(self) -> str:
+        """The highest access, for the audit log: ``admin``, ``control``,
+        ``read`` or ``none``."""
+        if self.admin:
+            return "admin"
+        if self.has_control:
+            return "control"
+        return "read" if self.has_read else "none"
+
+
+ADMIN = AgentScope(
+    EVERYTHING,
+    EVERYTHING,
+    HAServices(any_=True),
+    admin=True,
+    has_read=True,
+    has_control=True,
+)
+
+
+def inputs_entities(
+    definition: AgentDefinition, reg: RegistrySnapshot | None
+) -> frozenset[str]:
+    """The input entities, also those of the input devices. Raise
+    ``RegistryUnavailableError`` for input devices with no registry."""
+    found = set(definition.inputs.entities)
+    if definition.inputs.devices:
+        if reg is None:
+            msg = "the inputs use devices and the registry is not current"
+            raise RegistryUnavailableError(msg)
+        found |= reg.entities_of_devices(definition.inputs.devices)
+    return frozenset(found)
 
 
 def agent_scope(
     definition: AgentDefinition, reg: RegistrySnapshot | None
 ) -> AgentScope:
-    """Resolve the HA scope of a definition.
+    """Resolve the HA access of a definition.
 
-    The read scope is the ``read`` or ``control`` scope, plus the outputs
-    and the inputs. Raise ``RegistryUnavailableError`` if resolution needs
+    The read scope is the ``read`` scope, plus the ``control`` scope and
+    the inputs. Raise ``RegistryUnavailableError`` if resolution needs
     registry data and ``reg`` is ``None``.
     """
     ha = definition.tools.ha
-    outputs = frozenset(definition.outputs)
-    if ha.level == "admin":
-        return AgentScope("admin", EVERYTHING, EVERYTHING, outputs)
-    extra = set(outputs) | set(definition.inputs.entities)
-    if definition.inputs.devices:
-        if reg is None:
-            msg = "the inputs use devices and the registry is not current"
-            raise RegistryUnavailableError(msg)
-        extra |= reg.entities_of_devices(definition.inputs.devices)
-    base = resolve_scope(ha.scope, reg) if ha.level in {"read", "control"} else NOTHING
-    read = ResolvedScope(
-        all=base.all, entities=base.entities | extra, domains=base.domains
+    if ha.admin:
+        return ADMIN
+    extra = ResolvedScope(entities=inputs_entities(definition, reg))
+    read = NOTHING if ha.read.empty else resolve_scope(ha.read, reg)
+    control = NOTHING if ha.control.empty else resolve_scope(ha.control, reg)
+    return AgentScope(
+        read.union(control).union(extra),
+        control,
+        ha.services,
+        has_read=not (ha.read.empty and ha.control.empty),
+        has_control=not ha.control.empty,
     )
-    control = base if ha.level == "control" else NOTHING
-    return AgentScope(ha.level, read, control, outputs, ha.services)
 
 
 # ------------------------------------------------------------ read checks
@@ -343,16 +395,18 @@ class PreparedCall:
         }
 
 
-def service_permitted(services: Collection[str], domain: str, service: str) -> bool:
-    """True if a ``control`` services list permits the service.
+def service_permitted(services: HAServices, domain: str, service: str) -> bool:
+    """True if the services permit the service.
 
-    An empty list permits every service that is not indirect. An indirect
-    service needs its exact name in the list.
+    ``any`` permits every service that is not indirect. ``allow`` permits
+    a service by its exact name or by ``domain.*``. An indirect service
+    needs its exact name in ``allow``.
     """
     name = f"{domain}.{service}"
+    allow = services.allow
     if domain in INDIRECT_DOMAINS:
-        return name in services
-    return not services or name in services or f"{domain}.*" in services
+        return name in allow
+    return services.any_ or name in allow or f"{domain}.*" in allow
 
 
 def _as_list(key: str, value: Any) -> list[str]:
@@ -471,9 +525,8 @@ def _check_declared(  # noqa: PLR0913
 ) -> None:
     """Check the call against what HA declares for the service.
 
-    ``entities`` are the target entities (on the outputs path, every entity
-    that the call names). ``data`` is the service data without the target
-    keys. Fail closed when the metadata is missing.
+    ``entities`` are the target entities. ``data`` is the service data
+    without the target keys. Fail closed when the metadata is missing.
     """
     info = reg.info(domain, service)
     if info is None:
@@ -510,7 +563,7 @@ def _check_read_path(  # noqa: PLR0913
     entities: Collection[str],
     *,
     return_response: bool,
-    services: Collection[str],
+    allow: Collection[str],
 ) -> None:
     """Deny unless the call can take the read path.
 
@@ -534,11 +587,11 @@ def _check_read_path(  # noqa: PLR0913
             f"{domain}.{service} only returns data: set return_response to true",
         )
     name = f"{domain}.{service}"
-    if name not in READ_ALLOWLIST and name not in services:
+    if name not in READ_ALLOWLIST and name not in allow:
         raise ScopeDeniedError(
             "not_allowlisted",
             f"{name} is not on the list of data-only services. The read scope "
-            "permits it only if tools.ha.services names it",
+            "permits it only if tools.ha.services.allow names it",
         )
     for entity_id in sorted(entities):
         if entity_id.split(".", 1)[0] != domain:
@@ -662,25 +715,22 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
 
     refs_all = _expand_groups(entities | data_entities, group_members or {})
     indirect_service = domain in INDIRECT_DOMAINS
-    in_control = scope.level == "control" and scope.control.covers(refs_all)
+    in_control = scope.has_control and scope.control.covers(refs_all)
     permitted = service_permitted(scope.services, domain, service)
 
-    named = f"{domain}.{service}" in scope.services
+    named = f"{domain}.{service}" in scope.services.allow
     # The read path: a response-only service on entities in the read scope.
-    # A control services list limits it too. At read, the list only adds
-    # services to the allowlist.
     read_candidate = (
-        scope.level in {"read", "control"}
-        and bool(entities)
+        bool(entities)
         and not special
         and not data_refs.special
         and not indirect_service
-        and (permitted or scope.level == "read")
+        and permitted
         and scope.read.covers(refs_all)
     )
-    if read_candidate and scope.level == "control":
-        # At control, only a response-only service takes the read path.
-        # Any other call keeps the control denial (out_of_scope).
+    if read_candidate and scope.has_control:
+        # With a control scope, only a response-only service takes the read
+        # path. Any other call keeps the control denial (out_of_scope).
         info = reg.info(domain, service)
         read_candidate = info is not None and info.response_only
     if in_control and permitted:
@@ -688,17 +738,9 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
             raise ScopeDeniedError(
                 "no_target",
                 f"{domain}.{service} names no entity in the scope; "
-                "the scope must name this service to permit it",
+                "the services must name this service to permit it",
             )
         path: Path = "control"
-    elif (
-        entities
-        and not special
-        and not data_refs.special
-        and refs_all <= scope.outputs
-        and not indirect_service
-    ):
-        path = "outputs"
     elif read_candidate:
         _check_read_path(
             reg,
@@ -706,36 +748,34 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
             service,
             entities,
             return_response=return_response,
-            services=scope.services,
+            allow=scope.services.allow,
         )
         path = "read"
     elif in_control and indirect_service:
         raise ScopeDeniedError(
             "indirect_service",
-            f"{domain}.{service} runs other actions; the scope must name it",
+            f"{domain}.{service} runs other actions; the services must name it",
         )
     elif in_control:
         raise ScopeDeniedError(
-            "service_not_permitted", f"the scope does not permit {domain}.{service}"
+            "service_not_permitted", f"the services do not permit {domain}.{service}"
         )
-    elif scope.level == "read" and indirect_service:
+    elif not scope.has_control and indirect_service:
         raise ScopeDeniedError(
             "indirect_service",
             f"{domain}.{service} runs other actions; the read scope does not permit it",
         )
-    elif scope.level == "read" and not entities:
+    elif not scope.has_control and not entities:
         raise ScopeDeniedError(
             "no_target",
             f"{domain}.{service} names no target entity; the read scope permits "
             "only response-only services on target entities",
         )
     else:
-        # At read, name the entities outside the read scope.
-        limit = scope.read if scope.level == "read" else scope.control
+        # With no control scope, name the entities outside the read scope.
+        limit = scope.control if scope.has_control else scope.read
         named_outside = sorted(
-            e
-            for e in explicit | data_refs.entities
-            if not (limit.contains(e) or e in scope.outputs)
+            e for e in explicit | data_refs.entities if not limit.contains(e)
         )
         hidden = len([e for e in refs_all if not limit.contains(e)]) - len(
             named_outside
@@ -746,11 +786,6 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
         if hidden > 0:
             parts.append(f"{hidden} entities from the area, device, floor or label")
         detail = "; ".join(parts) or "the call"
-        if indirect_service and refs_all <= scope.outputs:
-            raise ScopeDeniedError(
-                "indirect_service",
-                f"{domain}.{service} runs other actions; outputs do not permit it",
-            )
         raise ScopeDeniedError("out_of_scope", f"outside the scope: {detail}")
 
     _check_declared(
@@ -758,7 +793,7 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
         domain,
         service,
         data,
-        refs_all if path == "outputs" else entities,
+        entities,
         cross_domain_ok=named and path == "control",
     )
 

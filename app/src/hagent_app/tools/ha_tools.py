@@ -1,9 +1,9 @@
 """The ``ha`` tool group (design section 8).
 
-Read tools need the ``read``, ``control`` or ``admin`` level. They read the
+Read tools need a read scope, a control scope or ``admin``. They read the
 state cache, or send a history or statistics command that names only
-entities in the read scope. ``ha.call_service`` needs ``control``,
-``admin`` or at least one output. The admin tools need ``admin``.
+entities in the read scope. ``ha.call_service`` needs the same. The admin
+tools need ``admin``.
 """
 
 from __future__ import annotations
@@ -105,7 +105,7 @@ class _ReadTool(Tool):
     group = "ha"
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.tools.ha.level in {"read", "control", "admin"}
+        return definition.tools.ha.enabled
 
 
 # ------------------------------------------------------------- read tools
@@ -184,7 +184,7 @@ class GetState(_ReadTool):
             scope_of(ctx, env),
             ids,
             snapshot_or_none(env),
-            ctx.definition.tools.ha.scope,
+            ctx.definition.tools.ha.targets,
         )
         require_states(env)
         request: dict[str, Any] = {"entity_id": ids[0] if single else ids}
@@ -407,7 +407,7 @@ class GetHistory(_ReadTool):
             scope_of(ctx, env),
             args.entity_ids,
             snapshot_or_none(env),
-            ctx.definition.tools.ha.scope,
+            ctx.definition.tools.ha.targets,
         )
         await _check_output(ctx, env, args.output_file)
         command = {
@@ -482,7 +482,7 @@ class GetStatistics(_ReadTool):
             scope_of(ctx, env),
             args.statistic_ids,
             snapshot_or_none(env),
-            ctx.definition.tools.ha.scope,
+            ctx.definition.tools.ha.targets,
         )
         await _check_output(ctx, env, args.output_file)
         command = {
@@ -552,17 +552,17 @@ def _snapshot_states(env: ToolEnv, entity_ids: frozenset[str]) -> dict[str, Any]
 
 
 class CallService(Tool):
-    """Call an HA service on entities in the control scope or the outputs.
+    """Call an HA service on entities in the control scope.
 
-    At the ``read`` and ``control`` levels, the read scope also permits a
-    response-only service with ``return_response`` (the read path).
+    The read scope also permits a response-only service with
+    ``return_response`` (the read path).
     """
 
     name = "ha.call_service"
     group = "ha"
     description = (
         "Call a Home Assistant service. Name the target entities. The call "
-        "must stay inside your scope and outputs. With read access, you can "
+        "must stay inside your control scope. With read access, you can "
         "call only data-only services: weather.get_forecasts, "
         "calendar.get_events, todo.get_items, schedule.get_schedule, and the "
         "response-only services that your definition names. Set "
@@ -573,15 +573,7 @@ class CallService(Tool):
     writes = True
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.tools.ha.level in {"read", "control", "admin"} or bool(
-            definition.outputs
-        )
-
-    def level(self, definition: AgentDefinition) -> str:
-        level = definition.tools.ha.level
-        if level in {"control", "admin"}:
-            return level
-        return "outputs" if definition.outputs else level
+        return definition.tools.ha.enabled
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: CallServiceArgs
@@ -700,10 +692,10 @@ class _AdminTool(Tool):
     group = "ha"
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.tools.ha.level == "admin"
+        return definition.tools.ha.admin
 
     def _require_admin(self, ctx: ToolContext) -> None:
-        if ctx.definition.tools.ha.level != "admin":
+        if not ctx.definition.tools.ha.admin:
             raise ScopeDeniedError("level", "this tool needs the admin level")
 
 

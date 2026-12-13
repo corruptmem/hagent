@@ -622,7 +622,7 @@ async def test_a_cached_context_item_is_checked_against_the_scope(env: Env) -> N
     # The same definition version, but a scope without the entity: the
     # cached value must not pass.
     data = agent.definition.to_data()
-    data["tools"]["ha"]["scope"] = {"entities": ["light.hall"]}
+    data["tools"]["ha"]["read"] = {"entities": ["light.hall"]}
     narrowed = replace(agent, definition=AgentDefinition.from_json(json.dumps(data)))
     env.h.reset()
     with pytest.raises(ScopeDeniedError) as err:

@@ -137,13 +137,28 @@ def _rank(value: object) -> int:
     return _HA_LEVELS.index(value) if value in _HA_LEVELS else 0
 
 
+def _scope_parts(data: Mapping[str, Any] | None, names: tuple[str, ...]) -> set[str]:
+    """The targets of the HA scopes ``names`` together, as ``key:value``
+    text, with ``all`` for a scope with ``all``."""
+    found: set[str] = set()
+    for name in names:
+        keys = ("tools", "ha", name)
+        if _get(data, *keys, "all") is True:
+            found.add("all")
+        for key in _HA_SCOPE_LISTS:
+            found |= {f"{key}:{v}" for v in _list(_get(data, *keys, key))}
+    return found
+
+
 def _scope_grows(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> bool:
-    keys = ("tools", "ha", "scope")
-    if _get(old, *keys, "all") is True:
-        return False
-    return _turned_on(old, new, *keys, "all") or any(
-        _added(old, new, *keys, k) for k in _HA_SCOPE_LISTS
-    )
+    """True when an HA scope grows (TASK-248): the control scope, or the
+    read access (the read and the control scope together: control implies
+    read). The ``scope`` of a raw old core that does not parse counts too."""
+    for names in (("control",), ("read", "control"), ("scope",)):
+        before, after = _scope_parts(old, names), _scope_parts(new, names)
+        if "all" not in before and after - before:
+            return True
+    return False
 
 
 def _stores(data: Mapping[str, Any] | None) -> dict[str, str]:
@@ -179,6 +194,7 @@ _REACH_LIMITS = (
 # Lists whose new entries reach further.
 _REACH_LISTS = (
     ("tools", "ha", "services"),
+    ("tools", "ha", "services", "allow"),
     ("peers", "send_to"),
     ("peers", "accept_from"),
     ("inputs", "entities"),
@@ -232,7 +248,10 @@ def wider_reach(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) ->
     grows; a list of reach gets an entry
     (services, peers, inputs, allowed models, output keys and platforms);
     a limit grows or goes away; a knowledge store comes in or gets write
-    access."""
+    access. For HA (TASK-248): ``admin`` or ``services.any`` turns on, the
+    ``read`` or ``control`` scope grows, or ``services.allow`` gets an
+    entry. The old ``level`` and ``scope`` count for a raw core that does
+    not parse."""
     tools = _get(new, "tools")
     groups = (
         [k for k, v in tools.items() if isinstance(v, bool)]
@@ -243,6 +262,8 @@ def wider_reach(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) ->
         any(_turned_on(old, new, "tools", g) for g in groups)
         or _rank(_get(new, "tools", "ha", "level"))
         > _rank(_get(old, "tools", "ha", "level"))
+        or _turned_on(old, new, "tools", "ha", "admin")
+        or _turned_on(old, new, "tools", "ha", "services", "any")
         or _scope_grows(old, new)
         or any(_added(old, new, *keys) for keys in _REACH_LISTS)
         or any(_allows_more(old, new, *keys) for keys in _REACH_ALLOWLISTS)

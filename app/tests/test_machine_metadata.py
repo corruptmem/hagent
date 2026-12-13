@@ -63,6 +63,17 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         yield item
 
 
+_EMPTY_SCOPE = {
+    "all": False,
+    "entities": [],
+    "devices": [],
+    "areas": [],
+    "floors": [],
+    "labels": [],
+    "domains": [],
+}
+
+
 def _use_library(env: Env) -> None:
     library = SkillLibrary(env.h.db)
     assert env.machine._metadata is not None
@@ -162,20 +173,18 @@ async def test_the_files_show_the_facts_of_the_agent(env: Env) -> None:
     found = _read(env, agent, "permissions.json")
     assert found == {
         "definition_version": 1,
+        # The old outputs are control entities (TASK-248.1).
         "ha": {
             "level": "control",
-            "scope": {
-                "all": False,
-                "entities": ["light.hall"],
-                "devices": [],
+            "read": {**_EMPTY_SCOPE},
+            "control": {
+                **_EMPTY_SCOPE,
+                "entities": ["light.hall", "input_boolean.guest"],
                 "areas": ["kitchen"],
-                "floors": [],
-                "labels": [],
-                "domains": [],
             },
+            "services": {"any": False, "allow": ["script.turn_on"]},
+            "admin": False,
             "inputs": {"entities": ["switch.kettle"], "devices": []},
-            "outputs": ["input_boolean.guest"],
-            "services": ["script.turn_on"],
             "live": "http://127.0.0.1:3180/self/scope",
         },
         "peers": {
@@ -189,9 +198,10 @@ async def test_the_files_show_the_facts_of_the_agent(env: Env) -> None:
         "daily_usd": 0.75,
         "live": "http://127.0.0.1:3180/self",
     }
+    # The control entities, with the old outputs (TASK-248.1).
     assert _read(env, agent, "outputs.json") == {
         "definition_version": 1,
-        "entities": ["input_boolean.guest"],
+        "entities": ["light.hall", "input_boolean.guest"],
         "managed": {"outputs": [], "devices": []},
     }
     assert _read(env, agent, "subscriptions.json") == {
@@ -298,7 +308,7 @@ async def test_a_definition_change_shows_before_the_wake_with_no_restart(
     assert (folder / "brief.md").read_text() == "New brief."
     assert (folder / "skills" / "notes" / "SKILL.md").is_file()
     ha = _read(env, agent, "permissions.json")["ha"]
-    assert (ha["level"], ha["scope"]["entities"]) == ("read", ["light.hall"])
+    assert (ha["level"], ha["read"]["entities"]) == ("read", ["light.hall"])
     # The mount keeps the directory, and nothing restarted the machine.
     assert folder.stat().st_ino == inode
     # The converge sends a start, which does nothing on a running machine.

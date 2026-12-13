@@ -569,18 +569,26 @@ def _scopes(definition: AgentDefinition) -> str:
     tools = definition.tools
     groups = [g for g in ("ha", "knowledge", "memory", "self") if tools.enabled(g)]
     lines = [f"Tool groups: {', '.join(groups) or 'none'}."]
-    if tools.ha.level != "none":
-        scope = tools.ha.scope.model_dump(exclude_defaults=True)
-        line = f"HA level: {tools.ha.level}."
-        if scope:
-            line += " HA scope: " + dumps(scope) + "."
-        if tools.ha.services:
-            line += " Extra services: " + ", ".join(tools.ha.services) + "."
-        lines.append(line)
+    ha = tools.ha
+    if ha.admin:
+        lines.append("HA access: admin.")
+    elif ha.enabled:
+        parts = []
+        for name, scope in (("read", ha.read), ("control", ha.control)):
+            if not scope.empty:
+                shown = dumps(scope.model_dump(exclude_defaults=True))
+                parts.append(f"HA {name} scope: {shown}.")
+        allow = ", ".join(ha.services.allow)
+        if ha.services.any_:
+            parts.append(
+                "Services: each service that does not run other actions"
+                + (f", and {allow}." if allow else ".")
+            )
+        else:
+            parts.append(f"Services: {allow or 'none'}.")
+        lines.append(" ".join(parts))
     if tools.workspace:
         lines.append(_workspace_line(definition.workspace.eviction))
-    if definition.outputs:
-        lines.append("Outputs: " + ", ".join(definition.outputs) + ".")
     if definition.inputs.entities or definition.inputs.devices:
         lines.append("Inputs: " + dumps(definition.inputs.model_dump()) + ".")
     result = definition.result

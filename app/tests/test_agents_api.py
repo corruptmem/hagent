@@ -128,7 +128,8 @@ async def test_create_rejects_invalid_definition(api: Api) -> None:
     status, data = await api.call(
         "POST",
         "/api/agents",
-        {"definition": definition(concurrency__mode="parallel", outputs=["light.a"])},
+        # Services with no HA scope (TASK-248).
+        {"definition": definition(tools__ha={"services": {"any": True}})},
     )
     assert status == 422
     assert data["error"]["code"] == "definition_invalid"
@@ -378,14 +379,20 @@ async def test_edit_validates(api: Api) -> None:
 
 async def test_diff_and_restore(api: Api) -> None:
     agent = await api.create()
-    _, v2 = await api.put(agent, budget__daily_usd=2, outputs=["climate.x"])
+    _, v2 = await api.put(
+        agent,
+        budget__daily_usd=2,
+        tools__ha__control={"entities": ["climate.x"]},
+        tools__ha__services={"any": True},
+    )
     status, data = await api.call(
         "GET", f"/api/agents/{agent['id']}/diff", **{"from": "1", "to": "2"}
     )
     assert status == 200
     assert data["changes"] == [
         {"path": "budget.daily_usd", "old": None, "new": 2},
-        {"path": "outputs", "old": [], "new": ["climate.x"]},
+        {"path": "tools.ha.control.entities", "old": [], "new": ["climate.x"]},
+        {"path": "tools.ha.services.any", "old": False, "new": True},
     ]
     status, _ = await api.call("GET", f"/api/agents/{agent['id']}/diff", to="2")
     assert status == 400
