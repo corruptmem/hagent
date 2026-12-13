@@ -99,6 +99,10 @@ DEFAULT_PAGE = 100
 MAX_PAGE = 500
 _BATCH = 200
 SUMMARY_CHARS = 160
+MAX_TARGET = 255
+# The summary of a record write whose data the runner cut: the cut text is
+# not valid JSON, and the UI shows no raw JSON.
+CUT_DATA = "data too long; the runner cut it"
 # The attributes that mark a record write of the runner (design-machine 20.6).
 RECORD_MARKS = ("domain", "service", "seq")
 
@@ -308,7 +312,7 @@ def parse_record(write: history.Write) -> Call | None:
     A cut ``target`` (``truncated``) does not parse. Then the entity IDs
     come from the state: ``<domain>.<service>`` and then the IDs, joined
     with commas. A cut last ID (it ends with ``…``) is left out. A cut
-    ``data`` shows as the cut text.
+    ``data`` shows as ``CUT_DATA``, never as the cut JSON text.
     """
     attrs = write.attributes
     domain, service = attrs.get("domain"), attrs.get("service")
@@ -319,8 +323,7 @@ def parse_record(write: history.Write) -> Call | None:
     target, target_ok = _json_text(attrs.get("target"))
     data, data_ok = _json_text(attrs.get("data"))
     if not data_ok:
-        raw = attrs.get("data")
-        data = raw if isinstance(raw, str) else None
+        data = CUT_DATA if attrs.get("data") else None
     if not target_ok or not isinstance(target, Mapping):
         target = {}
         state = write.value if isinstance(write.value, str) else ""

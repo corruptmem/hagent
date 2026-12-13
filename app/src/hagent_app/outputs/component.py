@@ -11,8 +11,9 @@ management routes:
 - ``DELETE api/agents/{id}/outputs/{key}``: the user deletes one output.
 - ``GET api/agents/{id}/outputs/changed``: the HA entities that the agent
   changed or would change in a window (``changed.py``, TASK-245).
-- ``GET api/agents/{id}/outputs/changed/{target}/history``: the calls of
-  the agent to one target, newest first, in pages.
+- ``GET api/agents/{id}/outputs/changed/calls?target=``: the calls of the
+  agent to one target, newest first, in pages. A target can hold ``/``
+  (an admin command type), so it is a query parameter.
 
 Each change publishes the change event ``outputs`` with the agent ID. The
 integration link listens to it and sends the agent snapshot again, with the
@@ -84,8 +85,6 @@ TOPIC = "outputs"
 _ID = "{agent_id:[a-f0-9]{32}}"
 _KEY = "{key:" + KEY_PATTERN.strip("^$") + "}"
 _BASE = f"/api/agents/{_ID}/outputs"
-# A target key of ``changed.py``: an entity ID, ``all`` or ``<kind>:<id>``.
-_TARGET = "{target:[A-Za-z0-9_.:-]{1,255}}"
 RATE_WINDOW_SECONDS = 60.0
 # The room for the value of one output in the link form (review R2): a text
 # of 255 characters is at most 1530 bytes as JSON (``\\u`` escapes), and
@@ -726,7 +725,7 @@ class OutputsComponent:
         return [
             web.get(_BASE, self._list),
             web.get(f"{_BASE}/changed", self._changed),
-            web.get(f"{_BASE}/changed/{_TARGET}/history", self._changed_history),
+            web.get(f"{_BASE}/changed/calls", self._changed_history),
             web.get(f"{_BASE}/{_KEY}/history", self._history),
             web.delete(f"{_BASE}/{_KEY}", self._delete),
         ]
@@ -834,8 +833,10 @@ class OutputsComponent:
         return json_response(body)
 
     async def _changed_history(self, request: web.Request) -> web.Response:
-        target = request.match_info["target"]
         query = request.query
+        target = query.get("target", "")
+        if not 0 < len(target) <= changed.MAX_TARGET:
+            raise ApiError(400, "bad_request", "target is 1 to 255 characters")
         before = _int_param(query.get("before"), "before", minimum=1)
         limit = _int_param(query.get("limit"), "limit", minimum=1)
         source = query.get("source", "audit")

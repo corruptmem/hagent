@@ -214,6 +214,14 @@ To test the build with the app, run `npm run build`. The app serves
   every output gets the list of writes. "Other HA actions" reads the audit
   view `actions`. A confirmation or a shadow write sends no `outputs`
   event, so a finished invocation also refreshes the outputs of its agent.
+- TASK-245: the card "Entities the agent changed" (`ChangedEntities`) is
+  in the Outputs tab and in the /outputs panel of a machine agent. It reads
+  `GET api/agents/{id}/outputs/changed`, and the HA catalogue for the name
+  and the state. A press on a row opens its calls inline below the row.
+  The /outputs panel of a machine agent collapses each card at first
+  (native `details`). Its inline history of an output shows the chart for
+  a numeric output, else the last 10 changes, never the full list of
+  writes.
 - The trace side panel uses `Trace` with `compact`: the tool calls, each
   large result and the provider call tables open only on request
   (`LazyDetails`). At 720 px wide or less, the panel fills the screen and

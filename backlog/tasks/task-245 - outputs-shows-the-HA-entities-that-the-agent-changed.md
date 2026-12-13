@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:17'
-updated_date: '2026-12-13 20:34'
+updated_date: '2026-12-13 20:43'
 labels:
   - machine
   - frontend
@@ -54,4 +54,10 @@ Build 2026-12-13 (branch outputs-writes):
 - outputs/changed.py names the change tools and the read services literally, because an import of the tools or inspection package from outputs makes an import cycle. Tests check both sets against HA_ACTION_TOOLS and READ_ALLOWLIST.
 - Front end: ChangedEntities card, shared by the machine /outputs panel and the code-agent Outputs tab. Operator scope from the lead: each card of the machine panel is collapsed at first (native details and summary); a press opens the history inline below the row; one row open at a time; a numeric output shows the chart only, another output the last 10 changes.
 - Not done: the code-agent Outputs tab keeps its own layout and history panel; only the card is added there. record_history can miss a match when two record outputs exist and the first fills the page (rare: one record output for each repository).
+
+Review fixes 2026-12-13:
+- The history route is now GET api/agents/{id}/outputs/changed/calls?target=. A target can hold / (an admin command type) and :, so a path part failed for command targets. A test sends each kind of target with the browser encoding.
+- A record write whose data the runner cut now shows 'data too long; the runner cut it', never the cut JSON text.
+- The inline timeline of an output with only confirmations in its newest 100 writes shows a note, not an empty list.
+- The code-agent Outputs tab now shows the same change rows twice: in 'Other HA actions' and in 'Entities the agent changed'. The lead decides if one goes.
 <!-- SECTION:NOTES:END -->

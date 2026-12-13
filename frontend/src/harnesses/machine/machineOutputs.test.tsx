@@ -162,6 +162,7 @@ function app() {
     items: [
       output("flow", 21.5, { unit: "°C", state_class: "measurement" }),
       output("mode", "heat"),
+      output("state", "idle"),
     ],
     devices: [],
   };
@@ -192,6 +193,14 @@ function app() {
         items: modeWrites,
         next_before: null,
       },
+      // An output that the code confirms: no change in its newest writes.
+      [`${BASE}/outputs/state/history`]: {
+        items: Array.from({ length: 100 }, (_, i) => ({
+          ...write(i + 1, "idle"),
+          changed: false,
+        })),
+        next_before: 1,
+      },
       [`${BASE}/outputs/changed`]: {
         items: CHANGED,
         total: 3,
@@ -203,7 +212,8 @@ function app() {
       },
       "/api/ha/catalog": CATALOG,
     };
-    if (path === `${BASE}/outputs/changed/light.hall/history`) {
+    const target = search.get("target");
+    if (path === `${BASE}/outputs/changed/calls` && target === "light.hall") {
       const before = search.get("before");
       expect(search.get("source")).toBe("audit");
       return {
@@ -220,7 +230,10 @@ function app() {
             : { items: [call(3)], next_before: null },
       };
     }
-    if (path === `${BASE}/outputs/changed/climate.lounge/history`) {
+    if (
+      path === `${BASE}/outputs/changed/calls` &&
+      target === "climate.lounge"
+    ) {
       expect(search.get("source")).toBe("testing");
       return {
         status: 200,
@@ -239,7 +252,7 @@ function app() {
         },
       };
     }
-    if (path === `${BASE}/outputs/changed/switch.pump/history`)
+    if (path === `${BASE}/outputs/changed/calls` && target === "switch.pump")
       return { status: 200, body: { items: [], next_before: null } };
     const body = bodies[path];
     return body === undefined ? undefined : { status: 200, body };
@@ -266,7 +279,7 @@ describe("/outputs sections (TASK-245)", () => {
     const loose = within(
       await panel.findByRole("region", { name: "Entities without a device" }),
     );
-    expect(loose.getByText("3 entities")).toBeVisible();
+    expect(loose.getByText("4 entities")).toBeVisible();
     expect(loose.getByText("sensor.watch_flow")).not.toBeVisible();
     const changed = within(
       panel.getByRole("region", { name: "Entities the agent changed" }),
@@ -325,6 +338,20 @@ describe("/outputs sections (TASK-245)", () => {
     expect(
       panel.queryByRole("region", { name: "History of Name mode" }),
     ).toBeNull();
+
+    // Only confirmations: a note, not an empty list.
+    await userEvent.click(
+      loose.getByRole("button", { name: "Name state: show the history" }),
+    );
+    const state = within(
+      await panel.findByRole("region", { name: "History of Name state" }),
+    );
+    expect(
+      await state.findByText(
+        "No change in the last 100 writes. The agent confirmed the value idle.",
+      ),
+    ).toBeVisible();
+    expect(state.queryByRole("list")).toBeNull();
 
     // Close closes it too. An entity of the definition outputs shows the
     // calls of the agent.

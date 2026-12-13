@@ -5480,8 +5480,10 @@ targets of the calls of the agent in the last `days` days, newest first:
 
 Errors: `bad_request` (400) for a bad parameter, `agent_not_found` (404).
 
-`GET api/agents/{id}/outputs/changed/{target}/history?source=&before=&limit=`
-returns the calls of the agent to one target, newest first:
+`GET api/agents/{id}/outputs/changed/calls?target=&source=&before=&limit=`
+returns the calls of the agent to one target, newest first. `target` is a
+target of the list, 1 to 255 characters. It is a query parameter because
+a target can hold `/` (an admin command type):
 
 ```json
 {"items": [{"id": 41, "source": "audit", "at": "...",
@@ -5497,8 +5499,9 @@ returns the calls of the agent to one target, newest first:
   that source: only older calls. `next_before` is the `before` of the next
   page, or `null` on the last page. `limit` is 1 to 500 (default 100).
 - `summary` is a short text of the service data, at most 160 characters,
-  without `entity_id`. A nested value shows as `…`. A cut record write
-  shows its cut data text.
+  without `entity_id`. A nested value shows as `…`. A record write whose
+  data the runner cut shows `data too long; the runner cut it`, never the
+  cut JSON text.
 - `context_id` is the HA context ID of the call, or `null`. `origin` is
   `machine`, `code` or `null`. `invocation_id` is `null` when the call had
   no invocation.
@@ -5511,7 +5514,8 @@ returns the calls of the agent to one target, newest first:
   of record writes has at most 2000 calls for each record output.
 - An unknown target gives an empty list.
 
-Errors: `bad_request` (400) for a bad parameter, `agent_not_found` (404).
+Errors: `bad_request` (400) for a bad parameter or a missing `target`,
+`agent_not_found` (404).
 
 The index `tool_audit_ha_change` holds the change rows of each agent, so
 the list does not read the read rows of a machine agent or a code agent.

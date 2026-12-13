@@ -22,7 +22,9 @@ import { ValueChart } from "./ValueChart";
  *
  * - A managed output with a numeric value: the chart only. Each point
  *   links to the invocation that wrote it.
- * - Another managed output: a short timeline of its last 10 changes.
+ * - Another managed output: a short timeline of its last 10 changes in
+ *   its newest 100 writes. When these writes only confirm the value, a
+ *   note says so.
  * - An entity that the agent changed: its calls, newest first, 10 for each
  *   page, with the service, a short text of the data, the time, the result
  *   and the HA context ID.
@@ -82,6 +84,12 @@ export function InlineOutputHistory({
             });
           }}
         />
+      ) : changes.length === 0 ? (
+        <EmptyState>
+          No change in the last {String(writes.length)} writes. The agent
+          confirmed the value{" "}
+          {nameText(valueText(writes[0]?.value ?? null, output), 80)}.
+        </EmptyState>
       ) : (
         <ol className="inline-timeline" aria-label="Last changes">
           {changes.map((w) => (

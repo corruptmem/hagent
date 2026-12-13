@@ -21,6 +21,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -34,6 +35,7 @@ from hagent_app.tools.base import ShadowEntry
 from hagent_app.tools.scope import READ_ALLOWLIST
 from hagent_app.tools.shadow import insert as shadow_insert
 from test_backtest import Env, _start
+from yarl import URL
 
 RECORD = {"key": "new_service_calls", "name": "Service calls", "platform": "sensor"}
 
@@ -106,8 +108,8 @@ async def _list(api: TestClient[Any, Any], agent: Agent, **params: str) -> Any:
 async def _history(
     api: TestClient[Any, Any], agent: Agent, target: str, **params: str
 ) -> Any:
-    url = f"/api/agents/{agent.id}/outputs/changed/{target}/history"
-    resp = await api.get(url, params=params)
+    url = f"/api/agents/{agent.id}/outputs/changed/calls"
+    resp = await api.get(url, params={"target": target, **params})
     assert resp.status == 200, await resp.text()
     return await resp.json()
 
@@ -340,11 +342,18 @@ async def test_the_history_comes_in_pages(env: Env, api: TestClient[Any, Any]) -
     )
     assert [w["summary"] for w in last["items"]] == ["brightness 0"]
     assert last["next_before"] is None
-    url = f"/api/agents/{agent.id}/outputs/changed/light.a/history"
-    for bad in ({"limit": "0"}, {"before": "x"}, {"source": "other"}):
-        resp = await api.get(url, params=bad)
+    url = f"/api/agents/{agent.id}/outputs/changed/calls"
+    for target in ("", "x" * 256):
+        resp = await api.get(url, params={"target": target})
         assert resp.status == 400
-    resp = await api.get(f"/api/agents/{'0' * 32}/outputs/changed/light.a/history")
+    for bad in ({"limit": "0"}, {"before": "x"}, {"source": "other"}):
+        resp = await api.get(url, params={"target": "light.a", **bad})
+        assert resp.status == 400
+    resp = await api.get(url)
+    assert resp.status == 400
+    resp = await api.get(
+        f"/api/agents/{'0' * 32}/outputs/changed/calls", params={"target": "light.a"}
+    )
     assert resp.status == 404
 
 
@@ -441,7 +450,7 @@ def test_the_parser_of_a_record_write() -> None:
     assert call is not None
     assert call.targets == ("light.a", "light.b")
     assert call.truncated is True
-    assert call.public()["summary"] == '{"bri'
+    assert call.public()["summary"] == changed.CUT_DATA
 
     # Unknown shapes.
     for bad in (
@@ -492,6 +501,41 @@ async def test_record_writes_would_change(env: Env, api: TestClient[Any, Any]) -
     # The audit source holds no row of the record writes.
     page = await _history(api, agent, "climate.x")
     assert page["items"] == []
+
+
+async def test_each_kind_of_target_has_a_history(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    # The browser encodes the target (encodeURIComponent): ":" and "/" too.
+    agent = await env.agent()
+    await _row(
+        env, agent, _service("light", "turn_on", {"area_id": "kitchen"}), level="admin"
+    )
+    await _row(env, agent, _service("notify", "notify", None, {"message": "hi"}))
+    await _row(env, agent, _service("light", "turn_off", {"entity_id": "all"}))
+    await _row(
+        env,
+        agent,
+        {"type": "lovelace/config/save", "config": {}},
+        tool="ha.admin_change",
+        level="admin",
+    )
+    body = await _list(api, agent)
+    targets = {i["target"] for i in body["items"]}
+    assert targets == {
+        "area:kitchen",
+        "service:notify.notify",
+        "all",
+        "command:lovelace/config/save",
+    }
+    for target in targets:
+        path = f"/api/agents/{agent.id}/outputs/changed/calls"
+        url = URL(f"{path}?target={quote(target, safe='')}", encoded=True)
+        resp = await api.get(url)
+        assert resp.status == 200, target
+        items = (await resp.json())["items"]
+        assert len(items) == 1, target
+        assert target in items[0]["targets"]
 
 
 async def test_an_output_named_changed_keeps_its_routes(

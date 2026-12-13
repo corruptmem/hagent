@@ -85,14 +85,17 @@ export const changedApi = {
     source: ChangeSource,
     before: number | null,
   ) => {
+    // A target can hold "/" (an admin command type), so it is a query
+    // parameter, not a path part.
     const search = new URLSearchParams({
+      target,
       limit: String(CHANGED_PAGE),
       source,
     });
     if (before !== null) search.set("before", String(before));
     return request<ChangedHistoryPage>(
       "GET",
-      `${changedPath(agentId)}/${encodeURIComponent(target)}/history?${search.toString()}`,
+      `${changedPath(agentId)}/calls?${search.toString()}`,
     );
   },
 };
