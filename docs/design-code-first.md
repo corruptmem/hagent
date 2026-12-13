@@ -4796,10 +4796,14 @@ below).
   once a day. A public remote gets a push only when the operator sets
   `allow_public`. A change of the result logs a warning.
   The check has three results (TASK-66.11.1). A read that works: public.
-  A read that the remote refuses with no credential (GitHub answers 401,
-  and git cannot ask for a user name), or a missing repository: private.
-  Each other failure (a network failure, a server error, a refused
-  protocol, a time limit) gives no result. With no result at the first
+  An HTTP 401 answer to the read with no credential: private. GitHub
+  answers 401 for a private repository and for a missing one, and git
+  cannot ask for a user name. The app looks for the git texts "could not
+  read Username", "terminal prompts disabled" and "returned error: 401".
+  Each other failure gives no result: a 403, a 404, a network failure, a
+  server error, a refused protocol and a time limit. A rate limit or a
+  proxy can answer 403 or 404 for a public repository, so these answers
+  must not count as private (review L5 of TASK-66.11.1). With no result at the first
   check, the push fails closed: no push, the error `public_check_failed`
   and a retry with backoff, which runs the check again. A daily check
   with no result keeps the last result.
@@ -4891,9 +4895,19 @@ The parts:
   `client_secret` or `webhook_secret`. An App with a permission other
   than contents and metadata is refused, and nothing is stored.
 - **One-time states.** Each step makes a random state of 256 bits. It
-  lives for one hour, in memory, and works one time: the return uses it up
-  before the call to GitHub, so a replay fails also after a failed step.
-  An app restart ends each open step.
+  lives for one hour, in memory, and works one time. The return of the
+  manifest flow uses its state up before the call to GitHub, so a replay
+  fails also after a failed step. The install return uses its state up
+  only after a successful installation check (see the install step). An
+  app restart ends each open step.
+- **One writer.** One lock covers each write of the credentials (the
+  manifest return and the install return) and the disconnect. A counter
+  goes up at each write and each disconnect. A return reads the counter
+  before its GitHub call. After the call, it stores nothing when the
+  counter changed (`connection_changed`). So a disconnect during a call
+  stays in effect, and two returns at the same time store one App. The
+  store syncs the temporary file to disk before the rename, and the
+  folder after it.
 - **The install step.** The browser goes to
   `https://github.com/apps/<slug>/installations/new?state=<state>`.
   GitHub sends it back to the setup URL with `installation_id`. The docs
@@ -4901,9 +4915,11 @@ The parts:
   can forge `installation_id`. So the app accepts a missing state when an
   install step is open (a given state must match), and then reads
   `GET /app/installations/{id}` with a JWT of the App. The installation
-  must belong to the App (`app_id`) and have no other permission. This is
-  the one difference from the rule "each redirect step checks its state"
-  of TASK-66.11.1 AC2.
+  must belong to the App (`app_id`) and have no other permission. A
+  failed check (404, another App, an extra permission) does not use up
+  the open install step. So a crafted link with an `installation_id` does
+  not end the install step of the operator. This is the one difference
+  from the rule "each redirect step checks its state" of TASK-66.11.1 AC2.
 - **The return address.** GitHub sends the browser back to the page that
   started the flow. The UI sends that address as `return_url`, and the app
   accepts it only on the origin of the request (`Origin`). On a
@@ -4928,15 +4944,30 @@ The parts:
   now, `exp` 9 minutes after now, `iss` the client ID (GitHub recommends
   the client ID over the App ID). `POST
   /app/installations/{id}/access_tokens` gives a token for one hour. The
-  app keeps it until 5 minutes before its end. The token format can
+  request body narrows the token to `{"permissions": {"contents":
+  "write"}}`. When the agent has a GitHub remote, the body also gives
+  `repositories: [<name>]`, so the token covers only that repository
+  ("Create an installation access token for an app",
+  https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app).
+  The app checks the `permissions` of the answer and refuses a token with
+  any other permission (`github_permissions`). So a permission that an
+  owner adds to the App later on GitHub does not reach a push. The app
+  keeps one token for each narrowing until 5 minutes before its end. The token format can
   change (GitHub started a longer format on 2026-04-27), so the app
   assumes no length and no pattern: the redaction gets each exact value.
   The `cryptography` package signs the JWT: the lock file had no JWT
   package.
 - **Redaction.** `inspect_secrets` gets the private key, each line of its
-  body, the current token and each token of the last two hours. httpx2
+  body, the current tokens and each token of the last two hours. httpx2
   logs the URL of each request, and the URL of a GitHub call holds the
   code or the installation ID, so a filter drops these log records.
+  Limit: the list of tokens is in memory. After an app restart it is
+  empty, but a token from before the restart stays valid for up to one
+  hour. A record that holds such a token, and that the app reads after
+  the restart, gets no redaction of it. The review of TASK-66.11.1 found
+  no such record path: the token goes to git only through the environment
+  of the git process, and the app redacts each push error text when it
+  keeps it.
 - **The push.** The repos component keeps the remote of each code agent
   from its definition, at start and after each agent change. A new or
   changed remote gets a push at once. The secret source is

@@ -12,10 +12,14 @@ Terms:
 - **Install step**: the browser goes to
   ``https://github.com/apps/<slug>/installations/new?state=<state>``. After
   the install, GitHub sends the browser to ``setup_url`` with
-  ``installation_id`` (and ``setup_action``).
-- **State**: a random one-time value of 256 bits. Each step makes one, and
-  the return of the step uses it up, also when the step then fails. A
-  state lives for ``STATE_SECONDS``.
+  ``installation_id``. The GitHub docs name only ``installation_id``
+  ("About the setup URL"). The app reads nothing else of this return.
+- **State**: a random one-time value of 256 bits. Each step makes one. A
+  state lives for ``STATE_SECONDS``. The return of the manifest flow uses
+  its state up before the GitHub call, also when the step then fails. The
+  install return uses its state up only after a successful installation
+  check: a forged ``installation_id`` (GitHub warns about it) must not end
+  the open install step of the operator.
 - **Return address**: the page of the UI that GitHub sends the browser
   back to. Both ``redirect_url`` and ``setup_url`` name it. The UI tells
   the app the address of its top page (``return_address``):
@@ -111,6 +115,26 @@ class FlowStates:
             value = found[-1]
         entry = self._open.pop(value, None)
         return entry is not None and entry[0] == step
+
+    def find(self, step: Step, value: str | None) -> str | None:
+        """The open, not expired state ``value`` of ``step``, without use:
+        ``None`` when there is none. For the install step, ``None`` finds
+        the newest open install state. ``use`` then uses it up. The
+        install return uses up its state only after the installation check
+        (a failed check leaves the step open)."""
+        self._prune()
+        if value is None:
+            if step != "install":
+                return None
+            found = [v for v, (s, _end) in self._open.items() if s == step]
+            return found[-1] if found else None
+        entry = self._open.get(value)
+        return value if entry is not None and entry[0] == step else None
+
+    def use(self, step: Step, value: str) -> bool:
+        """Use up the state ``value`` that ``find`` gave. ``False`` when it
+        is no longer open (used, expired or cleared in the meantime)."""
+        return self.take(step, value)
 
     def clear(self) -> None:
         """End each open flow."""

@@ -21,6 +21,7 @@ the ``file`` protocol, which the app refuses. The hosts in the URLs are
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import shutil
 import socket
@@ -962,18 +963,24 @@ async def test_a_public_remote_needs_allow_public(
 
 
 async def test_the_daily_check_warns_when_the_visibility_changes(
-    rig: Rig, caplog: pytest.LogCaptureFixture
+    rig: Rig, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first check finds no repository (private). The next day the
-    repository reads with no credential (public): a warning, and the push
-    stops until the operator sets allow_public."""
+    """The first check gets a 401 (private). The next day the repository
+    reads with no credential (public): a warning, and the push stops until
+    the operator sets allow_public."""
     agent_id = await rig.create()
     path = rig.tmp / "later.git"
     rig.sources.remotes[agent_id] = RemoteConfig(path.as_uri())
     rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
-    pusher = rig.pusher()
-    await pusher.maintain(agent_id)
-    await pusher.idle()
+
+    async def private(_self: Git, _url: str, **_: Any) -> bool:
+        return False  # git ls-remote got HTTP 401
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Git, "ls_remote", private)
+        pusher = rig.pusher()
+        await pusher.maintain(agent_id)
+        await pusher.idle()
     first = await pusher.state(agent_id)
     assert first is not None
     assert (first.visibility, first.changed_at) == ("private", None)
@@ -1299,15 +1306,14 @@ async def test_the_remote_comes_from_the_definition(rig: Rig) -> None:
 # ---------------------------- TASK-66.11.1: the public check of real git
 
 
-@pytest.fixture
-async def http_remote() -> AsyncIterator[str]:
-    """A local HTTP server that answers each git request as GitHub answers
-    a private (or missing) repository with no credential: 401."""
+@contextlib.asynccontextmanager
+async def _status_server(status: int) -> AsyncIterator[str]:
+    """A local HTTP server that answers each git request with ``status``."""
 
     async def refuse(_request: web.Request) -> web.Response:
-        return web.Response(
-            status=401, headers={"WWW-Authenticate": 'Basic realm="GitHub"'}
-        )
+        challenge = {"WWW-Authenticate": 'Basic realm="GitHub"'}
+        headers = challenge if status == 401 else {}
+        return web.Response(status=status, headers=headers)
 
     app = web.Application()
     app.router.add_route("*", "/{tail:.*}", refuse)
@@ -1322,6 +1328,14 @@ async def http_remote() -> AsyncIterator[str]:
         await runner.cleanup()
 
 
+@pytest.fixture
+async def http_remote() -> AsyncIterator[str]:
+    """A local HTTP server that answers each git request as GitHub answers
+    a private (or missing) repository with no credential: 401."""
+    async with _status_server(401) as url:
+        yield url
+
+
 async def test_the_public_check_reads_a_refusal_as_private(
     rig: Rig, http_remote: str
 ) -> None:
@@ -1331,6 +1345,24 @@ async def test_the_public_check_reads_a_refusal_as_private(
     with credential(None, rig.tmp / "scratch", rig.tmp / "known") as cred:
         public = await git.ls_remote(http_remote, env=cred.env, protocols=("http",))
     assert public is False
+
+
+@pytest.mark.parametrize("status", [403, 404])
+async def test_the_public_check_has_no_result_on_403_or_404(
+    rig: Rig, status: int
+) -> None:
+    """Only a 401 counts as private. A rate limit or a proxy can answer 403
+    or 404 for a public repository: no result, so the push fails closed
+    (TASK-66.11.1 review L5)."""
+    agent_id = await rig.create()
+    git = rig.service.git(agent_id)
+    async with _status_server(status) as url:
+        with (
+            credential(None, rig.tmp / "scratch", rig.tmp / "known") as cred,
+            pytest.raises(GitError) as err,
+        ):
+            await git.ls_remote(url, env=cred.env, protocols=("http",))
+    assert err.value.code == "ls_remote_failed"
 
 
 async def test_the_public_check_has_no_result_on_a_network_failure(

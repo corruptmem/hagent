@@ -7,13 +7,22 @@ the installation tokens of the push (TASK-66.11.1).
   ``disconnect`` removes the stored credentials.
 - ``push_secret`` is the push secret source of the repos component: an
   installation token (``PushSecret``, user name ``x-access-token``). The
-  component keeps a token until 5 minutes before its end, then makes a
-  new one. A failure raises ``GitHubError``: the pusher keeps it as the
-  push error and tries again with backoff.
+  token has ``contents: write`` only. When the agent has a GitHub remote
+  (``remote``), the token covers only that repository. The component
+  keeps each token (one for each repository set) until 5 minutes before
+  its end, then makes a new one. A failure raises ``GitHubError``: the
+  pusher keeps it as the push error and tries again with backoff.
 - ``secret_values`` gives the private key, each line of its body and each
   token that the component made in the last two hours. They join
   ``inspect_secrets``, so the redaction removes them from each response,
   transcript and brain file.
+
+- One lock (``_write``) covers each write of the credentials (``created``,
+  ``installed``) and ``disconnect``. Each write and each disconnect
+  increments ``_epoch``. A flow step reads the epoch before its GitHub
+  call. After the call, it stores nothing when the epoch changed (code
+  ``connection_changed``), so a disconnect during the call stays in
+  effect.
 
 ``api.py`` holds the routes. ``docs/api.md`` describes them.
 """
@@ -22,11 +31,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from hagent_app.github.client import GitHubApi, GitHubError, extra_permissions
+from hagent_app.github.client import (
+    GitHubApi,
+    GitHubError,
+    extra_permissions,
+    valid_code,
+)
 from hagent_app.github.flow import (
     FlowError,
     FlowStates,
@@ -39,7 +54,7 @@ from hagent_app.github.flow import (
 )
 from hagent_app.github.jwt import PrivateKeyError, app_jwt
 from hagent_app.github.store import CredentialStore, GitHubCredentials
-from hagent_app.repos.remote import TOKEN_USER, PushSecret
+from hagent_app.repos.remote import TOKEN_USER, PushSecret, RemoteConfig
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -52,6 +67,20 @@ TOKEN_MARGIN = timedelta(minutes=5)
 # The redaction keeps each token this long after it was made.
 TOKEN_MEMORY = timedelta(hours=2)
 MAX_TOKENS = 50
+# The repository name of a GitHub remote (the rule of the field ``remote``,
+# ``agents/definition.py``).
+_GITHUB_REPO = re.compile(
+    r"https://github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/"
+    r"(?P<repo>[A-Za-z0-9._-]{1,100}?)(?:\.git)?"
+)
+
+
+def repository_name(url: str) -> str | None:
+    """The repository name of the GitHub remote ``url``, or ``None``."""
+    match = _GITHUB_REPO.fullmatch(url)
+    if match is None or match["repo"] in {".", ".."}:
+        return None
+    return match["repo"]
 
 
 def _now() -> datetime:
@@ -80,9 +109,15 @@ class GitHubComponent:
         self._store: CredentialStore | None = None
         # The stored credentials, read at start and kept after each write.
         self._creds: GitHubCredentials | None = None
-        self._token: tuple[str, datetime] | None = None
+        # The cached tokens, by the repository names of their narrowing (an
+        # empty tuple: each repository of the installation).
+        self._tokens: dict[tuple[str, ...], tuple[str, datetime]] = {}
         self._made: list[tuple[str, datetime]] = []
         self._mint = asyncio.Lock()
+        self._write = asyncio.Lock()
+        self._epoch = 0
+        # The remote of an agent (the app binds the repos component).
+        self.remote: Callable[[str], RemoteConfig | None] = lambda _id: None
         # Called after each change of the connection (the change event).
         self.on_change: Callable[[], None] | None = None
 
@@ -96,7 +131,7 @@ class GitHubComponent:
 
     async def stop(self) -> None:
         self.states.clear()
-        self._token = None
+        self._tokens.clear()
 
     @property
     def store(self) -> CredentialStore:
@@ -111,7 +146,7 @@ class GitHubComponent:
         self._creds = store.load()
 
     def _changed(self) -> None:
-        self._token = None
+        self._tokens.clear()
         if self.on_change is not None:
             self.on_change()
 
@@ -169,15 +204,23 @@ class GitHubComponent:
         if not isinstance(code, str):
             msg = "code must be a text"
             raise FlowError("invalid_code", msg)
+        if not valid_code(code):
+            msg = "the code from GitHub is not valid"
+            raise FlowError("bad_code", msg)
         if self.credentials() is not None:
             msg = "GitHub is connected: disconnect first"
             raise FlowError("already_connected", msg)
+        epoch = self._epoch
         app = await self.api.convert(code)
         creds = GitHubCredentials(
             app.app_id, app.slug, app.client_id, app.owner, app.pem
         )
-        await asyncio.to_thread(self.store.save, creds)
-        self._creds = creds
+        async with self._write:
+            if self._epoch != epoch or self._creds is not None:
+                raise _changed_error()
+            await asyncio.to_thread(self.store.save, creds)
+            self._creds = creds
+            self._epoch += 1
         _LOG.info("connected the GitHub App %s", app.slug)
         self._changed()
         return {"install_url": install_url(app.slug, self.states.new("install"))}
@@ -194,13 +237,14 @@ class GitHubComponent:
     async def installed(self, installation_id: object, state: object) -> None:
         """The return of the install step: check the installation at
         GitHub and store its ID. A wrong, used or expired state, or an
-        installation of another App, stores nothing."""
+        installation of another App, stores nothing. The open install
+        state is used up only when the check succeeds."""
         if state is not None and not isinstance(state, str):
             msg = "state must be a text"
             raise FlowError("bad_state", msg)
-        if not self.states.take("install", state):
-            msg = "the state of the GitHub install return is wrong, used or expired"
-            raise FlowError("bad_state", msg)
+        key = self.states.find("install", state)
+        if key is None:
+            raise _bad_install_state()
         if isinstance(installation_id, str) and installation_id.isdigit():
             installation_id = int(installation_id)
         if (
@@ -214,6 +258,7 @@ class GitHubComponent:
         if creds is None:
             msg = "GitHub is not connected"
             raise FlowError("not_connected", msg)
+        epoch = self._epoch
         found = await self.api.installation(self._jwt(creds), installation_id)
         if found.app_id != creds.app_id:
             msg = "the installation belongs to another GitHub App"
@@ -222,18 +267,26 @@ class GitHubComponent:
         if extra:
             msg = f"the installation has more permissions than it needs: {extra}"
             raise FlowError("github_permissions", msg)
-        creds = creds.but(installation_id=installation_id)
-        await asyncio.to_thread(self.store.save, creds)
-        self._creds = creds
+        async with self._write:
+            if self._epoch != epoch or self._creds is not creds:
+                raise _changed_error()
+            if not self.states.use("install", key):
+                raise _bad_install_state()
+            creds = creds.but(installation_id=installation_id)
+            await asyncio.to_thread(self.store.save, creds)
+            self._creds = creds
+            self._epoch += 1
         _LOG.info("installed the GitHub App %s", creds.slug)
         self._changed()
 
     async def disconnect(self) -> bool:
         """Remove the stored credentials. The App stays on GitHub: the
         operator deletes it there."""
-        removed = await asyncio.to_thread(self.store.remove)
-        self._creds = None
-        self.states.clear()
+        async with self._write:
+            removed = await asyncio.to_thread(self.store.remove)
+            self._creds = None
+            self._epoch += 1
+            self.states.clear()
         if removed:
             _LOG.info("removed the GitHub App credentials")
             self._changed()
@@ -247,35 +300,58 @@ class GitHubComponent:
         except PrivateKeyError as err:
             raise GitHubError("bad_key", str(err)) from None
 
-    async def token(self) -> str:
-        """A valid installation token. Raise ``GitHubError``."""
+    async def token(self, repositories: tuple[str, ...] = ()) -> str:
+        """A valid installation token with ``contents: write``, for
+        ``repositories`` (none: each repository of the installation).
+        Raise ``GitHubError``."""
         async with self._mint:
             now = self._clock()
-            if self._token is not None and now < self._token[1] - TOKEN_MARGIN:
-                return self._token[0]
+            cached = self._tokens.get(repositories)
+            if cached is not None and now < cached[1] - TOKEN_MARGIN:
+                return cached[0]
             creds = self.credentials()
             if creds is None or creds.installation_id is None:
                 msg = "GitHub is not connected or the App is not installed"
                 raise NotConnectedError("not_connected", msg)
-            made = await self.api.access_token(self._jwt(creds), creds.installation_id)
-            self._token = (made.token, made.expires_at)
+            made = await self.api.access_token(
+                self._jwt(creds), creds.installation_id, repositories
+            )
             self._made = [(t, at) for t, at in self._made if now - at < TOKEN_MEMORY]
             self._made = [*self._made[-(MAX_TOKENS - 1) :], (made.token, now)]
+            if self._creds is not creds:
+                # A disconnect or a new installation during the call.
+                msg = "the GitHub connection changed during the token call"
+                raise GitHubError("connection_changed", msg)
+            self._tokens[repositories] = (made.token, made.expires_at)
             return made.token
 
-    async def push_secret(self, _agent_id: str) -> PushSecret | None:
+    async def push_secret(self, agent_id: str) -> PushSecret | None:
         """The push secret of an agent: ``None`` with no installation (the
-        pusher then records ``no_push_secret``), else a token."""
+        pusher then records ``no_push_secret``), else a token. The token
+        covers only the repository of the remote of the agent, when the
+        remote names one."""
         creds = self.credentials()
         if creds is None or creds.installation_id is None:
             return None
-        return PushSecret("token", await self.token(), TOKEN_USER)
+        remote = self.remote(agent_id)
+        name = None if remote is None else repository_name(remote.url)
+        token = await self.token(() if name is None else (name,))
+        return PushSecret("token", token, TOKEN_USER)
 
     def secret_values(self) -> list[str]:
         """The key, its lines and the recent tokens, for the redaction."""
         creds = self.credentials()
         values = [] if creds is None else creds.secret_values()
         values += [token for token, _at in self._made]
-        if self._token is not None:
-            values.append(self._token[0])
+        values += [token for token, _end in self._tokens.values()]
         return values
+
+
+def _changed_error() -> FlowError:
+    msg = "the GitHub connection changed during the step: start again"
+    return FlowError("connection_changed", msg)
+
+
+def _bad_install_state() -> FlowError:
+    msg = "the state of the GitHub install return is wrong, used or expired"
+    return FlowError("bad_state", msg)

@@ -22,6 +22,7 @@ _BASE = "/api/github"
 _STATUS = {
     "already_connected": 409,
     "not_connected": 409,
+    "connection_changed": 409,
     "origin_required": 403,
     "foreign_return_url": 403,
 }

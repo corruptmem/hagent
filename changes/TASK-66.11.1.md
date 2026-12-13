@@ -1,3 +1,3 @@
 - Connect hagent to GitHub in Settings › GitHub: the app makes a private GitHub App with the manifest flow (one permission, repository contents; no webhook), and you install it on the repositories of your agents. The app keeps the key in its data folder and never shows it (TASK-66.11.1).
-- Set the GitHub repository of a code agent in its definition view. The app pushes `main` and the run history there after each commit, with a one-hour installation token. Only you change the remote; the agent cannot (TASK-66.11.1).
-- The push no longer goes to a remote whose public check gave no result: it waits and checks again (TASK-66.11.1).
+- Set the GitHub repository of a code agent in its definition view. The app pushes `main` and the run history there after each commit, with a one-hour installation token that has only the contents permission and covers only that repository. Only you change the remote; the agent cannot (TASK-66.11.1).
+- The push no longer goes to a remote whose public check gave no result: it waits and checks again. Only an HTTP 401 answer counts as private; a 403 or a 404 gives no result (TASK-66.11.1).

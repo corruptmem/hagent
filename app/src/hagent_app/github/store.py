@@ -73,6 +73,20 @@ def _parse(data: object) -> GitHubCredentials | None:
     return GitHubCredentials(app_id, slug, client_id, owner, pem, installation)
 
 
+def _sync_folder(folder: Path) -> None:
+    """Write the rename to disk (best effort: some file systems refuse an
+    fsync of a folder)."""
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        with contextlib.suppress(OSError):
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 class CredentialStore:
     """The credentials file in ``data_dir``."""
 
@@ -109,7 +123,12 @@ class CredentialStore:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as out:
                 json.dump(data, out, sort_keys=True)
+                # On disk before the rename: a power cut must not leave an
+                # empty file in place of the key.
+                out.flush()
+                os.fsync(out.fileno())
             temp.replace(self.path)
+            _sync_folder(self.path.parent)
         except BaseException:
             with contextlib.suppress(OSError):
                 temp.unlink()

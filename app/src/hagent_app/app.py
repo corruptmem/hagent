@@ -266,6 +266,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     github.on_change = partial(http.events.publish, "github", "updated", "github")
     http.add_routes(github.routes())
     repos.push_secret = github.push_secret
+    # The token of a push covers only the repository of the remote (L4).
+    github.remote = repos.remote
     tools = ToolsComponent(http.events)
     # Managed outputs (task-64): the kind output of the self tools, the
     # values of output.set and rule writes, and the user routes.

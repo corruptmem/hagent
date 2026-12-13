@@ -11,8 +11,14 @@ Three calls (docs.github.com, REST API version ``2022-11-28``):
   installation for the authenticated app"): ``app_id`` and
   ``permissions`` of the installation.
 - ``POST /app/installations/{installation_id}/access_tokens`` with a JWT
-  ("Create an installation access token for an app"): ``token`` and
-  ``expires_at`` (one hour).
+  ("Create an installation access token for an app",
+  https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app):
+  ``token``, ``expires_at`` (one hour) and ``permissions``. The body
+  narrows the token: ``permissions`` gives ``contents: write`` only, and
+  ``repositories`` gives the repository names, when the caller knows
+  them. "The installation access token cannot be granted permissions that
+  the app was not granted." The app also checks the ``permissions`` of the
+  answer and refuses a token with any other permission.
 
 Rules:
 
@@ -31,6 +37,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -118,6 +125,12 @@ def extra_permissions(permissions: object) -> list[str]:
     )
 
 
+def valid_code(code: str) -> bool:
+    """True when ``code`` can be the code of the manifest flow (it goes
+    into a URL path)."""
+    return _CODE.fullmatch(code) is not None
+
+
 class GitHubApi:
     """The GitHub REST calls. ``transport`` replaces the network in
     tests."""
@@ -144,13 +157,19 @@ class GitHubApi:
         )
 
     async def _call(
-        self, name: str, method: str, path: str, *, jwt: str | None = None
+        self,
+        name: str,
+        method: str,
+        path: str,
+        *,
+        jwt: str | None = None,
+        body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         headers = {} if jwt is None else {"Authorization": f"Bearer {jwt}"}
         try:
             async with self._client() as client:
                 response = await client.request(
-                    method, self._base + path, headers=headers
+                    method, self._base + path, headers=headers, json=body
                 )
         except httpx2.HTTPError as err:
             msg = f"{name}: GitHub cannot be reached ({type(err).__name__})"
@@ -169,7 +188,7 @@ class GitHubApi:
 
     async def convert(self, code: str) -> Conversion:
         """Exchange the code of the manifest flow for the App."""
-        if not _CODE.fullmatch(code):
+        if not valid_code(code):
             msg = "the code from GitHub is not valid"
             raise GitHubError("bad_code", msg)
         data = await self._call(
@@ -213,19 +232,36 @@ class GitHubApi:
             raise GitHubError("github_bad_answer", msg)
         return Installation(app_id, {str(k): str(v) for k, v in permissions.items()})
 
-    async def access_token(self, jwt: str, installation_id: int) -> AccessToken:
-        """A new installation token."""
+    async def access_token(
+        self, jwt: str, installation_id: int, repositories: Sequence[str] = ()
+    ) -> AccessToken:
+        """A new installation token with ``contents: write`` only, for
+        ``repositories`` (names in the installation account) or, with no
+        name, for each repository of the installation. Raise
+        ``GitHubError`` when the answer gives the token another
+        permission."""
+        body: dict[str, Any] = {"permissions": dict(MANIFEST_PERMISSIONS)}
+        if repositories:
+            body["repositories"] = list(repositories)
         data = await self._call(
             "the installation token",
             "POST",
             f"/app/installations/{int(installation_id)}/access_tokens",
             jwt=jwt,
+            body=body,
         )
         token, expires = data.get("token"), data.get("expires_at")
         end = _aware_time(expires)
         if not isinstance(token, str) or not token or end is None:
             msg = "the installation token: the answer has no token or end"
             raise GitHubError("github_bad_answer", msg)
+        extra = extra_permissions(data.get("permissions"))
+        if extra:
+            msg = (
+                "the installation token has more permissions than it needs: "
+                f"{', '.join(extra)}"
+            )
+            raise GitHubError("github_permissions", msg)
         return AccessToken(token, end)
 
 

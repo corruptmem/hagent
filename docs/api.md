@@ -7543,25 +7543,35 @@ Routes:
   - A wrong, used or expired state gives 400 `bad_state`, with no call to
     GitHub and no stored change. A state lives for one hour and works one
     time, also when the step then fails.
+  - 400 `invalid_code`: `code` is not a text. 400 `bad_code`: the code has
+    characters other than letters, digits, `_` and `-`. The app sends no
+    call to GitHub for these two errors.
   - A failed exchange stores nothing: 502 `github_unreachable`,
     `github_refused`, `github_bad_answer` or `github_permissions` (the App
-    has a permission other than contents and metadata). 400 `bad_code`: the
-    code has characters other than letters, digits, `_` and `-`.
+    has a permission other than contents and metadata).
+  - 409 `connection_changed`: a disconnect, or another return of the
+    manifest flow, stored or removed the credentials during the exchange.
+    The app stores nothing. The operator starts again.
 - `POST api/github/install` starts a new install step (for example after
   the operator removed the installation on GitHub). The response is
   `{"install_url": "<URL>"}`. Error: 409 `not_connected`.
 - `POST api/github/installed` with `{"installation_id": "<number>",
   "state": "<state>" | null}` takes the return of the install step (the
   setup URL of the App). GitHub does not document that the install page
-  passes `state` on to the setup URL. So a missing state uses up the newest
+  passes `state` on to the setup URL. So a missing state takes the newest
   open install step, and a given state must match. Then the app reads
   `GET https://api.github.com/app/installations/{installation_id}` with a
   JWT of the App: the installation must belong to the App (`app_id`) and
-  have no other permission. The response is the connection state.
+  have no other permission. Only a successful check uses up the install
+  step. A failed check leaves it open, so a forged `installation_id` does
+  not end the step of the operator. The response is the connection state.
   - Errors: 400 `bad_state`, 400 `invalid_installation` (not a positive
     number), 400 `foreign_installation`, 400 `github_permissions`, 409
-    `not_connected`, 502 for a failed call to GitHub. Each error stores
-    nothing.
+    `not_connected`, 409 `connection_changed` (a disconnect or another
+    install return during the check), 502 `bad_key` (the stored private
+    key cannot sign the JWT), 502 for a failed call to GitHub
+    (`github_unreachable`, `github_refused`, `github_bad_answer`). Each
+    error stores nothing.
 - `DELETE api/github` removes the stored credentials and ends each open
   step. The App stays on GitHub: the operator deletes it there. The
   response is the connection state.
