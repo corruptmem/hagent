@@ -5393,10 +5393,29 @@ switch. The routes are in `docs/api.md`, "Subscriptions of a machine agent".
 #### Outputs
 
 The /outputs panel shows one card for each managed device of the agent, with
-its entities. The managed outputs with no device follow, then the HA entities
-of the definition field `outputs`. Each row has the name, the entity ID, the
-state and its time. A press on a managed output opens its write history. The
-state of an entity of `outputs` comes from the HA catalogue.
+its entities. The card "Entities without a device" follows: the managed
+outputs with no device, then the HA entities of the definition field
+`outputs`. The card "Entities the agent changed" comes last (TASK-245). Each
+card is collapsed at first. Its header shows the name and the count of
+entities. Each row has the name, the entity ID, the state and its time. The
+state of an entity that the agent does not own comes from the HA catalogue.
+
+A press on a row opens its history directly below the row. A second press
+or Close closes it. One row is open at a time.
+
+- A managed output with a numeric value shows a chart. Each point links to
+  the invocation that wrote it. Another managed output shows a timeline of
+  its last 10 changes. The panel does not show the full list of writes.
+- An entity of `outputs` and a row of "Entities the agent changed" show
+  the calls of the agent to it, 10 for each page: the service, a short
+  text of the data, the time, the result and the HA context ID.
+
+"Entities the agent changed" lists the targets of the HA service calls and
+admin changes of the agent in the last 7 days
+(`GET api/agents/{id}/outputs/changed`). A call of a repository in testing
+mode (section 20.6) reaches no HA entity. The app reads it from the testing
+output and marks it "would change". The code-agent Outputs tab shows the
+same card.
 
 ### 18.15 Build notes of TASK-210.42 (undo of a decision)
 

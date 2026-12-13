@@ -691,6 +691,14 @@ describe("/outputs (TASK-210.28)", () => {
       await panel.findByRole("region", { name: "Presence" }),
     );
     expect(presence.getByText("Device · Hall · 2 entities")).toBeVisible();
+    // TASK-245: each section is collapsed at first.
+    expect(presence.getByText("sensor.watch_people")).not.toBeVisible();
+    for (const name of ["Presence", "Boiler", "Entities without a device"])
+      await userEvent.click(
+        within(panel.getByRole("region", { name })).getByText(name, {
+          selector: ".machine-output-section-name",
+        }),
+      );
     expect(
       presence.getAllByRole("button").map((b) => b.getAttribute("aria-label")),
     ).toEqual([
@@ -711,8 +719,14 @@ describe("/outputs (TASK-210.28)", () => {
       "lock.front_door",
     ]);
     expect(await loose.findByText("locked")).toBeVisible();
-    // The regions come before the list with no device.
+    // The devices come first, then the entities with no device, then the
+    // entities that the agent changed (TASK-245).
     const regions = panel.getAllByRole("region").map((r) => r.ariaLabel);
-    expect(regions).toEqual(["Boiler", "Presence"]);
+    expect(regions).toEqual([
+      "Boiler",
+      "Presence",
+      "Entities without a device",
+      "Entities the agent changed",
+    ]);
   });
 });

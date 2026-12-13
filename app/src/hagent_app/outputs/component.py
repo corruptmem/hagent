@@ -9,6 +9,11 @@ management routes:
 - ``GET api/agents/{id}/outputs/{key}/history``: the write history of one
   output, newest first, in pages (``history.py``).
 - ``DELETE api/agents/{id}/outputs/{key}``: the user deletes one output.
+- ``GET api/agents/{id}/outputs/changed``: the HA entities that the agent
+  changed or would change in a window (``changed.py``, TASK-245).
+- ``GET api/agents/{id}/outputs/changed/calls?target=``: the calls of the
+  agent to one target, newest first, in pages. A target can hold ``/``
+  (an admin command type), so it is a query parameter.
 
 Each change publishes the change event ``outputs`` with the agent ID. The
 integration link listens to it and sends the agent snapshot again, with the
@@ -54,7 +59,7 @@ from aiohttp import web
 
 from hagent_app.agents.store import find_agent
 from hagent_app.http.errors import ApiError, json_response
-from hagent_app.outputs import history, store
+from hagent_app.outputs import changed, history, store
 from hagent_app.outputs.overview import LinkState
 from hagent_app.outputs.overview import overview as output_overview
 from hagent_app.outputs.spec import (
@@ -719,6 +724,8 @@ class OutputsComponent:
         """The management routes."""
         return [
             web.get(_BASE, self._list),
+            web.get(f"{_BASE}/changed", self._changed),
+            web.get(f"{_BASE}/changed/calls", self._changed_history),
             web.get(f"{_BASE}/{_KEY}/history", self._history),
             web.delete(f"{_BASE}/{_KEY}", self._delete),
         ]
@@ -799,6 +806,53 @@ class OutputsComponent:
                 "items": [r.public() for r in rows],
                 "next_before": rows[-1].id if more and rows else None,
             }
+        )
+
+    async def _changed(self, request: web.Request) -> web.Response:
+        query = request.query
+        days = _int_param(query.get("days"), "days", minimum=1)
+        limit = _int_param(query.get("limit"), "limit", minimum=1)
+        offset = _int_param(query.get("offset"), "offset", minimum=0)
+        if days is not None and days > changed.MAX_DAYS:
+            raise ApiError(400, "bad_request", f"days is at most {changed.MAX_DAYS}")
+        size = changed.DEFAULT_PAGE if limit is None else min(limit, changed.MAX_PAGE)
+        try:
+            agent_id = await self._agent(request)
+            body = await self._db().run(
+                lambda c: changed.changed(
+                    c,
+                    agent_id,
+                    now=datetime.now(UTC),
+                    days=days or changed.DEFAULT_DAYS,
+                    limit=size,
+                    offset=offset or 0,
+                )
+            )
+        except StoreError as err:
+            raise ApiError(503, err.code, err.message) from err
+        return json_response(body)
+
+    async def _changed_history(self, request: web.Request) -> web.Response:
+        query = request.query
+        target = query.get("target", "")
+        if not 0 < len(target) <= changed.MAX_TARGET:
+            raise ApiError(400, "bad_request", "target is 1 to 255 characters")
+        before = _int_param(query.get("before"), "before", minimum=1)
+        limit = _int_param(query.get("limit"), "limit", minimum=1)
+        source = query.get("source", "audit")
+        if source not in changed.SOURCES:
+            raise ApiError(400, "bad_request", "source is audit or testing")
+        size = changed.DEFAULT_PAGE if limit is None else min(limit, changed.MAX_PAGE)
+        read = changed.audit_history if source == "audit" else changed.record_history
+        try:
+            agent_id = await self._agent(request)
+            calls, next_before = await self._db().run(
+                lambda c: read(c, agent_id, target, before=before, limit=size)
+            )
+        except StoreError as err:
+            raise ApiError(503, err.code, err.message) from err
+        return json_response(
+            {"items": [c.public() for c in calls], "next_before": next_before}
         )
 
     async def _delete(self, request: web.Request) -> web.Response:

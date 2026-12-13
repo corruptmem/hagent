@@ -25,6 +25,7 @@ import {
   valueText,
 } from "./format";
 import { Attributes } from "./Attributes";
+import { ChangedEntities } from "./ChangedEntities";
 import { OtherActions } from "./OtherActions";
 import { OutputHistory } from "./OutputHistory";
 import "./outputs.css";
@@ -126,6 +127,7 @@ export function Outputs({
         />
       ) : null}
       <OtherActions agentId={agentId} />
+      <ChangedEntities agentId={agentId} />
     </section>
   );
 }
