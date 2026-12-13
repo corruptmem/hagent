@@ -13,6 +13,8 @@
  *   row, `layout.epoch` for an epoch marker and `layout.pending` for a
  *   message on its way. A test can change these
  *   values to make the measured size differ from the estimate.
+ * - The chat of a machine agent (`.machine-chat-list`) is not virtual. Its
+ *   content height is `layout.machine`, 0 unless a test sets it.
  * - `scrollTop` and `scrollTo` keep a value from 0 to the maximum, and
  *   `scrollTo` sends a `scroll` event, as a browser does.
  */
@@ -25,6 +27,8 @@ export const LAYOUT = {
   pending: 120,
   /** A day line (task-56). 0 keeps the height sums of the tests simple. */
   day: 0,
+  /** The content height of the machine chat list (TASK-249). */
+  machine: 0,
 };
 export const layout = { ...LAYOUT };
 
@@ -40,7 +44,8 @@ function isRow(el: Element): boolean {
 
 function contentHeight(el: Element): number {
   const list = el.querySelector<HTMLElement>(".chat-list");
-  return list ? Number.parseFloat(list.style.height) || 0 : 0;
+  if (list) return Number.parseFloat(list.style.height) || 0;
+  return el.querySelector(".machine-chat-list") ? layout.machine : 0;
 }
 
 function maxTop(el: Element): number {

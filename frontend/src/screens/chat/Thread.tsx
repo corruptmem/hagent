@@ -28,9 +28,8 @@ import { dayLabel, localDay } from "../inspect/format";
 import { ChatComposer } from "./ChatComposer";
 import type { SlashCommand } from "./views";
 import { OPEN, STATUS, entryKey } from "./entryInfo";
+import { END_SLACK } from "./scroll";
 
-/** The view counts as "at the bottom" within this distance (px). */
-export const END_SLACK = 48;
 /** Older entries load when the view is this close to the top (px). */
 export const LOAD_AT = 240;
 /** The height of the row above the oldest entry (px). */

@@ -12,6 +12,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,6 +22,7 @@ import {
 import {
   machineChatApi,
   machineChatKeys,
+  type MachineEntry,
   type MachineFile,
   type OptionValues,
 } from "../../api/machineChat";
@@ -29,7 +31,9 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { MarkdownCommands } from "../../components/markdownCommands";
 import { EmptyState, Loading, useMediaQuery } from "../../components/ui";
 import { useFillHeight } from "../../components/ui/useFillHeight";
+import { NOTES } from "../../help";
 import { ChatComposer } from "../../screens/chat/ChatComposer";
+import { END_SLACK } from "../../screens/chat/scroll";
 import { SIDE_PANEL_QUERY } from "../../screens/chat/views";
 import { useAgentHarness } from "../descriptors";
 import type { ChatViewProps } from "../registry";
@@ -221,12 +225,37 @@ function Conversation({
     : "";
   const activity = activityOf(entries);
 
-  // Keep the view at the bottom when a new entry or more draft text
-  // comes.
-  useEffect(() => {
+  // The view follows a new entry or more draft text only while it is at
+  // the bottom. The ref holds the value for the effect, the state for the
+  // jump button.
+  const [atEnd, setAtEnd] = useState(true);
+  const atEndRef = useRef(true);
+  const toEnd = () => {
+    atEndRef.current = true;
+    setAtEnd(true);
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
+  };
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && atEndRef.current) el.scrollTop = el.scrollHeight;
   }, [newestKey, activity]);
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const end = el.scrollHeight - el.scrollTop - el.clientHeight <= END_SLACK;
+    atEndRef.current = end;
+    setAtEnd(end);
+  };
+
+  // The messages below the newest entry that the operator saw at the
+  // bottom. Older pages arrive above it, so they do not count.
+  const lastKey = newest ? entryKey(newest) : "";
+  const [seenKey, setSeenKey] = useState(lastKey);
+  if (atEnd && seenKey !== lastKey) setSeenKey(lastKey);
+  const unseen = atEnd ? 0 : unseenMessages(entries, seenKey);
+  const unseenText =
+    unseen === 1 ? "1 new message" : unseen > 1 ? `${unseen} new messages` : "";
 
   const missing = useShowMessage(scrollRef, pages, target, onTarget);
 
@@ -269,6 +298,8 @@ function Conversation({
       agentLoading
     )
       return;
+    // A send always goes to the bottom, and its message stays there.
+    toEnd();
     send.mutate(text);
   };
 
@@ -290,7 +321,7 @@ function Conversation({
       {pages.data && entries.length === 0 ? (
         <EmptyState>Write a message to start.</EmptyState>
       ) : null}
-      <div className="chat-scroll" ref={scrollRef}>
+      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         <div
           className="machine-chat-list"
           role="list"
@@ -327,6 +358,24 @@ function Conversation({
           ) : null}
         </div>
       </div>
+      <div className="chat-jump-wrap">
+        {atEnd ? null : (
+          <button
+            type="button"
+            className="chat-jump"
+            title={NOTES.chatJump}
+            onClick={() => {
+              toEnd();
+              boxRef.current?.focus({ preventScroll: true });
+            }}
+          >
+            {unseenText || "Jump to latest"}
+          </button>
+        )}
+      </div>
+      <p className="visually-hidden" role="status">
+        {unseenText}
+      </p>
       <ChatComposer
         boxRef={boxRef}
         text={text}
@@ -368,4 +417,15 @@ function Conversation({
       />
     </section>
   );
+}
+
+/**
+ * The number of messages after the entry `seenKey`. A step, a request and a
+ * wake line do not count, and more draft text is not a new message.
+ */
+function unseenMessages(entries: MachineEntry[], seenKey: string): number {
+  const seen = entries.findIndex((entry) => entryKey(entry) === seenKey);
+  if (seen < 0) return 0;
+  return entries.slice(seen + 1).filter((entry) => entry.type === "message")
+    .length;
 }
