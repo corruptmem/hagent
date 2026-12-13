@@ -1,9 +1,11 @@
 ---
 id: TASK-245
 title: /outputs shows the HA entities that the agent changed
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-13 20:17'
+updated_date: '2026-12-13 20:34'
 labels:
   - machine
   - frontend
@@ -27,3 +29,29 @@ The /outputs panel shows the managed outputs of the agent and the entities of th
 - [ ] #4 The section shows only the calls of this agent, and a test proves that another agent's calls never appear
 - [ ] #5 The route is documented in docs/api.md; frontend and backend tests cover the section
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Back end: new module outputs/changed.py. It reads the tool_audit rows of one agent: allowed calls of ha.call_service and ha.admin_change, level not read, code_read 0. It groups the rows by target (entity ID, or the target as given). It marks a dry_run row as would_change.
+2. Parse the testing output of the runner from output_writes. Detect a record output by attribute shape (domain, service, seq). Skip other values and count them.
+3. Routes: GET api/agents/{id}/outputs/changed (days, limit, offset, truncated flag) and GET api/agents/{id}/outputs/changed/{target}/history (kind changed or would_change, before, limit).
+4. Migration: a partial index on tool_audit for the change rows of an agent.
+5. Front end: shared ChangedEntities section with inline history. Mount it in the machine /outputs panel and in the code-agent Outputs screen. Current state and name come from the HA catalogue in the front end.
+6. Operator scope (lead message 2026-12-13): the machine /outputs panel collapses each device section, the entities without a device and the changed entities by default. A press on an entity opens its history inline below the row. The inline history shows a graph for numeric values, else a timeline of the last 10 changes.
+7. Docs: docs/api.md, design note of the outputs panel, changes/TASK-245.md. Tests for isolation, grouping, window, paging, parser and the front end.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Build 2026-12-13 (branch outputs-writes):
+- Back end: outputs/changed.py reads the change rows of one agent: permitted ha.call_service and ha.admin_change calls that are not reads (the HaActions rule). output.set is not in the list. A dry_run row counts only when code_shadow_writes holds its audit ID; it shows as would change. A test dry run does not count. A pending row shows as pending.
+- Targets: the scope check already writes resolved entity IDs into the target, so the list groups by them. The admin path keeps the target as given (area:, device:, floor:, label:). No target: the data entity_id, else service:<domain>.<service>. An admin command without entity_id: command:<type>.
+- Testing switch: the app does not know the output prefix or testing_output. It finds a record output by the attributes of its newest write (domain, service, seq). The parser takes a cut target from the state and counts unknown shapes in skipped.
+- Routes: GET api/agents/{id}/outputs/changed (days 1-90, default 7; limit; offset; truncated past 20000 rows) and .../changed/{target}/history (source audit or testing, before, limit). The two sources page by their own row IDs. The routes return no state; the UI joins the HA catalogue.
+- Migration 20261213202306_tool_audit_ha_change: a partial index of the change rows. A test checks that the list query uses it.
+- outputs/changed.py names the change tools and the read services literally, because an import of the tools or inspection package from outputs makes an import cycle. Tests check both sets against HA_ACTION_TOOLS and READ_ALLOWLIST.
+- Front end: ChangedEntities card, shared by the machine /outputs panel and the code-agent Outputs tab. Operator scope from the lead: each card of the machine panel is collapsed at first (native details and summary); a press opens the history inline below the row; one row open at a time; a numeric output shows the chart only, another output the last 10 changes.
+- Not done: the code-agent Outputs tab keeps its own layout and history panel; only the card is added there. record_history can miss a match when two record outputs exist and the first fills the page (rare: one record output for each repository).
+<!-- SECTION:NOTES:END -->

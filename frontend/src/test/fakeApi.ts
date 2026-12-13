@@ -306,6 +306,20 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: { pins: [] } };
       case `GET /api/agents/${AGENT_ID}/pins?state=open`:
         return { status: 200, body: { agent_id: AGENT_ID, pins: [] } };
+      // No entity that the agent changed (TASK-245).
+      case `GET /api/agents/${AGENT_ID}/outputs/changed?limit=500`:
+        return {
+          status: 200,
+          body: {
+            items: [],
+            total: 0,
+            next_offset: null,
+            since: "2026-12-06T10:00:00+00:00",
+            days: 7,
+            truncated: false,
+            skipped: 0,
+          },
+        };
       default:
         return {
           status: 404,

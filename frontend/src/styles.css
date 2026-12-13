@@ -8892,20 +8892,36 @@ button.machine-permission-add {
   margin-top: 4px;
 }
 
-/* /outputs: a card for each device, then the entities with no device. */
-.machine-output-device {
+/* /outputs: a collapsed card for each device, for the entities with no
+   device and for the entities that the agent changed (TASK-245). */
+.machine-output-section {
   margin-bottom: 8px;
-  padding: 12px 14px 4px;
   border: 1px solid var(--hg-color-border);
   border-radius: var(--hg-radius-card);
   background: var(--hg-color-surface);
 }
 
-.machine-output-device > header {
+.machine-output-section > details {
+  padding: 0 14px;
+}
+
+.machine-output-section > details > summary {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 44px;
+  padding: 8px 0;
+  cursor: pointer;
+}
+
+.machine-output-section > details[open] > summary {
   margin-bottom: 4px;
+}
+
+.machine-output-section-name {
+  overflow-wrap: anywhere;
+  display: block;
+  font-weight: var(--hg-font-weight-semibold);
 }
 
 .machine-output-device-icon {
@@ -8918,20 +8934,13 @@ button.machine-permission-add {
   color: var(--hg-color-primary-text);
 }
 
-.machine-output-device-name {
-  overflow-wrap: anywhere;
-  display: block;
-  font-weight: var(--hg-font-weight-semibold);
-}
-
 .machine-output-device-sub {
   display: block;
   color: var(--hg-color-text-muted);
   font-size: 11px;
 }
 
-.machine-output-device > ul,
-.machine-output-loose {
+.machine-output-section ul {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -8939,6 +8948,7 @@ button.machine-permission-add {
 
 .machine-output-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 8px 0;
@@ -8946,7 +8956,7 @@ button.machine-permission-add {
   font-size: 13px;
 }
 
-.machine-output-loose > .machine-output-row:first-child {
+.machine-output-section ul > .machine-output-row:first-child {
   border-top: 0;
 }
 
@@ -9003,6 +9013,59 @@ button.machine-output-open {
 .machine-output-time {
   color: var(--hg-color-text-muted);
   font-size: 11px;
+}
+
+/* The inline history of a row (TASK-245): below the row, full width. */
+.inline-history {
+  display: grid;
+  flex-basis: 100%;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 0 4px;
+}
+
+.inline-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.inline-history-title {
+  overflow-wrap: anywhere;
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.inline-timeline {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.inline-timeline > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 12px;
+}
+
+.inline-timeline-time {
+  color: var(--hg-color-text-muted);
+}
+
+.inline-timeline-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.inline-timeline-note {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+  color: var(--hg-color-text-muted);
 }
 
 /* A phone: each control of the panels takes a tap of 44 px. */
