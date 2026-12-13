@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 17:03'
-updated_date: '2026-12-13 18:10'
+updated_date: '2026-12-13 18:11'
 labels:
   - code-first
 dependencies: []
@@ -69,4 +69,6 @@ Review fixes (commit 15b968d9, review-66.11.1-report.md):
 - N1: store.save syncs the temp file before the rename and the folder after it.
 - N3: the flow.py comment no longer states setup_action as fact.
 - Not changed: the UI still posts installation_id with no user action (L3 UI part). L3 makes that harmless.
+
+Operator 2026-12-13: no 'use an existing App' import. The operator deletes the hand-made App and uses Connect GitHub only.
 <!-- SECTION:NOTES:END -->
