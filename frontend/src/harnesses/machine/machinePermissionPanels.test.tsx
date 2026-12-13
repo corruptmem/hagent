@@ -231,6 +231,153 @@ describe("/permissions (TASK-210.28)", () => {
     expect(saves()[1]?.base_version).toBe(3);
   });
 
+  it("adds all entities with Read as one save (TASK-246)", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: { level: "none", scope: EMPTY, services: [] },
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    expect(
+      await panel.findByText("The agent cannot read Home Assistant."),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      panel.getByRole("button", { name: /Add an entity or domain/ }),
+    );
+    await userEvent.click(
+      panel.getByRole("checkbox", { name: "All entities" }),
+    );
+    // The name field goes: all entities need no name.
+    expect(
+      panel.queryByRole("combobox", { name: "Entity ID or domain" }),
+    ).toBeNull();
+    await userEvent.click(panel.getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha).toEqual({
+      level: "read",
+      scope: { ...EMPTY, all: true },
+      services: [],
+    });
+    expect(
+      await panel.findByRole("button", { name: "Remove All entities" }),
+    ).toBeInTheDocument();
+    // The form has no All entities choice now.
+    await userEvent.click(
+      panel.getByRole("button", { name: /Add an entity or domain/ }),
+    );
+    expect(panel.queryByRole("checkbox", { name: "All entities" })).toBeNull();
+  });
+
+  it("adds all entities with Control as one save (TASK-246)", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: {
+            level: "read",
+            scope: { ...EMPTY, entities: ["sun.sun"] },
+            services: [],
+          },
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: /Add an entity or domain/ }),
+    );
+    await userEvent.click(
+      panel.getByRole("checkbox", { name: "All entities" }),
+    );
+    const access = within(panel.getByRole("group", { name: "Access" }));
+    await userEvent.click(access.getByRole("button", { name: "Control" }));
+    await userEvent.click(panel.getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha).toEqual({
+      level: "control",
+      scope: { ...EMPTY, all: true },
+      services: [],
+    });
+  });
+
+  it("asks before it removes all entities or the last target (TASK-246)", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: {
+            level: "control",
+            scope: { ...EMPTY, all: true },
+            services: [],
+          },
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Remove All entities" }),
+    );
+    let ask = await screen.findByRole("dialog", {
+      name: "Remove All entities?",
+    });
+    expect(ask).toHaveTextContent("The agent loses all Home Assistant access");
+    // Cancel saves nothing.
+    await userEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Remove All entities?" }),
+    ).toBeNull();
+    expect(saves()).toEqual([]);
+    await userEvent.click(
+      panel.getByRole("button", { name: "Remove All entities" }),
+    );
+    ask = await screen.findByRole("dialog", { name: "Remove All entities?" });
+    await userEvent.click(within(ask).getByRole("button", { name: "Remove" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha).toEqual({
+      level: "none",
+      scope: EMPTY,
+      services: [],
+    });
+  });
+
+  it("asks before it removes the last entity target (TASK-246)", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: {
+            level: "read",
+            scope: { ...EMPTY, entities: ["sun.sun"] },
+            services: [],
+          },
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Remove sun.sun" }),
+    );
+    const ask = await screen.findByRole("dialog", { name: "Remove sun.sun?" });
+    expect(ask).toHaveTextContent("The agent loses all Home Assistant access");
+    await userEvent.click(within(ask).getByRole("button", { name: "Remove" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha.level).toBe("none");
+  });
+
   it("allows and removes a host", async () => {
     const { saves } = app(machine());
     const panel = await open("permissions", "Permissions");

@@ -8753,6 +8753,17 @@ button.machine-permission-add {
   min-width: 0;
 }
 
+/* "All entities" in place of a typed name (TASK-246). A full line, so the
+   choice stays clear on a phone. */
+.machine-permission-all {
+  display: inline-flex;
+  flex: 1 0 100%;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  font-size: 13px;
+}
+
 .machine-permission-line {
   display: flex;
   flex-wrap: wrap;

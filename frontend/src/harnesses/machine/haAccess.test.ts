@@ -9,9 +9,11 @@ import type {
 import { DEFAULTS } from "../../test/fakeApi";
 import {
   AccessError,
+  addAll,
   addTarget,
   haRows,
   registryOf,
+  removalEffect,
   removeTarget,
   setAccess,
   type Access,
@@ -487,6 +489,84 @@ describe("haAccess", () => {
     expect(() => addTarget(def("admin"), "sun.sun", "read")).toThrow(
       AccessError,
     );
+  });
+
+  it("adds all entities with Read or Control (TASK-246)", () => {
+    // From the level none: the inputs had no effect, so they go.
+    const fromNone = addAll(def("none", {}, ["sun.sun"]), "read");
+    expect(fromNone.tools.ha).toEqual({
+      level: "read",
+      scope: { ...EMPTY, all: true },
+      services: [],
+    });
+    expect(fromNone.inputs.entities).toEqual([]);
+    expect(addAll(def("none"), "control").tools.ha.level).toBe("control");
+    // The app refuses all with a list, so the lists go; the inputs stay.
+    const read = addAll(
+      def("read", { entities: ["sun.sun"], domains: ["person"] }, [
+        "zone.home",
+      ]),
+      "read",
+    );
+    expect(read.tools.ha.scope).toEqual({ ...EMPTY, all: true });
+    expect(read.inputs.entities).toEqual(["zone.home"]);
+    const control = addAll(
+      def("read", { entities: ["sun.sun"] }, ["zone.home"]),
+      "control",
+    );
+    expect(control.tools.ha.level).toBe("control");
+    expect(control.tools.ha.scope).toEqual({ ...EMPTY, all: true });
+    // At control, the services limit stays.
+    const limited = addAll(
+      def("control", { entities: ["light.hall"] }, [], ["light.turn_on"]),
+      "control",
+    );
+    expect(limited.tools.ha.services).toEqual(["light.turn_on"]);
+    expect(haRows(limited)[0]).toMatchObject({
+      kind: "all",
+      access: "control",
+    });
+  });
+
+  it("refuses all entities that would take Control or that it has (TASK-246)", () => {
+    const control = def("control", { entities: ["light.hall"] });
+    expect(() => addAll(control, "read")).toThrow(
+      /would end the Control of the other targets/,
+    );
+    expect(() => addAll(def("read", { all: true }), "read")).toThrow(
+      /already has all entities/,
+    );
+    expect(() => addAll(def("admin"), "read")).toThrow(AccessError);
+    // A new level with a services list changes the meaning of the list.
+    expect(() =>
+      addAll(
+        def("read", { entities: ["sun.sun"] }, [], ["weather.get_forecasts"]),
+        "control",
+      ),
+    ).toThrow(AccessError);
+  });
+
+  it("names the effect of a removal that cuts the HA access (TASK-246)", () => {
+    const all = def("read", { all: true });
+    const row = { kind: "all" as const, name: "" };
+    expect(removalEffect(all, removeTarget(all, row), row)).toMatch(
+      /loses all Home Assistant access.*outputs keep Control/,
+    );
+    const withInputs = def("control", { all: true }, ["sun.sun"], [], {
+      outputs: [],
+    });
+    const left = removeTarget(withInputs, row);
+    expect(left.tools.ha.level).toBe("read");
+    const text = removalEffect(withInputs, left, row);
+    expect(text).toMatch(/loses the access to all entities/);
+    expect(text).not.toMatch(/outputs/);
+    const last = def("read", { entities: ["sun.sun"] });
+    const sun = { kind: "entities" as const, name: "sun.sun" };
+    expect(removalEffect(last, removeTarget(last, sun), sun)).toMatch(
+      /loses all Home Assistant access/,
+    );
+    const two = def("read", { entities: ["sun.sun", "zone.home"] });
+    expect(removalEffect(two, removeTarget(two, sun), sun)).toBeNull();
   });
 
   it("gives the same object back for a change with no effect", () => {
