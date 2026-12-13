@@ -10,5 +10,6 @@
 - A grant of a harness request no longer raises the level: it controls
   only the granted targets. The undo of a level rise from before this
   change ends with `conflict`.
-- The HA part of the /permissions panel does not work until TASK-248.3
-  moves it to the new form.
+- The /permissions panel of a machine agent shows the HA access in the
+  new form, but its HA edits are off until TASK-248.3. The peer and the
+  network edits still work.
