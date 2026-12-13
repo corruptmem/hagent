@@ -5,10 +5,9 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-09 12:12'
+updated_date: '2026-12-13 17:03'
 labels:
   - code-first
-  - waiting-operator
 dependencies:
   - TASK-66.2
 documentation:
@@ -68,4 +67,6 @@ Fix after review (batch 6): a push that returned early before retry_at scheduled
 AC3 unticked: the second confirmation is an operator action with no path yet (allow_public has no source, open decision 2), and the daily warning is only a log line and changed_at. The design says the app shows a warning; the git size warning (TASK-66.21) uses an HA repair issue for that. Open: show the visibility warning (repair issue or UI).
 
 Batch 6 review (2026-12-09): the push machinery is merged and safe while no source sets a remote or a secret. Fix before a remote or secret source lands: (1) the SSH key file can go into a backup export (keep it out of the export); (2) a failed public-visibility check lets the first push go to a public remote (fail closed). Nits: a retry timer can start after stop(); the push error has no reason; the URL check allows a host that starts with '-'.
+
+Operator decisions 2026-12-13 (design-code-first section 21 updated): GitHub only, HTTPS. Credential: a private GitHub App with one permission (repository contents read and write), no webhook, installed on the agent repositories only; the app mints a one-hour installation token for each push, user name x-access-token. Setup by the App manifest flow (new subtask), so the operator never copies a key. Store: App ID, private key and installation ID in the data folder, mode 0600, write-only (no route returns them), never in a sandbox, machine or repository; key and tokens join inspect_secrets. Remote settings (url, push, allow_public) in the definition and agent.toml [core] with a form control. Host keys: not applicable (HTTPS). Diverged remote: no force, no mirror; show the refused push. AC1 still needs new wording (the code_agents flag is gone).
 <!-- SECTION:NOTES:END -->

@@ -4810,21 +4810,38 @@ pushes yet.
   hourly pass clears these fields. The squash of the brain waits for the
   brain push, up to a hard cap (section 5.3).
 
-Open decisions of the operator:
+Decisions of the operator (2026-12-13):
 
-- **Secret store.** The app has no store for a push secret. The API keys
-  are settings. Where the secret lives, how the operator sets it, and if
-  the app takes a token, a deploy key or both. The store must give its
-  values to the redaction of secret values (`inspect_secrets`).
-- **Remote settings.** The URL, `push` and `allow_public` belong in the
-  definition (section 7.1) and in the `[core]` block of `agent.toml`. A new
-  definition field needs a control in the agent form.
-- **Host keys.** The first push trusts the SSH host key. The operator can
-  want a pinned key instead.
-- **A remote with other commits.** The push has no force. A force push or
-  a mirror mode is a choice of the operator.
-- **User name of a token.** The askpass gives `x-access-token` (GitHub).
-  Another host can need another name.
+- **GitHub only.** The app pushes to GitHub only. The push uses HTTPS. The
+  SSH key path stays in the code but has no source.
+- **Credential: a private GitHub App.** A GitHub App is an integration that
+  GitHub owns, not a user account. The app keeps the App ID, the private
+  key of the App and the installation ID. For each push it makes an
+  installation token (valid for one hour) from the private key. The App
+  has one permission: repository contents, read and write. It has no
+  webhook. The operator installs it on the agent repositories only, not on
+  all repositories.
+- **Setup: the App manifest flow.** The operator does not copy a key. The
+  UI sends the browser to GitHub with a manifest of the App. The operator
+  confirms "Create GitHub App". GitHub sends the browser back to the app
+  with a code (valid for one hour). The app exchanges the code at the
+  GitHub API for the App ID and the private key. Then the UI sends the
+  browser to the install page of the App, and GitHub sends back the
+  installation ID. A random `state` value protects each step. Only the
+  browser follows the redirects, so GitHub does not need to reach the app.
+- **Store.** The app keeps the App credentials in its data folder, mode
+  0600. They are write-only: no route returns them and the UI never shows
+  them. They never enter a sandbox, a machine or an agent repository. The
+  private key and each installation token join the redaction of secret
+  values (`inspect_secrets`).
+- **Remote settings.** The URL, `push` and `allow_public` are fields of the
+  definition (section 7.1) and of the `[core]` block of `agent.toml`, with
+  a control in the agent form.
+- **Host keys.** The push uses HTTPS, so no SSH host key applies.
+- **A remote with other commits.** No force push and no mirror mode. The
+  app shows the refused push. The operator fixes the remote by hand.
+- **User name of a token.** `x-access-token`, the name that GitHub gives
+  for an installation token.
 
 ## 22. Build order
 
