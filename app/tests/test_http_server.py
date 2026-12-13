@@ -211,6 +211,7 @@ async def test_default_components_serve_the_api(
         "diagnostics",
         "backup",
         "settings",
+        "github",
         "providers",
         "ingress_guard",
         "origin_guard",

@@ -1651,6 +1651,8 @@ _SHAPE_EXCLUDED = frozenset(
         "peers",
         # Machine agents only (TASK-210.16): no code agent request reads it.
         "machine",
+        # The push remote (TASK-66.11): the app pushes; no request reads it.
+        "remote",
     }
 )
 
