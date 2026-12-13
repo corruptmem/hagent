@@ -794,3 +794,47 @@ async def test_a_long_target_is_skipped(env: Env, api: TestClient[Any, Any]) -> 
     body = await _list(api, agent)
     assert [i["target"] for i in body["items"]] == ["light.short"]
     assert body["skipped"] == 1
+
+
+async def test_the_record_history_pages_two_record_outputs(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    # Two record outputs with calls of the same target, one after the other.
+    # The first output holds more calls than a page; no call of the second
+    # is lost.
+    agent = await env.agent()
+    await _create_record(env, agent)
+    ctx = ToolContext(agent, invocation_id="inv-setup")
+    spec = {**RECORD, "key": "other_calls", "name": "Other calls"}
+    result = await env.tools.executor().execute(
+        ctx, "self.create", {"kind": "output", "spec": spec}
+    )
+    assert result.ok, (result.error_code, result.error)
+    stamp = datetime.now(UTC).isoformat()
+
+    def run(conn: sqlite3.Connection) -> None:
+        for i in range(12):
+            key = RECORD["key"] if i % 3 else "other_calls"
+            history.record(
+                conn,
+                agent_id=agent.id,
+                writes=[(key, *_value(i))],
+                invocation_id=None,
+                written_at=stamp,
+                shadow=False,
+            )
+
+    await env.h.db.run(run)
+    seen: list[int] = []
+    before: str | None = None
+    while True:
+        params = {"source": "testing", "limit": "2"}
+        if before is not None:
+            params["before"] = before
+        page = await _history(api, agent, "light.a", **params)
+        seen += [w["id"] for w in page["items"]]
+        if page["next_before"] is None:
+            break
+        before = str(page["next_before"])
+    assert len(seen) == 12
+    assert seen == sorted(seen, reverse=True)

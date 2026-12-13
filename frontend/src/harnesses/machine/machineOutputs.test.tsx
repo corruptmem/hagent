@@ -446,7 +446,7 @@ describe("/outputs sections (TASK-245)", () => {
       if (path === `${BASE}/outputs/changed`) {
         lists += 1;
         const offset = search.get("offset");
-        expect(search.get("limit")).toBe("100");
+        expect(search.get("limit")).toBe("500");
         const items =
           offset === "0"
             ? [target({ last_at: "x" })]

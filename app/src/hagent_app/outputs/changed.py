@@ -641,9 +641,9 @@ def record_history(
     below the write ID ``before``; and the ``before`` of the next page."""
     found: list[Call] = []
     for key in record_keys(conn, agent_id):
-        # Known limit: with two record outputs, the first can fill the page,
-        # and the calls of the second above ``next_before`` are not read.
-        # Each repository has one record output.
+        # Each output gives its newest ``limit + 1`` matches below
+        # ``before``. So the newest ``limit`` of all outputs are complete,
+        # and no call above ``next_before`` is lost.
         mine = 0
         for write in _record_writes(conn, agent_id, key, before):
             call = parse_record(write)

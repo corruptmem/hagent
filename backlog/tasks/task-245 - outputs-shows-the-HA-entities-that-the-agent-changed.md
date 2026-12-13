@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:17'
-updated_date: '2026-12-13 21:04'
+updated_date: '2026-12-13 21:11'
 labels:
   - machine
   - frontend
@@ -70,4 +70,8 @@ Review fixes (findings 1-8 of the review report):
 - Targets over 255 characters are left out and count in skipped.
 - The code-agent Outputs tab keeps 'Other HA actions' and the new card. The operator decides later.
 Known limit (finding 9): record_history can miss calls of a second record output above next_before when the first output fills the page. Each repository has one record output, so no change.
+
+Correction to the notes above:
+- The list reads 500 targets for each page, not 100. The UI has no 60 s refresh while open: the list and the histories refetch when a section opens again after 60 s (staleTime).
+- Finding 9 is gone. record_history now reads the newest limit + 1 matches of each record output below before, and then merges them. So no call above next_before is lost. A test pages through two record outputs with interleaved writes.
 <!-- SECTION:NOTES:END -->

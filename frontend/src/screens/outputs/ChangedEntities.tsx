@@ -1,10 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import {
-  CHANGED_STALE_MS,
-  changedQuery,
-  type ChangedTarget,
-} from "../../api/changedEntities";
+import { changedQuery, type ChangedTarget } from "../../api/changedEntities";
 import { haCatalogQuery } from "../../api/machinePermissions";
 import type { CatalogEntity } from "../../api/types";
 import { formatDate } from "../../components/dateTime";
@@ -60,7 +56,6 @@ export function ChangedEntities({
   const list = useInfiniteQuery({
     ...changedQuery(agentId),
     enabled: open,
-    refetchInterval: open ? CHANGED_STALE_MS : false,
   });
   const items = list.data?.pages.flatMap((p) => p.items) ?? [];
   const head = list.data?.pages[0];

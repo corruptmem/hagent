@@ -70,11 +70,12 @@ export interface ChangedHistoryPage {
 
 /** The first page of a history: a short timeline. */
 export const CHANGED_PAGE = 10;
-/** The targets in one page of the list. */
-export const CHANGED_LIST_PAGE = 100;
+/** The targets in one page of the list: the largest page of the app. Each
+ * page reads the full window again, so one page covers the common case. */
+export const CHANGED_LIST_PAGE = 500;
 /** The list and the histories read many audit rows, so they do not follow
- * each invocation. They refresh at most once a minute, and when a section
- * opens again after that time. */
+ * each invocation. They refresh when a section opens again after this
+ * time. */
 export const CHANGED_STALE_MS = 60_000;
 
 function changedPath(agentId: string): string {
