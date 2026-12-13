@@ -9,10 +9,7 @@
   the same, except for some calls on old outputs (design section 8).
 - A grant of a harness request no longer raises the level: it controls
   only the granted targets. The undo of a level rise from before this
-  change ends with `conflict`.
-- The /permissions panel of a machine agent shows the HA access in the
-  new form, but its HA edits are off until TASK-248.3. The peer and the
-  network edits still work.
+  change moves the targets back from control to read.
 - An indirect service that an old control list names exactly (for example
   `homeassistant.turn_on`) now also acts on the former outputs of the
   agent. Remove the name from `services.allow` to stop it.
