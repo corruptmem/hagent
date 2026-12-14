@@ -9314,6 +9314,28 @@ button.machine-bin {
   font-variant-numeric: tabular-nums;
 }
 
+.machine-outside h4 {
+  margin: 16px 0 4px;
+  font-size: 13px;
+}
+
+.machine-outside-groups {
+  overflow-y: auto;
+  max-height: 360px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-outside-groups li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
 .machine-searched {
   margin: 8px 0 0;
   text-align: center;

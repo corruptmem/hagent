@@ -4,6 +4,10 @@
  * chat reload the list; the trace of the open turn loads again only when the
  * row of its turn changes. A turn that the operator picked stays open until
  * they pick another one or close it, also when it leaves the list.
+ *
+ * The calls without a trace show as one row for each hour, "Outside a turn",
+ * between the turns (TASK-252). The ID of such a row starts with
+ * `OUTSIDE_PREFIX`: it is no trace ID.
  */
 import {
   keepPreviousData,
@@ -14,6 +18,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   machineChatApi,
   machineChatKeys,
+  type MachineOutsideHour,
   type MachineTurnRow,
   type TurnFilters,
 } from "../../../api/machineChat";
@@ -27,6 +32,8 @@ import {
   formatCount,
   formatUsd,
 } from "../../../screens/inspect/format";
+import { OutsideHour } from "../OutsideHour";
+import { OUTSIDE_PREFIX, outsideFacts } from "../outsideHours";
 import { TraceTimeline } from "../TraceTimeline";
 import { useMachineNav } from "../nav";
 import type { PanelProps } from "./registry";
@@ -124,26 +131,34 @@ export default function TracePanel({ agentId }: PanelProps) {
   const chosen = picked?.from === trace ? picked : null;
   if (first !== null && !turns.some((t) => t.trace_id === auto)) setAuto(first);
   const selected = chosen ? chosen.id : (trace ?? auto);
-  const inList = turns.find((t) => t.trace_id === selected) ?? null;
+  const hours = hoursShown(
+    list.data?.pages[0]?.outside ?? [],
+    turns,
+    list.hasNextPage,
+    type === "" && q === "",
+  );
+  const openHour = selected?.startsWith(OUTSIDE_PREFIX)
+    ? (hours.find((h) => OUTSIDE_PREFIX + h.hour === selected) ?? null)
+    : null;
+  const traceId = selected?.startsWith(OUTSIDE_PREFIX) ? null : selected;
+  const inList = turns.find((t) => t.trace_id === traceId) ?? null;
   // The open turn can be outside the list: the chat opened it, the filters
   // hide it, or new turns pushed it out.
   const single = useQuery({
-    queryKey: machineChatKeys.turn(agentId, selected ?? ""),
+    queryKey: machineChatKeys.turn(agentId, traceId ?? ""),
     queryFn: ({ signal }) =>
-      machineChatApi.turn(agentId, selected ?? "", signal),
-    enabled: selected !== null && inList === null && !list.isPending,
+      machineChatApi.turn(agentId, traceId ?? "", signal),
+    enabled: traceId !== null && inList === null && !list.isPending,
   });
   const version = versionOf(inList ?? single.data ?? null);
   const detail = useQuery({
-    queryKey: machineTraceKey(agentId, selected ?? ""),
+    queryKey: machineTraceKey(agentId, traceId ?? ""),
     queryFn: async ({ signal }) => ({
       version,
-      trace: await getMachineTrace(agentId, selected ?? "", signal),
+      trace: await getMachineTrace(agentId, traceId ?? "", signal),
     }),
     enabled:
-      selected !== null &&
-      !list.isPending &&
-      (version !== "" || single.isError),
+      traceId !== null && !list.isPending && (version !== "" || single.isError),
     gcTime: 60_000,
   });
   // Load the trace again when its turn has new data, one load at a time. A
@@ -155,16 +170,16 @@ export default function TracePanel({ agentId }: PanelProps) {
       ? detail.data.version !== version
       : false;
   useEffect(() => {
-    const load = `${selected ?? ""} ${version}`;
+    const load = `${traceId ?? ""} ${version}`;
     if (!stale || tried.current === load) return;
     tried.current = load;
     void refetch();
-  }, [stale, selected, version, refetch]);
+  }, [stale, traceId, version, refetch]);
   const hidden =
-    inList === null && selected !== null
+    inList === null && traceId !== null
       ? (single.data ?? detail.data?.trace.turn ?? null)
       : null;
-  const shown = hidden ? [hidden, ...turns] : turns;
+  const shown = merge(hidden ? [hidden, ...turns] : turns, hours);
 
   const marked = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -214,7 +229,10 @@ export default function TracePanel({ agentId }: PanelProps) {
       </div>
       <ErrorMessage error={list.error} />
       {list.isPending ? <Loading /> : null}
-      {list.data && turns.length === 0 && !list.hasNextPage ? (
+      {list.data &&
+      turns.length === 0 &&
+      hours.length === 0 &&
+      !list.hasNextPage ? (
         <EmptyState
           action={
             day === "today" || day === "yesterday" ? (
@@ -234,24 +252,29 @@ export default function TracePanel({ agentId }: PanelProps) {
       ) : null}
       {shown.length > 0 ? (
         <ul className="machine-turns" aria-label="Turns">
-          {shown.map((turn) => (
-            <li key={turn.trace_id}>
-              <button
-                type="button"
-                ref={turn.trace_id === selected ? marked : undefined}
-                aria-current={turn.trace_id === selected ? "true" : undefined}
-                aria-expanded={turn.trace_id === selected}
-                onClick={() => {
-                  setPicked({
-                    from: trace,
-                    id: turn.trace_id === selected ? null : turn.trace_id,
-                  });
-                }}
-              >
-                <TurnRow turn={turn} />
-              </button>
-            </li>
-          ))}
+          {shown.map((entry) => {
+            const id =
+              "hour" in entry ? OUTSIDE_PREFIX + entry.hour : entry.trace_id;
+            return (
+              <li key={id}>
+                <button
+                  type="button"
+                  ref={id === selected ? marked : undefined}
+                  aria-current={id === selected ? "true" : undefined}
+                  aria-expanded={id === selected}
+                  onClick={() => {
+                    setPicked({ from: trace, id: id === selected ? null : id });
+                  }}
+                >
+                  {"hour" in entry ? (
+                    <HourRow hour={entry} />
+                  ) : (
+                    <TurnRow turn={entry} />
+                  )}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
       {last?.searched_to ? (
@@ -272,16 +295,74 @@ export default function TracePanel({ agentId }: PanelProps) {
           <Icon name="down" size={12} />
         </button>
       ) : null}
-      {selected !== null ? (
+      {openHour ? (
+        <OutsideHour key={openHour.hour} agentId={agentId} hour={openHour} />
+      ) : null}
+      {traceId !== null ? (
         <>
           <ErrorMessage error={detail.error} />
           {detail.isLoading ? <Loading /> : null}
           {detail.data ? (
-            <TraceTimeline key={selected} trace={detail.data.trace} />
+            <TraceTimeline key={traceId} trace={detail.data.trace} />
           ) : null}
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The hours outside a turn that the list shows. A search or a type filter
+ * hides them: they have no text and no type. While older turns can come, an
+ * hour older than the last turn waits: else a next page would put turns
+ * above it.
+ */
+function hoursShown(
+  outside: MachineOutsideHour[],
+  turns: MachineTurnRow[],
+  more: boolean,
+  unfiltered: boolean,
+): MachineOutsideHour[] {
+  if (!unfiltered) return [];
+  const oldest = turns.at(-1)?.started_at ?? null;
+  return outside.filter((h) => {
+    if (h.model_calls === 0 && h.ha_calls === 0) return false;
+    if (!more) return true;
+    return oldest !== null && Date.parse(endOf(h)) >= Date.parse(oldest);
+  });
+}
+
+/** The end of an hour: a turn of that hour sorts below it. */
+function endOf(hour: MachineOutsideHour): string {
+  return new Date(Date.parse(hour.hour) + 3_600_000 - 1).toISOString();
+}
+
+/** The turns and the hours, newest first. An hour sorts by its end. */
+function merge(
+  turns: MachineTurnRow[],
+  hours: MachineOutsideHour[],
+): (MachineTurnRow | MachineOutsideHour)[] {
+  const out: (MachineTurnRow | MachineOutsideHour)[] = [];
+  let next = 0;
+  for (const turn of turns) {
+    const at = turn.started_at ? Date.parse(turn.started_at) : -Infinity;
+    for (let hour = hours[next]; hour; hour = hours[next]) {
+      if (Date.parse(endOf(hour)) < at) break;
+      out.push(hour);
+      next += 1;
+    }
+    out.push(turn);
+  }
+  return [...out, ...hours.slice(next)];
+}
+
+function HourRow({ hour }: { hour: MachineOutsideHour }) {
+  return (
+    <>
+      <time dateTime={hour.hour}>{chatTime(hour.hour)}</time>
+      <span className="machine-turn-cause">Outside a turn</span>
+      <span className="machine-turn-facts">{outsideFacts(hour)}</span>
+    </>
   );
 }
 
