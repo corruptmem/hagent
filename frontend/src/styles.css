@@ -2433,6 +2433,29 @@ summary:hover {
   white-space: pre-wrap;
 }
 
+/* TeX maths (TASK-250). Display maths scrolls sideways on a narrow
+   screen; it never makes the page wider. */
+.markdown .md-math-block {
+  margin: 0 0 var(--hg-space-2);
+}
+
+.markdown .md-display {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.markdown .md-math-block .katex-display {
+  margin: 0;
+}
+
+.markdown code.md-math-source.md-display {
+  padding: var(--hg-space-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .markdown blockquote {
   padding-left: var(--hg-space-3);
   border-left: 3px solid var(--hg-color-divider);

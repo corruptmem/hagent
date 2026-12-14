@@ -8,6 +8,8 @@ import {
 } from "react";
 import { FENCE, safeUrl } from "./markdownText";
 import { COMMAND_WORD, MarkdownCommands } from "./markdownCommands";
+import { MathTeX } from "./math/MathTeX";
+import { MAX_TEX } from "./math/limits";
 
 /**
  * The safe Markdown renderer of the UI (task-44): agent replies in the
@@ -15,13 +17,26 @@ import { COMMAND_WORD, MarkdownCommands } from "./markdownCommands";
  *
  * It turns a subset of Markdown into React elements: paragraphs, line
  * breaks, headings, lists, block quotes, code blocks, tables, rules,
- * emphasis, inline code and links. It never writes HTML: React escapes
- * each text, so raw HTML in a reply shows as text. A link opens only an
- * `http:`, `https:` or `mailto:` address. Any other link shows its text
- * only.
+ * emphasis, inline code, links and TeX maths. It writes no HTML from the
+ * text: React escapes each text, so raw HTML in a reply shows as text. A
+ * link opens only an `http:`, `https:` or `mailto:` address. Any other
+ * link shows its text only.
+ *
+ * Maths (TASK-250) is the one exception. `MathTeX` inserts the HTML that
+ * KaTeX makes from the TeX source. That is safe because KaTeX builds the
+ * HTML itself and escapes the text of the TeX, and `renderTex` sets
+ * `trust: false`: no `\href`, no `\url`, no image and no `\html…`
+ * command, so the TeX cannot add a link, a tag or an attribute. Inline
+ * maths is `$…$`, `$$…$$` or `\(…\)` on one line. Block maths is `$$…$$` or
+ * `\[…\]` and can span lines. An inline `$` opens only before a non-space
+ * and closes only after a non-space and not before a digit, so a price
+ * such as "$5 and $10" stays text. `\$` is a dollar sign. Code spans and
+ * code blocks hold no maths, and emphasis never ends inside maths.
  *
  * The input can come from a model or from sandbox code, so each step has
  * a bound: each inline token has a length limit and stays on one line,
+ * a TeX expression longer than `MAX_TEX` and each expression after the
+ * first `MAX_MATHS` show as their source,
  * block quotes and lists nest at most `MAX_DEPTH` levels, and a text
  * longer than `MAX_MARKDOWN` shows as plain text. The parse runs once
  * for each text. A render error shows the text as plain text.
@@ -63,11 +78,48 @@ function Rendered({
       text.length > MAX_MARKDOWN ? (
         <PlainText text={text} />
       ) : (
-        blocks(splitLines(text), "b", 0, softBreaks)
+        parse(text, softBreaks)
       ),
     [text, softBreaks],
   );
   return <div className={className}>{content}</div>;
+}
+
+/**
+ * The number of expressions that the current parse can still typeset.
+ * `parse` sets it, and `mathNode` counts it down. The parse is synchronous,
+ * so one module value is enough.
+ */
+let mathsLeft = 0;
+
+function parse(text: string, soft: boolean): ReactNode[] {
+  mathsLeft = MAX_MATHS;
+  return blocks(splitLines(text), "b", 0, soft);
+}
+
+/**
+ * One TeX expression. After `MAX_MATHS` expressions in one text, each
+ * further expression shows its source: KaTeX work for each text stays
+ * bounded.
+ */
+function mathNode(
+  key: string,
+  tex: string,
+  source: string,
+  display: boolean,
+): ReactNode {
+  if (mathsLeft <= 0) {
+    return (
+      <code
+        key={key}
+        className={display ? "md-math-source md-display" : "md-math-source"}
+      >
+        {source}
+      </code>
+    );
+  }
+  mathsLeft -= 1;
+  return <MathTeX key={key} tex={tex} source={source} display={display} />;
 }
 
 /**
@@ -163,6 +215,8 @@ export class MarkdownBoundary extends Component<
 export const MAX_DEPTH = 10;
 /** A longer text (64 KiB) shows as plain text. */
 export const MAX_MARKDOWN = 64 * 1024;
+/** The most TeX expressions that one text typesets (TASK-250). */
+export const MAX_MATHS = 200;
 /** The longest inline token (emphasis, code span, link label). */
 const MAX_TOKEN = 500;
 
@@ -222,12 +276,73 @@ function startsBlock(lines: string[], i: number): boolean {
   const line = lines[i] ?? "";
   return (
     FENCE.test(line) ||
+    mathBlock(lines, i) !== null ||
     HEADING.test(line) ||
     isRule(line) ||
     QUOTE.test(line) ||
     ITEM.test(line) ||
     isTableStart(lines, i)
   );
+}
+
+/** The delimiters of block maths: the opener and the closer. */
+const MATH_BLOCKS = [
+  ["$$", "$$"],
+  ["\\[", "\\]"],
+] as const;
+
+/**
+ * For each array of lines and each closer, the first line index of a
+ * block maths search that found no closer. A later search that starts
+ * before that index fails too, because no line in between ends with the
+ * closer. So the searches of one array read each line at most once.
+ */
+const noMathClose = new WeakMap<string[], Map<string, number>>();
+
+/**
+ * The block maths that starts at line `i`: its TeX and the index of the
+ * line after it, or null. The opener starts the line and the closer ends
+ * the same line or a later line. A blank line or the end of the text
+ * before the closer means no block, so a cut reply does not hide the
+ * rest of the text.
+ */
+function mathBlock(lines: string[], i: number): [string, number] | null {
+  const line = lines[i] ?? "";
+  if (leading(line) > 3) return null;
+  const first = line.trim();
+  const pair = MATH_BLOCKS.find(([open]) => first.startsWith(open));
+  if (!pair) return null;
+  const [open, close] = pair;
+  const rest = first.slice(open.length);
+  if (rest.length >= close.length && rest.endsWith(close)) {
+    const tex = rest.slice(0, -close.length);
+    // "$$a$$ and $$b$$" is a paragraph with two inline expressions.
+    if (tex.trim() === "" || tex.includes(close)) return null;
+    return [tex.trim(), i + 1];
+  }
+  if (rest.includes(close)) return null;
+  let failed = noMathClose.get(lines);
+  const known = failed?.get(close);
+  if (known !== undefined && i < known) return null;
+  const body = [rest];
+  let j = i + 1;
+  for (; j < lines.length; j += 1) {
+    const l = lines[j] ?? "";
+    if (isBlank(l)) break;
+    const t = l.trim();
+    if (t.endsWith(close)) {
+      body.push(t.slice(0, -close.length));
+      const tex = body.join("\n").trim();
+      return tex === "" ? null : [tex, j + 1];
+    }
+    body.push(t);
+  }
+  if (!failed) {
+    failed = new Map();
+    noMathClose.set(lines, failed);
+  }
+  failed.set(close, Math.max(known ?? 0, j));
+  return null;
 }
 
 function blocks(
@@ -243,6 +358,17 @@ function blocks(
     const key = `${prefix}${String(out.length)}`;
     if (isBlank(line)) {
       i += 1;
+      continue;
+    }
+    const maths = mathBlock(lines, i);
+    if (maths) {
+      const [tex, end] = maths;
+      out.push(
+        <div key={key} className="md-math-block">
+          {mathNode("m", tex, lines.slice(i, end).join("\n"), true)}
+        </div>,
+      );
+      i = end;
       continue;
     }
     const fence = FENCE.exec(line);
@@ -492,7 +618,7 @@ function table(
   return [node, i];
 }
 
-const ESCAPABLE = "\\`*_{}[]()#+-.!|~<>";
+const ESCAPABLE = "\\`*_{}[]()#+-.!|~<>$";
 const LINK =
   /\[([^\]\n]{1,300})\]\([ \t]*<?([^\s<>()]{1,2000})>?(?:[ \t]+"[^"\n]{0,300}")?[ \t]*\)/y;
 const AUTOLINK = /<((?:https?:\/\/|mailto:)[^\s<>]{1,2000})>/iy;
@@ -522,6 +648,7 @@ function at(pattern: RegExp, text: string, i: number): RegExpExecArray | null {
 function inline(text: string, key: string, linked = false): ReactNode[] {
   const out: ReactNode[] = [];
   const noCloser = new Map<string, number>();
+  const maths = mathSpans(text);
   let plain = "";
   let i = 0;
   const flush = () => {
@@ -540,6 +667,12 @@ function inline(text: string, key: string, linked = false): ReactNode[] {
   );
   while (i < text.length) {
     const ch = text[i] ?? "";
+    const span = maths?.starts.get(i);
+    if (span) {
+      push(mathNode(next(), span.tex, text.slice(i, span.end), span.display));
+      i = span.end;
+      continue;
+    }
     if (ch === "\\" && ESCAPABLE.includes(text[i + 1] ?? " ")) {
       plain += text[i + 1] ?? "";
       i += 2;
@@ -608,7 +741,7 @@ function inline(text: string, key: string, linked = false): ReactNode[] {
         continue;
       }
     }
-    const emphasis = delimited(text, i, noCloser);
+    const emphasis = delimited(text, i, noCloser, maths);
     if (emphasis) {
       const [kind, inner, length] = emphasis;
       const children = inline(inner, next(), linked);
@@ -664,6 +797,7 @@ function delimited(
   text: string,
   i: number,
   noCloser: Map<string, number>,
+  maths: MathSpans | null,
 ): ["strong" | "em" | "del", string, number] | null {
   for (const [mark, kind] of [
     ["**", "strong"],
@@ -683,11 +817,150 @@ function delimited(
       const okAfter = mark[0] !== "_" || !/\w/.test(after);
       // A single mark must not be the start of a double mark.
       const single = mark.length === 1 && after === mark;
-      return !/\s/.test(before) && okAfter && !single;
+      return !/\s/.test(before) && okAfter && !single && !inMath(maths, pos);
     });
     if (end > start) {
       return [kind, text.slice(start, end), end + mark.length - i];
     }
   }
   return null;
+}
+
+interface MathSpan {
+  /** The index after the closer. */
+  end: number;
+  tex: string;
+  display: boolean;
+}
+
+interface MathSpans {
+  /** Each span by the index of its opener. */
+  starts: Map<number, MathSpan>;
+  /** The opener indexes, in order. */
+  order: number[];
+}
+
+/**
+ * The inline maths of one line or cell (TASK-250), or null when the line
+ * has none. It scans the line once, in the order of `inline`: an escape
+ * and a code span come first, so they hold no maths. `$$…$$` is display
+ * maths. `$…$` follows the pandoc rule: the opener is not before a space,
+ * and the closer is not after a space and not before a digit. The next
+ * unescaped `$` after the opener is the closer, or the opener is text.
+ * `\(…\)` is inline maths too.
+ */
+function mathSpans(text: string): MathSpans | null {
+  if (!text.includes("$") && !text.includes("\\(")) return null;
+  const starts = new Map<number, MathSpan>();
+  const order: number[] = [];
+  const noCloser = new Map<string, number>();
+  const found = new Map<string, [number, number]>();
+  const add = (start: number, open: number, end: number, close: number) => {
+    starts.set(start, {
+      end: end + close,
+      tex: text.slice(start + open, end),
+      display: text.startsWith("$$", start),
+    });
+    order.push(start);
+    return end + close;
+  };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i] ?? "";
+    if (ch === "\\") {
+      if (text[i + 1] === "(") {
+        const end = mathCloser(text, "\\)", i + 2, found, () => true);
+        if (end > i + 2) {
+          i = add(i, 2, end, 2);
+          continue;
+        }
+      }
+      i += ESCAPABLE.includes(text[i + 1] ?? " ") ? 2 : 1;
+      continue;
+    }
+    if (ch === "`") {
+      let run = 1;
+      while (text[i + run] === "`") run += 1;
+      const end = closer(text, "`".repeat(run), i + run, noCloser, () => true);
+      i = end > 0 ? end + run : i + run;
+      continue;
+    }
+    if (ch === "$" && text[i + 1] === "$") {
+      const end = mathCloser(text, "$$", i + 2, found, () => true);
+      if (end > i + 2 && text.slice(i + 2, end).trim()) {
+        i = add(i, 2, end, 2);
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === "$" && !/\s/.test(text[i + 1] ?? " ")) {
+      // The next unescaped "$" decides: when it cannot close, the opener
+      // is text. So in "$5. Then $x$" only "$x$" is maths.
+      const end = mathCloser(
+        text,
+        "$",
+        i + 2,
+        found,
+        (pos) => text[pos - 1] !== "\\",
+      );
+      if (
+        end > 0 &&
+        !/\s/.test(text[end - 1] ?? "") &&
+        !/\d/.test(text[end + 1] ?? "")
+      ) {
+        i = add(i, 1, end, 1);
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return order.length > 0 ? { starts, order } : null;
+}
+
+/**
+ * The position of the first valid `mark` at or after `from`, or -1 when
+ * it is not within `MAX_TEX` characters. The validity of a closer does
+ * not depend on its opener, so `found` keeps the last search for each
+ * mark: a later search that starts before the closer it found gets the
+ * same closer without a new scan.
+ */
+function mathCloser(
+  text: string,
+  mark: string,
+  from: number,
+  found: Map<string, [number, number]>,
+  valid: (end: number) => boolean,
+): number {
+  const last = found.get(mark);
+  let end: number;
+  if (last && from >= last[0] && (last[1] < 0 || from <= last[1])) {
+    end = last[1];
+  } else {
+    end = text.indexOf(mark, from);
+    while (end >= 0 && !valid(end)) end = text.indexOf(mark, end + 1);
+    found.set(mark, [from, end]);
+  }
+  return end >= 0 && end - from <= MAX_TEX ? end : -1;
+}
+
+/** True when `pos` is inside an inline maths span of the line. */
+function inMath(maths: MathSpans | null, pos: number): boolean {
+  if (!maths) return false;
+  // The last opener before `pos`, by binary search.
+  let lo = 0;
+  let hi = maths.order.length - 1;
+  let start = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const at = maths.order[mid] ?? 0;
+    if (at < pos) {
+      start = at;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  const span = maths.starts.get(start);
+  return span !== undefined && pos < span.end;
 }
