@@ -2383,13 +2383,11 @@ summary:hover {
 
 /* Markdown in agent replies. The block never grows wider than its
  * container (TASK-251): prose breaks a long word or URL, and only a code
- * block or a table scrolls sideways in its own box. `break-word` (not
- * `anywhere`) keeps the min-content width of a table cell, so a wide
- * table scrolls and does not squash its cells. */
+ * block or a table scrolls sideways in its own box. */
 .markdown {
   min-width: 0;
   max-width: 100%;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 .markdown > :first-child {
@@ -2468,6 +2466,8 @@ summary:hover {
 .markdown th,
 .markdown td {
   padding: var(--hg-space-1) var(--hg-space-2);
+  /* `anywhere` would shrink the min-content width of a cell, so the table
+   * would squash its cells and not scroll. */
   overflow-wrap: break-word;
   border: 1px solid var(--hg-color-divider);
   text-align: left;

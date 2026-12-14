@@ -57,7 +57,7 @@ describe("the chat column keeps its width (TASK-251)", () => {
   );
 
   it("breaks a long word in prose but not in a table cell", () => {
-    expect(declares(".markdown", "overflow-wrap: break-word")).toBe(true);
+    expect(declares(".markdown", "overflow-wrap: anywhere")).toBe(true);
     // `anywhere` in a cell would shrink the table to the column and squash
     // the cells, so the table would not scroll.
     expect(declares(".markdown td", "overflow-wrap: break-word")).toBe(true);
