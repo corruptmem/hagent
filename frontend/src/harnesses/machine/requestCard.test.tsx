@@ -1,7 +1,9 @@
 /**
  * TASK-210.17: the chat of a machine agent shows a harness request with
  * Approve and Deny. The operator sees what an approval changes, and can
- * approve some parts.
+ * approve some parts. TASK-248.3: a request maps directly onto read,
+ * control and the services; the card shows the change lines of the app and
+ * no level.
  */
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -18,19 +20,16 @@ const BASE = `/api/agents/${AGENT_ID}/machine`;
 const ID = `req-${"a".repeat(32)}`;
 const NONE = { entities: [], domains: [] };
 
+const NO_SERVICES = { any: false, allow: [] };
+
 function grant(changes: Partial<RequestGrant> = {}): RequestGrant {
   return {
     base_version: 3,
-    level_from: "read",
-    level_to: "control",
-    scope_add: { entities: ["light.hall"], domains: [] },
-    inputs_add: [],
-    services_add: [],
-    services_to: [],
-    services_narrowed: false,
-    services_unlimited: false,
-    newly_controllable: ["lock.front"],
-    newly_controllable_targets: {},
+    read_add: NONE,
+    control_add: { entities: ["light.hall", "light.porch"], domains: [] },
+    services_add: ["light.turn_on"],
+    services_any: { from: false, to: false },
+    changes: ["Control: 2 entities", "Services: light.turn_on"],
     ...changes,
   };
 }
@@ -42,10 +41,9 @@ function makeRequest(changes: Partial<HarnessRequest> = {}): HarnessRequest {
     state: "open",
     reason: "I need the hall light.",
     ha: {
-      level: "control",
       read: NONE,
       control: { entities: ["light.hall", "light.porch"], domains: [] },
-      services: [],
+      services: { any: false, allow: ["light.turn_on"] },
     },
     message_id: `post-${"b".repeat(32)}`,
     created_at: "2026-12-10T10:00:00+00:00",
@@ -65,7 +63,12 @@ function makeRequest(changes: Partial<HarnessRequest> = {}): HarnessRequest {
 const PREVIEW = {
   status: 200,
   body: {
-    grant: grant({ base_version: 4, level_to: "read", newly_controllable: [] }),
+    grant: grant({
+      base_version: 4,
+      read_add: { entities: ["light.hall"], domains: [] },
+      control_add: NONE,
+      changes: ["Read: 1 entity", "Services: light.turn_on"],
+    }),
     grant_problem: null,
   } satisfies GrantPreview as unknown,
 };
@@ -122,10 +125,14 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     expect(
       view.getByText("Control light.porch (not in Home Assistant)"),
     ).toBeVisible();
-    expect(
-      view.getByText("The HA level changes from read to control."),
-    ).toBeVisible();
-    expect(view.getByText(/only reads now: lock\.front/)).toBeVisible();
+    expect(view.getByText("Call light.turn_on")).toBeVisible();
+    // The change lines of the app, and no level.
+    const changes = within(view.getByRole("list", { name: "Changes" }));
+    expect(changes.getAllByRole("listitem").map((i) => i.textContent)).toEqual([
+      "Control: 2 entities",
+      "Services: light.turn_on",
+    ]);
+    expect(view.queryByText(/level/)).toBeNull();
     await userEvent.type(
       view.getByRole("textbox", { name: "Note to the agent" }),
       "Only at night",
@@ -151,20 +158,22 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
     await userEvent.click(view.getByRole("button", { name: "Customise" }));
-    const [hall, porch] = view.getAllByRole("combobox");
-    if (!hall || !porch) throw new Error("no parts");
+    const [hall, porch, service] = view.getAllByRole("combobox");
+    if (!hall || !porch || !service) throw new Error("no parts");
     await userEvent.selectOptions(hall, "read");
     await userEvent.selectOptions(porch, "none");
-    const approve = view.getByRole("button", { name: /^Approve \d of \d$/ });
+    expect(service).toHaveValue("grant");
+    const approve = view.getByRole("button", { name: "Approve 2 of 3" });
     await waitFor(() => {
       expect(approve).toBeEnabled();
     });
+    expect(await view.findByText("Read: 1 entity")).toBeVisible();
     await userEvent.click(approve);
+    // The subset has the shape of tools.ha: no level.
     const subset = {
-      level: "read",
       read: { entities: ["light.hall"], domains: [] },
       control: NONE,
-      services: [],
+      services: { any: false, allow: ["light.turn_on"] },
     };
     const bodies = calls
       .filter((c) => c.path.endsWith("/approve"))
@@ -226,59 +235,113 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
   });
 
-  it("warns when the approval limits the services", async () => {
+  it("offers Any service as its own part, and says when nothing changes", async () => {
+    const { calls } = app(
+      makeRequest({
+        ha: {
+          read: NONE,
+          control: { entities: ["light.hall"], domains: [] },
+          services: { any: true, allow: [] },
+        },
+        grant: grant({ changes: [] }),
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(
+      view.getByText("Call any service (not the indirect ones)"),
+    ).toBeVisible();
+    expect(view.getByText(/The approval changes nothing/)).toBeVisible();
+    await userEvent.click(view.getByRole("button", { name: "Customise" }));
+    const [, any] = view.getAllByRole("combobox");
+    if (!any) throw new Error("no any part");
+    await userEvent.selectOptions(any, "none");
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.path.endsWith("/approve") &&
+            JSON.stringify(c.body).includes('"any":false'),
+        ),
+      ).toBe(true);
+    });
+    const dry = calls.findLast((c) => c.path.endsWith("/approve"))?.body as {
+      subset: unknown;
+    };
+    expect(dry.subset).toEqual({
+      read: NONE,
+      control: { entities: ["light.hall"], domains: [] },
+      services: NO_SERVICES,
+    });
+  });
+
+  it("marks an indirect service: it can run with no target (review L5)", async () => {
     app(
       makeRequest({
-        grant: grant({
-          services_narrowed: true,
-          services_to: ["script.morning"],
-          newly_controllable_targets: { areas: ["kitchen"] },
-        }),
+        ha: {
+          read: NONE,
+          control: { entities: ["light.hall"], domains: [] },
+          services: {
+            any: false,
+            allow: ["homeassistant.restart", "light.turn_on"],
+          },
+        },
       }),
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
     expect(
       view.getByText(
-        /only these: script\.morning\. The list does not limit.*outputs/,
+        "Call homeassistant.restart (indirect: can run with no target)",
       ),
     ).toBeVisible();
-    expect(view.getByText(/joins these later: areas kitchen/)).toBeVisible();
+    expect(view.getByText("Call light.turn_on")).toBeVisible();
   });
 
-  it("says when a rise to control has no limit on the services", async () => {
-    app(makeRequest({ grant: grant({ services_unlimited: true }) }));
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(
-      view.getByText(
-        "The agent can call each service of these entities that is not indirect.",
-      ),
-    ).toBeVisible();
-  });
-
-  it("says that a services list limits the agent", async () => {
-    app(
+  it("renders a grant of an app before TASK-248.2 (no change lines)", async () => {
+    const { calls } = app(
       makeRequest({
-        grant: grant({ services_to: ["media_player.browse_media"] }),
+        grant: {
+          base_version: 3,
+          level_from: "read",
+          level_to: "control",
+          scope_add: { entities: ["light.hall"], domains: [] },
+          services_add: [],
+          services_to: [],
+        } as unknown as RequestGrant,
       }),
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
-    expect(
-      view.getByText(
-        /limits the agent.*only these: media_player\.browse_media\. The list does not limit.*outputs/,
-      ),
-    ).toBeVisible();
-    expect(view.queryByText(/that is not indirect/)).toBeNull();
+    expect(view.getByText("Control Hall (light.hall)")).toBeVisible();
+    expect(view.queryByRole("list", { name: "Changes" })).toBeNull();
+    await userEvent.click(view.getByRole("button", { name: "Deny" }));
+    expect(calls.some((c) => c.path.endsWith("/deny"))).toBe(true);
+  });
+
+  it("reads a stored request from before TASK-248.2 (level, a list)", async () => {
+    app(
+      makeRequest({
+        ha: {
+          level: "control",
+          read: NONE,
+          control: { entities: ["light.hall"], domains: [] },
+          services: ["light.turn_on"],
+        },
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByText("Control Hall (light.hall)")).toBeVisible();
+    expect(view.getByText("Call light.turn_on")).toBeVisible();
+    expect(view.queryByText(/any service/)).toBeNull();
   });
 
   it("shows what the operator granted and what not", async () => {
     const granted = {
-      level: "read" as const,
       read: { entities: ["light.hall"], domains: [] },
       control: NONE,
-      services: [],
+      services: NO_SERVICES,
     };
     app(
       makeRequest({
@@ -291,10 +354,9 @@ describe("a harness request in the chat (TASK-210.17)", () => {
           version: 4,
           granted,
           not_granted: {
-            level: "control",
             read: NONE,
             control: { entities: ["light.hall", "light.porch"], domains: [] },
-            services: ["light.turn_on"],
+            services: { any: true, allow: ["light.turn_on"] },
           },
         },
       }),
@@ -311,10 +373,9 @@ describe("a harness request in the chat (TASK-210.17)", () => {
       "Control Hall (light.hall)",
       "Control light.porch (not in Home Assistant)",
       "Call light.turn_on",
+      "Call any service (not the indirect ones)",
     ]);
-    expect(
-      view.getByText("The agent did not get the HA level control."),
-    ).toBeVisible();
+    expect(view.queryByText(/level/)).toBeNull();
     expect(view.queryByRole("list", { name: "Requested access" })).toBeNull();
   });
 
@@ -330,7 +391,7 @@ describe("a harness request in the chat (TASK-210.17)", () => {
         note: null,
         version: 4,
         granted: found.ha,
-        not_granted: { level: null, read: NONE, control: NONE, services: [] },
+        not_granted: { read: NONE, control: NONE, services: NO_SERVICES },
       },
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
@@ -406,7 +467,7 @@ describe("the undo of a decision (TASK-210.42)", () => {
         note: null,
         version: 4,
         granted: found.ha,
-        not_granted: { level: null, read: NONE, control: NONE, services: [] },
+        not_granted: { read: NONE, control: NONE, services: NO_SERVICES },
       },
     });
   };

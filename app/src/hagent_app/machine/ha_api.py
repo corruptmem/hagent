@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from hagent_app.agents.definition import INDIRECT_DOMAINS, READ_ALLOWLIST
 from hagent_app.ha import paging
 from hagent_app.ha.client import HAError, HATooLargeError
 from hagent_app.machine.grants import HAView
@@ -47,11 +48,11 @@ from hagent_app.tools.base import ToolContext
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import (
     ENTITY_ID,
-    READ_ALLOWLIST,
     AgentScope,
     ScopeDeniedError,
     agent_scope,
     check_read,
+    read_service_permitted,
     service_permitted,
 )
 
@@ -345,13 +346,13 @@ class HAGateway:
         scope = (await self.scoped(agent_id)).scope
         known = sorted(s.entity_id for s in self._s.states)
         return {
-            "level": scope.level,
+            "level": scope.access_level,
             "read": [e for e in known if scope.read.contains(e)],
-            "control": [
-                e for e in known if scope.control.contains(e) or e in scope.outputs
-            ],
-            "outputs": sorted(scope.outputs),
-            "services": list(scope.services),
+            "control": [e for e in known if scope.control.contains(e)],
+            "services": {
+                "any": scope.services.any_,
+                "allow": list(scope.services.allow),
+            },
         }
 
     # ------------------------------------------------------------ audit
@@ -366,7 +367,7 @@ class HAGateway:
             scoped.agent.version,
             None,
             tool,
-            scoped.scope.level,
+            scoped.scope.access_level,
             dict(request),
             MACHINE_ORIGIN,
             code_read=True,
@@ -396,7 +397,7 @@ class HAGateway:
             scoped.agent.version,
             None,
             tool,
-            scoped.scope.level,
+            scoped.scope.access_level,
             dict(request),
             MACHINE_ORIGIN,
             code_read=True,
@@ -486,19 +487,21 @@ class HAGateway:
     def _may_call(scope: AgentScope, domain: str, service: str, info: Any) -> bool:
         if scope.admin:
             return True
-        if scope.services and not service_permitted(scope.services, domain, service):
-            return False
         name = f"{domain}.{service}"
         control = scope.control
         domains = set(control.domains) | {e.split(".", 1)[0] for e in control.entities}
-        domains |= {e.split(".", 1)[0] for e in scope.outputs}
-        if control.all or domain in domains:
+        permitted = service_permitted(scope.services, domain, service)
+        if permitted and scope.has_control and (control.all or domain in domains):
             return True
+        if domain in INDIRECT_DOMAINS or not read_service_permitted(
+            scope.services, domain, service, has_control=scope.has_control
+        ):
+            return False
         response = info.get("response") if isinstance(info, Mapping) else None
         response_only = isinstance(response, Mapping) and not response.get(
             "optional", True
         )
-        named = name in READ_ALLOWLIST or name in scope.services
+        named = name in READ_ALLOWLIST or name in scope.services.allow
         return scope.can_read and response_only and named
 
     async def history(
@@ -586,7 +589,7 @@ class HAGateway:
                 scoped.scope,
                 ids,
                 scoped.snapshot,
-                scoped.agent.definition.tools.ha.scope,
+                scoped.agent.definition.tools.ha.targets,
             )
         except ScopeDeniedError as err:
             if scoped.scope.can_read:

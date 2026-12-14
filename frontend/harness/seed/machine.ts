@@ -131,13 +131,12 @@ const REQUEST: HarnessRequest = {
   reason:
     "I need to know who is at home, so that I only tell you about the door when the house is empty.",
   ha: {
-    level: "read",
     read: {
       entities: ["zone.home", "person.resident_1", "person.resident_2"],
       domains: [],
     },
     control: NONE,
-    services: [],
+    services: { any: false, allow: [] },
   },
   message_id: post(31),
   created_at: ago(2 * HOUR - 2 * MINUTE),
@@ -151,28 +150,22 @@ const REQUEST: HarnessRequest = {
   ],
   grant: {
     base_version: 3,
-    level_from: "read",
-    level_to: "read",
-    scope_add: {
+    read_add: {
       entities: ["zone.home", "person.resident_1", "person.resident_2"],
       domains: [],
     },
-    inputs_add: [],
+    control_add: NONE,
     services_add: [],
-    services_to: [],
-    services_narrowed: false,
-    services_unlimited: false,
-    newly_controllable: [],
-    newly_controllable_targets: {},
+    services_any: { from: true, to: true },
+    changes: ["Read: 3 entities"],
   },
   grant_problem: null,
 };
 
 const OUTSIDE = {
-  level: "read" as const,
   read: { entities: ["sensor.outdoor_temperature"], domains: [] },
   control: NONE,
-  services: [],
+  services: { any: false, allow: [] },
 };
 
 /** A request that the operator approved. Undo takes the grant back
@@ -192,7 +185,11 @@ let approved: HarnessRequest = {
     note: null,
     version: 3,
     granted: OUTSIDE,
-    not_granted: { level: null, read: NONE, control: NONE, services: [] },
+    not_granted: {
+      read: NONE,
+      control: NONE,
+      services: { any: false, allow: [] },
+    },
   },
   undos: [],
   entities: [
@@ -227,16 +224,11 @@ export function machineUndo(requestId: string): HarnessRequest | undefined {
     ],
     grant: {
       base_version: 4,
-      level_from: "read",
-      level_to: "read",
-      scope_add: OUTSIDE.read,
-      inputs_add: [],
+      read_add: OUTSIDE.read,
+      control_add: NONE,
       services_add: [],
-      services_to: [],
-      services_narrowed: false,
-      services_unlimited: false,
-      newly_controllable: [],
-      newly_controllable_targets: {},
+      services_any: { from: true, to: true },
+      changes: ["Read: 1 entity"],
     },
   };
   return approved;

@@ -22,7 +22,7 @@ from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from helpers.fake_ha import FakeHA
-from helpers.home import DEV_THERMO
+from helpers.home import DEV_BEDROOM, DEV_THERMO
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -1909,7 +1909,74 @@ async def test_services_list_adds_a_response_only_service(h: Harness) -> None:
     assert [c["domain"] for c in calls] == ["custom_x", "calendar"]
 
 
-async def test_output_entity_can_be_set_without_control(h: Harness) -> None:
+# TASK-248.1: read all, control 4 entities. A control call on a fifth
+# entity never reaches HA, by any form of target.
+MIXED = {
+    "tools__ha": {
+        "read": {"all": True},
+        "control": {
+            "entities": ["light.hall", "light.kitchen", "switch.kettle", "lock.front"]
+        },
+        "services": {"any": True},
+    }
+}
+FIFTH = "light.bedroom"
+
+
+@pytest.mark.parametrize(
+    ("domain", "service", "target"),
+    [
+        ("light", "turn_on", {"entity_id": FIFTH}),
+        ("light", "turn_on", {"entity_id": ["light.hall", FIFTH]}),
+        ("light", "turn_on", {"area_id": "bedroom"}),
+        ("light", "turn_on", {"floor_id": "upstairs"}),
+        ("light", "turn_on", {"label_id": "quiet"}),
+        ("light", "turn_on", {"device_id": DEV_BEDROOM}),
+        ("light", "turn_on", None),
+        ("homeassistant", "turn_on", {"entity_id": FIFTH}),
+        ("homeassistant", "turn_on", {"entity_id": "light.hall"}),
+        ("lock", "unlock", {"entity_id": "lock.other"}),
+    ],
+)
+async def test_a_mixed_scope_never_controls_a_read_only_entity(
+    h: Harness, domain: str, service: str, target: dict[str, Any] | None
+) -> None:
+    agent = await h.agent(**MIXED)
+    h.reset()
+    args: dict[str, Any] = {"domain": domain, "service": service}
+    if target is not None:
+        args["target"] = target
+    result = await h.call(agent, "ha.call_service", args)
+    assert not result.ok
+    denied = {"out_of_scope", "unknown_entity", "no_target", "indirect_service"}
+    assert result.error_code in denied, result.error
+    assert h.ha.commands_of("call_service") == []
+    entry = (await h.audit.entries(agent.id))[0]
+    assert entry.decision == "denied"
+
+
+async def test_a_mixed_scope_controls_its_entities_and_reads_all(h: Harness) -> None:
+    agent = await h.agent(**MIXED)
+    h.reset()
+    for entity in ("light.hall", "lock.front"):
+        domain = entity.split(".", 1)[0]
+        service = "turn_on" if domain == "light" else "unlock"
+        call = {"domain": domain, "service": service, "target": {"entity_id": entity}}
+        assert (await h.call(agent, "ha.call_service", call)).ok
+    # The area holds an entity that is read only; the check sends only the
+    # controlled light of the domain.
+    call = {"domain": "light", "service": "turn_on", "target": {"area_id": "kitchen"}}
+    assert (await h.call(agent, "ha.call_service", call)).ok
+    commands = h.ha.commands_of("call_service")
+    assert len(commands) == 3
+    assert commands[-1]["target"] == {"entity_id": ["light.kitchen"]}
+    read = await h.call(agent, "ha.get_state", {"entity_id": FIFTH})
+    assert read.ok, read.error
+
+
+async def test_an_old_output_converts_to_a_control_entity(h: Harness) -> None:
+    """An old definition with outputs loads with the outputs as control
+    entities (TASK-248.1): the call passes on the control path."""
     agent = await h.agent(outputs=["input_boolean.guest"])
     result = await h.call(
         agent,
@@ -1923,7 +1990,7 @@ async def test_output_entity_can_be_set_without_control(h: Harness) -> None:
     assert result.ok, result.error
     assert h.ha.states["input_boolean.guest"]["state"] == "on"
     entry = (await h.audit.entries(agent.id))[0]
-    assert entry.level == "outputs"
+    assert entry.level == "control"
 
 
 async def test_history_reply_is_limited_to_the_checked_entities(h: Harness) -> None:

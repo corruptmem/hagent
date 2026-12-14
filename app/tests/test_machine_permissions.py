@@ -73,14 +73,14 @@ async def test_a_scope_change_makes_a_version_and_reaches_the_machine(
     env.h.ha.commands.clear()
 
     def to_read(data: Any) -> None:
-        data["tools"]["ha"]["scope"]["entities"] = ["light.kitchen"]
+        data["tools"]["ha"]["control"]["entities"] = ["light.kitchen"]
         data["inputs"]["entities"] = ["lock.front", "light.hall"]
 
     status, saved = await _save(panel, agent.id, to_read)
     assert (status, saved["version"]) == (200, 2)
     await wait_until(lambda: _permissions(env, agent.id)["definition_version"] == 2)
     ha = _permissions(env, agent.id)["ha"]
-    assert ha["scope"]["entities"] == ["light.kitchen"]
+    assert ha["control"]["entities"] == ["light.kitchen"]
     assert ha["inputs"]["entities"] == ["lock.front", "light.hall"]
 
     assert await env.turn_on(agent, "light.hall") == 403
@@ -97,7 +97,7 @@ async def test_a_removed_entity_is_out_of_scope_at_once(
     agent = await env.agent(**START)
 
     def remove(data: Any) -> None:
-        data["tools"]["ha"]["scope"]["entities"] = ["light.kitchen"]
+        data["tools"]["ha"]["control"]["entities"] = ["light.kitchen"]
         data["inputs"]["entities"] = []
 
     status, _ = await _save(panel, agent.id, remove)
@@ -117,13 +117,13 @@ async def test_a_save_passes_the_definition_checks(
     agent = await env.agent(**START)
 
     def empty(data: Any) -> None:
-        data["tools"]["ha"]["scope"]["entities"] = []
+        data["tools"]["ha"]["control"]["entities"] = []
 
     def bad_host(data: Any) -> None:
         data["machine"]["egress"] = ["not a host"]
 
     def wider(data: Any) -> None:
-        data["tools"]["ha"]["scope"]["domains"] = ["lock"]
+        data["tools"]["ha"]["control"]["domains"] = ["lock"]
 
     for change in (empty, bad_host):
         status, found = await _save(panel, agent.id, change)
@@ -149,7 +149,7 @@ async def test_the_save_keeps_the_fields_that_the_panel_does_not_show(
     )
 
     def to_read(data: Any) -> None:
-        data["tools"]["ha"]["scope"]["entities"] = ["light.kitchen"]
+        data["tools"]["ha"]["control"]["entities"] = ["light.kitchen"]
 
     status, saved = await _save(panel, agent.id, to_read)
     assert status == 200

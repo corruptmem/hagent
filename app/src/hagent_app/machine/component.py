@@ -1716,7 +1716,7 @@ class MachineComponent:
                 "disk_full": agent_id in machines.reserve_used
                 or (use is not None and use.full),
             },
-            "ha": await self._ha_facts(agent_id, definition.tools.ha.level),
+            "ha": await self._ha_facts(agent_id, definition.tools.ha.access_level),
             "egress": {"allow": list(definition.machine.egress)},
             "ports": [],
             "peers": {

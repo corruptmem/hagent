@@ -106,7 +106,9 @@ def test_the_default_sub_agent_core_stays_inside_the_parent() -> None:
     assert bound_errors(child, PARENT) == []
     assert child.guardrails.sub_agent_depth == 1
     assert child.tools.manage is False
-    assert child.outputs == ()
+    # The child keeps the HA access of the parent, with the old outputs as
+    # control entities (TASK-248.1).
+    assert child.tools.ha == PARENT.tools.ha
     assert child.approval is None
 
 
@@ -117,7 +119,7 @@ WIDER: list[tuple[str, dict[str, Any], str]] = [
     (
         "ha level",
         {"tools__ha": {"level": "admin"}},
-        "tools.ha.level",
+        "tools.ha.admin",
     ),
     (
         "ha entity",
@@ -127,12 +129,12 @@ WIDER: list[tuple[str, dict[str, Any], str]] = [
                 "scope": {"entities": ["light.kitchen"]},
             }
         },
-        "tools.ha.scope.entities.0",
+        "tools.ha.read.entities.0",
     ),
     (
         "ha all",
         {"tools__ha": {"level": "read", "scope": {"all": True}}},
-        "tools.ha.scope.all",
+        "tools.ha.read.all",
     ),
     (
         "service",
@@ -143,9 +145,18 @@ WIDER: list[tuple[str, dict[str, Any], str]] = [
                 "services": ["light.turn_off"],
             }
         },
-        "tools.ha.services.0",
+        "tools.ha.services.allow.0",
     ),
-    ("output", {"outputs": ["input_number.other"]}, "outputs.0"),
+    (
+        "control entity",
+        {
+            "tools__ha": {
+                "control": {"entities": ["input_number.other"]},
+                "services": {"allow": ["light.turn_on"]},
+            }
+        },
+        "tools.ha.control.entities.0",
+    ),
     ("input", {"inputs__entities": ["climate.lounge"]}, "inputs.entities.0"),
     (
         "store",
@@ -161,22 +172,22 @@ WIDER: list[tuple[str, dict[str, Any], str]] = [
         "budget.daily_usd",
     ),
     ("schedules", {"scheduling__max_schedules": 50}, "scheduling.max_schedules"),
-    # An empty control list permits every service that is not indirect.
+    # An empty control list converts to any: true (TASK-248.1).
     (
         "empty services",
         {"tools__ha": {**CONTROL_HALL, "services": []}},
-        "tools.ha.services",
+        "tools.ha.services.any",
     ),
     (
         "service wildcard",
         {"tools__ha": {**CONTROL_HALL, "services": ["light.*"]}},
-        "tools.ha.services.0",
+        "tools.ha.services.allow.0",
     ),
-    # A read child has the built-in response-only services.
+    # A read child converts to any: true: the built-in response-only services.
     (
         "read under a services list",
         {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]}}},
-        "tools.ha.level",
+        "tools.ha.services.any",
     ),
     ("workspace quota", {"workspace__quota_mb": 10_000}, "workspace.quota_mb"),
     (
@@ -209,6 +220,72 @@ def test_a_wider_sub_agent_core_is_refused(
     assert {e["type"] for e in errors} == {"exceeds_parent"}
 
 
+MIXED_PARENT = _defn(
+    name="Mixed",
+    tools__ha={
+        "read": {"all": True},
+        "control": {
+            "entities": ["light.hall", "light.kitchen", "switch.kettle", "lock.front"]
+        },
+        "services": {"any": True},
+    },
+    guardrails__sub_agent_depth=1,
+    budget__daily_usd=1.0,
+)
+
+
+@pytest.mark.parametrize(
+    ("ha", "loc"),
+    [
+        # Read within the parent's read scope plus its control scope.
+        ({"read": {"all": True}, "services": {"any": True}}, None),
+        ({"read": {"entities": ["light.hall", "sensor.x"]}}, None),
+        ({"control": {"entities": ["light.hall"]}, "services": {"any": True}}, None),
+        # Control only within the parent's control scope.
+        (
+            {"control": {"entities": ["light.bedroom"]}, "services": {"any": True}},
+            "tools.ha.control.entities.0",
+        ),
+        (
+            {"control": {"domains": ["light"]}, "services": {"any": True}},
+            "tools.ha.control.domains.0",
+        ),
+        (
+            {"control": {"all": True}, "services": {"any": True}},
+            "tools.ha.control.all",
+        ),
+        # A parent with any permits an exact name of a direct service.
+        (
+            {
+                "control": {"entities": ["lock.front"]},
+                "services": {"allow": ["lock.unlock"]},
+            },
+            None,
+        ),
+        # An indirect name needs the exact name in the parent.
+        (
+            {
+                "control": {"entities": ["lock.front"]},
+                "services": {"allow": ["script.turn_on"]},
+            },
+            "tools.ha.services.allow.0",
+        ),
+        ({"admin": True}, "tools.ha.admin"),
+    ],
+)
+def test_a_child_of_a_mixed_parent_reads_and_controls_within_it(
+    ha: dict[str, Any], loc: str | None
+) -> None:
+    """TASK-248.1: a parent reads all and controls 4 entities. A child
+    reads within read plus control, and controls only within control."""
+    child = _child(MIXED_PARENT, tools__ha=ha)
+    errors = bound_errors(child, MIXED_PARENT)
+    if loc is None:
+        assert errors == []
+    else:
+        assert loc in {".".join(str(p) for p in e["loc"]) for e in errors}, errors
+
+
 def test_an_entity_in_a_domain_of_the_parent_is_inside() -> None:
     child = _child(
         PARENT,
@@ -224,11 +301,16 @@ def test_an_entity_in_a_domain_of_the_parent_is_inside() -> None:
 @pytest.mark.parametrize(
     ("parent_services", "child_services", "ok"),
     [
-        # An empty parent list permits every service that is not indirect.
+        # An empty parent list permits every service that is not indirect
+        # (any: true). So it permits an exact name of a direct service too
+        # (TASK-248.1 review, F2). An indirect name needs the exact name in
+        # the parent.
+        ([], ["switch.*"], True),
         ([], ["light.turn_on", "switch.*"], True),
         ([], [], True),
         ([], ["script.turn_on"], False),
-        (["light.*"], ["light.*", "light.turn_off"], True),
+        (["light.*"], ["light.*"], True),
+        (["light.*"], ["light.*", "light.turn_off"], False),
         (["light.*"], ["switch.turn_on"], False),
         (["light.turn_on"], ["light.turn_on"], True),
         (["script.turn_on"], ["script.turn_on"], True),
@@ -245,6 +327,119 @@ def test_the_services_list_of_a_sub_agent_is_inside_the_parents(
         budget__daily_usd=1.0,
     )
     child = _child(parent, tools__ha={**CONTROL_HALL, "services": child_services})
+    assert (bound_errors(child, parent) == []) is ok
+
+
+LIGHTS_PARENT = _defn(
+    name="Lights",
+    tools__ha={"level": "control", "scope": {"domains": ["light"]}},
+    guardrails__sub_agent_depth=1,
+    budget__daily_usd=1.0,
+)
+
+
+def test_p2_an_exact_service_under_a_parent_with_an_empty_list() -> None:
+    """Review probe P2: a stored child with ``[light.turn_on]`` under a
+    parent with no list passed the old bounds. It passes the new bounds."""
+    child = _child(
+        LIGHTS_PARENT,
+        tools__ha={
+            "level": "control",
+            "scope": {"domains": ["light"]},
+            "services": ["light.turn_on"],
+        },
+    )
+    assert child.tools.ha.services.allow == ("light.turn_on",)
+    assert bound_errors(child, LIGHTS_PARENT) == []
+
+
+def test_p3_a_read_child_with_a_data_only_service() -> None:
+    """Review probe P3: a read child that names ``weather.get_forecasts``
+    under a control parent with no list passes."""
+    child = _child(
+        LIGHTS_PARENT,
+        tools__ha={
+            "level": "read",
+            "scope": {"domains": ["light"]},
+            "services": ["weather.get_forecasts"],
+        },
+    )
+    assert bound_errors(child, LIGHTS_PARENT) == []
+
+
+def test_p4_a_child_with_outputs_under_a_parent_with_a_list() -> None:
+    """Review probe P4: a parent at control with a services list and an
+    output, and a child at level ``none`` with the same output. The old
+    bounds permitted it. The child converts to ``any`` true and the parent
+    has ``any`` false, so the new bounds refuse it. The refusal is safe.
+    TASK-248.2 owns this case (the sub-agent narrowing)."""
+    child = _child(PARENT, tools__ha={"level": "none"}, outputs=["input_number.target"])
+    assert child.tools.ha.control.entities == ("input_number.target",)
+    errors = bound_errors(child, PARENT)
+    assert {".".join(str(p) for p in e["loc"]) for e in errors} == {
+        "tools.ha.services.any"
+    }
+
+
+@pytest.mark.parametrize("service", ["script.turn_on", "homeassistant.turn_on"])
+def test_a_child_never_gets_an_indirect_service_the_parent_lacks(service: str) -> None:
+    """``any`` in the parent never permits an indirect name in the child."""
+    child = _child(
+        LIGHTS_PARENT,
+        tools__ha={
+            "level": "control",
+            "scope": {"domains": ["light"]},
+            "services": [service],
+        },
+    )
+    errors = bound_errors(child, LIGHTS_PARENT)
+    assert {".".join(str(p) for p in e["loc"]) for e in errors} == {
+        "tools.ha.services.allow.0"
+    }
+
+
+@pytest.mark.parametrize(
+    ("parent_ha", "ok"),
+    [
+        # No control target: the parent has the read path for a name in
+        # READ_ALLOWLIST, with any false and an empty allow.
+        ({"read": {"entities": ["weather.home"]}}, True),
+        # A control target with services that do not permit it: no read path.
+        (
+            {
+                "read": {"entities": ["weather.home"]},
+                "control": {"entities": ["light.hall"]},
+                "services": {"allow": ["light.turn_on"]},
+            },
+            False,
+        ),
+        # A control target with a wildcard of the domain: the read path.
+        (
+            {
+                "read": {"entities": ["weather.home"]},
+                "control": {"entities": ["light.hall"]},
+                "services": {"allow": ["light.turn_on", "weather.*"]},
+            },
+            True,
+        ),
+    ],
+)
+def test_a_data_only_name_needs_the_read_path_of_the_parent(
+    parent_ha: dict[str, Any], ok: bool
+) -> None:
+    parent = _defn(
+        name="Reader",
+        tools__ha=parent_ha,
+        guardrails__sub_agent_depth=1,
+        budget__daily_usd=1.0,
+    )
+    child = _child(
+        parent,
+        tools__ha={
+            "read": {"entities": ["weather.home"]},
+            "services": {"allow": ["weather.get_forecasts"]},
+        },
+    )
     assert (bound_errors(child, parent) == []) is ok
 
 

@@ -24,7 +24,8 @@ def test_defaults_match_the_design() -> None:
     assert d.guardrails.max_model_calls is None
     assert d.guardrails.sub_agent_depth == 0
     assert d.result.type == "text"
-    assert d.tools.ha.level == "none"
+    assert d.tools.ha.access_level == "none"
+    assert not d.tools.ha.enabled
     assert d.retrieval.mode == "off"
     assert d.retrieval.result_count == 5
     assert d.retrieval.token_limit == 1000
@@ -181,8 +182,9 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
     ("duplicate input", definition(inputs__entities=["a.b", "a.b"]), "inputs.entities"),
     ("bad device id", definition(inputs__devices=["x y"]), "inputs.devices.0"),
     # Outputs
-    ("bad output", definition(outputs=["kitchen"]), "outputs.0"),
-    ("output as string", definition(outputs="light.a"), "outputs"),
+    # The old outputs move into tools.ha.control.entities (TASK-248.1).
+    ("bad output", definition(outputs=["kitchen"]), "tools.ha.control.entities.0"),
+    ("output as string", definition(outputs="light.a"), "tools.ha"),
     # Result type
     ("unknown result type", definition(result={"type": "json"}), "result.type"),
     ("structured without schema", definition(result={"type": "structured"}), "result"),
@@ -197,7 +199,9 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "result",
     ),
     # Tools and scopes
-    ("unknown ha level", definition(tools__ha={"level": "write"}), "tools.ha.level"),
+    # The old form converts on load (TASK-248.1); a conversion error has the
+    # location tools.ha.
+    ("unknown ha level", definition(tools__ha={"level": "write"}), "tools.ha"),
     ("read with empty scope", definition(tools__ha={"level": "read"}), "tools.ha"),
     (
         "admin with scope",
@@ -230,7 +234,7 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
                 "services": ["script.*"],
             }
         ),
-        "tools.ha",
+        "tools.ha.services",
     ),
     (
         "notify wildcard",
@@ -241,7 +245,7 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
                 "services": ["notify.*"],
             }
         ),
-        "tools.ha",
+        "tools.ha.services",
     ),
     (
         "bad service",
@@ -252,29 +256,74 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
                 "services": ["turn_on"],
             }
         ),
-        "tools.ha.services.0",
+        "tools.ha.services.allow.0",
     ),
     (
         "all plus list",
         definition(tools__ha={"level": "read", "scope": {"all": True, "areas": ["x"]}}),
-        "tools.ha.scope",
+        "tools.ha.read",
     ),
     (
         "all plus floor",
         definition(
             tools__ha={"level": "read", "scope": {"all": True, "floors": ["x"]}}
         ),
-        "tools.ha.scope",
+        "tools.ha.read",
     ),
     (
         "bad floor ID",
         definition(tools__ha={"level": "read", "scope": {"floors": ["a b"]}}),
-        "tools.ha.scope.floors.0",
+        "tools.ha.read.floors.0",
     ),
     (
         "bad domain",
         definition(tools__ha={"level": "read", "scope": {"domains": ["Light"]}}),
-        "tools.ha.scope.domains.0",
+        "tools.ha.read.domains.0",
+    ),
+    # The new form (TASK-248).
+    (
+        "admin with a read scope",
+        definition(tools__ha={"admin": True, "read": {"all": True}}),
+        "tools.ha",
+    ),
+    (
+        "services with no scope",
+        definition(tools__ha={"services": {"any": True}}),
+        "tools.ha",
+    ),
+    (
+        "old and new form mixed",
+        definition(tools__ha={"level": "read", "read": {"all": True}}),
+        "tools.ha",
+    ),
+    (
+        "new form with old outputs",
+        definition(tools__ha={"read": {"all": True}}, outputs=["light.a"]),
+        "tools.ha",
+    ),
+    (
+        "new indirect wildcard",
+        definition(
+            tools__ha={
+                "control": {"all": True},
+                "services": {"allow": ["automation.*"]},
+            }
+        ),
+        "tools.ha.services",
+    ),
+    (
+        "new bad control entity",
+        definition(tools__ha={"control": {"entities": ["light"]}}),
+        "tools.ha.control.entities.0",
+    ),
+    # A non-string old level is a validation error, not a TypeError
+    # (TASK-248.1 review, F6).
+    ("old level as list", definition(tools__ha={"level": []}), "tools.ha"),
+    ("old level as object", definition(tools__ha={"level": {"a": 1}}), "tools.ha"),
+    (
+        "new form with a non-empty outputs list",
+        definition(tools__ha={"read": {"all": True}}, outputs=["light.a", "light.b"]),
+        "tools.ha",
     ),
     ("tool group not bool", definition(tools__memory="yes"), "tools.memory"),
     # Knowledge stores
@@ -302,11 +351,6 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
     ("few tokens", definition(budget__max_tokens=10), "budget.max_tokens"),
     # Concurrency
     ("unknown mode", definition(concurrency__mode="burst"), "concurrency.mode"),
-    (
-        "parallel with outputs",
-        definition(concurrency__mode="parallel", outputs=["light.a"]),
-        "",
-    ),
     ("zero queue", definition(concurrency__queue_size=0), "concurrency.queue_size"),
     # On failure
     ("unknown on_failure", definition(on_failure__mode="retry"), "on_failure.mode"),
@@ -383,7 +427,7 @@ def test_definition_is_frozen() -> None:
         d.name = "Other"  # type: ignore[misc]
     with pytest.raises(ValidationError):
         d.budget.daily_usd = 99  # type: ignore[misc]
-    assert isinstance(d.outputs, tuple)
+    assert isinstance(d.tools.ha.control.entities, tuple)
     assert isinstance(d.inputs.entities, tuple)
     assert isinstance(d.knowledge, tuple)
 
@@ -427,3 +471,14 @@ def test_the_model_never_maps_the_old_judge_flag(flag: bool) -> None:
     assert AgentDefinition.model_validate(
         definition(kind="code", capabilities={"trajectory_judge": flag})
     ).trajectory_judge.enabled
+
+
+def test_an_empty_outputs_list_next_to_the_new_form_is_dropped() -> None:
+    """TASK-248.1 review, F9: an empty ``outputs`` list adds no access. A
+    client that sends back a full old definition with an edited
+    ``tools.ha`` loads. A non-empty list stays refused (``INVALID``)."""
+    data = definition(tools__ha={"read": {"all": True}}, outputs=[])
+    loaded = AgentDefinition.from_json(json.dumps(data))
+    assert loaded.tools.ha.read.all
+    assert loaded.tools.ha.control.empty
+    assert "outputs" not in loaded.to_data()

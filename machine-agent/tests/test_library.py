@@ -6,6 +6,7 @@ import pytest
 from fake_channel import SPAN, TRACE, TRACEPARENT, FakeChannel
 from opentelemetry.sdk.trace import TracerProvider
 
+import hagent_machine
 from hagent_machine import (
     ChannelError,
     ChannelUnavailableError,
@@ -77,16 +78,31 @@ def test_a_scope_request_splits_entities_and_domains(fake: FakeChannel) -> None:
         "kind": "ha_scope",
         "reason": "Plan the heating.",
         "ha": {
-            "level": "read",
             "read": {"entities": ["sensor.outdoor"], "domains": ["weather"]},
             "control": {"entities": [], "domains": []},
-            "services": [],
+            "services": {"any": False, "allow": []},
         },
     }
     channel.request_ha_scope("x", control=["light.*"], services=["light.turn_on"])
     ha = fake.calls[1].body["ha"]
-    assert ha["level"] == "control"
+    assert "level" not in ha
     assert ha["control"] == {"entities": [], "domains": ["light"]}
+    assert ha["services"] == {"any": False, "allow": ["light.turn_on"]}
+    channel.request_ha_scope("x", control=["light.hall"], any_service=True)
+    assert fake.calls[2].body["ha"]["services"] == {"any": True, "allow": []}
+
+
+def test_the_module_helper_asks_for_any_service(
+    fake: FakeChannel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review L3: the module helper takes ``any_service`` too."""
+    monkeypatch.setattr(hagent_machine, "channel", fake.channel)
+    hagent_machine.request_ha_scope("x", control=["light.hall"], any_service=True)
+    hagent_machine.request_ha_scope("x", control=["light.hall"])
+    assert [c.body["ha"]["services"] for c in fake.calls] == [
+        {"any": True, "allow": []},
+        {"any": False, "allow": []},
+    ]
 
 
 def test_an_item_ends_with_an_ack_or_a_result(fake: FakeChannel) -> None:

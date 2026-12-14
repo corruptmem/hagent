@@ -150,19 +150,20 @@ MACHINE_SHOWN_FIELDS = (
     "kind",
     # GET /self lists the chat model first; the default agent takes it.
     "models.chat",
-    # The HA path of the channel resolves the scope (``agent_scope``).
-    "tools.ha.level",
-    "tools.ha.scope.all",
-    "tools.ha.scope.entities",
-    "tools.ha.scope.devices",
-    "tools.ha.scope.areas",
-    "tools.ha.scope.floors",
-    "tools.ha.scope.labels",
-    "tools.ha.scope.domains",
-    "tools.ha.services",
+    # The HA path of the channel resolves the scope (``agent_scope``,
+    # TASK-248).
+    *(
+        f"tools.ha.{scope}.{target}"
+        for scope in ("read", "control")
+        for target in ("all", "entities", "devices", "areas", "floors", "labels")
+    ),
+    "tools.ha.read.domains",
+    "tools.ha.control.domains",
+    "tools.ha.services.any",
+    "tools.ha.services.allow",
+    "tools.ha.admin",
     "inputs.entities",
     "inputs.devices",
-    "outputs",
     # The ``/outputs`` routes refuse a value change past this bound
     # (TASK-241.5).
     "guardrails.max_output_changes",

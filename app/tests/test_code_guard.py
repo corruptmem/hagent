@@ -8,6 +8,7 @@ provider API.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -240,6 +241,44 @@ def test_the_core_does_not_hold_the_mode() -> None:
         guard.parsed_core(core_block(shadow).encode(), shadow),
         guard.parsed_core(core_block(live).encode(), live),
     )
+
+
+def test_an_old_ha_core_converts_and_renders_the_new_form() -> None:
+    """TASK-248.1: an ``agent.toml`` of an agent repository can hold the old
+    ``[core.tools.ha]`` and ``outputs``. It parses to the same definition as
+    the new form, so the guard sees no new core and no wider reach, and the
+    app renders the new form."""
+    old: dict[str, Any] = {
+        "tools": {"ha": {"level": "read", "scope": {"domains": ["sensor"]}}},
+        "outputs": ["light.hall"],
+    }
+    new: dict[str, Any] = {
+        "tools": {
+            "ha": {
+                "read": {"domains": ["sensor"]},
+                "control": {"entities": ["light.hall"]},
+                "services": {"any": True},
+            }
+        }
+    }
+    old_block, new_block = _core(**old), _core(**new)
+    assert old_block == new_block
+    text = new_block.decode()
+    assert "[core.tools.ha.control]" in text
+    assert "level" not in text
+    assert "\noutputs = " not in text
+    base = parse_definition(
+        json.dumps(definition(kind="code", operator_instructions="x", **old))
+    )
+    core = core_of(new_block)
+    assert core is not None
+    # A hand-written old table in the core: the same parsed core.
+    raw = copy.deepcopy(core)
+    raw["tools"]["ha"] = old["tools"]["ha"]
+    raw["outputs"] = old["outputs"]
+    parsed = parse_definition(json.dumps(definition_data(base, raw)))
+    assert parsed.tools.ha == base.tools.ha
+    assert guard.parsed_core(new_block, base) == render.core_data(parsed)
 
 
 @pytest.mark.parametrize("enabled", [True, False])

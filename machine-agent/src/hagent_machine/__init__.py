@@ -124,9 +124,15 @@ def request_ha_scope(
     read: Sequence[str] = (),
     control: Sequence[str] = (),
     services: Sequence[str] = (),
+    any_service: bool = False,
 ) -> Request:
     """Ask the operator for more Home Assistant access. The decision is a
-    ``request_decision`` item of the inbox."""
+    ``request_decision`` item of the inbox. ``any_service`` asks for each
+    service that is not indirect, on the control targets."""
     return channel().request_ha_scope(
-        reason, read=read, control=control, services=services
+        reason,
+        read=read,
+        control=control,
+        services=services,
+        any_service=any_service,
     )

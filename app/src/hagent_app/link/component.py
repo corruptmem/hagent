@@ -543,9 +543,10 @@ class LinkComponent:
         return {"invocation_id": handle.invocation_id, "status": "queued"}
 
     async def _default_on_timeout(self, agent_id: str) -> str:
-        """``cancel`` for agents with outputs, ``continue`` for others (9.2)."""
+        """``cancel`` for agents with control entities (the old outputs,
+        TASK-248.1), ``continue`` for others (9.2)."""
         agent = await self._agents().get(agent_id)
-        if agent is not None and agent.definition.outputs:
+        if agent is not None and agent.definition.tools.ha.control.entities:
             return "cancel"
         return "continue"
 

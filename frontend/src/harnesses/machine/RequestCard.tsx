@@ -7,6 +7,11 @@
  * takes the scope back through a new definition version, and an undo of a
  * denial opens the request again before its expiry. The app decides what
  * to take back; the card shows the result.
+ *
+ * TASK-248.3: a request maps directly onto `tools.ha` (read, control and
+ * the services `any` and `allow`). It has no level, so the card has no
+ * level-rise warning. It shows the change lines of the app
+ * (`grant.changes`).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -14,9 +19,9 @@ import {
   machineChatApi,
   machineChatKeys,
   type HaAccess,
-  type HaRest,
   type HarnessRequest,
   type RequestGrant,
+  type RequestServices,
   type RequestUndo,
 } from "../../api/machineChat";
 import { pinKeys } from "../../api/pins";
@@ -26,13 +31,14 @@ import { Loading } from "../../components/ui";
 import { chatTime } from "../../screens/inspect/format";
 import { AgentCard } from "./AgentCard";
 import { expiresIn } from "./expiry";
+import { isIndirect } from "./haAccess";
 
 type Choice = "control" | "read" | "grant" | "none";
 
 interface Part {
   key: string;
-  group: "read" | "control" | "services";
-  field: "entities" | "domains";
+  group: "read" | "control" | "services" | "any";
+  field: "entities" | "domains" | "allow";
   name: string;
 }
 
@@ -53,19 +59,36 @@ const UNDONE: Record<RequestUndo["decision"], string> = {
   denied: "denial",
 };
 
-const VERB = { read: "Read", control: "Control", services: "Call" } as const;
+const VERB = {
+  read: "Read",
+  control: "Control",
+  services: "Call",
+  any: "Call",
+} as const;
 
-function partsOf(ha: HaAccess | HaRest): Part[] {
+/** The services of a request in the form of TASK-248.2. A stored request
+ * from before has a list of exact names: it never asks for `any`. */
+function servicesOf(ha: HaAccess): RequestServices {
+  const s = ha.services;
+  return Array.isArray(s)
+    ? { any: false, allow: [...s] }
+    : { any: s.any, allow: [...s.allow] };
+}
+
+function partsOf(ha: HaAccess): Part[] {
   const parts: Part[] = [];
   const add = (group: Part["group"], field: Part["field"], names: string[]) => {
     for (const name of names)
       parts.push({ key: `${group}:${field}:${name}`, group, field, name });
   };
+  const services = servicesOf(ha);
   add("read", "entities", ha.read.entities);
   add("read", "domains", ha.read.domains);
   add("control", "entities", ha.control.entities);
   add("control", "domains", ha.control.domains);
-  add("services", "entities", ha.services);
+  add("services", "allow", services.allow);
+  if (services.any)
+    parts.push({ key: "any", group: "any", field: "allow", name: "" });
   return parts;
 }
 
@@ -74,29 +97,23 @@ function subsetOf(
   ha: HaAccess,
   choices: Record<string, Choice>,
 ): HaAccess | null {
-  const out: HaAccess = {
-    level: "read",
-    read: { entities: [], domains: [] },
-    control: { entities: [], domains: [] },
-    services: [],
+  const out = {
+    read: { entities: [] as string[], domains: [] as string[] },
+    control: { entities: [] as string[], domains: [] as string[] },
+    services: { any: false, allow: [] as string[] },
   };
-  let any = false;
+  let some = false;
   for (const part of partsOf(ha)) {
     const choice = choices[part.key] ?? defaultChoice(part);
     if (choice === "none") continue;
-    any = true;
-    if (part.group === "services") {
-      out.services.push(part.name);
-      // A service needs the level that the agent asked for.
-      out.level = ha.level;
-    } else if (choice === "control") {
-      out.control[part.field].push(part.name);
-      out.level = "control";
-    } else {
-      out.read[part.field].push(part.name);
-    }
+    some = true;
+    if (part.group === "any") out.services.any = true;
+    else if (part.group === "services") out.services.allow.push(part.name);
+    else if (part.field === "allow") continue;
+    else if (choice === "control") out.control[part.field].push(part.name);
+    else out.read[part.field].push(part.name);
   }
-  return any ? out : null;
+  return some ? out : null;
 }
 
 function defaultChoice(part: Part): Choice {
@@ -105,7 +122,12 @@ function defaultChoice(part: Part): Choice {
 
 /** The name of a part, with the friendly name of an entity. */
 function partName(part: Part, request: HarnessRequest): string {
-  if (part.group === "services") return part.name;
+  if (part.group === "any") return "any service (not the indirect ones)";
+  // An exact indirect name permits a call with no target (review L5).
+  if (part.group === "services")
+    return isIndirect(part.name)
+      ? `${part.name} (indirect: can run with no target)`
+      : part.name;
   if (part.field === "domains") return `all ${part.name} entities`;
   const found = request.entities.find((e) => e.entity_id === part.name);
   if (found?.name) return `${found.name} (${part.name})`;
@@ -248,7 +270,7 @@ function PartList({
   label = "Requested access",
 }: {
   request: HarnessRequest;
-  ha?: HaAccess | HaRest;
+  ha?: HaAccess;
   label?: string;
 }) {
   return (
@@ -272,15 +294,10 @@ function DecidedParts({ request }: { request: HarnessRequest }) {
     <>
       <p>Granted:</p>
       <PartList request={request} ha={granted} label="Granted access" />
-      {rest && (rest.level !== null || partsOf(rest).length > 0) ? (
+      {rest && partsOf(rest).length > 0 ? (
         <>
           <p>Not granted:</p>
-          {partsOf(rest).length > 0 ? (
-            <PartList request={request} ha={rest} label="Access not granted" />
-          ) : null}
-          {rest.level !== null ? (
-            <p>The agent did not get the HA level {rest.level}.</p>
-          ) : null}
+          <PartList request={request} ha={rest} label="Access not granted" />
         </>
       ) : null}
     </>
@@ -436,59 +453,19 @@ function OpenRequest({
   );
 }
 
-/** The effects of an approval that the list of the parts does not show. */
+/** What an approval changes, in the words of the app (`grant.changes`),
+ * for example "Control: 4 entities" and "Services: input_number.set_value". */
 function GrantEffects({ grant }: { grant: RequestGrant }) {
-  const targets = Object.entries(grant.newly_controllable_targets);
-  const all = grant.newly_controllable_targets["all"] === true;
+  // An app before TASK-248.2 sends no change lines: the parts say enough.
+  if (grant.changes === undefined) return null;
+  if (!grant.changes.length) {
+    return <p>The approval changes nothing: the agent has this access.</p>;
+  }
   return (
-    <>
-      {grant.level_from !== grant.level_to ? (
-        <p>
-          The HA level changes from {grant.level_from} to {grant.level_to}.
-        </p>
-      ) : null}
-      {all ? (
-        <p role="alert">
-          The agent can then control each entity in Home Assistant.
-        </p>
-      ) : null}
-      {grant.newly_controllable.length > 0 ? (
-        <p role="alert">
-          The agent can then also control what it only reads now:{" "}
-          {grant.newly_controllable.join(", ")}.
-        </p>
-      ) : null}
-      {!all && targets.length > 0 ? (
-        <p role="alert">
-          This includes each entity that joins these later:{" "}
-          {targets
-            .map(
-              ([kind, names]) =>
-                `${kind} ${Array.isArray(names) ? names.join(", ") : ""}`,
-            )
-            .join("; ")}
-          .
-        </p>
-      ) : null}
-      {grant.services_narrowed ? (
-        <p role="alert">
-          The agent can call most services now. After the approval it can call
-          only these: {grant.services_to.join(", ")}. The list does not limit
-          the direct services of its outputs.
-        </p>
-      ) : grant.level_to === "control" && grant.services_to.length > 0 ? (
-        <p>
-          The services list limits the agent. It can call only these:{" "}
-          {grant.services_to.join(", ")}. The list does not limit the direct
-          services of its outputs.
-        </p>
-      ) : null}
-      {grant.services_unlimited ? (
-        <p role="alert">
-          The agent can call each service of these entities that is not
-          indirect.
-        </p>
-      ) : null}
-    </>
+    <ul className="agent-card-changes" aria-label="Changes">
+      {grant.changes.map((line) => (
+        <li key={line}>{line}</li>
+      ))}
+    </ul>
   );
 }

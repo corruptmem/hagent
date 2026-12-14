@@ -12,8 +12,7 @@ function permissions(change: Partial<Permissions> = {}): Permissions {
     registry_stale: false,
     ha: {
       level: "control",
-      services: [],
-      outputs: [],
+      services: { any: true, allow: [] },
       read: {
         all: false,
         entities: ["light.test_lamp", "sensor.test_temperature"],
@@ -69,8 +68,7 @@ describe("permissions", () => {
               registry_stale: true,
               ha: {
                 level: "admin",
-                services: [],
-                outputs: [],
+                services: { any: false, allow: [] },
                 read: { all: true, entities: [], domains: [] },
                 control: { all: true, entities: [], domains: [] },
               },

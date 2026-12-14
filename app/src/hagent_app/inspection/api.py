@@ -17,13 +17,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiohttp import web
 
 from hagent_app import json_text
+from hagent_app.agents.definition import READ_ALLOWLIST
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inspection import queries
 from hagent_app.providers.meter import local_now
 from hagent_app.scheduler.redact import redact_text
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
-from hagent_app.tools.scope import READ_ALLOWLIST
 
 if TYPE_CHECKING:
     from hagent_app.harness.views import TraceView

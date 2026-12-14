@@ -68,7 +68,7 @@ from hagent_app.outputs import history, store
 # ``tool_audit_ha_change`` (migration 20261213202306) names the same tools,
 # and a query must name them literally so that SQLite can use the index.
 CHANGE_TOOLS: frozenset[str] = frozenset({"ha.admin_change", "ha.call_service"})
-# The data-only services (``tools.scope.READ_ALLOWLIST``; a test checks it).
+# The data-only services (``agents.definition.READ_ALLOWLIST``; a test checks it).
 # A call of one of them with ``return_response`` is a read
 # (``inspection.queries.HaActions``).
 READ_SERVICES: frozenset[str] = frozenset(

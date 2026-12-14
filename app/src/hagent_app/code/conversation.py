@@ -1611,7 +1611,7 @@ _SHAPE_FIELDS = frozenset(
 # The parts of a definition that do not change the model, the settings,
 # the tools or the instructions of the first request of a code agent turn
 # (review N4). The tools of a code agent come from the client library and
-# the capabilities. ``knowledge``, ``peers``, ``inputs``, ``outputs`` and
+# the capabilities. ``knowledge``, ``peers``, ``inputs`` and
 # ``workspace`` set the scope of the library calls in the sandbox, not the
 # request. ``history``, ``tool_results`` and ``turns`` change the history
 # and the limits of a turn, and the check reads the history fresh. A new
@@ -1624,7 +1624,6 @@ _SHAPE_EXCLUDED = frozenset(
         "mode",
         "guardrails",
         "inputs",
-        "outputs",
         "result",
         "knowledge",
         "retrieval",

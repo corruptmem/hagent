@@ -851,7 +851,7 @@ def _trigger_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
                 "event_not_permitted",
                 f"no agent can subscribe to {event_type} events",
             )
-        if event_type is not None and ctx.definition.tools.ha.level != "admin":
+        if event_type is not None and not ctx.definition.tools.ha.admin:
             raise ScopeDeniedError(
                 "event_not_permitted",
                 "only state changes (entity_ids) are permitted below the admin level",

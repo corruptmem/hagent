@@ -360,7 +360,7 @@ class Tool(ABC):
     def level(self, definition: AgentDefinition) -> str:
         """The scope level, for the audit log."""
         if self.group == "ha":
-            return definition.tools.ha.level
+            return definition.tools.ha.access_level
         return self.group
 
     async def shadow_action(

@@ -128,7 +128,8 @@ async def test_create_rejects_invalid_definition(api: Api) -> None:
     status, data = await api.call(
         "POST",
         "/api/agents",
-        {"definition": definition(concurrency__mode="parallel", outputs=["light.a"])},
+        # Services with no HA scope (TASK-248).
+        {"definition": definition(tools__ha={"services": {"any": True}})},
     )
     assert status == 422
     assert data["error"]["code"] == "definition_invalid"
@@ -378,14 +379,20 @@ async def test_edit_validates(api: Api) -> None:
 
 async def test_diff_and_restore(api: Api) -> None:
     agent = await api.create()
-    _, v2 = await api.put(agent, budget__daily_usd=2, outputs=["climate.x"])
+    _, v2 = await api.put(
+        agent,
+        budget__daily_usd=2,
+        tools__ha__control={"entities": ["climate.x"]},
+        tools__ha__services={"any": True},
+    )
     status, data = await api.call(
         "GET", f"/api/agents/{agent['id']}/diff", **{"from": "1", "to": "2"}
     )
     assert status == 200
     assert data["changes"] == [
         {"path": "budget.daily_usd", "old": None, "new": 2},
-        {"path": "outputs", "old": [], "new": ["climate.x"]},
+        {"path": "tools.ha.control.entities", "old": [], "new": ["climate.x"]},
+        {"path": "tools.ha.services.any", "old": False, "new": True},
     ]
     status, _ = await api.call("GET", f"/api/agents/{agent['id']}/diff", to="2")
     assert status == 400
@@ -739,3 +746,115 @@ async def test_no_agent_makes_a_machine_as_its_sub_agent(api: Api) -> None:
         await api.ctx.db.run(
             lambda c: store.create_agent(c, child, parent_agent_id=parent["id"])
         )
+
+
+OLD_HA = {
+    "level": "control",
+    "scope": {"entities": ["light.kitchen"]},
+    "services": ["light.turn_on"],
+}
+NEW_HA = {
+    "read": {
+        "all": False,
+        "entities": [],
+        "devices": [],
+        "areas": [],
+        "floors": [],
+        "labels": [],
+        "domains": [],
+    },
+    "control": {
+        "all": False,
+        "entities": ["light.kitchen", "input_boolean.guest"],
+        "devices": [],
+        "areas": [],
+        "floors": [],
+        "labels": [],
+        "domains": [],
+    },
+    "services": {"any": False, "allow": ["light.turn_on"]},
+    "admin": False,
+}
+
+
+def _old_form(data: dict[str, Any]) -> dict[str, Any]:
+    old: dict[str, Any] = json.loads(json.dumps(data))
+    old["tools"]["ha"] = OLD_HA
+    old["outputs"] = ["input_boolean.guest"]
+    return old
+
+
+async def test_a_stored_old_definition_loads_in_the_new_form(api: Api) -> None:
+    """TASK-248.1 AC3: a version row of the old form (before TASK-248) loads
+    and converts on each read path. No migration changes the row."""
+    agent = await api.create()
+    old = _old_form(agent["definition"])
+
+    def store_old(conn: Any) -> None:
+        conn.execute(
+            "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
+            (json.dumps(old), agent["id"]),
+        )
+
+    await api.ctx.db.run(store_old)
+    status, loaded = await api.call("GET", f"/api/agents/{agent['id']}")
+    assert status == 200, loaded
+    assert loaded["definition"]["tools"]["ha"] == NEW_HA
+    assert "outputs" not in loaded["definition"]
+    status, version = await api.call("GET", f"/api/agents/{agent['id']}/versions/1")
+    assert status == 200, version
+    assert version["definition"]["tools"]["ha"] == NEW_HA
+    # The converted form is the same definition: a save adds no version.
+    status, same = await api.call(
+        "PUT",
+        f"/api/agents/{agent['id']}",
+        {"definition": loaded["definition"], "base_version": 1},
+    )
+    assert (status, same["version"]) == (200, 1)
+    # The diff against the old row shows only the real change.
+    status, v2 = await api.put(loaded, budget__daily_usd=2)
+    assert status == 200, v2
+    status, diff = await api.call(
+        "GET", f"/api/agents/{agent['id']}/diff", **{"from": "1", "to": "2"}
+    )
+    assert status == 200, diff
+    assert diff["changes"] == [{"path": "budget.daily_usd", "old": None, "new": 2}]
+
+
+async def test_the_api_accepts_the_old_form_for_the_transition(api: Api) -> None:
+    """TASK-248.1: docs/api.md, "The old form". A body of the old form
+    converts and gives the new form back."""
+    full = (await api.create())["definition"]
+    status, created = await api.call(
+        "POST",
+        "/api/agents",
+        {"definition": {**_old_form(full), "name": "Old form"}},
+    )
+    assert status == 201, created
+    assert created["definition"]["tools"]["ha"] == NEW_HA
+    body = _old_form(created["definition"])
+    body["budget"]["daily_usd"] = 3
+    status, saved = await api.call(
+        "PUT",
+        f"/api/agents/{created['id']}",
+        {"definition": body, "base_version": created["version"]},
+    )
+    assert status == 200, saved
+    assert saved["definition"]["tools"]["ha"] == NEW_HA
+    assert saved["definition"]["budget"]["daily_usd"] == 3
+    assert "outputs" not in saved["definition"]
+
+
+@pytest.mark.parametrize("level", [[], {"a": 1}, 3])
+async def test_a_malformed_old_level_is_definition_invalid(
+    api: Api, level: Any
+) -> None:
+    """TASK-248.1 review, F6: a non-string old ``level`` gives
+    ``definition_invalid``, not an internal error."""
+    full = (await api.create())["definition"]
+    body = {**full, "name": "Bad level"}
+    body["tools"] = {**full["tools"], "ha": {"level": level}}
+    status, data = await api.call("POST", "/api/agents", {"definition": body})
+    assert status == 422, data
+    assert data["error"]["code"] == "definition_invalid"
+    assert data["error"]["details"][0]["type"] == "legacy_ha"

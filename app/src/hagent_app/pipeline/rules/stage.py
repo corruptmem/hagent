@@ -130,25 +130,23 @@ def visible_entities(
     floors or labels shrinks to its listed entities and domains.
     """
     definition = agent.definition
-    level = definition.tools.ha.level
-    if level == "admin":
+    ha = definition.tools.ha
+    if ha.admin:
         return lambda _entity_id: True
     inputs = set(definition.inputs.entities)
     if definition.inputs.devices and reg is not None:
         inputs |= reg.entities_of_devices(definition.inputs.devices)
-    if level == "none":
+    if not ha.enabled:
         frozen = frozenset(inputs)
         return frozen.__contains__
     try:
         read = agent_scope(definition, reg).read
     except RegistryUnavailableError:
-        scope = definition.tools.ha.scope
+        targets = ha.targets
         read = ResolvedScope(
-            all=scope.all,
-            entities=frozenset(scope.entities)
-            | frozenset(definition.outputs)
-            | frozenset(inputs),
-            domains=frozenset(scope.domains),
+            all=ha.read.all or ha.control.all,
+            entities=frozenset(targets.entities) | frozenset(inputs),
+            domains=frozenset(targets.domains),
         )
     return read.contains
 

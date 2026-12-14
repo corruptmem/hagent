@@ -672,7 +672,7 @@ async def test_an_out_of_scope_history_item_never_reaches_ha(env: Env) -> None:
     )
     # The scope shrinks after the rule was written.
     data = agent.definition.to_data()
-    data["tools"]["ha"]["scope"]["entities"] = [TEMP]
+    data["tools"]["ha"]["read"]["entities"] = [TEMP]
     from hagent_app.agents.definition import AgentDefinition  # noqa: PLC0415
 
     agent = await env.h.agents.update(

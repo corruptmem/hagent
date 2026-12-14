@@ -161,7 +161,6 @@ every default value.
 | `guardrails.rollback.max_new_cost_usd` | number | 0.01 | 0 to 10. When the mean cost before the change is zero, the ratio does not apply: the mean cost per invocation after the change must pass this value. |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
-| `outputs` | list of entity IDs | `[]` | |
 | `result.type` | `none`, `text` or `structured` | `text` | |
 | `result.schema` | object or `null` | `null` | Needed for `structured`, with `"type": "object"`. Not permitted for the other types. A create or a save runs the safe validator on it (`docs/design-code-first.md`, section 11.4). A schema that it refuses gives `definition_invalid` with one item: `loc` `["result", "schema"]`, the reason in `msg` and the type `invalid_schema`. |
 | `tools.self` | true or false | `false` | |
@@ -172,9 +171,11 @@ every default value.
 | `tools.sandbox` | true or false | `false` | `sandbox.run`: bash and Python code in the isolated sandbox (see "Code sandbox"). It needs `tools.workspace`. |
 | `tools.skill` | true or false | `false` | `skill.list`, `skill.load` and `skill.write`: the skills that the agent sees, and its own skills (see "Skills"). |
 | `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). An agent receives messages without it. A sub-agent never has it. |
-| `tools.ha.level` | `none`, `read`, `control` or `admin` | `none` | |
-| `tools.ha.scope` | scope | empty | See "HA scope". |
-| `tools.ha.services` | list of service names | `[]` | Only for `control`. |
+| `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
+| `tools.ha.control` | scope | empty | TASK-248. The entities that the agent can control. Control implies read. See "HA scope". |
+| `tools.ha.services.any` | true or false | `false` | TASK-248. True permits each service that is not indirect. It never permits an indirect service. |
+| `tools.ha.services.allow` | list of service names | `[]` | TASK-248. The services that the agent can call in addition to `any`. Each indirect service must be named here. At most 50. |
+| `tools.ha.admin` | true or false | `false` | TASK-248. Each entity and service, and the admin tools. Then `read`, `control` and `services` must be empty. |
 | `knowledge` | list of attachments | the private store | See "Knowledge attachments". At most 100. |
 | `retrieval.mode` | `off`, `assist` or `all` | `off` | |
 | `retrieval.result_count` | integer | 5 | 1 to 50. |
@@ -183,7 +184,7 @@ every default value.
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
 | `budget.max_tool_calls` | integer | 10000 | 1 to 1000000. Pipeline agents only: the limit for one agent turn. A code agent definition does not hold it (TASK-82.1). |
 | `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Pipeline agents only: the limit for one agent turn. A code agent definition does not hold it (TASK-82.1). |
-| `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | `parallel` only for an agent with no outputs. |
+| `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | |
 | `concurrency.queue_size` | integer | 10 | 1 to 100. |
 | `concurrency.coalesce` | true or false | `true` | Only for mode `queued`. Merge waiting invocations of `concurrency.coalesce_sources` into one invocation (see "Event and schedule data"). `false` turns the merge off. |
 | `concurrency.coalesce_sources` | list of `event` and `schedule` | `["event", "schedule"]` | The sources that merge. No other source is permitted. An empty list turns the merge off. |
@@ -545,12 +546,23 @@ app and from each fire, not from the last fallback invocation.
 
 ### HA scope
 
-`tools.ha.scope` has these fields: `all` (true or false), `entities`,
-`devices`, `areas`, `floors`, `labels` and `domains` (lists).
+TASK-248. `tools.ha` gives the HA access of the agent per target:
 
-- For `read` and `control`, the scope must set `all` to true, or list at
-  least one target.
+- `read` and `control` are scopes. A **scope** has these fields: `all`
+  (true or false), `entities`, `devices`, `areas`, `floors`, `labels` and
+  `domains` (lists). `entities` has at most 400 entries; each other list
+  has at most 200.
+- Control implies read. The read scope of the agent is `read`, `control`
+  and the inputs together.
+- `services` is `{"any": true | false, "allow": [...]}`.
+- `admin: true` gives each entity and service. It has no narrower form
+  (design section 8).
+
+The rules of the fields:
+
 - A scope with `all` set to true must have empty lists.
+- With `admin`, `read`, `control` and `services` must be empty.
+- `services` needs a target in `read` or `control`.
 - `devices`, `areas`, `floors` and `labels` resolve with the HA target
   rules (TASK-133): they leave out hidden entities, disabled entities and
   entities with an entity category (config or diagnostic). To permit such
@@ -560,44 +572,79 @@ app and from each fire, not from the last fallback invocation.
   its entity ID. Only an entity that a scoped device, area, floor or label
   holds gets this text. Each other denial has the plain message, so it
   tells nothing about entities outside the scope.
-- For `none` and `admin`, the scope must be empty, and `services` must be
-  empty. `admin` has no narrower form (design section 8).
-- For `read`, `services` names response-only services that the read path
-  permits in addition to the built-in allowlist. Each entry must be an
-  exact name. A wildcard such as `custom_x.*` fails.
-- Indirect services must be named one by one. A wildcard such as `script.*`
-  is not permitted. The indirect domains are `script`, `automation`,
-  `scene`, `homeassistant`, `shell_command`, `rest_command`,
-  `python_script`, `pyscript`, `hassio`, `notify`, `recorder`, `zwave_js`,
-  `zha`, `matter`, `knx`, `mqtt`, `group`, `logger`, `system_log`, `backup`
-  and `hagent`.
+- An entry of `allow` is an exact name (`light.turn_on`) or a domain
+  wildcard (`light.*`).
+- Indirect services must be named one by one in `allow`. A wildcard such
+  as `script.*` is not permitted, and `any` never covers them. The
+  indirect domains are `script`, `automation`, `scene`, `homeassistant`,
+  `shell_command`, `rest_command`, `python_script`, `pyscript`, `hassio`,
+  `notify`, `recorder`, `zwave_js`, `zha`, `matter`, `knx`, `mqtt`,
+  `group`, `logger`, `system_log`, `backup` and `hagent`.
 
-`ha.call_service` is available at `read`, `control` and `admin`, and to an
-agent with outputs. At `read`, it permits only response-only services: HA
-declares the response as required (`"response": {"optional": false}`), for
-example `weather.get_forecasts`. The service must also be on the built-in
+`ha.call_service` is available to an agent with a read or a control
+target, and to `admin`. The **control path** permits a call when each
+entity that it names is in `control`, and `services` permits the
+service. A call with no target, or with an entity of another domain,
+needs the exact name of the service in `allow`.
+
+The **read path** permits only response-only services: HA declares the
+response as required (`"response": {"optional": false}`), for example
+`weather.get_forecasts`. The service must also be on the built-in
 allowlist (`weather.get_forecasts`, `calendar.get_events`,
-`todo.get_items` and `schedule.get_schedule`), or `services` must name it
+`todo.get_items` and `schedule.get_schedule`), or `allow` must name it
 exactly. The call must set `return_response` to true. It must name at least
 one target entity, each with the service domain. Each entity that it names
-must be in the read scope (the scope, the inputs and the outputs). This is
-the read path.
+must be in the read scope. An agent with no control target always has the
+read path. An agent with a control target has it only when `services`
+permits the service too.
 
-At `control`, the read path applies to a response-only service on entities
-in the read scope but outside the control scope. Any other call on such
-entities fails with `out_of_scope`, as before.
+A call that names an entity outside the control scope never gets the
+control path. Any call on such an entity other than the read path fails
+with `out_of_scope`.
+
+#### The old form
+
+Before TASK-248, `tools.ha` had `level` (`none`, `read`, `control` or
+`admin`), one `scope` and a `services` list, and the definition had the
+field `outputs` (entities that the agent controls at each level). The app
+converts the old form to the new form each time it loads a definition: a
+stored version, an API body and `agent.toml`. New saves store the new
+form. For a transition, `POST api/agents` and `PUT api/agents/{id}`
+accept the old form, convert it and return the new form. TASK-248.4
+removes the old form from the API. A body with fields of both forms fails
+with `definition_invalid` (type `legacy_ha`, `loc` `["tools", "ha"]`).
+An empty top-level `outputs` list adds no access, so the app drops it,
+also next to `tools.ha` in the new form. A non-empty `outputs` list next
+to the new form fails as above. A malformed old field (for example a
+`level` that is not a string) fails with `definition_invalid` too.
+
+| Old form | New form |
+|---|---|
+| level `none` | empty |
+| level `read`, scope S | `read` S |
+| level `control`, scope S | `control` S |
+| level `admin` | `admin: true` |
+| `outputs` O | `control.entities` gets O. An output of an indirect domain goes to `read.entities` (at `none`, it goes away): an output never permitted an indirect service. |
+| level `control`, `services: []` | `any: true` |
+| level `control`, `services` L | `allow` L, `any: false` |
+| level `read`, `services` L | `allow` L, `any: true`: the list keeps its meaning (response-only services of the read path). |
+
+The conversion gives the same decision for each call, except with direct
+outputs (design section 8, "The old form", lists the cases). One wider
+case uses a service that the old model refused: an indirect service that
+an old control list names exactly now also acts on each former output.
 
 The denial codes of the read path:
 
 | Code | Reason |
 |---|---|
-| `not_response_only` | At `read`: the service can change HA. |
+| `not_response_only` | With no control target: the service can change HA. |
 | `not_allowlisted` | The service is response-only, but it is not on the allowlist and `services` does not name it. |
 | `return_response_required` | The call does not set `return_response`. |
-| `service_metadata` | At `read`: HA declares no metadata for the service. |
+| `service_metadata` | With no control target: HA declares no metadata for the service. |
 | `cross_domain` | A target entity has a domain other than the service domain. |
-| `no_target` | At `read`: the call names no target entity. |
-| `indirect_service` | At `read`: the service is indirect. |
+| `no_target` | The call names no target entity, and `allow` does not name the service. |
+| `indirect_service` | The service is indirect, and `allow` does not name it. |
 | `out_of_scope` | An entity is outside the read scope, or the call names `all` or `none`. |
 | `registry_unavailable` | The registry data is not current. |
 
@@ -611,7 +658,7 @@ The declared target and field checks (`target_not_declared`,
 A permitted call on the read path is a read. The audit log does not record
 it as a change, and a dry run performs it. For an `ha.call_service` call that
 passes the scope check, the audit log records the path as its level:
-`read`, `control`, `outputs` or `admin`. The rule context item `action_response` uses the same check
+`read`, `control` or `admin`. The rule context item `action_response` uses the same check
 (design section 8).
 
 The app does not check that HA entities, devices, areas or labels exist. HA
@@ -3543,19 +3590,18 @@ of `state` is `open`.
 ```json
 {"id": "req-<32 hex>", "kind": "ha_scope", "state": "open",
  "reason": "I need the hall light for the night mode.",
- "ha": {"level": "control",
-        "read": {"entities": [], "domains": []},
+ "ha": {"read": {"entities": [], "domains": []},
         "control": {"entities": ["light.<room>"], "domains": []},
-        "services": []},
+        "services": {"any": false, "allow": ["light.turn_on"]}},
  "message_id": "post-<32 hex>", "created_at": "...", "expires_at": "...",
  "decision": null,
  "entities": [{"entity_id": "light.<room>", "name": "Hall", "known": true}],
- "grant": {"base_version": 3, "level_from": "read", "level_to": "control",
-           "scope_add": {"entities": ["light.<room>"], "domains": []},
-           "inputs_add": [], "services_add": [], "services_to": [],
-           "services_narrowed": false, "services_unlimited": true,
-           "newly_controllable": ["lock.<door>"],
-           "newly_controllable_targets": {"areas": ["kitchen"]}},
+ "grant": {"base_version": 3,
+           "read_add": {"entities": [], "domains": []},
+           "control_add": {"entities": ["light.<room>"], "domains": []},
+           "services_add": ["light.turn_on"],
+           "services_any": {"from": false, "to": false},
+           "changes": ["Control: 1 entity", "Services: light.turn_on"]},
  "grant_problem": null}
 ```
 
@@ -3563,17 +3609,41 @@ of `state` is `open`.
   `expired`, `withdrawn` or `revoked`. An open request expires after 7
   days. `revoked` means that the operator undid a grant after the expiry.
 - `reason` is text of the agent. Show it as text, not as a fact.
+- `ha` holds what the agent asks for (TASK-248.2). `read` and `control`
+  hold entities and domains. `services.allow` holds exact service names,
+  and `services.any` asks for each service that is not indirect. A request
+  has no level. A request from before TASK-248.2 had `level` and a list of
+  services. The app returns it in this shape: the list becomes
+  `services.allow`, and the level goes. The level never gives control or
+  `any`.
 - `entities` gives the friendly name of each requested entity. `known` is
   false when HA has no such entity, and null while the states are not
   loaded.
-- `grant` is what an approval of the whole request changes now.
-  `newly_controllable` lists the entities that the agent only reads now
-  and can control after a rise of the level.
-  `newly_controllable_targets` names the scope targets (or `all`) that can
-  get more entities later. `services_narrowed` is true when `services_to`
-  limits a control that had no limit before. `services_unlimited` is true
-  for a rise to `control` with an empty `services_to`: the agent can then
-  call each service that is not indirect.
+- `grant` is what an approval of the whole request changes now. An
+  approval adds exactly the parts of the grant to the definition:
+  `read_add` to `tools.ha.read`, `control_add` to `tools.ha.control`,
+  `services_add` to `tools.ha.services.allow`. `services_any` gives
+  `tools.ha.services.any` before (`from`) and after (`to`). An approval
+  takes no part away, with two effects of a first control target. First,
+  `any` goes off unless the operator approves it: `any` has no effect with
+  no control target, and an old read agent has it on after the conversion
+  of TASK-248.1. Second, the read path then needs `services` too, so
+  without `any` a data service on a read target (for example
+  `weather.get_forecasts`) needs a listed name. The card says both.
+- `changes` is app text for the card, one line for each change, for
+  example `Control: 4 entities` and `Services: input_number.set_value`.
+  A line says which services the agent can call on new control
+  targets: `Any service stays on: ...` when `any` is already on,
+  `Any service: on (now counts for the new control targets ...)` when
+  the operator approves a latent `any` at a first control target, `No
+  service: ...` when the services are empty, or `No service on <targets>:
+  ...` when `any` is off and `allow` names no service of the domain of a
+  new target. `Any service: off ...` and `Read data services: ...` name
+  the effects of a first control target. `Read: the <n> inputs become
+  readable too` names the inputs that a first HA access makes readable.
+  `Indirect services: ...` names each new indirect service, which can run
+  with no target. The list is empty when the approval changes nothing
+  now.
 - `grant` is null for a decided request, and when the app cannot approve
   the whole request now. `grant_problem` then gives `code` and `message`.
   The app runs the checks of a definition edit for it. So it also shows a
@@ -3581,8 +3651,9 @@ of `state` is `open`.
 - `decision` is null, or `{"by", "at", "note", "version", "granted",
   "not_granted"}`. `version` is the new definition version, or null.
   `granted` and `not_granted` have the shape of `ha`. Both are null for a
-  denied or expired request. `not_granted.level` is the requested level
-  when the operator lowered it, else null.
+  denied or expired request. For a full approval, `not_granted` has empty
+  lists and `services.any` false. An old decision comes back in the
+  current shape, as `ha` does.
 - `undos` lists the undos of the decisions on the request, oldest first
   (TASK-210.42). Each entry is `{"by", "at", "decision", "decided",
   "version", "taken_back", "kept"}`. `decision` is the undone state
@@ -3590,14 +3661,16 @@ of `state` is `open`.
   undone `decision` object. `version` is the definition version of the
   undo, or null when it changed nothing. `taken_back` lists the parts that
   the undo took back, as text (for example `light.<room>`, `light.*`,
-  `light.<room> (read only)` or `control level`). `kept` lists `{"part",
-  "reason"}` for each part of the grant that the undo kept.
+  `light.<room> (read only)`, `any service`, or `light.<room> (control
+  back to read only)` for an old level rise). An undo before TASK-248.2
+  can name `control level`. `kept` lists `{"part", "reason"}` for each
+  part of the grant that the undo kept.
 
 `POST api/agents/{id}/machine/requests/{request_id}/approve`
 
 ```json
 {"note": "Only at night.", "base_version": 3, "dry_run": false,
- "subset": {"level": "read", "read": {"entities": ["light.<room>"]}}}
+ "subset": {"read": {"entities": ["light.<room>"]}}}
 ```
 
 `base_version` is required, except with `dry_run: true`. The other fields
@@ -3607,17 +3680,18 @@ a `request_decision` item into the inbox.
 - `subset` is the part that the operator approves, in the shape of `ha`.
   Without it, the app grants the whole request. A requested control entity
   can be in `subset.read`: the agent then gets read access only.
+  `subset.services.any` can be true only when the request asks for it. The
+  app checks an old `level` field and ignores it.
 - The app refuses a subset that opens a part that the subset leaves out.
   The result must not give control of a requested entity or domain that
   the subset does not control, unless the agent controlled it before. The
   result must not give read access to a requested entity or domain that the
   subset leaves out, unless the agent could read it before. The result must
-  not permit a requested service that the subset leaves out. When the grant
-  has `services_unlimited`, or adds control of a new part while the services
-  list stays empty, the app refuses each subset that leaves out a requested
-  service. The services list does not limit an output: the agent
-  can call each direct service of its domain on it, before and after the
-  approval.
+  not permit a requested service that the subset leaves out on a part
+  that the approval adds: a new control target of the domain of the
+  service with `services.any` or a wildcard, a new read target of the
+  domain with a data-only service, or a permission that is new for the
+  targets of the domain.
 - `dry_run: true` saves nothing. It returns `{"grant": <grant or null>,
   "grant_problem": <problem or null>}` for the subset. `grant_problem` has
   the code `definition_invalid`. Each other error is an error response, as
@@ -3659,18 +3733,25 @@ undoes a decision. The channel of the agent has no such route.
   The version has no `request_id`, so the agent gets a `definition_changed`
   wake.
 - Each entity that a later grant names keeps its current read and control
-  access. The app keeps the part (an entity, a domain or the level) that
+  access. The app keeps the part (an entity, a domain or `any`) that
   the entity needs, and gives the reason in `kept`.
+- A grant from before TASK-248 could raise the level from read to
+  control. Such a grant moved the read scope into `tools.ha.control`. The
+  undo moves each such target back to `tools.ha.read`, with the same rules
+  as each other part.
 - The result never gives the agent an access that it does not have now,
   and it keeps the access of each entity and service that the grant did not
   change. The app compares each pair of a service and an entity, by the
-  control path and by the read path of the service check. The read path
-  includes the data-only services that the read level permits without a
-  services list. When the earlier level would break this rule, the app keeps the
-  level. When the services list without the parts of the grant would break
-  it, the app keeps these services. For example, an empty services list at
-  `control` permits each direct service. When the result still breaks the
-  rule, the undo fails with 409 `conflict` and the reason.
+  control path and by the read path of the service check. An agent with
+  no control target has the read path with no services limit: the
+  data-only services of `READ_ALLOWLIST` and each exact name of `allow`.
+  When the earlier `any` value would break this rule, the app keeps
+  `any`. When the undo would take the last control target away and that
+  breaks the rule, the app keeps the control parts, if it can still take
+  back another part. When the services without the parts of the grant
+  would break it, the app keeps these services. When the result still
+  breaks the rule, or the undo would take nothing back, the undo fails
+  with 409 `conflict` and the reason.
 - Before `expires_at`, the request is `open` again: `decision` is null,
   and the card is pinned again. The operator can decide it again.
 - After `expires_at`, an undo of a grant still takes the scope back. The
@@ -4788,31 +4869,60 @@ save. The panel edits these fields:
 
 | Panel part | Fields |
 |---|---|
-| Home Assistant | `tools.ha.level`, `tools.ha.scope`, `tools.ha.services` (a change of the level clears it), `inputs.entities`. A row with Control is in `tools.ha.scope` at the level `control`. A row with Read is in `inputs.entities`, or in the scope at the level `read`. |
+| Home Assistant | `tools.ha.read`, `tools.ha.control`, `inputs.entities`, `inputs.devices`. A row with Control is in `tools.ha.control`. A row with Read is in `tools.ha.read`, or in the inputs (TASK-248.3). |
+| Services | `tools.ha.services.any` ("Any service"), `tools.ha.services.allow` (TASK-248.3). |
 | Peer agents | `peers.send_to`, `peers.accept_from` |
 | Network | `machine.egress` (design-machine section 10). A save reaches the egress proxy at once. |
 
 The panel shows the real access of each entity, with the rules of the scope
-check: an output has Control, and a domain, a device, an area, a floor, a label
-or `all` of the scope covers its entities. The panel reads the members of devices, areas,
-floors and labels from `GET api/ha/catalog`. When the definition names such a
-target, the HA edits stay off while the catalogue loads, fails or is stale. A change gives or takes access
-only for the row that the operator changed. The panel refuses each other
-change with a reason and saves nothing. Examples:
+check: a domain, a device, an area, a floor, a label or `all` of a scope
+covers its entities, and control implies read. The panel reads the members
+of devices, areas, floors and labels from `GET api/ha/catalog`. When the
+definition names such a target, the HA edits stay off while the catalogue
+loads, fails or is stale. A change gives or takes access only for the row
+that the operator changed. The panel refuses each other change with a
+reason and saves nothing. The rules:
 
-- At the level `read`, Control of one entity needs the level `control`. That
-  level gives Control of each target of the scope. So the panel first moves
-  each other entity and device of the scope to `inputs`. It refuses the change
-  when the scope also has a domain, an area, a floor, a label or `all`.
-- Read of an entity that keeps Control through an output or another target
-  changes nothing, so the panel refuses it.
-- The panel never changes `tools.ha.services`. It refuses a change of the
-  level while the list is not empty. A Control row shows the list
-  ("Control: lock.lock only").
-- At the level `none`, the inputs give no Read. The first new row clears
-  `inputs.entities` and `inputs.devices`, so that the new level gives Read
-  to the new row only.
-- At the level `admin`, the panel changes nothing.
+- The Read or Control switch of a row moves its name from one scope to the
+  other: Control puts it into `tools.ha.control` and takes it out of
+  `tools.ha.read`. Read does the opposite. The switch works for entities,
+  domains, devices, areas, floors, labels and "All entities". There is no
+  level, so no other row changes.
+- Read of a row that keeps Control through another target changes nothing,
+  so the panel refuses it. Such a row has no switch.
+- "All entities" sets `read.all` or `control.all`. The app refuses `all`
+  with a list in the same scope, so the lists of that scope go. The other
+  scope stays: "Read all entities, Control 4 entities" is possible.
+- A removal takes the name out of `read`, `control` and the inputs. The
+  panel asks first when the removal cuts the HA access of the agent: the
+  row "All entities", or the last target.
+- The inputs give Read only while the agent has a read or control target.
+  With no target, the first new row clears `inputs.entities` and
+  `inputs.devices`, so that it gives Read to the new row only. When a
+  removal leaves no target, the inputs go into `read` too and keep their
+  Read. When nothing is left, the panel also clears `tools.ha.services`:
+  the app refuses services with no target.
+- The switches never change `tools.ha.services` without a question. A
+  Control row shows the list when `any` is off ("Control: lock.lock
+  only").
+- A change that gives the agent its first Control target asks first: the
+  row switch, and the Add form with a name or with "All entities". With
+  `any` on, `any` starts to count: the agent can then call each direct
+  service on the new target. The dialog offers "Keep Any service" and
+  "Turn Any service off". The second saves the Control target and `any`
+  false in one version. With `any` off and a read target, the dialog says
+  that a read data service (for example `weather.get_forecasts`) then
+  needs a listed name. A harness request applies the same rule
+  (`any` goes off at a first control unless the operator approves it).
+- With `any` on and no Control target, the Services part says "Any
+  service has no effect until a Control row exists."
+- The Services part edits `any` and `allow`. "Any service" never covers
+  the indirect services (for example `script.*`, `automation.*` and
+  `scene.*`): each needs its exact name in `allow`. The panel refuses a
+  wildcard of an indirect domain, as the app does. It asks first before it
+  turns `any` off. It suggests names from the `services` list of the
+  catalogue. The services need a read or control target.
+- With `tools.ha.admin`, the panel changes nothing.
 
 A peer edit applies only the added and the removed agents to the newest
 list. The allowed models are a setting of the machine type
@@ -9036,7 +9146,7 @@ denied calls of the agent (`limit`, default 100):
 
 ```json
 {"agent_id": "<32 hex>", "version": 3, "registry_stale": false,
- "ha": {"level": "control", "services": [], "outputs": [],
+ "ha": {"level": "control", "services": {"any": true, "allow": []},
         "read": {"all": false, "entities": ["light.<room>"],
                  "domains": ["weather"]},
         "control": {"all": false, "entities": ["light.<room>"],
@@ -9048,8 +9158,11 @@ denied calls of the agent (`limit`, default 100):
 
 - `entities` lists each entity that the scope permits now, also each
   entity of a permitted domain.
-- `all` is true for the `admin` level. Then `entities` is empty.
-- The read scope includes the inputs and the outputs.
+- `level` is `admin`, `control` (a control target), `read` (only read
+  targets) or `none`. It is a summary of `tools.ha` (TASK-248).
+- `services` is `tools.ha.services`.
+- `all` is true for `admin`. Then `entities` is empty.
+- The read scope includes the control scope and the inputs.
 - `registry_stale` is true when the app uses the last known HA registries.
   When the scope needs registries that the app never loaded, `ha` has
   `unavailable` with a reason, and no `read` or `control`.

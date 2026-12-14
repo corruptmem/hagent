@@ -74,9 +74,15 @@ export function Permissions() {
           ) : null}
           <Scope title="Read scope" scope={data.ha.read} />
           <Scope title="Control scope" scope={data.ha.control} />
-          {data.ha.services.length > 0 ? (
-            <p>Extra services: {data.ha.services.join(", ")}</p>
-          ) : null}
+          <p>
+            Services:{" "}
+            {[
+              ...(data.ha.services.any
+                ? ["each service that does not run other actions"]
+                : []),
+              ...data.ha.services.allow,
+            ].join(", ") || "none"}
+          </p>
           <Card title="Tools">
             <ul className="chips" aria-label="Tools">
               {data.tools.map((t) => (

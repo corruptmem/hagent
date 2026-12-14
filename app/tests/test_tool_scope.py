@@ -116,11 +116,15 @@ def test_read_scope_includes_outputs_and_inputs() -> None:
     assert info.value.code == "out_of_scope"
 
 
-def test_read_needs_a_read_level() -> None:
-    scope = _scope(outputs=["input_boolean.guest"])
+def test_read_needs_a_read_or_control_target() -> None:
+    scope = _scope(inputs={"entities": ["input_boolean.guest"], "devices": []})
     with pytest.raises(ScopeDeniedError) as info:
         check_read(scope, ["input_boolean.guest"])
     assert info.value.code == "level"
+    # TASK-248.1: control implies read, so an old output (now a control
+    # entity) is readable. This is a documented widening of the conversion
+    # (design section 8, "The old form").
+    check_read(_scope(outputs=["input_boolean.guest"]), ["input_boolean.guest"])
 
 
 # ------------------------------------------------------- permitted calls
@@ -167,7 +171,8 @@ def test_outputs_are_a_short_form_of_control() -> None:
     call = _call(
         scope, "input_boolean.turn_on", target={"entity_id": "input_boolean.guest"}
     )
-    assert call.path == "outputs"
+    # TASK-248.1: an old output is a control entity.
+    assert call.path == "control"
 
 
 def test_scope_with_all_permits_the_all_token() -> None:
@@ -445,10 +450,12 @@ def test_services_list_limits_the_services() -> None:
 
 def test_outputs_do_not_permit_indirect_services_or_other_entities() -> None:
     scope = _scope(outputs=["script.morning", "input_boolean.guest"])
-    assert (
-        _denied(scope, "script.turn_on", target={"entity_id": "script.morning"})
-        == "indirect_service"
-    )
+    # TASK-248.1: an old output of an indirect domain is not a control
+    # entity (at level none it goes away), so the call stays denied.
+    assert _denied(scope, "script.turn_on", target={"entity_id": "script.morning"}) in {
+        "indirect_service",
+        "out_of_scope",
+    }
     target = {"entity_id": ["input_boolean.guest", "light.hall"]}
     assert _denied(scope, "input_boolean.turn_on", target=target) == "out_of_scope"
 
@@ -811,6 +818,21 @@ def test_control_level_uses_the_read_scope_for_response_only_services() -> None:
     )
 
 
+def test_p7_a_new_read_only_definition_has_the_read_path() -> None:
+    """TASK-248.1 review, P7 (F4): an agent with no control target always
+    has the read path. The default services (``any`` false, an empty
+    ``allow``) do not stop it. ``READ_ALLOWLIST`` decides."""
+    scope = _read_scope(tools__ha={"read": {"entities": ["weather.home"]}})
+    assert not scope.services.any_
+    assert not scope.services.allow
+    call = _read_call(scope, "weather.get_forecasts", target=WEATHER)
+    assert call.path == "read"
+    # A response-only service beyond READ_ALLOWLIST still needs its name.
+    assert _read_denied(scope, "weather.any_target", target=WEATHER) == (
+        "not_allowlisted"
+    )
+
+
 @pytest.mark.parametrize(
     ("service", "kwargs", "code"),
     [
@@ -944,12 +966,14 @@ def test_read_path_needs_a_current_registry() -> None:
 
 
 def test_inputs_without_a_read_level_permit_no_service() -> None:
+    # TASK-248.1: an old output converts to a control entity, and control
+    # implies read, so the inputs join the read scope and the read path
+    # permits a data-only service on them. This is the documented widening
+    # of the conversion (design section 8, "The old form").
     scope = _read_scope(
         outputs=["input_boolean.guest"], inputs={"entities": ["weather.home"]}
     )
-    assert _read_denied(scope, "weather.get_forecasts", target=WEATHER) == (
-        "out_of_scope"
-    )
+    assert _read_call(scope, "weather.get_forecasts", target=WEATHER).path == "read"
     scope = _read_scope(inputs={"entities": ["weather.home"]})
     assert _read_denied(scope, "weather.get_forecasts", target=WEATHER) == "level"
 

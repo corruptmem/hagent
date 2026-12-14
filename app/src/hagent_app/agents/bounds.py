@@ -19,11 +19,13 @@ The rules, for an ancestor at distance ``d`` (1 for the parent):
   installation. Assist is always off. The ``peer`` group is always off,
   and the peer lists are empty: only its parent talks to a sub-agent
   (task-55).
-- HA: the level is at most the ancestor's level. A ``read`` or
-  ``control`` scope names only targets that the ancestor's scope names
-  (an entity can also be in a domain of the ancestor). The services are a
-  part of the ancestor's services.
-- Inputs and outputs: a part of what the ancestor can read and write.
+- HA (TASK-248): the ``read`` scope names only targets that the
+  ancestor's ``read`` or ``control`` scope names; the ``control`` scope
+  names only targets that the ancestor's ``control`` scope names (an
+  entity can also be in a domain of the ancestor). The services permit
+  only what the ancestor's services permit. ``admin`` needs an ``admin``
+  ancestor.
+- Inputs: a part of what the ancestor can read.
 - Knowledge: each attached store is attached to the ancestor, with at
   least the same access. The private store of the sub-agent is its own.
 - Models: no bound (TASK-157). The core has no model allowlist: each
@@ -46,8 +48,10 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.definition import (
     INDIRECT_DOMAINS,
+    READ_ALLOWLIST,
     TOOL_GROUPS,
     AgentDefinition,
+    HAScope,
     HATools,
 )
 
@@ -60,7 +64,6 @@ ERROR_TYPE = "exceeds_parent"
 # sub-agents; the budget is the main limit.
 MAX_SUB_AGENTS = 20
 MAX_TREE_SUB_AGENTS = 50
-_LEVELS = {"none": 0, "read": 1, "control": 2, "admin": 3}
 # Tool groups that a sub-agent can have when its ancestor has them.
 _INHERITED_GROUPS = tuple(g for g in TOOL_GROUPS if g not in {"ha", "manage", "peer"})
 
@@ -73,16 +76,16 @@ def _domain(entity_id: str) -> str:
     return entity_id.split(".", 1)[0]
 
 
-def _ha_reads(ha: HATools, entity_id: str) -> bool:
-    """True if the ``ha`` scope names the entity (by ID or by domain)."""
-    if ha.level == "admin":
-        return True
-    if ha.level == "none":
-        return False
-    scope = ha.scope
+def _names(scope: HAScope, entity_id: str) -> bool:
     return (
         scope.all or entity_id in scope.entities or _domain(entity_id) in scope.domains
     )
+
+
+def _ha_reads(ha: HATools, entity_id: str) -> bool:
+    """True if the read or the control scope names the entity (by ID or by
+    domain)."""
+    return ha.admin or _names(ha.read, entity_id) or _names(ha.control, entity_id)
 
 
 def _check_tools(
@@ -112,104 +115,106 @@ def _check_tools(
     return errors
 
 
-def _check_ha(child: HATools, parent: HATools, name: str) -> list[dict[str, Any]]:
-    if _LEVELS[child.level] > _LEVELS[parent.level]:
-        return [
-            _error(
-                ["tools", "ha", "level"],
-                f"the HA level {child.level!r} is above the level "
-                f"{parent.level!r} of {name}",
-            )
-        ]
-    if child.level in {"none", "admin"} or parent.level == "admin":
+def _scope_errors(
+    child: HAScope, tops: tuple[HAScope, ...], key: str, name: str
+) -> list[dict[str, Any]]:
+    """The targets of the child scope ``key`` (``read`` or ``control``)
+    that none of the parent scopes ``tops`` names."""
+    if any(top.all for top in tops):
         return []
+    loc = ["tools", "ha", key]
+    what = "HA read or control scope" if key == "read" else "HA control scope"
     errors: list[dict[str, Any]] = []
-    scope, top = child.scope, parent.scope
-    if not top.all:
-        if scope.all:
+    if child.all:
+        errors.append(
+            _error([*loc, "all"], f"the {what} of {name} does not cover all entities")
+        )
+    for i, entity_id in enumerate(child.entities):
+        if not any(_names(top, entity_id) for top in tops):
             errors.append(
                 _error(
-                    ["tools", "ha", "scope", "all"],
-                    f"the HA scope of {name} does not cover all entities",
+                    [*loc, "entities", i],
+                    f"{entity_id} is not in the {what} of {name}",
                 )
             )
-        for i, entity_id in enumerate(scope.entities):
-            if entity_id not in top.entities and _domain(entity_id) not in top.domains:
+    for target in ("devices", "areas", "floors", "labels", "domains"):
+        theirs = {v for top in tops for v in getattr(top, target)}
+        for i, value in enumerate(getattr(child, target)):
+            if value not in theirs:
                 errors.append(
                     _error(
-                        ["tools", "ha", "scope", "entities", i],
-                        f"{entity_id} is not in the HA scope of {name}",
+                        [*loc, target, i],
+                        f"{value} is not in the {what} {target} of {name}",
                     )
                 )
-        for key in ("devices", "areas", "floors", "labels", "domains"):
-            own = getattr(scope, key)
-            theirs = set(getattr(top, key))
-            for i, value in enumerate(own):
-                if value not in theirs:
-                    errors.append(
-                        _error(
-                            ["tools", "ha", "scope", key, i],
-                            f"{value} is not in the HA scope {key} of {name}",
-                        )
-                    )
+    return errors
+
+
+def _check_ha(child: HATools, parent: HATools, name: str) -> list[dict[str, Any]]:
+    """The child reads within the parent's read and control scopes,
+    controls within the parent's control scope, and its services permit
+    only what the parent's permit. ``admin`` needs an ``admin`` parent."""
+    if parent.admin:
+        return []
+    if child.admin:
+        return [_error(["tools", "ha", "admin"], f"{name} does not have admin access")]
+    errors = _scope_errors(child.read, (parent.read, parent.control), "read", name)
+    errors += _scope_errors(child.control, (parent.control,), "control", name)
     return errors + _check_services(child, parent, name)
 
 
 def _parent_permits(parent: HATools, service: str) -> bool:
-    """True if every service that the child entry names is permitted for
-    the parent (``tools/scope.py``, ``service_permitted``).
+    """True if the parent's services permit the child entry of ``allow``
+    (``tools/scope.py``, ``service_permitted``).
 
-    At ``control``, an empty parent list permits every service that is not
-    indirect; ``<domain>.*`` permits the domain (not indirect domains); an
-    exact name permits itself. At ``read``, the list names exact extra
-    response-only services.
+    - ``<domain>.*`` needs ``any`` or ``<domain>.*`` in the parent's
+      ``allow``. It is never permitted for an indirect domain.
+    - An exact name of an indirect service needs the exact name in the
+      parent's ``allow``.
+    - An exact name of a direct service passes when the parent's ``allow``
+      names it or the parent has ``any``. The exact name also lifts the
+      rules for calls with no target and for calls on another domain. The
+      parent with ``any`` can make such calls on its control targets with
+      other services, so this keeps stored sub-agents of the old model
+      working (TASK-248.1).
+    - A name in ``READ_ALLOWLIST`` passes when the parent has the read
+      path for it: a read or control target, and, with a control target,
+      services that permit it.
     """
     domain, _, rest = service.partition(".")
-    indirect = domain in INDIRECT_DOMAINS
-    listed = parent.services
-    if parent.level == "read":
-        return rest != "*" and service in listed
+    allow = parent.services.allow
     if rest == "*":
-        return not indirect and (not listed or service in listed)
-    if indirect:
-        return service in listed
-    return not listed or service in listed or f"{domain}.*" in listed
+        if domain in INDIRECT_DOMAINS:
+            return False
+        return parent.services.any_ or service in allow
+    if service in allow or domain in INDIRECT_DOMAINS:
+        return service in allow
+    if parent.services.any_ or service not in READ_ALLOWLIST:
+        return parent.services.any_
+    if parent.control.empty:
+        return not parent.read.empty
+    # ``any`` is off and ``allow`` does not name it: only the wildcard of
+    # its domain can permit it.
+    return f"{domain}.*" in allow
 
 
 def _check_services(child: HATools, parent: HATools, name: str) -> list[dict[str, Any]]:
-    """The services list of the child permits only what the parent's does.
-
-    At ``control``, an empty child list permits every service that is not
-    indirect, so it is refused when the parent's control list is not
-    empty. A ``read`` child uses the built-in response-only services, which
-    a parent at ``control`` with a services list does not have: that pair is
-    refused too.
-    """
+    """The child's services permit only what the parent's services permit.
+    ``any`` needs ``any`` in the parent."""
     errors: list[dict[str, Any]] = []
     loc = ["tools", "ha", "services"]
-    if parent.level == "control" and parent.services:
-        if child.level == "read":
-            errors.append(
-                _error(
-                    ["tools", "ha", "level"],
-                    f"{name} has a control services list; a sub-agent needs "
-                    "level control with a services list, or no HA access",
-                )
+    if child.services.any_ and not parent.services.any_:
+        errors.append(
+            _error(
+                [*loc, "any"],
+                f"{name} permits only the services in its allow list",
             )
-            return errors
-        if not child.services:
-            errors.append(
-                _error(
-                    loc,
-                    f"an empty list permits every service; {name} permits "
-                    "only its services list",
-                )
-            )
-    for i, service in enumerate(child.services):
+        )
+    for i, service in enumerate(child.services.allow):
         if not _parent_permits(parent, service):
             errors.append(
                 _error(
-                    [*loc, i],
+                    [*loc, "allow", i],
                     f"the service {service} is not permitted for {name}",
                 )
             )
@@ -218,16 +223,9 @@ def _check_services(child: HATools, parent: HATools, name: str) -> list[dict[str
 
 def _check_io(child: AgentDefinition, parent: AgentDefinition, name: str) -> list[Any]:
     errors: list[dict[str, Any]] = []
-    for i, entity_id in enumerate(child.outputs):
-        if entity_id not in parent.outputs:
-            errors.append(
-                _error(["outputs", i], f"{entity_id} is not an output of {name}")
-            )
     for i, entity_id in enumerate(child.inputs.entities):
-        if (
-            entity_id not in parent.inputs.entities
-            and entity_id not in parent.outputs
-            and not _ha_reads(parent.tools.ha, entity_id)
+        if entity_id not in parent.inputs.entities and not _ha_reads(
+            parent.tools.ha, entity_id
         ):
             errors.append(
                 _error(
@@ -237,8 +235,8 @@ def _check_io(child: AgentDefinition, parent: AgentDefinition, name: str) -> lis
             )
     ha = parent.tools.ha
     for i, device_id in enumerate(child.inputs.devices):
-        readable = ha.level == "admin" or (
-            ha.level != "none" and (ha.scope.all or device_id in ha.scope.devices)
+        readable = ha.admin or any(
+            scope.all or device_id in scope.devices for scope in (ha.read, ha.control)
         )
         if device_id not in parent.inputs.devices and not readable:
             errors.append(
@@ -504,8 +502,8 @@ def child_definition_data(
     """The default core of a new sub-agent, as definition data.
 
     It takes the core of the parent and narrows it: the manage and peer
-    groups, the peer lists, Assist,
-    the outputs and the inputs are off, the nesting
+    groups, the peer lists, Assist
+    and the inputs are off, the nesting
     depth is one less, and the private store of the parent is not attached
     (the sub-agent gets its own). The caller sets
     the name, the instructions, the model and the skills.
@@ -516,7 +514,6 @@ def child_definition_data(
     data["peers"]["send_to"] = []
     data["peers"]["accept_from"] = []
     data["assist"] = {"enabled": False}
-    data["outputs"] = []
     data["inputs"] = {"entities": [], "devices": []}
     data["guardrails"]["sub_agent_depth"] = max(
         parent.guardrails.sub_agent_depth - 1, 0

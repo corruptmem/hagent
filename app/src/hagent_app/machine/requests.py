@@ -71,19 +71,39 @@ def parse_id(value: Any) -> str | None:
     return None if found is None else found[1]
 
 
+def _decision_json(decision: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """A stored decision with ``granted`` and ``not_granted`` in the current
+    shape (``grants.normal_json``)."""
+    if decision is None:
+        return None
+    return {
+        **decision,
+        "granted": grants.normal_json(decision.get("granted")),
+        "not_granted": grants.normal_json(decision.get("not_granted")),
+    }
+
+
 def request_json(row: sqlite3.Row) -> dict[str, Any]:
-    """The request object of section 5.10."""
+    """The request object of section 5.10. A request from before TASK-248.2
+    has ``level`` and a list of services; it comes back in the current
+    shape."""
+    undos = [
+        {**u, "decided": _decision_json(u.get("decided"))}
+        for u in json.loads(row["undos"])
+    ]
     return {
         "id": request_id(row["id"]),
         "kind": row["kind"],
         "state": row["state"],
         "reason": row["reason"],
-        "ha": json.loads(row["ha"]),
+        "ha": grants.normal_json(json.loads(row["ha"])),
         "message_id": post_id(row["message_id"]),
         "created_at": row["created_at"],
         "expires_at": row["expires_at"],
-        "decision": None if row["decision"] is None else json.loads(row["decision"]),
-        "undos": json.loads(row["undos"]),
+        "decision": None
+        if row["decision"] is None
+        else _decision_json(json.loads(row["decision"])),
+        "undos": undos,
     }
 
 
@@ -199,6 +219,30 @@ def _close(  # noqa: PLR0913, PLR0917 - one value for each column
 UNDOABLE = ("approved", "partially_approved", "denied")
 
 
+def open_twin(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    now: str,
+    ha: str,
+    *,
+    not_id: str | None = None,
+) -> sqlite3.Row | None:
+    """An open request of the agent for the same access as ``ha`` (the
+    stored text), or ``None``. The check compares the current shape
+    (``grants.normal_json``): an open row of the old form (``level`` and a
+    list of services) matches a new request for the same parts."""
+    wanted = grants.normal_json(json.loads(ha))
+    rows: list[sqlite3.Row] = conn.execute(
+        "SELECT * FROM machine_requests WHERE agent_id = ? AND state = 'open'"
+        " AND expires_at > ? AND id != ? ORDER BY created_at, id",
+        (agent_id, now, not_id or ""),
+    ).fetchall()
+    for found in rows:
+        if grants.normal_json(json.loads(found["ha"])) == wanted:
+            return found
+    return None
+
+
 def undo_row(  # noqa: PLR0913 - one value for each part of the undo
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -216,11 +260,7 @@ def undo_row(  # noqa: PLR0913 - one value for each part of the undo
     denial."""
     stamp = iso(now)
     agent_id, ident = row["agent_id"], request_id(row["id"])
-    same = conn.execute(
-        "SELECT id FROM machine_requests WHERE agent_id = ? AND state = 'open'"
-        " AND expires_at > ? AND ha = ? AND id != ?",
-        (agent_id, stamp, row["ha"], row["id"]),
-    ).fetchone()
+    same = open_twin(conn, agent_id, stamp, row["ha"], not_id=row["id"])
     reopen = row["expires_at"] > stamp and same is None
     if not reopen and row["state"] == "denied":
         why = (
@@ -293,7 +333,6 @@ class Requests:
         access = grants.without_held(wanted, agent.definition, self.view().snapshot)
         if access is None:
             raise RequestError("conflict", "the scope already holds it")
-        grants.check_read_domains(access, agent.definition)
         grants.check_needs_scope(access, agent.definition)
         title = grants.title(access)
         ha = json_text.dumps(access.to_json())
@@ -303,11 +342,7 @@ class Requests:
 
         def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], str | None]:
             with transaction(conn):
-                same = conn.execute(
-                    "SELECT * FROM machine_requests WHERE agent_id = ?"
-                    " AND state = 'open' AND expires_at > ? AND ha = ?",
-                    (agent_id, now, ha),
-                ).fetchone()
+                same = open_twin(conn, agent_id, now, ha)
                 if same is not None:
                     return request_json(same), None
                 _limits(conn, agent_id, now_dt)

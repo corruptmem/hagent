@@ -158,22 +158,15 @@ def permissions(
 
     return {
         "ha": {
-            "level": ha.level,
-            "scope": {
-                "all": ha.scope.all,
-                "entities": list(ha.scope.entities),
-                "devices": list(ha.scope.devices),
-                "areas": list(ha.scope.areas),
-                "floors": list(ha.scope.floors),
-                "labels": list(ha.scope.labels),
-                "domains": list(ha.scope.domains),
-            },
+            "level": ha.access_level,
+            "read": ha.read.model_dump(mode="json"),
+            "control": ha.control.model_dump(mode="json"),
+            "services": ha.services.model_dump(mode="json", by_alias=True),
+            "admin": ha.admin,
             "inputs": {
                 "entities": list(definition.inputs.entities),
                 "devices": list(definition.inputs.devices),
             },
-            "outputs": list(definition.outputs),
-            "services": list(ha.services),
             "live": f"{SELF_URL}/scope",
         },
         "peers": {
@@ -289,7 +282,7 @@ class Metadata:
             "permissions.json": permissions(definition, names),
             "subscriptions.json": {"triggers": triggers},
             "outputs.json": {
-                "entities": list(definition.outputs),
+                "entities": list(definition.tools.ha.control.entities),
                 "managed": managed,
             },
             "budget.json": {

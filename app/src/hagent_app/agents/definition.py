@@ -14,9 +14,10 @@ The service layer checks the knowledge-store IDs against the database.
 from __future__ import annotations
 
 import fnmatch
+import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -28,6 +29,7 @@ from pydantic import (
     JsonValue,
     SerializerFunctionWrapHandler,
     StringConstraints,
+    ValidationError,
     WithJsonSchema,
     model_serializer,
     model_validator,
@@ -95,6 +97,17 @@ INDIRECT_DOMAINS = frozenset(
         "system_log",
         "backup",
         "hagent",
+    }
+)
+# The response-only services that only read data. The read path permits
+# these. A definition adds others by name in ``tools.ha.services``
+# (``tools/scope.py``).
+READ_ALLOWLIST = frozenset(
+    {
+        "weather.get_forecasts",
+        "calendar.get_events",
+        "todo.get_items",
+        "schedule.get_schedule",
     }
 )
 
@@ -378,11 +391,21 @@ class ResultType(_Model):
         return self
 
 
+# The most entities in one scope. A converted old definition adds its
+# outputs to the control entities, so the limit is twice ``MAX_LIST``.
+MAX_SCOPE_ENTITIES = 2 * MAX_LIST
+ScopeEntityList = Annotated[
+    tuple[EntityId, ...],
+    Field(max_length=MAX_SCOPE_ENTITIES),
+    AfterValidator(_no_duplicates),
+]
+
+
 class HAScope(_Model):
-    """The targets that a ``read`` or ``control`` level permits."""
+    """The targets of a ``read`` or ``control`` scope (design section 8)."""
 
     all: bool = False
-    entities: EntityList = ()
+    entities: ScopeEntityList = ()
     devices: RegistryList = ()
     areas: RegistryList = ()
     floors: RegistryList = ()
@@ -418,31 +441,34 @@ class HAScope(_Model):
         return self
 
 
-class HATools(_Model):
-    """The ``ha`` tool group: a level and its scope (design section 8)."""
+class HAServices(_Model):
+    """The services that the agent can call (design section 8).
 
-    level: Literal["none", "read", "control", "admin"] = "none"
-    scope: HAScope = HAScope()
-    services: ServiceList = ()
+    ``any`` permits each service that is not indirect. ``allow`` names
+    services: ``domain.service`` or ``domain.*``. An indirect service needs
+    its exact name in ``allow``; ``any`` and a wildcard never permit one.
+    An exact name also permits a call with no target entity, a call on
+    entities of another domain, and a response-only service on the read
+    path beyond ``READ_ALLOWLIST`` (``tools/scope.py``).
+    """
+
+    any_: bool = Field(default=False, alias="any")
+    allow: ServiceList = ()
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, populate_by_name=True
+    )
+
+    @property
+    def empty(self) -> bool:
+        """True if the services permit nothing."""
+        return not (self.any_ or self.allow)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
-        if self.level in {"none", "admin"}:
-            if not self.scope.empty or self.services:
-                msg = f"level {self.level!r} takes no scope and no services"
-                raise ValueError(msg)
-            return self
-        if self.scope.empty:
-            msg = "the scope must set all=true or list at least one target"
-            raise ValueError(msg)
-        for name in self.services:
+        for name in self.allow:
             match = _SERVICE.fullmatch(name)
             assert match is not None  # noqa: S101 - checked by ServiceName
-            if self.level == "read" and match["service"] == "*":
-                # At read, the list only names response-only services that
-                # the read path permits beyond the built-in allowlist.
-                msg = f"{name!r}: at level 'read', name each service exactly"
-                raise ValueError(msg)
             if match["domain"] in INDIRECT_DOMAINS and match["service"] == "*":
                 msg = (
                     f"{name!r}: name each {match['domain']} service; "
@@ -450,6 +476,199 @@ class HATools(_Model):
                 )
                 raise ValueError(msg)
         return self
+
+
+class HATools(_Model):
+    """The ``ha`` tool group (design section 8, TASK-248).
+
+    - ``read``: the targets that the agent can read.
+    - ``control``: the targets that the agent can control. Control implies
+      read.
+    - ``services``: the services that a call can name.
+    - ``admin``: blanket access to HA with no scope check. It takes no
+      scope and no services.
+
+    Old data (``level``, ``scope``, a services list, and the top-level
+    ``outputs`` of the definition) converts on load
+    (``convert_legacy_ha``).
+    """
+
+    read: HAScope = HAScope()
+    control: HAScope = HAScope()
+    services: HAServices = HAServices()
+    admin: bool = False
+
+    @property
+    def enabled(self) -> bool:
+        """True if the agent has HA access."""
+        return self.admin or not (self.read.empty and self.control.empty)
+
+    @property
+    def access_level(self) -> Literal["none", "read", "control", "admin"]:
+        """The highest access, for the audit log and summaries: ``admin``,
+        ``control`` with a control scope, ``read`` with a read scope only,
+        else ``none``."""
+        if self.admin:
+            return "admin"
+        if not self.control.empty:
+            return "control"
+        return "none" if self.read.empty else "read"
+
+    @property
+    def targets(self) -> HAScope:
+        """The listed targets of the read and the control scope together,
+        with no ``all`` (for the text of a read denial)."""
+        read, control = self.read, self.control
+
+        def both(one: tuple[str, ...], two: tuple[str, ...]) -> tuple[str, ...]:
+            return tuple(dict.fromkeys((*one, *two)))
+
+        # No validation: the two lists together can pass the length limit.
+        return HAScope.model_construct(
+            entities=both(read.entities, control.entities),
+            devices=both(read.devices, control.devices),
+            areas=both(read.areas, control.areas),
+            floors=both(read.floors, control.floors),
+            labels=both(read.labels, control.labels),
+            domains=both(read.domains, control.domains),
+        )
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.admin:
+            if not (self.read.empty and self.control.empty and self.services.empty):
+                msg = "admin takes no read scope, no control scope and no services"
+                raise ValueError(msg)
+            return self
+        if self.read.empty and self.control.empty and not self.services.empty:
+            msg = "the services need a read or control scope"
+            raise ValueError(msg)
+        return self
+
+
+_LEGACY_HA_KEYS = frozenset({"level", "scope"})
+_NEW_HA_KEYS = frozenset({"read", "control", "admin"})
+
+
+def _with_entities(scope: dict[str, Any], entities: Iterable[str]) -> dict[str, Any]:
+    """``scope`` with ``entities`` added, unless the scope sets ``all``."""
+    if scope.get("all") is True:
+        return scope
+    found: list[str] = list(scope.get("entities") or ())
+    found += [e for e in entities if e not in found]
+    return {**scope, "entities": tuple(found)} if found else scope
+
+
+def _is_set(value: Any) -> bool:
+    return value not in (False, None, [], ())
+
+
+def _old_ha_fields(
+    old: dict[str, Any],
+) -> tuple[str, Mapping[str, Any], tuple[Any, ...]]:
+    """Take the old level, scope and services list out of ``old``, with
+    the rules of the old model."""
+    level = old.pop("level", "none")
+    scope = old.pop("scope", None) or {}
+    services = old.pop("services", None) or ()
+    if not isinstance(level, str) or level not in {"none", "read", "control", "admin"}:
+        msg = f"unknown HA level {level!r}"
+        raise ValueError(msg)
+    if not isinstance(scope, Mapping) or not isinstance(services, (list, tuple)):
+        msg = "tools.ha.scope must be an object and tools.ha.services a list"
+        raise ValueError(msg)  # noqa: TRY004 - a validation error
+    has_scope = any(_is_set(v) for v in scope.values())
+    if level in {"none", "admin"} and (has_scope or services):
+        msg = f"level {level!r} takes no scope and no services"
+        raise ValueError(msg)
+    if level in {"read", "control"} and not has_scope:
+        msg = "the scope must set all=true or list at least one target"
+        raise ValueError(msg)
+    for name in services:
+        if level == "read" and isinstance(name, str) and name.endswith(".*"):
+            msg = f"{name!r}: at level 'read', name each service exactly"
+            raise ValueError(msg)
+    return level, scope, tuple(services)
+
+
+def convert_legacy_ha(data: Any) -> Any:
+    """Convert old definition data to the HA model of TASK-248.
+
+    This is a pure function on JSON data. Data in the new form passes
+    unchanged. Old data has ``tools.ha.level``, ``tools.ha.scope``, a
+    ``tools.ha.services`` list, or the top-level ``outputs``. The rules
+    keep each scope decision of the old check, with the exceptions that
+    docs/design.md section 8 lists:
+
+    - ``none``: no scope. ``read`` + scope S: ``read`` S. ``control`` +
+      scope S: ``control`` S. ``admin``: ``admin`` true.
+    - An output of a direct domain goes into ``control.entities``. An
+      output of an indirect domain never permitted a call: at ``read`` and
+      ``control`` it goes into ``read.entities``; at ``none`` it goes.
+    - At ``control``, an empty services list becomes ``any`` true, and a
+      list becomes ``allow`` with ``any`` false.
+    - At ``read``, the list only named response-only services. It becomes
+      ``allow`` with ``any`` true, because the read path permitted the
+      built-in data-only services with or without a list. With direct
+      outputs the list goes: an exact name in ``allow`` also permits a
+      call with no target, which the old outputs never permitted.
+    - At ``none`` with direct outputs: ``any`` true.
+
+    An empty top-level ``outputs`` list adds no access. The conversion
+    drops it, also next to a ``tools.ha`` in the new form.
+
+    Raise ``ValueError`` for data that mixes the old and the new form.
+    """
+    if not isinstance(data, Mapping):
+        return data
+    tools = data.get("tools")
+    tools = tools if isinstance(tools, Mapping) else None
+    ha = tools.get("ha") if tools is not None else None
+    ha = ha if isinstance(ha, Mapping) else None
+    legacy_ha = ha is not None and (
+        bool(_LEGACY_HA_KEYS & set(ha)) or isinstance(ha.get("services"), (list, tuple))
+    )
+    if not legacy_ha and "outputs" not in data:
+        return data
+    if not legacy_ha and data["outputs"] in ([], ()):
+        # An empty outputs list adds no access: drop it, also next to a
+        # tools.ha in the new form.
+        return {k: v for k, v in data.items() if k != "outputs"}
+    if ha is not None and _NEW_HA_KEYS & set(ha):
+        msg = (
+            "tools.ha in the new form (read, control, admin) takes no old "
+            "field: level, scope, a services list or the top-level outputs. "
+            "Put the outputs into tools.ha.control.entities"
+        )
+        raise ValueError(msg)
+    out = dict(data)
+    outputs = out.pop("outputs", None) or ()
+    if not isinstance(outputs, (list, tuple)) or not all(
+        isinstance(e, str) for e in outputs
+    ):
+        msg = "outputs must be a list of entity IDs"
+        raise ValueError(msg)
+    old = dict(ha or {})
+    level, scope, services = _old_ha_fields(old)
+    direct = [e for e in outputs if e.split(".", 1)[0] not in INDIRECT_DOMAINS]
+    indirect = [e for e in outputs if e.split(".", 1)[0] in INDIRECT_DOMAINS]
+    new: dict[str, Any] = old
+    if level == "admin":
+        new["admin"] = True
+    elif level == "read":
+        new["read"] = _with_entities(dict(scope), indirect)
+        new["services"] = {"any": True, "allow": () if direct else tuple(services)}
+    elif level == "control":
+        new["control"] = dict(scope)
+        if indirect:
+            new["read"] = _with_entities({}, indirect)
+        new["services"] = (
+            {"any": False, "allow": tuple(services)} if services else {"any": True}
+        )
+    if level != "admin" and direct:
+        new["control"] = _with_entities(dict(new.get("control") or {}), direct)
+        new.setdefault("services", {"any": True})
+    return {**out, "tools": {**(tools or {}), "ha": new}}
 
 
 class Tools(_Model):
@@ -503,7 +722,7 @@ class Tools(_Model):
         if group == "self":
             return self.self_
         if group == "ha":
-            return self.ha.level != "none"
+            return self.ha.enabled
         return bool(getattr(self, group))
 
 
@@ -1218,7 +1437,6 @@ class AgentDefinition(_Model):
     models: Models
     guardrails: Guardrails = Guardrails()
     inputs: Inputs = Inputs()
-    outputs: EntityList = ()
     result: ResultType = ResultType()
     tools: Tools = Tools()
     knowledge: Annotated[tuple[KnowledgeAttachment, ...], Field(max_length=100)] = ()
@@ -1455,9 +1673,6 @@ class AgentDefinition(_Model):
                 f"{_harness(self.kind)} has none"
             )
             raise ValueError(msg)
-        if self.concurrency.mode == "parallel" and self.outputs:
-            msg = "concurrency 'parallel' is only for agents with no outputs"
-            raise ValueError(msg)
         store_ids = [a.store_id for a in self.knowledge]
         if len(set(store_ids)) != len(store_ids):
             msg = "a knowledge store is attached twice"
@@ -1485,6 +1700,48 @@ class AgentDefinition(_Model):
     def from_json(cls, text: str | bytes) -> AgentDefinition:
         """Parse and validate a definition from JSON text."""
         return cls.model_validate_json(text, by_alias=True)
+
+    # The old HA fields (TASK-248.1) convert before validation, on each
+    # path: a stored definition, the API input and the ``[core]`` table of
+    # a code agent. A model validator in "before" mode would validate JSON
+    # input in Python mode, where a strict tuple refuses a list.
+
+    @classmethod
+    def _converted(cls, data: Any) -> Any:
+        try:
+            return convert_legacy_ha(data)
+        except ValueError as err:
+            raise ValidationError.from_exception_data(
+                cls.__name__,
+                [
+                    {
+                        "type": PydanticCustomError(
+                            "legacy_ha", "{reason}", {"reason": str(err)}
+                        ),
+                        "loc": ("tools", "ha"),
+                        "input": data,
+                    }
+                ],
+            ) from None
+
+    @classmethod
+    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> Self:
+        """Validate Python data, after ``convert_legacy_ha``."""
+        return super().model_validate(cls._converted(obj), *args, **kwargs)
+
+    @classmethod
+    def model_validate_json(
+        cls, json_data: str | bytes | bytearray, *args: Any, **kwargs: Any
+    ) -> Self:
+        """Validate JSON text, after ``convert_legacy_ha``."""
+        try:
+            data = json.loads(json_data)
+        except ValueError:
+            data = None
+        converted = cls._converted(data)
+        if converted is not data:
+            json_data = json.dumps(converted)
+        return super().model_validate_json(json_data, *args, **kwargs)
 
 
 def default_definition_data() -> dict[str, Any]:
