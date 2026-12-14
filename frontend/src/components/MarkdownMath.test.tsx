@@ -1,6 +1,7 @@
 import { render } from "@testing-library/react";
+import { cpuMs } from "../test/cpu";
 import { beforeAll, describe, expect, it } from "vitest";
-import { Markdown } from "./Markdown";
+import { MAX_MATHS, Markdown } from "./Markdown";
 import { MAX_TEX } from "./math/limits";
 import { loadMath, loadedMath } from "./math/loadMath";
 
@@ -92,6 +93,15 @@ describe("Markdown maths", () => {
     expect(root).toHaveTextContent(text);
   });
 
+  it("keeps a price as text next to maths on the same line", () => {
+    const root = md("It costs $5. Then $x$ holds, and $\\$y$ too.");
+    expect(texOf(root)).toEqual(["x", "\\$y"]);
+    expect(root.querySelector(".md-math-source")).toBeNull();
+    expect(root.querySelector("p")?.firstChild?.textContent).toBe(
+      "It costs $5. Then ",
+    );
+  });
+
   it("shows an escaped dollar as a dollar", () => {
     const root = md("Pay \\$5, not \\$x\\$.");
     expect(root.querySelector(".md-math, .md-math-source")).toBeNull();
@@ -169,8 +179,34 @@ describe("Markdown maths", () => {
     expect(line).toHaveTextContent(`Then $${tex}$ and (${tex}).`);
   });
 
+  it("typesets only the first MAX_MATHS expressions of a text", () => {
+    const root = md("$x$ ".repeat(MAX_MATHS + 5));
+    expect(root.querySelectorAll(".md-math")).toHaveLength(MAX_MATHS);
+    const rest = root.querySelectorAll(".md-math-source");
+    expect(rest).toHaveLength(5);
+    expect(rest[0]?.textContent).toBe("$x$");
+    // Each text has its own count.
+    expect(md("$y$").querySelector(".md-math .katex")).not.toBeNull();
+  });
+
   it("typesets an expression at the length limit", () => {
     const root = md(`$${"x".repeat(MAX_TEX)}$`);
     expect(root.querySelector(".md-math .katex")).not.toBeNull();
+  });
+});
+
+describe("Markdown maths cost", () => {
+  it.each([
+    ["many inline expressions", "$x$ ".repeat(16_000)],
+    ["many display expressions", "$$a ".repeat(15_000)],
+    ["many blocks", "$$\\frac{a}{b}$$\n".repeat(4_000)],
+  ])("typesets %s quickly", (_, text) => {
+    const start = cpuMs();
+    const { unmount } = render(<Markdown text={text} />);
+    const ms = cpuMs() - start;
+    unmount();
+    // The bound is loose, as in Markdown.test.tsx: it catches only a large
+    // slowdown.
+    expect(ms).toBeLessThan(5000);
   });
 });

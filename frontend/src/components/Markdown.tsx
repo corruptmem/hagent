@@ -35,7 +35,8 @@ import { MAX_TEX } from "./math/limits";
  *
  * The input can come from a model or from sandbox code, so each step has
  * a bound: each inline token has a length limit and stays on one line,
- * a TeX expression longer than `MAX_TEX` shows as its source,
+ * a TeX expression longer than `MAX_TEX` and each expression after the
+ * first `MAX_MATHS` show as their source,
  * block quotes and lists nest at most `MAX_DEPTH` levels, and a text
  * longer than `MAX_MARKDOWN` shows as plain text. The parse runs once
  * for each text. A render error shows the text as plain text.
@@ -77,11 +78,48 @@ function Rendered({
       text.length > MAX_MARKDOWN ? (
         <PlainText text={text} />
       ) : (
-        blocks(splitLines(text), "b", 0, softBreaks)
+        parse(text, softBreaks)
       ),
     [text, softBreaks],
   );
   return <div className={className}>{content}</div>;
+}
+
+/**
+ * The number of expressions that the current parse can still typeset.
+ * `parse` sets it, and `mathNode` counts it down. The parse is synchronous,
+ * so one module value is enough.
+ */
+let mathsLeft = 0;
+
+function parse(text: string, soft: boolean): ReactNode[] {
+  mathsLeft = MAX_MATHS;
+  return blocks(splitLines(text), "b", 0, soft);
+}
+
+/**
+ * One TeX expression. After `MAX_MATHS` expressions in one text, each
+ * further expression shows its source: KaTeX work for each text stays
+ * bounded.
+ */
+function mathNode(
+  key: string,
+  tex: string,
+  source: string,
+  display: boolean,
+): ReactNode {
+  if (mathsLeft <= 0) {
+    return (
+      <code
+        key={key}
+        className={display ? "md-math-source md-display" : "md-math-source"}
+      >
+        {source}
+      </code>
+    );
+  }
+  mathsLeft -= 1;
+  return <MathTeX key={key} tex={tex} source={source} display={display} />;
 }
 
 /**
@@ -177,6 +215,8 @@ export class MarkdownBoundary extends Component<
 export const MAX_DEPTH = 10;
 /** A longer text (64 KiB) shows as plain text. */
 export const MAX_MARKDOWN = 64 * 1024;
+/** The most TeX expressions that one text typesets (TASK-250). */
+export const MAX_MATHS = 200;
 /** The longest inline token (emphasis, code span, link label). */
 const MAX_TOKEN = 500;
 
@@ -325,7 +365,7 @@ function blocks(
       const [tex, end] = maths;
       out.push(
         <div key={key} className="md-math-block">
-          <MathTeX tex={tex} source={lines.slice(i, end).join("\n")} display />
+          {mathNode("m", tex, lines.slice(i, end).join("\n"), true)}
         </div>,
       );
       i = end;
@@ -629,14 +669,7 @@ function inline(text: string, key: string, linked = false): ReactNode[] {
     const ch = text[i] ?? "";
     const span = maths?.starts.get(i);
     if (span) {
-      push(
-        <MathTeX
-          key={next()}
-          tex={span.tex}
-          source={text.slice(i, span.end)}
-          display={span.display}
-        />,
-      );
+      push(mathNode(next(), span.tex, text.slice(i, span.end), span.display));
       i = span.end;
       continue;
     }
@@ -812,8 +845,9 @@ interface MathSpans {
  * has none. It scans the line once, in the order of `inline`: an escape
  * and a code span come first, so they hold no maths. `$$…$$` is display
  * maths. `$…$` follows the pandoc rule: the opener is not before a space,
- * and the closer is not after a space or a backslash and not before a
- * digit. `\(…\)` is inline maths too.
+ * and the closer is not after a space and not before a digit. The next
+ * unescaped `$` after the opener is the closer, or the opener is text.
+ * `\(…\)` is inline maths too.
  */
 function mathSpans(text: string): MathSpans | null {
   if (!text.includes("$") && !text.includes("\\(")) return null;
@@ -861,16 +895,20 @@ function mathSpans(text: string): MathSpans | null {
       continue;
     }
     if (ch === "$" && !/\s/.test(text[i + 1] ?? " ")) {
+      // The next unescaped "$" decides: when it cannot close, the opener
+      // is text. So in "$5. Then $x$" only "$x$" is maths.
       const end = mathCloser(
         text,
         "$",
         i + 2,
         found,
-        (pos) =>
-          !/[\s\\]/.test(text[pos - 1] ?? "") &&
-          !/\d/.test(text[pos + 1] ?? ""),
+        (pos) => text[pos - 1] !== "\\",
       );
-      if (end > 0) {
+      if (
+        end > 0 &&
+        !/\s/.test(text[end - 1] ?? "") &&
+        !/\d/.test(text[end + 1] ?? "")
+      ) {
         i = add(i, 1, end, 1);
         continue;
       }

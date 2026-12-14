@@ -332,7 +332,8 @@ conventional chat (task-44).
   `\[…\]` at the start of a line. A block can span lines, and can sit in
   a list item or a quote. A block with no closer before a blank line is
   text. An inline `$` opens only before a non-space and closes only after
-  a non-space and not before a digit, so "$5 and $10" stays text. `\$` is
+  a non-space and not before a digit. The next unescaped `$` closes, or
+  the opener is text. So "$5 and $10" stays text. `\$` is
   a dollar sign. Code spans and code blocks hold no maths, and emphasis
   never ends inside maths.
 - KaTeX is a separate chunk (`src/components/math/katexRender.ts`, with
@@ -344,8 +345,9 @@ conventional chat (task-44).
   refuses each command that needs trust (`\href`, `\url`,
   `\includegraphics`, `\html…`) and sets `maxSize` and `maxExpand`. A
   parse error, a refused command and an expression over 2,000
-  characters (`MAX_TEX`) show the source as code. Display maths scrolls
-  sideways on a narrow screen.
+  characters (`MAX_TEX`) show the source as code. One text typesets at
+  most 200 expressions (`MAX_MATHS`); each further expression shows its
+  source. Display maths scrolls sideways on a narrow screen.
 - The chat fills the window below the top bar, in one centred column.
   The composer sticks to the bottom. While a turn runs, Stop shows next
   to Send (`POST api/agents/{id}/conversation/stop`).
