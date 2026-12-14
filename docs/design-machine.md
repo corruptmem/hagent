@@ -342,7 +342,9 @@ Section 18.7 gives the build notes:
 **Client library (TASK-210.19).** The image holds a small Python library,
 `hagent_machine`, for the agent and for code that the agent writes. It
 uses only the standard library and `httpx2`. When the OpenTelemetry API is
-there, it takes the trace context from the current span. It has these
+there, it takes the trace context from the current span. `new_turn` also
+uses the OpenTelemetry SDK and the OTLP exporter when they are there
+(section 5.11.4). It has these
 functions:
 
 | Function | Channel call |
@@ -2232,7 +2234,12 @@ for the agent (TASK-210.18, AC 2).
     spans to the address of `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (the env
     file). The library does this once for each process, at the first
     `new_turn`. `OTEL_SDK_DISABLED=true` stops it. The default agent sets
-    its own provider, so nothing changes there.
+    its own provider, so nothing changes there. Code with a provider of its
+    own (for example for Pydantic AI or Logfire) must set it before the
+    first `new_turn`. OpenTelemetry keeps the first provider: a later
+    `set_tracer_provider` only logs a warning.
+  - The turn shows in the list also without a span: the records of the
+    app make the row of the trace. The span only adds the name.
   - A decorated function gets a new turn for each call. An `async def`
     function keeps its turn for the whole run.
   - The trace context goes to each call of `channel().http`, so also to the
@@ -5884,6 +5891,12 @@ setup script as root, in the machine. It writes a mark when the script
 succeeds. A failed script runs again at the next boot. So the setup
 script runs only inside the machine, with the egress rules of section 10.
 A setup script that downloads packages needs the hosts on the allowlist.
+
+The agent of a template reads the inbox in place of the default agent. It
+continues the trace of each item with `hagent_machine.trace_context(item)`,
+and starts each piece of its own work, for example a pass of a loop, with
+`hagent_machine.new_turn(name)` (section 5.11.4). Else its calls show only
+as counts in the hourly group "outside a turn" (TASK-252).
 
 The app deletes its copy of the tar file after the write. The table
 `machine_templates` keeps the URL, the commit and the state (`staged` or

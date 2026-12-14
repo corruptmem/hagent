@@ -409,7 +409,7 @@ def outside_hours(
 OUTSIDE_PAGE = 50
 MAX_OUTSIDE_PAGE = 200
 # The characters of a target of an HA call group. The agent chooses the
-# request, so the target can be long.
+# request, so the target can be long: the database cuts it before the groups.
 TARGET_CHARS = 200
 _HOUR = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:00:00Z")
 # The target of an HA call: the entities or the path of its request, not the
@@ -510,7 +510,8 @@ def outside_ha_calls(
         "SELECT tool, target, COUNT(*) AS n,"  # noqa: S608 - fixed clauses
         " SUM(status IN ('error', 'denied')) AS errors, MIN(created_at) AS first,"
         " MAX(COALESCE(finished_at, created_at)) AS last FROM"
-        f" (SELECT tool, status, created_at, finished_at, {_TARGET} AS target"
+        " (SELECT tool, status, created_at, finished_at,"
+        f" substr({_TARGET}, 1, {TARGET_CHARS}) AS target"
         f" FROM tool_audit WHERE {where})"
         " GROUP BY tool, target ORDER BY n DESC, tool, target LIMIT ? OFFSET ?",
         (*args, limit + 1, offset),
@@ -519,7 +520,7 @@ def outside_ha_calls(
     groups = [
         {
             "tool": r["tool"],
-            "target": str(r["target"])[:TARGET_CHARS],
+            "target": str(r["target"]),
             "count": int(r["n"]),
             "errors": int(r["errors"] or 0),
             "first_at": _utc(r["first"]),

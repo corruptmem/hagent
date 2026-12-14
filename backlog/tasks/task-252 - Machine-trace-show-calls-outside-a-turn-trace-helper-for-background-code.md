@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-14 03:21'
-updated_date: '2026-12-14 03:43'
+updated_date: '2026-12-14 04:04'
 labels:
   - machine
   - frontend
@@ -50,4 +50,11 @@ Build (branch outside-turn, commits 93a49491 and 1f394e82):
 - Docs: api.md, design-machine 3.5, 5.11.4, 13, 18.1, 18.7, 18.9 (new part 'Calls outside a turn'), instructions.md. Default image version 8. changes/TASK-252.md.
 - Tests: app test_machine_traces.py (131 passed, with the test that another agent's untraced records never show), structure tests and test_api_doc (177 passed with the trace and default agent tests), machine-agent all tests (329 passed), frontend vitest machinePanels.test.tsx (19 passed), tsc, eslint, prettier, ruff, mypy on the changed files.
 - Not done: the turn list does not show the root span name of an agent turn (it shows 'Started by the agent'); the name shows in the timeline.
+
+Review fixes (advisor pass):
+- The database cuts the target to 200 characters before the GROUP BY (substr), so long targets of the agent are not sorted in full and two groups never share a shown key.
+- design-machine 19.4: a template agent continues inbox items with trace_context(item) and starts its own work with new_turn(name). This is the template doc of AC 4. 3.5 now says that new_turn uses the OTel SDK and exporter when they are there. 5.11.4: code with a tracer provider of its own must set it before the first new_turn; a turn shows in the list also without a span.
+- The image bump matches earlier bumps (pins.env only).
+- Also ran machineShell.test.tsx and machineTabPanels.test.tsx (45 passed) and strict mypy on test_machine_traces.py (clean). test_machine_traces.py and test_api_doc: 132 passed.
+- Measured outside_hours (24 h count) on a file database with the real schema: 96,000 untraced tool_audit rows take about 80 ms (warm). The live agent of the brief writes about 960,000 rows a day, so about 0.8 s for each first page of the turn list. This cost existed before; this change removes it from the next pages. Follow-up for the lead: a partial index tool_audit (agent_id, created_at) WHERE trace_id IS NULL, or a short cache of the hour counts.
 <!-- SECTION:NOTES:END -->
