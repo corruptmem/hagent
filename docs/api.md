@@ -3842,7 +3842,9 @@ Returns one page of the turns, newest first.
   requests, not spans: the agent had too many open trace requests, or the
   requests of all agents held too much memory. At most 200 rows.
 - `outside` gives the model calls and the HA calls without a trace for each
-  hour (UTC) of the last 24 hours. Both lists are the same on each page.
+  hour (UTC) of the last 24 hours, inside `since` and `until`. Only the first
+  page (no `before`) has it. On a next page it is null. `dropped_spans` is the
+  same on each page.
 
 A turn leaves the list at the end of the trace retention (see the setting
 `trace_limits`). Its app records stay.
@@ -3851,6 +3853,53 @@ A turn leaves the list at the end of the trace retention (see the setting
 
 Returns one turn: an object of `turns` above. It also answers for a turn
 that left the list while its app records exist. 404 `trace_not_found`.
+
+`GET api/agents/{id}/machine/outside/{hour}/model_calls?after=&limit=`
+
+Returns one page of the model calls without a trace in one UTC hour, oldest
+first (TASK-252). `hour` is an `outside` hour of the turn list:
+`YYYY-MM-DDTHH:00:00Z`. `after` is the `next_after` of the page before
+(default 0). `limit`: 1 to 200 (default 50). 400 `invalid_query` for another
+value.
+
+```json
+{"agent_id": "<agent ID>", "hour": "2026-12-10T07:00:00Z",
+ "model_calls": 120, "cost_usd": 0.42,
+ "records": [
+   {"type": "model_call", "id": 12, "span_id": null, "at": "...",
+    "ended_at": "...", "provider": "openai", "model": "gpt-5-mini",
+    "status": "ok", "error": null, "input_tokens": 20,
+    "cache_read_tokens": 4, "cache_write_tokens": 0, "output_tokens": 5,
+    "cost_usd": 0.0001}],
+ "next_after": 12}
+```
+
+- `model_calls` and `cost_usd` count the whole hour.
+- A record has the form of a record of the trace route below. The app has
+  no prompt and no reply of such a call: it has no span.
+- `next_after` is null on the last page.
+
+`GET api/agents/{id}/machine/outside/{hour}/ha_calls?offset=&limit=`
+
+Returns one page of the HA calls without a trace in one UTC hour, in groups
+of tool and target, the largest group first (TASK-252). `offset` is the
+`next_offset` of the page before (default 0). `limit`: 1 to 200 (default 50).
+
+```json
+{"agent_id": "<agent ID>", "hour": "2026-12-10T07:00:00Z",
+ "ha_calls": 40000,
+ "groups": [
+   {"tool": "ha.get_state", "target": "sensor.tank", "count": 39990,
+    "errors": 0, "first_at": "...", "last_at": "..."}],
+ "next_offset": 50}
+```
+
+- `ha_calls` counts the whole hour.
+- `target` comes from the request: the entity or entities, the statistic IDs,
+  the path, or for `ha.call_service` the service and its target. It has at
+  most 200 characters.
+- `errors` counts the calls with an error and the denied calls.
+- `next_offset` is null on the last page.
 
 `GET api/inspect/traces/{trace_id}?agent_id=<agent ID>`
 

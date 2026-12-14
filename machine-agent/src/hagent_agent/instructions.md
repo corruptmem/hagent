@@ -106,6 +106,24 @@ states = hagent.channel().http.get("/ha/api/states").json()
 
 A refusal raises `hagent.ChannelError` with `code` and `message`.
 
+Code that runs outside a turn, for example a loop in a service, starts a turn
+for each piece of work. The operator then sees its model calls, Home
+Assistant calls and messages as one turn with its name. Without it, the calls
+show only as counts for each hour.
+
+```python
+@hagent.new_turn("tank check")
+def check() -> None:
+    hagent.channel().http.get("/ha/api/states/sensor.tank")
+
+
+with hagent.new_turn("watering plan"):
+    ...
+```
+
+`hagent.trace_headers()` gives the header for another HTTP client, for example
+`requests.get(url, headers=hagent.trace_headers())`.
+
 You read the inbox. No other program may read it: each item goes to only one
 reader.
 
@@ -196,7 +214,9 @@ No other port mode exists now.
 - The operator sees the Home Assistant calls of each turn. A call belongs to
   the turn when it has the header `traceparent`. In the tool `shell`, `curl`
   and `hagent_machine` send it. With another HTTP client, send the header
-  with the value of the variable `TRACEPARENT`.
+  with the value of the variable `TRACEPARENT`. Code outside a turn uses
+  `hagent.new_turn` and `hagent.trace_headers()` (see "Messages from your
+  own code").
 
 ## Versions
 
