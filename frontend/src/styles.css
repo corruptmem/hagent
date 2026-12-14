@@ -2381,7 +2381,15 @@ summary:hover {
   }
 }
 
-/* Markdown in agent replies. */
+/* Markdown in agent replies. The block never grows wider than its
+ * container (TASK-251): prose breaks a long word or URL, and only a code
+ * block or a table scrolls sideways in its own box. */
+.markdown {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .markdown > :first-child {
   margin-top: 0;
 }
@@ -2419,6 +2427,7 @@ summary:hover {
 }
 
 .markdown .md-code {
+  max-width: 100%;
   padding: var(--hg-space-2);
   overflow-x: auto;
   border-radius: var(--hg-radius-s);
@@ -2480,6 +2489,9 @@ summary:hover {
 .markdown th,
 .markdown td {
   padding: var(--hg-space-1) var(--hg-space-2);
+  /* `anywhere` would shrink the min-content width of a cell, so the table
+   * would squash its cells and not scroll. */
+  overflow-wrap: break-word;
   border: 1px solid var(--hg-color-divider);
   text-align: left;
 }
@@ -7685,7 +7697,11 @@ button.status-button[aria-expanded="true"] {
   gap: 10px;
 }
 
-.machine-turn > * {
+/* A flex item with `align-items: flex-start` takes its content width. The
+ * cap keeps a wide code block or table inside the column (TASK-251). */
+.machine-turn > *,
+.machine-message > *,
+.machine-steps > * {
   max-width: 100%;
 }
 
