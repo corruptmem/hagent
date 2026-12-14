@@ -320,12 +320,32 @@ conventional chat (task-44).
 - `src/components/Markdown.tsx` is the one Markdown renderer. It renders
   agent replies and the workspace preview (with `softBreaks`, which joins
   the lines of a paragraph). It builds React
-  elements only, so raw HTML shows as text. A link opens only an
+  elements only (except KaTeX output, see below), so raw HTML shows as
+  text. A link opens only an
   `http:`, `https:` or `mailto:` address.
   Each inline token looks at most 500 characters ahead on one line,
   quotes and lists nest at most 10 levels, and a text over 64 KiB shows
   as plain text. The parse is memoised, and an error boundary shows
   plain text when a render fails.
+- The renderer typesets TeX maths with KaTeX (TASK-250). Inline maths is
+  `$…$`, `$$…$$` or `\(…\)` on one line. Block maths is `$$…$$` or
+  `\[…\]` at the start of a line. A block can span lines, and can sit in
+  a list item or a quote. A block with no closer before a blank line is
+  text. An inline `$` opens only before a non-space and closes only after
+  a non-space and not before a digit, so "$5 and $10" stays text. `\$` is
+  a dollar sign. Code spans and code blocks hold no maths, and emphasis
+  never ends inside maths.
+- KaTeX is a separate chunk (`src/components/math/katexRender.ts`, with
+  its CSS and fonts). `MathTeX` loads it with a dynamic import when the
+  first expression shows, and `loadMath` keeps the one import. Until it
+  loads, the expression shows its source as code. The main bundle must
+  never import KaTeX.
+- KaTeX output is the one HTML that the renderer inserts. `renderTex`
+  refuses each command that needs trust (`\href`, `\url`,
+  `\includegraphics`, `\html…`) and sets `maxSize` and `maxExpand`. A
+  parse error, a refused command and an expression over 2,000
+  characters (`MAX_TEX`) show the source as code. Display maths scrolls
+  sideways on a narrow screen.
 - The chat fills the window below the top bar, in one centred column.
   The composer sticks to the bottom. While a turn runs, Stop shows next
   to Send (`POST api/agents/{id}/conversation/stop`).

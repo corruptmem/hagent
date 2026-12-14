@@ -180,6 +180,14 @@ describe("Markdown hardening", () => {
     ["table rule", "| a |\n|" + " -".repeat(30_000)],
     ["rule spaces", "-" + " ".repeat(60_000) + "x"],
     ["deep quotes", ">".repeat(5_000) + " deep"],
+    ["many dollars", "$a ".repeat(20_000)],
+    ["dollars before digits", "$a$1 ".repeat(12_000)],
+    ["unclosed maths parens", "\\(a ".repeat(15_000)],
+    ["double dollars", "$$a ".repeat(15_000)],
+    ["dollars in code spans", "`$a ".repeat(15_000)],
+    ["unclosed dollar blocks", "$$a\n".repeat(15_000)],
+    ["unclosed bracket blocks", "\\[a\n".repeat(12_000)],
+    ["dollar block lines", "- $$\n".repeat(10_000)],
     [
       "deep lists",
       Array.from({ length: 300 }, (_, n) => `${"  ".repeat(n)}- item`).join(
