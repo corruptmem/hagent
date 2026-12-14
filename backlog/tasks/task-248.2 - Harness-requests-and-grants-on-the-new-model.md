@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-13 23:33'
+updated_date: '2026-12-14 00:00'
 labels:
   - machine
 dependencies: []
@@ -52,4 +52,13 @@ Review fix 2026-12-13 (b2641478):
 - The refusal check of a subset now counts the control path and the read path of the domain of the service apart (grants._opens_service). My first version compared 'permitted for some entity' before and after; a wildcard (lock.*) or the read path (weather.get_forecasts on a new weather entity) then let a refused service pass. Both are tests now.
 - Behaviour change for the lead: a first control grant without any closes the data-only services of the read path (for example weather.get_forecasts) unless allow names them. The card line 'Read data services: ...' says so. A route test proves the 403.
 - Merge order: the card iterates ha.services as a list, and request_json returns each row in the new shape. With this branch alone, each request card fails, also decided ones. Ship with TASK-248.3.
+
+Review 248.23 fixes (branch ha-all):
+- M2: a route test stores an old-form V-1/V pair (level rise), runs the undo and shows 403 with no HA call for lock.unlock and lock.lock on the moved-back target. Pure tests cover move.all: the full move, and the case that keeps control.all with no service (not wider than V).
+- L1: the card says 'Read: the N inputs become readable too' at a first HA access. The count holds input entities and input devices.
+- L5: the card lists each new indirect service name on its own uncut line ('Indirect services: ... (each can run with no target)').
+- N2: at a first control with an approved latent any, the line is 'Any service: on (now counts for the new control targets ...)'. A new control target with no listed service of its domain gets 'No service on <targets>'.
+- L2: open_twin() compares grants.normal_json of the stored text. The new-request check and the reopen check of an undo both use it.
+- L3: the chat tool and the module helper request_ha_scope take any_service.
+- L4 (accepted): normal_json drops level, so the history of an old decision shows no level. An old partial approval that only lowered the level shows no 'Not granted' part, and an old level-rise grant shows its targets as Read. Display only: the undo reads the raw level and the versions.
 <!-- SECTION:NOTES:END -->

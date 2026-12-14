@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-13 23:23'
+updated_date: '2026-12-14 00:00'
 labels:
   - frontend
 dependencies: []
@@ -44,4 +44,8 @@ Built on branch ha-ui (deb6fcc9, a6006351, dda1fb41). Not merged.
 - Open: changes/TASK-248.md still says the HA edits are off until TASK-248.3. Drop that bullet at the merge.
 
 Follow-up 886429d1: the card shows only the parts when the grant has no change lines (an app before TASK-248.2), so it does not crash. npm run check: 91 files, 1108 tests. Report: briefs/build-248.3-report.md.
+
+Review 248.23 fixes (branch ha-all):
+- M1: a change that gives the first Control target asks first (row switch, Add with a name, Add with All entities). With any on, the dialog offers Keep Any service or Turn Any service off; the second is one save with any false. With any off and a read target, the dialog names the read data services that then need a listed name. The Services part says 'Any service has no effect until a Control row exists.' Helper: haAccess.firstControl.
+- L5: the request card marks an indirect service name ('(indirect: can run with no target)').
 <!-- SECTION:NOTES:END -->
