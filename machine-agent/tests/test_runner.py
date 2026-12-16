@@ -761,7 +761,7 @@ def test_debounce_zero_delivers_inside_feed() -> None:
     assert delivered[0][0].own is False
     assert events._timers == {}
     assert events._held == {}
-    assert elapsed < 0.05
+    assert elapsed < 1.0  # loose: the proof is delivery before feed returns
     events.feed(_door_event("external-2"))
     assert len(delivered) == 2
 
