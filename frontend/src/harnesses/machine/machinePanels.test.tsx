@@ -568,6 +568,112 @@ describe("/trace (TASK-210.27)", () => {
     expect(asked.at(-1)?.get("type")).toBe("error");
   });
 
+  it("shows the hours outside a turn between the turns (TASK-252)", async () => {
+    const at = new Date(Date.now() - 2 * 3_600_000);
+    at.setUTCMinutes(0, 0, 0);
+    const hour = at.toISOString().replace(".000Z", "Z");
+    const outside = `${BASE}/machine/outside/${hour}`;
+    const asked: string[] = [];
+    app({
+      [turns]: (q: URLSearchParams) => ({
+        turns: q.get("q") ? [] : [row(1), row(300)],
+        next_cursor: null,
+        older: 0,
+        outside: [{ hour, model_calls: 2, cost_usd: 0.02, ha_calls: 40_000 }],
+      }),
+      [`/api/inspect/traces/${row(1).trace_id}`]: trace({
+        trace_id: row(1).trace_id,
+        turn: row(1) as MachineTrace["turn"],
+        spans: [span({ name: "step of 1" })],
+      }),
+      [`${outside}/model_calls`]: (q: URLSearchParams) => {
+        asked.push(`model ${q.get("after") ?? ""}`);
+        return {
+          hour,
+          model_calls: 2,
+          cost_usd: 0.02,
+          records: [
+            {
+              type: "model_call",
+              id: 7,
+              span_id: null,
+              at: hour,
+              ended_at: hour,
+              provider: "openai",
+              model: "model-mini",
+              status: "ok",
+              error: null,
+              input_tokens: 10,
+              cache_read_tokens: 0,
+              cache_write_tokens: 0,
+              output_tokens: 3,
+              cost_usd: 0.01,
+            },
+          ],
+          next_after: 7,
+        };
+      },
+      [`${outside}/ha_calls`]: (q: URLSearchParams) => {
+        asked.push(`ha ${q.get("offset") ?? ""}`);
+        return {
+          hour,
+          ha_calls: 40_000,
+          groups: [
+            {
+              tool: "ha.get_state",
+              target: "sensor.tank",
+              count: 39_990,
+              errors: 0,
+              first_at: hour,
+              last_at: hour,
+            },
+          ],
+          next_offset: 50,
+        };
+      },
+    });
+    const { panel } = await open("trace", "Trace");
+    // The first turn opens by itself, not the hour.
+    expect(await panel.findAllByText("step of 1")).not.toHaveLength(0);
+    expect(asked).toEqual([]);
+    const list = panel.getByRole("list", { name: "Turns" });
+    const rows = within(list)
+      .getAllByRole("button")
+      .map((b) => b.textContent);
+    expect(rows).toHaveLength(3);
+    expect(rows[1]).toContain("Outside a turn");
+    expect(rows[1]).toContain("40,000 HA calls");
+    await userEvent.click(
+      within(list).getByRole("button", { name: /Outside a turn/ }),
+    );
+    const hourView = within(
+      await panel.findByRole("region", { name: "Outside a turn" }),
+    );
+    expect(await hourView.findByText("sensor.tank")).toBeVisible();
+    expect(hourView.getByText(/39,990×/)).toBeVisible();
+    expect(hourView.getAllByText("model-mini")).not.toHaveLength(0);
+    expect(panel.queryByText("step of 1")).toBeNull();
+    await userEvent.click(
+      hourView.getByRole("button", { name: "More HA calls" }),
+    );
+    await waitFor(() => {
+      expect(asked).toContain("ha 50");
+    });
+    await userEvent.click(
+      hourView.getByRole("button", { name: "1 more model calls" }),
+    );
+    await waitFor(() => {
+      expect(asked).toContain("model 7");
+    });
+    // A search hides the hours: they have no text.
+    await userEvent.type(
+      panel.getByRole("searchbox", { name: "Find a turn" }),
+      "porch",
+    );
+    expect(await panel.findByText("No turn matches.")).toBeVisible();
+    expect(panel.queryByText("Outside a turn")).toBeNull();
+  });
+
   it("keeps the turn that the operator picked", async () => {
     let list = [2, 1].map((n) => row(n));
     app({

@@ -342,7 +342,9 @@ Section 18.7 gives the build notes:
 **Client library (TASK-210.19).** The image holds a small Python library,
 `hagent_machine`, for the agent and for code that the agent writes. It
 uses only the standard library and `httpx2`. When the OpenTelemetry API is
-there, it takes the trace context from the current span. It has these
+there, it takes the trace context from the current span. `new_turn` also
+uses the OpenTelemetry SDK and the OTLP exporter when they are there
+(section 5.11.4). It has these
 functions:
 
 | Function | Channel call |
@@ -354,6 +356,8 @@ functions:
 | `inbox(wait=60) -> Iterator[Item]`; `Item.ack()`; `Item.result(value)` | `GET /inbox`, `POST /inbox/ack`, `POST /inbox/<id>/result` |
 | `request_ha_scope(reason, *, read=(), control=(), services=()) -> Request` | `POST /requests` |
 | `trace_context(item)` | a context manager that makes the trace context of the item current, so OTel spans and channel calls carry it |
+| `new_turn(name)` | a context manager (`with`, `async with`) and a decorator that starts a new trace of the agent: a turn with the cause `agent` (TASK-252, section 5.11.4) |
+| `trace_headers()` | the header `traceparent` of the current trace context as a dict, for an HTTP client of the code |
 
 `Channel` has two more calls. `messages(after, limit)` reads a page of the
 chat. `reply_to(item_id)` finds the final message that answers an inbox
@@ -2220,6 +2224,27 @@ for the agent (TASK-210.18, AC 2).
   of the turn (section 18.3).
 - **Work that the agent starts.** The agent starts a new trace. The trace
   ID is the ID of the turn. The turn has the cause `agent`.
+  `hagent_machine.new_turn(name)` does this for code of the agent, for
+  example one pass of a loop in a service (TASK-252):
+  - It makes a new trace ID, also inside the trace of an inbox item: the
+    root span has an empty context as its parent context.
+  - With the OpenTelemetry SDK, it starts the root span `name`, and the
+    trace view shows it. Without the SDK, it makes a random trace context.
+  - A process with no tracer provider of its own gets one that sends its
+    spans to the address of `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (the env
+    file). The library does this once for each process, at the first
+    `new_turn`. `OTEL_SDK_DISABLED=true` stops it. The default agent sets
+    its own provider, so nothing changes there. Code with a provider of its
+    own (for example for Pydantic AI or Logfire) must set it before the
+    first `new_turn`. OpenTelemetry keeps the first provider: a later
+    `set_tracer_provider` only logs a warning.
+  - The turn shows in the list also without a span: the records of the
+    app make the row of the trace. The span only adds the name.
+  - A decorated function gets a new turn for each call. An `async def`
+    function keeps its turn for the whole run.
+  - The trace context goes to each call of `channel().http`, so also to the
+    HA calls through `/ha/...`. Another HTTP client takes the header from
+    `trace_headers()`. The library does not change other clients.
 - **Messages.** `POST /messages` and `PATCH /messages/<id>` store the
   trace context of their `traceparent` in `trace`. A step links to its
   span this way (section 5.7.3).
@@ -3398,7 +3423,8 @@ records by turn. A turn is one trace ID (section 5.11.4):
   also belongs to the invocation of the item;
 - a trace that the agent starts, for work that the agent starts itself;
 - calls without `traceparent` go into an "outside a turn" group for each
-  hour.
+  hour. The trace panel shows each such hour as a row between the turns
+  (TASK-252, section 18.9).
 
 The trace context only groups. The meter, the budget and the scope check
 never read it. A span that claims a trace of another agent links to
@@ -3754,6 +3780,8 @@ channel never returns `entities`, `grant` and `grant_problem`.
 |---|---|---|
 | `GET api/agents/{id}/machine/turns?type=&q=&since=&until=&before=&limit=` | none | `200` with the turns, newest first, the dropped spans for each hour, and the app records without a trace for each hour (`docs/api.md`, "Turns and traces"). The trace panel (TASK-210.27) reads it. |
 | `GET api/agents/{id}/machine/turns/{trace_id}` | none | `200` with `<turn>` (section 18.2) |
+| `GET api/agents/{id}/machine/outside/{hour}/model_calls?after=&limit=` | none | `200` with one page of the model calls without a trace in the UTC hour, oldest first, as app records of the trace route (TASK-252). |
+| `GET api/agents/{id}/machine/outside/{hour}/ha_calls?offset=&limit=` | none | `200` with one page of the HA calls without a trace in the UTC hour, in groups of tool and target (TASK-252). |
 | `GET api/inspect/traces/{trace_id}?agent_id=<id>` | none | `200` with `{"trace_id", "agent_id", "spans": [<span>], "messages": {"sha256:<hex>": <model message>}, "records": [<app record>], "dropped": <count>}`: the spans as a tree (each span has `children`), the model content of the trace once for each address (section 5.11.2), and the app records linked by span ID. 404 `trace_not_found`. |
 
 A `<span>` has `span_id`, `parent_span_id`, `name`, `kind`, `start`,
@@ -4713,7 +4741,8 @@ option for each one:
   only curl and `hagent_machine` send the trace context with no work of
   the model (section 5.11.6). Each other HTTP client must send the header
   `traceparent` itself. Without it, its Home Assistant calls count outside
-  the turn. The project accepts this limit.
+  the turn. The project accepts this limit. Code that runs outside a turn
+  starts its own turn with `hagent_machine.new_turn` (TASK-252).
 - **Drafts.** Only a reply turn makes a draft. An answer becomes a draft at
   400 characters. It changes at most once each second. When the app cuts a
   draft after 10 minutes with no change, the agent posts the whole answer as
@@ -4952,6 +4981,37 @@ span row, and its longest call was 243 ms.
 - **Case of letters.** The search ignores the case of ASCII letters only: `über`
   does not find `ÜBER`. SQLite has no other rule, and a function for each row
   costs too much.
+
+#### Calls outside a turn (TASK-252)
+
+Code of the agent that runs outside a turn, for example a loop in a service,
+can make many calls without `traceparent`. One agent made about 40,000 HA
+calls of this kind in one hour. The trace panel shows them so:
+
+- **Rows.** The first page of the turn list has `outside`: one entry for each
+  UTC hour of the last 24 hours with such calls, in the window of the day
+  filter. The panel shows each hour as the row "Outside a turn" between the
+  turns, newest first. An hour sorts by its end. While older turns can come,
+  an hour older than the last loaded turn waits for the next page. A search or
+  a type filter hides the hours: they have no text and no type. The first
+  turn opens by itself, never an hour.
+- **Model calls.** An open hour shows its model calls as the records of a
+  turn: model, tokens, cost, status and error, 50 for each page. The app has
+  no prompt and no reply of such a call: the model messages come from the
+  spans (section 5.11.2), and a call without a trace has no span.
+- **HA calls.** The app groups the HA calls of the hour by tool and target, and
+  sends 50 groups for each page, the largest group first. Each group has the
+  count, the errors and denials, and the first and last time. The target comes
+  from the request: the entity or entities, the statistic IDs, the path, or the
+  service and its target. It is not the whole request: a history request also
+  holds its times, so each call would be a group of its own. The target has at
+  most 200 characters. No answer holds the rows themselves.
+- **Cost.** The count of the hours runs only on the first page of the turn list.
+  The group query of one hour with 40,000 HA calls takes about 60 ms.
+- **Scope.** Each query has the agent of the route in its `WHERE` clause. A
+  test proves that the untraced records of another agent never show.
+- **The fix in the agent.** The panel says that such code can start its own
+  turn with `hagent_machine.new_turn` (section 5.11.4).
 
 ### 18.10 Brief, budget and files panels (TASK-210.23, TASK-210.14)
 
@@ -5831,6 +5891,12 @@ setup script as root, in the machine. It writes a mark when the script
 succeeds. A failed script runs again at the next boot. So the setup
 script runs only inside the machine, with the egress rules of section 10.
 A setup script that downloads packages needs the hosts on the allowlist.
+
+The agent of a template reads the inbox in place of the default agent. It
+continues the trace of each item with `hagent_machine.trace_context(item)`,
+and starts each piece of its own work, for example a pass of a loop, with
+`hagent_machine.new_turn(name)` (section 5.11.4). Else its calls show only
+as counts in the hourly group "outside a turn" (TASK-252).
 
 The app deletes its copy of the tar file after the write. The table
 `machine_templates` keeps the URL, the commit and the state (`staged` or

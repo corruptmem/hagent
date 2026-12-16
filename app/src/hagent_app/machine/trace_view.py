@@ -17,10 +17,11 @@ without a parse.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from hagent_app import json_text
@@ -368,10 +369,11 @@ def dropped_hours(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any
 
 
 def outside_hours(
-    conn: sqlite3.Connection, agent_id: str, since: str
+    conn: sqlite3.Connection, agent_id: str, since: str, until: str | None = None
 ) -> list[dict[str, Any]]:
     """The app records without a trace for each hour (UTC), newest first:
-    the group "outside a turn" of section 13. ``since`` is UTC text."""
+    the group "outside a turn" of section 13. ``since`` and ``until`` are UTC
+    text; ``until`` is exclusive."""
     hours: dict[str, dict[str, Any]] = {}
 
     def entry(hour: str) -> dict[str, Any]:
@@ -384,8 +386,9 @@ def outside_hours(
         "SELECT strftime('%Y-%m-%dT%H:00:00Z', started_at) AS hour, COUNT(*) AS n,"
         " SUM(cost_pusd) AS cost FROM provider_calls WHERE agent_id = ?"
         " AND trace_id IS NULL AND budget_day >= date(?, '-1 day')"
-        " AND datetime(started_at) >= datetime(?) GROUP BY hour",
-        (agent_id, since, since),
+        " AND datetime(started_at) >= datetime(?)"
+        " AND (? IS NULL OR datetime(started_at) < datetime(?)) GROUP BY hour",
+        (agent_id, since, since, until, until),
     ):
         one = entry(row["hour"])
         one["model_calls"] = int(row["n"])
@@ -393,11 +396,144 @@ def outside_hours(
     for row in conn.execute(
         "SELECT strftime('%Y-%m-%dT%H:00:00Z', created_at) AS hour, COUNT(*) AS n"
         " FROM tool_audit WHERE agent_id = ? AND trace_id IS NULL"
-        " AND created_at >= ? GROUP BY hour",
-        (agent_id, since),
+        " AND created_at >= ? AND (? IS NULL OR created_at < ?) GROUP BY hour",
+        (agent_id, since, until, until),
     ):
         entry(row["hour"])["ha_calls"] = int(row["n"])
     return sorted(hours.values(), key=lambda h: h["hour"], reverse=True)
+
+
+# ------------------------------------------------------- one hour outside
+
+# The rows of one page of an hour outside a turn.
+OUTSIDE_PAGE = 50
+MAX_OUTSIDE_PAGE = 200
+# The characters of a target of an HA call group. The agent chooses the
+# request, so the target can be long: the database cuts it before the groups.
+TARGET_CHARS = 200
+_HOUR = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:00:00Z")
+# The target of an HA call: the entities or the path of its request, not the
+# whole request. A history request also holds its times, so each call would
+# be a group of its own. A service call adds its service.
+_TARGET = (
+    "CASE WHEN NOT json_valid(request) THEN ''"
+    " WHEN tool = 'ha.call_service' THEN"
+    " COALESCE(json_extract(request, '$.domain'), '') || '.'"
+    " || COALESCE(json_extract(request, '$.service'), '')"
+    " || COALESCE(' ' || CAST(COALESCE(json_extract(request, '$.target'),"
+    " json_extract(request, '$.data.entity_id')) AS TEXT), '')"
+    " ELSE CAST(COALESCE(json_extract(request, '$.entity_id'),"
+    " json_extract(request, '$.entity_ids'),"
+    " json_extract(request, '$.statistic_ids'),"
+    " json_extract(request, '$.path'), json_extract(request, '$.list'),"
+    " json_extract(request, '$.subscribe'), json_extract(request, '$.type'), '')"
+    " AS TEXT) END"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Hour:
+    """One UTC hour: its key and its bounds as stored text."""
+
+    key: str
+    start: str
+    end: str
+
+
+def hour_of(key: str) -> Hour | None:
+    """The hour of a key ``YYYY-MM-DDTHH:00:00Z``, or ``None``. The bounds
+    have no fraction of a second: a stored time without a fraction must not
+    sort before its own second."""
+    if not _HOUR.fullmatch(key):
+        return None
+    try:
+        start = datetime.fromisoformat(key)
+    except ValueError:
+        return None
+    end = start + timedelta(hours=1)
+    return Hour(key, start.isoformat(), end.isoformat())
+
+
+def _hour_calls(agent_id: str, hour: Hour) -> tuple[str, tuple[Any, ...]]:
+    """The clause and the values of the untraced model calls of an hour.
+    ``started_at`` is local text, so the clause reads it as a time, and
+    ``budget_day`` (a local date) lets the index help."""
+    return (
+        "agent_id = ? AND trace_id IS NULL"
+        " AND budget_day >= date(?, '-1 day') AND budget_day <= date(?, '+1 day')"
+        " AND datetime(started_at) >= datetime(?)"
+        " AND datetime(started_at) < datetime(?)",
+        (agent_id, hour.start, hour.start, hour.start, hour.end),
+    )
+
+
+def outside_model_calls(
+    conn: sqlite3.Connection, agent_id: str, hour: Hour, after: int, limit: int
+) -> dict[str, Any]:
+    """One page of the model calls without a trace in ``hour``, oldest
+    first, after the row ID ``after``. The records have the form of the
+    records of a trace."""
+    where, args = _hour_calls(agent_id, hour)
+    total = conn.execute(
+        f"SELECT COUNT(*), SUM(cost_pusd) FROM provider_calls WHERE {where}",  # noqa: S608 - fixed clause
+        args,
+    ).fetchone()
+    rows = conn.execute(
+        f"SELECT * FROM provider_calls WHERE {where} AND id > ?"  # noqa: S608 - fixed clause
+        " ORDER BY id LIMIT ?",
+        (*args, after, limit + 1),
+    ).fetchall()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return {
+        "hour": hour.key,
+        "model_calls": int(total[0]),
+        "cost_usd": float(from_pusd(int(total[1] or 0))),
+        "records": [model_call_json(r) for r in rows],
+        "next_after": int(rows[-1]["id"]) if more and rows else None,
+    }
+
+
+def outside_ha_calls(
+    conn: sqlite3.Connection, agent_id: str, hour: Hour, offset: int, limit: int
+) -> dict[str, Any]:
+    """One page of the HA calls without a trace in ``hour``, in groups of
+    tool and target, the largest group first. The database counts the
+    rows: no answer holds the rows themselves."""
+    where = "agent_id = ? AND created_at >= ? AND created_at < ? AND trace_id IS NULL"
+    args = (agent_id, hour.start, hour.end)
+    total = conn.execute(
+        f"SELECT COUNT(*) FROM tool_audit WHERE {where}",  # noqa: S608 - fixed clause
+        args,
+    ).fetchone()[0]
+    rows = conn.execute(
+        "SELECT tool, target, COUNT(*) AS n,"  # noqa: S608 - fixed clauses
+        " SUM(status IN ('error', 'denied')) AS errors, MIN(created_at) AS first,"
+        " MAX(COALESCE(finished_at, created_at)) AS last FROM"
+        " (SELECT tool, status, created_at, finished_at,"
+        f" substr({_TARGET}, 1, {TARGET_CHARS}) AS target"
+        f" FROM tool_audit WHERE {where})"
+        " GROUP BY tool, target ORDER BY n DESC, tool, target LIMIT ? OFFSET ?",
+        (*args, limit + 1, offset),
+    ).fetchall()
+    more = len(rows) > limit
+    groups = [
+        {
+            "tool": r["tool"],
+            "target": str(r["target"]),
+            "count": int(r["n"]),
+            "errors": int(r["errors"] or 0),
+            "first_at": _utc(r["first"]),
+            "last_at": _utc(r["last"]),
+        }
+        for r in rows[:limit]
+    ]
+    return {
+        "hour": hour.key,
+        "ha_calls": int(total),
+        "groups": groups,
+        "next_offset": offset + limit if more else None,
+    }
 
 
 def get_turn(
@@ -630,26 +766,31 @@ def _ha_calls(
         yield head["at"] or "", b'%b,"request":%b}' % (_bytes(head)[:-1], request)
 
 
+def model_call_json(r: sqlite3.Row) -> dict[str, Any]:
+    """The record of one model call (``provider_calls`` row)."""
+    return {
+        "type": "model_call",
+        "id": r["id"],
+        "span_id": r["span_id"],
+        "at": _utc(r["started_at"]),
+        "ended_at": _utc(r["finished_at"]),
+        "provider": r["provider"],
+        "model": r["model"],
+        "status": r["status"],
+        "error": r["error"],
+        "input_tokens": r["input_tokens"],
+        "cache_read_tokens": r["cache_read_tokens"],
+        "cache_write_tokens": r["cache_write_tokens"],
+        "output_tokens": r["output_tokens"],
+        "cost_usd": float(from_pusd(int(r["cost_pusd"]))),
+    }
+
+
 def _records(conn: sqlite3.Connection, agent_id: str, trace_id: str) -> list[bytes]:
     """The JSON text of each app record of a trace, oldest first."""
     args = (agent_id, trace_id, MAX_RECORDS)
     out: list[dict[str, Any]] = [
-        {
-            "type": "model_call",
-            "id": r["id"],
-            "span_id": r["span_id"],
-            "at": _utc(r["started_at"]),
-            "ended_at": _utc(r["finished_at"]),
-            "provider": r["provider"],
-            "model": r["model"],
-            "status": r["status"],
-            "error": r["error"],
-            "input_tokens": r["input_tokens"],
-            "cache_read_tokens": r["cache_read_tokens"],
-            "cache_write_tokens": r["cache_write_tokens"],
-            "output_tokens": r["output_tokens"],
-            "cost_usd": float(from_pusd(int(r["cost_pusd"]))),
-        }
+        model_call_json(r)
         for r in conn.execute(
             "SELECT * FROM provider_calls WHERE agent_id = ? AND trace_id = ?"
             " ORDER BY id LIMIT ?",

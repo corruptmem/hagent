@@ -63,6 +63,8 @@ export type TraceRecord =
       request_id: string | null;
     });
 
+export type ModelCallRecord = Extract<TraceRecord, { type: "model_call" }>;
+
 export interface MachineTrace {
   trace_id: string;
   turn: MachineTurnRow;
@@ -92,3 +94,69 @@ export const getMachineTrace = (
  * event of the chat does not load it again. */
 export const machineTraceKey = (agentId: string, traceId: string) =>
   ["machine-trace", agentId, traceId] as const;
+
+/** A page of the model calls of one hour outside a turn (TASK-252). The
+ * app has no prompt or reply of such a call: it has no span. */
+export interface OutsideModelPage {
+  hour: string;
+  model_calls: number;
+  cost_usd: number;
+  records: ModelCallRecord[];
+  next_after: number | null;
+}
+
+/** The HA calls of one tool and one target in an hour outside a turn. */
+export interface OutsideHaGroup {
+  tool: string;
+  target: string;
+  count: number;
+  errors: number;
+  first_at: string | null;
+  last_at: string | null;
+}
+
+export interface OutsideHaPage {
+  hour: string;
+  ha_calls: number;
+  groups: OutsideHaGroup[];
+  next_offset: number | null;
+}
+
+/** The hour is a key of the app, `YYYY-MM-DDTHH:00:00Z`: the path takes it
+ * as it is. */
+const outsideBase = (agentId: string, hour: string) =>
+  `api/agents/${encodeURIComponent(agentId)}/machine/outside/${hour}`;
+
+export const getOutsideModelCalls = (
+  agentId: string,
+  hour: string,
+  after: number,
+  signal?: AbortSignal,
+) =>
+  request<OutsideModelPage>(
+    "GET",
+    `${outsideBase(agentId, hour)}/model_calls?after=${String(after)}`,
+    undefined,
+    signal,
+  );
+
+export const getOutsideHaCalls = (
+  agentId: string,
+  hour: string,
+  offset: number,
+  signal?: AbortSignal,
+) =>
+  request<OutsideHaPage>(
+    "GET",
+    `${outsideBase(agentId, hour)}/ha_calls?offset=${String(offset)}`,
+    undefined,
+    signal,
+  );
+
+/** The records of an hour change while the hour runs: the key is below the
+ * key of the trace, not of the chat. */
+export const machineOutsideKey = (
+  agentId: string,
+  hour: string,
+  part: "model" | "ha",
+) => ["machine-trace", agentId, "outside", hour, part] as const;

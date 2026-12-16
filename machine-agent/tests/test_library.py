@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from fake_channel import SPAN, TRACE, TRACEPARENT, FakeChannel
+from opentelemetry import trace as otel_trace
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 
 import hagent_machine
 from hagent_machine import (
@@ -171,3 +178,126 @@ def test_the_library_works_without_opentelemetry(
     with trace_context(_item(fake)):
         fake.channel().post("x")
     assert fake.calls[-1].traceparent == TRACEPARENT
+
+
+# ------------------------------------------------- TASK-252: new turns
+
+
+def _trace_id(value: str | None) -> str:
+    assert value is not None
+    return value.split("-")[1]
+
+
+def test_a_new_turn_has_its_own_trace_without_an_sdk(fake: FakeChannel) -> None:
+    item = _item(fake)
+    with trace_context(item):
+        with hagent_machine.new_turn("tank check") as turn:
+            assert traceparent() == turn.traceparent
+            fake.channel().post("x")
+            assert hagent_machine.trace_headers() == {"traceparent": turn.traceparent}
+        # The item context comes back after the block.
+        assert traceparent() == TRACEPARENT
+    assert _trace_id(fake.calls[-1].traceparent) not in (TRACE, None)
+    assert fake.calls[-1].traceparent == turn.traceparent
+    assert traceparent() is None
+    assert hagent_machine.trace_headers() == {}
+
+
+def test_a_new_turn_works_without_opentelemetry(
+    fake: FakeChannel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(trace_module, "HAS_OTEL", False)
+    with trace_context(_item(fake)), hagent_machine.new_turn("x") as turn:
+        fake.channel().post("x")
+    assert fake.calls[-1].traceparent == turn.traceparent
+    assert _trace_id(turn.traceparent) != TRACE
+
+
+def test_a_new_turn_sends_a_root_span_with_the_sdk(
+    fake: FakeChannel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(
+        otel_trace,
+        "get_tracer",
+        lambda *_a, **_k: provider.get_tracer("t"),
+    )
+    with trace_context(_item(fake)):
+        with hagent_machine.new_turn("tank check") as turn:
+            fake.channel().post("x")
+        with pytest.raises(ValueError, match="bad"), hagent_machine.new_turn("fails"):
+            raise ValueError("bad")
+    first, second = exporter.get_finished_spans()
+    assert first.name == "tank check"
+    # A root span: the trace of the item is not its parent.
+    assert first.parent is None
+    context = first.get_span_context()
+    assert context is not None
+    assert _trace_id(turn.traceparent) == f"{context.trace_id:032x}"
+    assert turn.traceparent == trace_module.traceparent_of(context)
+    assert fake.calls[-1].traceparent == turn.traceparent
+    assert second.status.status_code.name == "ERROR"
+    assert first.context.trace_id != second.context.trace_id
+
+
+def test_each_call_of_a_decorated_function_is_a_new_turn(fake: FakeChannel) -> None:
+    seen: list[str | None] = []
+
+    @hagent_machine.new_turn("loop step")
+    def step() -> None:
+        seen.append(traceparent())
+        fake.channel().post("x")
+
+    step()
+    step()
+    assert len({_trace_id(s) for s in seen}) == 2
+    assert [c.traceparent for c in fake.calls[-2:]] == seen
+    assert traceparent() is None
+
+
+async def test_an_async_function_keeps_its_turn_for_the_whole_run() -> None:
+    seen: list[str | None] = []
+
+    @hagent_machine.new_turn("async step")
+    async def step() -> None:
+        await asyncio.sleep(0)
+        seen.append(traceparent())
+
+    await step()
+    await asyncio.gather(step(), step())
+    assert None not in seen
+    assert len({_trace_id(s) for s in seen}) == 3
+    async with hagent_machine.new_turn("block") as turn:
+        await asyncio.sleep(0)
+        assert traceparent() == turn.traceparent
+    assert traceparent() is None
+
+
+def test_the_export_starts_only_without_a_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    made: list[object] = []
+    monkeypatch.setattr(trace_module, "_exporting", False)
+    monkeypatch.setattr(otel_trace, "set_tracer_provider", made.append)
+    monkeypatch.delenv(trace_module.ENDPOINT, raising=False)
+    trace_module._export()
+    assert made == []
+    monkeypatch.setenv(trace_module.ENDPOINT, "http://127.0.0.1:1/otel/v1/traces")
+    monkeypatch.setattr(otel_trace, "get_tracer_provider", TracerProvider)
+    trace_module._export()
+    assert made == []
+    monkeypatch.setattr(trace_module, "_exporting", False)
+    monkeypatch.setattr(
+        otel_trace,
+        "get_tracer_provider",
+        otel_trace.ProxyTracerProvider,
+    )
+    trace_module._export()
+    (provider,) = made
+    assert isinstance(provider, TracerProvider)
+    provider.shutdown()
+    # Once for each process.
+    trace_module._export()
+    assert len(made) == 1

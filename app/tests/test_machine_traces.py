@@ -2047,3 +2047,143 @@ def test_the_default_limits_are_the_limits_of_the_spec() -> None:
         "agent_mib": 256,
         "install_mib": 2048,
     }
+
+
+# ------------------------------------------- TASK-252: one hour outside a turn
+
+
+async def _untraced(
+    env: Env, agent: str, at: str, rows: list[tuple[str, Any, str]]
+) -> None:
+    """HA calls without a trace: (tool, request, status) at the time ``at``."""
+    await env.rows(
+        "INSERT OR IGNORE INTO agent_versions (agent_id, version, definition,"
+        " change, created_at) VALUES (?, 1, '{}', 'create', ?)",
+        agent,
+        at,
+    )
+    for tool, request, status in rows:
+        await env.rows(
+            "INSERT INTO tool_audit (created_at, agent_id, agent_version, tool,"
+            " level, request, decision, status) VALUES (?, ?, 1, ?, 'read', ?,"
+            " ?, ?)",
+            at,
+            agent,
+            tool,
+            audit._json(request),
+            "denied" if status == "denied" else "allowed",
+            status,
+        )
+
+
+async def test_an_hour_outside_a_turn_groups_its_ha_calls(env: Env) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    hour = f"{now:%Y-%m-%dT%H}:00:00Z"
+    # A time with no fraction, at the first second of the hour.
+    start = now.replace(minute=0, second=0).isoformat()
+    later = now.isoformat()
+    get = ("ha.get_state", {"entity_id": "sensor.a"}, "ok")
+    history = [
+        ("ha.get_history", {"start": f"t{n}", "entity_ids": ["sensor.b"]}, "ok")
+        for n in range(3)
+    ]
+    await _untraced(env, A, start, [get, *history])
+    await _untraced(
+        env, A, later, [get, get, ("ha.get_state", {"entity_id": "x.y"}, "denied")]
+    )
+    status, body = await env.get(f"/api/agents/{A}/machine/outside/{hour}/ha_calls")
+    assert status == 200, body
+    assert body["ha_calls"] == 7
+    groups = [(g["tool"], g["target"], g["count"], g["errors"]) for g in body["groups"]]
+    # The times of a history request make no group of their own.
+    assert groups == [
+        ("ha.get_history", '["sensor.b"]', 3, 0),
+        ("ha.get_state", "sensor.a", 3, 0),
+        ("ha.get_state", "x.y", 1, 1),
+    ]
+    first = body["groups"][1]
+    assert first["first_at"] < first["last_at"]
+    assert body["next_offset"] is None
+    # Pages of one group.
+    status, page = await env.get(
+        f"/api/agents/{A}/machine/outside/{hour}/ha_calls?limit=1&offset=1"
+    )
+    assert [g["target"] for g in page["groups"]] == ["sensor.a"]
+    assert page["next_offset"] == 2
+    _, body = await env.get(f"/api/agents/{A}/machine/turns")
+    assert body["turns"] == []
+    assert [(h["hour"], h["ha_calls"]) for h in body["outside"]] == [(hour, 7)]
+    # A later page of the turn list does not count the hours again.
+    _, body = await env.get(
+        f"/api/agents/{A}/machine/turns?before=2026-12-01T00:00:00Z~1"
+    )
+    assert body["outside"] is None
+
+
+async def test_an_hour_outside_a_turn_shows_its_model_calls(env: Env) -> None:
+    for _ in range(3):
+        assert await env.model_call(None) == 200
+    assert await env.model_call(f"00-{TRACE}-{1:016x}-01") == 200
+    (row,) = await env.rows(
+        "SELECT strftime('%Y-%m-%dT%H:00:00Z', started_at) AS hour FROM"
+        " provider_calls WHERE trace_id IS NULL GROUP BY hour"
+    )
+    base = f"/api/agents/{A}/machine/outside/{row['hour']}/model_calls"
+    status, body = await env.get(f"{base}?limit=2")
+    assert status == 200, body
+    assert body["model_calls"] == 3
+    assert body["cost_usd"] > 0
+    records = body["records"]
+    assert [r["type"] for r in records] == ["model_call", "model_call"]
+    assert all(r["model"] and r["span_id"] is None for r in records)
+    assert records[0]["id"] < records[1]["id"]
+    assert body["next_after"] == records[1]["id"]
+    _, rest = await env.get(f"{base}?after={body['next_after']}")
+    assert len(rest["records"]) == 1
+    assert rest["next_after"] is None
+
+
+async def test_another_agents_untraced_records_never_show(env: Env) -> None:
+    now = datetime.now(UTC)
+    hour = f"{now:%Y-%m-%dT%H}:00:00Z"
+    assert await env.model_call(None, agent=B) == 200
+    await _untraced(
+        env, B, now.isoformat(), [("ha.get_state", {"entity_id": "lock.b"}, "ok")]
+    )
+    _, body = await env.get(f"/api/agents/{A}/machine/turns")
+    assert body["outside"] == []
+    _, ha = await env.get(f"/api/agents/{A}/machine/outside/{hour}/ha_calls")
+    assert (ha["ha_calls"], ha["groups"]) == (0, [])
+    (row,) = await env.rows(
+        "SELECT strftime('%Y-%m-%dT%H:00:00Z', started_at) AS hour FROM provider_calls"
+    )
+    _, models = await env.get(
+        f"/api/agents/{A}/machine/outside/{row['hour']}/model_calls"
+    )
+    assert (models["model_calls"], models["records"]) == (0, [])
+    # The agent B sees its own records.
+    _, ha = await env.get(f"/api/agents/{B}/machine/outside/{hour}/ha_calls")
+    assert [g["target"] for g in ha["groups"]] == ["lock.b"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"/api/agents/{A}/machine/outside/2026-12-10T07:30:00Z/ha_calls",
+        f"/api/agents/{A}/machine/outside/2026-12-10T25:00:00Z/ha_calls",
+        f"/api/agents/{A}/machine/outside/2026-12-10T07:00:00Z/ha_calls?limit=0",
+        f"/api/agents/{A}/machine/outside/2026-12-10T07:00:00Z/ha_calls?offset=-1",
+        f"/api/agents/{A}/machine/outside/2026-12-10T07:00:00Z/model_calls?after=x",
+    ],
+)
+async def test_an_hour_route_refuses_bad_values(env: Env, path: str) -> None:
+    status, body = await env.get(path)
+    assert status == 400, body
+    assert body["error"]["code"] == "invalid_query"
+
+
+async def test_an_hour_route_needs_a_machine_agent(env: Env) -> None:
+    status, _ = await env.get(
+        f"/api/agents/{'c' * 32}/machine/outside/2026-12-10T07:00:00Z/ha_calls"
+    )
+    assert status == 404

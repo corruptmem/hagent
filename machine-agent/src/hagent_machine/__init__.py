@@ -29,7 +29,13 @@ from hagent_machine.channel import (
     Notify,
     Request,
 )
-from hagent_machine.trace import trace_context, traceparent
+from hagent_machine.trace import (
+    NewTurn,
+    new_turn,
+    trace_context,
+    trace_headers,
+    traceparent,
+)
 
 __all__ = [
     "Channel",
@@ -38,15 +44,18 @@ __all__ = [
     "Draft",
     "Item",
     "Message",
+    "NewTurn",
     "Request",
     "ask",
     "channel",
     "draft",
     "inbox",
+    "new_turn",
     "post",
     "request_ha_scope",
     "step",
     "trace_context",
+    "trace_headers",
     "traceparent",
 ]
 

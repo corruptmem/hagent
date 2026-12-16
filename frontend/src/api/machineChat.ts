@@ -90,8 +90,19 @@ export interface TurnFilters {
   until: string | null;
 }
 
+/** The app records without a trace in one UTC hour (TASK-252). */
+export interface MachineOutsideHour {
+  /** The start of the hour, `YYYY-MM-DDTHH:00:00Z`. */
+  hour: string;
+  model_calls: number;
+  cost_usd: number;
+  ha_calls: number;
+}
+
 export interface MachineTurnPage {
   turns: MachineTurnRow[];
+  /** Only on the first page: null on the next pages. */
+  outside?: MachineOutsideHour[] | null;
   next_cursor: string | null;
   /** The turns behind this page, or null when the app did not count them. */
   older?: number | null;
