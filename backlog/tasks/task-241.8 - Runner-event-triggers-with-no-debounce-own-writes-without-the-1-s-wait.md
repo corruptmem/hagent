@@ -4,7 +4,7 @@ title: 'Runner: event triggers with no debounce (own writes without the 1 s wait
 status: In Progress
 assignee: []
 created_date: '2026-12-16 01:08'
-updated_date: '2026-12-16 01:14'
+updated_date: '2026-12-16 02:28'
 labels:
   - machine
 dependencies: []
@@ -40,4 +40,6 @@ The code-agent runner refuses debounce_seconds below 1 s for a repository with e
 
 <!-- SECTION:NOTES:BEGIN -->
 Built an in-flight count in OwnContexts (transport.py). A WebSocket service call, an output value write and a testing record count as in flight until the answer. The context ID goes into the set before the count drops, also on a failure. EventTriggers (triggers.py) delivers inside feed when the debounce is 0 and no write is in flight. At the end of a debounce with a write in flight, the trigger holds its changes. The end of the last write (on_idle, release) delivers them, or the hold ends after OWN_WAIT = 2 s. feed never waits: it runs on the WebSocket reader thread, which also reads the call answers. Removed MIN_EVENT_DEBOUNCE and check_debounce (child and supervisor). Default debounce_seconds stays 5 s. Tests in machine-agent/tests/test_runner.py: delivery inside feed with no timer (under 50 ms), a state change before the call answer (own, dropped without include_own_writes), an output write in flight, the bounded wait, a debounce above 0 with a call in flight, a failed call, plan accepts 0. Updated design-machine 20.3, 20.7, 20.10 and added changes/TASK-241.8.md. Not deployed; not measured on a live machine.
+
+Merged bafdc1fe; image version 9 (d3534443). Full check passed (app 8226, frontend 1182, machine-agent 335, integration 133+21). Image 9 built on the VM and put into the Occupancy machine (2026-12-16). Live since 02:23 UTC with debounce_seconds 0: first sample sensor change to output 215 ms end to end. AC latency target not yet measured over a day; stays In Progress.
 <!-- SECTION:NOTES:END -->
