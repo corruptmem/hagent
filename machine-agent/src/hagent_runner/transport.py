@@ -44,7 +44,8 @@ import sys
 import threading
 import types
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -119,6 +120,12 @@ class OwnContexts:
     limit: int = 1000
     ids: dict[str, None] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # The service calls and output writes that wait for their answer. HA
+    # can send the state change of a call before the answer with its
+    # context ID (section 20.3).
+    in_flight: int = 0
+    # Called (outside the lock) each time ``in_flight`` drops to 0.
+    on_idle: list[Callable[[], None]] = field(default_factory=list)
 
     def add(self, context_id: str) -> None:
         with self.lock:
@@ -129,6 +136,28 @@ class OwnContexts:
     def __contains__(self, context_id: object) -> bool:
         with self.lock:
             return context_id in self.ids
+
+    def busy(self) -> bool:
+        """True while a call or a write of this repository waits for its
+        answer."""
+        with self.lock:
+            return self.in_flight > 0
+
+    @contextmanager
+    def writing(self) -> Iterator[None]:
+        """Count one call or write in flight. Add its context ID inside the
+        block: the count drops after it, also when the call fails."""
+        with self.lock:
+            self.in_flight += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.in_flight -= 1
+                idle = self.in_flight == 0
+                listeners = list(self.on_idle) if idle else []
+            for listener in listeners:
+                listener()
 
 
 class ToolError(Exception):
@@ -461,12 +490,13 @@ class Transport:
                 message["target"] = target
             if response_wanted:
                 message["return_response"] = True
-            result = caller.command(message)
-            result = result if isinstance(result, dict) else {}
-            context = result.get("context")
-            context_id = context.get("id") if isinstance(context, dict) else None
-            if isinstance(context_id, str):
-                self.own.add(context_id)
+            with self.own.writing():
+                result = caller.command(message)
+                result = result if isinstance(result, dict) else {}
+                context = result.get("context")
+                context_id = context.get("id") if isinstance(context, dict) else None
+                if isinstance(context_id, str):
+                    self.own.add(context_id)
             return {"context_id": context_id, "response": result.get("response")}
         if self.options.event_triggers:
             _LOG.warning(
@@ -517,15 +547,16 @@ class Transport:
         value, attributes = recorded_value(entry)
         key = self.output_key(self.options.testing_output)
         try:
-            answer = self.http.request(
-                "POST",
-                f"/outputs/{quote(key, safe='')}/value",
-                {"value": value, "attributes": attributes},
-            )
-            written = answer.get("context_id") if isinstance(answer, dict) else None
-            if isinstance(written, str):
-                self.own.add(written)
-                context_id = written
+            with self.own.writing():
+                answer = self.http.request(
+                    "POST",
+                    f"/outputs/{quote(key, safe='')}/value",
+                    {"value": value, "attributes": attributes},
+                )
+                written = answer.get("context_id") if isinstance(answer, dict) else None
+                if isinstance(written, str):
+                    self.own.add(written)
+                    context_id = written
         except ChannelError as err:
             # A live call would not fail here (for example on the rate limit
             # of the outputs), so the code must not see this error. The
@@ -561,11 +592,12 @@ class Transport:
         }
         if attributes:
             body["attributes"] = {self.output_key(k): v for k, v in attributes.items()}
-        answer = self.http.request("POST", "/outputs/values", body)
-        answer = answer if isinstance(answer, dict) else {}
-        context_id = answer.get("context_id")
-        if isinstance(context_id, str):
-            self.own.add(context_id)
+        with self.own.writing():
+            answer = self.http.request("POST", "/outputs/values", body)
+            answer = answer if isinstance(answer, dict) else {}
+            context_id = answer.get("context_id")
+            if isinstance(context_id, str):
+                self.own.add(context_id)
         return {
             "changed": [names.get(k, k) for k in answer.get("changed") or []],
             "confirmed": [names.get(k, k) for k in answer.get("confirmed") or []],

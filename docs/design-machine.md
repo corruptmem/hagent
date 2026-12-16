@@ -6035,17 +6035,29 @@ So the child runs the triggers of `agent.toml` itself:
   `debounce_seconds` of the configuration (default 5 s, the default of
   `scheduling.debounce_seconds`). The first change starts the timer, as in
   the app. One delivery holds at most the last 10 changes.
-- A repository with event triggers needs `debounce_seconds` of at least
-  1 s. `--check` and the start of the child refuse a smaller value: the
-  child needs the debounce to see the context ID of its own call (next
-  point).
+- The debounce can be 0. Then the child delivers each change when it
+  arrives, with no timer. For a debounce of 0, set `debounce_seconds = 0`
+  in the configuration (section 20.7) and give the trigger no larger
+  value.
 - **Own writes.** The child calls services on the HA WebSocket. The answer
   holds the context of the call, which the state changes of the call also
   carry. A state change with the context of a call of this repository is
   `own`, with `origin` `agent`. Without `include_own_writes`, the trigger
-  drops it, as in the app. HA sends the state change before the answer of
-  the call. So the child decides `own` at the end of the debounce, not when
-  the change arrives. A delivery with only own changes does not run.
+  drops it, as in the app. A delivery with only own changes does not run.
+- HA sends the state change of a call before the answer of the call. So
+  the child decides `own` at the end of the debounce, not when the change
+  arrives. A call or an output write "in flight" is one that waits for its
+  answer. At the end of the debounce, the child does one of two things:
+  - No call or output write of the repository is in flight: the child
+    decides `own` and delivers at once.
+  - A call or output write is in flight: the trigger holds its changes.
+    Changes that arrive in the hold join them. When the last call in
+    flight has its answer, the child decides `own` and delivers. The hold
+    ends after 2 s at most (`OWN_WAIT`). Then the child decides with the
+    context IDs that it has.
+
+  So a change with no call in flight has no delay other than the
+  debounce. A failed call also ends its part of the hold.
 - An output write (`output.set`, the outputs of a result and the record
   value of the testing switch) is an own write too. The answer of the
   channel holds `context_id` (section 5.3), and the child adds it to the
@@ -6210,8 +6222,15 @@ output_prefix = "new_"              # default ""
 testing = true                      # default false
 testing_output = "service_calls"    # default
 inbox = false                       # default false; at most one repo
-debounce_seconds = 5.0              # default 5.0
+debounce_seconds = 5.0              # default 5.0; 0 to 3600
 ```
+
+`debounce_seconds` is the least debounce of each event trigger of the
+repository. The effective debounce is the larger of this value and the
+`debounce_seconds` of the trigger. So a trigger with 0 in `agent.toml`
+still waits 5 s with the default. A repository with a latency target (for
+example a light that follows presence) sets 0 here. A value of 0 is safe
+for own writes (section 20.3).
 
 Optional `[[git]]` tables name the git repositories that the app pushes
 (section 21.6). Without them, the runner registers the git top level of
@@ -6344,6 +6363,9 @@ Fields with no machine equivalent:
   the same agent. In the machine, a write of the other repository, of the
   default agent or of another hagent agent is `external`. A full fix needs
   the own-write contexts of the app on the channel.
+- A service call or an output write that takes more than 2 s to answer
+  ends the hold of section 20.3 before its context ID is known. Its state
+  change is then `external`, and an event trigger can run on it.
 - `trigger.debounce_seconds` of an event invocation is the effective
   debounce (the spec value, at least `debounce_seconds` of the
   configuration). The docstring of `TriggerRef` in the client library says
