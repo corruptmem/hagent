@@ -30,7 +30,6 @@ from typing import Any
 from hagent_runner import config as config_module
 from hagent_runner import spec as spec_module
 from hagent_runner.channel import SocketHttp
-from hagent_runner.child import StartError, check_debounce
 from hagent_runner.config import Config, ConfigError, Repo
 from hagent_runner.gitrepos import GitRepo, discover, register
 
@@ -97,10 +96,6 @@ def plan(config: Config) -> list[dict[str, Any]]:
         except spec_module.SpecError as err:
             msg = f"repo {repo.name}: {err}"
             raise ConfigError(msg) from err
-        try:
-            check_debounce(repo, spec)
-        except StartError as err:
-            raise ConfigError(str(err)) from err
         keys = [f"{repo.output_prefix}{k}" for k in spec.outputs]
         keys += [f"{repo.output_prefix}{k}" for k in spec.devices]
         if repo.testing:

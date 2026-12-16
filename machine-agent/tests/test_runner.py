@@ -32,6 +32,7 @@ from hagent_runner.transport import (
     NO_EQUIVALENT,
     STATISTICS_TIMEOUT,
     Options,
+    OwnContexts,
     Transport,
     history_rows,
     recorded_value,
@@ -719,6 +720,181 @@ def test_event_triggers_debounce_and_own_writes() -> None:
     assert data["changes"][0]["new_state"]["state"] == "on"
 
 
+def _door(include_own_writes: bool = False) -> spec_module.Trigger:
+    return spec_module.Trigger(
+        "door",
+        {
+            "type": "event",
+            "entity_ids": ["binary_sensor.door"],
+            "include_own_writes": include_own_writes,
+        },
+    )
+
+
+def _door_event(context_id: str) -> dict[str, Any]:
+    return {
+        "event_type": "state_changed",
+        "time_fired": "t",
+        "data": {
+            "entity_id": "binary_sensor.door",
+            "new_state": {"state": "on", "context": {"id": context_id}},
+        },
+    }
+
+
+def test_debounce_zero_delivers_inside_feed() -> None:
+    """With no call in flight, debounce 0 delivers in ``feed`` itself: no
+    timer, so no timer delay (TASK-241.8)."""
+    delivered: list[list[Change]] = []
+    own = OwnContexts()
+    events = EventTriggers(
+        [_door()],
+        0.0,
+        lambda _t, changes: delivered.append(changes),
+        lambda e: context_of(e) in own,
+        busy=own.busy,
+    )
+    started = time.perf_counter()
+    events.feed(_door_event("external-1"))
+    elapsed = time.perf_counter() - started
+    assert len(delivered) == 1
+    assert delivered[0][0].own is False
+    assert events._timers == {}
+    assert events._held == {}
+    assert elapsed < 0.05
+    events.feed(_door_event("external-2"))
+    assert len(delivered) == 2
+
+
+def test_change_before_the_answer_is_own_with_debounce_zero() -> None:
+    """HA sends the state change of a call before the answer. The trigger
+    holds the change while the call is in flight, and decides own when the
+    answer has the context ID."""
+    own = OwnContexts()
+    dropped: list[list[Change]] = []
+    kept: list[list[Change]] = []
+    plain, with_own = _door(), spec_module.Trigger("door_all", _door(True).spec)
+    events = EventTriggers(
+        [plain, with_own],
+        0.0,
+        lambda t, changes: (dropped if t.id == "door" else kept).append(changes),
+        lambda e: context_of(e) in own,
+        busy=own.busy,
+    )
+    own.on_idle.append(events.release)
+
+    @dataclass
+    class EchoSocket:
+        """Feeds the state change of the call, and an external change, before
+        the answer, as the reader thread of HA does."""
+
+        def command(self, message: dict[str, Any], timeout: float | None = None) -> Any:
+            events.feed(_door_event("ctx-own"))
+            events.feed(_door_event("ctx-other"))
+            assert dropped == [] and kept == []
+            return {"context": {"id": "ctx-own"}, "response": None}
+
+    transport = active(Transport(FakeHttp(), ha_socket=EchoSocket, own=own))
+    reply = transport.call(
+        "ha.call_service",
+        {"domain": "light", "service": "turn_on", "target": {"entity_id": "light.a"}},
+    )
+    assert reply["ok"] is True
+    assert own.in_flight == 0
+    # Without include_own_writes the own change goes; the external one stays.
+    assert [
+        [c.event["data"]["new_state"]["context"]["id"] for c in d] for d in dropped
+    ] == [["ctx-other"]]
+    assert [[(c.own) for c in d] for d in kept] == [[True, False]]
+    assert events._held == {}
+
+
+def test_output_write_in_flight_holds_the_change() -> None:
+    own = OwnContexts()
+    delivered: list[list[Change]] = []
+    events = EventTriggers(
+        [_door()],
+        0.0,
+        lambda _t, changes: delivered.append(changes),
+        lambda e: context_of(e) in own,
+        busy=own.busy,
+    )
+    own.on_idle.append(events.release)
+
+    class EchoHttp(FakeHttp):
+        def request(
+            self, method: str, path: str, body: Any = None, *a: Any, **k: Any
+        ) -> Any:
+            events.feed(_door_event("ctx-write"))
+            return {"changed": [], "confirmed": [], "context_id": "ctx-write"}
+
+    transport = Transport(EchoHttp(), own=own)
+    transport.set_outputs({"mode": "on"})
+    assert delivered == []
+    assert events._held == {}
+
+
+def test_hold_ends_after_the_bounded_wait() -> None:
+    """A call that never answers holds the changes for ``own_wait`` seconds
+    at most. Then the trigger decides with what it knows."""
+    delivered: list[list[Change]] = []
+    done = threading.Event()
+
+    def deliver(_t: spec_module.Trigger, changes: list[Change]) -> None:
+        delivered.append(changes)
+        done.set()
+
+    events = EventTriggers([_door()], 0.0, deliver, busy=lambda: True, own_wait=0.05)
+    events.feed(_door_event("a"))
+    events.feed(_door_event("b"))
+    assert delivered == []
+    assert done.wait(2)
+    assert [c.own for c in delivered[0]] == [False, False]
+    assert events._held == {}
+
+
+def test_debounce_waits_for_the_call_at_its_end() -> None:
+    """A debounce above 0 still holds at its end while a call is in flight,
+    and release delivers."""
+    own = OwnContexts()
+    delivered: list[list[Change]] = []
+    events = EventTriggers(
+        [_door()],
+        0.01,
+        lambda _t, changes: delivered.append(changes),
+        lambda e: context_of(e) in own,
+        busy=own.busy,
+    )
+    own.on_idle.append(events.release)
+    with own.writing():
+        events.feed(_door_event("ctx-1"))
+        events.feed(_door_event("ctx-x"))
+        deadline = time.monotonic() + 2
+        while "door" not in events._held and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert "door" in events._held
+        assert delivered == []
+        own.add("ctx-1")
+    assert [[context_of(c.event) for c in d] for d in delivered] == [["ctx-x"]]
+    events.stop()
+
+
+def test_failed_call_leaves_nothing_in_flight() -> None:
+    own = OwnContexts()
+    idle: list[int] = []
+    own.on_idle.append(lambda: idle.append(own.in_flight))
+
+    class Broken:
+        def command(self, message: dict[str, Any], timeout: float | None = None) -> Any:
+            raise ChannelError("ha_unavailable", "down")
+
+    transport = active(Transport(FakeHttp(), ha_socket=Broken, own=own))
+    transport.call("ha.call_service", {"domain": "light", "service": "turn_on"})
+    assert own.in_flight == 0
+    assert own.busy() is False
+    assert idle == [0]
+
+
 # ------------------------------------------------------------ config
 
 
@@ -1109,17 +1285,18 @@ def test_testing_repository_needs_level_read(
     child._loop.close()
 
 
-def test_debounce_below_one_second_is_refused(tmp_path: Path) -> None:
+def test_debounce_zero_is_accepted_with_event_triggers(tmp_path: Path) -> None:
     (tmp_path / "agent.toml").write_text(
         '[[triggers]]\nid = "door"\ntype = "event"\nentities = ["binary_sensor.door"]\n'
+        "debounce_seconds = 0\n"
     )
     raw = {
         "repo": [
             {"name": "a", "path": str(tmp_path), "python": "py", "debounce_seconds": 0}
         ]
     }
-    with pytest.raises(config_module.ConfigError, match="debounce_seconds"):
-        plan(config_module.parse(raw))
+    found = plan(config_module.parse(raw))
+    assert found[0]["repo"] == "a"
 
 
 def test_old_names_get_the_event_id_of_the_app() -> None:

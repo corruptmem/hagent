@@ -234,21 +234,38 @@ class TimeTriggers:
                 self._due[ident] = later
 
 
+# The longest hold of the changes of a trigger while a service call or an
+# output write of the repository waits for its answer (section 20.3).
+OWN_WAIT = 2.0
+
+
 @dataclass(slots=True)
 class EventTriggers:
     """The debounce buffers of the event triggers of one repository.
 
     ``feed`` takes each HA event. A trigger collects the matching events.
     Its first event starts a timer of ``debounce`` seconds. When it ends,
-    ``deliver`` gets the collected changes (``scheduler._flush``).
+    ``deliver`` gets the collected changes (``scheduler._flush``). With a
+    debounce of 0, ``feed`` delivers at once, with no timer.
+
+    ``own`` needs the context ID of each call of the repository. HA sends
+    the state change of a call before the answer with the context ID. So
+    while ``busy()`` is true (a call or write waits for its answer), the
+    trigger holds its changes. ``release`` (the end of the last call)
+    delivers them, or the hold ends after ``own_wait`` seconds.
     """
 
     triggers: list[Trigger]
     debounce: float
     deliver: Callable[[Trigger, list[Change]], None]
     is_own: Callable[[Mapping[str, Any]], bool] = lambda _event: False
+    busy: Callable[[], bool] = lambda: False
+    own_wait: float = OWN_WAIT
     _pending: dict[str, list[Change]] = field(default_factory=dict)
     _timers: dict[str, threading.Timer] = field(default_factory=dict)
+    # The triggers whose debounce ended while a call was in flight, with
+    # the timer of the longest hold.
+    _held: dict[str, threading.Timer | None] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def event_types(self) -> list[str]:
@@ -274,30 +291,57 @@ class EventTriggers:
         return entity_id in (trigger.spec.get("entity_ids") or ())
 
     def feed(self, event: Mapping[str, Any]) -> None:
+        """Take one HA event. ``feed`` runs on the reader thread of the
+        WebSocket, which also reads the answers of the calls: it must never
+        wait for a call."""
         for trigger in self.triggers:
             if not self._matches(trigger, event):
                 continue
+            debounce = self.effective_debounce(trigger)
+            timer: threading.Timer | None = None
             with self._lock:
                 self._pending.setdefault(trigger.id, []).append(
                     Change(dict(event), own=False)
                 )
-                if trigger.id in self._timers:
+                if trigger.id in self._timers or trigger.id in self._held:
                     continue
-                timer = threading.Timer(
-                    self.effective_debounce(trigger), self.flush, (trigger,)
-                )
-                timer.daemon = True
-                self._timers[trigger.id] = timer
-            timer.start()
+                if debounce > 0:
+                    timer = threading.Timer(debounce, self.flush, (trigger,))
+                    timer.daemon = True
+                    self._timers[trigger.id] = timer
+            if timer is None:
+                self.flush(trigger)
+            else:
+                timer.start()
 
-    def flush(self, trigger: Trigger) -> None:
+    def flush(self, trigger: Trigger, *, force: bool = False) -> None:
         """Deliver the collected changes. ``own`` is decided here, not in
         ``feed``: HA sends the state change of a service call before the
         result of the call, so the context ID of the call is known only
-        later. The debounce gives the result time to arrive."""
+        later. While a call is in flight, the trigger holds the changes
+        until ``release`` or for at most ``own_wait`` seconds (``force``)."""
         with self._lock:
             self._timers.pop(trigger.id, None)
+            # Mark the hold before the check of ``busy``: a call that ends
+            # after the check then finds the trigger in ``release``.
+            self._held.setdefault(trigger.id, None)
+        if not force and self.busy():
+            with self._lock:
+                if trigger.id in self._held and self._held[trigger.id] is None:
+                    hold = threading.Timer(
+                        self.own_wait, self.flush, (trigger,), {"force": True}
+                    )
+                    hold.daemon = True
+                    self._held[trigger.id] = hold
+                    hold.start()
+            return
+        with self._lock:
+            if trigger.id not in self._held:
+                return  # an other flush delivered the changes
+            limit = self._held.pop(trigger.id)
             changes = self._pending.pop(trigger.id, [])
+        if limit is not None:
+            limit.cancel()
         for change in changes:
             change.own = self.is_own(change.event)
         if not trigger.spec.get("include_own_writes", False):
@@ -305,9 +349,19 @@ class EventTriggers:
         if changes:
             self.deliver(trigger, changes)
 
+    def release(self) -> None:
+        """The last call in flight has its answer: deliver the held
+        changes."""
+        with self._lock:
+            held = [t for t in self.triggers if t.id in self._held]
+        for trigger in held:
+            self.flush(trigger)
+
     def stop(self) -> None:
         with self._lock:
             timers = list(self._timers.values())
+            timers += [t for t in self._held.values() if t is not None]
             self._timers.clear()
+            self._held.clear()
         for timer in timers:
             timer.cancel()

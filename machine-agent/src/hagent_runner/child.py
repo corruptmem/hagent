@@ -123,24 +123,6 @@ class StartError(RuntimeError):
     """The repository must not start."""
 
 
-# The least debounce of a repository with event triggers. HA sends the state
-# change of a service call before the result of the call, so ``own`` needs
-# the debounce to see the context ID (section 20.3).
-MIN_EVENT_DEBOUNCE = 1.0
-
-
-def check_debounce(repo: Repo, spec: AgentSpec) -> None:
-    """Refuse ``debounce_seconds`` below ``MIN_EVENT_DEBOUNCE`` for a
-    repository with event triggers."""
-    events = any(t.type == "event" and t.deliver == "code" for t in spec.triggers)
-    if events and repo.debounce_seconds < MIN_EVENT_DEBOUNCE:
-        msg = (
-            f"repo {repo.name} has event triggers: debounce_seconds must be at "
-            f"least {MIN_EVENT_DEBOUNCE:g}"
-        )
-        raise StartError(msg)
-
-
 def read_commit(repo: Path) -> str | None:
     """The commit of ``HEAD`` from the files of ``.git``. The image has no
     git, so the child reads the files."""
@@ -247,7 +229,6 @@ class Child:
         self.spec = spec_module.load(self.repo.path)
         for note in self.spec.notes:
             _LOG.warning("%s: %s", self.repo.name, note)
-        check_debounce(self.repo, self.spec)
         facts = self.http.request("GET", "/self")
         self.agent_id = str((facts or {}).get("agent_id") or "")
         if self.repo.testing:
@@ -639,8 +620,13 @@ class Child:
             self._timers.start()
         if events:
             self._events = EventTriggers(
-                events, self.repo.debounce_seconds, self.fire_event, self._is_own
+                events,
+                self.repo.debounce_seconds,
+                self.fire_event,
+                self._is_own,
+                busy=self.own.busy,
             )
+            self.own.on_idle.append(self._events.release)
             threading.Thread(target=self._watch_ws, daemon=True).start()
         if self.repo.inbox:
             threading.Thread(target=self._inbox_loop, daemon=True).start()

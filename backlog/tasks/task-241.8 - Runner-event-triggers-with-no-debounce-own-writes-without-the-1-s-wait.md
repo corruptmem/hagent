@@ -1,9 +1,10 @@
 ---
 id: TASK-241.8
 title: 'Runner: event triggers with no debounce (own writes without the 1 s wait)'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16 01:08'
+updated_date: '2026-12-16 01:14'
 labels:
   - machine
 dependencies: []
@@ -24,3 +25,19 @@ The code-agent runner refuses debounce_seconds below 1 s for a repository with e
 - [ ] #3 While a call or write of the repository is in flight, the child holds the changes until its answer (bounded wait), then decides own as now; tests cover a change that arrives before the answer
 - [ ] #4 design-machine section 20.3 and the runner docs describe the rule; tests for the latency path and the own path
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. OwnContexts counts service calls and output writes in flight (WebSocket call, output values, testing record); the context ID goes in before the count drops; idle listeners run when the count reaches 0.
+2. EventTriggers: debounce 0 delivers inside feed when nothing is in flight; at the end of a debounce with a write in flight, the trigger holds its changes until idle or a 2 s limit, then decides own.
+3. Remove MIN_EVENT_DEBOUNCE and check_debounce (child and supervisor).
+4. Tests: latency path (no timer), own path with a change before the answer, bounded wait, transport in-flight count, plan accepts 0.
+5. design-machine 20.3, 20.7, 20.10; changes/TASK-241.8.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built an in-flight count in OwnContexts (transport.py). A WebSocket service call, an output value write and a testing record count as in flight until the answer. The context ID goes into the set before the count drops, also on a failure. EventTriggers (triggers.py) delivers inside feed when the debounce is 0 and no write is in flight. At the end of a debounce with a write in flight, the trigger holds its changes. The end of the last write (on_idle, release) delivers them, or the hold ends after OWN_WAIT = 2 s. feed never waits: it runs on the WebSocket reader thread, which also reads the call answers. Removed MIN_EVENT_DEBOUNCE and check_debounce (child and supervisor). Default debounce_seconds stays 5 s. Tests in machine-agent/tests/test_runner.py: delivery inside feed with no timer (under 50 ms), a state change before the call answer (own, dropped without include_own_writes), an output write in flight, the bounded wait, a debounce above 0 with a call in flight, a failed call, plan accepts 0. Updated design-machine 20.3, 20.7, 20.10 and added changes/TASK-241.8.md. Not deployed; not measured on a live machine.
+<!-- SECTION:NOTES:END -->
