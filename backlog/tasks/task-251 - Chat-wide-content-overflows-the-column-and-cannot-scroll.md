@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-14 03:10'
-updated_date: '2026-12-14 03:20'
+updated_date: '2026-12-14 03:24'
 labels:
   - frontend
   - bug
@@ -47,4 +47,6 @@ Fix: .markdown gets min-width 0, max-width 100% and overflow-wrap break-word. .m
 Check: headless Chrome at 360 px and 1280 px with a long code line, a wide table and a long URL. No element outside a pre or table is wider than the window in the machine chat, the code chat or the transcript. Code blocks and tables have scrollWidth greater than width, overflow-x auto.
 Test: frontend/src/screens/chat/chatOverflow.test.ts. npm run check passed (1132 tests). Structure tests passed (43).
 Open: display maths (.md-math*, TASK-250 on branch math) needs the same max-width 100% and overflow-x auto after the merge.
+
+Follow-up commit: .markdown now uses overflow-wrap anywhere, not break-word. break-word overrode the inherited anywhere in other Markdown views and changed their look. Table cells keep break-word, so a wide table still scrolls. Checked again in headless Chrome at 360 px and 1280 px, also with the tool arguments and results of the transcript open: no overflow.
 <!-- SECTION:NOTES:END -->
