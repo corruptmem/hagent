@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-14 03:21'
-updated_date: '2026-12-14 04:04'
+updated_date: '2026-12-16 00:15'
 labels:
   - machine
   - frontend
@@ -22,10 +22,10 @@ Machine agents with background code (loops, persistent sub-agents, services in t
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 The machine trace panel lists 'Outside a turn' groups per hour (model calls, cost, HA calls) next to the turns, newest first
-- [ ] #2 Opening an hour shows its untraced records: model calls with their messages and cost as in a turn, and HA calls grouped by tool and target with count, first and last time; paged, with bounded answer size
-- [x] #3 hagent_machine gets a context manager (and decorator) that starts a new agent-started trace with a name, so a background loop iteration or sub-agent run becomes its own turn; channel and HA API calls inside it carry its traceparent
-- [x] #4 The default agent instructions and the machine template docs tell background code to use it
-- [x] #5 docs/api.md and design-machine updated; tests prove untraced records of another agent never show
+- [x] #2 hagent_machine gets a context manager (and decorator) that starts a new agent-started trace with a name, so a background loop iteration or sub-agent run becomes its own turn; channel and HA API calls inside it carry its traceparent
+- [x] #3 The default agent instructions and the machine template docs tell background code to use it
+- [x] #4 docs/api.md and design-machine updated; tests prove untraced records of another agent never show
+- [ ] #5 Opening an hour shows its untraced records: model calls with model, tokens, cost, status and error (no messages: the app stores messages only from trace spans; decision 2026-12-16), and HA calls grouped by tool and target with count, first and last time; paged, with bounded answer size
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -57,4 +57,6 @@ Review fixes (advisor pass):
 - The image bump matches earlier bumps (pins.env only).
 - Also ran machineShell.test.tsx and machineTabPanels.test.tsx (45 passed) and strict mypy on test_machine_traces.py (clean). test_machine_traces.py and test_api_doc: 132 passed.
 - Measured outside_hours (24 h count) on a file database with the real schema: 96,000 untraced tool_audit rows take about 80 ms (warm). The live agent of the brief writes about 960,000 rows a day, so about 0.8 s for each first page of the turn list. This cost existed before; this change removes it from the next pages. Follow-up for the lead: a partial index tool_audit (agent_id, created_at) WHERE trace_id IS NULL, or a short cache of the hour counts.
+
+Decision 2026-12-16 (Cameron): the app does not store prompt or reply text of untraced model calls. Background code that needs full traces uses new_turn. AC 2 reworded to match.
 <!-- SECTION:NOTES:END -->
