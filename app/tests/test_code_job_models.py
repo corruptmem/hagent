@@ -24,10 +24,8 @@ from hagent_app.code.capabilities import (
 )
 from hagent_app.code.conversation import PURPOSE_JOBS
 from hagent_app.code.goal import PURPOSE_GOAL_VERIFY
-from hagent_app.pipeline.turns.summaries import summary_model_ref
 from hagent_app.providers.allowed_models import definition_errors
 from hagent_app.repos.render import core_data, definition_data, toml_document
-from helpers.agents import definition
 from helpers.code import CODE_DEFINITION
 from pydantic import ValidationError
 
@@ -96,21 +94,6 @@ def test_a_code_agent_takes_no_summary_model() -> None:
         _code(summary=NANO)
 
 
-def test_a_pipeline_agent_takes_no_job_models() -> None:
-    data = definition(models__jobs={"advisor": NANO})
-    with pytest.raises(ValidationError, match=r"models\.jobs is not a field"):
-        AgentDefinition.model_validate_json(json.dumps(data))
-    # An empty table is the default.
-    empty = AgentDefinition.model_validate_json(json.dumps(definition(models__jobs={})))
-    assert empty.models.jobs == ModelJobs()
-
-
-def test_a_pipeline_agent_keeps_its_summary_model() -> None:
-    data = definition(models__summary=NANO)
-    d = AgentDefinition.model_validate_json(json.dumps(data))
-    assert d.models.summary_model.model == "gpt-5-nano"
-
-
 def test_the_installation_list_checks_each_job_model() -> None:
     d = _code(jobs={"advisor": SMALL, "goal_verify": NANO})
     errors = definition_errors(("openai/*",), d)
@@ -127,23 +110,6 @@ def test_a_sub_agent_job_model_has_no_bound() -> None:
     parent = _code()
     child = _code(jobs={"trajectory_judge": SMALL})
     assert model_locs(bound_errors(child, parent)) == []
-
-
-def test_the_chat_compaction_job_writes_the_epoch_summary() -> None:
-    class _Agent:
-        def __init__(self, d: AgentDefinition) -> None:
-            self.definition = d
-            # TASK-82.2: no runtime settings, so the definition.
-            self.effective = d
-
-    code = _code(jobs={"chat_compaction": NANO})
-    assert summary_model_ref(_Agent(code)).model == "gpt-5-nano"  # type: ignore[arg-type]
-    unset = _code()
-    assert summary_model_ref(_Agent(unset)) == unset.models.chat  # type: ignore[arg-type]
-    pipeline = AgentDefinition.model_validate_json(
-        json.dumps(definition(models__summary=SMALL))
-    )
-    assert summary_model_ref(_Agent(pipeline)).model == "vendor/small"  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("jobs", [{}, {"advisor": SMALL, "goal_verify": NANO}])

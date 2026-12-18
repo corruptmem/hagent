@@ -25,7 +25,7 @@ from hagent_app.providers.meter import current_invocation
 from hagent_app.tools.audit import AuditEntry
 from hagent_app.tools.base import ToolResult
 from helpers.fake_ha import FakeHA
-from test_handlers import DECIDER, STRONG, Env, app_env
+from helpers.model_env import DECIDER, STRONG, Env, app_env
 
 ASK = {"model": STRONG, "question": "Is it cold?"}
 DECIDE = {

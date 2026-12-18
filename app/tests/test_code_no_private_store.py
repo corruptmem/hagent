@@ -2,7 +2,8 @@
 
 Design-code-first section 18: ``knowledge/`` in the tree replaces the
 private store, and ``workspace/`` in the tree replaces the analysis
-workspace. Pipeline agents keep both.
+workspace. TASK-255.3 removed the pipeline harness, the last harness with
+a private store and an analysis workspace.
 """
 
 from __future__ import annotations
@@ -11,26 +12,21 @@ import json
 import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
-from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.code.calls import CodeCalls
 from hagent_app.code.conversation import allowed_tools
-from hagent_app.http import ChangeEvents, HttpServer
 from hagent_app.tools import ToolContext
 from hagent_app.tools.executor import CODE_TOOL_NAMES
-from hagent_app.workspace import Workspaces
-from hagent_app.workspace.component import WorkspacesComponent
 from hagent_app.workspace.output import OUTPUT_FILE_RETIRED
 from helpers.tools import Harness, harness
 
 if TYPE_CHECKING:
-    from hagent_app.app import AppContext
+    pass
 
 START = "2026-11-01T00:00:00Z"
 
@@ -62,16 +58,6 @@ async def test_a_new_code_agent_has_no_private_store(h: Harness) -> None:
     assert agent.private_store is None
     assert agent.definition.knowledge == ()
     assert await h.db.run(lambda c: _stores_of(c, agent.id)) == []
-
-
-async def test_a_new_pipeline_agent_keeps_its_private_store(h: Harness) -> None:
-    agent = await h.agent()
-    assert agent.private_store is not None
-    [attachment] = agent.definition.knowledge
-    assert attachment.store_id == agent.private_store.id
-    assert attachment.access == "read_write"
-    [row] = await h.db.run(lambda c: _stores_of(c, agent.id))
-    assert row["private"] == 1
 
 
 async def test_a_code_agent_attaches_shared_stores_under_the_store_checks(
@@ -134,7 +120,6 @@ async def test_an_output_file_of_a_code_agent_never_reaches_the_workspace(
         assert result.error is not None
         assert "write_file" in result.error
         assert "hagent.files.write_atomic" in result.error
-    assert h.workspace_files() == []
     assert h.ha.ha_commands() == []
     assert h.knowledge.calls == []
 
@@ -145,26 +130,6 @@ async def test_a_code_agent_reads_without_an_output_file(h: Harness) -> None:
         agent, "knowledge.read", {"store_id": store_id, "path": "data.csv"}
     )
     assert result.ok, result.error
-    assert h.workspace_files() == []
-
-
-async def test_the_workspace_tools_refuse_a_code_agent(h: Harness) -> None:
-    """The second guard: ``workspace_of`` refuses a code agent."""
-    agent, _store_id = await _reader(h)
-    result = await h.call(agent, "workspace.list", {})
-    assert not result.ok
-    assert result.error_code == "unavailable"
-    assert h.workspace_files() == []
-
-
-async def test_a_pipeline_agent_still_writes_an_output_file(h: Harness) -> None:
-    agent = await h.agent(
-        tools__workspace=True, tools__ha={"level": "read", "scope": {"all": True}}
-    )
-    result = await h.call(agent, "ha.get_history", _history("h.csv"))
-    assert result.ok, result.error
-    assert result.data["written"] is True
-    assert h.workspace_files() == [f"{agent.id}/h.csv"]
 
 
 async def test_no_memory_or_workspace_tool_is_offered_to_a_code_agent(
@@ -181,69 +146,3 @@ async def test_no_memory_or_workspace_tool_is_offered_to_a_code_agent(
     ctx = ToolContext(agent, invocation_id="inv-1", origin="code")
     result = await h.executor.for_code().execute(ctx, "memory.search", {"query": "x"})
     assert result.error_code == "unknown_tool"
-
-
-# ------------------------------------------------- the workspace delete
-
-
-async def test_the_workspace_delete_removes_the_folder_of_a_code_agent(
-    h: Harness, tmp_path: Path
-) -> None:
-    code_agent = await h.agent(kind="code")
-    pipeline = await h.agent(name="Pipeline")
-    events = ChangeEvents()
-    component = WorkspacesComponent(events, default_quota_mb=lambda: 2)
-    workspaces = Workspaces(tmp_path / "w", component.default_quota_mb)
-    component.handle.workspaces = workspaces
-    component._reader = h.agents.reader
-    # Files from before TASK-66.17.
-    for agent in (code_agent, pipeline):
-        await workspaces.get(agent.id).write_bytes("knowledge/m.md", b"x")
-    server = HttpServer()
-    server.add_routes(component.routes())
-    async with TestClient(TestServer(server.make_app())) as client:
-        response = await client.delete(f"/api/agents/{code_agent.id}/workspace")
-        assert response.status == 200
-        assert await response.json() == {
-            "cleared": True,
-            "entries": 1,
-            "folder_removed": True,
-        }
-        assert not (workspaces.base / code_agent.id).exists()
-        # A read then finds an empty workspace, not an error.
-        listing = await client.get(f"/api/agents/{code_agent.id}/workspace")
-        assert listing.status == 200
-        assert (await listing.json())["files"] == []
-        response = await client.delete(f"/api/agents/{pipeline.id}/workspace")
-        assert await response.json() == {"cleared": True, "entries": 1}
-        assert (workspaces.base / pipeline.id).is_dir()
-
-
-async def test_the_start_removes_the_old_workspace_of_a_code_agent(
-    h: Harness, tmp_path: Path
-) -> None:
-    """TASK-98: the start removes the folder that an earlier version made
-    for a code agent. The folder of a pipeline agent and of a machine agent
-    stays. The machine harness has no feature, as an agent of an unknown
-    kind (a harness that did not register) has no feature (nit 98-2)."""
-    code_agent = await h.agent(kind="code")
-    pipeline = await h.agent(name="Pipeline")
-    machine = await h.agent(name="Machine", kind="machine")
-    base = tmp_path / "data" / "workspaces"
-    kept = (pipeline, machine)
-    for agent in (code_agent, *kept):
-        (base / agent.id / "knowledge").mkdir(parents=True)
-        (base / agent.id / "knowledge" / "m.md").write_text("x")
-    component = WorkspacesComponent(ChangeEvents(), default_quota_mb=lambda: 2)
-    ctx = SimpleNamespace(db=h.db, config=SimpleNamespace(data_dir=tmp_path / "data"))
-    await component.start(cast("AppContext", ctx))
-    try:
-        assert not (base / code_agent.id).exists()
-        for agent in kept:
-            assert (base / agent.id / "knowledge" / "m.md").read_text() == "x"
-        # A second start finds nothing to do.
-        await component.stop()
-        await component.start(cast("AppContext", ctx))
-        assert (base / pipeline.id / "knowledge" / "m.md").is_file()
-    finally:
-        await component.stop()

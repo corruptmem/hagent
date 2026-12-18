@@ -30,7 +30,8 @@ The tests prove the acceptance criteria:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -40,13 +41,10 @@ from hagent_app.code.capabilities import (
     CompactionPurposeModel,
 )
 from hagent_app.code.history import history_store
-from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
 from hagent_app.providers.chat import MeteredModel
-from hagent_app.providers.chat_factory import provider_chat_model
 from hagent_app.providers.retry import RetryingModel, RetryPolicy, model_retries
-from hagent_app.router.component import RetryingChatModels
 from helpers.fake_providers import FakeProviders, Reply, route
-from helpers.tools import Harness
+from helpers.tools import Harness, harness
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import CompactionThreshold, NativeCompaction
 from pydantic_ai.messages import (
@@ -71,7 +69,6 @@ from test_code_conversation import (
     _write_goal,
     rig,
 )
-from test_turns import NOW, h
 
 __all__ = ["h", "rig"]
 
@@ -93,6 +90,12 @@ COMPACTED: dict[str, Any] = {
         "total_tokens": 950,
     },
 }
+
+
+@pytest.fixture
+async def h(tmp_path: Path) -> AsyncIterator[Harness]:
+    async with harness(tmp_path) as value:
+        yield value
 
 
 def _has_instruction_state(messages: list[ModelMessage]) -> bool:
@@ -287,27 +290,3 @@ async def test_native_compaction_on_the_model_chain_continues(
 
 
 # ------------------------------------------------------------ AC3
-
-
-async def test_pipeline_turns_continue_through_the_model_chain(
-    h: Harness, providers_env: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A pipeline turn uses ``TieredCompaction``, not the provider
-    compaction. Two turns of one agent, the second with the history of the
-    first, through the factory of the app (retries around the metered
-    model). Both end ok, and no request goes to the compaction endpoint."""
-    env = await _env(providers_env, monkeypatch)
-    model_for = RetryingChatModels(
-        lambda ref, agent_id, cache_lifetime: provider_chat_model(
-            env.component, ref, agent_id, cache_lifetime
-        )
-    )
-    run = TurnRunner(lambda: h.executor, TurnHistory(h.db), model_for, TurnsConfig())
-    models = {"chat": {"provider": "openai", "model": MODEL}}
-    agent = await h.agent(models=models)
-    first = await run.run_turn(agent, TurnInput("invoke", now=NOW))
-    assert first.ok, first.error
-    second = await run.run_turn(agent, TurnInput("invoke", now=NOW))
-    assert second.ok, second.error
-    assert [r["purpose"] for r in await env.calls()] == ["turn", "turn"]
-    assert _compactions(env) == []

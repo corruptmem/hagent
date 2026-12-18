@@ -1,9 +1,9 @@
 """Tests of the router (task-12): modes, Assist lanes, fallback, restart.
 
-The agent turns come from ``FakeTurns``, a scripted turn component. The cost
-and retry tests use the real ``TurnRunner`` with a Pydantic AI
-``FunctionModel`` behind a real ``Meter``. No test calls a provider or a
-live HA instance.
+The agent turns come from ``FakeTurns``, a scripted turn component, through
+the fake harness of ``helpers/turns_harness.py``. No test calls a provider
+or a live HA instance. TASK-255.3 removed the pipeline harness with its
+rule stage, its review prompt and its turn runner, and their tests.
 """
 
 from __future__ import annotations
@@ -13,34 +13,22 @@ import json
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
-from hagent_app.agents import store as agents_store
-from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.app import AppContext
 from hagent_app.common.reviews import FollowUp
 from hagent_app.common.triggers import MAX_TRIGGER_CHANGES
 from hagent_app.config import Config
-from hagent_app.pipeline.stage import HandlerStep, RuleOutcome, RuleRequest
-from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
-from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.providers import (
     BudgetExceededError,
-    ConfigKeySource,
-    Meter,
-    MeteredModel,
-    PriceTable,
     ProviderHTTPError,
 )
-from hagent_app.providers import ProvidersConfig as PConfig
 from hagent_app.router import (
     InvocationRequest,
     InvocationResult,
-    RetryingModel,
     RetryPolicy,
     RouterComponent,
     RouterNotRunningError,
@@ -48,8 +36,8 @@ from hagent_app.router import (
 )
 from hagent_app.router import store as router_store
 from hagent_app.tools import StateView
-from helpers.router import make_router, pipeline_of
 from helpers.tools import Harness, harness
+from helpers.turns_harness import TurnInput, TurnResult, turns_router
 from helpers.wait import polls, wait_until
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
@@ -71,11 +59,6 @@ class TurnCall:
     cancelled: bool = False
 
 
-class FakeHistory:
-    async def get(self, turn_id: str) -> TurnRecord | None:
-        return None
-
-
 class FakeTurns:
     """A turn component. Each turn waits for ``release`` if ``gated``."""
 
@@ -85,11 +68,6 @@ class FakeTurns:
         self.behaviour: Behaviour = ok_text
         self.running = 0
         self.max_running = 0
-        self._history = FakeHistory()
-
-    @property
-    def history(self) -> FakeHistory:
-        return self._history
 
     async def run_turn(
         self, agent: Agent, turn: TurnInput, *, states: StateView | None = None
@@ -142,6 +120,8 @@ class Env:
     router: RouterComponent
 
     async def agent(self, **changes: Any) -> Agent:
+        # The fake harness binds to the machine kind (helpers/turns_harness.py).
+        changes.setdefault("kind", "machine")
         return await self.h.agent(**changes)
 
     async def edit(self, agent: Agent, **changes: Any) -> Agent:
@@ -156,8 +136,8 @@ class Env:
         assert row is not None
         return row
 
-    async def restart_router(self, rules: Any = None) -> RouterComponent:
-        self.router = make_router(self.turns, rules=rules)
+    async def restart_router(self) -> RouterComponent:
+        self.router = turns_router(self.turns)
         await self.router.start(self.ctx)
         return self.router
 
@@ -172,7 +152,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with harness(tmp_path) as h:
         ctx = context(h, tmp_path)
         turns = FakeTurns()
-        router = make_router(turns)
+        router = turns_router(turns)
         await router.start(ctx)
         value = Env(h, ctx, turns, router)
         try:
@@ -462,20 +442,6 @@ async def test_a_failed_follow_up_is_logged_and_recorded(
     assert len(env.turns.calls) == 1
 
 
-async def test_parallel_runs_both(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "parallel", "queue_size": 2})
-    env.turns.gated = True
-    a = await env.router.submit(req(agent, "a"))
-    b = await env.router.submit(req(agent, "b"))
-    await started(env.turns, 2)
-    assert env.turns.running == 2
-    over = await env.router.invoke(req(agent, "c"))
-    assert over.error_code == "queue_full"
-    for call in env.turns.calls:
-        call.release.set()
-    assert {(await a.result()).result, (await b.result()).result} == {"a", "b"}
-
-
 async def test_cancel_stops_a_queued_or_running_invocation(env: Env) -> None:
     agent = await env.agent()
     env.turns.gated = True
@@ -499,32 +465,6 @@ async def test_turned_off_and_unknown_agents_are_refused(env: Env) -> None:
     assert (await env.row(off.invocation_id))["status"] == "error"
     unknown = await env.router.invoke(InvocationRequest("f" * 32, "invoke"))
     assert unknown.error_code == "agent_not_found"
-    assert env.turns.calls == []
-
-
-async def test_code_agent_never_runs_as_a_pipeline_agent(env: Env) -> None:
-    """Task-66.2: until the code runtime exists, the router refuses a code
-    agent, also in a test invocation (a dry run)."""
-    defn = AgentDefinition.from_json(
-        json.dumps(
-            {
-                "name": "Code",
-                "kind": "code",
-                "instructions": "x",
-                "models": {"chat": {"provider": "openai", "model": "m"}},
-            }
-        )
-    )
-    created = await env.h.db.run(lambda c: agents_store.create_agent(c, defn))
-    result = await env.router.invoke(InvocationRequest(created.id, "invoke"))
-    assert result.status == "error"
-    assert result.error_code == "code_runtime_missing"
-    outcome = await env.router.test(created.id, text="x")
-    assert outcome.result.error_code == "code_runtime_missing"
-    # A draft with another kind fails the draft check: it never runs.
-    draft = defn.model_copy(update={"kind": "pipeline"})
-    with pytest.raises(DefinitionInvalidError):
-        await env.router.test(created.id, text="x", definition=draft)
     assert env.turns.calls == []
 
 
@@ -567,7 +507,7 @@ async def test_a_job_that_ends_during_submit_keeps_the_lane(env: Env) -> None:
     await env.router.stop()
     db = PausingDb(env.h.db)
     ctx = AppContext(env.ctx.config, db, env.ctx.ha, env.ctx.states, "x")  # type: ignore[arg-type]
-    env.router = make_router(env.turns)
+    env.router = turns_router(env.turns)
     await env.router.start(ctx)
     env.turns.gated = True
 
@@ -599,7 +539,7 @@ async def test_a_job_that_ends_during_submit_keeps_the_lane(env: Env) -> None:
 
 
 async def test_assist_conversations_have_their_own_queues(env: Env) -> None:
-    agent = await env.agent(assist={"enabled": True})
+    agent = await env.agent(kind="code", assist={"enabled": True})
     env.turns.gated = True
     background = await env.router.submit(req(agent, "bg"))
     await started(env.turns, 1)
@@ -636,179 +576,6 @@ async def test_assist_conversations_have_their_own_queues(env: Env) -> None:
 
 
 # ----------------------------------------- AC3: changes between invocations
-
-
-class VersionedRules:
-    """A rule stage that reads its rule-set version when it starts."""
-
-    def __init__(self) -> None:
-        self.version = 1
-        self.seen: list[int] = []
-        self.entered = 0
-        self.gate = asyncio.Event()
-        self.gate.set()
-
-    async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-        version = self.version  # the snapshot of this invocation
-        self.entered += 1
-        await self.gate.wait()
-        self.seen.append(version)
-        return RuleOutcome(
-            answered=False,
-            reason="no_rule_matched",
-            rules_version=version,
-            rule_id="r1",
-            rule_version=version,
-        )
-
-
-async def test_changes_take_effect_only_between_invocations(env: Env) -> None:
-    rules = VersionedRules()
-    await env.router.stop()
-    await env.restart_router(rules)
-    agent = await env.agent()
-    assert agent.version == 1
-
-    env.turns.gated = True
-    rules.gate.clear()
-    first = await env.router.submit(req(agent, "a"))
-    second = await env.router.submit(req(agent, "b"))
-    await wait_until(lambda: rules.entered == 1)
-    # The first invocation started with definition 1 and rule set 1.
-    edited = await env.edit(agent, instructions="New instructions.")
-    assert edited.version == 2
-    rules.version = 2
-    rules.gate.set()
-    await started(env.turns, 1)
-    assert env.turns.calls[0].agent.version == 1
-    assert env.turns.calls[0].agent.definition.instructions == "Keep the rooms warm."
-    env.turns.calls[0].release.set()
-    one = await first.result()
-    await started(env.turns, 2)
-    assert env.turns.calls[1].agent.version == 2
-    env.turns.calls[1].release.set()
-    two = await second.result()
-
-    assert rules.seen == [1, 2]
-    assert (one.agent_version, one.rule_version) == (1, 1)
-    assert (two.agent_version, two.rule_version) == (2, 2)
-    row = await env.row(one.invocation_id)
-    assert (row["agent_version"], row["rule_id"], row["rule_version"]) == (1, "r1", 1)
-
-
-async def test_a_rule_answer_skips_the_turn(env: Env) -> None:
-    class Answer:
-        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-            return RuleOutcome(
-                answered=True, result={"target": 20}, rule_id="r9", rule_version=3
-            )
-
-    await env.router.stop()
-    await env.restart_router(Answer())
-    agent = await env.agent()
-    result = await env.router.invoke(req(agent))
-    assert (result.status, result.path, result.result) == ("ok", "rule", {"target": 20})
-    assert (result.rule_id, result.rule_version) == ("r9", 3)
-    assert env.turns.calls == []
-    # Review and Assist invocations always start an agent turn.
-    review = await env.router.invoke(req(agent, source="review"))
-    assert review.path == "agent_turn"
-
-
-async def test_the_fallback_receives_the_reason_of_each_handler(env: Env) -> None:
-    """Task-51.1 AC 3: the chain goes to the turn data and the record."""
-    chain = (
-        HandlerStep("r1", 2, "declined", "the result declined"),
-        HandlerStep("r2", 1, "no_match"),
-        HandlerStep("r3", 4, "failed", "match: bad template"),
-    )
-
-    class Unanswered:
-        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-            return RuleOutcome(
-                answered=False,
-                rule_id="r3",
-                rule_version=4,
-                reason="rule_error",
-                detail="match: bad template",
-                chain=chain,
-            )
-
-    await env.router.stop()
-    await env.restart_router(Unanswered())
-    agent = await env.agent()
-    result = await env.router.invoke(req(agent))
-    assert result.path == "agent_turn"
-    # The fallback sees each handler that declined or failed, with why.
-    turn = env.turns.calls[0].turn
-    assert turn.data["_pipeline"]["handlers"] == [
-        chain[0].to_data(),
-        chain[2].to_data(),
-    ]
-    assert "handlers" not in turn.data
-    # The record keeps the whole chain and the pipeline version.
-    row = await env.row(result.invocation_id)
-    assert row["handler_chain"] == [step.to_data() for step in chain]
-    assert row["pipeline_version"] == 0
-    assert row["rule_detail"] == "match: bad template"
-
-
-async def test_the_handler_reasons_are_redacted_and_reserved(env: Env) -> None:
-    """Review fix: a reason that quotes an approval action ID is redacted,
-    and a caller cannot plant its own ``_pipeline`` data."""
-    secret = "HAGENT_ACCEPT_" + "a" * 32
-    chain = (HandlerStep("r1", 1, "declined", f"output was {secret}"),)
-
-    class Declines:
-        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-            return RuleOutcome(
-                answered=False,
-                rule_id="r1",
-                rule_version=1,
-                reason="declined",
-                chain=chain,
-            )
-
-    class Nothing:
-        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-            return RuleOutcome(answered=False, reason="no_rule_matched")
-
-    await env.router.stop()
-    await env.restart_router(Declines())
-    agent = await env.agent()
-    await env.router.invoke(req(agent))
-    [step] = env.turns.calls[-1].turn.data["_pipeline"]["handlers"]
-    assert secret not in json.dumps(step)
-    assert "[redacted]" in step["reason"]
-    await env.router.stop()
-    await env.restart_router(Nothing())
-    planted = InvocationRequest(
-        agent.id, "invoke", data={"_pipeline": {"handlers": ["fake"]}}
-    )
-    await env.router.invoke(planted)
-    assert "_pipeline" not in env.turns.calls[-1].turn.data
-
-
-async def test_a_rule_answer_records_its_chain(env: Env) -> None:
-    chain = (
-        HandlerStep("r1", 1, "declined", "the action declined"),
-        HandlerStep("r2", 1, "answered"),
-    )
-
-    class Second:
-        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-            return RuleOutcome(
-                answered=True, result="ok", rule_id="r2", rule_version=1, chain=chain
-            )
-
-    await env.router.stop()
-    await env.restart_router(Second())
-    agent = await env.agent()
-    result = await env.router.invoke(req(agent))
-    assert (result.path, result.rule_id) == ("rule", "r2")
-    row = await env.row(result.invocation_id)
-    assert [s["outcome"] for s in row["handler_chain"]] == ["declined", "answered"]
-    assert env.turns.calls == []
 
 
 # ----------------------------------------------------------- AC4: fallback
@@ -908,7 +675,7 @@ async def test_crash_resumes_queued_and_fails_running(env: Env) -> None:
     await _insert(env, agent, "c" * 32, "queued 2")
 
     seen: list[InvocationResult] = []
-    router = make_router(env.turns)
+    router = turns_router(env.turns)
     router.add_result_listener(seen.append)
     env.router = router
     await router.start(env.ctx)
@@ -944,7 +711,7 @@ async def test_stop_fails_running_and_keeps_queued(env: Env) -> None:
 
     env.turns.gated = False
     seen: list[InvocationResult] = []
-    router = make_router(env.turns)
+    router = turns_router(env.turns)
     router.add_result_listener(seen.append)
     env.router = router
     await router.start(env.ctx)
@@ -1006,89 +773,6 @@ async def _provider_calls(env: Env) -> list[dict[str, Any]]:
     return await env.h.db.run(run)
 
 
-async def test_cost_links_provider_calls_and_chat_retries(env: Env) -> None:
-    config = PConfig(price_overrides=PRICES)
-    meter = Meter(env.h.db, config, PriceTable(PRICES), ConfigKeySource(config))
-    flaky = Flaky(failures=2)
-
-    def model_for(
-        ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
-    ) -> Any:
-        metered = MeteredModel(
-            flaky.model(),
-            meter,
-            provider="openai",
-            agent_id=agent_id,
-            max_output_tokens=100,
-        )
-        # The runner takes the retries off the model and gives the agent
-        # RetryOnModelErrors (providers/retry.py). No waits in the test.
-        return RetryingModel(metered, RetryPolicy(attempts=3, base_delay=0))
-
-    history = TurnHistory(env.h.db)
-    runner = TurnRunner(lambda: env.h.executor, history, model_for)
-
-    class RealTurns:
-        @property
-        def history(self) -> TurnHistory:
-            return history
-
-        async def run_turn(
-            self, agent: Agent, turn: TurnInput, *, states: StateView | None = None
-        ) -> TurnResult:
-            return await runner.run_turn(agent, turn, states=states)
-
-    await env.router.stop()
-    env.router = make_router(RealTurns())
-    await env.router.start(env.ctx)
-    agent = await env.agent(result={"type": "text"})
-    result = await env.router.invoke(req(agent, "warm?"))
-    await runner.close()
-
-    assert result.status == "ok"
-    assert result.result == "warm enough"
-    calls = await _provider_calls(env)
-    assert [c["status"] for c in calls] == ["error", "error", "ok"]
-    assert {c["invocation_id"] for c in calls} == {result.invocation_id}
-    # 1000 input tokens at USD 1/M plus 100 output tokens at USD 2/M.
-    assert result.cost_usd == Decimal("0.0012")
-    assert (await env.row(result.invocation_id))["cost_pusd"] == sum(
-        c["cost_pusd"] for c in calls
-    )
-
-
-async def test_chat_retry_gives_up_and_returns_the_fallback(env: Env) -> None:
-    flaky = Flaky(failures=5)
-    history = TurnHistory(env.h.db)
-    runner = TurnRunner(
-        lambda: env.h.executor,
-        history,
-        lambda ref, agent_id, **_: RetryingModel(
-            flaky.model(), RetryPolicy(attempts=3, base_delay=0)
-        ),
-    )
-
-    class RealTurns:
-        @property
-        def history(self) -> TurnHistory:
-            return history
-
-        async def run_turn(
-            self, agent: Agent, turn: TurnInput, *, states: StateView | None = None
-        ) -> TurnResult:
-            return await runner.run_turn(agent, turn, states=states)
-
-    await env.router.stop()
-    env.router = make_router(RealTurns())
-    await env.router.start(env.ctx)
-    agent = await env.agent(on_failure={"mode": "fixed", "value": "offline"})
-    result = await env.router.invoke(req(agent))
-    await runner.close()
-    assert flaky.calls == 3
-    assert (result.status, result.result) == ("fallback", "offline")
-    assert result.fallback_reason == "provider_unreachable"
-
-
 def test_retryable_errors() -> None:
     assert retryable(ModelHTTPError(503, "m"))
     assert retryable(ModelHTTPError(429, "m"))
@@ -1102,7 +786,7 @@ def test_retryable_errors() -> None:
 
 
 async def test_router_refuses_before_start(tmp_path: Path) -> None:
-    router = make_router(FakeTurns())
+    router = turns_router(FakeTurns())
     with pytest.raises(RouterNotRunningError):
         await router.submit(InvocationRequest("a" * 32, "invoke"))
 
@@ -1135,65 +819,3 @@ SCHEDULED_REVIEW = {
         "missed_count": 1,
     }
 }
-
-
-async def test_a_review_gets_the_default_review_prompt(env: Env) -> None:
-    """Task-26 AC2: the request text, with the schedule data and reason."""
-    from hagent_app.agents.prompts import DEFAULT_REVIEW_PROMPT  # noqa: PLC0415
-
-    agent = await env.agent()
-    result = await env.router.invoke(
-        InvocationRequest(
-            agent.id, "review", data=SCHEDULED_REVIEW, caller={"review": "definition"}
-        )
-    )
-    assert result.status == "ok"
-    turn = env.turns.calls[0].turn
-    assert turn.source == "review"
-    assert turn.data["text"] == DEFAULT_REVIEW_PROMPT
-    assert turn.data["review"] == SCHEDULED_REVIEW["review"]
-    # An extra review of the self tools keeps its schedule data too.
-    extra = {"schedule": {"id": "s1", "type": "timer"}, "data": {"k": 1}}
-    await env.router.invoke(InvocationRequest(agent.id, "review", data=extra))
-    turn = env.turns.calls[1].turn
-    assert turn.data["text"] == DEFAULT_REVIEW_PROMPT
-    assert turn.data["schedule"] == extra["schedule"]
-    assert turn.data["data"] == {"k": 1}
-
-
-async def test_the_review_prompt_follows_the_two_levels(env: Env) -> None:
-    """Task-26 AC4, AC5, AC10: settings, then default. TASK-160 removed the
-    agent level: the instructions of a trigger take its place."""
-    from hagent_app.agents.prompts import DEFAULT_REVIEW_PROMPT  # noqa: PLC0415
-
-    stored: dict[str, str] = {}
-    pipeline_of(env.router).prompt_settings = stored.get
-    agent = await env.agent()
-
-    async def review_text() -> str:
-        await env.router.invoke(InvocationRequest(agent.id, "review"))
-        return str(env.turns.calls[-1].turn.data["text"])
-
-    assert await review_text() == DEFAULT_REVIEW_PROMPT
-    stored["review_prompt"] = "Settings review."
-    assert await review_text() == "Settings review."
-    del stored["review_prompt"]
-    assert await review_text() == DEFAULT_REVIEW_PROMPT
-    # Other sources get no review prompt.
-    await env.router.invoke(req(agent, "hello"))
-    assert env.turns.calls[-1].turn.data["text"] == "hello"
-    await env.router.invoke(InvocationRequest(agent.id, "schedule"))
-    assert "text" not in env.turns.calls[-1].turn.data
-
-
-async def test_a_review_follow_up_gets_the_review_prompt(env: Env) -> None:
-    """Task-26: the review after a change of instructions uses the prompt."""
-    pipeline_of(env.router).prompt_settings = {"review_prompt": "Settings review."}.get
-    agent = await env.agent()
-    env.turns.behaviour = with_follow_up()
-    await env.router.invoke(req(agent, "trigger"))
-    await started(env.turns, 2)
-    review = env.turns.calls[1].turn
-    assert review.source == "review"
-    assert review.data["text"] == "Settings review."
-    assert review.data["review"] == {"reason": "instructions_changed"}
