@@ -32,6 +32,7 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
+from hagent_app.agents.retention import prune as agent_prune
 from hagent_app.agents.store import delete_agent
 from hagent_app.http import HttpServer
 from hagent_app.inspection import queries
@@ -41,15 +42,14 @@ from hagent_app.outputs.overview import freshness
 from hagent_app.outputs.overview import overview as output_overview
 from hagent_app.outputs.staleness import stale_outputs
 from hagent_app.outputs.store import list_for
-from hagent_app.pipeline.retention import Policy
-from hagent_app.pipeline.retention import prune as pipeline_prune
 from hagent_app.tools import ToolContext, ToolResult
 from hagent_app.tools.audit import AuditCall, AuditLog
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
 from hagent_app.tools.output_tools import output_entries
 from hagent_app.tools.registry import parse_snapshot
 from hagent_app.tools.shadow import insert as shadow_insert
-from test_backtest import Env, _start
+from helpers.outputs_env import Env
+from helpers.outputs_env import outputs_env as _start
 
 ROOM = {"key": "room", "name": "Room", "platform": "sensor"}
 FLOW = {"key": "flow", "name": "Flow", "platform": "sensor", "unit": "°C"}
@@ -77,10 +77,9 @@ async def _tool(
 
 
 async def _create(env: Env, agent: Agent, spec: dict[str, Any]) -> None:
-    result = await _tool(
-        env, agent, "self.create", {"kind": "output", "spec": spec}, "inv-setup"
-    )
-    assert result.ok, (result.error_code, result.error)
+    # TASK-255.3 removed the tool self.create: the declarations of a code
+    # agent create its outputs through the outputs component.
+    await env.outputs.create(agent.id, "output", spec)
 
 
 async def _set(env: Env, agent: Agent, values: dict[str, Any], invocation: str) -> None:
@@ -491,10 +490,10 @@ async def test_a_deleted_output_or_agent_loses_its_history(env: Env) -> None:
 
     assert await env.h.db.run(keys) == ["flow"]
     await env.h.db.run(lambda c: delete_agent(c, agent.id, "delete"))
-    # TASK-219: the background prune of the pipeline rows deletes the write
-    # history of a deleted agent, in batches.
+    # TASK-219: the background prune of the rows of a deleted agent deletes
+    # its write history, in batches (agents/retention.py since TASK-255.3).
     assert await env.h.db.run(keys) == ["flow"]
-    await pipeline_prune(env.h.db, Policy.from_values({}), datetime.now(UTC), pause=0)
+    await agent_prune(env.h.db, datetime.now(UTC), pause=0)
     assert await env.h.db.run(keys) == []
 
 

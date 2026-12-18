@@ -32,7 +32,8 @@ from hagent_app.outputs.spec import (
     same_write,
 )
 from hagent_app.tools import ToolContext, ToolResult
-from test_backtest import Env, _start
+from helpers.outputs_env import Env
+from helpers.outputs_env import outputs_env as _start
 
 ROOM = {"key": "room", "name": "Room", "platform": "sensor"}
 HOME = {"key": "home", "name": "Someone home", "platform": "binary_sensor"}
@@ -59,13 +60,9 @@ async def _tool(
 
 
 async def _create(env: Env, agent: Agent, spec: dict[str, Any]) -> dict[str, Any]:
-    ctx = ToolContext(agent, invocation_id="inv-attr")
-    result = await env.tools.executor().execute(
-        ctx, "self.create", {"kind": "output", "spec": spec}
-    )
-    assert result.ok, (result.error_code, result.error)
-    data: dict[str, Any] = result.data
-    return data
+    # TASK-255.3 removed the tool self.create: the declarations of a code
+    # agent create its outputs through the outputs component.
+    return await env.outputs.create(agent.id, "output", spec)
 
 
 async def _rows(env: Env, agent: Agent) -> dict[str, dict[str, Any]]:

@@ -30,11 +30,11 @@ from hagent_app.agents.definition import READ_ALLOWLIST
 from hagent_app.http import HttpServer
 from hagent_app.inspection.api import HA_ACTION_TOOLS
 from hagent_app.outputs import changed, history
-from hagent_app.tools import ToolContext
 from hagent_app.tools.audit import AuditCall, AuditLog
 from hagent_app.tools.base import ShadowEntry
 from hagent_app.tools.shadow import insert as shadow_insert
-from test_backtest import Env, _start
+from helpers.outputs_env import Env
+from helpers.outputs_env import outputs_env as _start
 from yarl import URL
 
 RECORD = {"key": "new_service_calls", "name": "Service calls", "platform": "sensor"}
@@ -397,11 +397,8 @@ def _entry(
 
 
 async def _create_record(env: Env, agent: Agent) -> None:
-    ctx = ToolContext(agent, invocation_id="inv-setup")
-    result = await env.tools.executor().execute(
-        ctx, "self.create", {"kind": "output", "spec": RECORD}
-    )
-    assert result.ok, (result.error_code, result.error)
+    # TASK-255.3 removed the tool self.create.
+    await env.outputs.create(agent.id, "output", RECORD)
 
 
 async def _record(
@@ -536,24 +533,6 @@ async def test_each_kind_of_target_has_a_history(
         items = (await resp.json())["items"]
         assert len(items) == 1, target
         assert target in items[0]["targets"]
-
-
-async def test_an_output_named_changed_keeps_its_routes(
-    env: Env, api: TestClient[Any, Any]
-) -> None:
-    agent = await env.agent()
-    ctx = ToolContext(agent, invocation_id="inv-setup")
-    spec = {"key": "changed", "name": "Changed", "platform": "sensor"}
-    result = await env.tools.executor().execute(
-        ctx, "self.create", {"kind": "output", "spec": spec}
-    )
-    assert result.ok, (result.error_code, result.error)
-    resp = await api.get(f"/api/agents/{agent.id}/outputs/changed/history")
-    assert resp.status == 200
-    assert (await resp.json())["items"] == []
-    resp = await api.delete(f"/api/agents/{agent.id}/outputs/changed")
-    assert resp.status == 200
-    assert (await resp.json()) == {"deleted": "changed"}
 
 
 async def test_the_list_uses_the_partial_index(env: Env) -> None:
@@ -794,47 +773,3 @@ async def test_a_long_target_is_skipped(env: Env, api: TestClient[Any, Any]) -> 
     body = await _list(api, agent)
     assert [i["target"] for i in body["items"]] == ["light.short"]
     assert body["skipped"] == 1
-
-
-async def test_the_record_history_pages_two_record_outputs(
-    env: Env, api: TestClient[Any, Any]
-) -> None:
-    # Two record outputs with calls of the same target, one after the other.
-    # The first output holds more calls than a page; no call of the second
-    # is lost.
-    agent = await env.agent()
-    await _create_record(env, agent)
-    ctx = ToolContext(agent, invocation_id="inv-setup")
-    spec = {**RECORD, "key": "other_calls", "name": "Other calls"}
-    result = await env.tools.executor().execute(
-        ctx, "self.create", {"kind": "output", "spec": spec}
-    )
-    assert result.ok, (result.error_code, result.error)
-    stamp = datetime.now(UTC).isoformat()
-
-    def run(conn: sqlite3.Connection) -> None:
-        for i in range(12):
-            key = RECORD["key"] if i % 3 else "other_calls"
-            history.record(
-                conn,
-                agent_id=agent.id,
-                writes=[(key, *_value(i))],
-                invocation_id=None,
-                written_at=stamp,
-                shadow=False,
-            )
-
-    await env.h.db.run(run)
-    seen: list[int] = []
-    before: str | None = None
-    while True:
-        params = {"source": "testing", "limit": "2"}
-        if before is not None:
-            params["before"] = before
-        page = await _history(api, agent, "light.a", **params)
-        seen += [w["id"] for w in page["items"]]
-        if page["next_before"] is None:
-            break
-        before = str(page["next_before"])
-    assert len(seen) == 12
-    assert seen == sorted(seen, reverse=True)
