@@ -19,7 +19,7 @@ from typing import Any, cast
 
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
-from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
+from hagent_app.harness.kinds import CODE, MACHINE
 from hagent_app.machine.harness import MACHINE_ASSIST_UNSUPPORTED
 from hagent_app.outputs.component import OutputsComponent
 from hagent_app.outputs.spec import OutputSpec
@@ -143,7 +143,7 @@ async def _harness_of(env: Env, agent: Agent) -> str:
 
 async def _kind(env: Env) -> Pair:
     machine = await _machine(env)
-    other = await env.h.agent(kind=PIPELINE.kind)
+    other = await env.h.agent(kind=CODE.kind)
     return await _harness_of(env, machine), await _harness_of(env, other)
 
 
@@ -249,7 +249,7 @@ def _peer_limit(field: str, value: int) -> Probe:
     async def probe(env: Env) -> Pair:
         assert env.h.peers is not None
         env.h.peers.service.use_router(cast("Any", _Rows(env)))
-        sender = await env.h.agent(kind=PIPELINE.kind, tools__peer=True)
+        sender = await env.h.agent(kind=CODE.kind, tools__peer=True)
         first = await env.h.agent(kind="machine", peers__accept_from=[sender.id])
         second = await env.h.agent(
             kind="machine",
@@ -270,7 +270,7 @@ def _peer_limit(field: str, value: int) -> Probe:
 
 
 async def _accept_from(env: Env) -> Pair:
-    other = await env.h.agent(kind=PIPELINE.kind, tools__peer=True)
+    other = await env.h.agent(kind=CODE.kind, tools__peer=True)
     first = await _machine(env)
     second = await _machine(env, peers={"accept_from": [other.id]})
     read = _facts("peers", "accept_from")
@@ -431,7 +431,6 @@ def test_each_shown_field_has_a_probe() -> None:
 
 def test_the_other_harnesses_have_no_whitelist() -> None:
     assert CODE.shown_fields is None
-    assert PIPELINE.shown_fields is None
 
 
 @pytest.mark.parametrize("path", sorted(PROBES))
@@ -462,7 +461,7 @@ def test_a_field_that_the_machine_does_not_read_is_not_shown(path: str) -> None:
     assert path not in MACHINE.shown_fields
 
 
-@pytest.mark.parametrize("kind", [MACHINE.kind, PIPELINE.kind])
+@pytest.mark.parametrize("kind", [MACHINE.kind, CODE.kind])
 def test_a_machine_definition_loads_with_assist_off(kind: str) -> None:
     """A stored ``assist.enabled: true`` loads as false for a machine agent,
     so HA makes no conversation entity for it. Other kinds keep it."""

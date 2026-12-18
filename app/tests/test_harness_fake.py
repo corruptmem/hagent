@@ -14,13 +14,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import Agent
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS, Feature, HarnessDescriptor
 from hagent_app.harness.interface import BaseHarness, HarnessRun
-from hagent_app.pipeline.turns import TurnInput, TurnResult
-from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
 from hagent_app.router.models import CHAT_SOURCE, HARNESS_UNAVAILABLE
 from helpers.router import make_router
@@ -56,22 +53,6 @@ class FakeHarness(BaseHarness):
         self.cancelled_ids.append(run.invocation_id)
 
 
-class NoTurns:
-    """The turn component of the router: no fake agent may use it."""
-
-    class _History:
-        async def get(self, turn_id: str) -> TurnRecord | None:
-            return None
-
-    @property
-    def history(self) -> NoTurns._History:
-        return self._History()
-
-    async def run_turn(self, agent: Agent, turn: TurnInput, **_: object) -> TurnResult:
-        msg = "a fake agent never runs a pipeline turn"
-        raise AssertionError(msg)
-
-
 @dataclass
 class Env:
     h: Harness
@@ -86,7 +67,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         async with harness(tmp_path) as h:
             config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
             ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-            router = make_router(NoTurns())
+            router = make_router()
             fake = FakeHarness()
             router.harnesses.bind(fake)
             await router.start(ctx)

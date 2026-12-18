@@ -27,11 +27,11 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import hagent_app
-from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
+from hagent_app.harness.kinds import CODE, MACHINE
 
 ROOT = Path(hagent_app.__file__).parent
 PACKAGE = "hagent_app"
-HARNESSES = tuple(d.kind for d in (PIPELINE, CODE, MACHINE))
+HARNESSES = tuple(d.kind for d in (CODE, MACHINE))
 # The modules that wire the harnesses together.
 STOPS = ("app", "__main__")
 
@@ -39,12 +39,6 @@ type Edge = tuple[str, str, str]
 
 # The edges that stay, with the reason. Each value is a reason, not a rule.
 RECORDED: dict[Edge, str] = {
-    (
-        "pipeline",
-        "hagent_app.harness.kinds",
-        "hagent_app.machine.check",
-    ): "the availability check of the machine descriptor; the machine "
-    "package belongs to TASK-210.4",
     (
         "code",
         "hagent_app.harness.kinds",
