@@ -87,7 +87,8 @@ SAMPLES: dict[str, Any] = {
     "bool": True,
     "str": "app-host",
     "password": "sk-test-0000000000000000",
-    "int": 1,
+    # At least 10: the minimum of radio.max_records.
+    "int": 10,
     # At least 10: the minimum of states.report_refresh_seconds.
     "float": 30.5,
 }

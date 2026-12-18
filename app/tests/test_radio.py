@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from hagent_app.radio import LatestRadio, RadioConfig, parse_batch, radio_state
 
 
@@ -90,3 +92,15 @@ def test_latest_with_no_memory_only_counts() -> None:
     sink.add(parse_batch(message(record("02:00:00:00:00:01"))))
     assert sink.stats()["records"] == 1
     assert sink.latest == {}
+
+
+def test_default_caps() -> None:
+    """The store holds about 1.25 KB a pair: the default cap keeps it near
+    6 MB (review of TASK-254.1, I2). The app schema allows no record limit
+    below the bound of the integration (10)."""
+    assert RadioConfig().max_pairs == 5000
+    assert LatestRadio().max_pairs == 5000
+    config = yaml.safe_load(
+        (Path(__file__).parents[2] / "hagent" / "config.yaml").read_text("utf-8")
+    )
+    assert config["schema"]["radio"]["max_records"] == "int(10,20000)?"

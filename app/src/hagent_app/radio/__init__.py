@@ -49,7 +49,7 @@ class RadioConfig:
     interval_seconds: float = 5.0
     max_records: int = 1000
     budget_ms: float = 20.0
-    max_pairs: int = 50_000
+    max_pairs: int = 5000
 
 
 def radio_state(config: RadioConfig) -> dict[str, Any]:
@@ -157,7 +157,7 @@ class LatestRadio:
     update goes. The counts cover the whole run of the app.
     """
 
-    max_pairs: int = 50_000
+    max_pairs: int = 5000
     messages: int = 0
     records: int = 0
     invalid: int = 0

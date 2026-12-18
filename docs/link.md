@@ -106,7 +106,8 @@ After the upgrade, the app sends one `hello` message:
   harnesses (see "Installation budgets").
   The app leaves the field out when it cannot read the budgets.
 - `radio` (revision 18) holds the settings of the radio tap (see "Radio
-  tap"). The app sends it in each `hello`.
+  tap"). The app sends it in each `hello`. The integration keeps the tap
+  off when the `hello` has a revision before 18.
 
 The `hello` list is complete. The integration removes the device of each
 agent that is not in the list. This step also removes an agent that the
@@ -654,12 +655,17 @@ Each poll does these steps:
    attribute `_previous_service_info` (`cdef public` in habluetooth 7). It
    sends `null` when that read fails.
 4. It stops at `max_records` or at `budget_ms`, whichever comes first. It
-   checks the time after each record. It encodes each record inside the
-   budget, so the send has no large JSON work left. The next poll
-   continues from the same scanner and table position. So no scanner
-   waits behind the others.
-5. A poll that reaches the budget logs one warning. The tap then skips the
-   next poll.
+   checks the time before each table read and after each record, so it
+   stops within one record of the budget. It encodes each record inside
+   the budget, so the send has no large JSON work left.
+5. The next poll continues from the same scanner and table position (the
+   cursor). It reads that table to its end, then the other scanners. It
+   does not wrap inside the cursor scanner: the start of that table waits
+   for the next lap. So a busy scanner cannot keep the cursor, and no
+   scanner waits behind the others.
+6. A poll that reaches the budget logs one warning. The warning gives the
+   poll time and the number of garbage-collector runs inside the poll.
+   The tap then skips the next poll.
 
 The default record limit aims below what fits in the budget, so that a
 poll normally stops at the limit. In a test with 34 scanners and 750
@@ -669,8 +675,17 @@ median of 12 to 17 ms. A pause of the Python garbage collector inside a
 poll can still hold the loop for up to about 10 ms more than the budget.
 The live figures can differ (TASK-254.1 notes).
 
-A scanner without the expected attributes logs one error. The tap skips
-that scanner and sends nothing for it.
+The tap is fail-soft:
+
+- A scanner without the expected attributes logs one error. The tap skips
+  that scanner and sends nothing for it.
+- A record that fails (for example after a change of the habluetooth API)
+  logs one error. The tap marks the pair as sent and goes on with the next
+  record. The pair goes out again at its next advert, if the read then
+  works.
+- Any other error of a scanner or of a poll logs one error. The tap goes
+  on with the next scanner or the next poll. It sends the records that it
+  read before the error. No error reaches HA.
 
 ### Messages and flow control
 
@@ -737,7 +752,8 @@ title of the config entry.
 
 In TASK-254.1 the app keeps the counts and the latest record of each pair
 in memory, with a cap (`max_pairs` of the `radio` options, default
-50 000). `GET api/diagnostics` shows the settings and the counts
+5000). One pair costs about 1.25 KB, so the default cap holds about 6 MB.
+`GET api/diagnostics` shows the settings and the counts
 (`docs/api.md`). TASK-254.2 replaces this sink with the radio store.
 
 ## Messages from the app

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-18 16:02'
+updated_date: '2026-12-18 16:31'
 labels:
   - radio
   - integration
@@ -29,7 +29,7 @@ Private addresses: the Private BLE Device integration resolves them in its own c
 - [x] #1 Each poll sends only the scanner-device records with an advert time newer than the last send; an unchanged record is not sent again
 - [x] #2 A record carries the fields of the description, the scanner HA device and area, and the resolved identity for a resolved private address
 - [x] #3 Apple-only adverts that the habluetooth manager drops still reach the app
-- [ ] #4 The poll interval and a per-poll record limit are settings; a poll over its time budget is logged and the next one is skipped, so the event loop is never held longer than the budget
+- [x] #4 The poll interval and a per-poll record limit are settings; a poll over its time budget is logged and the next one is skipped. The tap stops within one record of the budget; garbage-collector pauses are not counted
 - [x] #5 The tap can be turned off in the integration options, and it is off until the app asks for it
 - [x] #6 Link messages stay inside the frame-size rule of TASK-188; docs/link.md and link-messages.json describe them
 - [x] #7 Integration tests use fake scanners and made-up addresses and IRKs; they cover the change filter, IRK resolution with a known test vector, the limits, and IRK add and remove
@@ -65,4 +65,15 @@ Private addresses: the Private BLE Device integration resolves them in its own c
 - AC8 (live measurement) is open: the lead measures on the live install.
 
 AC4 open (2026-12-18): the bound in the test is the budget plus one scanner table read plus garbage-collector pauses. Measured: default polls max 24-30 ms against the 20 ms budget; with gc disabled max 20.5-20.7 ms. The integration cannot bound gc pauses without a global change in HA Core. The record limit, the interval and the skip after an over-budget poll work as specified. The lead decides after the live measurement (AC8) whether to accept this or to set a smaller default budget.
+
+2026-12-18 fix round 1 (review of TASK-254.1):
+- B1: the tap is fail-soft. An error in one record is logged once (flag); the pair counts as sent until its next advert. An error in one scanner is logged once; the poll goes on with the next scanner. poll() and _on_timer catch any other error and log it once. _read queues the builder messages in a finally, so the records read before an error go out. IrkResolver.resolve returns None for an address that is_rpa accepts but that is not hex (40:00:00:00:0G:01). Note: 4G:00:00:00:00:01 of the review does not pass is_rpa; the tap sends it as a public address. TapStats counts record_errors, scanner_errors and poll_errors.
+- I1: the cursor did not work at all: _read cleared it before _order read it, so each poll started at scanner 0 and position 0. Fixed. A poll now reads the cursor scanner from the position to its end, then the other scanners. It does not wrap inside the cursor scanner; the start of that table waits for the next lap.
+- I2: default max_pairs 5000 (about 6 MB at 1.25 KB a pair).
+- M1: IrkResolver._signature and _keys have repr=False.
+- M2: app schema max_records int(10,20000).
+- M3: the hello handler uses RADIO_REVISION: a hello before revision 18 keeps the tap off.
+- M4/AC4: a test clock (1 ms a record) shows that the poll stops at the first check at or past the deadline: 20 records, 20.0 ms for a 20 ms budget. AC4 reworded: garbage-collector pauses are not counted. The 20 ms default stays. TapStats has last_gc_collections and gc_collections (from gc.get_stats() before and after each poll); the over-budget warning gives the poll time and the collection count.
+- M5: an idle poll (25 500 unchanged pairs, 34 scanners x 750 devices) costs about 5.4 ms (median; max 6.5 ms), measured by the reviewer. That is about 0.1 % of the loop at a 5 s interval and 0.5 % at 1 s. The deadline check comes after the skip of unchanged rows, so an idle poll checks the time only before each table (about 0.2 ms a table).
+- Timing after the fix (test, asyncio debug on): full read of 25 500 records 247 ms (9.7 us a record); default polls median 9.2 ms, max 14.8 ms, 0 over budget.
 <!-- SECTION:NOTES:END -->

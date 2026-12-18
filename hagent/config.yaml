@@ -96,7 +96,7 @@ schema:
   radio:
     bluetooth: bool?
     interval_seconds: float(1,300)?
-    max_records: int(1,20000)?
+    max_records: int(10,20000)?
     budget_ms: float(2,100)?
     max_pairs: int(0,)?
   states:

@@ -9509,7 +9509,7 @@ tracemalloc. It reads no file and is cheap:
                                        "max_records": 1000,
                                        "budget_ms": 20.0}},
             "counts": {"messages": 0, "records": 0, "invalid": 0,
-                       "pairs": 0, "max_pairs": 50000, "evicted": 0,
+                       "pairs": 0, "max_pairs": 5000, "evicted": 0,
                        "scanners": 0, "devices": 0,
                        "first_at": null, "last_at": null}}
 }

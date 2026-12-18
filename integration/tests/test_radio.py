@@ -46,6 +46,9 @@ SPEC_RPA = "70:81:94:0D:FB:AA"
 IRK_A = bytes(range(16)).hex()
 IRK_B = bytes(range(16, 32)).hex()
 APPLE = 76
+# Addresses that are not hex. The first passes ``is_rpa``.
+BAD_RPA = "40:00:00:00:0G:01"
+BAD_PUBLIC = "4G:00:00:00:00:01"
 
 
 class FakeScanner(BaseHaRemoteScanner):
@@ -102,8 +105,10 @@ async def scanners(
     """Register fake remote scanners; remove them after the test."""
     cleanups: list[Callable[[], None]] = []
 
-    def make(source: str, name: str | None = None) -> FakeScanner:
-        scanner = FakeScanner(source, name or source, None, connectable=False)
+    def make(
+        source: str, name: str | None = None, kind: type[FakeScanner] = FakeScanner
+    ) -> FakeScanner:
+        scanner = kind(source, name or source, None, connectable=False)
         cleanups.append(scanner.async_setup())
         cleanups.append(bluetooth.async_register_scanner(hass, scanner))
         return scanner
@@ -225,6 +230,25 @@ def test_bad_irks_are_ignored() -> None:
     resolver = IrkResolver()
     resolver.update([("nothex", "A"), ("00ff", "B"), (IRK_A, "C")])
     assert resolver.keys == 1
+
+
+def test_resolver_repr_has_no_irk() -> None:
+    resolver = IrkResolver()
+    resolver.update([(IRK_A, "Phone")])
+    assert IRK_A not in repr(resolver)
+    assert IRK_A.upper() not in repr(resolver)
+
+
+def test_address_not_in_hex_is_not_resolved() -> None:
+    # The first octet passes ``is_rpa``; the rest is not hex, and
+    # ``resolve_private_address`` raises for it.
+    assert is_rpa(BAD_RPA)
+    with pytest.raises(ValueError, match="hex"):
+        resolve_private_address(get_cipher_for_irk(bytes.fromhex(IRK_A)), BAD_RPA)
+    resolver = IrkResolver()
+    resolver.update([(IRK_A, "Phone")])
+    assert resolver.resolve(BAD_RPA) is None
+    assert not is_rpa("4G:00:00:00:00:01")
 
 
 # -------------------------------------------------------------- messages
@@ -425,6 +449,38 @@ async def test_record_limit_is_fair(
     assert len(pairs) == len(set(pairs)) == 45
 
 
+async def test_busy_scanner_does_not_starve_the_others(
+    hass: HomeAssistant,
+    scanners: Callable[..., FakeScanner],
+    tap: tuple[RadioTap, Sink],
+) -> None:
+    """Review of TASK-254.1, I1: a scanner with more changes than one poll
+    takes must not keep the cursor."""
+    tapper, sink = tap
+    busy = scanners("AA:BB:CC:00:02:01")
+    quiet = scanners("AA:BB:CC:00:02:02")
+    for device in range(5):
+        quiet.inject(mac(2, device), -60)
+    tapper.apply(TapSettings(max_records=10))
+    for _ in range(30):
+        for device in range(50):
+            busy.inject(mac(1, device), -60)
+        await poll(hass, tapper, sink)
+        if len(sink.records()) >= 60:
+            quiet_sent = {
+                r["address"] for s, r in sink.records() if s["source"] == quiet.source
+            }
+            # The cursor reaches the quiet scanner after one lap of the busy
+            # table (5 polls); the next poll sends its records.
+            assert quiet_sent == {mac(2, device) for device in range(5)}
+            break
+    else:
+        pytest.fail("the polls did not run")
+    # The busy scanner gets the rest of the polls, from the start of its table.
+    by_source = [s["source"] for s, _ in sink.records()]
+    assert by_source.count(busy.source) == 55
+
+
 async def test_budget_stops_the_poll_and_skips_the_next(
     hass: HomeAssistant,
     scanners: Callable[..., FakeScanner],
@@ -449,6 +505,155 @@ async def test_budget_stops_the_poll_and_skips_the_next(
     monkeypatch.undo()
     assert await poll(hass, tapper, sink) == 20 - sent
     await wait_for(hass, lambda: len(sink.records()) == 20)
+
+
+async def test_poll_stops_within_one_record_of_the_budget(
+    hass: HomeAssistant,
+    scanners: Callable[..., FakeScanner],
+    tap: tuple[RadioTap, Sink],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC4 with a test clock: each record costs 1 ms, and only records move
+    the clock. The poll stops at the first check at or past the deadline."""
+    tapper, _sink = tap
+    one = scanners("AA:BB:CC:00:00:01")
+    for device in range(50):
+        one.inject(mac(1, device), -60)
+    tapper.apply(TapSettings())
+    # Whole milliseconds, so that the float sums are exact.
+    clock = [0]
+    record_ms = 1
+    encode = radio.encode_record
+
+    def slow_encode(*args: Any, **kwargs: Any) -> str:
+        clock[0] += record_ms
+        return encode(*args, **kwargs)
+
+    monkeypatch.setattr(radio.time, "perf_counter", lambda: clock[0] / 1000)
+    monkeypatch.setattr(radio, "encode_record", slow_encode)
+    budget = TapSettings().budget_ms
+    sent = tapper.poll()
+    monkeypatch.undo()
+    assert tapper.stats.over_budget == 1
+    # The check after record 20 sees the deadline: the poll stops there.
+    assert sent == round(budget / record_ms)
+    assert budget <= tapper.stats.last_poll_ms <= budget + record_ms
+
+
+async def test_record_error_is_fail_soft(
+    hass: HomeAssistant,
+    scanners: Callable[..., FakeScanner],
+    tap: tuple[RadioTap, Sink],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review of TASK-254.1, B1: a record that raises does not stop the tap,
+    and the other records and scanners still go out."""
+    tapper, sink = tap
+    bad_address = mac(3, 3)
+
+    class BadScanner(FakeScanner):
+        def get_discovered_device_advertisement_data(self, address: str) -> Any:
+            if address == bad_address:
+                msg = "habluetooth changed"
+                raise RuntimeError(msg)
+            return super().get_discovered_device_advertisement_data(address)
+
+    bad = scanners("AA:BB:CC:00:03:01", kind=BadScanner)
+    good = scanners("AA:BB:CC:00:03:02")
+    for device in range(6):
+        bad.inject(mac(3, device), -60)
+        good.inject(mac(4, device), -60)
+    tapper.apply(TapSettings())
+    assert await poll(hass, tapper, sink) == 11
+    pairs = {(s["source"], r["address"]) for s, r in sink.records()}
+    assert (bad.source, bad_address) not in pairs
+    assert {(good.source, mac(4, d)) for d in range(6)} <= pairs
+    assert tapper.stats.record_errors == 1
+    # The failed pair counts as sent: the next polls do not try it again.
+    for _ in range(2):
+        assert await poll(hass, tapper, sink) == 0
+    assert tapper.stats.record_errors == 1
+    # A new advert of the pair is tried again; the log stays at one line.
+    bad.inject(bad_address, -61)
+    good.inject(mac(4, 0), -61)
+    assert await poll(hass, tapper, sink) == 1
+    assert tapper.stats.record_errors == 2
+    assert caplog.text.count("a record failed") == 1
+    assert tapper.stats.poll_errors == 0
+
+
+async def test_addresses_not_in_hex(
+    hass: HomeAssistant,
+    scanners: Callable[..., FakeScanner],
+    tap: tuple[RadioTap, Sink],
+) -> None:
+    tapper, sink = tap
+    MockConfigEntry(
+        domain="private_ble_device", title="Test phone", data={"irk": IRK_A}
+    ).add_to_hass(hass)
+    one = scanners("AA:BB:CC:00:00:01")
+    one.inject(BAD_RPA, -60)
+    one.inject(BAD_PUBLIC, -60)
+    tapper.apply(TapSettings())
+    assert await poll(hass, tapper, sink) == 2
+    identities = {r["address"]: r["identity"] for _, r in sink.records()}
+    assert identities == {BAD_RPA: None, BAD_PUBLIC: None}
+    assert tapper.stats.record_errors == 0
+
+
+async def test_scanner_and_poll_errors_do_not_reach_ha(
+    hass: HomeAssistant,
+    scanners: Callable[..., FakeScanner],
+    tap: tuple[RadioTap, Sink],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tapper, sink = tap
+    one = scanners("AA:BB:CC:00:04:01")
+    two = scanners("AA:BB:CC:00:04:02")
+    one.inject(mac(1, 1), -60)
+    two.inject(mac(2, 1), -60)
+    tapper.apply(TapSettings())
+    header = tapper._scanner_header
+
+    def bad_header(scanner: Any) -> str:
+        if scanner.source == one.source:
+            msg = "registry changed"
+            raise RuntimeError(msg)
+        return header(scanner)
+
+    # An error of one scanner: the other scanner still sends.
+    monkeypatch.setattr(tapper, "_scanner_header", bad_header)
+    assert await poll(hass, tapper, sink) == 1
+    assert [s["source"] for s, _ in sink.records()] == [two.source]
+    assert tapper.stats.scanner_errors == 1
+    assert "the read of a scanner failed" in caplog.text
+
+    # An error that leaves the read: the records read before it still go out.
+    def broken() -> None:
+        msg = "log failed"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(tapper, "_scanner_failed", broken)
+    one.inject(mac(1, 1), -61)
+    two.inject(mac(2, 1), -61)
+    sink.bodies.clear()
+    monkeypatch.setattr(tapper, "_order", lambda s: [(two, 0), (one, 0)])
+    assert tapper.poll() == 0
+    assert tapper.stats.poll_errors == 1
+    await wait_for(hass, lambda: len(sink.records()) == 1)
+    assert sink.records()[0][0]["source"] == two.source
+
+    # An error of the poll itself: logged once, never raised into HA.
+    def no_scanners() -> None:
+        msg = "bluetooth changed"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(tapper, "_scanners", no_scanners)
+    assert tapper.poll() == 0
+    tapper._on_timer(None)
+    assert tapper.stats.poll_errors == 3
+    assert caplog.text.count("a poll failed") == 1
 
 
 async def test_no_bluetooth(hass: HomeAssistant, tap: tuple[RadioTap, Sink]) -> None:
@@ -540,6 +745,24 @@ async def test_tap_over_the_link(
     assert not tapper.running
 
 
+async def test_old_app_keeps_the_tap_off(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """A hello before revision 18 (``RADIO_REVISION``) does not start the
+    tap, also when it holds the field."""
+    fake_app.revision = const.RADIO_REVISION - 1
+    fake_app.hello_extra["radio"] = messages()["radio"]["radio"]
+    entry = await setup_entry(hass, fake_app)
+    runtime = entry.runtime_data
+    await wait_for(hass, lambda: runtime.connected)
+    assert runtime.radio is not None
+    assert not runtime.radio.running
+    fake_app.revision = const.RADIO_REVISION
+    await fake_app.drop()
+    await wait_for(hass, lambda: runtime.radio is not None and runtime.radio.running)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_options_flow(hass: HomeAssistant, fake_app: FakeApp) -> None:
     entry = await setup_entry(hass, fake_app)
     result = await hass.config_entries.options.async_init(entry.entry_id)
@@ -614,9 +837,11 @@ async def test_poll_time_at_home_scale(
         f" full read of {pairs} records: {full_ms:.1f} ms"
         f" ({full_ms * 1000 / pairs:.1f} us per record);"
         f" default polls: {len(times)} polls, median {statistics.median(times):.1f} ms,"
-        f" max {max(times):.1f} ms, {tapper.stats.over_budget} over budget;"
+        f" max {max(times):.1f} ms, {tapper.stats.over_budget} over budget,"
+        f" {tapper.stats.gc_collections} garbage-collector runs;"
         f" largest message {max(sizes)} bytes"
     )
     assert max(sizes) <= radio.MAX_MESSAGE_BYTES
-    # The budget check follows each record, so a poll ends close to it.
-    assert max(times) < TapSettings().budget_ms + 15
+    # The wall-clock times are a measurement only: garbage-collector pauses
+    # make them vary. ``test_poll_stops_within_one_record_of_the_budget``
+    # tests the bound with a test clock.

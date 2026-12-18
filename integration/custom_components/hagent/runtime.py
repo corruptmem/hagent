@@ -157,6 +157,7 @@ from .const import (
     MAX_PROBLEM_CHARS,
     OUTPUTS_REVISION,
     RADIO,
+    RADIO_REVISION,
     REPO_SIZE,
     TRANSPORT_GRACE,
     signal_agent,
@@ -544,7 +545,12 @@ class HagentRuntime:
         if isinstance(database, Mapping):
             self._sync_database_issue(database)
         if self.radio is not None:
-            self.radio.apply(tap_settings(hello.get(RADIO)))
+            # An app before revision 18 knows no radio tap: keep it off.
+            self.radio.apply(
+                tap_settings(hello.get(RADIO))
+                if self.revision >= RADIO_REVISION
+                else None
+            )
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         for agent_id in agents:
             self._signal_agent(agent_id)

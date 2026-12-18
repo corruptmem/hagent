@@ -57,7 +57,7 @@ configuration:
       max_records:
         name: Records per poll
         description: >-
-          The most records of one read. The integration uses at least 10.
+          The most records of one read, from 10 to 20 000.
       budget_ms:
         name: Time per poll
         description: >-

@@ -23,17 +23,28 @@ Terms:
   table holds a newer advert.
 - **Poll**: one read of the scanner tables on the HA event loop. It stops
   at the record limit or at the time budget, whichever comes first. The
-  next poll goes on from where the last one stopped, so that no scanner
-  waits behind others. A poll that reaches the budget is logged, and the
-  next poll is skipped.
+  next poll goes on from where the last one stopped (the cursor: a scanner
+  and a position in its table). A poll reads the cursor scanner from the
+  position to the end of its table, then the other scanners. It does not
+  wrap inside the cursor scanner: the start of that table waits for the
+  next lap. So a busy scanner cannot keep the cursor, and no scanner waits
+  behind others. A poll that reaches the budget is logged, and the next
+  poll is skipped.
 - **IRK** (identity resolving key): the key of a Private BLE Device entry.
   A random resolvable address that the key resolves belongs to that
   device. The record then carries a stable ID (a hash of the key, never the
   key) and the entry title.
 
-The tap never blocks the loop for longer than the budget: it checks the
-time after each record, and it encodes each record in the poll, so that the
-send has no large JSON work left. A message holds at most
+The tap stops within one record of the budget: it checks the time before
+each table read and after each record. It encodes each record in the poll,
+so that the send has no large JSON work left. A garbage-collector pause
+inside a poll can make the poll longer; the tap counts the collections of
+each poll, so that the log can tell the two apart.
+
+The tap is fail-soft. An error in one record is logged once; the tap marks
+the record as sent and goes on. An error in one scanner is logged once; the
+tap goes on with the next scanner. Any other error of a poll is logged once
+and does not reach HA. A message holds at most
 ``MAX_MESSAGE_BYTES`` of records. One sender task sends the messages one at
 a time and waits for each answer. While more than ``MAX_PENDING`` messages
 wait, the tap skips its polls.
@@ -42,6 +53,7 @@ wait, the tap skips its polls.
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import json
 import logging
@@ -176,8 +188,9 @@ class IrkResolver:
     The cache holds each address that it tried, also with no match.
     """
 
-    _signature: frozenset[tuple[str, str]] = frozenset()
-    _keys: list[_Key] = field(default_factory=list)
+    # The IRKs are secrets: keep them out of the ``repr``.
+    _signature: frozenset[tuple[str, str]] = field(default=frozenset(), repr=False)
+    _keys: list[_Key] = field(default_factory=list, repr=False)
     _cache: dict[str, Identity | None] = field(default_factory=dict)
     _broken: bool = False
     _resolve: Callable[[Cipher[Any], str], bool] | None = None
@@ -235,10 +248,13 @@ class IrkResolver:
         found: Identity | None = None
         resolve = self._resolve
         if resolve is not None:
-            for key in self._keys:
-                if resolve(key.cipher, address):
-                    found = key.identity
-                    break
+            try:
+                for key in self._keys:
+                    if resolve(key.cipher, address):
+                        found = key.identity
+                        break
+            except Exception:  # an address not in hex raises
+                found = None
         self._cache[address] = found
         return found
 
@@ -373,6 +389,18 @@ class TapStats:
     last_poll_ms: float = 0.0
     max_poll_ms: float = 0.0
     last_records: int = 0
+    # Garbage-collector runs inside the last poll, and in all polls.
+    last_gc_collections: int = 0
+    gc_collections: int = 0
+    # Records and scanners that failed, and polls that failed.
+    record_errors: int = 0
+    scanner_errors: int = 0
+    poll_errors: int = 0
+
+
+def _gc_collections() -> int:
+    """The number of garbage-collector runs so far, of all generations."""
+    return sum(int(generation.get("collections", 0)) for generation in gc.get_stats())
 
 
 @dataclass(slots=True)
@@ -412,6 +440,9 @@ class RadioTap:
         self._budget_logged = False
         self._missing_logged = False
         self._attr_logged = False
+        self._record_logged = False
+        self._scanner_logged = False
+        self._poll_logged = False
         self._pending: deque[str] = deque()
         self._wake = asyncio.Event()
         self._sender: asyncio.Task[None] | None = None
@@ -504,7 +535,18 @@ class RadioTap:
 
     @callback
     def _on_timer(self, _now: Any) -> None:
-        self.poll()
+        # ``poll`` catches its own errors. This guard is the last net: no
+        # error of the tap reaches the timer job of HA.
+        try:
+            self.poll()
+        except Exception:
+            self._poll_failed()
+
+    def _poll_failed(self) -> None:
+        self.stats.poll_errors += 1
+        if not self._poll_logged:
+            _LOGGER.exception("hagent radio tap: a poll failed")
+            self._poll_logged = True
 
     # ------------------------------------------------------------ send
 
@@ -595,7 +637,16 @@ class RadioTap:
 
     @callback
     def poll(self) -> int:
-        """Read the scanner tables once. Return the number of records."""
+        """Read the scanner tables once. Return the number of records.
+
+        No error escapes: an error is logged once and the poll returns 0."""
+        try:
+            return self._poll()
+        except Exception:
+            self._poll_failed()
+            return 0
+
+    def _poll(self) -> int:
         settings = self.settings
         if settings is None or not self.allowed:
             return 0
@@ -613,6 +664,7 @@ class RadioTap:
                 self._backlog_logged = True
             return 0
         self._backlog_logged = False
+        collections = _gc_collections()
         start = time.perf_counter()
         deadline = start + settings.budget_ms / 1000
         scanners = self._scanners()
@@ -621,7 +673,10 @@ class RadioTap:
         self.resolver.update(irk_entries(self.hass))
         count, over = self._read(scanners, settings.max_records, deadline)
         elapsed = (time.perf_counter() - start) * 1000
+        collected = _gc_collections() - collections
         stats = self.stats
+        stats.last_gc_collections = collected
+        stats.gc_collections += collected
         stats.polls += 1
         stats.records += count
         stats.last_records = count
@@ -633,9 +688,12 @@ class RadioTap:
             if not self._budget_logged:
                 _LOGGER.warning(
                     "hagent radio tap: a poll reached its budget of %.0f ms"
-                    " after %d records; the next poll is skipped",
+                    " after %d records in %.1f ms, with %d garbage-collector"
+                    " runs; the next poll is skipped",
                     settings.budget_ms,
                     count,
+                    elapsed,
+                    collected,
                 )
                 self._budget_logged = True
         else:
@@ -658,29 +716,58 @@ class RadioTap:
     ) -> tuple[int, bool]:
         state = _Pass(limit, deadline)
         present: set[str] = set()
+        # Read the cursor before the poll clears it.
+        order = self._order(scanners)
         self._cursor = None
-        for scanner, position in self._order(scanners):
-            source, stopped = self._read_scanner(state, scanner, position)
-            if source is not None:
-                present.add(source)
-            if stopped:
-                break
-        else:
-            for source in set(self._sent) - present:
-                del self._sent[source]
-        messages = state.builder.finish()
-        if messages:
-            self._pending.extend(messages)
-            self._wake.set()
+        try:
+            for scanner, position in order:
+                try:
+                    source, stopped = self._read_scanner(state, scanner, position)
+                except Exception:
+                    # Go on with the next scanner. Its pairs stay in
+                    # ``_sent`` only while its source is known.
+                    self._scanner_failed()
+                    source = getattr(scanner, "source", None)
+                    stopped = False
+                if isinstance(source, str):
+                    present.add(source)
+                if stopped:
+                    break
+            else:
+                for source in set(self._sent) - present:
+                    del self._sent[source]
+        finally:
+            # The records in the builder are marked as sent: send them also
+            # when the poll fails.
+            messages = state.builder.finish()
+            if messages:
+                self._pending.extend(messages)
+                self._wake.set()
         return state.count, state.over
+
+    def _scanner_failed(self) -> None:
+        self.stats.scanner_errors += 1
+        if not self._scanner_logged:
+            _LOGGER.exception("hagent radio tap: the read of a scanner failed")
+            self._scanner_logged = True
+
+    def _record_failed(self) -> None:
+        self.stats.record_errors += 1
+        if not self._record_logged:
+            _LOGGER.exception(
+                "hagent radio tap: a record failed; the tap skips it"
+                " until its next advert"
+            )
+            self._record_logged = True
 
     def _read_scanner(
         self, state: _Pass, scanner: Any, position: int
     ) -> tuple[str | None, bool]:
-        """Read the table of one scanner from ``position`` on. Set the cursor
-        when the limit or the budget stops the read. Return the source
-        (``None`` for a scanner that lacks the expected attributes), and
-        True when the poll must stop."""
+        """Read the table of one scanner from ``position`` to its end. The
+        read does not wrap: the start of the table waits for the next lap.
+        Set the cursor when the limit or the budget stops the read. Return
+        the source (``None`` for a scanner that lacks the expected
+        attributes), and True when the poll must stop."""
         try:
             source: str = scanner.source
             if time.perf_counter() >= state.deadline:
@@ -705,23 +792,25 @@ class RadioTap:
         state.builder.scanner(self._scanner_header(scanner))
         items = list(stamps.items())
         size = len(items)
-        start = position if position < size else 0
-        for index in range(start, start + size):
-            address, stamp = items[index % size]
+        for index in range(min(position, size), size):
+            address, stamp = items[index]
             if stamp <= sent.get(address, -1.0):
                 continue
             if state.count >= state.limit or time.perf_counter() >= state.deadline:
                 state.over = state.count < state.limit
-                self._cursor = (source, index % size)
+                self._cursor = (source, index)
                 return source, True
-            found = read(address)
-            if found is None:
-                continue
-            device, adv = found
-            info = infos.get(address)
-            raw = getattr(info, "raw", None) if info is not None else None
-            state.builder.add(
-                encode_record(
+            # Mark the pair first: a record that fails is not tried again
+            # until its next advert.
+            sent[address] = stamp
+            try:
+                found = read(address)
+                if found is None:
+                    continue
+                device, adv = found
+                info = infos.get(address)
+                raw = getattr(info, "raw", None) if info is not None else None
+                record = encode_record(
                     address,
                     device,
                     adv,
@@ -730,8 +819,10 @@ class RadioTap:
                     wall_time=state.wall_now - (state.mono_now - stamp),
                     identity=self.resolver.resolve(address),
                 )
-            )
-            sent[address] = stamp
+            except Exception:
+                self._record_failed()
+                continue
+            state.builder.add(record)
             state.count += 1
         if len(sent) > size:
             # Forget the pairs that left the table.
