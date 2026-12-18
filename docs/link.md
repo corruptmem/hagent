@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 16.
+integration. It describes the link protocol, version 1, revision 17.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -309,7 +309,7 @@ Each item of `outputs` has these fields:
 | `icon` | An `mdi:` icon, or `null`. |
 | `device` | Revision 6. The key of the managed device of the output, or `null` for the agent device. |
 | `value` | The value: a boolean, a number, a text or `null`. |
-| `attributes` | Revision 9. The attributes of the value: a flat object of at most 16 names. Each value is a text, a number, a boolean or `null`. An empty object means no attributes. See "Output attributes". |
+| `attributes` | Revision 9. The attributes of the value: an object. Before revision 17, each value is a text, a number, a boolean or `null`. Since revision 17, each value is a JSON value, lists and objects too. An empty object means no attributes. See "Output attributes". |
 | `value_at` | The time of the last change of the value, or `null` before the first write. |
 | `context_id` | The HA context ID of the last change, or `null`. |
 
@@ -422,15 +422,20 @@ The integration does this:
 
 Revision 9 (TASK-152). An **output attribute** is a name and a value that
 an agent writes together with the value of a managed output. The entity
-shows the attributes as its state attributes.
+shows the attributes as its state attributes. Since revision 17
+(TASK-253), the value of an attribute is a JSON value: a text, a number, a
+boolean, `null`, a list or an object.
 
-- The app checks each write (`docs/api.md`, "Output attributes"): at most
-  16 names, names `[a-z][a-z0-9_]{0,31}`, scalar values, and at most 2048
-  bytes as JSON. It refuses the names that HA sets itself, for example
-  `friendly_name`, `unit_of_measurement`, `device_class`, `state_class`,
-  `options` and `icon`.
-- The integration drops each name that HA sets itself and each value that
-  is not a scalar, also from an app that does not check them.
+- The app checks each write (`docs/api.md`, "Output attributes"): names
+  `[a-z][a-z0-9_]*`, JSON values, and at most 15360 bytes as JSON. It
+  refuses the names that HA sets itself, for example `friendly_name`,
+  `unit_of_measurement`, `device_class`, `state_class`, `options` and
+  `icon`.
+- The integration drops each name that HA sets itself, also from an app
+  that does not check them. It also drops each value that HA cannot
+  encode, for example an integer outside the 64-bit range.
+- An integration before revision 17 drops each list and object value. It
+  also shows at most 16 attributes.
 - The attributes are part of the value. A write without attributes clears
   them. A write of the same value with other attributes is a change: the
   app sends an `agent` message with a new `value_at` and `context_id`.
@@ -945,3 +950,5 @@ knows. A new protocol number therefore stops every older integration.
 | 13 | Database size: the `hello` field and the message `database`, and the repair issue `database_size` (TASK-219). |
 | 14 | Installation budgets and repository size: the `hello` field and the message `installation_budgets`, the snapshot field `repo_size`, and the repair issues `harness_budget_spent`, `no_agent_budget_spent` and `repo_too_large` (TASK-208.6, TASK-66.21). |
 | 15 | No budget of the calls of no agent: `installation_budgets` has no item with the scope `no_agent`, and the repair issue `no_agent_budget_spent` is gone (TASK-231.6). |
+| 16 | Status of a machine agent: the agent status values `stopped` and `unavailable` (TASK-210.9). |
+| 17 | JSON output attributes: an output attribute value can be a list or an object, and the bounds are the bounds of HA (TASK-253). No new field. |

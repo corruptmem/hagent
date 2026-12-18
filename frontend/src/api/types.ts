@@ -1792,8 +1792,9 @@ export interface ManagedOutput {
   platform: "sensor" | "binary_sensor";
   spec: Record<string, unknown>;
   value: string | number | boolean | null;
-  /** The state attributes of the value (TASK-152); empty for none. */
-  attributes?: Record<string, string | number | boolean | null>;
+  /** The state attributes of the value (TASK-152); empty for none. Each
+   * value is a JSON value (TASK-253). */
+  attributes?: Record<string, JsonValue>;
   value_at: string | null;
   last_confirmed: string | null;
   unique_id: string;
@@ -2291,3 +2292,7 @@ export interface PipelineRollback {
   notified_at: string | null;
   notified_invocation: string | null;
 }
+
+/** A JSON value. */
+export type JsonValue =
+  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };

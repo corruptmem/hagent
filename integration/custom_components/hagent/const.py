@@ -35,7 +35,9 @@ DELIVERY_REVISION: Final = 7
 # for such an agent, so the runtime removes the entities then.
 SHADOW_OUTPUTS_REVISION: Final = 8
 # The link revision that added the output field ``attributes`` (TASK-152).
-# An app before it sends no attributes: the entity then has none.
+# An app before it sends no attributes: the entity then has none. Since
+# revision 17 (TASK-253) an attribute value can be any JSON value. The entity
+# keeps each value that HA can encode, so it needs no revision check.
 ATTRIBUTES_REVISION: Final = 9
 # The link revision that added the run durations of an agent (TASK-153):
 # the snapshot fields ``last_invocation`` and ``last_turn``. An app before it
@@ -50,11 +52,9 @@ PINS_REVISION: Final = 11
 PINS: Final = "pins"
 # The most pin titles that the sensor shows as an attribute.
 MAX_PIN_TITLES: Final = 20
-# The most output attributes that an entity shows, and the names that HA
-# sets itself. An output attribute with such a name could hide or replace
-# the value of HA, so the entity drops it (TASK-152). The app refuses them
-# too; this check also covers an app that does not.
-MAX_OUTPUT_ATTRIBUTES: Final = 16
+# The names that HA sets itself. An output attribute with such a name could
+# hide or replace the value of HA, so the entity drops it (TASK-152). The app
+# refuses them too; this check also covers an app that does not.
 RESERVED_ATTRIBUTES: Final = frozenset(
     {
         "assumed_state",

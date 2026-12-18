@@ -1,7 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { request } from "./client";
 import { keys } from "./queries";
-import type { ManagedOutput } from "./types";
+import type { JsonValue, ManagedOutput } from "./types";
 
 /**
  * The state and the write history of the managed outputs of an agent
@@ -9,8 +9,9 @@ import type { ManagedOutput } from "./types";
  */
 
 /** One write of an output value: live (sent to HA) or shadow. */
-/** The state attributes of an output value (TASK-152): a flat object. */
-export type OutputAttributes = Record<string, string | number | boolean | null>;
+/** The state attributes of an output value (TASK-152). Each value is a JSON
+ * value, lists and objects too (TASK-253). */
+export type OutputAttributes = Record<string, JsonValue>;
 
 export interface OutputWrite {
   /** 0 for a value from before the write history. */

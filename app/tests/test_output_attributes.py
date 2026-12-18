@@ -1,6 +1,6 @@
-"""Tests of output attributes (TASK-152).
+"""Tests of output attributes (TASK-152, TASK-253).
 
-- The bounds of ``check_attributes``.
+- The bounds of ``check_attributes``: any JSON value, in the HA bounds.
 - ``output.set`` with attributes: the store, the confirmation rule, the
   clear rule, the scope and the dry run.
 - The link snapshot, the write history and the management API.
@@ -21,7 +21,10 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.http import HttpServer
 from hagent_app.outputs.spec import (
-    MAX_ATTRIBUTES,
+    ATTRIBUTE_INT_MAX,
+    ATTRIBUTE_INT_MIN,
+    HA_MAX_ATTRIBUTES_BYTES,
+    MAX_ATTRIBUTE_DEPTH,
     MAX_ATTRIBUTES_BYTES,
     RESERVED_ATTRIBUTES,
     OutputValueError,
@@ -78,26 +81,61 @@ def test_good_attributes_pass_sorted() -> None:
     assert list(check_attributes("k", attrs)) == sorted(attrs)
     assert check_attributes("k", None) == {}
     assert check_attributes("k", {}) == {}
-    full = {f"a{i}": i for i in range(MAX_ATTRIBUTES)}
-    assert check_attributes("k", full) == full
+    many = {f"a{i}": i for i in range(500)}
+    assert check_attributes("k", many) == dict(sorted(many.items()))
+
+
+def _nested(depth: int) -> Any:
+    value: Any = 1
+    for i in range(depth):
+        value = [value] if i % 2 else {"x": value}
+    return value
+
+
+def test_each_json_value_passes() -> None:
+    """TASK-253: lists and objects at any depth up to the bound, long texts,
+    long names and the orjson integer range."""
+    attrs = {
+        "rooms": ["hall", {"name": "kitchen", "people": [1, None, True, 0.5]}],
+        "model": {"weights": {"a": 0.5}, "tags": [], "empty": {}},
+        "long_text": "x" * 5000,
+        "n" * 200: 1,
+        "low": ATTRIBUTE_INT_MIN,
+        "high": ATTRIBUTE_INT_MAX,
+        "deep": _nested(MAX_ATTRIBUTE_DEPTH),
+    }
+    assert check_attributes("k", attrs) == dict(sorted(attrs.items()))
+
+
+def test_the_bounds_are_the_bounds_of_ha() -> None:
+    """The HA recorder stores at most 16384 bytes of attributes; HA keeps
+    room for its own attributes. orjson takes 64-bit integers only."""
+    assert HA_MAX_ATTRIBUTES_BYTES == 16384
+    assert 15 * 1024 <= MAX_ATTRIBUTES_BYTES < HA_MAX_ATTRIBUTES_BYTES
+    assert (ATTRIBUTE_INT_MIN, ATTRIBUTE_INT_MAX) == (-(2**63), 2**64 - 1)
 
 
 @pytest.mark.parametrize(
     "attrs",
     [
         [1],
-        {f"a{i}": i for i in range(MAX_ATTRIBUTES + 1)},
         {"Bad": 1},
         {"1abc": 1},
-        {"a" * 33: 1},
         {"a-b": 1},
-        {"nested": {"a": 1}},
-        {"listed": [1, 2]},
         {"nan": math.nan},
         {"inf": math.inf},
-        {"long": "x" * 256},
-        {"huge": 2**900},
-        {f"t{i}": "é" * 100 for i in range(10)},
+        {"nested_nan": {"a": [1, math.nan]}},
+        {"nested_inf": [[-math.inf]]},
+        {"huge": ATTRIBUTE_INT_MAX + 1},
+        {"tiny": ATTRIBUTE_INT_MIN - 1},
+        {"nested_huge": {"a": [2**900]}},
+        {"int_key": {1: "a"}},
+        {"tuple": (1, 2)},
+        {"set": {1, 2}},
+        {"bytes": b"x"},
+        {"too_deep": _nested(MAX_ATTRIBUTE_DEPTH + 1)},
+        {"big": "x" * MAX_ATTRIBUTES_BYTES},
+        {f"t{i}": "é" * 1000 for i in range(8)},
         *({name: 1} for name in sorted(RESERVED_ATTRIBUTES)),
     ],
 )
@@ -106,13 +144,21 @@ def test_bad_attributes_fail(attrs: Any) -> None:
         check_attributes("k", attrs)
 
 
-def test_the_size_bound_counts_the_link_encoding() -> None:
-    """The bound is in UTF-8 bytes of the link JSON (ensure_ascii off)."""
-    ok = {f"t{i}": "x" * 200 for i in range(9)}
-    assert len(json.dumps(ok, ensure_ascii=False).encode()) <= MAX_ATTRIBUTES_BYTES
+def _size(attrs: dict[str, Any]) -> int:
+    return len(json.dumps(attrs, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def test_the_size_bound_counts_the_compact_link_encoding() -> None:
+    """The bound is in UTF-8 bytes of compact JSON (ensure_ascii off), as
+    orjson writes it. The edge passes; one byte more fails."""
+    fill = MAX_ATTRIBUTES_BYTES - _size({"t": ""})
+    ok = {"t": "x" * fill}
+    assert _size(ok) == MAX_ATTRIBUTES_BYTES
     check_attributes("k", ok)
-    wide = {f"t{i}": "é" * 120 for i in range(9)}
-    assert len(json.dumps(wide, ensure_ascii=False).encode()) > MAX_ATTRIBUTES_BYTES
+    with pytest.raises(OutputValueError, match="bytes"):
+        check_attributes("k", {"t": "x" * (fill + 1)})
+    wide = {"t": "é" * (fill // 2 + 1)}
+    assert len(json.dumps(wide)) < MAX_ATTRIBUTES_BYTES * 6
     with pytest.raises(OutputValueError, match="bytes"):
         check_attributes("k", wide)
 
@@ -160,6 +206,35 @@ async def test_attributes_are_part_of_the_value(env: Env) -> None:
     # No attributes again: a confirmation.
     result = await _tool(env, agent, {"values": {"room": "Hall"}})
     assert result.data["confirmed"] == ["room"]
+
+
+async def test_nested_attributes_round_trip(env: Env) -> None:
+    """TASK-253: output.set stores lists and objects. The link form, the
+    history and the confirmation rule see the same nested value; a change
+    deep inside is a change."""
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    nested = {"rooms": ["hall", {"name": "kitchen", "people": [1, None]}]}
+    args = {"values": {"room": "Hall"}, "attributes": {"room": nested}}
+    result = await _tool(env, agent, args)
+    assert result.ok, result.error
+    assert (await _rows(env, agent))["room"]["attributes"] == nested
+    [linked] = await env.outputs.link_outputs(agent.id)
+    assert linked["attributes"] == nested
+
+    result = await _tool(env, agent, args)
+    assert result.data["confirmed"] == ["room"]
+    deeper = {"rooms": ["hall", {"name": "kitchen", "people": [2, None]}]}
+    result = await _tool(
+        env, agent, {"values": {"room": "Hall"}, "attributes": {"room": deeper}}
+    )
+    assert result.data["changed"] == ["room"]
+    server = HttpServer(host="127.0.0.1", port=0)
+    server.add_routes(env.outputs.routes())
+    async with TestClient(TestServer(server.make_app())) as client:
+        resp = await client.get(f"/api/agents/{agent.id}/outputs/room/history")
+        items = (await resp.json())["items"]
+    assert [i["attributes"] for i in items] == [deeper, nested, nested]
 
 
 async def test_a_switch_between_one_and_true_is_a_change(env: Env) -> None:
@@ -243,22 +318,9 @@ async def test_500_plain_outputs_fit_the_link(env: Env) -> None:
         ({"home": {"a": 1}}, "invalid_value"),
         ({"room": {"friendly_name": "x"}}, "invalid_value"),
         ({"room": {"unit_of_measurement": "K"}}, "invalid_value"),
-        ({"room": {"a": {"b": 1}}}, "invalid_arguments"),
         ({"room": {"Bad": 1}}, "invalid_arguments"),
-        (
-            {"room": {f"a{i}": i for i in range(MAX_ATTRIBUTES + 1)}},
-            "invalid_arguments",
-        ),
-        (
-            {
-                "room": {
-                    "big": "x" * 255,
-                    "b2": "x" * 255,
-                    **{f"c{i}": "x" * 255 for i in range(6)},
-                }
-            },
-            "invalid_value",
-        ),
+        ({"room": {"a": {"b": [1, 2**64]}}}, "invalid_value"),
+        ({"room": {"big": "x" * MAX_ATTRIBUTES_BYTES}}, "invalid_value"),
     ],
 )
 async def test_bad_attributes_store_nothing(

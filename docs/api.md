@@ -5343,11 +5343,19 @@ The app checks the attributes of each key:
 
 | Bound | Rule |
 |---|---|
-| Count | At most 16 attributes. |
-| Name | `a-z`, `0-9` and `_`, at most 32 characters, starts with a letter. |
+| Name | `a-z`, `0-9` and `_`, starts with a letter. |
 | Reserved names | The names that HA sets itself fail: `assumed_state`, `attribution`, `device_class`, `editable`, `entity_picture`, `friendly_name`, `icon`, `last_reset`, `options`, `restored`, `state_class`, `supported_features` and `unit_of_measurement`. |
-| Value | A text of at most 255 characters, a finite number, `true`, `false` or `null`. No object and no list. |
-| Size | At most 2048 bytes as JSON (UTF-8). |
+| Value | A JSON value (TASK-253): a text, a finite number, `true`, `false`, `null`, a list or an object. Lists and objects nest at most 240 levels deep. An integer is in the range -2^63 to 2^64 - 1. |
+| Size | At most 15360 bytes as compact JSON (UTF-8), for all the attributes of the key together. |
+
+The bounds are the bounds of HA. The HA recorder stores at most 16384
+bytes of attributes for one state. Above that, it stores no attributes. HA
+sets its own attributes (for example `friendly_name` and
+`unit_of_measurement`) in the same 16384 bytes, so the app keeps 1024 bytes
+for them. HA encodes states with orjson (a JSON library). orjson refuses an
+integer outside the 64-bit range and a nesting depth of 255 or more. The
+app has no bound for the count of attributes, the length of a name or the
+length of a text: the size bound covers them.
 
 A bad attribute fails the call with `invalid_value` (or
 `invalid_arguments` for the form) and stores no value.
@@ -5393,8 +5401,9 @@ and uses none of the bound.
 The link to HA sends the outputs of one agent as one list of at most
 1 MiB. A create or an update fails with `outputs_too_large` when the list
 can pass this bound. The check counts each value at its largest size
-(1600 bytes, plus 2048 bytes for the attributes), so that no later value
-write can pass it. The default limit
+(1600 bytes) and the current attributes at their actual size, so that no
+later value write can pass it. A write with attributes fails with
+`outputs_too_large` when its attributes make the list pass the bound. The default limit
 of 100 outputs, each with 4096 bytes of options, fits.
 
 - `value_at` is the time of the last change of the value.

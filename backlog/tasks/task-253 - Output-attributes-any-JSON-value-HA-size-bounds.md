@@ -1,0 +1,48 @@
+---
+id: TASK-253
+title: 'Output attributes: any JSON value, HA size bounds'
+status: In Progress
+assignee:
+  - '@claude'
+created_date: '2026-12-18 01:07'
+updated_date: '2026-12-18 01:22'
+labels:
+  - app
+  - integration
+  - outputs
+dependencies: []
+ordinal: 372000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-152 limits output attributes to scalar values, 16 names, 32-character names, 255-character texts and 2048 bytes. Agents want lists and objects as attribute values. Allow each JSON value (nested lists and objects) and raise the size bounds to the maximum that HA supports: the recorder stores at most 16384 bytes of attributes per state (MAX_STATE_ATTRS_BYTES), and orjson accepts 64-bit integers and a nesting depth below 255.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 output.set and POST /outputs accept each JSON value as an attribute value: text, finite number in the orjson integer range, bool, null, list and object, at any depth up to a documented bound
+- [ ] #2 The size bounds are the HA maximum: total attribute JSON at most 16384 bytes less a documented room for the attributes that HA sets; no per-text or count bound below that
+- [ ] #3 The integration keeps list and object values; link revision 17 documents the change
+- [ ] #4 The Outputs tab shows list and object values as short JSON
+- [ ] #5 Docs (api.md, link.md, design), client regen and a changes fragment
+- [ ] #6 Tests cover nested values, non-finite nested floats, out-of-range ints, the depth bound, the size bound and the integration
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. spec.py: recursive JSON value check (finite floats, orjson int range, depth 240, text keys); drop count/name-length/text-length bounds; size 16384-1024 bytes compact JSON.
+2. output.set: attribute values JsonValue; description; regen client and template lock.
+3. Integration: keep lists/objects, drop values json_bytes cannot encode, no count cap.
+4. Link revision 17 (no new field); link.md, fixture, api.md.
+5. Frontend: compact JSON for lists/objects, cut long values.
+6. Tests, changes fragment.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented on branch output-json-attributes. HA bounds checked in the integration venv: recorder MAX_STATE_ATTRS_BYTES 16384 (options not recorded), orjson ints -2^63..2^64-1, orjson depth < 255. App bound 15360 bytes (1024 reserved for friendly_name, unit, device_class, state_class, icon). machine-agent runner recorded_value keeps its own 2048-byte bound (JSON texts for data/target), so a new image still works with an older app; not changed. mise run check: all parts pass (app 8232, integration 133+21, machine-agent 335, frontend 1183), mypy clean.
+<!-- SECTION:NOTES:END -->

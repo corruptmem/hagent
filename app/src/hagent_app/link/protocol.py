@@ -41,9 +41,10 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # ``database``; TASK-208.6 and TASK-66.21: revision 14 adds the spent
 # installation budgets ``installation_budgets`` in the ``hello`` and the
 # message of the same name, and the git size warning ``repo_size`` of a code
-# agent.
+# agent; TASK-253: revision 17 lets an output attribute be any JSON value,
+# lists and objects too. It adds no field.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 16
+PROTOCOL_REVISION = 17
 # The ``hello`` field and the message type of the database size (revision
 # 13, TASK-219). The object is ``diagnostics.database.database_state``:
 # ``large`` true raises one repair issue, false clears it, ``None`` (no read

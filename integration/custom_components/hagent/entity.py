@@ -12,12 +12,12 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.json import json_bytes
 
 from .const import (
     DEVICE_MODEL,
     DOMAIN,
     MANUFACTURER,
-    MAX_OUTPUT_ATTRIBUTES,
     OUTPUTS_WITHHELD,
     RESERVED_ATTRIBUTES,
     signal_agent,
@@ -254,7 +254,8 @@ class HagentOutputEntity(HagentAgentEntity):
         """The attributes of the value (link revision 9, TASK-152).
 
         An app before revision 9 sends none. The entity drops each name
-        that HA sets itself and each value that is not a scalar.
+        that HA sets itself. Since revision 17 (TASK-253) a value can be any
+        JSON value. The entity drops a value that HA cannot encode.
         """
         return output_attributes(self.output)
 
@@ -278,15 +279,13 @@ def output_attributes(output: Mapping[str, Any] | None) -> dict[str, Any] | None
     attributes: dict[str, Any] = {}
     for name in sorted(found):
         value = found[name]
-        if (
-            not isinstance(name, str)
-            or name in RESERVED_ATTRIBUTES
-            or not isinstance(value, str | int | float | bool | None)
-        ):
+        if not isinstance(name, str) or name in RESERVED_ATTRIBUTES:
+            continue
+        try:
+            json_bytes(value)
+        except TypeError:
             continue
         attributes[name] = value
-        if len(attributes) >= MAX_OUTPUT_ATTRIBUTES:
-            break
     return attributes or None
 
 
