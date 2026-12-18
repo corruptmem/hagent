@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, Field, JsonValue, StringConstraints, model_validator
+from pydantic import Field, JsonValue, StringConstraints, model_validator
 
 from hagent_app.agents.definition import AgentDefinition, DecisionModelRef, ModelRef
 from hagent_app.common.decisions import (
@@ -126,9 +126,10 @@ MAX_VALUES_CHARS = 20_000
 
 
 class DecideArgs(Args):
-    """Arguments of ``self.decide``.
+    """Arguments of ``llm.decide``.
 
-    Without ``model``, the decision model of the pipeline settings applies.
+    Without ``model``, the call fails with ``no_decision_model``: the
+    default of the pipeline settings went with the pipeline (TASK-255.3).
     """
 
     model: DecisionModelRef | None = None
@@ -176,13 +177,9 @@ class SelfDecide(Tool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: DecideArgs
     ) -> Prepared:
-        ref = args.model or ctx.agent.pipeline.settings.decision_model
+        ref = args.model
         if ref is None:
-            raise ScopeDeniedError(
-                "no_decision_model",
-                "name a decision model, or set the decision model of your "
-                "pipeline settings (self.set_pipeline_settings)",
-            )
+            raise ScopeDeniedError("no_decision_model", "name a decision model")
         _models(env)
         request = DecisionRequest(
             model=DecisionModel(ref.provider, ref.model),
@@ -224,7 +221,7 @@ class LlmAsk(SelfAskModel):
     The client library calls it as ``hagent.llm.ask`` (design-code-first
     10.3). The scope check, the guard and the budget are the same as for
     ``self.ask_model``.
-    It is on for each code agent, and off for each pipeline agent.
+    It is on for each code agent.
     """
 
     name = "llm.ask"
@@ -258,63 +255,12 @@ class LlmDecide(SelfDecide):
         "classification or estimate. Each answer has a probability. Send "
         "typed questions (yes_no, choice, score) about 'values' in one "
         "request, in the format of a decision action. The model is a "
-        "decision model that the app knows; without 'model', the decision "
-        "model of your pipeline settings applies. The call counts towards "
-        "your budget."
+        "decision model that the app knows; name it in 'model'. The call "
+        "counts towards your budget."
     )
 
     def available(self, definition: AgentDefinition) -> bool:
         return has(definition, Feature.CLIENT_LIBRARY)
-
-
-REMOVED_MESSAGE = (
-    "{name} was removed with the flexible review (task-51.1). For a review "
-    "at a time you choose, use self.create with kind trigger, a time spec "
-    'and deliver conversation, for example {{"type": "time", '
-    '"delay_seconds": 3600, "deliver": "conversation", "instructions": '
-    '"..."}}. The turn gets the instructions; your handlers do not run.'
-)
-
-
-class AnyArgs(Args):
-    """Any arguments: a removed tool refuses each call with its message."""
-
-    model_config = ConfigDict(extra="allow", frozen=True)
-
-
-class RemovedTool(Tool):
-    """A tool that the app removed, kept as a clear error.
-
-    It is only in the tool list of an agent whose instructions still name
-    it, so that such an agent learns what to use instead. Every call fails
-    with ``tool_removed`` before any store call.
-    """
-
-    group = "self"
-    args_model = AnyArgs
-
-    def available(self, definition: AgentDefinition) -> bool:
-        return definition.tools.self_ and self.name in definition.instructions
-
-    async def authorize(self, ctx: ToolContext, env: ToolEnv, args: Any) -> Prepared:
-        raise ScopeDeniedError("tool_removed", REMOVED_MESSAGE.format(name=self.name))
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        raise ScopeDeniedError("tool_removed", REMOVED_MESSAGE.format(name=self.name))
-
-
-class RemovedGetNextReview(RemovedTool):
-    """``self.get_next_review``: removed (task-51.1)."""
-
-    name = "self.get_next_review"
-    description = "Removed. " + REMOVED_MESSAGE.format(name=name)
-
-
-class RemovedSetNextReview(RemovedTool):
-    """``self.set_next_review``: removed (task-51.1)."""
-
-    name = "self.set_next_review"
-    description = "Removed. " + REMOVED_MESSAGE.format(name=name)
 
 
 MAX_LIST_LIMIT = 200
@@ -390,13 +336,10 @@ class LlmListModels(SelfListModels):
         return has(definition, Feature.CLIENT_LIBRARY)
 
 
+# TASK-255.3: the ``self`` forms of these tools went with the pipeline
+# harness. The ``llm`` forms take their checks from them.
 MODEL_TOOLS: tuple[Tool, ...] = (
-    SelfAskModel(),
-    SelfDecide(),
     LlmAsk(),
     LlmDecide(),
-    SelfListModels(),
     LlmListModels(),
-    RemovedGetNextReview(),
-    RemovedSetNextReview(),
 )

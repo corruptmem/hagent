@@ -1,16 +1,14 @@
 """The SQL reads of the chat screen (task-23, task-33).
 
 Each agent has one chat. The chat screen shows a timeline: the
-invocations of the agent from all sources, newest first, and a marker at
-the start of each history epoch. Each statement filters by the agent ID,
-so the data of one agent never shows in another agent.
+invocations of the agent from all sources, newest first. Each statement
+filters by the agent ID, so the data of one agent never shows in another
+agent. TASK-255.3 removed the epoch markers of the pipeline history.
 
 Terms:
 
 - **Timeline entry**: one item of the timeline. ``type`` is ``turn`` (one
-  invocation, of any source) or ``epoch`` (the start of a history epoch).
-- **Anchor**: the place of an epoch marker in the timeline (see
-  ``epochs_between``).
+  invocation, of any source).
 - **Cursor**: the ``rowid`` of the oldest invocation of a page. The next
   page holds the invocations before it.
 """
@@ -38,9 +36,6 @@ REPLY_TO = "reply_to"
 # The caller key of the model choice of a chat message (TASK-161,
 # ``chat/model_choice.py``). The harness of the agent reads it.
 MODEL_KEY = "model"
-# The chat shows at most this many characters of a tool result. The trace
-# shows the full result.
-TOOL_RESULT_CHARS = 2000
 
 # An invocation that the router refused at once (agent off, busy, queue
 # full) never reached the history. The timeline leaves it out, except for
@@ -66,12 +61,6 @@ class CursorError(ValueError):
 
 def _load(text: str | None) -> Any:
     return None if text is None else json.loads(text)
-
-
-def _clip(text: str, limit: int) -> tuple[str, bool]:
-    if len(text) <= limit:
-        return text, False
-    return text[:limit], True
 
 
 def message_status(row: sqlite3.Row) -> str:
@@ -125,74 +114,10 @@ def timeline(
     more = len(rows) > limit
     rows = rows[:limit]
     entries = [{"type": "turn", **item} for item in describe(conn, agent_id, rows)]
-    # The epochs that started in the time span of this page. The oldest
-    # page also takes every older epoch.
-    oldest = rows[-1]["created_at"] if more and rows else None
-    entries += epochs_between(conn, agent_id, oldest, newest)
-    # Newest first. An epoch marker sorts just before (older than) the
-    # turn at its anchor.
-    entries.sort(
-        key=lambda e: (
-            (e["anchor"], 0) if e["type"] == "epoch" else (e["created_at"], 1)
-        ),
-        reverse=True,
-    )
     return {
         "entries": entries,
         "next_cursor": str(rows[-1]["row_order"]) if more else None,
     }
-
-
-def epochs_between(
-    conn: sqlite3.Connection, agent_id: str, oldest: str | None, newest: str | None
-) -> list[dict[str, Any]]:
-    """The epoch markers with ``oldest <= anchor < newest``.
-
-    ``None`` leaves that end open. The anchor of an epoch is the time of
-    the oldest invocation whose turn wrote into the epoch, or the start
-    of the epoch if that is earlier. A fork marker does not count: a fork
-    can start long before its marker. A turn can start an epoch (for
-    example the first turn of the agent), so the start of the epoch comes
-    after the invocation. The anchor keeps the marker before that turn.
-    """
-    where = ""
-    params: list[Any] = [agent_id]
-    if oldest is not None:
-        where += " AND anchor >= ?"
-        params.append(oldest)
-    if newest is not None:
-        where += " AND anchor < ?"
-        params.append(newest)
-    rows = conn.execute(
-        "SELECT * FROM (SELECT e.epoch, e.created_at, e.reasons, e.summary,"  # noqa: S608
-        " e.summary_model, e.summary_error, t.invocation_id,"
-        " COALESCE(MIN(e.created_at, ("
-        "SELECT MIN(i.created_at) FROM history_entries h"
-        " JOIN turns tu ON tu.id = h.turn_id AND tu.agent_id = h.agent_id"
-        " JOIN invocations i ON i.id = tu.invocation_id"
-        " AND i.agent_id = h.agent_id"
-        " WHERE h.agent_id = e.agent_id AND h.epoch = e.epoch"
-        " AND h.kind = 'turn' AND COALESCE(h.source, '') != 'fork'"
-        ")), e.created_at) AS anchor"
-        " FROM history_epochs e"
-        " LEFT JOIN turns t ON t.id = e.trace_turn_id AND t.agent_id = e.agent_id"
-        f" WHERE e.agent_id = ?) WHERE 1 = 1{where} ORDER BY epoch",
-        params,
-    ).fetchall()
-    return [
-        {
-            "type": "epoch",
-            "epoch": row["epoch"],
-            "created_at": row["created_at"],
-            "anchor": row["anchor"],
-            "reasons": _load(row["reasons"]),
-            "summary": row["summary"],
-            "model": row["summary_model"],
-            "summary_error": row["summary_error"],
-            "trace_invocation_id": row["invocation_id"],
-        }
-        for row in rows
-    ]
 
 
 def _machine_calls(
@@ -238,41 +163,10 @@ def describe(
     ids = [r["id"] for r in rows]
     if not ids:
         return []
-    marks = ", ".join("?" for _ in ids)
-    turns: dict[str, sqlite3.Row] = {}
-    for turn in conn.execute(
-        "SELECT id, invocation_id, status, stop_reason FROM turns"  # noqa: S608
-        f" WHERE agent_id = ? AND invocation_id IN ({marks})"
-        " ORDER BY started_at",
-        (agent_id, *ids),
-    ):
-        turns.setdefault(turn["invocation_id"], turn)
-    calls: dict[str, list[dict[str, Any]]] = {}
-    for call in conn.execute(
-        "SELECT t.invocation_id, c.seq, c.tool, c.arguments, c.ok,"  # noqa: S608
-        " c.error_code, c.result FROM turn_tool_calls c"
-        " JOIN turns t ON t.id = c.turn_id"
-        f" WHERE t.agent_id = ? AND t.invocation_id IN ({marks})"
-        " ORDER BY t.started_at, c.seq",
-        (agent_id, *ids),
-    ):
-        result, cut = _clip(call["result"], TOOL_RESULT_CHARS)
-        calls.setdefault(call["invocation_id"], []).append(
-            {
-                "seq": call["seq"],
-                "tool": call["tool"],
-                "arguments": _load(call["arguments"]),
-                "ok": bool(call["ok"]),
-                "error_code": call["error_code"],
-                "result": result,
-                "result_cut": cut,
-            }
-        )
     machine = _machine_calls(conn, agent_id, ids)
     items = []
     for row in rows:
         request = _load(row["request"]) or {}
-        turn = turns.get(row["id"])
         pusd = row["cost_pusd"]
         totals = machine.get(row["id"])
         if totals is not None:
@@ -325,9 +219,11 @@ def describe(
                 "fallback_reason": row["fallback_reason"],
                 "error": error,
                 "reply": _load(row["result"]),
-                "turn_id": row["turn_id"] or (turn["id"] if turn else None),
-                "stop_reason": turn["stop_reason"] if turn else None,
-                "tool_calls": calls.get(row["id"], []),
+                # The pipeline turns and their tool calls went with the
+                # pipeline harness (TASK-255.3). The keys stay for the UI.
+                "turn_id": row["turn_id"],
+                "stop_reason": None,
+                "tool_calls": [],
                 "cost_usd": float(from_pusd(pusd or 0)),
                 "model_calls": None if totals is None else totals["model_calls"],
                 "peer": peer,

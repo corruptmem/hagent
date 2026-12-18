@@ -82,17 +82,13 @@ from hagent_app.tools.base import (
     call_changes_ha,
     call_writes,
 )
-from hagent_app.tools.fork_tools import FORK_TOOLS
 from hagent_app.tools.ha_tools import HA_TOOLS
-from hagent_app.tools.manage import MANAGE_TOOLS
-from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from hagent_app.tools.model_tools import MODEL_TOOLS
 from hagent_app.tools.operator_tools import OPERATOR_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pin_tools import PIN_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
-from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.shadow import resolve_entries
 from hagent_app.tools.shadow_overlay import (
@@ -101,11 +97,8 @@ from hagent_app.tools.shadow_overlay import (
     latest_ids,
     overlay_for,
 )
-from hagent_app.tools.skill_tools import SKILL_TOOLS
 from hagent_app.tools.store_tools import STORE_TOOLS
 from hagent_app.tools.stores import ShadowRecorder, StoreError
-from hagent_app.tools.sub_agent_tools import SUB_AGENT_TOOLS
-from hagent_app.tools.workspace_tools import WORKSPACE_TOOLS
 
 _LOG = logging.getLogger(__name__)
 
@@ -136,33 +129,20 @@ def _author_of(tool: Tool) -> contextlib.AbstractContextManager[None]:
 
 def tools_with(harness_tools: Iterable[Tool] = ()) -> tuple[Tool, ...]:
     """The tools of the surface with the tools of the harnesses
-    (TASK-208.5: ``app.py`` gives the pipeline tools). The harness tools go
-    after the store tools, so the model tool list keeps its order."""
+    (TASK-208.5). The harness tools go after the store tools, so the model
+    tool list keeps its order."""
     return HA_TOOLS + STORE_TOOLS + tuple(harness_tools) + _AFTER_HARNESS
 
 
 _AFTER_HARNESS: tuple[Tool, ...] = (
-    MODEL_TOOLS
-    + SUB_AGENT_TOOLS
-    + WORKSPACE_TOOLS
-    + SANDBOX_TOOLS
-    + MANAGE_TOOLS
-    + MANAGE_CHANGE_TOOLS
-    + SKILL_TOOLS
-    + PEER_TOOLS
-    + FORK_TOOLS
-    + OUTPUT_TOOLS
-    + OPERATOR_TOOLS
-    + PIN_TOOLS
+    MODEL_TOOLS + PEER_TOOLS + OUTPUT_TOOLS + OPERATOR_TOOLS + PIN_TOOLS
 )
 # The tools of the surface: each executor has them. The harness tools come
 # from the app (``ToolsComponent.harness_tools``).
 SURFACE_TOOLS: tuple[Tool, ...] = tools_with()
 # The tools that the code of a code agent can call through the client
 # library (design-code-first 10.3). The app enforces this set: the worker is
-# untrusted, so the library is not a boundary. Design-code-first 18 keeps the
-# pipeline, scheduling, fork, sub-agent, workspace and manage tools from code
-# agents.
+# untrusted, so the library is not a boundary.
 CODE_TOOL_NAMES: frozenset[str] = frozenset(
     {
         "ha.get_state",

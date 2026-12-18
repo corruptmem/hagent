@@ -22,7 +22,6 @@ if TYPE_CHECKING:
     from hagent_app.chat.component import ChatComponent
 
 _ID = "{agent_id:[a-f0-9]{32}}"
-_EPOCH = "{epoch:[0-9]{1,9}}"
 _BASE = f"/api/agents/{_ID}/chat"
 MAX_TEXT = 8000
 MAX_LIMIT = 100
@@ -43,9 +42,6 @@ class ChatApi:
         return [
             web.get(f"{_BASE}/timeline", self.timeline),
             web.post(f"{_BASE}/messages", self.send),
-            web.post(f"{_BASE}/review", self.review),
-            web.post(f"{_BASE}/compact", self.compact),
-            web.get(f"{_BASE}/epochs/{_EPOCH}", self.epoch),
         ]
 
     def _json(self, data: Any, status: int = 200) -> web.Response:
@@ -126,20 +122,3 @@ class ChatApi:
                 )
                 if budget is not None:
                     entry["code_turn"] = {**found, "budget": budget}
-
-    async def review(self, request: web.Request) -> web.Response:
-        """POST: a review invocation now (202)."""
-        invocation_id = await self._component.review(request.match_info["agent_id"])
-        return self._json({"invocation_id": invocation_id}, status=202)
-
-    async def compact(self, request: web.Request) -> web.Response:
-        """POST: a new history epoch now. Waits for the summary model."""
-        change = await self._component.compact(request.match_info["agent_id"])
-        return self._json(change)
-
-    async def epoch(self, request: web.Request) -> web.Response:
-        """GET: one epoch and the invocation whose trace shows it."""
-        found = await self._component.epoch(
-            request.match_info["agent_id"], int(request.match_info["epoch"])
-        )
-        return self._json(found)

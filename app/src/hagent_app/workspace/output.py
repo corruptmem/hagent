@@ -285,23 +285,6 @@ async def write_output(
     return {**summary, "written": True, "workspace_used_bytes": result["used_bytes"]}
 
 
-def redacted(env: ToolEnv, data: Any) -> Any:
-    """A copy of agent records for a file, with each secret replaced.
-
-    Full turns and invocation exports skip the clipping of the normal
-    view, so they pass the same redaction as the management API: action
-    IDs and approval tags always, and the link secret and the API keys
-    through the ``manage`` reader when the app runs it.
-    """
-    # The scheduler package imports the tools package.
-    from hagent_app.scheduler.redact import redact  # noqa: PLC0415 - import cycle
-
-    data = redact(data)
-    if env.manage is not None:
-        data = env.manage.redact(data)
-    return data
-
-
 def epoch_iso(value: Any) -> Any:
     """An epoch time in seconds or milliseconds as ISO 8601 UTC text."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):

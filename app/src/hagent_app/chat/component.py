@@ -7,10 +7,8 @@ Terms:
   conversation ID ``chat``. The router runs the messages of an agent one at
   a time in one chat queue, outside the concurrency mode of the agent
   (design section 9.6).
-A chat turn is a real turn: the same tools, scopes, budget,
-history and knowledge stores as an Assist conversation. Rules do not answer
-it. The component also starts a review on request, and a new history epoch
-(manual compaction, design section 13.1).
+A chat message goes to the harness of the agent: the conversation of a
+code agent, or the inbox of a machine agent.
 """
 
 from __future__ import annotations
@@ -26,18 +24,14 @@ from hagent_app.agents import Agent, AgentReader
 from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
 from hagent_app.chat.model_choice import Choice, ModelChoiceCheck
-from hagent_app.common.errors import TurnsUnavailableError
-from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
-from hagent_app.providers.errors import BudgetExceededError
-from hagent_app.providers.meter import BudgetWait, OperatorTurn, current_operator
+from hagent_app.providers.meter import BudgetWait
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import AGENT_OFF, InvocationRequest
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
-    from hagent_app.pipeline.turns import TurnsComponent
     from hagent_app.router import RouterComponent
     from hagent_app.storage import Database
 
@@ -94,12 +88,10 @@ class ChatComponent:
     def __init__(
         self,
         router: RouterComponent,
-        turns: TurnsComponent,
         *,
         secrets: Callable[[], Iterable[str]] | None = None,
     ) -> None:
         self._router = router
-        self._turns = turns
         self._secrets = secrets
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
@@ -329,75 +321,6 @@ class ChatComponent:
         if operator not in cache:
             cache[operator] = await self.budget_wait(agent_id, operator)
         return cache[operator]
-
-    async def review(self, agent_id: str) -> str:
-        """Submit a review invocation now. Return the invocation ID.
-
-        The review waits as a follow-up: it never cancels running work, and
-        a busy agent never refuses it (design section 13.1). While a manual
-        review is queued or running, a new request returns its ID.
-        """
-        await self.enabled_agent(agent_id)
-        # The data is the same for each request. The router keeps one
-        # queued or running copy, so repeated clicks queue one review.
-        follow_up = FollowUp(
-            SYSTEM_SOURCE,
-            {"review": {"reason": "manual"}},
-            {"review": "manual", "chat": True},
-        )
-        handle = await self._submit(
-            lambda: self._router.submit_follow_up(agent_id, follow_up)
-        )
-        await self._raise_refusal(handle)
-        return str(handle.invocation_id)
-
-    async def compact(self, agent_id: str) -> dict[str, Any]:
-        """Start a new history epoch now (manual compaction).
-
-        The summary model compacts the current epoch. A person starts it, so
-        it is an operator turn (TASK-142): its provider call counts toward
-        the spend of the agent, but a spent daily budget of the agent does
-        not refuse it. A spent installation budget refuses it.
-        """
-        agent = await self.enabled_agent(agent_id)
-        token = current_operator.set(OperatorTurn(agent.id))
-        try:
-            change = await self._turns.start_epoch(agent)
-        except TurnsUnavailableError as err:
-            raise ApiError(503, "not_ready", str(err)) from err
-        except BudgetExceededError as err:
-            raise ApiError(
-                409, "budget_exceeded", f"the budget blocks the compaction: {err}"
-            ) from err
-        except Exception as err:
-            _LOG.exception("manual compaction of %s failed", agent_id)
-            raise ApiError(
-                502,
-                "compaction_failed",
-                f"the summary model failed: {type(err).__name__}: {err}",
-            ) from err
-        finally:
-            current_operator.reset(token)
-        return {
-            "epoch": change.epoch,
-            "previous_epoch": change.previous_epoch,
-            "reasons": list(change.reasons),
-            "summary": change.summary,
-            "model": change.summary_model,
-            "summary_error": change.summary_error,
-            "review_queued": bool(change.follow_ups),
-        }
-
-    async def epoch(self, agent_id: str, epoch: int) -> dict[str, Any]:
-        """One epoch of the agent, with the invocation of its trace."""
-        await self.agent(agent_id)
-        try:
-            found = await self._turns.history.epoch_trace(agent_id, epoch)
-        except RuntimeError as err:
-            raise ApiError(503, "not_ready", str(err)) from err
-        if found is None:
-            raise ApiError(404, "epoch_not_found", "no epoch with this number")
-        return found
 
     async def _submit(self, call: Callable[[], Any]) -> Any:
         try:

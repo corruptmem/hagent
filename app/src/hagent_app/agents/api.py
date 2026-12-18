@@ -28,7 +28,6 @@ from hagent_app.harness.descriptor import (
     HARNESS_FIELDS,
     HarnessDescriptor,
 )
-from hagent_app.harness.kinds import DEFAULT_KIND
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.skills_library import library_skills
 
@@ -79,7 +78,6 @@ def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str
             else None
         ),
         "definition": agent.definition.to_data(),
-        "pipeline_version": agent.pipeline_version,
         "parent_agent_id": agent.parent_agent_id,
         "prompts": effective_prompts(agent.definition, settings),
         # TASK-82.2: the runtime settings of agent.toml, for an agent with
@@ -259,13 +257,12 @@ class AgentsApi:
 
     def new_agent_defaults(self, kind: str | None = None) -> dict[str, Any]:
         """The definition data of a new agent of ``kind`` (no kind: the
-        kind of a definition with no kind): the defaults and the default
-        agent budget of the settings of its harness. ``manage.create_agent``
-        merges its patch over it (task-31.2)."""
-        data = default_definition_data()
+        default harness): the defaults and the default agent budget of the
+        settings of its harness."""
+        data = default_definition_data(kind)
         if self._default_budget is not None:
             with contextlib.suppress(RuntimeError):
-                data["budget"]["daily_usd"] = self._default_budget(kind or DEFAULT_KIND)
+                data["budget"]["daily_usd"] = self._default_budget(data["kind"])
         return data
 
     @staticmethod
@@ -280,8 +277,8 @@ class AgentsApi:
 
     async def defaults(self, request: web.Request) -> web.Response:
         """GET /api/agents/defaults?kind=K: a definition with every default
-        value, for a new agent of the kind ``K`` (no kind: the kind of a
-        definition with no kind).
+        value, for a new agent of the kind ``K`` (no kind: the default
+        harness).
 
         ``budget.daily_usd`` is the current default agent budget of the
         settings of the harness. If the settings are not loaded, it stays
@@ -291,7 +288,7 @@ class AgentsApi:
         The definition fields stay ``null``, so that the agent follows later
         changes of the settings.
         """
-        kind = request.query.get("kind") or DEFAULT_KIND
+        kind = request.query.get("kind") or DESCRIPTORS.default_kind() or ""
         if kind not in DESCRIPTORS:
             raise ApiError(400, "invalid_query", f"no harness has the kind {kind!r}")
         return json_response(

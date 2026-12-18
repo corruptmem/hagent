@@ -1,40 +1,32 @@
-"""The retention of the pipeline rows (TASK-219).
+"""The retention of the rows of deleted agents and of the machine inbox
+(TASK-219; moved from ``pipeline/retention.py`` in TASK-255.3).
 
-A pipeline turn holds its model messages and its tool results: about 1 MB
-for a turn with many tool calls. Before TASK-219 no rule deleted these rows.
-The turns of deleted agents filled most of a 12 GB database. The background
-prune of this module deletes them in small batches, as the code retention
-does for code agents (``code/retention.py``, design-code-first 10.2).
+The background prune of this module deletes rows in small batches, as the
+code retention does for code agents (``code/retention.py``,
+design-code-first 10.2). TASK-255.3 removed the parts of the pipeline
+harness: the turns, the history and the rule records, and the setting
+``pipeline_retention``. A migration dropped those tables.
 
 Terms:
 
 - **Live agent**: an agent row with no ``deleted_at``.
-- **Pipeline rows**: the rows of the turn runtime and its records: the
-  tables in "Deleted agent" below.
 - **Prune state**: the table ``pipeline_prune``, one row for each deleted
-  agent. ``records_next`` is the next rowid of ``invocation_records`` that
-  the prune reads. ``done_at`` is set when the prune found no pipeline row
-  of the agent; the prune then skips the agent.
+  agent. The table keeps its old name. ``records_next`` is the next rowid
+  of ``invocation_records`` that the prune reads. ``done_at`` is set when
+  the prune of the agent ended; the prune then skips the agent.
 
 **Deleted agent.** The prune deletes every row of a deleted agent in:
 
-- ``turn_tool_calls``, ``turn_compactions`` and ``turns``;
-- ``history_entries``, then ``history_epochs``;
 - ``search_passages`` of the collections ``history`` and ``conversation``
   (the search index of its history; the delete triggers clear the
   full-text index);
 - ``invocation_records`` (no index on ``agent_id``: the prune reads the
   table in rowid windows, one pass for all deleted agents of a prune);
-- ``rule_backtest_cases``, then ``rule_backtests``;
-- ``rule_trials``;
-- ``output_writes`` (before TASK-219 the delete of the agent removed them
-  in one statement).
-- ``machine_inbox``, ``machine_inbox_drops``, ``machine_messages``,
-  ``machine_options``, ``machine_requests`` and ``machine_wake_marks``: the
-  inbox, the messages, the harness requests and the mark of the definition
-  wake of a machine agent (TASK-210.16, TASK-210.17, TASK-210.34).
-  The pin store keeps the text of a message (``code_chat_posts``): the code
-  retention deletes it.
+- ``output_writes``;
+- the machine tables (``MACHINE_TABLES``): the inbox, the messages, the
+  harness requests and the other records of a machine agent (TASK-210.16,
+  TASK-210.17, TASK-210.34). The pin store keeps the text of a message
+  (``code_chat_posts``): the code retention deletes it.
 - the tables of ``TRACE_TABLES``: the spans of a machine agent and their
   message store (TASK-210.18). ``machine/traces.py`` deletes the old spans
   of a live agent.
@@ -50,24 +42,10 @@ These rows of a deleted agent stay:
   deletes only the permitted reads of code agents.
 - ``scheduler_runs`` and ``scheduler_events``: the scheduler deletes them
   after its own retention (``scheduler.retention_days``).
-- ``rules``, ``rule_versions``, ``rule_stats``, ``pipeline_versions`` and
-  ``pipeline_rollbacks``: small rows, one for each change.
 - ``knowledge_stores`` and their items: the person chose at the delete to
   keep or delete the private store. The prune of ``knowledge/prune.py``
   removes a deleted store (TASK-221).
-- ``search_embeddings``: the vectors are keyed by the hash of a text, and
-  other passages can share them.
 - the ``code_*`` tables: the code retention deletes them.
-
-**Live agent.** The setting ``pipeline_retention`` (a harness setting of
-the pipeline harness) has two fields. A turn of a live agent goes, with its
-tool calls and compactions, when it started more than ``turn_days`` ago, or
-when it is past the newest ``turns_per_agent`` turns of its agent. The
-rule never deletes:
-
-- a running turn;
-- the newest turn of the agent;
-- by the cap, a turn of the last ``CAP_FLOOR_DAYS`` days.
 
 **Machine inbox (TASK-210.16).** An inbox item that ended (``acked``,
 ``expired`` or ``failed``) goes ``INBOX_DAYS`` after its end. An operator
@@ -77,13 +55,6 @@ not this rule. A drop count goes after 24 hours. The machine fields of a
 message whose post the code retention deleted go too. A harness request
 goes with the post of its card (TASK-210.17). The pin of an open request
 keeps the post, and a request expires after 7 days.
-
-The history entries and the epochs of a live agent stay: they are the
-memory of the agent, and they are small. An entry can name a pruned turn.
-``memory.read_turn`` then answers ``turn_pruned``. The invocation row
-stays, so the Report keeps the run with its path and cost. A backtest of a
-run whose turn is gone reads its context live, as for a run without a
-record.
 
 **No block.** The database has one worker thread (``storage/database.py``).
 Each batch is one short write transaction. The batch size adapts: it gets
@@ -115,7 +86,6 @@ from hagent_app.common.pace import (
     ROW_BATCH,
     Pace,
 )
-from hagent_app.settings.model import DEFAULT_PIPELINE_RETENTION
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -125,11 +95,6 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The turns of the first batch, and the bounds of the adaptive size. One
-# turn can hold about 1 MB.
-TURN_BATCH = 8
-MIN_TURN_BATCH = 1
-MAX_TURN_BATCH = 64
 # The machine inbox (TASK-210.16): ended items stay this many days.
 INBOX_DAYS = 30
 # The machine tables of an agent, deleted with the agent.
@@ -169,34 +134,8 @@ MAX_WINDOW_ROWS = 4000
 FIRST_DELAY_SECONDS = 300.0
 CYCLE_SECONDS = 3600.0
 DELETE_DELAY_SECONDS = 5.0
-# The cap never deletes a turn newer than this: the Report and the run
-# traces of the last day stay whole.
-CAP_FLOOR_DAYS = 1
-# A time after each real row time: the cutoff of a deleted agent.
-_ALL = "9999"
 # The collections of the search index that hold the history of an agent.
 _HISTORY_COLLECTIONS = ("history", "conversation")
-
-
-@dataclass(frozen=True, slots=True)
-class Policy:
-    """The limits of the prune: the fields of the ``pipeline_retention``
-    setting."""
-
-    turn_days: int
-    turns_per_agent: int
-
-    @classmethod
-    def from_values(cls, values: Mapping[str, Any]) -> Policy:
-        """The policy of the setting values. A missing value takes its
-        default."""
-        merged = dict(DEFAULT_PIPELINE_RETENTION)
-        for name, value in values.items():
-            if name in merged and isinstance(value, int) and value > 0:
-                merged[name] = value
-        return cls(
-            turn_days=merged["turn_days"], turns_per_agent=merged["turns_per_agent"]
-        )
 
 
 @dataclass(slots=True)
@@ -220,98 +159,11 @@ class PruneReport:
         return sum(self.deleted.values())
 
 
-# ------------------------------------------------------------ the turns
+# ------------------------------------------------------- deleted agents
 
 
 def _ids(rows: list[str] | list[int]) -> str:
     return json.dumps(rows)
-
-
-def newest_turn(conn: sqlite3.Connection, agent_id: str) -> str:
-    """The ID of the newest turn of the agent, or an empty text."""
-    row = conn.execute(
-        "SELECT id FROM turns WHERE agent_id = ? ORDER BY started_at DESC, rowid DESC"
-        " LIMIT 1",
-        (agent_id,),
-    ).fetchone()
-    return "" if row is None else str(row[0])
-
-
-def cap_time(conn: sqlite3.Connection, agent_id: str, keep: int, floor: str) -> str:
-    """The time at or before which the cap deletes the turns of an agent:
-    the start of the newest turn past the newest ``keep``, but never after
-    ``floor``. An empty text when the cap deletes no turn."""
-    row = conn.execute(
-        "SELECT started_at FROM turns WHERE agent_id = ? ORDER BY started_at DESC"
-        " LIMIT 1 OFFSET ?",
-        (agent_id, keep),
-    ).fetchone()
-    if row is None:
-        return ""
-    return min(str(row[0]), floor)
-
-
-# The bound ``started_at <= ?`` (the later of the two times) gives SQLite a
-# range on the index ``turns_agent_started``. With only the ``OR`` it reads
-# every turn of the agent, also in the hourly prune that finds no turn.
-TURN_BATCH_SQL = (
-    "SELECT id FROM turns WHERE agent_id = ? AND started_at <= ?"
-    " AND (started_at < ? OR started_at <= ?)"
-    " AND status != 'running' AND id != ?"
-    " ORDER BY started_at LIMIT ?"
-)
-
-
-def prune_turn_batch(  # noqa: PLR0913 - one value for each bound
-    conn: sqlite3.Connection,
-    agent_id: str,
-    *,
-    before: str,
-    through: str,
-    keep: str,
-    limit: int,
-) -> dict[str, int]:
-    """Delete the next ``limit`` turns of an agent that started before
-    ``before`` or at ``through`` or earlier, with their tool calls and
-    compactions. A running turn and the turn ``keep`` stay. Return the
-    deleted rows of each table.
-
-    The tool calls and the compactions go first, in their own statements:
-    the foreign keys would delete them with the turns too, but the counts
-    then do not show them."""
-    with transaction(conn):
-        ids = [
-            str(r[0])
-            for r in conn.execute(
-                TURN_BATCH_SQL,
-                (agent_id, max(before, through), before, through, keep, limit),
-            )
-        ]
-        if not ids:
-            return {}
-        doomed = _ids(ids)
-        calls = conn.execute(
-            "DELETE FROM turn_tool_calls WHERE turn_id IN"
-            " (SELECT value FROM json_each(?))",
-            (doomed,),
-        ).rowcount
-        compactions = conn.execute(
-            "DELETE FROM turn_compactions WHERE turn_id IN"
-            " (SELECT value FROM json_each(?))",
-            (doomed,),
-        ).rowcount
-        turns = conn.execute(
-            "DELETE FROM turns WHERE id IN (SELECT value FROM json_each(?))",
-            (doomed,),
-        ).rowcount
-    return {
-        "turns": turns,
-        "turn_tool_calls": calls,
-        "turn_compactions": compactions,
-    }
-
-
-# ------------------------------------------------------- deleted agents
 
 
 def deleted_agents(conn: sqlite3.Connection) -> list[str]:
@@ -346,29 +198,6 @@ def _delete_rowids(
         f"DELETE FROM {table} WHERE rowid IN (SELECT value FROM json_each(?))",  # noqa: S608 - fixed names
         (_ids(rowids),),
     ).rowcount
-
-
-def prune_history_batch(
-    conn: sqlite3.Connection, agent_id: str, *, limit: int
-) -> dict[str, int]:
-    """Delete the next ``limit`` history entries of a deleted agent. When
-    none is left, delete its epochs (the entries name them)."""
-    with transaction(conn):
-        entries = _delete_rowids(
-            conn,
-            "history_entries",
-            "SELECT rowid FROM history_entries WHERE agent_id = ? LIMIT ?",
-            (agent_id, limit),
-        )
-        if entries:
-            return {"history_entries": entries}
-        epochs = _delete_rowids(
-            conn,
-            "history_epochs",
-            "SELECT rowid FROM history_epochs WHERE agent_id = ? LIMIT ?",
-            (agent_id, limit),
-        )
-    return {"history_epochs": epochs}
 
 
 def prune_passage_batch(
@@ -426,47 +255,18 @@ def prune_record_window(
     return {"invocation_records": count, "more": int(len(rows) == limit)}
 
 
-def prune_rule_batch(
+def prune_output_batch(
     conn: sqlite3.Connection, agent_id: str, *, limit: int
 ) -> dict[str, int]:
-    """Delete the next ``limit`` rows of the backtest cases, the trials and
-    the output writes of a deleted agent. When no case is left, delete its
-    backtests (the cases name them)."""
+    """Delete the next ``limit`` output writes of a deleted agent."""
     with transaction(conn):
-        cases = _delete_rowids(
-            conn,
-            "rule_backtest_cases",
-            "SELECT rowid FROM rule_backtest_cases WHERE backtest_id IN"
-            " (SELECT id FROM rule_backtests WHERE agent_id = ?) LIMIT ?",
-            (agent_id, limit),
-        )
-        backtests = 0
-        if not cases:
-            backtests = _delete_rowids(
-                conn,
-                "rule_backtests",
-                "SELECT rowid FROM rule_backtests WHERE agent_id = ? LIMIT ?",
-                (agent_id, limit),
-            )
-        trials = _delete_rowids(
-            conn,
-            "rule_trials",
-            "SELECT rowid FROM rule_trials WHERE rule_id IN"
-            " (SELECT id FROM rules WHERE agent_id = ?) AND agent_id = ? LIMIT ?",
-            (agent_id, agent_id, limit),
-        )
         writes = _delete_rowids(
             conn,
             "output_writes",
             "SELECT rowid FROM output_writes WHERE agent_id = ? LIMIT ?",
             (agent_id, limit),
         )
-    return {
-        "rule_backtest_cases": cases,
-        "rule_backtests": backtests,
-        "rule_trials": trials,
-        "output_writes": writes,
-    }
+    return {"output_writes": writes}
 
 
 def prune_machine_batch(
@@ -561,20 +361,11 @@ def prune_machine_ended_batch(
 
 
 def mark_done(conn: sqlite3.Connection, agent_id: str, now: str) -> None:
-    """Record that the prune found no pipeline row of a deleted agent."""
+    """Record that the prune of a deleted agent ended."""
     with transaction(conn):
         conn.execute(
             "UPDATE pipeline_prune SET done_at = ? WHERE agent_id = ?", (now, agent_id)
         )
-
-
-def _live_agents(conn: sqlite3.Connection) -> list[str]:
-    return [
-        str(r[0])
-        for r in conn.execute(
-            "SELECT id FROM agents WHERE deleted_at IS NULL ORDER BY id"
-        )
-    ]
 
 
 # ------------------------------------------------------------ the run
@@ -587,7 +378,6 @@ class _Run:
         self.db = db
         self.pause = pause
         self.report = PruneReport()
-        self.turn_pace = Pace(TURN_BATCH, MIN_TURN_BATCH, MAX_TURN_BATCH)
         self.row_pace = Pace(ROW_BATCH, MIN_ROW_BATCH, MAX_ROW_BATCH)
         # The window counts the rows that it reads, not the rows that it
         # deletes: its own pace.
@@ -629,69 +419,23 @@ class _Run:
             pass
 
     async def deleted_agent(self, agent_id: str, now: datetime) -> None:
-        """Delete every pipeline row of a deleted agent but its invocation
-        records (``records``, which runs first)."""
-        found = await self.until_empty(
-            partial(
-                prune_turn_batch, agent_id=agent_id, before=_ALL, through="", keep=""
-            ),
-            self.turn_pace,
-        )
-        found += await self.until_empty(
-            partial(prune_history_batch, agent_id=agent_id), self.row_pace
-        )
-        found += await self.until_empty(
+        """Delete every row of a deleted agent but its invocation records
+        (``records``, which runs first), then mark the agent done."""
+        await self.until_empty(
             partial(prune_passage_batch, agent_id=agent_id), self.row_pace
         )
-        found += await self.until_empty(
-            partial(prune_rule_batch, agent_id=agent_id), self.row_pace
-        )
-        found += await self.until_empty(
-            partial(prune_machine_batch, agent_id=agent_id), self.row_pace
-        )
-        # A running turn stays until it ends: the next prune takes it.
-        left = await self.db.run(
-            lambda c: c.execute(
-                "SELECT 1 FROM turns WHERE agent_id = ? LIMIT 1", (agent_id,)
-            ).fetchone()
-        )
-        if left is None:
-            await self.db.run(
-                partial(mark_done, agent_id=agent_id, now=now.isoformat())
-            )
-            self.report.done_agents.append(agent_id)
-        elif found:
-            _LOG.info(
-                "pipeline retention: agent %s keeps a running turn or run", agent_id
-            )
-
-    async def live_agent(self, agent_id: str, policy: Policy, now: datetime) -> None:
-        """Delete the turns of a live agent past the age or the cap."""
-        before = (now - timedelta(days=policy.turn_days)).isoformat()
-        floor = (now - timedelta(days=CAP_FLOOR_DAYS)).isoformat()
-        keep = await self.db.run(partial(newest_turn, agent_id=agent_id))
-        if not keep:
-            return
-        through = await self.db.run(
-            partial(
-                cap_time, agent_id=agent_id, keep=policy.turns_per_agent, floor=floor
-            )
+        await self.until_empty(
+            partial(prune_output_batch, agent_id=agent_id), self.row_pace
         )
         await self.until_empty(
-            partial(
-                prune_turn_batch,
-                agent_id=agent_id,
-                before=before,
-                through=through,
-                keep=keep,
-            ),
-            self.turn_pace,
+            partial(prune_machine_batch, agent_id=agent_id), self.row_pace
         )
+        await self.db.run(partial(mark_done, agent_id=agent_id, now=now.isoformat()))
+        self.report.done_agents.append(agent_id)
 
 
 async def prune(
     db: Database,
-    policy: Policy,
     now: datetime,
     *,
     pause: float = PAUSE_SECONDS,
@@ -717,26 +461,20 @@ async def prune(
         ),
         run.row_pace,
     )
-    for agent_id in await db.run(_live_agents):
-        await run.live_agent(agent_id, policy, now)
     run.report.total_ms = (time.perf_counter() - started) * 1000
     return run.report
 
 
-class PipelineRetentionComponent:
-    """The background prune of the pipeline rows.
-
-    ``policy`` returns the values of the ``pipeline_retention`` setting. The
-    component reads it at each prune, so a change applies at the next one.
-    The delete of an agent (an ``agents`` event ``deleted``) starts a prune
-    after ``DELETE_DELAY_SECONDS``.
+class AgentRetentionComponent:
+    """The background prune of the rows of deleted agents and of the
+    machine inbox. The delete of an agent (an ``agents`` event
+    ``deleted``) starts a prune after ``DELETE_DELAY_SECONDS``.
     """
 
-    name = "pipeline_retention"
+    name = "agent_retention"
 
-    def __init__(  # noqa: PLR0913 - the timing of the loop is for the tests
+    def __init__(
         self,
-        policy: Callable[[], Mapping[str, Any]],
         *,
         events: ChangeEvents | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -744,7 +482,6 @@ class PipelineRetentionComponent:
         cycle: float = CYCLE_SECONDS,
         delete_delay: float = DELETE_DELAY_SECONDS,
     ) -> None:
-        self._policy = policy
         self._events = events
         self._clock = clock
         self._first_delay = first_delay
@@ -760,7 +497,7 @@ class PipelineRetentionComponent:
         self._wake = asyncio.Event()
         if self._events is not None:
             self._unsubscribe = self._events.subscribe(self._on_change)
-        self._task = asyncio.create_task(self._loop(), name="pipeline-retention")
+        self._task = asyncio.create_task(self._loop(), name="agent-retention")
 
     async def stop(self) -> None:
         if self._unsubscribe is not None:
@@ -779,12 +516,10 @@ class PipelineRetentionComponent:
     async def run_once(self) -> PruneReport:
         """Run one prune now."""
         assert self._db is not None  # noqa: S101 - after start
-        report = await prune(
-            self._db, Policy.from_values(self._policy()), self._clock()
-        )
+        report = await prune(self._db, self._clock())
         if report.total:
             _LOG.info(
-                "pipeline retention: deleted %s in %d batches (longest %.1f ms)",
+                "agent retention: deleted %s in %d batches (longest %.1f ms)",
                 report.deleted,
                 report.batches,
                 report.max_batch_ms,
@@ -806,5 +541,5 @@ class PipelineRetentionComponent:
             try:
                 await self.run_once()
             except Exception:
-                _LOG.exception("pipeline retention: the prune failed")
+                _LOG.exception("agent retention: the prune failed")
             await self._sleep(self._cycle)

@@ -24,26 +24,16 @@ from hagent_app.agents.models import Agent
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.ha import HAClient, State
-    from hagent_app.sandbox.service import EffectiveLimits, Sandbox
-    from hagent_app.tools.manage import ManageReader
-    from hagent_app.tools.manage_change import ManageWriter
     from hagent_app.tools.registry import HARegistry
     from hagent_app.tools.shadow_overlay import OverlaySource
     from hagent_app.tools.stores import (
-        AgentStateStore,
         EntitySearch,
-        ForkAccess,
-        HistoryStore,
         KnowledgeStores,
         ModelCaller,
         OutputAccess,
         PeerAccess,
         PinAccess,
-        PipelineStore,
-        RuleChecks,
         ShadowRecorder,
-        SkillAccess,
-        SubAgentAccess,
     )
     from hagent_app.workspace.files import AgentWorkspace
 
@@ -159,47 +149,20 @@ class WorkspaceSource(Protocol):
         ...
 
 
-class SandboxSource(Protocol):
-    """Gives the code sandbox and the limits of a run (design section 19.1)."""
-
-    def service(self) -> Sandbox:
-        """The running sandbox service. Raise ``ToolUnavailableError``."""
-        ...
-
-    def limits_for(self, definition: AgentDefinition) -> EffectiveLimits:
-        """The limits of a run for this definition."""
-        ...
-
-
 @dataclass(frozen=True, slots=True)
 class ToolEnv:
     """The services that tools can use.
 
-    ``manage`` is the read-only view of the management data for the
-    ``manage`` read tools (task-31.1). ``manage_writer`` is the write path
-    of the ``manage`` change tools (task-31.2). It is the only handle in
-    the tool services that is meant to change agent definitions, the rules
-    of any agent, stores and settings. Each tool gets the same env. The
-    gate is this: only the change tools in ``tools/manage_change.py`` use
-    ``manage_writer`` (a test checks the source), and the executor refuses
-    each of them with ``tool_off`` when the definition does not turn on the
-    ``manage`` group. ``workspaces`` gives the analysis workspace of the
-    invocation agent (design section 13.5). ``sandbox`` runs code for the
-    ``sandbox`` tool group (design section 19.1). ``skills`` is the skill
-    library (design section 13.7): the ``skill`` tools and the fallback
-    skills of the prompt read it. ``models`` sends the model calls of the
-    ``self.ask_model`` and ``self.decide`` tools (ADR 2026-11-22).
-    ``sub_agents`` serves the sub-agent tools (task-51.5): the second
-    deliberate path to a definition writer. Only
-    ``tools/sub_agent_tools.py`` uses it (a test checks the source), and it
-    acts only on the sub-agents of the invocation agent, inside the bounds
-    of its core. ``peers`` serves the peer tools (task-55): only
-    ``tools/peer_tools.py`` uses it (a test checks the source), and it sends
-    only the messages that both cores allow. ``forks`` starts the forks
-    of the ``self.fork`` tool (task-58), always for the invocation agent.
-    ``outputs`` stores the values of ``output.set`` (task-64), always for
-    the invocation agent. ``shadow`` stores the would-be writes of code
-    agents in shadow mode (task-66.7). ``shadow_overlay`` gives the read
+    Each tool gets the same env. No handle in it changes an agent
+    definition. ``workspaces`` gives the analysis workspace of the
+    invocation agent (design section 13.5); TASK-255.3 removed the app
+    part that set it. ``models`` sends the model calls of the ``llm``
+    tools (ADR 2026-11-22). ``peers`` serves the peer tools (task-55):
+    only ``tools/peer_tools.py`` uses it (a test checks the source), and it
+    sends only the messages that both cores allow. ``outputs`` stores the
+    values of ``output.set`` (task-64), always for the invocation agent.
+    ``shadow`` stores the would-be writes of code agents in shadow mode
+    (task-66.7). ``shadow_overlay`` gives the read
     tools of a shadow agent its own would-be writes (TASK-79,
     ``tools/shadow_overlay.py``). It is not ``shadow``: a conversation copy
     of the executor replaces ``shadow`` and keeps the overlay.
@@ -209,23 +172,13 @@ class ToolEnv:
     states: StateView
     registry: HARegistry
     knowledge: KnowledgeStores | None = None
-    history: HistoryStore | None = None
-    agent_state: AgentStateStore | None = None
-    pipeline: PipelineStore | None = None
     entities: EntitySearch | None = None
     calls: ServiceCallObserver | None = None
-    manage: ManageReader | None = None
-    manage_writer: ManageWriter | None = None
     workspaces: WorkspaceSource | None = None
-    sandbox: SandboxSource | None = None
-    skills: SkillAccess | None = None
     models: ModelCaller | None = None
-    sub_agents: SubAgentAccess | None = None
     peers: PeerAccess | None = None
     # The pins of chat messages of code agents (TASK-158).
     pins: PinAccess | None = None
-    forks: ForkAccess | None = None
-    rule_checks: RuleChecks | None = None
     outputs: OutputAccess | None = None
     shadow: ShadowRecorder | None = None
     shadow_overlay: OverlaySource | None = None

@@ -170,11 +170,9 @@ def list_invocations(
         pattern = "%" + _escape_like(filters.query) + "%"
         where.append(
             "(i.request LIKE ? ESCAPE '\\' OR i.result LIKE ? ESCAPE '\\'"
-            " OR i.error LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM turns t"
-            " WHERE t.invocation_id = i.id AND (t.input LIKE ? ESCAPE '\\'"
-            " OR t.result LIKE ? ESCAPE '\\')))"
+            " OR i.error LIKE ? ESCAPE '\\')"
         )
-        args += [pattern] * 5
+        args += [pattern] * 3
     columns = ", ".join(f"i.{c.strip()}" for c in _LIST_COLUMNS.split(","))
     if filters.heads:
         columns += _HEADS
@@ -296,70 +294,6 @@ def provider_call(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _turn(
-    conn: sqlite3.Connection, row: sqlite3.Row, audit: dict[int, dict[str, Any]]
-) -> dict[str, Any]:
-    calls = []
-    for c in conn.execute(
-        "SELECT * FROM turn_tool_calls WHERE turn_id = ? ORDER BY seq", (row["id"],)
-    ):
-        entry = audit.get(c["audit_id"]) if c["audit_id"] is not None else None
-        # The executor writes an audit row for each denial and each write.
-        # A call without a row passed the scope check.
-        calls.append(
-            {
-                "seq": c["seq"],
-                "created_at": c["created_at"],
-                "tool": c["tool"],
-                "tool_call_id": c["tool_call_id"],
-                "arguments": redact(load_json(c["arguments"])),
-                "ok": bool(c["ok"]),
-                "error_code": c["error_code"],
-                "result": redact(load_json(c["result"])),
-                "result_chars": c["result_chars"],
-                "cut": bool(c["cut"]),
-                "scope_decision": entry["decision"] if entry else "allowed",
-                "audit": entry,
-            }
-        )
-    compactions = [
-        {
-            "id": c["id"],
-            "created_at": c["created_at"],
-            "kind": c["kind"],
-            "detail": redact(load_json(c["detail"])),
-            "summary": c["summary"],
-        }
-        for c in conn.execute(
-            "SELECT * FROM turn_compactions WHERE turn_id = ? ORDER BY id",
-            (row["id"],),
-        )
-    ]
-    return {
-        "id": row["id"],
-        "agent_version": row["agent_version"],
-        "source": row["source"],
-        "source_key": row["source_key"],
-        "dry_run": bool(row["dry_run"]),
-        "started_at": row["started_at"],
-        "finished_at": row["finished_at"],
-        "status": row["status"],
-        "stop_reason": row["stop_reason"],
-        "error": row["error"],
-        "input": redact(load_json(row["input"])),
-        "prompt": redact(row["prompt"]),
-        "result": redact(load_json(row["result"])),
-        "messages": redact(load_json(row["messages"])),
-        "usage": {
-            "requests": row["requests"],
-            "tool_calls": row["tool_calls"],
-            **{k: row[k] for k in TOKENS},
-        },
-        "tool_calls": calls,
-        "compactions": compactions,
-    }
-
-
 def invocation_trace(
     conn: sqlite3.Connection,
     invocation_id: str,
@@ -391,14 +325,9 @@ def invocation_trace(
             (invocation_id,),
         )
     ]
-    audit = {a["id"]: a for a in audit_rows}
-    turns = [
-        _turn(conn, r, audit)
-        for r in conn.execute(
-            "SELECT * FROM turns WHERE invocation_id = ? ORDER BY started_at, rowid",
-            (invocation_id,),
-        )
-    ]
+    # The pipeline turns went with the pipeline harness (TASK-255.3). The
+    # harness views give the turns of the other harnesses.
+    turns: list[dict[str, Any]] = []
     calls = [
         provider_call(r)
         for r in conn.execute(
@@ -412,23 +341,6 @@ def invocation_trace(
         view.annotate(conn, [invocation])
     for view in views:
         turns += view.turns(conn, row, invocation, calls, audit_rows)
-    trials = [
-        {
-            "id": r["id"],
-            "rule_id": r["rule_id"],
-            "version": r["version"],
-            "turn_id": r["turn_id"],
-            "status": r["status"],
-            "rule_result": redact(load_json(r["rule_result"])),
-            "agent_result": redact(load_json(r["agent_result"])),
-            "detail": r["detail"],
-            "cost_usd": usd(r["cost_pusd"]),
-        }
-        for r in conn.execute(
-            "SELECT * FROM rule_trials WHERE invocation_id = ? ORDER BY created_at",
-            (invocation_id,),
-        )
-    ]
     # The invocations that merged into this one (task-57): the count and
     # the first ones.
     coalesced = {
@@ -454,7 +366,9 @@ def invocation_trace(
         "turns": turns,
         "audit": audit_rows,
         "provider_calls": calls,
-        "trials": trials,
+        # The rule trials went with the pipeline (TASK-255.3). The key
+        # stays for the UI.
+        "trials": [],
         "cost": trace_cost(calls),
     }
 

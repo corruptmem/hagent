@@ -40,9 +40,8 @@ from hagent_app.agents.models import (
     VersionConflictError,
     VersionNotFoundError,
 )
-from hagent_app.agents.pipeline import EMPTY_PIPELINE, PipelineConfig
 from hagent_app.agents.runtime import RUNTIME_KEY, AgentRuntime
-from hagent_app.harness.descriptor import Feature, has
+from hagent_app.harness.descriptor import DESCRIPTORS, Feature, has
 from hagent_app.json_schema import SchemaRefusedError, safe_validator
 from hagent_app.storage import transaction
 
@@ -50,16 +49,22 @@ _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
        a.parent_agent_id, a.code_commit_at, a.code_commit_sha,
        v.definition, s.id AS store_id, s.name AS store_name,
-       p.version AS pipeline_version, p.config AS pipeline_config,
        d.data AS declarations
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
 LEFT JOIN knowledge_stores s ON s.owner_agent_id = a.id AND s.private = 1
-LEFT JOIN pipeline_versions p ON p.agent_id = a.id AND p.version = (
-    SELECT MAX(version) FROM pipeline_versions WHERE agent_id = a.id
-)
 LEFT JOIN code_declarations d ON d.agent_id = a.id
 """
+
+
+def _kind_filter() -> tuple[str, list[str]]:
+    """The SQL condition and its arguments that keep the agents of a
+    registered harness (TASK-255.3). A stored agent of a removed kind (the
+    pipeline) stays in the database, but no read returns it, so it cannot
+    stop the app start or the agent list. ``unsupported_agents`` lists it."""
+    kinds = list(DESCRIPTORS.kinds())
+    return f"a.kind IN ({', '.join('?' * len(kinds))})", kinds
+
 
 _VERSION_SELECT = """
 SELECT agent_id, version, definition, change, source_agent_id, source_version,
@@ -125,12 +130,6 @@ def _agent(row: sqlite3.Row) -> Agent:
         private_store=store,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
-        pipeline_version=row["pipeline_version"] or 0,
-        pipeline=(
-            EMPTY_PIPELINE
-            if row["pipeline_config"] is None
-            else PipelineConfig.from_data(json.loads(row["pipeline_config"]))
-        ),
         parent_agent_id=row["parent_agent_id"],
         code_commit_at=row["code_commit_at"],
         code_commit_sha=row["code_commit_sha"],
@@ -153,19 +152,37 @@ def _version(row: sqlite3.Row) -> AgentVersion:
 
 
 def list_agents(conn: sqlite3.Connection) -> list[Agent]:
-    """Every live agent, sorted by name."""
+    """Every live agent of a registered harness, sorted by name."""
+    kind, args = _kind_filter()
     rows = conn.execute(
-        _AGENT_SELECT + " WHERE a.deleted_at IS NULL ORDER BY a.name COLLATE NOCASE"
+        _AGENT_SELECT + f" WHERE a.deleted_at IS NULL AND {kind}"
+        " ORDER BY a.name COLLATE NOCASE",
+        args,
     ).fetchall()
     return [_agent(r) for r in rows]
 
 
 def find_agent(conn: sqlite3.Connection, agent_id: str) -> Agent | None:
-    """The live agent with this ID, or ``None``."""
+    """The live agent with this ID, or ``None``. An agent of a removed
+    kind reads as ``None``."""
+    kind, args = _kind_filter()
     row = conn.execute(
-        _AGENT_SELECT + " WHERE a.id = ? AND a.deleted_at IS NULL", (agent_id,)
+        _AGENT_SELECT + f" WHERE a.id = ? AND a.deleted_at IS NULL AND {kind}",
+        (agent_id, *args),
     ).fetchone()
     return _agent(row) if row is not None else None
+
+
+def unsupported_agents(conn: sqlite3.Connection) -> list[dict[str, str]]:
+    """The live agents of a kind that no harness takes (TASK-255.3), sorted
+    by name: the ID, the name and the kind of each."""
+    kind, args = _kind_filter()
+    rows = conn.execute(
+        "SELECT a.id, a.name, a.kind FROM agents a WHERE a.deleted_at IS NULL "  # noqa: S608 - fixed clauses
+        f"AND NOT {kind} ORDER BY a.name COLLATE NOCASE",
+        args,
+    ).fetchall()
+    return [{"id": r["id"], "name": r["name"], "kind": r["kind"]} for r in rows]
 
 
 def get_agent(conn: sqlite3.Connection, agent_id: str) -> Agent:
@@ -234,10 +251,11 @@ def ancestors(conn: sqlite3.Connection, agent_id: str) -> list[Agent]:
 
 def sub_agents(conn: sqlite3.Connection, parent_id: str) -> list[Agent]:
     """The live sub-agents of an agent (its children), sorted by name."""
+    kind, args = _kind_filter()
     rows = conn.execute(
-        _AGENT_SELECT + " WHERE a.parent_agent_id = ? AND a.deleted_at IS NULL"
-        " ORDER BY a.name COLLATE NOCASE",
-        (parent_id,),
+        _AGENT_SELECT + f" WHERE a.parent_agent_id = ? AND a.deleted_at IS NULL"
+        f" AND {kind} ORDER BY a.name COLLATE NOCASE",
+        (parent_id, *args),
     ).fetchall()
     return [_agent(r) for r in rows]
 

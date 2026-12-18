@@ -1,26 +1,15 @@
-"""The ``knowledge``, ``memory`` and ``self`` tool groups (design section 8).
+"""The ``knowledge`` tool group (design section 8), and the trigger specs
+that ``agent.toml`` of a code agent declares.
 
-Scope rules:
+Scope rules of ``knowledge``: the scope is the set of attached stores,
+with the access of each attachment. A read needs an attachment. A write or
+a delete needs ``read_write`` access. A search passes the attached store
+IDs only.
 
-- ``knowledge``: the scope is the set of attached stores, with the access of
-  each attachment. A read needs an attachment. A write or a delete needs
-  ``read_write`` access. A search passes the attached store IDs only.
-- ``memory``: the scope is the agent's own history. The agent ID comes from
-  the invocation, never from the arguments. Rule statistics need a rule
-  that the agent owns. ``memory.read_turn`` needs a turn that the agent
-  owns.
-- ``self``: the scope is the agent's own rules, triggers, outputs and
-  devices. A change needs an item that the agent owns. Each spec kind
-  has a strict model: unknown keys fail. An event trigger on state changes
-  must name entities in the read scope. Other event types need the
-  ``admin`` level, because events carry data about entities outside the
-  scope. No level can subscribe to ``call_service``: its data holds the
-  service data of every call, also of the notifications of the app. A time
-  trigger is a cron expression, an interval or a one-off time; the
-  scheduler store also checks the definition limits (task-15, TASK-160).
-  Rule specs have a strict model and scope checks (``pipeline/rules/checks.py``,
-  task-13).
-  The pipeline tools are in ``pipeline/tools.py`` (task-51.1, TASK-208.5).
+TASK-255.3 removed the ``memory`` and ``self`` state tools with the
+pipeline harness. The trigger specs stay: an event trigger on state
+changes must name entities in the read scope, and a time trigger is a cron
+expression, an interval or a one-off time.
 """
 
 from __future__ import annotations
@@ -28,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -43,7 +32,6 @@ from pydantic import (
 )
 
 from hagent_app.agents.definition import Cron, KnowledgeAttachment
-from hagent_app.harness.descriptor import Feature, has
 from hagent_app.outputs.spec import DeviceSpec, OutputSpec
 from hagent_app.tools.base import (
     Args,
@@ -57,23 +45,17 @@ from hagent_app.tools.base import (
 from hagent_app.tools.ha_tools import EntityIds, OutputFile, scope_of
 from hagent_app.tools.scope import ScopeDeniedError, check_read
 from hagent_app.tools.stores import (
-    AgentStateStore,
-    HistoryStore,
     KnowledgeStore,
     StateKind,
-    StoreError,
 )
-from hagent_app.workspace.files import check_path
 from hagent_app.workspace.output import (
     Encoded,
     Format,
     check_output,
     describe_text,
-    encode_document,
     encode_rows,
     output_format,
     records,
-    redacted,
     write_output,
 )
 
@@ -126,20 +108,6 @@ def knowledge_of(ctx: ToolContext, env: ToolEnv) -> KnowledgeStore:
         msg = "knowledge stores are not available yet"
         raise ToolUnavailableError(msg)
     return env.knowledge.for_kind(ctx.agent.definition.kind)
-
-
-def _history(env: ToolEnv) -> HistoryStore:
-    if env.history is None:
-        msg = "history is not available yet"
-        raise ToolUnavailableError(msg)
-    return env.history
-
-
-def _agent_state(env: ToolEnv) -> AgentStateStore:
-    if env.agent_state is None:
-        msg = "rules and triggers are not available yet"
-        raise ToolUnavailableError(msg)
-    return env.agent_state
 
 
 # --------------------------------------------------------------- knowledge
@@ -414,236 +382,7 @@ class KnowledgeDelete(Tool):
         return {"deleted": args.path}
 
 
-# ------------------------------------------------------------------ memory
-
-
-class MemorySearchArgs(Args):
-    """Arguments of ``memory.search``."""
-
-    query: Query
-    kind: Literal["turn", "tool_call", "summary", "update"] | None = None
-    source: Annotated[str, StringConstraints(max_length=200)] | None = None
-    since: Annotated[str, StringConstraints(max_length=40)] | None = None
-    until: Annotated[str, StringConstraints(max_length=40)] | None = None
-    limit: Annotated[int, Field(ge=1, le=50)] = 10
-    output_file: OutputFile = None
-
-
-class MemorySearch(Tool):
-    """Search the agent's own history and conversations, in all epochs."""
-
-    name = "memory.search"
-    group = "memory"
-    description = (
-        "Search your own history and conversations, in all epochs: turns, "
-        "tool calls, epoch summaries and update entries. Each hit gives its "
-        "kind and its turn_id (open it with memory.read_turn) or its epoch. "
-        "Set 'kind' to search one kind only. Give output_file to write the "
-        "hits to a workspace file."
-    )
-    args_model = MemorySearchArgs
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: MemorySearchArgs
-    ) -> Prepared:
-        await _output(ctx, env, args.output_file, ("csv", "json"))
-        return Prepared(args.model_dump(), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: MemorySearchArgs = prepared.payload
-        filters = args.model_dump(
-            exclude={"query", "limit", "output_file"}, exclude_none=True
-        )
-        hits = await _history(env).search(ctx.agent.id, args.query, filters, args.limit)
-        if args.output_file is None:
-            return hits
-        return await _rows_output(
-            ctx,
-            env,
-            args.output_file,
-            records(hits),
-            first=("kind", "turn_id", "epoch", "source", "at"),
-            time_keys=("at",),
-        )
-
-
-class ReadTurnArgs(Args):
-    """Arguments of ``memory.read_turn``."""
-
-    turn_id: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
-    output_file: OutputFile = None
-
-
-class MemoryReadTurn(Tool):
-    """Read one of the agent's own turns in full.
-
-    The scope is the agent's own history: ``authorize`` reads only the
-    owner of the turn, and refuses a turn of another agent (or no turn)
-    before ``run`` reads the record.
-    """
-
-    name = "memory.read_turn"
-    group = "memory"
-    description = (
-        "Read one of your turns in full: input, result, status, each tool "
-        "call with its arguments and result (long results are clipped), and "
-        "the services that it called. Get turn IDs from the history entries "
-        "or from memory.search. Give output_file (.json) to write the full "
-        "turn, with no clipped results, to a workspace file."
-    )
-    args_model = ReadTurnArgs
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: ReadTurnArgs
-    ) -> Prepared:
-        owner = await _history(env).turn_owner(args.turn_id)
-        if owner != ctx.agent.id:
-            raise ScopeDeniedError("not_owner", "the turn does not belong to the agent")
-        await _output(ctx, env, args.output_file, ("json",))
-        return Prepared(args.model_dump(), (args.turn_id, args.output_file))
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        turn_id, output_file = prepared.payload
-        full = output_file is not None
-        record = await _history(env).read_turn(ctx.agent.id, turn_id, full=full)
-        if record is None:
-            # The owner check passed by the history entry: the retention
-            # deleted the turn (TASK-219). Not a denial: the executor returns
-            # the code to the model and records an error in the audit.
-            raise StoreError(
-                "turn_pruned",
-                "the retention deleted this turn; its history entry holds its summary",
-            )
-        if output_file is None:
-            return record
-        record = redacted(env, record)
-        summary = await write_output(ctx, env, output_file, encode_document(record))
-        summary["tool_calls"] = len(record.get("tool_calls") or [])
-        return summary
-
-
-class RuleStatsArgs(Args):
-    """Arguments of ``memory.rule_stats``."""
-
-    rule_id: ItemId | None = None
-    days: Annotated[int, Field(ge=1, le=30)] = 7
-    output_file: OutputFile = None
-
-
-class RuleStats(Tool):
-    """Read the statistics of one of the agent's rules, or the coverage.
-
-    Without ``rule_id`` the tool returns the rule coverage of the agent
-    over ``days`` days (design section 10.9): the share of the invocations
-    that a rule can answer that rules answered, by source and by rule.
-    """
-
-    name = "memory.rule_stats"
-    group = "memory"
-    description = (
-        "Read the statistics of one of your rules: live counters, backtests, "
-        "trials and shadow runs (matches, agreement rate, cost) for each "
-        "version. Without rule_id, read your rule coverage over the last "
-        "'days' days (default 7): the share of your invocations that rules "
-        "answered, by source (for example schedule) and by rule. Give "
-        "output_file (.json) to write the result to a workspace file."
-    )
-    args_model = RuleStatsArgs
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: RuleStatsArgs
-    ) -> Prepared:
-        if args.rule_id is not None:
-            owner = await _history(env).rule_owner(args.rule_id)
-            if owner != ctx.agent.id:
-                raise ScopeDeniedError(
-                    "not_owner", "the rule does not belong to the agent"
-                )
-        await _output(ctx, env, args.output_file, ("json",))
-        return Prepared(args.model_dump(), (args.rule_id, args.days, args.output_file))
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        rule_id, days, output_file = prepared.payload
-        if rule_id is None:
-            stats = await _history(env).rule_coverage(ctx.agent.id, days)
-        else:
-            stats = await _history(env).rule_stats(ctx.agent.id, rule_id)
-        if output_file is None:
-            return stats
-        return await write_output(ctx, env, output_file, encode_document(stats))
-
-
-MAX_EXPORT_DAYS = 366
-
-
-class ExportInvocationsArgs(Args):
-    """Arguments of ``memory.export_invocations``."""
-
-    since: datetime
-    until: datetime | None = None
-    limit: Annotated[int, Field(ge=1, le=10_000)] = 1000
-    output_file: Annotated[str, AfterValidator(check_path)]
-
-    @model_validator(mode="after")
-    def _check_range(self) -> ExportInvocationsArgs:
-        for value in (self.since, self.until):
-            if value is not None and value.tzinfo is None:
-                msg = "since and until must include a UTC offset, for example +00:00"
-                raise ValueError(msg)
-        end = self.until or datetime.now(UTC)
-        if end <= self.since:
-            msg = "until must be later than since"
-            raise ValueError(msg)
-        if (end - self.since).days > MAX_EXPORT_DAYS:
-            msg = f"the time range is at most {MAX_EXPORT_DAYS} days"
-            raise ValueError(msg)
-        return self
-
-
-class ExportInvocations(Tool):
-    """Export the agent's own invocation records to a workspace file.
-
-    The scope is the agent's own history: the agent ID comes from the
-    invocation, never from the arguments. Test invocations are left out.
-    """
-
-    name = "memory.export_invocations"
-    group = "memory"
-    description = (
-        "Export your own invocations in a time range (since, until) to a "
-        "workspace file (.csv or .json): source, times, input, result, "
-        "status, path, cost in USD and the tool calls. Returns only a "
-        "summary. Needs the workspace tool group."
-    )
-    args_model = ExportInvocationsArgs
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: ExportInvocationsArgs
-    ) -> Prepared:
-        await _output(ctx, env, args.output_file, ("csv", "json"))
-        return Prepared(args.model_dump(mode="json"), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: ExportInvocationsArgs = prepared.payload
-        rows = await _history(env).invocations(
-            ctx.agent.id,
-            args.since.astimezone(UTC).isoformat(),
-            args.until.astimezone(UTC).isoformat() if args.until else None,
-            args.limit,
-        )
-        summary = await _rows_output(
-            ctx,
-            env,
-            args.output_file,
-            records(redacted(env, rows)),
-            first=("invocation_id", "source", "created_at", "status"),
-            time_keys=("created_at",),
-        )
-        summary["limit_reached"] = len(rows) >= args.limit
-        return summary
-
-
-# -------------------------------------------------------------------- self
+# ---------------------------------------------------------------- triggers
 
 Kind = Literal["rule", "trigger", "output", "device", "schedule", "subscription"]
 # The kinds before TASK-160. A call with one fails with ``renamed``.
@@ -882,17 +621,6 @@ def _spec_message(err: ValidationError) -> str:
     return "; ".join(parts)
 
 
-def _rule_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
-    """Check a rule spec with the rule checks of the pipeline harness
-    (``ToolEnv.rule_checks``, TASK-208.5)."""
-    if env.rule_checks is None:
-        raise ScopeDeniedError(
-            "not_supported",
-            "rule specs are not supported yet; the runtime cannot check them",
-        )
-    return env.rule_checks.check(ctx, env, spec)
-
-
 def _output_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     """Check a managed output spec (task-64). Sub-agents have no HA
     entities, so they have no outputs."""
@@ -921,268 +649,13 @@ def _device_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     return checked.to_data()
 
 
-# The seam for the spec kinds. A kind without an entry is not supported yet.
-# Rules (task-13): the rule checks of the pipeline harness
-# (``ToolEnv.rule_checks``), checked again before each rule run.
-# The scheduler runs the trigger check again before each event delivery.
+# The checks of the spec kinds that code declarations use. The scheduler
+# runs the trigger check again before each event delivery.
 SPEC_CHECKS: dict[StateKind, SpecCheck] = {
     "trigger": _trigger_spec,
-    "rule": _rule_spec,
     "output": _output_spec,
     "device": _device_spec,
 }
-
-
-async def check_spec_skills(
-    ctx: ToolContext, env: ToolEnv, kind: StateKind, spec: dict[str, Any]
-) -> None:
-    """Check the skill references of a model-call handler and the target of
-    a sub-agent handler (async part)."""
-    if kind != "rule" or env.rule_checks is None:
-        return
-    await env.rule_checks.check_refs(ctx, env, spec)
-
-
-def require_current_kind(kind: str) -> None:
-    """Refuse a kind that TASK-160 renamed. The error names the new kind."""
-    if kind in OLD_KINDS:
-        raise ScopeDeniedError(
-            "renamed",
-            f"the kind {kind} is now the kind trigger: a time trigger "
-            '(type "time") or an event trigger (type "event")',
-        )
-
-
-def _require_supported(kind: StateKind) -> SpecCheck:
-    require_current_kind(kind)
-    check = SPEC_CHECKS.get(kind)
-    if check is None:
-        raise ScopeDeniedError(
-            "not_supported",
-            f"{kind} specs are not supported yet; the runtime cannot check them",
-        )
-    return check
-
-
-async def _check_owner(
-    ctx: ToolContext, env: ToolEnv, kind: StateKind, item_id: str
-) -> None:
-    require_current_kind(kind)
-    owner = await _agent_state(env).owner(kind, item_id)
-    if owner != ctx.agent.id:
-        raise ScopeDeniedError("not_owner", f"the {kind} does not belong to the agent")
-
-
-class SelfListArgs(Args):
-    """Arguments of ``self.list``."""
-
-    kind: Kind
-
-
-class SelfList(Tool):
-    """List the agent's rules, triggers, outputs or devices."""
-
-    name = "self.list"
-    group = "self"
-    description = (
-        "List your rules, triggers (kind trigger, with the next due time), "
-        "managed outputs (kind output, with their current values) or managed "
-        "devices (kind device)."
-    )
-    args_model = SelfListArgs
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: SelfListArgs
-    ) -> Prepared:
-        require_current_kind(args.kind)
-        return Prepared(args.model_dump(), args.kind)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        return await _agent_state(env).list_items(ctx.agent.id, prepared.payload)
-
-
-class SelfCreateArgs(Args):
-    """Arguments of ``self.create``."""
-
-    kind: Kind
-    spec: Spec
-
-
-# The kinds that agent.toml owns for a code agent.
-_DECLARED_KINDS: frozenset[str] = frozenset({"trigger", "output", "device"})
-
-
-class SelfCreate(Tool):
-    """Create a rule, a trigger, an output or a device for the agent."""
-
-    name = "self.create"
-    group = "self"
-    description = (
-        "Create a rule, a trigger, a managed output or a managed device. A "
-        "trigger (kind trigger) starts an invocation of you. spec.type is "
-        "time (exactly one of cron, every_seconds, delay_seconds or at: a "
-        "one-off time with a UTC offset) or event (entity_ids: state changes "
-        "of these entities, or event_type: another HA event type, admin "
-        "only; optional debounce_seconds and include_own_writes). "
-        "spec.deliver is code (the default: your handlers) or conversation "
-        "(a turn of your conversation, without the handlers). "
-        "spec.instructions is text that the invocation or the turn gets; "
-        "optional note and data. A time trigger with code delivery can set "
-        "review: true: it marks the invocation as a review for handlers that "
-        "match data.review. A rule is a handler of "
-        "your pipeline. Its action type sets the handler type: template or "
-        "python (a rule handler), decision (a decision-model handler; "
-        "action.model names an allowed decision model, else the pipeline "
-        "decision model applies), or model (a model-call handler: its own "
-        "allowed model, instructions, skills and tools; the model answers or "
-        "declines). A python action runs its script "
-        "in the code sandbox (needs tools.sandbox): the script reads one JSON "
-        "document on stdin (source, inputs, data, context, now) and prints "
-        "one JSON document on stdout, the action output. A new rule, and "
-        "each self.update of it, starts as draft and never runs. Test it "
-        "with self.backtest_rule (coverage and unmatched cases) and "
-        "self.test_template, then set it to shadow with "
-        "self.set_rule_state to compare it with your live turns without "
-        "any effect, then set it to active. A managed output (kind output) "
-        "is an HA entity under your device: spec has key (a-z, 0-9, _), "
-        "name, platform (sensor or binary_sensor) and optional unit, "
-        "device_class, state_class, options (an enum sensor) and icon "
-        "(mdi:...) and device (the key of one of your devices; else the "
-        "output is on your agent device). Set its value with output.set or "
-        "a rule write {output: key, value: template}. A managed device (kind "
-        "device) groups outputs in HA: spec has key, name and optional "
-        "suggested_area (an HA area ID or name, used when HA creates the "
-        "device) and model."
-    )
-    args_model = SelfCreateArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: SelfCreateArgs
-    ) -> Prepared:
-        require_current_kind(args.kind)
-        if (
-            has(ctx.agent.definition, Feature.DECLARATIONS)
-            and args.kind in _DECLARED_KINDS
-        ):
-            # agent.toml owns these items: the next reload deletes an item
-            # that the file does not declare (design-code-first 6).
-            raise ScopeDeniedError(
-                "declared_in_agent_toml",
-                f"a code agent declares each {args.kind} in agent.toml; "
-                "self.create cannot make one",
-            )
-        spec = _require_supported(args.kind)(ctx, env, args.spec)
-        await check_spec_skills(ctx, env, args.kind, spec)
-        checked = args.model_copy(update={"spec": spec})
-        return Prepared(checked.model_dump(), checked)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: SelfCreateArgs = prepared.payload
-        return await _agent_state(env).create(ctx.agent.id, args.kind, args.spec)
-
-
-class SelfUpdateArgs(Args):
-    """Arguments of ``self.update``."""
-
-    kind: Kind
-    item_id: ItemId
-    spec: Spec
-
-
-class SelfUpdate(Tool):
-    """Change one of the agent's rules, triggers, outputs or devices."""
-
-    name = "self.update"
-    group = "self"
-    description = (
-        "Change one of your rules, triggers, managed outputs "
-        "or managed devices. The key and the platform of an output and the "
-        "key of a device cannot change. Change the device of an output to "
-        "move it."
-    )
-    args_model = SelfUpdateArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: SelfUpdateArgs
-    ) -> Prepared:
-        check = _require_supported(args.kind)
-        await _check_owner(ctx, env, args.kind, args.item_id)
-        spec = check(ctx, env, args.spec)
-        await check_spec_skills(ctx, env, args.kind, spec)
-        checked = args.model_copy(update={"spec": spec})
-        return Prepared(checked.model_dump(), checked)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: SelfUpdateArgs = prepared.payload
-        return await _agent_state(env).update(
-            ctx.agent.id, args.kind, args.item_id, args.spec
-        )
-
-
-class SelfEnableArgs(Args):
-    """Arguments of ``self.set_enabled``."""
-
-    kind: Kind
-    item_id: ItemId
-    enabled: bool
-
-
-class SelfEnable(Tool):
-    """Turn one of the agent's items on or off."""
-
-    name = "self.set_enabled"
-    group = "self"
-    description = "Turn one of your rules or triggers on or off."
-    args_model = SelfEnableArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: SelfEnableArgs
-    ) -> Prepared:
-        await _check_owner(ctx, env, args.kind, args.item_id)
-        return Prepared(args.model_dump(), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: SelfEnableArgs = prepared.payload
-        await _agent_state(env).set_enabled(
-            ctx.agent.id, args.kind, args.item_id, args.enabled
-        )
-        return {"item_id": args.item_id, "enabled": args.enabled}
-
-
-class SelfDeleteArgs(Args):
-    """Arguments of ``self.delete``."""
-
-    kind: Kind
-    item_id: ItemId
-
-
-class SelfDelete(Tool):
-    """Delete one of the agent's items."""
-
-    name = "self.delete"
-    group = "self"
-    description = (
-        "Delete one of your rules, triggers, managed outputs "
-        "or managed devices. HA removes the entity of a deleted output. A "
-        "device that outputs still use cannot be deleted (device_in_use): "
-        "move or delete the outputs first."
-    )
-    args_model = SelfDeleteArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: SelfDeleteArgs
-    ) -> Prepared:
-        await _check_owner(ctx, env, args.kind, args.item_id)
-        return Prepared(args.model_dump(), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: SelfDeleteArgs = prepared.payload
-        await _agent_state(env).delete(ctx.agent.id, args.kind, args.item_id)
-        return {"deleted": args.item_id}
 
 
 STORE_TOOLS: tuple[Tool, ...] = (
@@ -1191,13 +664,4 @@ STORE_TOOLS: tuple[Tool, ...] = (
     KnowledgeSearch(),
     KnowledgeWrite(),
     KnowledgeDelete(),
-    MemorySearch(),
-    MemoryReadTurn(),
-    RuleStats(),
-    ExportInvocations(),
-    SelfList(),
-    SelfCreate(),
-    SelfUpdate(),
-    SelfEnable(),
-    SelfDelete(),
 )

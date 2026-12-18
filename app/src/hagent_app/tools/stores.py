@@ -140,54 +140,9 @@ class KnowledgeStore(Protocol):
         ...
 
 
-class HistoryStore(Protocol):
-    """Invocation history and rule statistics (design sections 10.4, 13.3)."""
-
-    async def search(
-        self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
-    ) -> list[dict[str, Any]]:
-        """Search the history of one agent."""
-        ...
-
-    async def turn_owner(self, turn_id: str) -> str | None:
-        """The ID of the agent that owns the turn, or ``None``."""
-        ...
-
-    async def read_turn(
-        self, agent_id: str, turn_id: str, *, full: bool = False
-    ) -> dict[str, Any] | None:
-        """One turn of the agent in full, or ``None``.
-
-        The tool results are clipped, unless ``full`` is true.
-        """
-        ...
-
-    async def invocations(
-        self, agent_id: str, since: str, until: str | None, limit: int
-    ) -> list[dict[str, Any]]:
-        """The agent's own invocations that were created in the time range.
-
-        Test invocations are left out. Each record holds the source, the
-        times, the input, the result, the status, the cost in USD and the
-        tool calls of its agent turns.
-        """
-        ...
-
-    async def rule_owner(self, rule_id: str) -> str | None:
-        """The ID of the agent that owns the rule, or ``None``."""
-        ...
-
-    async def rule_stats(self, agent_id: str, rule_id: str) -> dict[str, Any]:
-        """The statistics of one rule."""
-        ...
-
-    async def rule_coverage(self, agent_id: str, days: int) -> dict[str, Any]:
-        """The share of the agent's invocations that rules answered."""
-        ...
-
-
 class AgentStateStore(Protocol):
-    """Rules, triggers, outputs and devices: the agent state (design section 7)."""
+    """Triggers, outputs and devices: the agent state (design section 7).
+    TASK-255.3 removed the rules with the pipeline harness."""
 
     async def owner(self, kind: StateKind, item_id: str) -> str | None:
         """The ID of the agent that owns the item, or ``None``."""
@@ -243,101 +198,11 @@ class AgentStateStore(Protocol):
         """Delete an item of the agent."""
         ...
 
-    async def reorder_rules(self, agent_id: str, rule_ids: Sequence[str]) -> list[str]:
-        """Set the order of the agent's rules. Each rule appears once."""
-        ...
-
-    async def apply_changes(
-        self, agent_id: str, changes: Sequence[Mapping[str, Any]], *, reason: str
-    ) -> dict[str, Any]:
-        """Apply several handler changes as one pipeline version (task-51.3)."""
-        ...
-
-    async def rollback_rule(
-        self, agent_id: str, rule_id: str, version: int
-    ) -> dict[str, Any]:
-        """Make an older version of the agent's rule the current version."""
-        ...
-
-    async def backtest_rule(
-        self, agent: Any, rule_id: str, options: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        """Run a backtest of one of the agent's rules (design section 10.7).
-
-        ``agent`` is the snapshot of the invocation, for the scope checks.
-        ``options`` holds ``version``, ``days``, ``limit`` and ``live``.
-        """
-        ...
-
-    async def set_rule_state(
-        self, agent_id: str, rule_id: str, state: Any, *, guard: Guard | None = None
-    ) -> dict[str, Any]:
-        """Set the state of the agent's rule: active, shadow or off."""
-        ...
-
-    async def invocation_owner(self, invocation_id: str) -> str | None:
-        """The ID of the agent of an invocation, or ``None``."""
-        ...
-
-    async def test_template(
-        self, agent: Any, options: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        """Render one rule template for the agent (design section 10.9).
-
-        It writes nothing and calls no tool. ``options`` holds ``kind``,
-        ``template``, ``rule_id``, ``version``, ``invocation_id`` and
-        ``variables``.
-        """
-        ...
-
-
-class PipelineStore(Protocol):
-    """The pipeline of an agent (ADR 2026-11-22, ``pipeline/service.py``).
-
-    Each method takes the agent ID from the invocation, never from the
-    model arguments.
-    """
-
-    async def get(self, agent_id: str) -> dict[str, Any]:
-        """The current version, its configuration and the live state."""
-        ...
-
-    async def history(self, agent_id: str, limit: int = 100) -> list[dict[str, Any]]:
-        """The versions, newest first."""
-        ...
-
-    async def version(self, agent_id: str, version: int) -> dict[str, Any]:
-        """One version with its configuration."""
-        ...
-
-    async def diff(
-        self, agent_id: str, from_version: int, to_version: int | None
-    ) -> dict[str, Any]:
-        """The difference between two versions."""
-        ...
-
-    async def rollback(
-        self, agent_id: str, version: int, *, reason: str, author: str
-    ) -> dict[str, Any]:
-        """Make an older version current again."""
-        ...
-
-    async def set_settings(
-        self,
-        agent_id: str,
-        changes: Mapping[str, Any],
-        *,
-        reason: str,
-        author: str,
-    ) -> dict[str, Any]:
-        """Change the settings of the pipeline."""
-        ...
-
 
 class ModelCaller(Protocol):
-    """Model calls for the ``self.ask_model`` and ``self.decide`` tools.
+    """Model calls for the ``llm.ask`` and ``llm.decide`` tools.
 
-    ``pipeline/models.py`` (``ModelAccess``) implements it. The providers
+    ``tools/model_access.py`` (``ModelAccess``) implements it. The providers
     component checks each model before the request (TASK-157). The calls
     are metered and count towards the budget of the agent. ``list_models``
     reads the model catalogue: no model call, no cost.
@@ -388,62 +253,6 @@ class ModelCaller(Protocol):
         ...
 
 
-class SubAgentAccess(Protocol):
-    """The sub-agents of a parent agent, for the sub-agent tools (task-51.5).
-
-    ``subagents/service.py`` (``SubAgentService``) implements it. It is the
-    second path from a tool to a definition writer, next to the manage
-    writer: only ``tools/sub_agent_tools.py`` uses it, and each method acts
-    on the live sub-agents of ``parent`` only. ``children`` and
-    ``invocation_agent`` are reads of the agent tree for the scope check
-    in ``authorize``. The other methods act; a tool calls them only in
-    ``run``. A ``SubAgentError`` has a stable ``code``.
-    """
-
-    async def children(self, parent_id: str) -> list[Any]:
-        """The live sub-agents of the parent (``Agent``)."""
-        ...
-
-    async def invocation_agent(self, invocation_id: str) -> str | None:
-        """The agent ID of an invocation, or ``None``."""
-        ...
-
-    async def create(self, parent: Any, definition: Any) -> Any:
-        """Create a sub-agent. Return the ``Agent``."""
-        ...
-
-    async def update(
-        self, parent: Any, child: Any, definition: Any, enabled: bool | None
-    ) -> Any:
-        """Change a sub-agent. Return the ``Agent``."""
-        ...
-
-    async def delete(self, parent: Any, child: Any, private_store: str) -> list[str]:
-        """Delete a sub-agent and its sub-agents."""
-        ...
-
-    async def message(  # noqa: PLR0913 - one message, described by its parts
-        self,
-        parent: Any,
-        child: Any,
-        *,
-        text: str | None,
-        data: Mapping[str, Any],
-        parent_invocation: str | None,
-        wait_seconds: float | None,
-    ) -> dict[str, Any]:
-        """Send one message to a sub-agent."""
-        ...
-
-    async def result(self, parent: Any, invocation_id: str) -> dict[str, Any]:
-        """The result of an invocation of a sub-agent."""
-        ...
-
-    async def trace(self, parent: Any, invocation_id: str) -> dict[str, Any]:
-        """The trace of an invocation of a sub-agent."""
-        ...
-
-
 class PeerAccess(Protocol):
     """Messages to peer agents, for the peer tools (task-55).
 
@@ -486,80 +295,6 @@ class PinAccess(Protocol):
 
     async def list_own(self, ctx: Any) -> dict[str, Any]:
         """The open pins of the agent with their replies."""
-        ...
-
-
-class RuleChecks(Protocol):
-    """The checks of a rule spec of the ``self`` state tools (task-13).
-
-    The pipeline harness implements it (``pipeline/rules/checks.py``,
-    TASK-208.5). ``check`` checks the spec and returns its stored form.
-    ``check_refs`` checks the skill references, the sub-agent target and
-    the output keys of a handler.
-    """
-
-    def check(self, ctx: Any, env: Any, spec: Any) -> dict[str, Any]:
-        """Check the spec. Raise ``ScopeDeniedError``."""
-        ...
-
-    async def check_refs(self, ctx: Any, env: Any, spec: dict[str, Any]) -> None:
-        """Check the references of the spec. Raise ``ScopeDeniedError``."""
-        ...
-
-
-class ForkAccess(Protocol):
-    """Forks of the invocation agent, for ``self.fork`` (task-58).
-
-    ``RouterComponent`` implements it. ``fork_room`` is a read for
-    ``authorize``. ``start_fork`` acts; the tool calls it only in ``run``.
-    It raises an error with a stable ``code`` (``fork_limit``,
-    ``agent_off``) when the fork cannot start.
-    """
-
-    def fork_room(self, agent_id: str) -> tuple[int, int]:
-        """The number of running forks of the agent and the limit."""
-        ...
-
-    async def start_fork(
-        self, agent_id: str, task: str, *, started_by: str | None
-    ) -> dict[str, Any]:
-        """Start a fork. Return its fork ID at once."""
-        ...
-
-
-class SkillAccess(Protocol):
-    """The skill library as the skill tools and the prompt use it (task-51.2).
-
-    Each method takes the agent ID from the invocation, never from the
-    model arguments. ``resolve`` and ``visible`` return only the skills in
-    the owner chain of that agent (``skills/service.py``).
-    ``read_version`` takes a skill ID that ``resolve`` returned.
-    """
-
-    async def visible(self, agent_id: str) -> Sequence[Any]:
-        """The skills that the agent sees (``VisibleSkill``)."""
-        ...
-
-    async def resolve(self, agent_id: str, name: str) -> Any | None:
-        """The skill that ``name`` names for the agent, or ``None``."""
-        ...
-
-    async def read_version(self, skill_id: str, version: int | None) -> Any | None:
-        """One version (``SkillVersion``) of a resolved skill, or ``None``."""
-        ...
-
-    async def agent_write(  # noqa: PLR0913
-        self,
-        agent_id: str,
-        name: str,
-        description: str,
-        body: str,
-        files: Mapping[str, str] | None = None,
-        *,
-        note: str = "",
-        base_version: int | None = None,
-    ) -> tuple[Any, bool]:
-        """Create or change a skill of the agent (``SkillLibrary``)."""
         ...
 
 

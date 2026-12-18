@@ -14,7 +14,7 @@ import logging
 import sqlite3
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -22,8 +22,8 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
-from hagent_app.agents.definition import DefaultJob, ModelRef
 from hagent_app.agents.job_models import JobDefaults
+from hagent_app.agents.retention import AgentRetentionComponent
 from hagent_app.backup import BackupComponent
 from hagent_app.backup.snapshot import (
     database_files,
@@ -39,7 +39,6 @@ from hagent_app.code.capabilities import (
 )
 from hagent_app.code.definition_writer import AcceptedDefinitionWriter
 from hagent_app.code.retention import CodeRetentionComponent
-from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.envs import EnvsComponent
@@ -47,7 +46,7 @@ from hagent_app.github import GitHubComponent
 from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.harness.descriptor import DESCRIPTORS
-from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
+from hagent_app.harness.kinds import CODE, MACHINE
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
@@ -61,7 +60,6 @@ if TYPE_CHECKING:
 
     from hagent_app.providers.meter import DueHold, SpentBudget
     from hagent_app.providers.service import ProvidersComponent
-    from hagent_app.router import RouterComponent
     from hagent_app.settings import SettingsComponent
 
 _LOG = logging.getLogger(__name__)
@@ -159,36 +157,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.machine.trace_api import (  # noqa: PLC0415 - import cycle
         MachineTraceApi,
     )
-    from hagent_app.manage import (  # noqa: PLC0415 - import cycle
-        ManageComponent,
-        ManageWriterComponent,
-    )
     from hagent_app.outputs import OutputsComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.peers.component import (  # noqa: PLC0415 - import cycle
+        PeersComponent,
+    )
     from hagent_app.pins.component import (  # noqa: PLC0415 - import cycle
         PinsComponent,
-    )
-    from hagent_app.pipeline.backtest import BacktestComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.pipeline.backtest import store as backtest_store  # noqa: PLC0415
-    from hagent_app.pipeline.component import (  # noqa: PLC0415 - import cycle
-        PipelineComponent,
-    )
-    from hagent_app.pipeline.guardrails import (  # noqa: PLC0415 - import cycle
-        GuardrailsComponent,
-    )
-    from hagent_app.pipeline.harness import (  # noqa: PLC0415 - import cycle
-        PipelineHarness,
-    )
-    from hagent_app.pipeline.retention import (  # noqa: PLC0415 - import cycle
-        PipelineRetentionComponent,
-    )
-    from hagent_app.pipeline.rules import RulesComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.pipeline.rules.checks import (  # noqa: PLC0415 - import cycle
-        PipelineRuleChecks,
-    )
-    from hagent_app.pipeline.tools import PIPELINE_TOOLS  # noqa: PLC0415 - import cycle
-    from hagent_app.pipeline.turns import TurnsComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.pipeline.turns.component import (  # noqa: PLC0415 - import cycle
-        provider_chat_model,
     )
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415 - import cycle
     from hagent_app.providers.api import (  # noqa: PLC0415 - import cycle
@@ -210,11 +184,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.skills.component import (  # noqa: PLC0415 - import cycle
         SkillsComponent,
     )
-    from hagent_app.subagents import (  # noqa: PLC0415 - import cycle
-        SubAgentsComponent,
-    )
-    from hagent_app.workspace import (  # noqa: PLC0415 - import cycle
-        WorkspacesComponent,
+    from hagent_app.tools.model_access import (  # noqa: PLC0415 - import cycle
+        ModelAccess,
     )
 
     http = HttpServer()
@@ -230,7 +201,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(settings.routes())
     # TASK-208.4: each harness reads only its own harness settings.
     code_settings = settings.harness(CODE.kind)
-    pipeline_settings = settings.harness(PIPELINE.kind)
     providers = ProvidersComponent(settings=settings)
     settings.model_known = providers.model_known
     http.add_routes(providers.routes())
@@ -277,25 +247,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The declared inputs of code agents (TASK-83): their values, for the
     # link and the invocation data.
     inputs = InputsComponent(http.events)
-    # One analysis workspace for each agent (task-35). It removes the
-    # folder when the agent is deleted.
-    workspaces = WorkspacesComponent(
-        http.events,
-        default_quota_mb=pipeline_settings.workspace_quota_mb,
-        max_entries=pipeline_settings.workspace_max_entries,
-    )
-    tools.workspaces = workspaces.handle
-    http.add_routes(workspaces.routes())
-    # The code sandbox (task-36). It runs the probe at start. The sandbox
-    # tool group runs code in the workspace of the agent.
-    # The sandbox tool group runs for pipeline agents. Code agents pass
-    # their own limits to their runs.
+    # The code sandbox (task-36). It runs the probe at start. Code agents
+    # pass their own limits to their runs.
     sandbox = SandboxComponent(
-        settings_limits=pipeline_settings.sandbox_limits,
-        min_free_disk_mb=pipeline_settings.sandbox_min_free_disk_mb,
+        settings_limits=code_settings.sandbox_limits,
+        min_free_disk_mb=code_settings.sandbox_min_free_disk_mb,
         memory_guard=settings.sandbox_memory_guard,
     )
-    tools.sandbox = sandbox.handle
     http.add_routes(sandbox.routes())
     # The Python environment of each code agent (task-66.3). With the
     # setting code_agents off, it does nothing.
@@ -377,97 +335,51 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The background prune of the audit and trace rows of code agents
     # (TASK-66.16).
     code_retention = CodeRetentionComponent(code_settings.code_retention)
-    # The background prune of the pipeline rows: the rows of deleted agents,
-    # and the old turns of live pipeline agents (TASK-219).
-    pipeline_retention = PipelineRetentionComponent(
-        pipeline_settings.pipeline_retention, events=http.events
-    )
+    # The background prune of the rows of deleted agents and of the machine
+    # inbox (TASK-219; TASK-255.3 moved it out of the pipeline harness).
+    agent_retention = AgentRetentionComponent(events=http.events)
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
     tools.knowledge = knowledge.tools_store
     tools.entities = knowledge.entity_search
     http.add_routes(knowledge.routes())
-    # The skill library (task-51.2): the skill tools and the fallback
-    # skills of the prompt read it through ``tools.skills``.
+    # The skill library (task-51.2).
     skills = SkillsComponent(http.events)
-    tools.skills = skills.access
     # TASK-230: a code agent selects a shared skill by name, as a skill of
     # the shipped library.
     agents.use_shared_skills(skills.shared_names, skills.selectable)
     settings.shared_skills = skills.shared_names
     code.shared_skills = skills.shared_files
     http.add_routes(skills.routes())
-    # Sub-agents (task-51.5): the sub-agent tools, the sub-agent handler and
-    # the skill lineage use the service. A sub-agent sees the agent-written
-    # skills of its ancestors.
-    sub_agents = SubAgentsComponent(agents)
-    tools.sub_agents = sub_agents.service
     # Messages between peer agents (task-55): the peer tools.
-    tools.peers = sub_agents.peers
-    skills.lineage = sub_agents.service.lineage
-    # The reference store (task-31.3), and the removal of the old built-in
-    # agent (TASK-69). It starts after the agents and knowledge components,
-    # and before the router and the link.
-    builtin = BuiltinComponent(agents, knowledge)
+    peers = PeersComponent(agents)
+    tools.peers = peers.service
+    # The reference store (task-31.3). It starts after the agents and
+    # knowledge components, and before the router and the link.
+    builtin = BuiltinComponent(knowledge)
     # Chat models retry a failed request with backoff (design section 18).
+    # Each call sends the reasoning effort of its model reference.
     models = RetryingChatModels(
-        lambda ref, agent_id, cache_lifetime: provider_chat_model(
-            providers, ref, agent_id, cache_lifetime
+        lambda ref, agent_id, cache_lifetime: providers.chat_model(
+            ref.provider,
+            ref.model,
+            agent_id=agent_id,
+            cache_lifetime=cache_lifetime,
+            reasoning_effort=ref.reasoning_effort,
         )
     )
-    # TurnsComponent plugs its history into tools.history.
-    turns = TurnsComponent(providers, tools, model_for=models)
-    # The review prompt and summary instructions of the settings (task-26).
-    # TASK-208.4: the turn runner also compacts code agents (``/compact``),
-    # so it reads the settings of the agent's own harness.
-    turns.prompt_settings = lambda kind: settings.harness(kind).prompt_text
-    # One JobDefaults for each kind, so that each warns once.
-    job_defaults: dict[str, JobDefaults] = {CODE.kind: code_job_defaults}
-
-    def harness_job_default(kind: str, job: DefaultJob) -> ModelRef | None:
-        found = job_defaults.get(kind)
-        if found is None:
-            found = job_defaults[kind] = job_defaults_of(settings.harness(kind))
-        return found(job)
-
-    turns.job_default = harness_job_default
-    # The default threshold for large tool results (task-37).
-    turns.tool_result_threshold = pipeline_settings.tool_result_threshold_chars
-    turns.tool_result_retention = pipeline_settings.tool_result_retention_days
-    turns.history.index = knowledge.history_index
-    turns.knowledge_context = knowledge.turn_context
-    # The rule store serves the rule kind of the scheduler's state store.
-    # The backtest component records each decision answer, wraps the rule
-    # stage (records and trials) and serves the rule routes.
-    backtest = BacktestComponent(tools, providers, http.events)
-    backtest.script_limits = pipeline_settings.rule_backtest_limits
-    rules = RulesComponent(tools, backtest.decision_source())
-    # Model-call handlers and the self.ask_model and self.decide tools
-    # (task-51.3): metered chat models with retries, the decision client,
-    # the turn history for the trace, and the skill library.
-    rules.models.model_for = models
-    rules.models.decisions = lambda: providers.decisions
-    rules.models.history = turns.history
-    rules.models.skills = lambda: skills.access
-    # The model catalogue for self.list_models and llm.list_models (TASK-157).
-    rules.models.catalogue = partial(catalogue_listing, providers)
-    # A pipeline write refuses a model that the app does not know (TASK-157).
-    rules.models.known = providers.model_known
-    tools.models = rules.models
-    # The pipeline tools and the rule checks of the self state tools
-    # (TASK-208.5).
-    tools.harness_tools = PIPELINE_TOOLS
-    tools.rule_checks = PipelineRuleChecks()
-    backtest.rules = rules
-    backtest.turns = turns
-    http.add_routes(backtest.routes())
-    turns.history.rules = rules.store
+    # The model calls of the llm tools (task-51.3): metered chat models
+    # with retries, the decision client and the model catalogue (TASK-157).
+    tools.models = ModelAccess(
+        models,
+        lambda: providers.decisions,
+        partial(catalogue_listing, providers),
+        known=providers.model_known,
+    )
     router = RouterComponent(tools=tools, models=models)
-    # The app binds the pipeline harness and the code harness (TASK-208.5),
-    # as it binds the code runtime.
-    pipeline_harness = PipelineHarness(router, turns, rules=backtest)
-    router.harnesses.bind(pipeline_harness)
+    # The app binds the code harness (TASK-208.5), as it binds the code
+    # runtime.
     router.harnesses.bind(CodeHarness(lambda: router.code))
     # The output overview reads the required outputs through the harness of
     # each agent (TASK-220).
@@ -476,9 +388,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # (TASK-210.10).
     agents.bind_harness_runs(lambda kind: kind in router.harnesses.kinds())
     router.code = code
-    sub_agents.service.router = router
-    # The forks of the self.fork tool and of fork handlers (task-58).
-    tools.forks = pipeline_harness.forks
     router.agent_events = http.events
     # The machine harness (TASK-210.3). It binds its runtime to the router
     # only when its availability check passed at start.
@@ -510,27 +419,18 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The check holds the settings only, not the machine component: the
     # checker is in the tool env (test_tools_no_writer.py).
     agents.definition_check.kind_checks[MACHINE.kind] = machine.limit_check
-    rules.forks = pipeline_harness.forks
-    sub_agents.peers.use_router(router)
+    peers.service.use_router(router)
     # A SendMessage of a machine agent to an agent of another kind becomes a
     # peer invocation (TASK-210.6).
     machine.submit = router.submit
     # The managed outputs of the channel path /outputs (TASK-241.4).
     machine.outputs = outputs
-    sub_agents.service.history = turns.history
-    rules.sub_agents = sub_agents.service
-    pipeline_harness.prompt_settings = pipeline_settings.prompt_text
     # The checker holds only the cache table, not the agents component.
     router.definition_check = agents.definition_check
     http.add_routes(router.routes())
-    turns.review_queue = review_queue(router)
-    # A handler can answer the review after a change of instructions (task-59).
-    pipeline_harness.clear_review = turns.history.clear_review
     # The scheduler holds the agent state of the self tools and sees each
     # agent service call, to find own writes (design section 12).
     scheduler = SchedulerComponent(router, tools, http.events)
-    tools.agent_state = scheduler.state_store
-    scheduler.state_store.rules = rules.agent_state
     scheduler.state_store.outputs = outputs
     # The declared triggers of code agents (task-66.6), and the conversation
     # delivery of a trigger to a code agent (TASK-160).
@@ -544,17 +444,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
             machine.db_parts, lambda: scheduler.state_store, scheduler.next_due
         ).routes()
     )
-    # The agent-owned pipeline (task-51.1): its routes, and the service of
-    # the self pipeline tools. It shows the live triggers of the scheduler.
-    pipeline = PipelineComponent(http.events)
-    pipeline.prompt_settings = pipeline_settings.prompt_text
-    pipeline.service.items = scheduler.list_public
-    tools.pipeline = pipeline.service
-    http.add_routes(pipeline.routes())
-    # The guardrails at runtime (task-51.4): the automatic pipeline rollback
-    # after each router result, and its notice to the next fallback turn.
-    guardrails = GuardrailsComponent(router, pipeline.service)
-    http.add_routes(guardrails.routes())
 
     async def agent_cost(agent_id: str) -> tuple[Decimal, Decimal]:
         state = await providers.meter.budget_state(agent_id)
@@ -666,9 +555,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         views=trace_views,
     )
     http.add_routes(inspect_area.routes())
-    # The chat screen: real chat turns through the router, a review and a
-    # manual compaction on request (task-23).
-    chat = ChatComponent(router, turns, secrets=inspect_secrets)
+    # The chat screen: real chat turns through the router (task-23).
+    chat = ChatComponent(router, secrets=inspect_secrets)
     # The conversation transcript of code agents redacts the same values.
     code.secrets = inspect_secrets
     chat.code_state = code.chat_state
@@ -710,30 +598,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(MachineTraceApi(chat, secrets=inspect_secrets).routes())
     catalog = CatalogComponent()
     http.add_routes(catalog.routes())
-    # The read view of the manage tools (task-31). It uses the service code
-    # of the management API, and it redacts the same secrets as Inspect. It
-    # must not hold the link component, which can turn agents on and off.
-    manage = ManageComponent(
-        settings=settings,
-        catalog=catalog,
-        knowledge=knowledge,
-        history=turns.history,
-        rules=rules.store,
-        backtests=backtest_store,
-        views=trace_views,
-    )
-    manage.next_due = scheduler.next_due
-    tools.manage = manage
-    # The write path of the manage change tools (task-31.2). Only those
-    # tools use it, and the executor refuses them for an agent without the
-    # manage group.
-    manage_writer = ManageWriterComponent(
-        agents=agents,
-        settings=settings,
-        knowledge=knowledge,
-        agent_state=lambda: scheduler.state_store,
-    )
-    tools.manage_writer = manage_writer
     ui = UiComponent()
     http.add_routes(ui.routes())
     # The backup control socket (TASK-135). It stops late: its stop ends a
@@ -778,31 +642,23 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         pins,
         outputs,
         inputs,
-        workspaces,
         sandbox,
         envs,
         code,
         code_retention,
-        pipeline_retention,
+        agent_retention,
         tools,
         knowledge,
         skills,
         builtin,
-        turns,
-        rules,
-        backtest,
         machine,
         router,
-        sub_agents,
+        peers,
         scheduler,
-        pipeline,
-        guardrails,
         inspect_area,
         chat,
         link,
         catalog,
-        manage,
-        manage_writer,
         ui,
         http,
     ]
@@ -821,25 +677,6 @@ async def _save_stall_threshold(
     await apply_settings_change(
         settings, {"stall_threshold_ms": ms}, request_actor(request)
     )
-
-
-def review_queue(
-    router: RouterComponent,
-) -> Callable[[str, Mapping[str, Any]], Awaitable[None]]:
-    """Queue a review invocation after a change of instructions (task-24).
-
-    ``TurnsComponent.start_epoch`` uses it: a manual epoch runs outside a
-    router job. It submits a follow-up (queued semantics in every mode) and
-    does not wait for the result.
-    """
-
-    async def queue(agent_id: str, data: Mapping[str, Any]) -> None:
-        reason = data.get("review", {}).get("reason")
-        await router.submit_follow_up(
-            agent_id, FollowUp(SYSTEM_SOURCE, data, {"review": reason})
-        )
-
-    return queue
 
 
 class App:

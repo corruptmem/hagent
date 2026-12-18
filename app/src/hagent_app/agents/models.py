@@ -7,7 +7,6 @@ from datetime import datetime
 from typing import Any, Literal
 
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.agents.pipeline import EMPTY_PIPELINE, PipelineConfig
 from hagent_app.agents.runtime import AgentRuntime
 
 type Change = Literal["create", "edit", "copy", "restore"]
@@ -33,10 +32,8 @@ class Agent:
     effect at the next tool call. A wider one takes effect at the next
     invocation (``code/calls.py``, ``call_agent``).
 
-    ``definition`` is the user-owned core. ``pipeline`` is the current
-    version of the agent-owned pipeline, and ``pipeline_version`` its number
-    (0: the agent has no pipeline version yet). ``parent_agent_id`` names
-    the parent of a sub-agent (task-51.5), or is ``None``.
+    ``definition`` is the user-owned core. ``parent_agent_id`` names the
+    parent of a sub-agent (task-51.5), or is ``None``.
 
     ``code_commit_at`` and ``code_commit_sha`` give the time and the SHA of
     the last commit by a code agent to its repository (TASK-85), or are
@@ -58,8 +55,6 @@ class Agent:
     private_store: StoreRef | None
     created_at: str
     updated_at: str
-    pipeline_version: int = 0
-    pipeline: PipelineConfig = EMPTY_PIPELINE
     parent_agent_id: str | None = None
     code_commit_at: str | None = None
     code_commit_sha: str | None = None

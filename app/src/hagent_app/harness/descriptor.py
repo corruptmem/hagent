@@ -232,19 +232,13 @@ HARNESS_SETTINGS = frozenset(
         "summary_instructions",
         "workspace_quota_mb",
         "workspace_max_entries",
-        "tool_result_threshold_chars",
-        "tool_result_retention_days",
         "sandbox_limits",
         "sandbox_min_free_disk_mb",
-        "rule_backtest_cases",
-        "rule_backtest_seconds",
         "repo_git_warning_mb",
         "commit_reminder_hours",
         "library_skills_default",
         # TASK-66.16: the retention of the audit and trace rows.
         "code_retention",
-        # TASK-219: the retention of the turns of pipeline agents.
-        "pipeline_retention",
         # TASK-210.18: the limits of the spans of machine agents.
         "trace_limits",
         # TASK-210.40: the networks that the egress proxy also refuses.

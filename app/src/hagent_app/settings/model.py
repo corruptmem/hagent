@@ -114,16 +114,6 @@ DEFAULT_CODE_RETENTION: dict[str, int] = {
     # The would-be writes of shadow mode (code_shadow_writes).
     "shadow_write_days": 30,
 }
-# The retention of the turns of live pipeline agents (TASK-219,
-# ``pipeline/retention.py``). Each value is a default of a field of the
-# ``pipeline_retention`` setting. One turn can hold about 1 MB (its model
-# messages and tool results). The age limit equals the default window of
-# the invocation records and the backtests (30 days). The cap bounds the
-# turns of an agent that runs often.
-DEFAULT_PIPELINE_RETENTION: dict[str, int] = {
-    "turn_days": 30,
-    "turns_per_agent": 500,
-}
 # The limits of the stored spans of machine agents (TASK-210.18,
 # ``machine/traces.py``, design-machine 5.11.3). Each value is a default of
 # a field of the ``trace_limits`` setting. The limits only stop a runaway: a
@@ -255,9 +245,7 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "low_credit_threshold_usd",
         # TASK-66.16: an agent must not shorten its own audit trail.
         "code_retention",
-        # TASK-219: an agent must not shorten its own turns, nor turn off
-        # the database size warning.
-        "pipeline_retention",
+        # TASK-219: an agent must not turn off the database size warning.
         "database_warning_mb",
         # TASK-210.18: an agent must not change what the operator sees of it.
         "trace_limits",
@@ -276,47 +264,30 @@ OPERATOR_ONLY_SETTINGS = frozenset(
 # values. The migration ``20261209032602_harness_settings`` copies each
 # stored value into each of these names, and an old history entry reads
 # the same way. An empty tuple: the setting is gone (TASK-82.1, TASK-231.6).
+# TASK-255.3 removed the names of the pipeline harness.
 LEGACY_SETTINGS: dict[str, tuple[str, ...]] = {
-    "installation_daily_budget_usd": (
-        "pipeline.daily_budget_usd",
-        "code.daily_budget_usd",
-    ),
+    "installation_daily_budget_usd": ("code.daily_budget_usd",),
     # TASK-231.6: each call of no agent pays from the budget of an agent type.
     "no_agent_daily_budget_usd": (),
-    "agent_daily_budget_usd": (
-        "pipeline.agent_daily_budget_usd",
-        "code.agent_daily_budget_usd",
-    ),
-    "decision_models": ("pipeline.decision_models", "code.decision_models"),
-    "default_cache_lifetime": (
-        "pipeline.default_cache_lifetime",
-        "code.default_cache_lifetime",
-    ),
-    "review_prompt": ("pipeline.review_prompt",),
-    "summary_instructions": (
-        "pipeline.summary_instructions",
-        "code.summary_instructions",
-    ),
-    "workspace_quota_mb": ("pipeline.workspace_quota_mb", "code.workspace_quota_mb"),
-    "workspace_max_entries": (
-        "pipeline.workspace_max_entries",
-        "code.workspace_max_entries",
-    ),
-    "tool_result_threshold_chars": ("pipeline.tool_result_threshold_chars",),
-    "tool_result_retention_days": ("pipeline.tool_result_retention_days",),
-    "sandbox_limits": ("pipeline.sandbox_limits", "code.sandbox_limits"),
-    "sandbox_min_free_disk_mb": (
-        "pipeline.sandbox_min_free_disk_mb",
-        "code.sandbox_min_free_disk_mb",
-    ),
-    "rule_backtest_cases": ("pipeline.rule_backtest_cases",),
-    "rule_backtest_seconds": ("pipeline.rule_backtest_seconds",),
+    "agent_daily_budget_usd": ("code.agent_daily_budget_usd",),
+    "decision_models": ("code.decision_models",),
+    "default_cache_lifetime": ("code.default_cache_lifetime",),
+    "review_prompt": (),
+    "summary_instructions": ("code.summary_instructions",),
+    "workspace_quota_mb": ("code.workspace_quota_mb",),
+    "workspace_max_entries": ("code.workspace_max_entries",),
+    "tool_result_threshold_chars": (),
+    "tool_result_retention_days": (),
+    "sandbox_limits": ("code.sandbox_limits",),
+    "sandbox_min_free_disk_mb": ("code.sandbox_min_free_disk_mb",),
+    "rule_backtest_cases": (),
+    "rule_backtest_seconds": (),
     "code_agents": (),
     "max_workers": (),
     "repo_git_warning_mb": ("code.repo_git_warning_mb",),
     "refusal_fallback_model": ("code.refusal_fallback_model",),
     "job_models": ("code.job_models",),
-    "allowed_models": ("pipeline.allowed_models", "code.allowed_models"),
+    "allowed_models": ("code.allowed_models",),
     "library_skills_default": ("code.library_skills_default",),
     "code_retention": ("code.code_retention",),
 }
@@ -524,21 +495,6 @@ class CodeRetention(_Strict):
     shadow_write_days: Annotated[int, Field(ge=2, le=3660)] | None = None
 
 
-class PipelineRetention(_Strict):
-    """The retention of the turns of live pipeline agents (TASK-219,
-    ``pipeline/retention.py``). Each field can be null: the built-in
-    default (``DEFAULT_PIPELINE_RETENTION``) applies. A turn goes when it is
-    older than ``turn_days``, or past the newest ``turns_per_agent`` turns
-    of its agent. The cap never deletes a turn of the last day.
-
-    It is a setting of the pipeline harness: its stored name is
-    ``pipeline.pipeline_retention``.
-    """
-
-    turn_days: Annotated[int, Field(ge=1, le=3660)] | None = None
-    turns_per_agent: Annotated[int, Field(ge=10, le=10_000_000)] | None = None
-
-
 class TraceLimits(_Strict):
     """The limits of the stored spans of machine agents (TASK-210.18,
     ``machine/traces.py``). Each field can be null: the built-in default
@@ -646,17 +602,10 @@ class HarnessPatch(_Strict):
     summary_instructions: PromptText | None = None
     workspace_quota_mb: Annotated[int, Field(ge=1, le=100_000)] | None = None
     workspace_max_entries: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
-    tool_result_threshold_chars: Annotated[int, Field(ge=500, le=1_000_000)] | None = (
-        None
-    )
-    tool_result_retention_days: Annotated[int, Field(ge=1, le=365)] | None = None
     # The default limits of the code sandbox (design section 19.1). Each
     # field of the object can be null: the built-in default applies.
     sandbox_limits: SandboxLimits | None = None
     sandbox_min_free_disk_mb: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
-    # The limits of a backtest of a python rule (design section 10.8).
-    rule_backtest_cases: Annotated[int, Field(ge=1, le=1000)] | None = None
-    rule_backtest_seconds: Annotated[int, Field(ge=10, le=3600)] | None = None
     # The git size warning of an agent repository (design-code-first 5.3).
     repo_git_warning_mb: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
     # TASK-82.1: the dirty time of a working tree before a commit reminder.
@@ -668,8 +617,6 @@ class HarnessPatch(_Strict):
     ) = None
     # TASK-66.16: the retention of the audit and trace rows of code agents.
     code_retention: CodeRetention | None = None
-    # TASK-219: the retention of the turns of live pipeline agents.
-    pipeline_retention: PipelineRetention | None = None
     # TASK-210.18: the limits of the stored spans of machine agents.
     trace_limits: TraceLimits | None = None
     # TASK-210.40: more networks that the egress proxy refuses for each machine

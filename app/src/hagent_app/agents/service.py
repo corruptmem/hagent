@@ -28,7 +28,7 @@ from hagent_app.agents.models import (
     StoreChoice,
 )
 from hagent_app.harness.descriptor import takes
-from hagent_app.harness.kinds import DEFAULT_KIND
+from hagent_app.harness.kinds import LEGACY_KIND
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills_library import SharedNames, known_names
 from hagent_app.storage import Database, transaction
@@ -153,7 +153,7 @@ class AgentKinds:
     """The kind of each agent in memory (TASK-208.4), for the sync readers
     of the harness settings (the providers). The kind of an agent is fixed
     when the agent is made. ``load`` reads every agent, and the service
-    adds each new agent. An unknown agent reads as the default kind."""
+    adds each new agent. An unknown agent reads as ``LEGACY_KIND``."""
 
     def __init__(self) -> None:
         self._kinds: dict[str, str] = {}
@@ -168,7 +168,7 @@ class AgentKinds:
 
     def __call__(self, agent_id: str) -> str:
         """The kind of ``agent_id``."""
-        return self._kinds.get(agent_id, DEFAULT_KIND)
+        return self._kinds.get(agent_id, LEGACY_KIND)
 
 
 class AgentService:

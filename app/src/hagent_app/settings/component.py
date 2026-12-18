@@ -37,7 +37,7 @@ from hagent_app.harness.descriptor import (
     DESCRIPTORS,
     UnknownKindError,
 )
-from hagent_app.harness.kinds import DEFAULT_KIND
+from hagent_app.harness.kinds import LEGACY_KIND
 from hagent_app.pins.notify import PinTargets
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, model_allowed
 from hagent_app.providers.config import ProvidersConfig
@@ -49,11 +49,8 @@ from hagent_app.settings.model import (
     DEFAULT_COMMIT_REMINDER_HOURS,
     DEFAULT_DATABASE_WARNING_MB,
     DEFAULT_JOB_MODELS,
-    DEFAULT_PIPELINE_RETENTION,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
-    DEFAULT_RULE_BACKTEST_CASES,
-    DEFAULT_RULE_BACKTEST_SECONDS,
     DEFAULT_SANDBOX_MEMORY_GUARD,
     DEFAULT_STALL_THRESHOLD_MS,
     DEFAULT_TRACE_LIMITS,
@@ -99,8 +96,8 @@ class SettingsComponent:
         self._ha_token = ""
         self._harnesses: dict[str, HarnessSettings] = {}
         # The kind of an agent (the agents component, TASK-208.4). Unknown
-        # agents read as the default kind.
-        self.kind_of: Callable[[str], str] = lambda _agent_id: DEFAULT_KIND
+        # agents read as ``LEGACY_KIND``.
+        self.kind_of: Callable[[str], str] = lambda _agent_id: LEGACY_KIND
         # Whether the app knows a model (the providers component, TASK-157).
         # A save of a model setting refuses a model that it does not know.
         self.model_known: Callable[[str, str], bool] | None = None
@@ -381,14 +378,6 @@ class HarnessSettings:
         """The stored ``workspace_max_entries``, or ``None``."""
         return _int(self.stored("workspace_max_entries"))
 
-    def tool_result_threshold_chars(self) -> int | None:
-        """The stored ``tool_result_threshold_chars``, or ``None``."""
-        return _int(self.stored("tool_result_threshold_chars"))
-
-    def tool_result_retention_days(self) -> int | None:
-        """The stored ``tool_result_retention_days``, or ``None``."""
-        return _int(self.stored("tool_result_retention_days"))
-
     def sandbox_limits(self) -> dict[str, Any]:
         """The stored ``sandbox_limits``, or an empty object."""
         value = self.stored("sandbox_limits")
@@ -397,16 +386,6 @@ class HarnessSettings:
     def sandbox_min_free_disk_mb(self) -> int | None:
         """The stored ``sandbox_min_free_disk_mb``, or ``None``."""
         return _int(self.stored("sandbox_min_free_disk_mb"))
-
-    def rule_backtest_limits(self) -> tuple[int, int]:
-        """The case limit and the time budget of a python rule backtest:
-        the stored settings, else the built-in defaults."""
-        cases = _int(self.stored("rule_backtest_cases"))
-        seconds = _int(self.stored("rule_backtest_seconds"))
-        return (
-            DEFAULT_RULE_BACKTEST_CASES if cases is None else cases,
-            DEFAULT_RULE_BACKTEST_SECONDS if seconds is None else seconds,
-        )
 
     def repo_git_warning_mb(self) -> int:
         """The ``repo_git_warning_mb`` setting, else the default."""
@@ -424,17 +403,6 @@ class HarnessSettings:
         stored object, else its built-in default (also before start)."""
         values = dict(DEFAULT_CODE_RETENTION)
         stored = self.stored("code_retention")
-        if isinstance(stored, dict):
-            for name, value in stored.items():
-                if name in values and isinstance(value, int):
-                    values[name] = value
-        return values
-
-    def pipeline_retention(self) -> dict[str, int]:
-        """The ``pipeline_retention`` setting (TASK-219): each field of the
-        stored object, else its built-in default (also before start)."""
-        values = dict(DEFAULT_PIPELINE_RETENTION)
-        stored = self.stored("pipeline_retention")
         if isinstance(stored, dict):
             for name, value in stored.items():
                 if name in values and isinstance(value, int):

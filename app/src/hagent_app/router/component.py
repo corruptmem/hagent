@@ -1463,11 +1463,7 @@ class RouterComponent:
             status=status,
             agent_version=None if agent is None else agent.version,
             dry_run=job.dry_run,
-            pipeline_version=(
-                job.pipeline_version
-                if job.pipeline_version is not None
-                else (None if agent is None else agent.pipeline_version)
-            ),
+            pipeline_version=job.pipeline_version,
             handler_chain=job.chain,
             parent_agent_id=job.parent_agent_id,
             source=job.request.source,

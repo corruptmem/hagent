@@ -1,10 +1,14 @@
-"""The descriptors of the built-in harnesses: ``pipeline`` and ``code``.
+"""The descriptors of the built-in harnesses: ``code`` and ``machine``.
 
 The descriptors stay in this leaf module, so that the agent definition can
-read them with no import of the harness packages (``pipeline/`` and
-``code/``), which hold the harness code.
+read them with no import of the harness packages (``code/`` and
+``machine/``), which hold the harness code.
 
-``new_agent_order`` puts machine first, then code, then pipeline.
+``new_agent_order`` puts machine first, then code.
+
+TASK-255.3 removed the pipeline harness. A stored agent of the kind
+``pipeline`` (``LEGACY_KIND``) stays in the database, but no harness takes
+it: the agent reads skip it (``agents/store.py``).
 """
 
 from __future__ import annotations
@@ -13,57 +17,8 @@ from typing import Any
 
 from hagent_app.harness.descriptor import (
     DESCRIPTORS,
-    RUNTIME_FIELDS,
     Feature,
     HarnessDescriptor,
-)
-
-# The pipeline harness (ADR 2026-11-22): a handler pipeline with rules,
-# templates and model turns that the app runs.
-PIPELINE = HarnessDescriptor(
-    kind="pipeline",
-    title="Pipeline",
-    features=frozenset(
-        {
-            Feature.KNOWLEDGE_STORES,
-            Feature.PRIVATE_STORE,
-            Feature.SUB_AGENT,
-            Feature.ANALYSIS_WORKSPACE,
-            Feature.PARALLEL,
-        }
-    ),
-    definition_fields=frozenset(
-        {
-            "models.summary",
-            "budget.max_tool_calls",
-            "budget.max_tokens",
-            *RUNTIME_FIELDS,
-        }
-    ),
-    tabs=("pipeline", "rules", "versions", "workspace"),
-    commands=("review",),
-    new_agent_order=2,
-    # The harness settings of pipeline agents (TASK-208.4), in display
-    # order. The budget settings come first for each harness.
-    # The pipeline has no ``job_models``: its turns take the summary model
-    # from the definition (``models.summary``).
-    settings=(
-        "allowed_models",
-        "decision_models",
-        "default_cache_lifetime",
-        "review_prompt",
-        "summary_instructions",
-        "workspace_quota_mb",
-        "workspace_max_entries",
-        "tool_result_threshold_chars",
-        "tool_result_retention_days",
-        "sandbox_limits",
-        "sandbox_min_free_disk_mb",
-        "rule_backtest_cases",
-        "rule_backtest_seconds",
-        # TASK-219: the retention of the turns.
-        "pipeline_retention",
-    ),
 )
 
 # The code harness (ADR 2026-11-28): a Python entry function in a git
@@ -258,9 +213,11 @@ MACHINE = HarnessDescriptor(
     tabs=("machine",),
 )
 
-# The kind of a definition with no ``kind`` field.
-DEFAULT_KIND = PIPELINE.kind
+# The kind of a stored definition with no ``kind`` field: the removed
+# pipeline harness (TASK-255.3). No harness takes it, so a definition with
+# no kind is not valid, and the agent reads skip a stored agent of it.
+LEGACY_KIND = "pipeline"
 
-for _descriptor in (PIPELINE, CODE, MACHINE):
+for _descriptor in (CODE, MACHINE):
     if _descriptor.kind not in DESCRIPTORS:
         DESCRIPTORS.register(_descriptor)

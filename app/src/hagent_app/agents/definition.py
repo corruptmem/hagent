@@ -40,7 +40,7 @@ from pydantic_core import PydanticCustomError
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.common.egress_hosts import MAX_ENTRIES, HostError, parse_entry
 from hagent_app.harness.descriptor import DESCRIPTORS, RUNTIME_FIELDS, Feature
-from hagent_app.harness.kinds import DEFAULT_KIND, MACHINE
+from hagent_app.harness.kinds import LEGACY_KIND, MACHINE
 from hagent_app.providers.cache import CacheLifetime
 from hagent_app.providers.reasoning import ReasoningEffort
 
@@ -1430,7 +1430,10 @@ class AgentDefinition(_Model):
     """
 
     name: Name
-    kind: AgentKind = DEFAULT_KIND
+    # A definition with no kind is of the removed pipeline harness
+    # (TASK-255.3). The default fails the kind check, so such a definition
+    # is not valid.
+    kind: AgentKind = Field(default=LEGACY_KIND, validate_default=True)
     mode: AgentMode = "live"
     instructions: Instructions
     operator_instructions: OperatorInstructions | None = None
@@ -1744,9 +1747,11 @@ class AgentDefinition(_Model):
         return super().model_validate_json(json_data, *args, **kwargs)
 
 
-def default_definition_data() -> dict[str, Any]:
-    """The defaults of every optional field, for a new-agent form."""
+def default_definition_data(kind: str | None = None) -> dict[str, Any]:
+    """The defaults of every optional field of a new agent of ``kind`` (no
+    kind: the default harness), for a new-agent form."""
     sample = AgentDefinition(
+        kind=kind or DESCRIPTORS.default_kind() or "",
         name="New agent",
         instructions="Describe what the agent is for.",
         models=Models(chat=ModelRef(provider="openai", model="gpt-5-mini")),

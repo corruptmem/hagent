@@ -46,7 +46,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
@@ -85,7 +85,6 @@ from hagent_app.tools.store_tools import (
     time_kind,
 )
 from hagent_app.tools.stores import (
-    AgentStateStore,
     Guard,
     ItemStore,
     StateKind,
@@ -355,28 +354,21 @@ class _CallObserver:
 
 
 class SchedulerStateStore:
-    """The ``AgentStateStore`` of the ``self`` tools.
+    """The ``AgentStateStore`` of triggers, outputs and devices.
 
-    It holds schedules and subscriptions. Rules belong to task-13: set
-    ``rules`` to its store. Until then, rule calls fail with
-    ``not_supported``.
+    It holds the triggers. The rules went with the pipeline harness
+    (TASK-255.3): a rule call fails with ``not_supported``.
     """
 
     def __init__(self, component: SchedulerComponent) -> None:
         self._component = component
-        self.rules: AgentStateStore | None = None
         # The managed outputs (task-64): ``OutputsComponent``.
         self.outputs: ItemStore | None = None
-
-    def _rules(self) -> AgentStateStore:
-        if self.rules is None:
-            raise StoreError("not_supported", "rules are not supported yet")
-        return self.rules
 
     def _other(self, kind: StateKind) -> ItemStore | None:
         """The store of a kind that the scheduler does not hold."""
         if kind == "rule":
-            return self._rules()
+            raise StoreError("not_supported", "rules went with the pipeline harness")
         if kind in {"output", "device"}:
             if self.outputs is None:
                 raise StoreError("not_supported", "outputs are not supported yet")
@@ -385,11 +377,8 @@ class SchedulerStateStore:
 
     async def owner(self, kind: StateKind, item_id: str) -> str | None:
         if kind == "rule":
-            # The tools call owner() inside the scope check. With no rule
-            # store, no agent owns a rule: the tools return not_owner.
-            if self.rules is None:
-                return None
-            return await self.rules.owner(kind, item_id)
+            # No agent owns a rule since TASK-255.3.
+            return None
         if kind in {"output", "device"}:
             if self.outputs is None:
                 return None
@@ -463,51 +452,13 @@ class SchedulerStateStore:
             return
         await self._component.delete_item(agent_id, kind, item_id, guard=guard)
 
-    async def reorder_rules(self, agent_id: str, rule_ids: Sequence[str]) -> list[str]:
-        """Set the order of the agent's rules (task-13)."""
-        return await self._rules().reorder_rules(agent_id, rule_ids)
-
-    async def apply_changes(
-        self, agent_id: str, changes: Sequence[Mapping[str, Any]], *, reason: str
-    ) -> dict[str, Any]:
-        """Apply several handler changes as one pipeline version (task-51.3)."""
-        return await self._rules().apply_changes(agent_id, changes, reason=reason)
-
-    async def rollback_rule(
-        self, agent_id: str, rule_id: str, version: int
-    ) -> dict[str, Any]:
-        """Roll one of the agent's rules back (task-13)."""
-        return await self._rules().rollback_rule(agent_id, rule_id, version)
-
-    async def backtest_rule(
-        self, agent: Any, rule_id: str, options: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        """Run a backtest of one of the agent's rules (task-14)."""
-        return await self._rules().backtest_rule(agent, rule_id, options)
-
-    async def set_rule_state(
-        self, agent_id: str, rule_id: str, state: Any, *, guard: Any = None
-    ) -> dict[str, Any]:
-        """Set the state of one of the agent's rules (task-42)."""
-        return await self._rules().set_rule_state(agent_id, rule_id, state, guard=guard)
-
-    async def invocation_owner(self, invocation_id: str) -> str | None:
-        """The agent of an invocation (task-42)."""
-        return await self._rules().invocation_owner(invocation_id)
-
-    async def test_template(
-        self, agent: Any, options: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        """Render one rule template for the agent (task-42)."""
-        return await self._rules().test_template(agent, options)
-
 
 class SchedulerComponent:
     """Runs the time triggers and the event triggers (design section 12).
 
-    ``default_components()`` sets ``tools.agent_state`` to ``state_store``
-    and ``tools.calls`` to ``calls``. Start the component after the router:
-    the missed-run policy submits invocations during ``start``.
+    ``default_components()`` sets ``tools.calls`` to ``calls``. Start the
+    component after the router: the missed-run policy submits invocations
+    during ``start``.
     """
 
     name = "scheduler"
