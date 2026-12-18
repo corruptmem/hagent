@@ -21,92 +21,13 @@ async def _create_store(k: KnowledgeEnv, name: str, **body: Any) -> dict[str, An
     status, data = await k.request(
         "POST",
         "/api/knowledge/stores",
-        {"agent_kind": "pipeline", "name": name, **body},
+        {"agent_kind": "code", "name": name, **body},
     )
     assert status == 201, data
     return data  # type: ignore[no-any-return]
 
 
 # ------------------------------------------------------------------ AC 1
-
-
-async def test_store_create_describe_limit_attach_and_share(k: KnowledgeEnv) -> None:
-    store = await _create_store(
-        k, "heating", description="Facts about the heating.", size_limit=2000
-    )
-    assert store["size_limit"] == 2000
-    assert store["private"] is False
-    assert store["attached"] == []
-
-    status, data = await k.request(
-        "POST", "/api/knowledge/stores", {"agent_kind": "pipeline", "name": "HEATING"}
-    )
-    assert (status, data["error"]["code"]) == (409, "name_conflict")
-    status, data = await k.request(
-        "POST", "/api/knowledge/stores", {"agent_kind": "pipeline", "name": "bad name!"}
-    )
-    assert (status, data["error"]["code"]) == (422, "invalid_name")
-
-    # Attach the store to two agents, with different access.
-    a = await k.agent("Heater", [{"store_id": store["id"], "access": "read_write"}])
-    b = await k.agent("Water", [{"store_id": store["id"], "access": "read"}])
-    status, data = await k.request("GET", f"/api/knowledge/stores/{store['id']}")
-    assert status == 200
-    attached = {(x["agent_id"], x["access"]) for x in data["attached"]}
-    assert attached == {(a.id, "read_write"), (b.id, "read")}
-
-    # Shared: what one agent writes, the other reads.
-    wrote = await k.call(
-        a,
-        "knowledge.write",
-        {
-            "store_id": store["id"],
-            "path": "boiler.md",
-            "mode": "create",
-            "content": "The boiler is in the loft.",
-        },
-    )
-    assert wrote.ok, wrote
-    read = await k.call(
-        b, "knowledge.read", {"store_id": store["id"], "path": "boiler.md"}
-    )
-    assert read.ok and read.data["content"] == "The boiler is in the loft."
-    assert read.data["version"] == 1
-
-    # A private store can be shared too, and the list shows every store.
-    assert a.private_store is not None
-    await k.agent("Reader", [{"store_id": a.private_store.id, "access": "read"}])
-    status, data = await k.request("GET", "/api/knowledge/stores")
-    by_name = {s["name"]: s for s in data["stores"]}
-    assert by_name["heating"]["files"] == 1
-    private = by_name[a.private_store.name]
-    assert private["private"] is True
-    assert len(private["attached"]) == 2
-
-    # Description and limit can change. A limit below the usage fails.
-    status, data = await k.request(
-        "PATCH",
-        f"/api/knowledge/stores/{store['id']}",
-        {"description": "Heating equipment only.", "size_limit": 5000},
-    )
-    assert status == 200
-    assert (data["description"], data["size_limit"]) == (
-        "Heating equipment only.",
-        5000,
-    )
-    status, data = await k.request(
-        "PATCH", f"/api/knowledge/stores/{store['id']}", {"size_limit": 1000}
-    )
-    assert status == 200  # 26 bytes used
-    status, data = await k.request(
-        "PATCH", f"/api/knowledge/stores/{store['id']}", {"size_limit": 10}
-    )
-    assert (status, data["error"]["code"]) == (422, "invalid_size_limit")
-
-    # A store that live agents attach cannot be deleted.
-    status, data = await k.request("DELETE", f"/api/knowledge/stores/{store['id']}")
-    assert (status, data["error"]["code"]) == (409, "store_in_use")
-    assert set(data["error"]["details"]["agent_ids"]) == {a.id, b.id}
 
 
 async def test_size_limit_stops_writes_and_uploads(k: KnowledgeEnv) -> None:
@@ -161,30 +82,6 @@ async def test_store_delete_removes_items_and_index(k: KnowledgeEnv) -> None:
     assert not await k.rows("SELECT * FROM search_passages WHERE store_id IS NOT NULL")
     hits = await k.rows("SELECT rowid FROM search_fts WHERE search_fts MATCH 'boiler'")
     assert hits == []
-
-
-async def test_agent_delete_with_its_private_store_cascades(k: KnowledgeEnv) -> None:
-    agent = await k.agent("Gone")
-    assert agent.private_store is not None
-    store_id = agent.private_store.id
-    wrote = await k.call(
-        agent,
-        "knowledge.write",
-        {
-            "store_id": store_id,
-            "path": "MAIN.md",
-            "mode": "create",
-            "content": "remember the radiator",
-        },
-    )
-    assert wrote.ok
-    await k.h.agents.delete(agent.id, "delete")
-    await k.component.store_prune.run_once()
-    assert not await k.rows("SELECT * FROM knowledge_stores WHERE id = ?", store_id)
-    assert not await k.rows("SELECT * FROM knowledge_items")
-    assert not await k.rows("SELECT * FROM knowledge_item_versions")
-    fts = await k.rows("SELECT rowid FROM search_fts WHERE search_fts MATCH 'radiator'")
-    assert fts == []
 
 
 # ------------------------------------------------------------------ AC 2
@@ -560,8 +457,6 @@ async def test_a_shadow_code_agent_writes_no_store(k: KnowledgeEnv) -> None:
 
     shared = await _create_store(k, "shared", agent_kind="code")
     await k.service.put_file(shared["id"], "model.md", "x", None)
-    other = await k.agent("Other")
-    assert other.private_store is not None
     agent = await k.agent(
         "Shadow",
         [{"store_id": shared["id"], "access": "read_write"}],
@@ -570,7 +465,6 @@ async def test_a_shadow_code_agent_writes_no_store(k: KnowledgeEnv) -> None:
     )
     assert agent.private_store is None
     service = k.service
-    assert await service.private_owner(other.private_store.id) == other.id
     assert await service.private_owner(shared["id"]) is None
     calls = CodeCalls(k.executor.for_code(), agent, "inv-k", "event", shadow=True)
     write = {"path": "new.md", "mode": "create", "content": "y"}

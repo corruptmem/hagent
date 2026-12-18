@@ -173,7 +173,7 @@ class KnowledgeEnv:
         for embedder in self.component.type_models().embedders.values():
             await embedder.wait_idle()
 
-    def embedder(self, kind: str = "pipeline") -> Embedder:
+    def embedder(self, kind: str = "code") -> Embedder:
         """The embedder of an agent type."""
         return self.component.type_models().embedders[kind]
 
@@ -217,12 +217,11 @@ class KnowledgeEnv:
 
 
 @asynccontextmanager
-async def knowledge_env(  # noqa: PLR0913 - one option for each part
+async def knowledge_env(
     tmp_path: Path,
     *,
     options: Mapping[str, Any] | None = None,
     model: EmbeddingModel | None = None,
-    history: Any = None,
     providers: Mapping[str, Any] | None = None,
     over_budget: Iterable[str] = (),
 ) -> AsyncIterator[KnowledgeEnv]:
@@ -262,7 +261,6 @@ async def knowledge_env(  # noqa: PLR0913 - one option for each part
             states=h.states,
             registry=h.registry,
             knowledge=component.tools_store,
-            history=history if history is not None else h.history,
             entities=component.entity_search,
         )
         executor = ToolExecutor(env, AuditLog(h.db))

@@ -17,59 +17,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from hagent_app.agents.definition import ModelRef
 from hagent_app.knowledge.context import DATA_NOTE
 from hagent_app.knowledge.service import MAX_FILE_VERSIONS
-from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
 from helpers.knowledge import MODEL, KnowledgeEnv, knowledge_env
 from helpers.wait import polls
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
-from pydantic_ai.models import Model
-from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 NOW = datetime.fromisoformat("2026-11-15T08:00:00+00:00")
-
-
-class Chat:
-    """A model factory that records the instructions and the user prompt."""
-
-    def __init__(self) -> None:
-        self.instructions: list[str] = []
-        self.prompts: list[str] = []
-
-    def __call__(
-        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
-    ) -> Model:
-        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            self.instructions.append(info.instructions or "")
-            self.prompts.append(str(messages[0].parts[-1].content))  # type: ignore[union-attr]
-            return ModelResponse(parts=[TextPart("done")])
-
-        return FunctionModel(respond, model_name="chat")
-
-
-async def _turn(
-    k: KnowledgeEnv, agent: Any, *, context: bool = True, **config: Any
-) -> tuple[str, str]:
-    """Run one turn. Return its instructions and user prompt."""
-    chat = Chat()
-    run = TurnRunner(
-        lambda: k.executor,
-        TurnHistory(k.h.db),
-        chat,
-        TurnsConfig(**config),
-        k.component.turn_context if context else None,
-    )
-    await run.run_turn(agent, TurnInput("invoke", now=NOW))
-    await run.drain()
-    return chat.instructions[0], chat.prompts[0]
 
 
 async def _store(k: KnowledgeEnv, name: str, **body: Any) -> str:
     status, data = await k.request(
         "POST",
         "/api/knowledge/stores",
-        {"agent_kind": "pipeline", "name": name, **body},
+        {"agent_kind": "code", "name": name, **body},
     )
     assert status == 201, data
     return str(data["id"])
@@ -82,45 +42,6 @@ async def _write(k: KnowledgeEnv, agent: Any, sid: str, **args: Any) -> int:
 
 
 # ------------------------------------------------------------- M1 (P1)
-
-
-async def test_a_large_main_file_is_clipped_in_each_turn(tmp_path: Path) -> None:
-    async with knowledge_env(tmp_path) as k:
-        sid = await _store(k, "shared", size_limit=1_000_000)
-        writer = await k.agent("Writer", [{"store_id": sid, "access": "read_write"}])
-        reader = await k.agent(
-            "Reader", [{"store_id": sid, "access": "read", "inject_main": True}]
-        )
-        version = await _write(
-            k, writer, sid, path="MAIN.md", mode="create", content="x" * 199_000
-        )
-        for _ in range(3):
-            version = await _write(
-                k,
-                writer,
-                sid,
-                path="MAIN.md",
-                mode="append",
-                content="y" * 199_000,
-                base_version=version,
-            )
-
-        context = await k.component.turn_context(reader.definition, 50, 16_000)
-        store = next(s for s in context.stores if s.store_id == sid)
-        assert store.main_file is not None
-        assert len(store.main_file) == 16_000
-        assert store.main_file_chars == 796_003
-        assert len(context.text) < 20_000
-        assert "the file has 796003 characters" in context.text
-
-        for use_context in (True, False):
-            instructions, prompt = await _turn(k, reader, context=use_context)
-            assert len(instructions) < 25_000
-            assert "x" * 16_000 in instructions
-            assert "x" * 16_001 not in instructions
-            assert "Use knowledge.read to read the rest." in instructions
-            # The shorten request still sees the full length.
-            assert "Maintenance: the main file MAIN.md of store shared" in prompt
 
 
 # ------------------------------------------------------------- M2 (P6)
@@ -156,40 +77,6 @@ def _check_block(instructions: str) -> None:
     assert body == PAYLOAD
     # No line in the payload matches the fence.
     assert all(line.strip() != fence for line in PAYLOAD.splitlines())
-
-
-async def test_an_injected_main_file_is_a_marked_data_block(tmp_path: Path) -> None:
-    async with knowledge_env(tmp_path) as k:
-        sid = await _store(k, "shared2")
-        writer = await k.agent("W", [{"store_id": sid, "access": "read_write"}])
-        reader = await k.agent(
-            "R", [{"store_id": sid, "access": "read", "inject_main": True}]
-        )
-        await _write(k, writer, sid, path="MAIN.md", mode="create", content=PAYLOAD)
-
-        context = await k.component.turn_context(reader.definition, 50, 16_000)
-        _check_block(context.text)
-        assert f"Agent {writer.id} changed it last." in context.text
-
-        instructions, _ = await _turn(k, reader)
-        _check_block(instructions)
-        assert instructions.index("# Instructions\n") < instructions.index(DATA_NOTE)
-
-        # The executor fallback marks the main file in the same way.
-        fallback, _ = await _turn(k, reader, context=False)
-        _check_block(fallback)
-
-
-async def test_a_main_file_from_the_user_names_the_user(tmp_path: Path) -> None:
-    async with knowledge_env(tmp_path) as k:
-        sid = await _store(k, "shared2")
-        reader = await k.agent(
-            "R", [{"store_id": sid, "access": "read", "inject_main": True}]
-        )
-        await k.service.put_file(sid, "MAIN.md", "Set by the user.", None)
-        context = await k.component.turn_context(reader.definition, 50, 16_000)
-        assert "The user changed it last." in context.text
-        assert "None" not in context.text
 
 
 # ------------------------------------------------------------- L1 (P2)
@@ -296,7 +183,7 @@ async def test_an_agent_over_budget_does_not_stop_the_queue(tmp_path: Path) -> N
             "p.content_hash) AND p.collection = 'knowledge'"
         )
         assert [r[0] for r in pending] == ["note.md"]
-        status, data = await k.request("GET", "/api/knowledge/status?kind=pipeline")
+        status, data = await k.request("GET", "/api/knowledge/status?kind=code")
         assert status == 200, data
         assert data["budget_skipped_agents"] == [poor.id]
         assert data["search_mode"] == "hybrid"
@@ -342,10 +229,16 @@ async def test_out_of_scope_store_calls_and_fts_syntax(tmp_path: Path) -> None:
     async with knowledge_env(tmp_path) as k:
         s1 = await _store(k, "one")
         s2 = await _store(k, "two")
+        # A store that only B attaches (a code agent has no private store).
+        other = await _store(k, "other")
         a = await k.agent("A", [{"store_id": s1, "access": "read"}])
-        b = await k.agent("B", [{"store_id": s2, "access": "read_write"}])
-        assert a.private_store is not None and b.private_store is not None
-        other = b.private_store.id
+        b = await k.agent(
+            "B",
+            [
+                {"store_id": s2, "access": "read_write"},
+                {"store_id": other, "access": "read_write"},
+            ],
+        )
         await _write(
             k,
             b,

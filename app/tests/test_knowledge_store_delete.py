@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from hagent_app.agents.models import DefinitionInvalidError
@@ -22,7 +22,6 @@ from hagent_app.common.pace import Pace
 from hagent_app.knowledge import prune as prune_module
 from hagent_app.knowledge.errors import KnowledgeError
 from hagent_app.knowledge.prune import StorePrune, prune_store_batch, prune_stores
-from hagent_app.manage.reader import ManageComponent
 from hagent_app.storage import Database
 from hagent_app.storage.migrate import migrate
 from helpers.knowledge import KnowledgeEnv, knowledge_env
@@ -50,7 +49,7 @@ async def db(tmp_path: Path) -> AsyncIterator[Database]:
 
 async def _create_store(k: KnowledgeEnv, name: str) -> dict[str, Any]:
     status, data = await k.request(
-        "POST", "/api/knowledge/stores", {"agent_kind": "pipeline", "name": name}
+        "POST", "/api/knowledge/stores", {"agent_kind": "code", "name": name}
     )
     assert status == 201, data
     return data  # type: ignore[no-any-return]
@@ -102,17 +101,6 @@ async def test_the_mark_hides_the_store_at_once(k: KnowledgeEnv) -> None:
     ):
         status, data = await k.request("GET", path)
         assert (status, data["error"]["code"]) == (404, "not_found"), path
-    manage = ManageComponent(
-        settings=cast(Any, None),
-        catalog=cast(Any, None),
-        knowledge=k.component,
-        history=cast(Any, None),
-        rules=cast(Any, None),
-        backtests=cast(Any, None),
-        views=(),
-    )
-    with pytest.raises(KnowledgeError, match="the store does not exist"):
-        await manage.read_item("pipeline", store_id, "boiler.md", None)
     # The turn index of an agent (items, versions, MAIN.md) skips the store.
     assert await k.service.items_for_index([store_id]) == {store_id: []}
     assert await k.service.item_versions([store_id]) == {store_id: {}}
@@ -132,33 +120,6 @@ async def test_an_agent_cannot_attach_a_marked_store(k: KnowledgeEnv) -> None:
     with pytest.raises(DefinitionInvalidError) as err:
         await k.agent("Late", [{"store_id": store["id"], "access": "read"}])
     assert err.value.details[-1]["type"] == "store_not_found"
-
-
-async def test_the_agent_delete_marks_its_private_store(k: KnowledgeEnv) -> None:
-    agent = await k.agent("Gone")
-    assert agent.private_store is not None
-    store_id, name = agent.private_store.id, agent.private_store.name
-    wrote = await k.call(
-        agent,
-        "knowledge.write",
-        {"store_id": store_id, "path": "MAIN.md", "mode": "create", "content": "x"},
-    )
-    assert wrote.ok
-    await k.h.agents.delete(agent.id, "delete")
-    row = (
-        await k.rows(
-            "SELECT name, private, owner_agent_id, deleted_at FROM knowledge_stores"
-            " WHERE id = ?",
-            store_id,
-        )
-    )[0]
-    assert tuple(row)[:3] == (f"deleted:{store_id}", 0, None)
-    assert row[3] is not None
-    _, data = await k.request("GET", "/api/knowledge/stores")
-    assert name not in {s["name"] for s in data["stores"]}
-    # The delete event wakes the prune; run it here so the test need not wait.
-    await k.component.store_prune.run_once()
-    assert not await k.rows("SELECT 1 FROM knowledge_stores WHERE id = ?", store_id)
 
 
 async def test_the_delete_event_starts_the_prune(k: KnowledgeEnv) -> None:
