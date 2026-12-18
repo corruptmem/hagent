@@ -260,6 +260,7 @@ class LinkComponent:
         # records. ``start`` creates a ``LatestRadio`` when no sink is set.
         self._radio = RadioConfig()
         self.radio_sink: RadioSink | None = None
+        self._radio_seen = False
         self._secret = ""
         self._reader: AgentReader | None = None
         # Only the on/off switch: the link changes no definition.
@@ -475,13 +476,13 @@ class LinkComponent:
             raise LinkError(INVALID_MESSAGE, str(err)) from err
         sink = self.radio_sink
         if sink is not None:
-            first = sink.stats().get("messages") == 0
             sink.add(batch)
-            if first:
-                _LOG.info(
-                    "the radio tap sends records: %d in the first message",
-                    len(batch.records),
-                )
+        if not self._radio_seen:
+            self._radio_seen = True
+            _LOG.info(
+                "the radio tap sends records: %d in the first message",
+                len(batch.records),
+            )
         return {}
 
     def radio_stats(self) -> dict[str, Any]:

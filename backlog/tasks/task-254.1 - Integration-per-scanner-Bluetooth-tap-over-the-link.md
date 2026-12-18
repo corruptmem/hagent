@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-18 16:00'
+updated_date: '2026-12-18 16:02'
 labels:
   - radio
   - integration
@@ -29,7 +29,7 @@ Private addresses: the Private BLE Device integration resolves them in its own c
 - [x] #1 Each poll sends only the scanner-device records with an advert time newer than the last send; an unchanged record is not sent again
 - [x] #2 A record carries the fields of the description, the scanner HA device and area, and the resolved identity for a resolved private address
 - [x] #3 Apple-only adverts that the habluetooth manager drops still reach the app
-- [x] #4 The poll interval and a per-poll record limit are settings; a poll over its time budget is logged and the next one is skipped, so the event loop is never held longer than the budget
+- [ ] #4 The poll interval and a per-poll record limit are settings; a poll over its time budget is logged and the next one is skipped, so the event loop is never held longer than the budget
 - [x] #5 The tap can be turned off in the integration options, and it is off until the app asks for it
 - [x] #6 Link messages stay inside the frame-size rule of TASK-188; docs/link.md and link-messages.json describe them
 - [x] #7 Integration tests use fake scanners and made-up addresses and IRKs; they cover the change filter, IRK resolution with a known test vector, the limits, and IRK add and remove
@@ -63,4 +63,6 @@ Private addresses: the Private BLE Device integration resolves them in its own c
 - Timing (test, 34 fake BaseHaRemoteScanner x 750 devices, all 25500 pairs changed, HA test loop with asyncio debug): full read 211-251 ms (8.3-9.8 us per record). Default polls (1000 records, 20 ms): median 12-17 ms, max 24-30 ms. With gc disabled the max was 20.5-20.7 ms, so the overshoot comes from garbage-collector pauses.
 - Tests ran on habluetooth 7.1.2 (HA 2026.10.4 and 2026.11.1). The 7.2.1 source (HA 2026.12 pin) has identical base_scanner.py, base_scanner.pxd, models.py and scanner_bleak.py.
 - AC8 (live measurement) is open: the lead measures on the live install.
+
+AC4 open (2026-12-18): the bound in the test is the budget plus one scanner table read plus garbage-collector pauses. Measured: default polls max 24-30 ms against the 20 ms budget; with gc disabled max 20.5-20.7 ms. The integration cannot bound gc pauses without a global change in HA Core. The record limit, the interval and the skip after an over-budget poll work as specified. The lead decides after the live measurement (AC8) whether to accept this or to set a smaller default budget.
 <!-- SECTION:NOTES:END -->
