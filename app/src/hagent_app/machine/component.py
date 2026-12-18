@@ -83,6 +83,7 @@ from hagent_app.machine.problems import (
     refused_call,
 )
 from hagent_app.machine.radio_routes import RadioChannel
+from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
@@ -254,6 +255,10 @@ class MachineComponent:
         self.machines: Machines | None = None
         self.versions: MachineVersions | None = None
         self.channel: ChannelServer | None = None
+        # The radio store that the app binds (TASK-254.4), and the hub of the
+        # live radio streams of the channel.
+        self.radio: RadioFeed | None = None
+        self.radio_streams: RadioStreams | None = None
         # The definition version that each machine agent had at its last
         # converge: a higher one is a definition change (TASK-210.7).
         self._reader: AgentReader | None = None
@@ -391,6 +396,15 @@ class MachineComponent:
             wake=self._wake_reverted,
             start=self._run_machine,
         )
+        self.radio_streams = (
+            RadioStreams(
+                lambda: self.radio,
+                self._reader,
+                lambda: None if self._tools is None else self._tools.audit,
+            )
+            if self._tools is not None
+            else None
+        )
         self.channel = ChannelServer(
             self._facts,
             ChannelServices(
@@ -414,6 +428,7 @@ class MachineComponent:
                     if self._tools is not None
                     else None
                 ),
+                radio_streams=self.radio_streams,
             ),
             total,
         )
@@ -505,6 +520,8 @@ class MachineComponent:
         if self._harness is not None:
             await self._harness.close()
             self._harness = None
+        if self.radio_streams is not None:
+            await self.radio_streams.stop()
         if self.channel is not None:
             await self.channel.close_all()
         if self.egress is not None:
@@ -1070,6 +1087,9 @@ class MachineComponent:
         if self.ha is not None:
             # A definition change can change the HA scope at once.
             self.ha.invalidate(agent_id)
+        if self.radio_streams is not None:
+            # And the radio scope: end the streams that it no longer permits.
+            self.radio_streams.recheck(agent_id)
         if self.egress is not None:
             # Before the lock: a step of the machine can hold it for minutes.
             await self.egress.apply(agent_id)

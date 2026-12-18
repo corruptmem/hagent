@@ -128,6 +128,14 @@ TEXTS: Mapping[str, str] = {
     "POST /versions": "Save a version: {label}.",
     "GET /backup": "The paths that the backup of this machine skips.",
     "PUT /backup": "Set the paths that the backup skips: {exclude}.",
+    "GET /radio/stream": (
+        "SSE of new radio records, id = seq. Query: address, identity, scanner,"
+        " area, min_interval; resume with Last-Event-ID, after or since."
+    ),
+    "GET /radio/events": (
+        "SSE of radio events, present first. Query: kind, identity, address,"
+        " first, reason. No resume."
+    ),
 }
 
 
