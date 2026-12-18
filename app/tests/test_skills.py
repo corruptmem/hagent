@@ -16,9 +16,6 @@ from typing import Any
 import pytest
 import yaml
 from hagent_app.agents.definition import AgentDefinition, SkillRef
-from hagent_app.pipeline.turns.config import TurnsConfig
-from hagent_app.pipeline.turns.prompt import PromptBuilder, dumps, sha256
-from hagent_app.skills.context import build_skill_context
 from hagent_app.skills.fetch import Download, FetchError, GitTree
 from hagent_app.skills.format import (
     MAX_FILE_BYTES,
@@ -33,7 +30,6 @@ from hagent_app.skills.importer import (
 )
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.skills.store import SkillError
-from hagent_app.tools import ToolContext
 from helpers.tools import Harness, harness
 from pydantic import ValidationError
 
@@ -65,8 +61,8 @@ async def h(tmp_path: Path) -> AsyncIterator[Harness]:
 
 
 def _library(h: Harness) -> SkillLibrary:
-    assert h.skills is not None
-    return h.skills.library
+    # The tool rig has no skill tools since TASK-255.3: the library alone.
+    return SkillLibrary(h.db)
 
 
 # ---------------------------------------------------------------- format
@@ -482,6 +478,7 @@ def test_files_without_skill_md_fail() -> None:
 
 def test_definition_skill_refs() -> None:
     base: dict[str, Any] = {
+        "kind": "code",
         "name": "A",
         "instructions": "x",
         "models": {"chat": {"provider": "openai", "model": "m"}},
@@ -514,103 +511,6 @@ def test_definition_skill_refs() -> None:
 
 
 # ---------------------------------------------------------------- prompt
-
-
-async def test_fallback_skills_go_into_the_base_prompt(h: Harness) -> None:
-    library = _library(h)
-    await library.create(_skill("ops", "Operator steps.", "Ops."))
-    http = FakeHttp({"https://example.org/SKILL.md": GUIDE.encode()})
-    await _library_with(h, http=http).import_skill(
-        "url", "https://example.org/SKILL.md"
-    )
-    agent = await h.agent(
-        skills=[{"name": "ops"}, {"name": "heating-guide", "version": 1}]
-    )
-    await library.agent_write(agent.id, "own", "Own.", "Own steps.")
-    builder = PromptBuilder(h.executor, TurnsConfig())
-    parts = await builder.base_parts(ToolContext(agent))
-    text = parts.render()
-    assert "# Skills" in text
-    assert "Operator steps." in text
-    assert "The operator wrote this skill." in text
-    assert "Plan in two steps." in text
-    assert "https://example.org/SKILL.md" in text
-    assert "untrusted source" in text
-    # Only the skills that the definition names.
-    assert "Own steps." not in text
-    assert text.index("# Instructions") < text.index("# Skills")
-    assert len(parts.skill_identity) == 2
-
-
-async def test_fallback_skill_of_another_agent_injects_nothing(h: Harness) -> None:
-    library = _library(h)
-    other = await h.agent(name="Other")
-    await library.agent_write(other.id, "secret", "Secret.", "Secret steps.")
-    agent = await h.agent(skills=[{"name": "secret"}])
-    builder = PromptBuilder(h.executor, TurnsConfig())
-    parts = await builder.base_parts(ToolContext(agent))
-    text = parts.render()
-    assert "Secret steps." not in text
-    assert "## Skill secret\n\nNot available to this agent." in text
-
-
-async def test_agent_cannot_replace_a_fallback_skill(h: Harness) -> None:
-    library = _library(h)
-    await library.create(_skill("ops", "Operator steps."))
-    agent = await h.agent(skills=[{"name": "ops"}], tools__skill=True)
-    result = await h.call(
-        agent,
-        "skill.write",
-        {"name": "ops", "description": "Mine.", "instructions": "Agent steps."},
-    )
-    assert result.error_code == "skill_read_only"
-    parts = await PromptBuilder(h.executor, TurnsConfig()).base_parts(
-        ToolContext(agent)
-    )
-    assert "Operator steps." in parts.render()
-    assert "Agent steps." not in parts.render()
-
-
-async def test_fingerprint_without_skills_is_unchanged(h: Harness) -> None:
-    agent = await h.agent()
-    parts = await PromptBuilder(h.executor, TurnsConfig()).base_parts(
-        ToolContext(agent)
-    )
-    assert parts.skills == ""
-    # The formula before task-51.2.
-    old = sha256(
-        dumps([parts.scopes, parts.tools, parts.memory, parts.items is not None])
-    )
-    assert parts.hashes()["definition"] == old
-
-
-async def test_a_new_skill_version_changes_the_fingerprint(h: Harness) -> None:
-    library = _library(h)
-    skill = await library.create(_skill("ops", "One."))
-    agent = await h.agent(skills=[{"name": "ops"}])
-    pinned = await h.agent(name="Pinned", skills=[{"name": "ops", "version": 1}])
-    builder = PromptBuilder(h.executor, TurnsConfig())
-    before = (await builder.base_parts(ToolContext(agent))).fingerprint()
-    before_pinned = (await builder.base_parts(ToolContext(pinned))).fingerprint()
-    await library.edit(skill.id, _skill("ops", "Two."))
-    after = await builder.base_parts(ToolContext(agent))
-    assert after.fingerprint() != before
-    assert "Two." in after.render()
-    pinned_after = await builder.base_parts(ToolContext(pinned))
-    assert pinned_after.fingerprint() == before_pinned
-    assert "One." in pinned_after.render()
-
-
-async def test_skill_context_without_library_marks_skills_missing() -> None:
-    context = await build_skill_context(None, "a" * 32, [SkillRef(name="ops")])
-    assert "Not available to this agent." in context.text
-    assert context.identity == ("missing:ops",)
-    assert (await build_skill_context(None, "a" * 32, [])).text == ""
-    # A skill that is off gives no text (TASK-210.29).
-    off = SkillRef(name="off", enabled=False)
-    assert (await build_skill_context(None, "a" * 32, [off])).text == ""
-    both = await build_skill_context(None, "a" * 32, [off, SkillRef(name="ops")])
-    assert both == context
 
 
 # ------------------------------------------- security review (task-51.2)
@@ -696,48 +596,3 @@ def test_deep_yaml_fails_cleanly() -> None:
     with pytest.raises(SkillFormatError) as err:
         parse_skill(text)
     assert err.value.code == "invalid_skill"
-
-
-async def test_skill_block_puts_the_source_line_first(h: Harness) -> None:
-    http = FakeHttp({"https://example.org/SKILL.md": GUIDE.encode()})
-    await _library_with(h, http=http).import_skill(
-        "url", "https://example.org/SKILL.md"
-    )
-    agent = await h.agent(skills=[{"name": "heating-guide"}])
-    text = (
-        await PromptBuilder(h.executor, TurnsConfig()).base_parts(ToolContext(agent))
-    ).render()
-    block = text[text.index("## Skill heating-guide") :]
-    trust = block.index("This skill came from")
-    fence = block.index("```markdown")
-    assert trust < fence
-    assert "Description:" not in block
-    assert block.index("How to plan heating") > fence
-
-
-async def test_skill_write_approval_request_holds_the_text(h: Harness) -> None:
-    agent = await h.agent(tools__skill=True)
-    short = await h.call(
-        agent,
-        "skill.write",
-        {
-            "name": "mine",
-            "description": "Mine.",
-            "instructions": "Do the task.",
-            "files": {"a.md": "File text."},
-        },
-        dry_run=True,
-    )
-    request = short.data["request"]
-    assert request["instructions"] == "Do the task."
-    assert request["files"] == {"a.md": "File text."}
-    assert "clipped" not in request
-    long = await h.call(
-        agent,
-        "skill.write",
-        {"name": "mine", "description": "Mine.", "instructions": "x" * 30_000},
-        dry_run=True,
-    )
-    request = long.data["request"]
-    assert len(request["instructions"]) == 20_000
-    assert "first 20000 characters" in request["clipped"]
