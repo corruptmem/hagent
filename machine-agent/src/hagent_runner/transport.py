@@ -25,6 +25,7 @@ The results have the shapes of the code harness tools:
 | ``radio.list_devices`` | ``GET /radio/devices`` with the filters as the query |
 | ``radio.get_device`` | ``GET /radio/devices/<address>`` |
 | ``radio.get_history`` | ``GET /radio/history`` with the arguments as the query |
+| ``radio.list_present`` | ``GET /radio/present`` |
 
 Each other tool fails with ``no_machine_equivalent`` (``NO_EQUIVALENT``):
 the knowledge stores, the LLM tools, the peer tools and the admin tools.
@@ -320,6 +321,7 @@ class Transport:
             "radio.list_devices": self._radio_devices,
             "radio.get_device": self._radio_device,
             "radio.get_history": self._radio_history,
+            "radio.list_present": self._radio_present,
         }
 
     # ------------------------------------------------------------ module
@@ -368,17 +370,16 @@ class Transport:
         return self.http.request("GET", "/radio/devices", None, radio_query(args))
 
     def _radio_device(self, args: dict[str, Any]) -> Any:
+        # The route answers an unknown address with found: false, as the
+        # tool does; not_found is an error (the agent does not exist).
         address = str(args.get("address", ""))
-        try:
-            return self.http.request("GET", f"/radio/devices/{quote(address, safe='')}")
-        except ChannelError as err:
-            # The tool answers an unknown address with found: false.
-            if err.code != "not_found":
-                raise
-            return {"found": False, "address": address}
+        return self.http.request("GET", f"/radio/devices/{quote(address, safe='')}")
 
     def _radio_history(self, args: dict[str, Any]) -> Any:
         return self.http.request("GET", "/radio/history", None, radio_query(args))
+
+    def _radio_present(self, _args: dict[str, Any]) -> Any:
+        return self.http.request("GET", "/radio/present")
 
     # ------------------------------------------------------------ HA
 

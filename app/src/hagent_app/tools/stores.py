@@ -490,6 +490,10 @@ class RadioAccess(Protocol):
         """The RSSI history of a device, a scanner or a pair."""
         ...
 
+    async def present(self) -> dict[str, list[dict[str, Any]]]:
+        """The present devices and identities."""
+        ...
+
 
 class PinAccess(Protocol):
     """The pins of chat messages of the context agent, for the pin tools

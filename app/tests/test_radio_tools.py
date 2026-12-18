@@ -8,6 +8,7 @@ call. The addresses, identities, scanners and areas are made up.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -28,11 +29,14 @@ from hagent_app.tools.audit import MACHINE_ORIGIN, AuditLog
 from hagent_app.tools.base import ToolEnv
 from hagent_app.tools.executor import CODE_TOOL_NAMES, SURFACE_TOOLS, ToolExecutor
 from hagent_app.tools.radio_tools import (
+    MAX_MINUTE_ROWS,
     MAX_RAW_MINUTES,
+    MAX_RAW_ROWS,
     RADIO_TOOLS,
     RESULT_CHARS,
     auto_bucket,
     fit,
+    page,
 )
 from helpers.agents import definition
 
@@ -48,6 +52,7 @@ CALLS: list[tuple[str, dict[str, Any]]] = [
         "radio.get_history",
         {"device": ADDRESS, "since": "2026-12-18T10:00:00+00:00"},
     ),
+    ("radio.list_present", {}),
 ]
 
 
@@ -72,6 +77,7 @@ class FakeStore:
 
     devices_rows: list[dict[str, Any]] = field(default_factory=list)
     history_rows: list[dict[str, Any]] = field(default_factory=list)
+    history_error: Exception | None = None
     closed: bool = False
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
@@ -97,7 +103,54 @@ class FakeStore:
 
     async def history(self, **kwargs: Any) -> dict[str, Any]:
         self._check("history", kwargs)
-        return {"rows": self.history_rows, "truncated": False, "gaps": []}
+        if self.history_error is not None:
+            raise self.history_error
+        limit = kwargs["limit"]
+        rows = self.history_rows
+        return {"rows": rows[:limit], "truncated": len(rows) > limit, "gaps": []}
+
+    async def present(self) -> dict[str, list[dict[str, Any]]]:
+        self._check("present", {})
+        return {
+            "devices": [{"address": ADDRESS, "identity": None, "last_seen": 1.0}],
+            "identities": [],
+        }
+
+
+class MinuteStore(FakeStore):
+    """A store that makes the minute rows of ``scanners`` scanners that hear
+    one device, for each bucket of the range, as the reader does."""
+
+    def __init__(self, scanners: int) -> None:
+        super().__init__()
+        self.sources = [f"scanner-{i:02d}-living-room-east" for i in range(scanners)]
+
+    async def device(self, address: str) -> dict[str, Any] | None:
+        self._check("device", {"address": address})
+        return {
+            "address": address,
+            "scanners": [{"source": s, "rssi": -60} for s in self.sources],
+        }
+
+    async def history(self, **kwargs: Any) -> dict[str, Any]:
+        self._check("history", kwargs)
+        bucket = kwargs["bucket_minutes"] * 60
+        first = int(kwargs["since"] // bucket) * bucket
+        rows = [
+            {
+                "time": t,
+                "scanner": source,
+                "address": kwargs["device"],
+                "rssi_mean": -71.23333333333333,
+                "rssi_min": -90,
+                "rssi_max": -55,
+                "count": 1234,
+            }
+            for t in range(first, int(kwargs["until"]), bucket)
+            for source in self.sources
+        ]
+        limit = kwargs["limit"]
+        return {"rows": rows[:limit], "truncated": len(rows) > limit, "gaps": []}
 
 
 @dataclass
@@ -158,7 +211,7 @@ async def test_a_call_with_the_radio_scope_reads_the_store(
         agent = await env.agent(radio=True)
         result = await env.call(agent, tool, args)
         assert result.ok, result.error
-        assert len(store.calls) == 1
+        assert store.calls
 
 
 async def test_the_radio_group_is_off_by_default() -> None:
@@ -219,18 +272,139 @@ async def test_a_minute_read_gets_a_bucket_from_its_range(tmp_path: Path) -> Non
             },
         )
         assert result.ok, result.error
-        assert result.data["bucket_minutes"] == 60
-        [(_, kwargs)] = store.calls
-        assert kwargs["bucket_minutes"] == 60
+        # One scanner hears the device: 10 days in at most 500 rows.
+        assert result.data["bucket_minutes"] == 30
+        assert [name for name, _ in store.calls] == ["device", "history"]
+        kwargs = store.calls[1][1]
+        assert kwargs["bucket_minutes"] == 30
+        assert kwargs["limit"] == MAX_MINUTE_ROWS
         assert kwargs["until"] - kwargs["since"] == 10 * 86400
 
 
 def test_auto_bucket() -> None:
-    assert auto_bucket(3600) == 1
-    assert auto_bucket(6 * 3600) == 1
-    assert auto_bucket(24 * 3600) == 5
-    assert auto_bucket(10 * 86400) == 60
-    assert auto_bucket(400 * 86400) == 1440
+    assert auto_bucket(3600, 1, 500) == 1
+    assert auto_bucket(6 * 3600, 1, 500) == 1
+    # Three pairs over 6 hours: 3 x 361 rows do not fit in 500.
+    assert auto_bucket(6 * 3600, 3, 500) == 5
+    assert auto_bucket(24 * 3600, 1, 500) == 5
+    assert auto_bucket(10 * 86400, 8, 500) == 360
+    assert auto_bucket(400 * 86400, 1, 500) == 1440
+
+
+async def test_three_pairs_over_six_hours_with_the_defaults(tmp_path: Path) -> None:
+    """I-2: a device that three scanners hear gets its whole range with the
+    default arguments, inside the result budget."""
+    store = MinuteStore(scanners=3)
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        until = time.time()
+        result = await env.call(
+            agent,
+            "radio.get_history",
+            {"device": ADDRESS, "since": until - 6 * 3600, "until": until},
+        )
+        assert result.ok, result.error
+        data = result.data
+        assert "truncated" not in data
+        assert data["bucket_minutes"] == 5
+        rows = data["rows"]
+        assert {r["scanner"] for r in rows} == set(store.sources)
+        assert rows[0]["time"] <= until - 6 * 3600
+        assert rows[-1]["time"] > until - 5 * 60 - 1
+        assert len(json.dumps(data, separators=(",", ":"))) <= RESULT_CHARS
+        # rssi_mean to one decimal place.
+        assert rows[0]["rssi_mean"] == -71.2
+
+
+async def test_the_row_limits_fit_the_result_budget(tmp_path: Path) -> None:
+    """A full minute read (one scanner, the minute bucket) stays inside the
+    budget: the row limit is the real limit."""
+    store = MinuteStore(scanners=1)
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        until = time.time()
+        result = await env.call(
+            agent,
+            "radio.get_history",
+            {"device": ADDRESS, "since": until - 86400, "bucket_minutes": 1},
+        )
+        assert result.ok, result.error
+        assert len(result.data["rows"]) < MAX_MINUTE_ROWS
+        assert result.data["truncated"] is True
+        size = len(json.dumps(result.data, separators=(",", ":")))
+        assert size <= RESULT_CHARS
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"resolution": "minute", "limit": MAX_MINUTE_ROWS + 1},
+        {"resolution": "raw", "limit": MAX_RAW_ROWS + 1},
+    ],
+)
+async def test_a_limit_over_the_cap_is_refused(
+    tmp_path: Path, args: dict[str, Any]
+) -> None:
+    store = RaisingStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(
+            agent,
+            "radio.get_history",
+            {"device": ADDRESS, "since": time.time() - 600, **args},
+        )
+        assert result.error_code == "invalid_arguments"
+        assert store.calls == []
+
+
+async def test_until_after_now_counts_as_now(tmp_path: Path) -> None:
+    store = FakeStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        before = time.time()
+        result = await env.call(
+            agent,
+            "radio.get_history",
+            {
+                "device": ADDRESS,
+                "scanner": SCANNER,
+                "since": before - 3600,
+                "until": before + 10 * 86400,
+            },
+        )
+        assert result.ok, result.error
+        [(_, kwargs)] = store.calls
+        assert kwargs["until"] <= time.time()
+        assert result.data["bucket_minutes"] == 1
+
+
+async def test_a_store_value_error_is_invalid_arguments(tmp_path: Path) -> None:
+    store = FakeStore(history_error=ValueError("a raw history covers at most 60"))
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(
+            agent,
+            "radio.get_history",
+            {"device": ADDRESS, "scanner": SCANNER, "since": time.time() - 600},
+        )
+        assert result.error_code == "invalid_arguments"
+
+
+async def test_an_address_is_upper_case(tmp_path: Path) -> None:
+    store = FakeStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(agent, "radio.get_device", {"address": ADDRESS.lower()})
+        assert result.ok
+        assert store.calls == [("device", {"address": ADDRESS})]
+
+
+def test_page_drops_the_last_time() -> None:
+    rows = [{"time": t} for t in (0, 0, 300, 300, 600)]
+    assert page(rows) == (rows[:4], 600.0)
+    same = [{"time": 300}, {"time": 300}]
+    assert page(same) == (same, None)
+    assert page([]) == ([], None)
 
 
 async def test_a_long_device_list_is_cut_and_says_so(tmp_path: Path) -> None:
@@ -247,9 +421,12 @@ async def test_a_long_device_list_is_cut_and_says_so(tmp_path: Path) -> None:
 
 
 async def test_a_large_history_is_cut_under_the_result_limit(tmp_path: Path) -> None:
+    # Raw rows with a long scanner source: 800 rows do not fit. Two rows
+    # share each time.
+    since = time.time() - 3000
     rows = [
-        {"time": 1_766_000_000 + i, "scanner": SCANNER, "rssi_mean": -60.5}
-        for i in range(5000)
+        {"time": since + i // 2, "scanner": "s" * 150, "address": ADDRESS, "rssi": -60}
+        for i in range(MAX_RAW_ROWS)
     ]
     store = FakeStore(history_rows=rows)
     async with radio_env(tmp_path, store) as env:
@@ -257,18 +434,42 @@ async def test_a_large_history_is_cut_under_the_result_limit(tmp_path: Path) -> 
         result = await env.call(
             agent,
             "radio.get_history",
-            {"scanner": SCANNER, "since": "2026-12-18T10:00:00+00:00", "limit": 5000},
+            {"scanner": SCANNER, "since": since, "resolution": "raw"},
         )
-        assert result.ok
-        assert result.data["truncated"] is True
-        assert 0 < len(result.data["rows"]) < 5000
-        assert len(json.dumps(result.data, separators=(",", ":"))) <= RESULT_CHARS
-        # The cut keeps the first rows: a later since reads the rest.
-        assert result.data["rows"][0] == rows[0]
+        assert result.ok, result.error
+        data = result.data
+        assert data["truncated"] is True
+        assert 0 < len(data["rows"]) < MAX_RAW_ROWS
+        assert len(json.dumps(data, separators=(",", ":"))) <= RESULT_CHARS
+        # M-5: the cut keeps the first rows and drops each row of the last
+        # time; next_since starts the next read at that time.
+        assert data["rows"][0] == rows[0]
+        assert data["rows"][-1]["time"] < data["next_since"]
+        assert len([r for r in rows if r["time"] < data["next_since"]]) == len(
+            data["rows"]
+        )
 
 
 def test_fit_keeps_a_small_result() -> None:
     assert fit({"rows": [1, 2]}) == {"rows": [1, 2]}
+
+
+def test_fit_keeps_found_and_address() -> None:
+    data = {"found": True, "address": ADDRESS, "payload": {"name": "x" * 500}}
+    cut = fit(data, budget=200)
+    assert cut["found"] is True
+    assert cut["address"] == ADDRESS
+    assert cut["truncated"] is True
+
+
+async def test_present_lists_the_present_devices(tmp_path: Path) -> None:
+    store = FakeStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(agent, "radio.list_present", {})
+        assert result.ok
+        assert result.data["devices"][0]["address"] == ADDRESS
+        assert result.data["identities"] == []
 
 
 async def test_a_closed_store_is_unavailable(tmp_path: Path) -> None:
@@ -314,6 +515,7 @@ async def test_a_route_without_the_radio_scope_never_reaches_the_store(
                 "/radio/devices?area=kitchen",
                 f"/radio/devices/{ADDRESS}",
                 f"/radio/history?device={ADDRESS}&since=2026-12-18T10:00:00Z",
+                "/radio/present",
             ):
                 response = await client.get(path)
                 assert response.status == 403, path
@@ -324,7 +526,7 @@ async def test_a_route_without_the_radio_scope_never_reaches_the_store(
         rows = await env.db.run(
             lambda c: c.execute("SELECT tool, machine FROM tool_audit").fetchall()
         )
-        assert len(rows) == 4
+        assert len(rows) == 5
         assert {r[1] for r in rows} == {1}
 
 
@@ -344,12 +546,43 @@ async def test_the_routes_read_the_store(tmp_path: Path) -> None:
             assert store.calls[-1][1]["manufacturer"] == 76
             response = await client.get(f"/radio/devices/{ADDRESS}")
             assert (await response.json())["address"] == ADDRESS
+            # M-2: an unknown address is no error; it has the tool shape.
             response = await client.get("/radio/devices/AA:BB:CC:00:00:99")
-            assert response.status == 404
+            assert response.status == 200
+            assert await response.json() == {
+                "found": False,
+                "address": "AA:BB:CC:00:00:99",
+            }
             response = await client.get(
                 f"/radio/history?device={ADDRESS}&since=1766052000&until=1766053800"
                 "&resolution=raw"
             )
             assert response.status == 200, await response.text()
+            response = await client.get("/radio/present")
+            assert response.status == 200
+            assert (await response.json())["devices"][0]["address"] == ADDRESS
             response = await client.get("/radio/devices?colour=red")
             assert response.status == 400
+            # M-4: no code prefix outside scope_denied.
+            message = (await response.json())["error"]["message"]
+            assert not message.startswith("invalid_arguments")
+            # M-8: a repeated key is a bad request.
+            calls = len(store.calls)
+            response = await client.get("/radio/devices?area=a&area=b")
+            assert response.status == 400
+            assert "area" in (await response.json())["error"]["message"]
+            assert len(store.calls) == calls
+
+
+async def test_a_missing_agent_is_not_found(tmp_path: Path) -> None:
+    """M-2: ``not_found`` on a radio route means that the agent of the
+    socket does not exist."""
+    store = RaisingStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        await env.agents.delete(agent.id, "keep")
+        async with channel(env, agent) as client:
+            response = await client.get(f"/radio/devices/{ADDRESS}")
+            assert response.status == 404
+            assert (await response.json())["error"]["code"] == "not_found"
+        assert store.calls == []

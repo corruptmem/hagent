@@ -164,6 +164,11 @@ def test_radio_tools_map_to_the_radio_routes() -> None:
             "GET /radio/devices": {"devices": []},
             f"GET /radio/devices/{quote(address, safe='')}": {"address": address},
             "GET /radio/history": {"rows": [], "gaps": [], "bucket_minutes": 5},
+            "GET /radio/present": {"devices": [], "identities": []},
+            f"GET /radio/devices/{quote('AA:BB:CC:00:00:99', safe='')}": {
+                "found": False,
+                "address": "AA:BB:CC:00:00:99",
+            },
         }
     )
     transport = active(Transport(http))
@@ -188,6 +193,23 @@ def test_radio_tools_map_to_the_radio_routes() -> None:
         "since": "2026-12-18T10:00:00+00:00",
         "limit": "10",
     }
+    present = transport.call("radio.list_present", {})
+    assert present["data"] == {"devices": [], "identities": []}
+
+
+def test_a_missing_agent_on_a_radio_route_is_an_error() -> None:
+    """M-2: the route answers an unknown address with found: false, so the
+    runner passes a not_found error through: the agent does not exist."""
+    address = "AA:BB:CC:00:00:01"
+    http = FakeHttp(
+        {
+            f"GET /radio/devices/{quote(address, safe='')}": ChannelError(
+                "not_found", "the agent does not exist", 404
+            )
+        }
+    )
+    reply = active(Transport(http)).call("radio.get_device", {"address": address})
+    assert reply["error"]["code"] == "not_found"
 
 
 def test_a_radio_scope_refusal_passes_through() -> None:

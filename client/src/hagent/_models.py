@@ -206,6 +206,10 @@ class RadioListDevices(_Args):
     limit: int | None = None
 
 
+class RadioListPresent(_Args):
+    """The arguments of ``radio.list_present``."""
+
+
 class RadioListScanners(_Args):
     """The arguments of ``radio.list_scanners``."""
 

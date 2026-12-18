@@ -12,6 +12,7 @@ __all__ = [
     "get_device",
     "get_history",
     "list_devices",
+    "list_present",
     "list_scanners",
 ]
 
@@ -37,21 +38,23 @@ def get_history(  # noqa: PLR0913 - the arguments of the tool
     scanner: str | Unset | None = UNSET,
     resolution: str | Unset = UNSET,
     bucket_minutes: int | Unset | None = UNSET,
-    limit: int | Unset = UNSET,
+    limit: int | Unset | None = UNSET,
 ) -> Any:
     """Read the RSSI history (dBm) of one device, one scanner, or one pair (both), from
     since up to until (default: now; ISO 8601 times), in time order. resolution minute
     (the default) gives one row for each scanner, device and bucket: time (the start),
     rssi_mean, rssi_min, rssi_max and count; bucket_minutes joins minutes (1 to 1440).
-    Without bucket_minutes the bucket grows with the range, so that each pair has at
-    most 360 rows (1 minute up to 6 hours, 1 hour for 10 days); the result gives the
-    bucket_minutes it used. The minute rows cover the long window (up to 10 days) and
-    trail the live data by up to 60 s. resolution raw gives each advert: time, scanner,
-    address and rssi. Only the raw window (the last hours) has them, and a raw read
-    covers at most 60 minutes: use the minute resolution for a longer range. limit: at
-    most 10000 rows, default 1000. gaps lists the times when the store did not run or
-    lost records, with a reason. A cut result has truncated: true; read the rest with a
-    later since.
+    Without bucket_minutes the tool picks the smallest bucket that gives all the rows of
+    each scanner and device pair in the range inside limit; the result gives the
+    bucket_minutes it used. A bucket starts at a multiple of its size, so the first
+    bucket can start before since. The minute rows cover the long window (up to 10 days)
+    and trail the live data by up to 60 s. resolution raw gives each advert: time,
+    scanner, address and rssi. Only the raw window (the last hours) has them, and a raw
+    read covers at most 60 minutes: use the minute resolution for a longer range. limit:
+    the most rows, 500 for minute (the default) and 800 for raw (the default). until
+    after now counts as now. gaps lists the times when the store did not run or lost
+    records, with a reason. A cut result has truncated: true and next_since: read the
+    rest with since set to next_since (and the same bucket_minutes).
     """
     return call("radio.get_history", _models.RadioGetHistory, locals())
 
@@ -79,6 +82,16 @@ def list_devices(  # noqa: PLR0913 - the arguments of the tool
     truncated: true.
     """
     return call("radio.list_devices", _models.RadioListDevices, locals())
+
+
+def list_present() -> Any:
+    """List the radio devices and the resolved identities that are present now: heard in
+    the last gone_after_seconds (300 s by default). devices: address, identity (id and
+    name, or null) and last_seen, the last heard first. identities: id, name, devices (a
+    count) and last_seen. This is the state that the device_new, device_gone,
+    identity_seen and identity_gone events change. A cut list has truncated: true.
+    """
+    return call("radio.list_present", _models.RadioListPresent, locals())
 
 
 def list_scanners() -> Any:

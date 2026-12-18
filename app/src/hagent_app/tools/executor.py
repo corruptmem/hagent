@@ -197,6 +197,7 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
         "radio.list_devices",
         "radio.get_device",
         "radio.get_history",
+        "radio.list_present",
     }
 )
 # The model tools of the client library. Their audit rows from code count as
