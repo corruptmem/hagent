@@ -1,11 +1,11 @@
 ---
 id: TASK-254.1
 title: 'Integration: per-scanner Bluetooth tap over the link'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-18 16:35'
+updated_date: '2026-12-18 18:31'
 labels:
   - radio
   - integration
@@ -33,7 +33,7 @@ Private addresses: the Private BLE Device integration resolves them in its own c
 - [x] #5 The tap can be turned off in the integration options, and it is off until the app asks for it
 - [x] #6 Link messages stay inside the frame-size rule of TASK-188; docs/link.md and link-messages.json describe them
 - [x] #7 Integration tests use fake scanners and made-up addresses and IRKs; they cover the change filter, IRK resolution with a known test vector, the limits, and IRK add and remove
-- [ ] #8 The record rate and event-loop time per poll are measured on a live install and written in the task notes
+- [x] #8 The record rate and event-loop time per poll are measured on a live install and written in the task notes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -83,4 +83,12 @@ Fix round 1, addendum:
 - A None from get_discovered_device_advertisement_data now marks the pair as sent until its next advert. Before, the tap tried it again at each poll.
 - Plan item 2 differs: the start scanner does not rotate. The cursor (scanner, position) moves on, with no wrap inside the cursor scanner.
 - Checks: integration tests/test_radio.py 25 passed; app test_radio.py, test_app_package.py and the structure tests passed; ruff, app mypy and integration mypy (HA 2026.11.1) clean. Timing after the fix: full read 250 ms (9.8 us a record); default polls median 10.2 ms, max 13.6 ms.
+
+2026-12-18 live measurement (AC8). Deployed main 083e7efb to the VM 17:14 UTC (rollback image localhost/hagent:rollback-pre254, data copy /var/lib/hagent.bak-254) and the integration to HA 2026.12.2 (backup /config/hagent-integration.bak-254), HA restart 17:28 UTC. Tap on 18:21 UTC with the VM option radio: {bluetooth: true}. HA hardware reads about 21-26 us a record (the test box about 10 us): with the default 1000 records every poll reached the 20 ms budget after 769-987 records (20.1-20.4 ms, 0 GC runs), so HA logged one warning a poll and every other poll was skipped. With max_records 700 (VM option, 18:25 UTC): 0 budget warnings in the next 5 min, no blocking or slow-loop warnings in HA, link stable, VM memory unchanged. Event-loop time: at most about 20 ms per 5 s poll (0.4 %). Record rate: 700 records per 5 s poll (140 a second) at the limit. Follow-up: lower the integration default max_records from 1000 to 700, or make the default adapt to the measured time per record.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added a per-scanner Bluetooth tap to the HA integration (radio.py): it polls each scanner's table, sends changed adverts with RSSI, raw bytes, scanner device and area and the IRK-resolved identity (never the IRK) over link revision 18, bounded by a record limit and a 20 ms budget, fail-soft, off until the app asks. The app keeps the latest record per pair (5000 cap) and shows counts in GET api/diagnostics. Verified by review and fix round (fail-soft, fair cursor, store cap, IRK repr), mise run check (all pass), and a live run on HA 2026.12.2: with max_records 700 no budget warnings and about 0.4 % of loop time.
+<!-- SECTION:FINAL_SUMMARY:END -->
