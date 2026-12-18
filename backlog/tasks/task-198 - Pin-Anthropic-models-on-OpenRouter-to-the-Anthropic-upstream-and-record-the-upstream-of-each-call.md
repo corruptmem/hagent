@@ -7,11 +7,10 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 15:41'
-updated_date: '2026-12-08 16:55'
+updated_date: '2026-12-18 22:25'
 labels:
   - cache
-dependencies:
-  - TASK-197
+dependencies: []
 priority: high
 ordinal: 241000
 ---

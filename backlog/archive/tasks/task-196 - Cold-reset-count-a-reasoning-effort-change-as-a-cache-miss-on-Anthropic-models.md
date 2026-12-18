@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-07 09:39'
-updated_date: '2026-12-09 13:28'
+updated_date: '2026-12-18 22:25'
 labels:
   - feature
   - waiting-operator
@@ -43,3 +43,13 @@ TASK-194 resets a code agent conversation before a request that would miss the p
 <!-- SECTION:NOTES:BEGIN -->
 Blocked 2026-12-09 (batch 7): AC #1 needs a live OpenRouter request with an API key. The builder session has no key and may not look for one. Operator decision needed: run the check (about two Claude requests with a large prompt) or supply a key for it. AC #2 and #3 depend on its result, so no code changed.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-18 22:25
+---
+Archived on 2026-12-18 by TASK-255: hagent runs machine agents only. The operator removed the code harness, the pipeline harness and the knowledge stores.
+---
+<!-- COMMENTS:END -->

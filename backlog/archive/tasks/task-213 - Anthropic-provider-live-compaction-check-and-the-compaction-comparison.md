@@ -4,7 +4,7 @@ title: 'Anthropic provider: live compaction check and the compaction comparison'
 status: To Do
 assignee: []
 created_date: '2026-12-09 02:12'
-updated_date: '2026-12-09 07:05'
+updated_date: '2026-12-18 22:25'
 labels:
   - feature
   - waiting-operator
@@ -36,3 +36,13 @@ Limits of the offline comparison (scripts/compaction_compare.py, TASK-195 review
 - The compaction request sends max_tokens = --compaction-max-tokens (default: the app setting compaction_max_output_tokens, 16,000), cut to the model maximum, as the app does. It sends no cache settings.
 - A failure of the question model or of the baseline (for example 400 prompt too long on the full history) goes into point_error of the rows of its point. rows.json and report.md are written after each point.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-18 22:25
+---
+Archived on 2026-12-18 by TASK-255: hagent runs machine agents only. The operator removed the code harness, the pipeline harness and the knowledge stores.
+---
+<!-- COMMENTS:END -->

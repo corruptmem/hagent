@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 17:03'
-updated_date: '2026-12-13 18:21'
+updated_date: '2026-12-18 22:24'
 labels:
   - code-first
 dependencies: []
@@ -74,3 +74,13 @@ Operator 2026-12-13: no 'use an existing App' import. The operator deletes the h
 
 Merged to main (merge + c2001d08: the full check found two structure lists without github/remote; fixed). Full check after the fix of the two tests: 8052 passed before, both fixed tests pass. VM updated 2026-12-13 18:2x UTC, rollback image rollback-pre66111, data copy /var/lib/hagent.bak-66111. GET api/github answers on the Tailscale origin (not connected). Next: operator presses Connect GitHub; live check of the return and the first push.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-18 22:24
+---
+TASK-66 was archived on 2026-12-18 (TASK-255: machine agents only). This task stays: repository push of machine agents (TASK-241.7) depends on it. Treat it as part of TASK-241.
+---
+<!-- COMMENTS:END -->

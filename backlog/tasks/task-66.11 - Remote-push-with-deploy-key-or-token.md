@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-13 18:10'
+updated_date: '2026-12-18 22:24'
 labels:
   - code-first
 dependencies:
@@ -74,3 +74,13 @@ Operator decisions 2026-12-13 (design-code-first section 21 updated): GitHub onl
 
 Review L5 of TASK-66.11.1 (commit 15b968d9): Git.ls_remote counts only an HTTP 401 answer as private ("could not read Username", "terminal prompts disabled", "returned error: 401"). A 403, a 404 and each other failure give no result, so the first push fails closed. Real-git tests cover 401, 403, 404 and a closed port. Design section 21 states the rule.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-18 22:24
+---
+TASK-66 was archived on 2026-12-18 (TASK-255: machine agents only). This task stays: repository push of machine agents (TASK-241.7) depends on it. Treat it as part of TASK-241.
+---
+<!-- COMMENTS:END -->

@@ -317,3 +317,5 @@ For the other points:
   agent repository.
 - `docs/design.md` sections 13.3 and 13.4 describe the search and the
   stores.
+
+- 2026-12-18: replaced by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`).

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 06:16'
-updated_date: '2026-12-11 03:01'
+updated_date: '2026-12-18 22:26'
 labels:
   - app
   - knowledge
@@ -119,3 +119,13 @@ Second fix round (2026-12-11). Fixed F1, F2, F3, F7, F9 and F10. F4 and F8 stay 
 
 2026-12-11 lead: the first full check after the merge (9c52926f) had 1 failure: test_the_migration_adds_the_agents_deleted_before_it used the code of today on an old schema. The lead did not read the result, pushed, and released on the VM. Only the test was wrong; c16694a5 fixes it, and the full check of c16694a5 passed. The VM has 9c52926f: the app code is the same. The migration ran there in less than 0.1 s, with almost no knowledge data. Open: step 8, the trial on a copy of the live database (waits for the OK of the operator).
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-18 22:26
+---
+Archived on 2026-12-18 by TASK-255: hagent runs machine agents only. The operator removed the code harness, the pipeline harness and the knowledge stores.
+---
+<!-- COMMENTS:END -->

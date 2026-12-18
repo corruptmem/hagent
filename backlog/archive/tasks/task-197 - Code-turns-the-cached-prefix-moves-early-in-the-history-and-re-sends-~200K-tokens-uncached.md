@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 10:18'
-updated_date: '2026-12-08 17:28'
+updated_date: '2026-12-18 22:25'
 labels:
   - bug
   - observing
@@ -62,3 +62,13 @@ Correction from the provider calls of Climate Fusion turn 821 (14:14-14:30, $25.
 
 2026-12-08 backlog review: correction: In Progress, label observing. The next step waits for more live call data (cache reads and writes per call) to pin down the remaining busts before more work.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-18 22:25
+---
+Archived on 2026-12-18 by TASK-255: hagent runs machine agents only. The operator removed the code harness, the pipeline harness and the knowledge stores.
+---
+<!-- COMMENTS:END -->

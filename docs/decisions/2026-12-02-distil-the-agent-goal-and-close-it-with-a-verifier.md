@@ -161,3 +161,5 @@ Tradeoffs:
 - TASK-118 replaced the fixed count of 3 rejections with the turn-end
   states. Before it, the verifier accepted the answer at the last output
   retry, so the retry count decided when a turn ended.
+
+- 2026-12-18: replaced by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`).

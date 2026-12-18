@@ -39,3 +39,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Split the machine channel into messages, harness requests and traces](2026-12-10-split-the-machine-channel-into-messages-harness-requests-and-traces.md) (2026-12-10)
 - [Give each agent type its own knowledge stores](2026-12-10-give-each-agent-type-its-own-knowledge-stores.md) (2026-12-10)
 - [Let code agents select installed skills](2026-12-11-let-code-agents-select-installed-skills.md) (2026-12-11)
+- [Run machine agents only](2026-12-18-run-machine-agents-only.md) (2026-12-18)
