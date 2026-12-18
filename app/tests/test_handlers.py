@@ -62,10 +62,10 @@ from hagent_app.providers.decisions import (
 from hagent_app.providers.prices import TokenUsage
 from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
 from hagent_app.scheduler import SchedulerComponent
+from hagent_app.scheduler.specs import SPEC_CHECKS
 from hagent_app.skills.component import SkillsComponent
 from hagent_app.storage import migrate
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
-from hagent_app.tools.store_tools import SPEC_CHECKS
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.fixed import apply_fixed, pop_fixed

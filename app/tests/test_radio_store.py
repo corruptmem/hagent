@@ -972,3 +972,40 @@ async def test_store_present_link_gaps_and_startup_events(tmp_path: Path) -> Non
         readers[0].execute("SELECT 1")
     with pytest.raises(RuntimeError, match="not open"):
         await store.present()
+
+
+async def test_link_down_holds_the_gone_sweep(tmp_path: Path) -> None:
+    """TASK-254.3 M-1: while the link is down, a present device does not
+    go. When the link comes back, it gets one ``gone_after_seconds`` from
+    that time, then the sweep reports it gone (reason ``silent``)."""
+    config = RadioConfig(flush_seconds=0.02, gone_after_seconds=0.4)
+    store = RadioStore(config, tmp_path / "radio.sqlite")
+    await store.open()
+    events: list[RadioEvent] = []
+    store.subscribe_events(events.extend)
+    store.add(batch((HALL, rec("02:00:00:00:00:01", time.time()))))
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        if events:
+            break
+    assert [e.kind for e in events] == ["device_new"]
+    store.link_state(False)
+    # Three times the gone time with the link down: no event.
+    await asyncio.sleep(1.2)
+    assert [e.kind for e in events] == ["device_new"]
+    up = time.time()
+    store.link_state(True)
+    await asyncio.sleep(0.2)
+    # Inside the grace from the link-up time: still present.
+    assert [e.kind for e in events] == ["device_new"]
+    assert (await store.present())["devices"]
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        if len(events) > 1:
+            break
+    assert [(e.kind, e.reason) for e in events] == [
+        ("device_new", None),
+        ("device_gone", "silent"),
+    ]
+    assert events[1].at >= up + 0.4
+    await store.stop()

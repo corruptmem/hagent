@@ -18,13 +18,13 @@ from typing import Any
 
 from hagent_app.agents import store
 from hagent_app.code.agent_toml import Declarations, parse
-from hagent_app.storage import connect, migrate
-from hagent_app.storage.migrate import default_source
-from hagent_app.tools.store_tools import (
+from hagent_app.scheduler.specs import (
     MAX_INSTRUCTIONS_CHARS,
     EventTriggerSpec,
     TimeTriggerSpec,
 )
+from hagent_app.storage import connect, migrate
+from hagent_app.storage.migrate import default_source
 from helpers.agents import definition, old_agent
 
 VERSION = 20261205122555

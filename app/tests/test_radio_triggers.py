@@ -27,9 +27,9 @@ from hagent_app.http.events import ChangeEvents
 from hagent_app.radio.store import RadioEvent
 from hagent_app.scheduler import SchedulerComponent
 from hagent_app.scheduler import store as sched_store
+from hagent_app.scheduler.specs import RADIO_EVENT_TYPE
 from hagent_app.storage import Database
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
-from hagent_app.tools.store_tools import RADIO_EVENT_TYPE
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
@@ -39,6 +39,14 @@ from test_scheduler import FakeRouter
 
 IDENTITY = "phone_a"
 RADIO = {"tools__self": True, "tools__radio": True}
+SPECS = "hagent_app.scheduler.specs"
+
+
+@pytest.fixture
+def no_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No 60 s floor for unfiltered device triggers, so a test can wait
+    for the delivery."""
+    monkeypatch.setattr(f"{SPECS}.RADIO_UNFILTERED_DEBOUNCE_SECONDS", 0.0)
 
 
 @dataclass
@@ -126,6 +134,7 @@ def _new(n: int) -> RadioEvent:
     return RadioEvent("device_new", 1_766_052_000.0 + n, f"AA:BB:CC:00:02:{n:02X}")
 
 
+@pytest.mark.usefixtures("no_floor")
 async def test_a_burst_of_adverts_gives_one_fire(home: FakeHA, tmp_path: Path) -> None:
     async with radio_env(home, tmp_path) as env:
         agent = await env.agent(scheduling__debounce_seconds=0, **RADIO)
@@ -197,6 +206,11 @@ async def test_a_radio_trigger_needs_the_radio_group(
         {"radio_events": ["advert"]},
         {"entity_ids": ["light.hall"], "identity": IDENTITY},
         {"radio_events": ["device_new"], "include_own_writes": True},
+        {"radio_events": ["device_new", "device_gone"], "first": True},
+        {"radio_events": ["device_new"], "reasons": ["silent"]},
+        {"radio_events": ["device_gone"], "reasons": ["silent", "silent"]},
+        {"radio_events": ["device_gone"], "reasons": ["link"]},
+        {"entity_ids": ["light.hall"], "first": True},
     ],
 )
 async def test_a_bad_radio_spec_is_refused(
@@ -208,6 +222,7 @@ async def test_a_bad_radio_spec_is_refused(
         assert result.error_code == "invalid_spec", result.error
 
 
+@pytest.mark.usefixtures("no_floor")
 async def test_a_trigger_after_the_scope_goes_is_denied(
     home: FakeHA, tmp_path: Path
 ) -> None:
@@ -233,3 +248,131 @@ async def test_a_trigger_after_the_scope_goes_is_denied(
         assert (row["outcome"], row["detail"]) == ("denied", "tool_off")
         assert row["event_type"] == RADIO_EVENT_TYPE
         assert env.router.requests == []
+
+
+@pytest.mark.usefixtures("no_floor")
+async def test_a_stream_longer_than_the_window(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I-3: a steady stream moves the quiet-period timer, so it does not
+    give one fire for each debounce window. The maximum wait still gives a
+    delivery while the stream goes on, and no event is lost."""
+    monkeypatch.setattr(f"{SPECS}.RADIO_MAX_WAIT_FACTOR", 3)
+    monkeypatch.setattr(f"{SPECS}.RADIO_MIN_MAX_WAIT_SECONDS", 0.0)
+    async with radio_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__debounce_seconds=0, **RADIO)
+        created = await env.trigger(
+            agent, radio_events=["device_new"], debounce_seconds=0.2
+        )
+        assert created.ok, created.error
+        # 2 s of events, one each 50 ms: ten debounce windows. The maximum
+        # wait is 0.6 s.
+        sent = 0
+        for n in range(40):
+            env.radio.emit(_new(n))
+            sent += 1
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.5)
+        counts = [r.data["count"] for r in env.router.requests]
+        assert 2 <= len(counts) <= 5, counts
+        assert sum(counts) == sent
+
+
+async def test_a_quiet_period_gives_one_fire(home: FakeHA, tmp_path: Path) -> None:
+    """Events closer than the debounce join one delivery, also when they
+    span more than one debounce in all."""
+    async with radio_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__debounce_seconds=0, **RADIO)
+        created = await env.trigger(
+            agent,
+            radio_events=["device_new"],
+            address="aa:bb:cc:00:02:01",
+            debounce_seconds=0.3,
+        )
+        assert created.ok, created.error
+        for _ in range(6):
+            env.radio.emit(_new(1))
+            await asyncio.sleep(0.15)
+        await wait_until(lambda: len(env.router.requests) >= 1)
+        await asyncio.sleep(0.4)
+        [request] = env.router.requests
+        assert request.data["count"] == 6
+
+
+async def test_the_debounce_floor_of_an_unfiltered_trigger(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    async with radio_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__debounce_seconds=0, **RADIO)
+        floor = env.scheduler._debounce
+        assert floor(agent.id, {"radio_events": ["device_new"]}) == 60.0
+        assert floor(agent.id, {"radio_events": ["device_gone"]}) == 60.0
+        assert floor(agent.id, {"radio_events": ["identity_seen"]}) == 0.0
+        assert (
+            floor(agent.id, {"radio_events": ["device_new"], "identity": IDENTITY})
+            == 0.0
+        )
+        assert (
+            floor(
+                agent.id,
+                {"radio_events": ["device_gone"], "address": "AA:BB:CC:00:02:01"},
+            )
+            == 0.0
+        )
+        assert (
+            floor(agent.id, {"radio_events": ["device_new"], "debounce_seconds": 90})
+            == 90.0
+        )
+
+
+@pytest.mark.usefixtures("no_floor")
+async def test_first_reasons_and_address_case(home: FakeHA, tmp_path: Path) -> None:
+    """M-6 and M-7: ``first`` keeps new addresses only, ``reasons`` keeps
+    the gone events with these reasons, and the address filter ignores the
+    case."""
+    async with radio_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__debounce_seconds=0, **RADIO)
+        new = await env.trigger(
+            agent, radio_events=["device_new"], first=True, debounce_seconds=0.05
+        )
+        assert new.ok, new.error
+        gone = await env.trigger(
+            agent,
+            radio_events=["device_gone"],
+            reasons=["silent"],
+            address="aa:bb:cc:00:05:01",
+            debounce_seconds=0.05,
+        )
+        assert gone.ok, gone.error
+        at = 1_766_052_000.0
+        env.radio.emit(
+            RadioEvent("device_new", at, "AA:BB:CC:00:05:01"),
+            RadioEvent("device_gone", at, "AA:BB:CC:00:05:01", reason="restart"),
+            RadioEvent("device_gone", at, "AA:BB:CC:00:05:02", reason="silent"),
+        )
+        await asyncio.sleep(0.3)
+        assert env.router.requests == []
+        env.radio.emit(
+            RadioEvent("device_new", at, "AA:BB:CC:00:05:03", first=True),
+            RadioEvent("device_gone", at, "AA:BB:CC:00:05:01", reason="silent"),
+        )
+        await wait_until(lambda: len(env.router.requests) == 2)
+        kinds = sorted(r.data["events"][0]["data"]["kind"] for r in env.router.requests)
+        assert kinds == ["device_gone", "device_new"]
+
+
+@pytest.mark.usefixtures("no_floor")
+async def test_a_radio_delivery_needs_no_registry(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M-8: the recheck of a radio trigger runs without the HA registry,
+    so the restart events at the app start are not denied."""
+    async with radio_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__debounce_seconds=0, **RADIO)
+        created = await env.trigger(
+            agent, radio_events=["device_gone"], debounce_seconds=0.05
+        )
+        assert created.ok, created.error
+        monkeypatch.setattr(env.scheduler, "_tool_env", lambda: None)
+        env.radio.emit(RadioEvent("device_gone", 1_766_052_000.0, "AA:BB:CC:00:06:01"))
+        await wait_until(lambda: len(env.router.requests) == 1)

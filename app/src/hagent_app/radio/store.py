@@ -37,7 +37,10 @@ Derived events (``RadioEvent``):
   ``gone_after_seconds`` (reason ``silent``), the present set reached its
   cap (``cap``), or the address was present at the last stop and the
   store started again after ``gone_after_seconds`` (``restart``).
-  ``last_seen`` is the time of its last record.
+  ``last_seen`` is the time of its last record. While the link to HA is
+  down, the ``silent`` sweep waits. When the link comes back, each present
+  device gets one ``gone_after_seconds`` from that time first
+  (``link_state``).
 - ``identity_seen``: the first present address of a resolved identity.
 - ``identity_gone``: the last present address of an identity goes.
 
@@ -459,6 +462,15 @@ class Presence:
                 break
             self.devices.popitem(last=False)
             self._gone(device_id, entry, now, reason, events)
+
+    def grace(self, at: float) -> None:
+        """Give each present device a full ``gone_after`` from ``at``: the
+        link to HA came back at ``at`` after an outage (TASK-254.3 M-1).
+        The order stays the order of ``last_at``."""
+        for entry in self.devices.values():
+            if entry.last_at >= at:
+                break
+            entry.last_at = at
 
     def _drop_identity(self, identity_id: str) -> int:
         count = self.identities.get(identity_id, 0) - 1
@@ -1110,11 +1122,20 @@ class Writer:
         self.pending_gaps.clear()
         self.open_gaps = opened
 
-    def sweep(self, now: float) -> list[RadioEvent]:
-        """The ``device_gone`` and ``identity_gone`` events up to now."""
+    def sweep(
+        self, now: float, *, held: bool = False, grace_from: float | None = None
+    ) -> list[RadioEvent]:
+        """The ``device_gone`` and ``identity_gone`` events up to now.
+
+        ``held``: the link to HA is down, so silence tells nothing: no
+        sweep. ``grace_from``: the link came back at this time; each
+        present device gets ``gone_after_seconds`` from it first."""
         events: list[RadioEvent] = []
         with self.presence.lock:
-            self.presence.sweep(now, events)
+            if grace_from is not None:
+                self.presence.grace(grace_from)
+            if not held:
+                self.presence.sweep(now, events)
         self.counts.present = len(self.presence.devices)
         return events
 
@@ -1447,6 +1468,11 @@ class RadioStore:
         self._gap_notes: list[tuple[str, str, float, float | None]] = []
         self._drop_from: float | None = None
         self._link_down = False
+        # The gone sweep waits while the link is down (TASK-254.3 M-1).
+        # ``_link_up_at``: the link came back; the writer gives each present
+        # device one ``gone_after_seconds`` from that time.
+        self._sweep_held = False
+        self._link_up_at: float | None = None
         self._startup_events: list[RadioEvent] = []
         self._opened_at = 0.0
         self._retention_at = float("-inf")
@@ -1557,6 +1583,7 @@ class RadioStore:
             return
         now = time.time()
         with self._lock:
+            self._release_sweep(now)
             if self._link_down:
                 self._link_down = False
                 self._gap_notes.append(("close", "link_down", now, None))
@@ -1586,14 +1613,31 @@ class RadioStore:
 
         When the link goes down after records came in this run, a gap row
         (``link_down``) opens. The next records close it. With the tap off,
-        no records come, and the call does nothing."""
+        no records come, and the call does nothing.
+
+        The gone sweep waits while the link is down, because no record can
+        come. When the link comes back (or records come), each present
+        device gets one ``gone_after_seconds`` from that time before the
+        sweep can report it gone. So an HA restart gives no ``device_gone``
+        or ``identity_gone`` events."""
         with self._lock:
+            if up:
+                self._release_sweep(time.time())
+            else:
+                self._sweep_held = True
             if up or self._link_down or self.received == 0:
                 return
             self._link_down = True
             if len(self._gap_notes) < PENDING_GAPS:
                 self._gap_notes.append(("open", "link_down", time.time(), None))
         self._wake.set()
+
+    def _release_sweep(self, now: float) -> None:
+        """The link is up again: end the hold of the sweep (under
+        ``_lock``)."""
+        if self._sweep_held:
+            self._sweep_held = False
+            self._link_up_at = now
 
     def stats(self) -> dict[str, Any]:
         """The counts for the diagnostics. No query: the writer updates a
@@ -1788,7 +1832,10 @@ class RadioStore:
                     now,
                 )
             _LOG.exception("the radio store could not write %d messages", len(batches))
-        events += writer.sweep(now)
+        with self._lock:
+            held = self._sweep_held
+            grace_from, self._link_up_at = self._link_up_at, None
+        events += writer.sweep(now, held=held, grace_from=grace_from)
         if retention and now - self._retention_at >= RETENTION_EVERY_SECONDS:
             self._retention_at = now
             try:

@@ -36,6 +36,7 @@ from hagent_app.agents.definition import (
     DecisionModelRef,
 )
 from hagent_app.pipeline.store import MAX_REASON
+from hagent_app.scheduler.specs import Spec
 from hagent_app.tools.base import (
     Args,
     Prepared,
@@ -49,7 +50,6 @@ from hagent_app.tools.model_check import check_known_model
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import (
     ItemId,
-    Spec,
     _agent_state,
     _check_owner,
     _require_supported,
