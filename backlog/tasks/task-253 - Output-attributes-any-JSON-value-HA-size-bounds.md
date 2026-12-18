@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 01:07'
-updated_date: '2026-12-18 02:00'
+updated_date: '2026-12-18 02:07'
 labels:
   - app
   - integration
@@ -49,4 +49,6 @@ Implemented on branch output-json-attributes. HA bounds checked in the integrati
 Follow-up: HA reserve raised to 2048 bytes (worst case of friendly_name/unit/device_class/state_class/icon is about 1010 bytes; test checks it), so the app bound is 14336 bytes. output.set schema uses Any (no $ref). Integration encodes each value 6 levels deep to match HA messages. Machine runner recorded_value bound raised from 2048 to 14336; machine image version 10. mise run check: all pass (app 8233, integration 133+21, machine-agent 335, frontend 1183).
 
 Merged b6a09f41, pushed. Deployed to the VM 2026-12-18 01:54 UTC (rollback image localhost/hagent:rollback-pre253, data copy /var/lib/hagent.bak-253); running app reports link revision 17 and bound 14336, link reconnected, no errors. The first build was OOM-killed (VM now has 3.7 GiB): moved 718 MB of tarballs from tmpfs /tmp to /var/tmp/from-tmp-20261218, then the build passed. Machine image 10 built in ~/image10 on the VM (fingerprint 5a5a1b4c...); not put into any machine yet. Open: live HA integration copy (needs an HA restart) so HA keeps list/object values; update of the Occupancy machine to image 10 (only changes the testing-output bound).
+
+2026-12-18 02:05 UTC: copied the main integration into HA /config/custom_components/hagent (backup /config/hagent-integration.bak-253) and restarted HA 2026.12.2. HA now shows the nested Occupancy attributes (sensor.kitchen_occupancy_dwell anna_pct etc.). Live app local_hagent 0.6.0 started; VM link reconnected. Open: Occupancy machine to image 10 (optional).
 <!-- SECTION:NOTES:END -->
