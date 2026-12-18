@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:33'
-updated_date: '2026-12-18 23:00'
+updated_date: '2026-12-18 23:23'
 labels:
   - radio
   - app
@@ -23,11 +23,11 @@ Machine agents read the radio store through new machine channel routes, with a `
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each radio route passes the runtime scope check; a test proves that a call without the radio scope never reaches the store
-- [ ] #2 Results stay under the channel response limit; long results are cut and say so (`truncated: true`)
-- [ ] #3 The client library module gives a repository in a machine the same reads through the runner
-- [ ] #4 Event triggers support the derived radio events with debounce; a test proves that a burst of adverts gives one fire
-- [ ] #5 docs/design-machine.md and docs/api.md describe the scope, the routes and the triggers
+- [x] #1 Each radio route passes the runtime scope check; a test proves that a call without the radio scope never reaches the store
+- [x] #2 Results stay under the channel response limit; long results are cut and say so (`truncated: true`)
+- [x] #3 The client library module gives a repository in a machine the same reads through the runner
+- [x] #4 Event triggers support the derived radio events with debounce; a test proves that a burst of adverts gives one fire
+- [x] #5 docs/design-machine.md and docs/api.md describe the scope, the routes and the triggers
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -41,3 +41,17 @@ Machine agents read the radio store through new machine channel routes, with a `
 6. UI: a radio row in the machine permissions panel. Docs: design-machine section 5, section 5.9, section 20.3; design section 8 and 12; api.md; changes/TASK-254.3.md.
 7. Tests: a scope test for each tool and each route with a store double that raises; a burst test with one delivery; runner transport test.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on branch radio-tools, commit a56a007e (builder, 2026-12-18).
+
+- Followed the task text on main (machine channel routes), not the older brief text (an in-app tool group only). The build has both layers: radio.* tools in the executor, and /radio channel routes that run the same tools with the origin machine. So one authorize-then-run path holds the scope check.
+- Scope: tools.radio, a boolean, off by default. A sub-agent can have it only when its ancestor has it (bounds.py inherited groups).
+- Store reads use only the read interface of RadioStore. No change to store.py, reader.py or schema.py.
+- Triggers: app scheduler event triggers with radio_events (device_new, device_gone, identity_seen, identity_gone) and the filters identity and address. The scheduler subscribes to RadioStore.subscribe_events. The index event type is hagent.radio, which no HA event_type spec can name.
+- Open: the runner has no radio triggers in agent.toml (no channel feed of radio events). An app trigger reaches a machine agent through the inbox. TASK-254.4 can add the feed.
+- Lead note of the TASK-254.2 fix round: the tools pass the new gap reasons and the event fields (reason restart, last_seen) through unchanged. present() is not used yet. The history row cap (10 000) is below the new store maximum (50 000).
+- Checks: test_radio_tools.py 21 passed; test_radio_triggers.py 10 passed (burst of 80 device_new events in 40 writes gives one delivery with count 80); structure tests and touched tests 648 + 418 passed after the fixes; runner tests 102 passed; machine-agent ruff and mypy clean; app ruff and mypy on the changed files clean; frontend tsc, eslint, prettier clean, machinePermissionPanels.test.tsx 29 passed.
+<!-- SECTION:NOTES:END -->
