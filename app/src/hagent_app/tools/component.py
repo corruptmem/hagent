@@ -32,6 +32,7 @@ from hagent_app.tools.stores import (
     PeerAccess,
     PinAccess,
     PipelineStore,
+    RadioAccess,
     RuleChecks,
     SkillAccess,
     SubAgentAccess,
@@ -92,6 +93,8 @@ class ToolsComponent:
         self.rule_checks: RuleChecks | None = None
         # The managed outputs of ``output.set`` (task-64).
         self.outputs: OutputAccess | None = None
+        # The reads of the radio store (TASK-254.3).
+        self.radio: RadioAccess | None = None
         self.registry: HARegistry | None = None
         # The narrow view of the registry for other components.
         self.registry_handle = RegistryHandle()
@@ -146,6 +149,7 @@ class ToolsComponent:
             outputs=self.outputs,
             shadow=shadow_log,
             shadow_overlay=shadow_log,
+            radio=self.radio,
         )
         self._executor = ToolExecutor(
             env, self.audit, tools=tools_with(self.harness_tools)

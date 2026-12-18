@@ -1,7 +1,7 @@
 /**
  * The /permissions panel (TASK-210.28): the HA entities and domains with
  * Read or Control, the HA services (TASK-248.3), the allowed models, the
- * peer agents and the hosts of the egress allowlist.
+ * peer agents, the radio scope and the hosts of the egress allowlist.
  *
  * Each edit is one save of the definition (`changeDefinition.ts`): it makes
  * one version, so /versions can revert it. The app checks each save. The
@@ -99,6 +99,7 @@ function Permissions({ agent }: { agent: Agent }) {
       <Services agent={agent} saving={saving} />
       <Models agent={agent} />
       <Peers agent={agent} saving={saving} />
+      <Radio agent={agent} saving={saving} />
       <Network agent={agent} saving={saving} />
     </div>
   );
@@ -1015,6 +1016,40 @@ function PeerLine({
 
 function sameSet(a: readonly string[], b: readonly string[]) {
   return a.length === b.length && a.every((x) => b.includes(x));
+}
+
+/** The radio scope (TASK-254.3): one switch for the reads of the radio
+ * store and the radio triggers. */
+function Radio({ agent, saving }: { agent: Agent; saving: Saving }) {
+  const on = agent.definition.tools.radio ?? false;
+  return (
+    <Section title="Radio">
+      <ul className="machine-permission-rows" aria-label="Radio">
+        <li
+          className="machine-permission-row"
+          aria-busy={saving.busy === "radio"}
+        >
+          <span className="machine-permission-name">Bluetooth scanners</span>
+          <span className="meta">{on ? "Read" : "No access"}</span>
+          <label className="switch">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label="Radio access"
+              checked={on}
+              disabled={saving.busy !== null}
+              onChange={() => {
+                void saving.save("radio", (d) => ({
+                  ...d,
+                  tools: { ...d.tools, radio: !on },
+                }));
+              }}
+            />
+          </label>
+        </li>
+      </ul>
+    </Section>
+  );
 }
 
 function Network({ agent, saving }: { agent: Agent; saving: Saving }) {

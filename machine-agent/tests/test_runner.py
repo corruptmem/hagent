@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -152,6 +153,48 @@ def test_scope_refusal_of_the_channel_passes_through() -> None:
         {"GET /ha/api/states/sensor.x": ChannelError("scope_denied", "level none", 403)}
     )
     reply = active(Transport(http)).call("ha.get_state", {"entity_id": "sensor.x"})
+    assert reply["error"]["code"] == "scope_denied"
+
+
+def test_radio_tools_map_to_the_radio_routes() -> None:
+    address = "AA:BB:CC:00:00:01"
+    http = FakeHttp(
+        {
+            "GET /radio/scanners": {"scanners": [{"source": "scanner-a"}]},
+            "GET /radio/devices": {"devices": []},
+            f"GET /radio/devices/{quote(address, safe='')}": {"address": address},
+            "GET /radio/history": {"rows": [], "gaps": [], "bucket_minutes": 5},
+        }
+    )
+    transport = active(Transport(http))
+    assert transport.call("radio.list_scanners", {})["data"]["scanners"]
+    devices = transport.call(
+        "radio.list_devices",
+        {"resolved": False, "manufacturer": 76, "since": None},
+    )
+    assert devices == {"ok": True, "data": {"devices": []}}
+    assert http.calls[-1][3] == {"resolved": "false", "manufacturer": "76"}
+    one = transport.call("radio.get_device", {"address": address})
+    assert one["data"] == {"address": address}
+    missing = transport.call("radio.get_device", {"address": "AA:BB:CC:00:00:99"})
+    assert missing["data"] == {"found": False, "address": "AA:BB:CC:00:00:99"}
+    since = datetime(2026, 12, 18, 10, tzinfo=UTC)
+    history = transport.call(
+        "radio.get_history", {"device": address, "since": since, "limit": 10}
+    )
+    assert history["data"]["bucket_minutes"] == 5
+    assert http.calls[-1][3] == {
+        "device": address,
+        "since": "2026-12-18T10:00:00+00:00",
+        "limit": "10",
+    }
+
+
+def test_a_radio_scope_refusal_passes_through() -> None:
+    http = FakeHttp(
+        {"GET /radio/scanners": ChannelError("scope_denied", "tool_off: radio", 403)}
+    )
+    reply = active(Transport(http)).call("radio.list_scanners", {})
     assert reply["error"]["code"] == "scope_denied"
 
 

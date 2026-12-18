@@ -1225,7 +1225,7 @@ receiver and the text, or the refusal code.
 
 ## 8. Tools and scopes
 
-The definition turns on tool groups. hagent supplies nine groups.
+The definition turns on tool groups. hagent supplies ten groups.
 
 **`self`** — change agent state:
 
@@ -1354,6 +1354,32 @@ skill never grants a tool or a scope.
 `peer.send`. It is off by default. The scope is the pair: the core of the
 sender lists the receiver, and the core of the receiver lists the sender.
 `peer.send` is audited. A test invocation sends no message.
+
+**`radio`** — reads of the radio store (section 6, TASK-254.3). It is
+off by default. It has no narrower form: the operator decided on
+2026-12-18 that the radio data has no privacy limit. The tools:
+
+- `radio.list_scanners`: the scanners (HA Bluetooth adapters and
+  proxies), with their HA device and area.
+- `radio.list_devices`: the devices (addresses), the last heard first,
+  with the filters `since`, `identity` (a resolved identity ID),
+  `resolved`, `manufacturer`, `scanner`, `area` and `limit` (at most 500).
+- `radio.get_device`: one device in full, with the last RSSI of each
+  scanner. RSSI is the received signal strength in dBm.
+- `radio.get_history`: the RSSI history of a device, a scanner or one
+  pair, as minute rows (in buckets of 1 to 1440 minutes) or as raw
+  records. A raw read covers at most 60 minutes, because the raw table has
+  no device index. Without a bucket size, the bucket grows with the range:
+  each pair gets at most 360 rows.
+
+The executor refuses each tool with `tool_off` for a definition without
+the group, before the tool reads the store. `authorize` checks the
+arguments and reads nothing. A result holds at most 100,000 characters of
+JSON. A longer result loses items from the end of its longest list and
+gets `truncated: true`. A machine agent reads the same data through the
+`/radio` paths of the channel (`docs/design-machine.md` section 5.12), and
+a repository in a machine through `hagent.radio` of the client library.
+The radio triggers of section 12 need the group too.
 
 **`ha`** — Home Assistant, per target (TASK-248). `tools.ha` has four
 fields:
@@ -2543,8 +2569,9 @@ A **trigger** starts work for an agent at a time or on an HA event
 - `type`: `time` or `event`. A **time trigger** has one of `cron` (a cron
   expression), `every_seconds` (an interval; code agents and the `self`
   tools), `delay_seconds` or `at` (one run). An **event trigger** has
-  `entity_ids` (state changes of these entities) or `event_type` (another
-  HA event type).
+  `entity_ids` (state changes of these entities), `event_type` (another
+  HA event type) or `radio_events` (derived events of the radio store, see
+  "Radio triggers" below).
 - `deliver`: `code` (the default) or `conversation`. See below.
 - `instructions` (optional, at most 4,000 characters): text that goes
   with the message of each fire.
@@ -2666,6 +2693,33 @@ probe and its result.
 
 A code agent declares its triggers in `agent.toml` instead
 (`docs/design-code-first.md` section 6).
+
+**Radio triggers** (TASK-254.3). An event trigger with `radio_events`
+fires on the derived events of the radio store (section 6):
+
+- `device_new`: the store hears an address that is not present.
+- `device_gone`: a present address went silent, or the store lost track
+  of it (for example at a restart).
+- `identity_seen`: the first present address of a resolved identity.
+- `identity_gone`: the last present address of an identity goes.
+
+`radio_events` names one to four of these kinds. `identity` (a resolved
+identity ID) and `address` filter the events: an event passes only when it
+names that identity or that address. `include_own_writes` does not apply.
+The trigger needs the `radio` tool group, when it is made and again at
+each delivery. A delivery after the group goes records the event as
+`denied` with `tool_off`.
+
+The store sends its events to the scheduler after each write, so the
+scheduler needs no HA subscription for them. A radio event has no HA
+context: its origin is `external`. The debounce of the trigger joins a
+burst of events into one delivery, so a trigger never fires once for each
+advert. The delivery has `subscription.event_type` `hagent.radio` and
+`events` with the fields of each event in `data` (`kind`, `at`, `address`,
+`identity_id`, `identity_name`, `first`, `reason`). The scheduler index
+uses the event type `hagent.radio`. No HA event type of a spec can be that
+name, so an `admin` agent cannot get the radio events through
+`event_type`.
 
 **Missed runs.** If the app was stopped when a time trigger was due, the
 trigger runs once when the app starts, if it is less than 10 minutes late.

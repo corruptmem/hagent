@@ -21,6 +21,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
+from hagent_app.tools.radio_tools import RADIO_TOOLS
 from helpers.fake_ha import FakeHA
 from helpers.home import DEV_BEDROOM, DEV_THERMO
 from helpers.tools import Harness, harness
@@ -1513,6 +1514,8 @@ CASES = [
     # The manage group is the scope of each manage tool (task-31). With the
     # group off, the executor refuses the call before the tool reads data.
     *(Case(tool.name, {}, "tool_off") for tool in MANAGE_TOOLS),
+    # TASK-254.3: the radio tools have the group as their whole scope.
+    *(Case(tool.name, {}, "tool_off") for tool in RADIO_TOOLS),
     *(Case(tool.name, {}, "tool_off") for tool in MANAGE_CHANGE_TOOLS),
     # Unknown tool names.
     Case("ha.run_anything", {}, "unknown_tool"),
@@ -1574,7 +1577,9 @@ CODE_ONLY_TOOLS = {
 # that such a call never reaches the provider.
 MODEL_SCOPE_TOOLS = {"self.ask_model"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
-GROUP_SCOPE_TOOLS = {tool.name for tool in MANAGE_TOOLS + MANAGE_CHANGE_TOOLS}
+GROUP_SCOPE_TOOLS = {
+    tool.name for tool in MANAGE_TOOLS + MANAGE_CHANGE_TOOLS + RADIO_TOOLS
+}
 
 
 def test_every_tool_has_an_out_of_scope_case() -> None:

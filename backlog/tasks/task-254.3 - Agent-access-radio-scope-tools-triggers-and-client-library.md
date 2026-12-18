@@ -1,10 +1,11 @@
 ---
 id: TASK-254.3
 title: 'Agent access: radio scope, tools, triggers and client library'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-18 15:33'
-updated_date: '2026-12-18 22:35'
+updated_date: '2026-12-18 23:00'
 labels:
   - radio
   - app
@@ -28,3 +29,15 @@ Machine agents read the radio store through new machine channel routes, with a `
 - [ ] #4 Event triggers support the derived radio events with debounce; a test proves that a burst of adverts gives one fire
 - [ ] #5 docs/design-machine.md and docs/api.md describe the scope, the routes and the triggers
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Definition: add the group radio to TOOL_GROUPS (default off). The machine path reads tools.radio (MACHINE_SHOWN_FIELDS).
+2. Tools: tools/radio_tools.py with radio.list_scanners, radio.list_devices, radio.get_device, radio.get_history. authorize checks the group and the arguments before any store access. Results are cut under the limit with truncated: true. Raw history has a range cap.
+3. Machine channel: GET /radio/scanners, /radio/devices, /radio/devices/<address>, /radio/history. Each route runs the same authorize-then-run path with the origin machine.
+4. Runner: Transport maps radio.* to the channel routes. Regenerate the client library (hagent.radio and _models).
+5. Triggers: an event trigger with radio_events (kinds) and the filters identity and address. The scheduler subscribes to RadioStore.subscribe_events and uses the existing debounce path. Runner agent.toml radio triggers need a channel feed (TASK-254.4): open point.
+6. UI: a radio row in the machine permissions panel. Docs: design-machine section 5, section 5.9, section 20.3; design section 8 and 12; api.md; changes/TASK-254.3.md.
+7. Tests: a scope test for each tool and each route with a store double that raises; a burst test with one delivery; runner transport test.
+<!-- SECTION:PLAN:END -->

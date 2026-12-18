@@ -615,6 +615,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # starts before the link and stops after it.
     radio = RadioStore()
     link.radio_sink = radio
+    # TASK-254.3: the radio tools and the channel routes read it, and the
+    # scheduler runs the radio triggers on its derived events.
+    tools.radio = radio
+    scheduler.radio = radio
     outputs.link_state = link.output_state
     # TASK-186: the low credit balance of OpenRouter goes to HA as a repair
     # issue.

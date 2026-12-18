@@ -80,6 +80,7 @@ from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import (
     DENIED_EVENT_TYPES,
     MAX_TIMER_DELAY,
+    RADIO_EVENT_TYPE,
     SPEC_CHECKS,
     event_type_of,
     time_kind,
@@ -154,7 +155,7 @@ def _utc_now() -> datetime:
 # receiver (and the trigger card of the chat) sees the time or the event
 # without another request.
 _TIME_FIELDS = ("cron", "every_seconds")
-_EVENT_FIELDS = ("entity_ids", "event_type")
+_EVENT_FIELDS = ("entity_ids", "event_type", "radio_events", "identity", "address")
 
 
 def spec_block(
@@ -331,6 +332,41 @@ class _Sub:
     extra: int = 0
     # The reason why HA refused the event type, when a record has it.
     refused: str | None = None
+
+
+class RadioEvents(Protocol):
+    """The derived events of the radio store (``RadioStore``, TASK-254.3)."""
+
+    def subscribe_events(
+        self, listener: Callable[[Sequence[Any]], None]
+    ) -> Callable[[], None]:
+        """Call ``listener`` on the loop with the events of each write."""
+        ...
+
+
+def radio_event(event: Any) -> dict[str, Any]:
+    """The event form of one ``RadioEvent`` for the index and the
+    delivery: ``event_type`` ``RADIO_EVENT_TYPE`` and the event fields as
+    ``data``."""
+    data = dict(event.as_dict())
+    at = data.get("at")
+    fired = (
+        datetime.fromtimestamp(at, UTC).isoformat()
+        if isinstance(at, int | float)
+        else None
+    )
+    return {"event_type": RADIO_EVENT_TYPE, "data": data, "time_fired": fired}
+
+
+def radio_passes(spec: Mapping[str, Any], data: Mapping[str, Any]) -> bool:
+    """True when a radio event passes the filters of a radio trigger."""
+    if data.get("kind") not in (spec.get("radio_events") or ()):
+        return False
+    identity = spec.get("identity")
+    if identity is not None and data.get("identity_id") != identity:
+        return False
+    address = spec.get("address")
+    return address is None or data.get("address") == address
 
 
 class _CallObserver:
@@ -553,6 +589,10 @@ class SchedulerComponent:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._loops: list[asyncio.Task[None]] = []
         self._unsubscribe: Callable[[], None] | None = None
+        # The derived events of the radio store (TASK-254.3). ``app.py``
+        # sets it. The radio triggers need no HA subscription.
+        self.radio: RadioEvents | None = None
+        self._radio_off: Callable[[], None] | None = None
         # The waiting schedule runs of each agent (``_hold``): at most one
         # for each item, and one release task for each agent. ``sleep``
         # waits for a free slot; a test replaces it.
@@ -617,9 +657,14 @@ class SchedulerComponent:
         ]
         if self._events is not None:
             self._unsubscribe = self._events.subscribe(self._on_change)
+        if self.radio is not None:
+            self._radio_off = self.radio.subscribe_events(self._on_radio)
 
     async def stop(self) -> None:
         """Stop the jobs and the subscriptions."""
+        if self._radio_off is not None:
+            self._radio_off()
+            self._radio_off = None
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
@@ -1527,7 +1572,7 @@ class SchedulerComponent:
         ha = self._ctx.ha
         async with self._ha_lock:
             wanted = {sub.event_type for sub in self._subs.values()}
-            wanted -= DENIED_EVENT_TYPES
+            wanted -= DENIED_EVENT_TYPES | {RADIO_EVENT_TYPE}
             for event_type in list(self._ha_subs):
                 if event_type not in wanted:
                     await ha.unsubscribe(self._ha_subs.pop(event_type))
@@ -1627,8 +1672,30 @@ class SchedulerComponent:
         before = self._clock() - timedelta(days=self._config.retention_days)
         await self._db.run(lambda c: store.prune(c, before))
 
+    def _on_radio(self, events: Sequence[Any]) -> None:
+        """The listener of the radio events. It runs on the loop after each
+        write of the store, so it only routes the events to the radio
+        triggers. Their debounce gives one delivery for a burst. A radio
+        event has no HA context: its origin is ``external``."""
+        if self.tracker is None:
+            return
+        if not any(s.event_type == RADIO_EVENT_TYPE for s in self._subs.values()):
+            return
+        received = _iso(self._clock())
+        released: list[Classified[Payload]] = [
+            Classified((radio_event(e), received), "", "external", None) for e in events
+        ]
+        self.handle_classified(released)
+
     def _matching(self, event: Mapping[str, Any]) -> list[_Sub]:
         event_type = event.get("event_type")
+        if event_type == RADIO_EVENT_TYPE:
+            data = event.get("data") or {}
+            return [
+                s
+                for s in self._subs.values()
+                if s.event_type == RADIO_EVENT_TYPE and radio_passes(s.spec, data)
+            ]
         if event_type == "state_changed":
             entity_id = (event.get("data") or {}).get("entity_id")
             ids = self._by_entity.get(str(entity_id), set())

@@ -355,6 +355,8 @@ export interface AgentDefinition {
     skill: boolean;
     /** The peer tools: messages to peer agents (task-55). */
     peer: boolean;
+    /** The reads of the radio store and the radio triggers (TASK-254.3). */
+    radio?: boolean;
     ha: HaTools;
   };
   knowledge: KnowledgeAttachment[];

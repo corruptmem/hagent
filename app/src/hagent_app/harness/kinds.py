@@ -164,6 +164,8 @@ MACHINE_SHOWN_FIELDS = (
     "tools.ha.admin",
     "inputs.entities",
     "inputs.devices",
+    # The ``/radio`` routes and the radio triggers (TASK-254.3).
+    "tools.radio",
     # The ``/outputs`` routes refuse a value change past this bound
     # (TASK-241.5).
     "guardrails.max_output_changes",

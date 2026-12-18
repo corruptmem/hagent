@@ -171,6 +171,7 @@ every default value.
 | `tools.sandbox` | true or false | `false` | `sandbox.run`: bash and Python code in the isolated sandbox (see "Code sandbox"). It needs `tools.workspace`. |
 | `tools.skill` | true or false | `false` | `skill.list`, `skill.load` and `skill.write`: the skills that the agent sees, and its own skills (see "Skills"). |
 | `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). An agent receives messages without it. A sub-agent never has it. |
+| `tools.radio` | true or false | `false` | TASK-254.3. The `radio` tools and the `/radio` paths of the machine channel: the scanners, the devices and the RSSI history of the radio store, and the event triggers with `radio_events` (design section 8 and section 12). A machine agent reads it (`docs/design-machine.md` section 5.12). |
 | `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
 | `tools.ha.control` | scope | empty | TASK-248. The entities that the agent can control. Control implies read. See "HA scope". |
 | `tools.ha.services.any` | true or false | `false` | TASK-248. True permits each service that is not indirect. It never permits an indirect service. |
@@ -387,6 +388,13 @@ An `event` invocation of a state change trigger:
   with `.get()`.
 - An event trigger of another event type gives `events` in place of
   `changes`. Each entry has `origin`, `own`, `time` and `data`.
+- An event trigger with `radio_events` (TASK-254.3) gives `events` too.
+  `subscription.event_type` is `hagent.radio`, and the trigger block holds
+  `radio_events`, `identity` and `address` when the spec has them. The
+  `data` of each entry holds the radio event: `kind` (`device_new`,
+  `device_gone`, `identity_seen` or `identity_gone`), `at` (seconds since
+  the epoch), `address`, `identity_id`, `identity_name`, `first` and
+  `reason`. `origin` is `external` and `own` is false.
 
 A `schedule` invocation:
 

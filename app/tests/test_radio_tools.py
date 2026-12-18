@@ -1,0 +1,355 @@
+"""The radio tools and the channel routes of the radio store (TASK-254.3).
+
+The scope tests prove that a call without the ``radio`` tool group never
+reaches the store: the store double raises on each method and records each
+call. The addresses, identities, scanners and areas are made up.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from hagent_app.agents import Agent, AgentDefinition
+from hagent_app.agents.service import AgentService
+from hagent_app.http.events import ChangeEvents
+from hagent_app.machine.channel import AGENT, channel_error
+from hagent_app.machine.radio_routes import RadioChannel, RadioRoutes
+from hagent_app.storage import Database
+from hagent_app.tools import ToolContext, ToolResult
+from hagent_app.tools.audit import MACHINE_ORIGIN, AuditLog
+from hagent_app.tools.base import ToolEnv
+from hagent_app.tools.executor import CODE_TOOL_NAMES, SURFACE_TOOLS, ToolExecutor
+from hagent_app.tools.radio_tools import (
+    MAX_RAW_MINUTES,
+    RADIO_TOOLS,
+    RESULT_CHARS,
+    auto_bucket,
+    fit,
+)
+from helpers.agents import definition
+
+ADDRESS = "AA:BB:CC:00:00:01"
+SCANNER = "scanner-kitchen"
+
+# One valid call of each tool.
+CALLS: list[tuple[str, dict[str, Any]]] = [
+    ("radio.list_scanners", {}),
+    ("radio.list_devices", {"area": "kitchen", "limit": 5}),
+    ("radio.get_device", {"address": ADDRESS}),
+    (
+        "radio.get_history",
+        {"device": ADDRESS, "since": "2026-12-18T10:00:00+00:00"},
+    ),
+]
+
+
+class RaisingStore:
+    """A store that must never be reached: each method records and raises."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        async def method(*_args: Any, **_kwargs: Any) -> Any:
+            self.calls.append(name)
+            msg = f"the store was reached: {name}"
+            raise AssertionError(msg)
+
+        return method
+
+
+@dataclass
+class FakeStore:
+    """A store with fixed answers. ``calls`` records each read."""
+
+    devices_rows: list[dict[str, Any]] = field(default_factory=list)
+    history_rows: list[dict[str, Any]] = field(default_factory=list)
+    closed: bool = False
+    calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+
+    def _check(self, name: str, kwargs: dict[str, Any]) -> None:
+        self.calls.append((name, kwargs))
+        if self.closed:
+            msg = "the radio store is not open"
+            raise RuntimeError(msg)
+
+    async def scanners(self) -> list[dict[str, Any]]:
+        self._check("scanners", {})
+        return [{"source": SCANNER, "area_id": "kitchen"}]
+
+    async def devices(self, **filters: Any) -> list[dict[str, Any]]:
+        self._check("devices", filters)
+        return self.devices_rows[: filters["limit"]]
+
+    async def device(self, address: str) -> dict[str, Any] | None:
+        self._check("device", {"address": address})
+        if address != ADDRESS:
+            return None
+        return {"address": ADDRESS, "scanners": [{"source": SCANNER, "rssi": -60}]}
+
+    async def history(self, **kwargs: Any) -> dict[str, Any]:
+        self._check("history", kwargs)
+        return {"rows": self.history_rows, "truncated": False, "gaps": []}
+
+
+@dataclass
+class Env:
+    db: Database
+    agents: AgentService
+    executor: ToolExecutor
+    store: Any
+
+    async def agent(self, *, radio: bool) -> Agent:
+        data = definition(tools__radio=radio)
+        return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
+
+    async def call(self, agent: Agent, tool: str, args: dict[str, Any]) -> ToolResult:
+        ctx = ToolContext(agent, origin=MACHINE_ORIGIN)
+        return await self.executor.execute(ctx, tool, args)
+
+
+@asynccontextmanager
+async def radio_env(tmp_path: Path, store: Any) -> AsyncIterator[Env]:
+    db = await Database.open(tmp_path / "hagent.db")
+    try:
+        # The radio tools use no HA service of the env.
+        env = ToolEnv(
+            ha=cast("Any", None),
+            states=cast("Any", None),
+            registry=cast("Any", None),
+            radio=store,
+        )
+        executor = ToolExecutor(env, AuditLog(db), tools=RADIO_TOOLS)
+        yield Env(db, AgentService(db, ChangeEvents()), executor, store)
+    finally:
+        await db.close()
+
+
+# ------------------------------------------------------------ scope
+
+
+@pytest.mark.parametrize(("tool", "args"), CALLS)
+async def test_a_call_without_the_radio_scope_never_reaches_the_store(
+    tmp_path: Path, tool: str, args: dict[str, Any]
+) -> None:
+    store = RaisingStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=False)
+        result = await env.call(agent, tool, args)
+        assert not result.ok
+        assert result.error_code == "tool_off"
+        assert store.calls == []
+
+
+@pytest.mark.parametrize(("tool", "args"), CALLS)
+async def test_a_call_with_the_radio_scope_reads_the_store(
+    tmp_path: Path, tool: str, args: dict[str, Any]
+) -> None:
+    store = FakeStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(agent, tool, args)
+        assert result.ok, result.error
+        assert len(store.calls) == 1
+
+
+async def test_the_radio_group_is_off_by_default() -> None:
+    data = definition()
+    assert AgentDefinition.from_json(json.dumps(data)).tools.radio is False
+
+
+def test_the_code_library_has_each_radio_tool() -> None:
+    names = {t.name for t in SURFACE_TOOLS if t.group == "radio"}
+    assert names == {t.name for t in RADIO_TOOLS}
+    assert names <= CODE_TOOL_NAMES
+
+
+# ------------------------------------------------------------ limits
+
+
+async def test_a_long_raw_read_is_refused_before_the_store(tmp_path: Path) -> None:
+    store = RaisingStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(
+            agent,
+            "radio.get_history",
+            {
+                "scanner": SCANNER,
+                "resolution": "raw",
+                "since": "2026-12-18T10:00:00+00:00",
+                "until": "2026-12-18T11:00:01+00:00",
+            },
+        )
+        assert result.error_code == "invalid_arguments"
+        assert f"{MAX_RAW_MINUTES} minutes" in str(result.error)
+        assert store.calls == []
+
+
+async def test_history_needs_a_device_or_a_scanner(tmp_path: Path) -> None:
+    store = RaisingStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(
+            agent, "radio.get_history", {"since": "2026-12-18T10:00:00+00:00"}
+        )
+        assert result.error_code == "invalid_arguments"
+        assert store.calls == []
+
+
+async def test_a_minute_read_gets_a_bucket_from_its_range(tmp_path: Path) -> None:
+    store = FakeStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(
+            agent,
+            "radio.get_history",
+            {
+                "device": ADDRESS,
+                "since": "2026-12-08T00:00:00+00:00",
+                "until": "2026-12-18T00:00:00+00:00",
+            },
+        )
+        assert result.ok, result.error
+        assert result.data["bucket_minutes"] == 60
+        [(_, kwargs)] = store.calls
+        assert kwargs["bucket_minutes"] == 60
+        assert kwargs["until"] - kwargs["since"] == 10 * 86400
+
+
+def test_auto_bucket() -> None:
+    assert auto_bucket(3600) == 1
+    assert auto_bucket(6 * 3600) == 1
+    assert auto_bucket(24 * 3600) == 5
+    assert auto_bucket(10 * 86400) == 60
+    assert auto_bucket(400 * 86400) == 1440
+
+
+async def test_a_long_device_list_is_cut_and_says_so(tmp_path: Path) -> None:
+    rows = [{"address": f"AA:BB:CC:00:01:{i:02X}"} for i in range(6)]
+    store = FakeStore(devices_rows=rows)
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(agent, "radio.list_devices", {"limit": 5})
+        assert result.ok
+        assert len(result.data["devices"]) == 5
+        assert result.data["truncated"] is True
+        # One more row than asked tells that the list goes on.
+        assert store.calls[0][1]["limit"] == 6
+
+
+async def test_a_large_history_is_cut_under_the_result_limit(tmp_path: Path) -> None:
+    rows = [
+        {"time": 1_766_000_000 + i, "scanner": SCANNER, "rssi_mean": -60.5}
+        for i in range(5000)
+    ]
+    store = FakeStore(history_rows=rows)
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(
+            agent,
+            "radio.get_history",
+            {"scanner": SCANNER, "since": "2026-12-18T10:00:00+00:00", "limit": 5000},
+        )
+        assert result.ok
+        assert result.data["truncated"] is True
+        assert 0 < len(result.data["rows"]) < 5000
+        assert len(json.dumps(result.data, separators=(",", ":"))) <= RESULT_CHARS
+        # The cut keeps the first rows: a later since reads the rest.
+        assert result.data["rows"][0] == rows[0]
+
+
+def test_fit_keeps_a_small_result() -> None:
+    assert fit({"rows": [1, 2]}) == {"rows": [1, 2]}
+
+
+async def test_a_closed_store_is_unavailable(tmp_path: Path) -> None:
+    store = FakeStore(closed=True)
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(agent, "radio.list_scanners", {})
+        assert result.error_code == "unavailable"
+
+
+async def test_an_unknown_device_is_not_found(tmp_path: Path) -> None:
+    async with radio_env(tmp_path, FakeStore()) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(
+            agent, "radio.get_device", {"address": "AA:BB:CC:00:00:99"}
+        )
+        assert result.ok
+        assert result.data == {"found": False, "address": "AA:BB:CC:00:00:99"}
+
+
+# ----------------------------------------------------------- channel
+
+
+@asynccontextmanager
+async def channel(env: Env, agent: Agent) -> AsyncIterator[TestClient[Any, Any]]:
+    app = web.Application()
+    app[AGENT] = agent.id
+    radio = RadioChannel(env.agents.reader, lambda: env.executor)
+    RadioRoutes(radio, channel_error, lambda r: r.app[AGENT]).add(app)
+    async with TestClient(TestServer(app)) as client:
+        yield client
+
+
+async def test_a_route_without_the_radio_scope_never_reaches_the_store(
+    tmp_path: Path,
+) -> None:
+    store = RaisingStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=False)
+        async with channel(env, agent) as client:
+            for path in (
+                "/radio/scanners",
+                "/radio/devices?area=kitchen",
+                f"/radio/devices/{ADDRESS}",
+                f"/radio/history?device={ADDRESS}&since=2026-12-18T10:00:00Z",
+            ):
+                response = await client.get(path)
+                assert response.status == 403, path
+                body = await response.json()
+                assert body["error"]["code"] == "scope_denied"
+        assert store.calls == []
+        # Each refusal has an audit row with the origin machine.
+        rows = await env.db.run(
+            lambda c: c.execute("SELECT tool, machine FROM tool_audit").fetchall()
+        )
+        assert len(rows) == 4
+        assert {r[1] for r in rows} == {1}
+
+
+async def test_the_routes_read_the_store(tmp_path: Path) -> None:
+    store = FakeStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        async with channel(env, agent) as client:
+            response = await client.get("/radio/scanners")
+            assert response.status == 200
+            assert (await response.json())["scanners"][0]["source"] == SCANNER
+            response = await client.get(
+                "/radio/devices?resolved=true&manufacturer=76&limit=3"
+            )
+            assert response.status == 200
+            assert store.calls[-1][1]["resolved"] is True
+            assert store.calls[-1][1]["manufacturer"] == 76
+            response = await client.get(f"/radio/devices/{ADDRESS}")
+            assert (await response.json())["address"] == ADDRESS
+            response = await client.get("/radio/devices/AA:BB:CC:00:00:99")
+            assert response.status == 404
+            response = await client.get(
+                f"/radio/history?device={ADDRESS}&since=1766052000&until=1766053800"
+                "&resolution=raw"
+            )
+            assert response.status == 200, await response.text()
+            response = await client.get("/radio/devices?colour=red")
+            assert response.status == 400

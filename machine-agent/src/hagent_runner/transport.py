@@ -21,6 +21,10 @@ The results have the shapes of the code harness tools:
 | ``self.pin`` | ``POST /messages`` with ``pin``, or ``POST /messages/<id>/pin`` |
 | ``self.unpin`` | ``DELETE /pins/<id>`` |
 | ``self.list_pins`` | ``GET /pins`` |
+| ``radio.list_scanners`` | ``GET /radio/scanners`` |
+| ``radio.list_devices`` | ``GET /radio/devices`` with the filters as the query |
+| ``radio.get_device`` | ``GET /radio/devices/<address>`` |
+| ``radio.get_history`` | ``GET /radio/history`` with the arguments as the query |
 
 Each other tool fails with ``no_machine_equivalent`` (``NO_EQUIVALENT``):
 the knowledge stores, the LLM tools, the peer tools and the admin tools.
@@ -312,6 +316,10 @@ class Transport:
             "self.pin": self._pin,
             "self.unpin": self._unpin,
             "self.list_pins": self._list_pins,
+            "radio.list_scanners": self._radio_scanners,
+            "radio.list_devices": self._radio_devices,
+            "radio.get_device": self._radio_device,
+            "radio.get_history": self._radio_history,
         }
 
     # ------------------------------------------------------------ module
@@ -350,6 +358,27 @@ class Transport:
         except Exception as err:
             _LOG.exception("the tool %s failed in the runner", tool)
             return _fail("call_failed", f"the runner failed: {err}")
+
+    # ------------------------------------------------------------ radio
+
+    def _radio_scanners(self, _args: dict[str, Any]) -> Any:
+        return self.http.request("GET", "/radio/scanners")
+
+    def _radio_devices(self, args: dict[str, Any]) -> Any:
+        return self.http.request("GET", "/radio/devices", None, radio_query(args))
+
+    def _radio_device(self, args: dict[str, Any]) -> Any:
+        address = str(args.get("address", ""))
+        try:
+            return self.http.request("GET", f"/radio/devices/{quote(address, safe='')}")
+        except ChannelError as err:
+            # The tool answers an unknown address with found: false.
+            if err.code != "not_found":
+                raise
+            return {"found": False, "address": address}
+
+    def _radio_history(self, args: dict[str, Any]) -> Any:
+        return self.http.request("GET", "/radio/history", None, radio_query(args))
 
     # ------------------------------------------------------------ HA
 
@@ -659,6 +688,22 @@ class Transport:
 
     def _list_pins(self, _args: dict[str, Any]) -> Any:
         return {"pins": self._pins()}
+
+
+def radio_query(args: Mapping[str, Any]) -> dict[str, str]:
+    """The query of a radio route: each given argument as text. A time
+    goes as ISO 8601 text and a flag as ``true`` or ``false``."""
+    query: dict[str, str] = {}
+    for key, value in args.items():
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            query[key] = "true" if value else "false"
+        elif isinstance(value, datetime):
+            query[key] = value.isoformat()
+        else:
+            query[key] = str(value)
+    return query
 
 
 def recorded_value(entry: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:

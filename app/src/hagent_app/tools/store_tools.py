@@ -775,23 +775,61 @@ class TimeTriggerSpec(_TriggerSpec):
         return self
 
 
+# The derived events of the radio store (TASK-254.3, ``radio/store.py``).
+RADIO_EVENT_KINDS = ("device_new", "device_gone", "identity_seen", "identity_gone")
+type RadioEventKind = Literal[
+    "device_new", "device_gone", "identity_seen", "identity_gone"
+]
+# The event type of the scheduler index for a radio trigger. It does not
+# match ``EventType``, so no HA event type of a spec can take its events.
+RADIO_EVENT_TYPE = "hagent.radio"
+RadioRef = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+]
+
+
 class EventTriggerSpec(_TriggerSpec):
     """An event trigger: set exactly one of ``entity_ids`` (state changes of
-    these exact entities, in the read scope) and ``event_type`` (another HA
-    event type, ``admin`` level only). ``include_own_writes`` applies to
-    state changes only."""
+    these exact entities, in the read scope), ``event_type`` (another HA
+    event type, ``admin`` level only) and ``radio_events`` (derived events
+    of the radio store, the ``radio`` tool group only, TASK-254.3).
+    ``include_own_writes`` applies to state changes only. ``identity`` and
+    ``address`` filter the radio events: an event passes when it names
+    that resolved identity ID or that address."""
 
     type: Literal["event"]
     entity_ids: EntityIds | None = None
     event_type: EventType | None = None
+    radio_events: (
+        Annotated[list[RadioEventKind], Field(min_length=1, max_length=4)] | None
+    ) = None
+    identity: RadioRef | None = None
+    address: RadioRef | None = None
     debounce_seconds: Debounce | None = None
     include_own_writes: bool | None = None
 
     @model_validator(mode="after")
     def _check_event(self) -> Self:
-        if (self.entity_ids is None) == (self.event_type is None):
-            msg = "set exactly one of entity_ids and event_type"
+        given = [
+            self.entity_ids is not None,
+            self.event_type is not None,
+            self.radio_events is not None,
+        ]
+        if sum(given) != 1:
+            msg = "set exactly one of entity_ids, event_type and radio_events"
             raise ValueError(msg)
+        if self.radio_events is None and (
+            self.identity is not None or self.address is not None
+        ):
+            msg = "identity and address apply to radio_events only"
+            raise ValueError(msg)
+        if self.radio_events is not None:
+            if len(set(self.radio_events)) != len(self.radio_events):
+                msg = "radio_events names a kind twice"
+                raise ValueError(msg)
+            if self.include_own_writes is not None:
+                msg = "include_own_writes applies to entity_ids only"
+                raise ValueError(msg)
         if self.event_type == "state_changed":
             msg = "for state changes set entity_ids, not event_type"
             raise ValueError(msg)
@@ -825,7 +863,10 @@ def time_kind(spec: Mapping[str, Any]) -> Literal["timer", "cron", "interval"]:
 
 
 def event_type_of(spec: Mapping[str, Any]) -> str:
-    """The HA event type of an event trigger."""
+    """The HA event type of an event trigger, or ``RADIO_EVENT_TYPE`` for a
+    trigger on radio events."""
+    if spec.get("radio_events") is not None:
+        return RADIO_EVENT_TYPE
     return str(spec.get("event_type") or "state_changed")
 
 
@@ -864,6 +905,14 @@ def _trigger_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
         raise ScopeDeniedError("invalid_spec", _spec_message(err)) from err
     if isinstance(checked, EventTriggerSpec) and checked.entity_ids is not None:
         check_read(scope_of(ctx, env), checked.entity_ids)
+    if (
+        isinstance(checked, EventTriggerSpec)
+        and checked.radio_events is not None
+        and not ctx.definition.tools.radio
+    ):
+        raise ScopeDeniedError(
+            "tool_off", "radio_events needs the radio tool group of the definition"
+        )
     if isinstance(checked, TimeTriggerSpec) and checked.delay_seconds is not None:
         minimum = ctx.agent.effective.scheduling.min_interval_seconds
         if checked.delay_seconds < minimum:
@@ -1023,7 +1072,9 @@ class SelfCreate(Tool):
         "time (exactly one of cron, every_seconds, delay_seconds or at: a "
         "one-off time with a UTC offset) or event (entity_ids: state changes "
         "of these entities, or event_type: another HA event type, admin "
-        "only; optional debounce_seconds and include_own_writes). "
+        "only, or radio_events: device_new, device_gone, identity_seen or "
+        "identity_gone of the radio store, with optional identity and address, "
+        "radio group only; optional debounce_seconds and include_own_writes). "
         "spec.deliver is code (the default: your handlers) or conversation "
         "(a turn of your conversation, without the handlers). "
         "spec.instructions is text that the invocation or the turn gets; "
