@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-13 16:47'
-updated_date: '2026-12-13 20:02'
+updated_date: '2026-12-18 22:34'
 labels:
   - machine
   - code-first
@@ -28,8 +28,8 @@ A machine agent can keep a git repository in the machine (for example a code-age
 - [ ] #1 A machine agent registers one or more repository paths in the machine, through the machine channel or the agent definition; the registration is visible in the UI
 - [ ] #2 After a new commit in a registered repository, the app pushes main to the configured remote with no secret in the machine, and a test proves it
 - [ ] #3 The app does not run hooks, filters or configuration from the machine repository, and a test proves that a hostile .git/config or hook has no effect on the app
-- [ ] #4 A push failure does not block the machine; the app retries with backoff and shows the state, as for code agents
-- [ ] #5 docs/design-machine.md and docs/api.md describe the registration and the push
+- [ ] #4 docs/design-machine.md and docs/api.md describe the registration and the push
+- [ ] #5 A push failure does not block the machine; the app retries with backoff and shows the state
 <!-- AC:END -->
 
 ## Implementation Plan

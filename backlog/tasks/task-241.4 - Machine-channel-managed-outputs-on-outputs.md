@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 18:40'
-updated_date: '2026-12-12 19:04'
+updated_date: '2026-12-18 22:34'
 labels:
   - machine
 dependencies: []
@@ -21,10 +21,10 @@ docs/design-machine.md section 5.3 describes /outputs (declare outputs and devic
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The channel serves every request of design-machine.md section 5.3, with the rules of the code harness output tools: own outputs only, guardrails.max_outputs, the value rate limit, the 1 MiB bound and managed devices
-- [ ] #2 A value that a machine agent publishes shows on its HA entity through the link, as for a code agent
-- [ ] #3 Tests cover each route, each refusal and that a machine agent cannot change an output of another agent
-- [ ] #4 LATER_PATHS no longer lists /outputs; section 5.3 matches the code
+- [ ] #1 Tests cover each route, each refusal and that a machine agent cannot change an output of another agent
+- [ ] #2 LATER_PATHS no longer lists /outputs; section 5.3 matches the code
+- [ ] #3 The channel serves every request of design-machine.md section 5.3, with the rules of the outputs store: own outputs only, guardrails.max_outputs, the value rate limit, the 1 MiB bound and managed devices
+- [ ] #4 A value that a machine agent publishes shows on its HA entity through the link
 <!-- AC:END -->
 
 ## Implementation Plan

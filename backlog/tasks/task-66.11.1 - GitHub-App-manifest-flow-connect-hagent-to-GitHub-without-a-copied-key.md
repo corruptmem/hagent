@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 17:03'
-updated_date: '2026-12-18 22:24'
+updated_date: '2026-12-18 22:36'
 labels:
   - code-first
 dependencies: []
@@ -28,9 +28,9 @@ The operator decided (2026-12-13, design-code-first section 21) that the app pus
 - [ ] #3 The App ID, private key and installation ID are stored in the data folder with mode 0600; no route returns them, the UI never shows them, and they never reach a sandbox, a machine or a repository
 - [ ] #4 The pusher mints an installation token for each push; the key and each token join inspect_secrets, and a test proves they never appear in logs or errors
 - [ ] #5 The UI shows the connection state and a Manage on GitHub link to the App install page, and Disconnect removes the stored credentials
-- [ ] #6 The flow works on the standalone install and behind HA Ingress
-- [ ] #7 Tests use no network: GitHub API calls go to a fake server
-- [ ] #8 docs/api.md and design-code-first section 21 describe the routes and the flow
+- [ ] #6 Tests use no network: GitHub API calls go to a fake server
+- [ ] #7 The flow works on the standalone install
+- [ ] #8 docs/api.md and the design docs describe the routes and the flow
 <!-- AC:END -->
 
 ## Implementation Plan

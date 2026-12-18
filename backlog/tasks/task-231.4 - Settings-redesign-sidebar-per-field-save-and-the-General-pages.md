@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 05:38'
+updated_date: '2026-12-18 22:35'
 labels:
   - frontend
 dependencies: []
@@ -32,7 +32,7 @@ Rebuild Settings with a sidebar of categories. General has Appearance (first), P
 <!-- SECTION:PLAN:BEGIN -->
 1. Split frontend/src/screens/Settings.tsx into frontend/src/screens/settings/: the shell with the sidebar, the page registry, shared form parts, one file for each page.
 2. Routes: /settings/<scope>/<page>. /settings opens General > Appearance. The old /settings?tab=<scope> opens the first page of the scope. Update the links of the chat and of System health.
-3. Sidebar from the scopes of the API: General, then each agent type. The current sections of each agent type move unchanged to pages (Budget, Models, Knowledge, Prompts, Workspaces, Sandbox, Retention), so that TASK-231.5 can rebuild each page in place. Phone: a page selector.
+3. Sidebar from the scopes of the API: General, then each agent type. The current sections of each agent type move unchanged to pages (Budget, Models, Prompts, Retention), so that TASK-231.5 can rebuild each page in place. Phone: a page selector.
 4. Field parts: SettingCard, and SettingField with its own Save and Revert to default. No 'Default:' line on the screen.
 5. General pages: Appearance, Providers (keys, credit warning), Pricing (prices, model labels), Notifications (notification targets), System (Memory, Database, Troubleshooting).
 6. App: GET api/ha/users marks the users that a person entity links. A new read-only route lists the notify services. The UI offers only linked people and services.
