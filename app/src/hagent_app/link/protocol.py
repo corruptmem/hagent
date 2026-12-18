@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 14. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 18. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -42,9 +42,16 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # installation budgets ``installation_budgets`` in the ``hello`` and the
 # message of the same name, and the git size warning ``repo_size`` of a code
 # agent; TASK-253: revision 17 lets an output attribute be any JSON value,
-# lists and objects too. It adds no field.
+# lists and objects too. It adds no field; TASK-254.1: revision 18 adds the
+# radio tap: the ``radio`` field of the ``hello``, the message ``radio`` and
+# the command ``radio_records``.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 17
+PROTOCOL_REVISION = 18
+# The ``hello`` field and the message type of the radio tap settings, and the
+# command of the radio records (revision 18, TASK-254.1). The objects are in
+# ``hagent_app.radio``.
+RADIO = "radio"
+RADIO_RECORDS = "radio_records"
 # The ``hello`` field and the message type of the database size (revision
 # 13, TASK-219). The object is ``diagnostics.database.database_state``:
 # ``large`` true raises one repair issue, false clears it, ``None`` (no read

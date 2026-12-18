@@ -78,6 +78,7 @@ options:
     genai_prices_auto_update: true
   link:
     discovery: true
+  radio: {}
   states: {}
 schema:
   log_level: list(debug|info|warning|error|critical)
@@ -92,5 +93,11 @@ schema:
   link:
     discovery: bool
     host: str?
+  radio:
+    bluetooth: bool?
+    interval_seconds: float(1,300)?
+    max_records: int(10,20000)?
+    budget_ms: float(2,100)?
+    max_pairs: int(0,)?
   states:
     report_refresh_seconds: float(0,)?

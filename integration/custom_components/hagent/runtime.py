@@ -102,6 +102,11 @@ sends. It keeps HA in step with the app:
   above the warning limit, else null. An object raises one repair issue
   for the agent (severity warning), null removes it. A snapshot without
   the field changes no issue.
+- Radio tap (link revision 18, TASK-254.1): the ``hello`` field and the
+  message ``radio`` hold the settings of the radio tap (``radio.py``). The
+  runtime starts, changes or stops the tap with them. A ``hello`` without
+  the field stops it, and so does a link drop: the app sends the settings
+  again after each connect.
 - State writes (TASK-179): a dispatcher signal is an HA event inside one
   process that the runtime sends to its entities. The signal
   ``signal_agents`` tells the platforms to add the entities of new agents,
@@ -151,6 +156,8 @@ from .const import (
     MAX_DELIVERY_PROBLEMS,
     MAX_PROBLEM_CHARS,
     OUTPUTS_REVISION,
+    RADIO,
+    RADIO_REVISION,
     REPO_SIZE,
     TRANSPORT_GRACE,
     signal_agent,
@@ -158,6 +165,7 @@ from .const import (
     signal_connection,
 )
 from .link import LinkClient
+from .radio import RadioTap, tap_settings
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -433,6 +441,8 @@ class HagentRuntime:
         self.entry = entry
         self.agents: dict[str, Agent] = {}
         self.client: LinkClient | None = None
+        # The radio tap (TASK-254.1). The set-up of the entry creates it.
+        self.radio: RadioTap | None = None
         self.installation_id: str | None = entry.unique_id
         self.revision = 1
         # True after a ``hello`` with the field ``installation_budgets``
@@ -487,6 +497,8 @@ class HagentRuntime:
     @callback
     def on_connection(self, connected: bool) -> None:
         """The link opened or closed."""
+        if not connected and self.radio is not None:
+            self.radio.apply(None)
         async_dispatcher_send(
             self.hass, signal_connection(self.entry.entry_id), connected
         )
@@ -532,6 +544,13 @@ class HagentRuntime:
         database = hello.get(DATABASE)
         if isinstance(database, Mapping):
             self._sync_database_issue(database)
+        if self.radio is not None:
+            # An app before revision 18 knows no radio tap: keep it off.
+            self.radio.apply(
+                tap_settings(hello.get(RADIO))
+                if self.revision >= RADIO_REVISION
+                else None
+            )
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         for agent_id in agents:
             self._signal_agent(agent_id)
@@ -541,8 +560,8 @@ class HagentRuntime:
     @callback
     def on_message(self, msg: Mapping[str, Any]) -> None:
         """Handle an ``agent``, ``agent_removed``, ``result``,
-        ``approval_delivery``, ``credit``, ``database`` or
-        ``installation_budgets`` message."""
+        ``approval_delivery``, ``credit``, ``database``,
+        ``installation_budgets`` or ``radio`` message."""
         kind = msg.get("type")
         if kind == "agent":
             agent = dict(msg["agent"])
@@ -580,6 +599,9 @@ class HagentRuntime:
             self._sync_credit_issue(msg[CREDIT])
         elif kind == DATABASE and isinstance(msg.get(DATABASE), Mapping):
             self._sync_database_issue(msg[DATABASE])
+        elif kind == RADIO and self.radio is not None:
+            if self.revision >= RADIO_REVISION:
+                self.radio.apply(tap_settings(msg.get(RADIO)))
         elif kind == INSTALLATION_BUDGETS and isinstance(
             msg.get(INSTALLATION_BUDGETS), list
         ):

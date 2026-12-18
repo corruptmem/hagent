@@ -255,6 +255,35 @@ class LinkClient:
         response arrives in ``timeout`` seconds. Raise ``LinkCommandError``
         if the app answers with an error.
         """
+        return await self._call(
+            lambda msg_id: json.dumps({**fields, "type": kind, "id": msg_id}), timeout
+        )
+
+    async def call_encoded(
+        self,
+        kind: str,
+        body: str,
+        timeout: float,  # noqa: ASYNC109 - a response deadline, not a cancel scope
+    ) -> Any:
+        """Send one command whose fields are the JSON object text ``body``.
+
+        The radio tap (TASK-254.1) encodes its records in pieces inside its
+        time budget, so that the send has no large JSON work left on the HA
+        event loop. ``body`` must not hold ``type`` or ``id``.
+        """
+        inner = body.strip()[1:-1].strip()
+
+        def frame(msg_id: int) -> str:
+            head = json.dumps({"type": kind, "id": msg_id})
+            return f"{head[:-1]},{inner}}}" if inner else head
+
+        return await self._call(frame, timeout)
+
+    async def _call(
+        self,
+        frame: Callable[[int], str],
+        timeout: float,  # noqa: ASYNC109 - a response deadline, not a cancel scope
+    ) -> Any:
         ws = self._ws
         if ws is None or ws.closed:
             msg = "the hagent app is not connected"
@@ -264,7 +293,7 @@ class LinkClient:
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[msg_id] = future
         try:
-            await ws.send_str(json.dumps({**fields, "type": kind, "id": msg_id}))
+            await ws.send_str(frame(msg_id))
             async with asyncio.timeout(timeout):
                 return await future
         except TimeoutError as err:

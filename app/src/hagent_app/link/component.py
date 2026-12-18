@@ -20,6 +20,11 @@ Terms:
 - **Run mark** (TASK-153): the start or the end of an invocation of an
   agent. A run mark sends the snapshot of the agent at once, with the new
   ``status``, ``running`` and ``last_result``.
+- **Radio tap** (TASK-254.1): on request, the integration reads the
+  advert table of each HA Bluetooth scanner and sends new records with
+  the command ``radio_records``. The ``hello`` holds the settings (the
+  ``radio`` section of the options, off by default). ``radio_sink``
+  receives the records. TASK-254.2 replaces the in-memory sink.
 - **Duration cache** (TASK-153): the duration fields of the snapshot
   (``last_invocation``, ``last_turn``) of each agent, with the loop time
   of the read. A snapshot reads the durations again only when the cache is
@@ -71,6 +76,8 @@ from hagent_app.link.protocol import (
     OUTPUTS_WITHHELD,
     PROTOCOL_REVISION,
     PROTOCOL_VERSION,
+    RADIO,
+    RADIO_RECORDS,
     STATUS_BUDGET,
     STATUS_ERROR,
     STATUS_IDLE,
@@ -90,6 +97,13 @@ from hagent_app.link.protocol import (
     response,
 )
 from hagent_app.link.secret import load_or_create_secret, secret_matches
+from hagent_app.radio import (
+    LatestRadio,
+    RadioConfig,
+    RadioSink,
+    parse_batch,
+    radio_state,
+)
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import (
     INPUT_KEY,
@@ -242,6 +256,11 @@ class LinkComponent:
         self._outputs = outputs
         self._ctx: AppContext | None = None
         self._config = LinkConfig()
+        # The radio tap (TASK-254.1): its settings and the sink of the
+        # records. ``start`` creates a ``LatestRadio`` when no sink is set.
+        self._radio = RadioConfig()
+        self.radio_sink: RadioSink | None = None
+        self._radio_seen = False
         self._secret = ""
         self._reader: AgentReader | None = None
         # Only the on/off switch: the link changes no definition.
@@ -281,6 +300,9 @@ class LinkComponent:
     async def start(self, ctx: AppContext) -> None:
         """Load the secret, then accept connections."""
         self._config = ctx.config.section("link", LinkConfig)
+        self._radio = ctx.config.section("radio", RadioConfig)
+        if self.radio_sink is None:
+            self.radio_sink = LatestRadio(max_pairs=self._radio.max_pairs)
         self._secret = await asyncio.to_thread(
             load_or_create_secret, ctx.config.data_dir
         )
@@ -431,6 +453,8 @@ class LinkComponent:
                 data = await self._set_enabled(msg)
             elif kind == "input":
                 data = await self._input(msg)
+            elif kind == RADIO_RECORDS:
+                data = self._radio_records(msg)
             elif kind == "ping":
                 data = {}
             else:
@@ -443,6 +467,36 @@ class LinkComponent:
             conn.send(error_response(msg_id, "internal_error", repr(err)))
             return
         conn.send(response(msg_id, data))
+
+    def _radio_records(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """Take the records of the radio tap (revision 18, TASK-254.1)."""
+        try:
+            batch = parse_batch(msg)
+        except ValueError as err:
+            raise LinkError(INVALID_MESSAGE, str(err)) from err
+        sink = self.radio_sink
+        if sink is not None:
+            sink.add(batch)
+        if not self._radio_seen:
+            self._radio_seen = True
+            _LOG.info(
+                "the radio tap sends records: %d in the first message",
+                len(batch.records),
+            )
+        return {}
+
+    def radio_stats(self) -> dict[str, Any]:
+        """The radio tap settings and counts, for the diagnostics."""
+        sink = self.radio_sink
+        return {
+            "settings": radio_state(self._radio),
+            "counts": None if sink is None else sink.stats(),
+        }
+
+    def set_radio(self, config: RadioConfig) -> None:
+        """Change the radio tap settings and send them to the integration."""
+        self._radio = config
+        self._broadcast({"type": RADIO, RADIO: radio_state(config)})
 
     async def _refuse_sub_agent(self, agent_id: str) -> None:
         """Refuse a link command for a sub-agent, as for an unknown agent."""
@@ -605,6 +659,9 @@ class LinkComponent:
         # TASK-219: the database size. A large database raises one repair
         # issue in an integration of revision 13 or later.
         hello[DATABASE] = self._database_state()
+        # TASK-254.1: the radio tap settings. An integration of revision 18
+        # or later starts the tap when ``enabled`` is true.
+        hello[RADIO] = radio_state(self._radio)
         # TASK-208.6: the spent budgets of the harnesses. Each raises
         # one repair issue in an integration of
         # revision 14 or later.

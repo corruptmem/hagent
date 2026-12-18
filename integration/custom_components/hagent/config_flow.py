@@ -17,12 +17,18 @@ from __future__ import annotations
 from typing import Any
 
 import probatio
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 
-from .const import CONF_SECRET, DEFAULT_PORT, DOMAIN
+from .const import CONF_RADIO_TAP, CONF_SECRET, DEFAULT_PORT, DOMAIN
 from .link import (
     LinkAuthError,
     LinkError,
@@ -49,6 +55,12 @@ class HagentConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._discovery: dict[str, Any] | None = None
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry[Any]) -> OptionsFlow:
+        """The options: the switch of the radio tap (TASK-254.1)."""
+        return HagentOptionsFlow()
 
     async def _check(self, data: dict[str, Any]) -> tuple[str | None, str | None]:
         """Connect once. Return (installation ID, error key)."""
@@ -116,4 +128,28 @@ class HagentConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="hassio_confirm",
             description_placeholders={"host": self._discovery[CONF_HOST]},
+        )
+
+
+class HagentOptionsFlow(OptionsFlow):
+    """Allow or forbid the radio tap (TASK-254.1).
+
+    The tap runs only when the app asks for it. With the option off, it stays
+    off also when the app asks.
+    """
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the switch of the radio tap."""
+        if user_input is not None:
+            return self.async_create_entry(
+                data={CONF_RADIO_TAP: bool(user_input[CONF_RADIO_TAP])}
+            )
+        current = bool(self.config_entry.options.get(CONF_RADIO_TAP, True))
+        return self.async_show_form(
+            step_id="init",
+            data_schema=probatio.Schema(
+                {probatio.Required(CONF_RADIO_TAP, default=current): bool}
+            ),
         )

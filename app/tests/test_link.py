@@ -1008,14 +1008,14 @@ async def test_a_second_connection_does_not_hide_a_new_status(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_17(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_18(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 17)
+    assert (hello["protocol"], hello["revision"]) == (1, 18)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -2105,3 +2105,57 @@ async def test_no_snapshot_has_durations_older_than_its_last_result(
                 break
         assert run == order[-1]
     assert snap["last_invocation"]["count"] == 2
+
+
+# ------------------------------------------------- radio tap (TASK-254.1)
+
+
+async def test_hello_has_the_radio_tap_off_by_default(env: Env) -> None:
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    assert hello["radio"] == fixture["hello"]["radio"]
+    assert hello["radio"]["bluetooth"]["enabled"] is False
+
+
+async def test_radio_records_reach_the_sink(env: Env) -> None:
+    """The example ``radio_records`` command of the shared fixture: the app
+    answers ``{}`` and keeps the latest record of each pair."""
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    body = {
+        k: v for k, v in fixture["radio_records"].items() if k not in {"id", "type"}
+    }
+    resp = await command(ws, 1, "radio_records", **body)
+    assert resp == {**fixture["radio_records_response"], "id": 1}
+    stats = env.link.radio_stats()
+    assert stats["settings"] == fixture["hello"]["radio"]
+    counts = stats["counts"]
+    assert (counts["messages"], counts["records"], counts["pairs"]) == (1, 2, 2)
+    assert (counts["scanners"], counts["invalid"]) == (1, 0)
+
+    # A bad record is dropped and counted; a bad message is refused.
+    bad = {"source": "bluetooth", "scanners": [{"source": "AA", "records": [{}]}]}
+    resp = await command(ws, 2, "radio_records", **bad)
+    assert resp["success"] is True
+    assert env.link.radio_stats()["counts"]["invalid"] == 1
+    resp = await command(ws, 3, "radio_records", source="zigbee", scanners=[])
+    assert resp["success"] is False
+    assert resp["error"]["code"] == "invalid_message"
+
+
+async def test_set_radio_sends_the_settings(env: Env) -> None:
+    from hagent_app.radio import RadioConfig  # noqa: PLC0415
+
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    env.link.set_radio(RadioConfig(bluetooth=True, interval_seconds=2.0))
+    message = await receive_type(ws, "radio")
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    assert set(message) == set(fixture["radio"])
+    assert set(message["radio"]["bluetooth"]) == set(
+        fixture["radio"]["radio"]["bluetooth"]
+    )
+    assert message["radio"]["bluetooth"]["enabled"] is True
+    assert message["radio"]["bluetooth"]["interval_seconds"] == 2.0

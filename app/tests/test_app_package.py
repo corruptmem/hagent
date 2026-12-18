@@ -46,6 +46,7 @@ from hagent_app.envs.builder import CACHE_DIR, ENVS_DIR
 from hagent_app.ha.state_cache import StatesConfig
 from hagent_app.link.config import LinkConfig
 from hagent_app.providers.config import ProvidersConfig
+from hagent_app.radio import RadioConfig
 from hagent_app.scheduler.config import SchedulerConfig
 from jsonschema import Draft7Validator, ValidationError, validators
 
@@ -58,6 +59,7 @@ LINTER_SCHEMA = Path(__file__).parent / "fixtures" / "app_linter" / "config.sche
 SECTIONS: dict[str, type[Any]] = {
     "providers": ProvidersConfig,
     "link": LinkConfig,
+    "radio": RadioConfig,
     "states": StatesConfig,
 }
 # The top-level keys that Config reads itself.
@@ -85,7 +87,8 @@ SAMPLES: dict[str, Any] = {
     "bool": True,
     "str": "app-host",
     "password": "sk-test-0000000000000000",
-    "int": 1,
+    # At least 10: the minimum of radio.max_records.
+    "int": 10,
     # At least 10: the minimum of states.report_refresh_seconds.
     "float": 30.5,
 }
