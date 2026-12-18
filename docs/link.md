@@ -107,7 +107,8 @@ After the upgrade, the app sends one `hello` message:
   The app leaves the field out when it cannot read the budgets.
 - `radio` (revision 18) holds the settings of the radio tap (see "Radio
   tap"). The app sends it in each `hello`. The integration keeps the tap
-  off when the `hello` has a revision before 18.
+  off, also at a `radio` message, when the `hello` has a revision before
+  18.
 
 The `hello` list is complete. The integration removes the device of each
 agent that is not in the list. This step also removes an agent that the
@@ -664,8 +665,8 @@ Each poll does these steps:
    for the next lap. So a busy scanner cannot keep the cursor, and no
    scanner waits behind the others.
 6. A poll that reaches the budget logs one warning. The warning gives the
-   poll time and the number of garbage-collector runs inside the poll.
-   The tap then skips the next poll.
+   poll time, and the number and time of the garbage-collector runs inside
+   the poll. The tap then skips the next poll.
 
 The default record limit aims below what fits in the budget, so that a
 poll normally stops at the limit. In a test with 34 scanners and 750

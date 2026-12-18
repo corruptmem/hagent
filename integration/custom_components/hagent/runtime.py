@@ -600,7 +600,8 @@ class HagentRuntime:
         elif kind == DATABASE and isinstance(msg.get(DATABASE), Mapping):
             self._sync_database_issue(msg[DATABASE])
         elif kind == RADIO and self.radio is not None:
-            self.radio.apply(tap_settings(msg.get(RADIO)))
+            if self.revision >= RADIO_REVISION:
+                self.radio.apply(tap_settings(msg.get(RADIO)))
         elif kind == INSTALLATION_BUDGETS and isinstance(
             msg.get(INSTALLATION_BUDGETS), list
         ):

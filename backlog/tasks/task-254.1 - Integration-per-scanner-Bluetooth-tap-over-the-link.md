@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-18 16:31'
+updated_date: '2026-12-18 16:35'
 labels:
   - radio
   - integration
@@ -76,4 +76,11 @@ AC4 open (2026-12-18): the bound in the test is the budget plus one scanner tabl
 - M4/AC4: a test clock (1 ms a record) shows that the poll stops at the first check at or past the deadline: 20 records, 20.0 ms for a 20 ms budget. AC4 reworded: garbage-collector pauses are not counted. The 20 ms default stays. TapStats has last_gc_collections and gc_collections (from gc.get_stats() before and after each poll); the over-budget warning gives the poll time and the collection count.
 - M5: an idle poll (25 500 unchanged pairs, 34 scanners x 750 devices) costs about 5.4 ms (median; max 6.5 ms), measured by the reviewer. That is about 0.1 % of the loop at a 5 s interval and 0.5 % at 1 s. The deadline check comes after the skip of unchanged rows, so an idle poll checks the time only before each table (about 0.2 ms a table).
 - Timing after the fix (test, asyncio debug on): full read of 25 500 records 247 ms (9.7 us a record); default polls median 9.2 ms, max 14.8 ms, 0 over budget.
+
+Fix round 1, addendum:
+- GC count: gc.get_stats() undercounts on Python 3.14 (a check counted 16 collections in the stats and 149 with gc.callbacks). So the tap adds a gc.callbacks hook around each poll and removes it after. TapStats has last_gc_collections, gc_collections and last_gc_ms. The over-budget warning gives the poll time and the count and time of the collections. In the home-scale test, 26 default polls held 13 collections; the stats method showed 0.
+- M3 also gates the radio message: before revision 18 it does not start the tap.
+- A None from get_discovered_device_advertisement_data now marks the pair as sent until its next advert. Before, the tap tried it again at each poll.
+- Plan item 2 differs: the start scanner does not rotate. The cursor (scanner, position) moves on, with no wrap inside the cursor scanner.
+- Checks: integration tests/test_radio.py 25 passed; app test_radio.py, test_app_package.py and the structure tests passed; ruff, app mypy and integration mypy (HA 2026.11.1) clean. Timing after the fix: full read 250 ms (9.8 us a record); default polls median 10.2 ms, max 13.6 ms.
 <!-- SECTION:NOTES:END -->

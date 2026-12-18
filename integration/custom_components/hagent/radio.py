@@ -389,18 +389,38 @@ class TapStats:
     last_poll_ms: float = 0.0
     max_poll_ms: float = 0.0
     last_records: int = 0
-    # Garbage-collector runs inside the last poll, and in all polls.
+    # Garbage-collector runs inside the last poll and in all polls, and
+    # their time in the last poll.
     last_gc_collections: int = 0
     gc_collections: int = 0
+    last_gc_ms: float = 0.0
     # Records and scanners that failed, and polls that failed.
     record_errors: int = 0
     scanner_errors: int = 0
     poll_errors: int = 0
 
 
-def _gc_collections() -> int:
-    """The number of garbage-collector runs so far, of all generations."""
-    return sum(int(generation.get("collections", 0)) for generation in gc.get_stats())
+class _GcWatch:
+    """Count the garbage-collector runs and their time during one poll.
+
+    A ``gc.callbacks`` hook, not ``gc.get_stats()``: on Python 3.14 the
+    stats do not count most of the automatic (incremental) runs.
+    """
+
+    __slots__ = ("_start", "collections", "ms")
+
+    def __init__(self) -> None:
+        self.collections = 0
+        self.ms = 0.0
+        self._start: float | None = None
+
+    def __call__(self, phase: str, _info: Mapping[str, Any]) -> None:
+        if phase == "start":
+            self.collections += 1
+            self._start = time.perf_counter()
+        elif self._start is not None:
+            self.ms += (time.perf_counter() - self._start) * 1000
+            self._start = None
 
 
 @dataclass(slots=True)
@@ -664,19 +684,23 @@ class RadioTap:
                 self._backlog_logged = True
             return 0
         self._backlog_logged = False
-        collections = _gc_collections()
-        start = time.perf_counter()
-        deadline = start + settings.budget_ms / 1000
-        scanners = self._scanners()
-        if scanners is None:
-            return 0
-        self.resolver.update(irk_entries(self.hass))
-        count, over = self._read(scanners, settings.max_records, deadline)
-        elapsed = (time.perf_counter() - start) * 1000
-        collected = _gc_collections() - collections
+        watch = _GcWatch()
+        gc.callbacks.append(watch)
+        try:
+            start = time.perf_counter()
+            deadline = start + settings.budget_ms / 1000
+            scanners = self._scanners()
+            if scanners is None:
+                return 0
+            self.resolver.update(irk_entries(self.hass))
+            count, over = self._read(scanners, settings.max_records, deadline)
+            elapsed = (time.perf_counter() - start) * 1000
+        finally:
+            gc.callbacks.remove(watch)
         stats = self.stats
-        stats.last_gc_collections = collected
-        stats.gc_collections += collected
+        stats.last_gc_collections = watch.collections
+        stats.gc_collections += watch.collections
+        stats.last_gc_ms = watch.ms
         stats.polls += 1
         stats.records += count
         stats.last_records = count
@@ -689,11 +713,12 @@ class RadioTap:
                 _LOGGER.warning(
                     "hagent radio tap: a poll reached its budget of %.0f ms"
                     " after %d records in %.1f ms, with %d garbage-collector"
-                    " runs; the next poll is skipped",
+                    " runs of %.1f ms; the next poll is skipped",
                     settings.budget_ms,
                     count,
                     elapsed,
-                    collected,
+                    watch.collections,
+                    watch.ms,
                 )
                 self._budget_logged = True
         else:

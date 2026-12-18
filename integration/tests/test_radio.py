@@ -9,6 +9,7 @@ is made up.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
 import statistics
@@ -512,9 +513,12 @@ async def test_poll_stops_within_one_record_of_the_budget(
     scanners: Callable[..., FakeScanner],
     tap: tuple[RadioTap, Sink],
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """AC4 with a test clock: each record costs 1 ms, and only records move
-    the clock. The poll stops at the first check at or past the deadline."""
+    the clock. The poll stops at the first check at or past the deadline.
+    One garbage-collector run inside the poll shows in the stats and in the
+    warning."""
     tapper, _sink = tap
     one = scanners("AA:BB:CC:00:00:01")
     for device in range(50):
@@ -526,14 +530,20 @@ async def test_poll_stops_within_one_record_of_the_budget(
     encode = radio.encode_record
 
     def slow_encode(*args: Any, **kwargs: Any) -> str:
+        if clock[0] == 0:
+            gc.collect()
         clock[0] += record_ms
         return encode(*args, **kwargs)
 
     monkeypatch.setattr(radio.time, "perf_counter", lambda: clock[0] / 1000)
     monkeypatch.setattr(radio, "encode_record", slow_encode)
     budget = TapSettings().budget_ms
+    hooks = len(gc.callbacks)
     sent = tapper.poll()
     monkeypatch.undo()
+    assert len(gc.callbacks) == hooks
+    assert tapper.stats.last_gc_collections >= 1
+    assert "garbage-collector runs" in caplog.text
     assert tapper.stats.over_budget == 1
     # The check after record 20 sees the deadline: the poll stops there.
     assert sent == round(budget / record_ms)
@@ -748,14 +758,17 @@ async def test_tap_over_the_link(
 async def test_old_app_keeps_the_tap_off(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
-    """A hello before revision 18 (``RADIO_REVISION``) does not start the
-    tap, also when it holds the field."""
+    """A hello or a ``radio`` message before revision 18 (``RADIO_REVISION``)
+    does not start the tap, also when it holds the field."""
     fake_app.revision = const.RADIO_REVISION - 1
     fake_app.hello_extra["radio"] = messages()["radio"]["radio"]
     entry = await setup_entry(hass, fake_app)
     runtime = entry.runtime_data
     await wait_for(hass, lambda: runtime.connected)
     assert runtime.radio is not None
+    assert not runtime.radio.running
+    await fake_app.push(messages()["radio"])
+    await asyncio.sleep(0.05)
     assert not runtime.radio.running
     fake_app.revision = const.RADIO_REVISION
     await fake_app.drop()
