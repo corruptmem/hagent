@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:33'
-updated_date: '2026-12-18 23:23'
+updated_date: '2026-12-18 23:59'
 labels:
   - radio
   - app
@@ -54,4 +54,15 @@ Built on branch radio-tools, commit a56a007e (builder, 2026-12-18).
 - Open: the runner has no radio triggers in agent.toml (no channel feed of radio events). An app trigger reaches a machine agent through the inbox. TASK-254.4 can add the feed.
 - Lead note of the TASK-254.2 fix round: the tools pass the new gap reasons and the event fields (reason restart, last_seen) through unchanged. present() is not used yet. The history row cap (10 000) is below the new store maximum (50 000).
 - Checks: test_radio_tools.py 21 passed; test_radio_triggers.py 10 passed (burst of 80 device_new events in 40 writes gives one delivery with count 80); structure tests and touched tests 648 + 418 passed after the fixes; runner tests 102 passed; machine-agent ruff and mypy clean; app ruff and mypy on the changed files clean; frontend tsc, eslint, prettier clean, machinePermissionPanels.test.tsx 29 passed.
+
+Fix round 1 (2026-12-18), branch radio-tools, rebased onto the fixed store (radio-store 1b2bcda8). The rebase had no conflicts. app.py keeps the link_state wiring and the two radio lines.
+
+- I-1: moved the item spec checks (SPEC_CHECKS, TimeTriggerSpec, EventTriggerSpec with the radio fields, RADIO_EVENT_TYPE, the radio scope check) to scheduler/specs.py. They stay when the self tools go (TASK-255). Design-machine 5.12: machine agents declare radio triggers in agent.toml; TASK-254.4 builds the feed and that support.
+- I-2: row limits from the result budget (500 minute rows, 800 raw rows). The auto bucket counts the pairs and keeps pairs x buckets inside the limit. rssi_mean has one decimal place. Test: test_three_pairs_over_six_hours_with_the_defaults.
+- I-3: quiet-period debounce for radio triggers (each event moves the timer; maximum wait 10 debounce periods, at least 60 s). Filters first and reasons. Floor of 60 s for device_new and device_gone without identity or address. Tests: test_a_stream_longer_than_the_window, test_a_quiet_period_gives_one_fire, test_the_debounce_floor_of_an_unfiltered_trigger.
+- I-4: GET /self texts for the five /radio paths; radio in the index test.
+- M-1 (store change): the gone sweep waits while the link is down; at link-up each present device gets one gone_after_seconds. Test: test_link_down_holds_the_gone_sweep.
+- M-2 to M-8: fixed. M-5 is fixed in the tool (next_since, the last time of a cut history is left out), not in reader.py.
+- New: radio.list_present, GET /radio/present and hagent.radio.list_present.
+- Checks: touched tests, structure tests and runner tests pass; ruff and strict mypy clean on the changed files.
 <!-- SECTION:NOTES:END -->
