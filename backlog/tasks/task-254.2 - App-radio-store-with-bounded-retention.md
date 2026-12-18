@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-18 22:36'
+updated_date: '2026-12-18 22:55'
 labels:
   - radio
   - app
@@ -64,4 +64,13 @@ Phones change their random address often, so the count of addresses grows withou
 - Memory cap 64 MB: writer page cache 16 MB, two reader caches 8 MB each, buffer about 11 000 records, caches (address 21 000, payload 10 500, present 10 500, pending minute rows 42 000).
 - A broken store file does not stop the app start: the store stays closed, records are dropped and counted, stats show the error.
 - Defaults: raw window 120 min, long window 10 days, disk cap 6144 MB, memory cap 64 MB, gone after 300 s, flush 1 s. max_pairs stays a valid option and is ignored. hagent/config.yaml schema, translations, backup_exclude */radio.
+
+Measurements (this machine, 2026-12-18; load test app/tests/test_radio_load.py with HAGENT_RADIO_LOAD_TEST=1):
+- Bytes on disk (dbstat): raw record 26.4 B, minute row 41.2 B (10-day fill) to 48.4 B (ingest), device 168 B, pair 22.6 B, payload 244 B, mark 21-32 B.
+- Disk writes (write_bytes of the process, 1 s flush): 134 KiB/s at 500 records/s (about 11 GB a day), 355 KiB/s at 5000 records/s. Before the once-a-minute aggregate write: 3301 KiB/s at 500 records/s.
+- Ingest at 5000 records/s for 420 s, disk cap 30 MB: 2 100 000 received and written, 0 dropped; used size held at 30.0 MB (file 30.2 MB, WAL at most 5.2 MB); cap deleted 1 040 000 raw records and 29 179 minute rows, oldest first, with the log line; write median 66 ms, max 358 ms a flush; add() median 2.9 us, max 0.9 ms; RSS 282.8 MB in the first half, 282.9 MB in the second half (240.7 MB at the start).
+- Queries on 10 days at 6140 pairs (33 scanners x 614 devices, 10 scanners a device; 88 416 000 minute rows, 3.48 GB), cold read after posix_fadvise DONTNEED: one device over 10 days (144 000 rows) 460 ms cold, 307 ms warm; hourly buckets 77 ms cold, 122 ms warm; one scanner over one hour (12 240 rows) 212 ms cold, 26 ms warm; devices in one area 26 ms cold; one device in full 0.7 ms. The first layout (minutes keyed by scanner, index by device) took 4.2 s cold for one device.
+- Disk cap arithmetic (default 6144 MB): live raw 47.5 MB an hour, so the 12 h raw window is about 570 MB; minute rows about 380 MB a day at 6140 active pairs (10 days = 3.8 GB). At the worst case of 20 262 pairs (33 x 614) about 1.25 GB a day: about 4 days fit, and the cap deletes the oldest minute rows.
+- Defaults: raw window 720 min (was 120 in the first plan: a raw record is only 26 B without its device index), long window 10 days, disk cap 6144 MB, memory cap 64 MB.
+- AC3 (VM timing) stays open: the lead measures after the deploy.
 <!-- SECTION:NOTES:END -->
