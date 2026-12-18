@@ -32,6 +32,11 @@ dev = [
     "home-assistant-intents==2026.10.6",
     # Requirement of the camera component, which ai_task imports.
     "PyTurboJPEG==1.8.3",
+    # Requirements of the usb component, which the bluetooth component needs
+    # (the radio tap tests, TASK-254.1). HA Core installs the bluetooth
+    # libraries itself.
+    "aiousbwatcher==1.1.2",
+    "serialx==1.11.0",
 ]
 ha2611 = [
     "homeassistant==2026.11.1",

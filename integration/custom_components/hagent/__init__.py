@@ -5,7 +5,9 @@ link to the hagent app (``link.py``), shows one device per agent, and
 forwards invocations: the ``hagent.invoke`` action, the AI Task entities,
 the Assist conversation entities and the declared inputs of code agents
 (button, select, number, text and switch entities). See ``docs/link.md`` and design
-sections 6, 9.2, 9.3 and 15.
+sections 6, 9.2, 9.3 and 15. The radio tap (``radio.py``, TASK-254.1) is the
+one stated exception to the thin integration: on request from the app, it
+reads the advert table of each Bluetooth scanner.
 """
 
 from __future__ import annotations
@@ -33,15 +35,19 @@ from .const import (
     ATTR_ON_TIMEOUT,
     ATTR_TIMEOUT,
     ATTR_WAIT,
+    COMMAND_TIMEOUT,
+    CONF_RADIO_TAP,
     CONF_SECRET,
     DEFAULT_TIMEOUT,
     DOMAIN,
     MAX_TIMEOUT,
+    RADIO_RECORDS,
     SERVICE_INVOKE,
 )
 from .entity import HagentConfigEntry
 from .invoke import link_error, result_data
 from .link import LinkClient, LinkError, link_url
+from .radio import RadioTap
 from .runtime import HagentRuntime, issue_prefixes
 
 PLATFORMS = [
@@ -105,12 +111,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> bo
         on_message=runtime.on_message,
         on_connection=runtime.on_connection,
     )
+    client = runtime.client
+
+    async def send_radio(body: str) -> Any:
+        return await client.call_encoded(RADIO_RECORDS, body, COMMAND_TIMEOUT)
+
+    runtime.radio = RadioTap(hass, send_radio)
+    runtime.radio.allowed = bool(entry.options.get(CONF_RADIO_TAP, True))
+    entry.async_on_unload(runtime.radio.stop)
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     entry.runtime_data = runtime
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_background_task(
         hass, runtime.client.run(), name=f"hagent link {entry.entry_id}"
     )
     return True
+
+
+async def _async_options_updated(hass: HomeAssistant, entry: HagentConfigEntry) -> None:
+    """Apply the option of the radio tap without a reload."""
+    radio = entry.runtime_data.radio
+    if radio is not None:
+        radio.set_allowed(bool(entry.options.get(CONF_RADIO_TAP, True)))
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> bool:

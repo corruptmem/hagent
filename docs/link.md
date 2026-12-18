@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 17.
+integration. It describes the link protocol, version 1, revision 18.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -30,6 +30,9 @@ carries.
   integration creates it under the agent device. A person, an automation
   or a dashboard sets its value. Each change starts one invocation of the
   agent code.
+- **Radio tap**: the part of the integration that reads the advert table
+  of each HA Bluetooth scanner and sends new records to the app (revision
+  18). See "Radio tap".
 
 ## Connection
 
@@ -70,12 +73,14 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 16, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 18, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...],
  "credit": {"low": false, "balance_usd": 42.5, "threshold_usd": 5.0},
  "database": {"large": false, "used_mb": 1800.0, "file_mb": 2400.0,
               "threshold_mb": 4096},
- "installation_budgets": [<budget item>, ...]}
+ "installation_budgets": [<budget item>, ...],
+ "radio": {"bluetooth": {"enabled": false, "interval_seconds": 5.0,
+                         "max_records": 1000, "budget_ms": 20.0}}}
 ```
 
 - `protocol` is the protocol version. The integration closes the link if
@@ -100,6 +105,8 @@ After the upgrade, the app sends one `hello` message:
 - `installation_budgets` (revision 14) lists the spent budgets of the
   harnesses (see "Installation budgets").
   The app leaves the field out when it cannot read the budgets.
+- `radio` (revision 18) holds the settings of the radio tap (see "Radio
+  tap"). The app sends it in each `hello`.
 
 The `hello` list is complete. The integration removes the device of each
 agent that is not in the list. This step also removes an agent that the
@@ -581,6 +588,158 @@ The app sends the object in the `hello` and in a `database` message each
 time `large` changes. The first read after a start always sends a
 `database` message.
 
+## Radio tap
+
+Revision 18 (TASK-254.1). The radio tap gives agents raw Bluetooth data.
+HA does not give this data through its API. The habluetooth manager
+filters what callbacks and `bluetooth/subscribe_advertisements` see. It
+drops most Apple-only adverts and repeats with the same payload. It also
+drops every scanner except the one that owns a device. The tap reads the
+advert table of each scanner instead, so these filters do not apply. The
+tap is the one stated exception to the thin integration (design
+section 6).
+
+Terms:
+
+- **Scanner**: one HA Bluetooth scanner, a local adapter or a proxy. Its
+  `source` is its address.
+- **Scanner table**: the last advert of each device that one scanner
+  heard, with its time.
+- **Pair**: one scanner and one device address.
+- **Poll**: one read of the scanner tables on the HA event loop.
+- **IRK** (identity resolving key): the key of a Private BLE Device
+  config entry. It resolves the random resolvable addresses of one device.
+
+### Settings
+
+The `radio` object of the `hello` and of the `radio` message:
+
+```json
+{"bluetooth": {"enabled": true, "interval_seconds": 5.0,
+               "max_records": 1000, "budget_ms": 20.0}}
+```
+
+| Field | Content | Bounds of the integration |
+|---|---|---|
+| `enabled` | `true` starts the tap. Any other value stops it. | |
+| `interval_seconds` | The time between two polls. | 1 to 300, default 5 |
+| `max_records` | The most records of one poll. | 10 to 20 000, default 1000 |
+| `budget_ms` | The longest time of one poll on the HA event loop. | 2 to 100, default 20 |
+
+The integration does not trust the app. It puts each value into its
+bounds. It uses the default for a value that is not a number. The tap is
+off until the app asks for it. The app sends the settings in each `hello`,
+from the `radio` section of its options (`bluetooth`, off by default). A
+`hello` without the field stops the tap. A link drop also stops it. The
+integration option "Allow the radio tap" (`radio_tap`, on by default) can
+keep the tap off also when the app asks for it.
+
+The tap does nothing when the HA Bluetooth integration is not set up. The
+integration lists `bluetooth` and `private_ble_device` only in
+`after_dependencies`: it does not need them.
+
+### The poll
+
+Each poll does these steps:
+
+1. It lists the scanners (`bluetooth.async_current_scanners`).
+2. For each scanner, it reads `discovered_device_timestamps`: the advert
+   time of each address. It keeps the time that it sent last for each
+   pair. Only a pair with a newer time goes out. The table updates the
+   time at each advert, also at a repeat with the same payload. So a
+   device that advertises often goes out at each poll.
+3. For each new advert only, it reads
+   `get_discovered_device_advertisement_data`. The raw packet has no
+   public read for one address. The tap reads it from the scanner
+   attribute `_previous_service_info` (`cdef public` in habluetooth 7). It
+   sends `null` when that read fails.
+4. It stops at `max_records` or at `budget_ms`, whichever comes first. It
+   checks the time after each record. It encodes each record inside the
+   budget, so the send has no large JSON work left. The next poll
+   continues from the same scanner and table position. So no scanner
+   waits behind the others.
+5. A poll that reaches the budget logs one warning. The tap then skips the
+   next poll.
+
+The default record limit aims below what fits in the budget, so that a
+poll normally stops at the limit. In a test with 34 scanners and 750
+devices (all pairs changed, asyncio debug mode on), a full read of 25 500
+records took about 220 ms (9 µs a record). A poll of 1000 records took a
+median of 12 to 17 ms. A pause of the Python garbage collector inside a
+poll can still hold the loop for up to about 10 ms more than the budget.
+The live figures can differ (TASK-254.1 notes).
+
+A scanner without the expected attributes logs one error. The tap skips
+that scanner and sends nothing for it.
+
+### Messages and flow control
+
+The integration sends the records with the command `radio_records`:
+
+```json
+{"type": "radio_records", "id": 7, "source": "bluetooth",
+ "scanners": [{"source": "AA:BB:CC:00:00:01", "name": "Hall proxy",
+               "device_id": "<HA device ID>", "area_id": "hall",
+               "connectable": true, "records": [<record>, ...]}]}
+```
+
+Each message holds at most 256 KiB of UTF-8 JSON. This is far below the
+1 MiB at which the app parses a frame in pieces (design section 6). A poll
+can send several messages. A scanner whose records span two messages
+appears in both. One sender task sends the messages one at a time and
+waits for each response. While more than 8 messages wait, the tap skips
+its polls and logs one warning. The records of a message that fails are
+lost. The next advert sends the pair again.
+
+Scanner fields:
+
+| Field | Content |
+|---|---|
+| `source` | The scanner address. |
+| `name` | The scanner name of habluetooth. |
+| `device_id` | The HA device of the scanner, or `null`. The integration reads `source_device_id` of the Bluetooth config entry of the scanner. Without it, the integration looks for a device with the Bluetooth or network MAC connection of the address. |
+| `area_id` | The HA area of that device, or `null`. |
+| `connectable` | `true` for a scanner that can connect to devices. |
+
+Record fields:
+
+| Field | Content |
+|---|---|
+| `address` | The device address. |
+| `rssi` | The signal strength in dBm. |
+| `tx_power` | The TX power of the advert, or `null`. |
+| `name` | The local name of the advert, or `null`. |
+| `manufacturer_data` | An object: the manufacturer ID (decimal text) to the data as hex. Apple is `"76"`. |
+| `service_data` | An object: the service UUID to the data as hex. |
+| `service_uuids` | The list of service UUIDs. |
+| `raw` | The raw advert as hex, or `null` when the scanner gives none. |
+| `connectable` | The `connectable` value of the scanner. |
+| `time` | The advert time as Unix seconds, with milliseconds. habluetooth keeps a monotonic time. The integration converts it to the wall clock at the poll. |
+| `identity` | The resolved private address: `{"id", "name"}`, or `null`. |
+
+### Private addresses
+
+The Private BLE Device integration resolves addresses in its own callback.
+It does not change the scanner tables. So the tap reads the IRK of each
+`private_ble_device` config entry (`entry.data["irk"]`, hex) at each poll.
+A random resolvable address has `01` in the top two bits of its first
+octet. For each such address, the tap tries each IRK with
+`bluetooth_data_tools` (`get_cipher_for_irk`, `resolve_private_address`).
+It caches the result of each address, also no match. A change of the IRK
+set clears the cache. So an IRK added or removed applies at the next poll,
+with no restart.
+
+`identity.id` is `irk-` and the first 16 hex characters of a SHA-256 hash
+of the IRK. The link never carries the IRK itself. `identity.name` is the
+title of the config entry.
+
+### The app end
+
+In TASK-254.1 the app keeps the counts and the latest record of each pair
+in memory, with a cap (`max_pairs` of the `radio` options, default
+50 000). `GET api/diagnostics` shows the settings and the counts
+(`docs/api.md`). TASK-254.2 replaces this sink with the radio store.
+
 ## Messages from the app
 
 | Type | When | Fields |
@@ -592,6 +751,7 @@ time `large` changes. The first read after a start always sends a
 | `credit` | Revision 12. The low state of the credit balance changed. | `credit`: the credit object (see "Credit balance"). |
 | `database` | Revision 13. The large state of the database size changed. | `database`: the database object (see "Database size"). |
 | `installation_budgets` | Revision 14. The list of spent installation budgets changed. | `installation_budgets`: the list (see "Installation budgets"). |
+| `radio` | Revision 18. The settings of the radio tap changed. | `radio`: the settings object (see "Radio tap"). |
 | `result` | Each invocation ends, also one that no command waits for. | `delivered`, `result`. |
 | `response` | The answer to one command. | See "Responses". |
 
@@ -738,6 +898,14 @@ The app does this:
 
 An agent that is not a code agent, and a sub-agent, has no inputs:
 `unknown_input` and `agent_not_found`.
+
+### radio_records
+
+Revision 18. The radio tap sends new records. See "Radio tap" for the
+fields. The response data is `{}`. A message with another `source`, or
+with `scanners` that is not a list, gets the error code
+`invalid_message`. The app drops each record without a text `address`, an
+integer `rssi` or a number `time`, and counts it.
 
 ### ping
 
@@ -952,3 +1120,4 @@ knows. A new protocol number therefore stops every older integration.
 | 15 | No budget of the calls of no agent: `installation_budgets` has no item with the scope `no_agent`, and the repair issue `no_agent_budget_spent` is gone (TASK-231.6). |
 | 16 | Status of a machine agent: the agent status values `stopped` and `unavailable` (TASK-210.9). |
 | 17 | JSON output attributes: an output attribute value can be a list or an object, and the bounds are the bounds of HA (TASK-253). No new field. |
+| 18 | Radio tap: the `hello` field and the message `radio`, and the command `radio_records` (TASK-254.1). |

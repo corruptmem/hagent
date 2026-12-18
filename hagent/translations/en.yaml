@@ -41,6 +41,31 @@ configuration:
         description: >-
           Optional. The host name that the integration connects to. The
           default is the host name of the app container.
+  radio:
+    name: Radio tap
+    description: >-
+      Raw Bluetooth adverts of each HA scanner, from the hagent integration.
+    fields:
+      bluetooth:
+        name: Bluetooth tap
+        description: >-
+          Ask the integration to send the adverts of each Bluetooth scanner.
+          Off by default. The integration option can still keep it off.
+      interval_seconds:
+        name: Poll interval
+        description: The seconds between two reads of the scanner tables.
+      max_records:
+        name: Records per poll
+        description: >-
+          The most records of one read. The integration uses at least 10.
+      budget_ms:
+        name: Time per poll
+        description: >-
+          The longest time in milliseconds of one read on the HA event loop.
+      max_pairs:
+        name: Pairs in memory
+        description: >-
+          The most scanner and device pairs that the app keeps in memory.
   states:
     name: Entity states
     description: How the app reads entity states from HA.

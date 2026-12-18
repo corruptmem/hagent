@@ -762,6 +762,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.pulse_history = diagnostics.pulse_history
     # TASK-219: a large database goes to HA as a repair issue.
     link.database = diagnostics.database_state
+    diagnostics.radio = link.radio_stats
     diagnostics.on_database_change = link.database_changed
     http.add_routes(diagnostics.routes())
     return [

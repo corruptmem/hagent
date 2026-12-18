@@ -103,6 +103,9 @@ class DiagnosticsComponent:
         self._check_seconds = database_check_seconds
         self._first_seconds = database_first_seconds
         self.on_database_change: Callable[[], None] | None = None
+        # TASK-254.1: the settings and counts of the radio tap
+        # (``LinkComponent.radio_stats``).
+        self.radio: Callable[[], dict[str, Any]] | None = None
         self._size: dict[str, Any] | None = None
         self._large: bool | None = None
         self._db_task: asyncio.Task[None] | None = None
@@ -147,6 +150,7 @@ class DiagnosticsComponent:
             "loop": self.watch.snapshot(),
             "tracemalloc": self.trace.status(),
             "database": self._database(),
+            "radio": None if self.radio is None else self.radio(),
         }
 
     def apply_stall_threshold(self) -> None:

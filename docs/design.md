@@ -153,6 +153,33 @@ hagent has two parts: an app and an integration.
 - It provides the `hagent.invoke` action (section 9.2).
 - It forwards invocations to the app and returns the results.
 
+The radio tap is the one stated exception to the thin integration
+(TASK-254.1, operator decision 2026-12-18). Agents need the raw radio data
+of HA: each Bluetooth advert that each scanner hears, with its RSSI
+(received signal strength). HA does not give this data through its API.
+The habluetooth manager filters the advert stream that callbacks and the
+WebSocket API see. Only code inside HA Core can read the advert table of
+each scanner. So the integration does this work on request of the app:
+
+- The tap is off until the app asks for it in the `hello` or the `radio`
+  message. The integration option "Allow the radio tap" can keep it off.
+- Each poll reads only the pairs (scanner and device address) with a newer
+  advert. It stops at a record limit and at a time budget (default 20 ms)
+  on the HA event loop. A poll over the budget skips the next poll. An
+  unfiltered dump of all scanner tables blocked a live HA event loop for
+  about 4 minutes on 2026-12-18. The tap must never do that.
+- Each link message holds at most 256 KiB, and the integration waits for
+  each answer before it sends the next.
+- The tap resolves private addresses with the IRKs (identity resolving
+  keys) of the Private BLE Device integration. The link carries a hash of
+  the key, never the key.
+- The integration does not need the Bluetooth integration. Without it, the
+  tap does nothing.
+
+`docs/link.md` ("Radio tap") gives the messages and the fields. The app
+keeps the records (TASK-254.2) and gives them to agents (TASK-254.3,
+TASK-254.4).
+
 **The app** does all agent work:
 
 - It runs outside the HA Core event loop, so a slow model call cannot delay

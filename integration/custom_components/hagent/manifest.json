@@ -4,6 +4,7 @@
   "codeowners": [],
   "config_flow": true,
   "dependencies": ["ai_task", "conversation"],
+  "after_dependencies": ["bluetooth", "private_ble_device"],
   "documentation": "https://github.com/corruptmem/hagent",
   "integration_type": "hub",
   "iot_class": "local_push",

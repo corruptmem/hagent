@@ -650,7 +650,12 @@ async def test_the_routes_give_the_documented_shape(tmp_path: Path) -> None:
     client = await _client(component)
     try:
         status = await (await client.get("/api/diagnostics")).json()
-        assert set(status) == {"now", "loop", "tracemalloc", "database"}
+        assert set(status) == {"now", "loop", "tracemalloc", "database", "radio"}
+        # TASK-254.1: no link wired, no radio figures.
+        assert status["radio"] is None
+        component.radio = lambda: {"settings": {}, "counts": {"records": 3}}
+        status = await (await client.get("/api/diagnostics")).json()
+        assert status["radio"]["counts"] == {"records": 3}
         loop = status["loop"]
         assert loop["running"] is True
         assert loop["stall_seconds"] == 0.5

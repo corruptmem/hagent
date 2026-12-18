@@ -92,6 +92,16 @@ ISSUE_LOW_CREDIT: Final = "low_credit"
 DATABASE_REVISION: Final = 13
 DATABASE: Final = "database"
 ISSUE_DATABASE_SIZE: Final = "database_size"
+# The link revision that added the radio tap (TASK-254.1): the ``hello``
+# field and the message ``radio`` from the app, and the command
+# ``radio_records`` from the integration. An app before it sends no field:
+# the tap then stays off.
+RADIO_REVISION: Final = 18
+RADIO: Final = "radio"
+RADIO_RECORDS: Final = "radio_records"
+# The option of the config entry that allows the radio tap. True (the
+# default) lets the app start it. False keeps it off, also when the app asks.
+CONF_RADIO_TAP: Final = "radio_tap"
 # The model text of a managed device that sets none.
 DEVICE_MODEL: Final = "Agent device"
 # The translation keys and the issue ID prefixes of the repair issues of a

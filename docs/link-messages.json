@@ -1,9 +1,9 @@
 {
-  "_comment": "Example messages of the integration link, protocol 1, revision 17 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
+  "_comment": "Example messages of the integration link, protocol 1, revision 18 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
   "hello": {
     "type": "hello",
     "protocol": 1,
-    "revision": 17,
+    "revision": 18,
     "installation_id": "installation-1",
     "agents": [
       {
@@ -68,7 +68,15 @@
       "file_mb": 2400.0,
       "threshold_mb": 4096
     },
-    "installation_budgets": []
+    "installation_budgets": [],
+    "radio": {
+      "bluetooth": {
+        "enabled": false,
+        "interval_seconds": 5.0,
+        "max_records": 1000,
+        "budget_ms": 20.0
+      }
+    }
   },
   "agent": {
     "type": "agent",
@@ -267,5 +275,73 @@
         "resets_at": "2026-12-10T00:00:00+00:00"
       }
     ]
+  },
+  "radio": {
+    "type": "radio",
+    "radio": {
+      "bluetooth": {
+        "enabled": true,
+        "interval_seconds": 5.0,
+        "max_records": 1000,
+        "budget_ms": 20.0
+      }
+    }
+  },
+  "radio_records": {
+    "type": "radio_records",
+    "id": 7,
+    "source": "bluetooth",
+    "scanners": [
+      {
+        "source": "AA:BB:CC:00:00:01",
+        "name": "Hall proxy",
+        "device_id": "device-1",
+        "area_id": "hall",
+        "connectable": true,
+        "records": [
+          {
+            "address": "02:00:00:00:00:01",
+            "rssi": -71,
+            "tx_power": null,
+            "name": null,
+            "manufacturer_data": {
+              "76": "1005011c"
+            },
+            "service_data": {},
+            "service_uuids": [],
+            "raw": "02010607ff4c001005011c",
+            "connectable": true,
+            "time": 1767225600.125,
+            "identity": null
+          },
+          {
+            "address": "70:81:94:0D:FB:AA",
+            "rssi": -58,
+            "tx_power": -8,
+            "name": "Phone",
+            "manufacturer_data": {},
+            "service_data": {
+              "0000fe95-0000-1000-8000-00805f9b34fb": "0102"
+            },
+            "service_uuids": [
+              "0000fe95-0000-1000-8000-00805f9b34fb"
+            ],
+            "raw": null,
+            "connectable": true,
+            "time": 1767225601.5,
+            "identity": {
+              "id": "irk-0123456789abcdef",
+              "name": "Test phone"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "radio_records_response": {
+    "type": "response",
+    "id": 7,
+    "success": true,
+    "data": {}
   }
 }

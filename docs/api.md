@@ -9503,7 +9503,15 @@ tracemalloc. It reads no file and is cheap:
                   "overhead_bytes": null},
   "database": {"file_bytes": 2516582400, "wal_bytes": 12582912,
                "used_bytes": 1887436800, "free_bytes": 629145600,
-               "page_size": 4096, "large": false, "warning_mb": 4096}
+               "page_size": 4096, "large": false, "warning_mb": 4096},
+  "radio": {"settings": {"bluetooth": {"enabled": false,
+                                       "interval_seconds": 5.0,
+                                       "max_records": 1000,
+                                       "budget_ms": 20.0}},
+            "counts": {"messages": 0, "records": 0, "invalid": 0,
+                       "pairs": 0, "max_pairs": 50000, "evicted": 0,
+                       "scanners": 0, "devices": 0,
+                       "first_at": null, "last_at": null}}
 }
 ```
 
@@ -9523,6 +9531,15 @@ tracemalloc. It reads no file and is cheap:
   diagnostics").
 - `database` is the size of the database (TASK-219, see "Read the database
   size"). The route reads it again on each call.
+- `radio` is the state of the radio tap (TASK-254.1, `docs/link.md`
+  "Radio tap"). `settings` is the object that the app sends to the
+  integration. `counts` covers the run of the app: the `radio_records`
+  messages, the valid and the dropped (`invalid`) records, and the pairs
+  (scanner and device address) in memory, at most `max_pairs`. `evicted`
+  counts the pairs that left memory for the cap. `scanners` and `devices`
+  count the different scanners and device addresses. `first_at` and
+  `last_at` are the times of the first and the last message. `radio` is
+  `null` when the app runs without the link.
 
 ### Read the database size
 

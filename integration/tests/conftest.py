@@ -52,6 +52,7 @@ COMMAND_FIELDS = {
     "set_enabled": {"type", "id", "agent_id", "enabled"},
     "ping": {"type", "id"},
     "input": {"type", "id", "agent_id", "key", "value", "user_id", "context_id"},
+    "radio_records": {"type", "id", "source", "scanners"},
 }
 
 
@@ -155,7 +156,9 @@ class FakeApp:
 
     async def _answer(self, ws: web.WebSocketResponse, command: dict[str, Any]) -> None:
         handler = self.handlers.get(command["type"])
-        if handler is None:
+        if handler is None and command["type"] == "radio_records":
+            reply = messages()["radio_records_response"]
+        elif handler is None:
             reply = messages()["invoke_response"]
         else:
             reply = await handler(command)
