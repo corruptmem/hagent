@@ -41,7 +41,7 @@ Caps:
 
 - Disk: the used size of the file (its pages less the free pages) plus the
   WAL file. Over ``disk_cap_mb``, the store deletes the oldest raw records
-  down to a raw floor of 5 minutes, then the oldest minute rows, the
+  down to a raw floor of 1 minute, then the oldest minute rows, the
   devices and the payloads. It logs each step. A file does not get smaller
   when rows go: the store gives free pages back to the disk in small steps
   (incremental vacuum).
@@ -79,8 +79,13 @@ _LOG = logging.getLogger(__name__)
 STORE_DIR = "radio"
 STORE_FILE = "radio.sqlite"
 MIB = 1024 * 1024
-# Over the disk cap, the raw records go first, down to this window.
-RAW_FLOOR_SECONDS = 300.0
+# Over the disk cap, the raw records go first, down to this window. Then
+# the minute rows go, but never those of this window.
+RAW_FLOOR_SECONDS = 60.0
+# The writer writes the minute rows, the pairs and the device times from
+# memory this often. Each write touches one page for each active device,
+# so a write each second wrote about 3 MB a second at the live rate.
+AGGREGATE_SECONDS = 60.0
 # A raw record can reach the store this much after an older one.
 RAW_LATE_SECONDS = 600.0
 # The writer refreshes the last use of a cached payload this often. The
@@ -106,7 +111,9 @@ class Budget:
 
     A quarter of the cap goes to the page cache of the writer, a quarter to
     the two readers, a quarter to the write buffer and a quarter to the
-    caches of the writer.
+    caches of the writer: half of it to the pending aggregates
+    (``bucket_cap``), a quarter to the address cache and an eighth each to
+    the payload cache and the present devices.
     """
 
     writer_cache_kib: int
@@ -115,6 +122,7 @@ class Budget:
     address_cache: int
     payload_cache: int
     present_cap: int
+    bucket_cap: int
 
     @classmethod
     def of(cls, memory_cap_mb: int) -> Budget:
@@ -124,9 +132,10 @@ class Budget:
             writer_cache_kib=quarter // 1024,
             reader_cache_kib=quarter // 2 // 1024,
             buffer_records=max(1000, quarter // RECORD_BYTES),
-            address_cache=max(1000, quarter // 2 // CACHE_ENTRY_BYTES),
-            payload_cache=max(1000, quarter // 4 // CACHE_ENTRY_BYTES),
-            present_cap=max(1000, quarter // 4 // CACHE_ENTRY_BYTES),
+            address_cache=max(1000, quarter // 4 // CACHE_ENTRY_BYTES),
+            payload_cache=max(1000, quarter // 8 // CACHE_ENTRY_BYTES),
+            present_cap=max(1000, quarter // 8 // CACHE_ENTRY_BYTES),
+            bucket_cap=max(1000, quarter // 2 // CACHE_ENTRY_BYTES),
         )
 
 
@@ -224,6 +233,13 @@ class _Seen:
     name: str | None = None
     manufacturers: str = ""
     identity: dict[str, Any] | None = None
+
+    def merge(self, other: _Seen) -> None:
+        self.first_t = min(self.first_t, other.first_t)
+        self.last_t = max(self.last_t, other.last_t)
+        self.name = other.name or self.name
+        self.manufacturers = other.manufacturers or self.manufacturers
+        self.identity = other.identity or self.identity
 
 
 def _seen_by_address(
@@ -395,6 +411,9 @@ class _Counts:
 
     written: int = 0
     writes: int = 0
+    aggregate_writes: int = 0
+    last_aggregate_rows: int = 0
+    recovered: int = 0
     write_errors: int = 0
     last_write_ms: float = 0.0
     max_write_ms: float = 0.0
@@ -450,10 +469,11 @@ class Writer:
         self.addresses: OrderedDict[str, int] = OrderedDict()
         self.payloads: OrderedDict[int, list[Any]] = OrderedDict()
         self.presence = Presence(budget.present_cap, config.gone_after_seconds)
-        row = self.conn.execute(
-            "SELECT value FROM meta WHERE key = 'next_seq'"
-        ).fetchone()
-        self.next_seq = int(row[0]) if row else 1
+        self.next_seq = self._meta_int("next_seq", 1)
+        # The aggregates that wait for their write (``write_aggregates``).
+        self.pending_minutes: dict[tuple[int, int, int], list[Any]] = {}
+        self.pending_pairs: dict[tuple[int, int], tuple[float, int]] = {}
+        self.pending_devices: dict[int, _Seen] = {}
         self._last_cap_log = 0.0
         self._cap_logged: dict[str, int] = {}
         self._stats_at = 0.0
@@ -464,13 +484,11 @@ class Writer:
             ).fetchone()[0]
         )
         self.counts.session_started_at = now
-        for scanner_row in self.conn.execute(
-            "SELECT id, source, name, device_id, area_id, connectable FROM scanners"
-        ):
-            self.scanner_ids[scanner_row[1]] = (
-                scanner_row[0],
-                (scanner_row[2], scanner_row[3], scanner_row[4], bool(scanner_row[5])),
-            )
+        self.aggregated_at = now
+        self._load_scanners()
+        self._recover()
+        if self.pending_minutes:
+            self.write_aggregates(now)
         self.presence.seed(
             self.conn.execute(
                 "SELECT id, address, identity_id, identity_name, last_seen FROM devices"
@@ -494,7 +512,11 @@ class Writer:
         self, batches: Sequence[RadioBatch], now: float
     ) -> tuple[StoredBatch | None, list[RadioEvent]]:
         """Write the records of ``batches`` in one transaction. Return the
-        written records and the derived events."""
+        written records and the derived events.
+
+        The raw records go to disk at once. The minute rows, the pairs and
+        the device times wait in memory and go to disk once each
+        ``AGGREGATE_SECONDS`` (``write_aggregates``)."""
         events: list[RadioEvent] = []
         records = [
             (batch.source, scanner, record)
@@ -502,19 +524,23 @@ class Writer:
             for scanner, record in batch.records
         ]
         if not records:
+            if now - self.aggregated_at >= AGGREGATE_SECONDS and self.pending_minutes:
+                self.write_aggregates(now)
             return None, events
         started = time.perf_counter()
         conn = self.conn
         conn.execute("BEGIN IMMEDIATE")
         try:
             stored, heard = self._write(records, now)
+            if (
+                now - self.aggregated_at >= AGGREGATE_SECONDS
+                or len(self.pending_minutes) >= self.budget.bucket_cap
+            ):
+                self._write_aggregates(now)
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
-            # The caches can hold IDs of the rolled-back rows.
-            self.addresses.clear()
-            self.payloads.clear()
-            self.scanner_ids.clear()
+            self._reset()
             raise
         for device_id, address, identity, first in heard:
             self.presence.heard(
@@ -529,6 +555,19 @@ class Writer:
         counts.rate.append((now, len(stored)))
         return StoredBatch(now, stored), events
 
+    def _reset(self) -> None:
+        """After a rollback: the caches can hold IDs of rows that do not
+        exist, and the pending aggregates can hold the failed records. Load
+        them again from the file."""
+        self.addresses.clear()
+        self.payloads.clear()
+        self._load_scanners()
+        self.pending_minutes.clear()
+        self.pending_pairs.clear()
+        self.pending_devices.clear()
+        self.next_seq = self._meta_int("next_seq", 1)
+        self._recover()
+
     def _write(
         self, records: list[tuple[str, Scanner, dict[str, Any]]], now: float
     ) -> tuple[
@@ -542,8 +581,6 @@ class Writer:
                 scanner_rows[scanner.source] = self._scanner(kind, scanner, now)
         device_ids, heard = self._devices(_seen_by_address(records))
         raw_rows = []
-        minutes: dict[tuple[int, int, int], list[int]] = {}
-        pairs: dict[tuple[int, int], tuple[float, int]] = {}
         stored: list[tuple[int, Scanner, dict[str, Any]]] = []
         seq = self.next_seq
         touched: list[tuple[float, int]] = []
@@ -556,7 +593,32 @@ class Writer:
             raw_rows.append((seq, t, scanner_id, device_id, rssi, payload_id))
             stored.append((seq, scanner, record))
             seq += 1
-            key = (scanner_id, int(t // 60), device_id)
+        conn.executemany(
+            "INSERT INTO raw (seq, t, scanner, device, rssi, payload)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            raw_rows,
+        )
+        self._aggregate(raw_rows)
+        if touched:
+            conn.executemany("UPDATE payloads SET last_used = ? WHERE id = ?", touched)
+        conn.execute(
+            "INSERT OR REPLACE INTO marks (at, seq) VALUES (?, ?)", (now, self.next_seq)
+        )
+        self._set_meta("next_seq", seq)
+        conn.execute(
+            "UPDATE sessions SET last_write_at = ? WHERE id = ?", (now, self.session)
+        )
+        self.next_seq = seq
+        return stored, heard
+
+    def _aggregate(
+        self, raw_rows: Sequence[tuple[int, float, int, int, int, int | None]]
+    ) -> None:
+        """Add raw rows to the pending minute rows and pairs."""
+        minutes = self.pending_minutes
+        pairs = self.pending_pairs
+        for _seq, t, scanner_id, device_id, rssi, payload_id in raw_rows:
+            key = (device_id, int(t // 60), scanner_id)
             agg = minutes.get(key)
             if agg is None:
                 minutes[key] = [rssi, 1, rssi, rssi, payload_id]
@@ -569,41 +631,109 @@ class Writer:
             pair = pairs.get((device_id, scanner_id))
             if pair is None or t >= pair[0]:
                 pairs[(device_id, scanner_id)] = (t, rssi)
+
+    def write_aggregates(self, now: float) -> None:
+        """Write the pending aggregates in their own transaction."""
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._write_aggregates(now)
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            self._reset()
+            raise
+
+    def _write_aggregates(self, now: float) -> None:
+        conn = self.conn
         conn.executemany(
-            "INSERT INTO raw (seq, t, scanner, device, rssi, payload)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            raw_rows,
-        )
-        conn.executemany(
-            "INSERT INTO minutes (scanner, minute, device, rssi_sum, n, rssi_min,"
+            "INSERT INTO minutes (device, minute, scanner, rssi_sum, n, rssi_min,"
             " rssi_max, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT DO UPDATE SET rssi_sum = rssi_sum + excluded.rssi_sum,"
             " n = n + excluded.n, rssi_min = min(rssi_min, excluded.rssi_min),"
             " rssi_max = max(rssi_max, excluded.rssi_max),"
             " payload = coalesce(excluded.payload, payload)",
-            [(s, m, d, *agg) for (s, m, d), agg in minutes.items()],
+            [
+                (d, m, s, *agg)
+                for (d, m, s), agg in sorted(self.pending_minutes.items())
+            ],
         )
         conn.executemany(
             "INSERT INTO pairs (device, scanner, last_seen, rssi) VALUES (?, ?, ?, ?)"
             " ON CONFLICT DO UPDATE SET last_seen = excluded.last_seen,"
             " rssi = excluded.rssi WHERE excluded.last_seen >= last_seen",
-            [(d, s, t, r) for (d, s), (t, r) in pairs.items()],
+            [(d, s, t, r) for (d, s), (t, r) in sorted(self.pending_pairs.items())],
         )
-        if touched:
-            conn.executemany("UPDATE payloads SET last_used = ? WHERE id = ?", touched)
-        conn.execute(
-            "INSERT OR REPLACE INTO marks (at, seq) VALUES (?, ?)", (now, self.next_seq)
+        updates = []
+        for device_id, seen in sorted(self.pending_devices.items()):
+            identity = seen.identity
+            updates.append(
+                (
+                    seen.last_t,
+                    identity["id"] if identity else None,
+                    identity["name"] if identity else None,
+                    seen.name,
+                    seen.manufacturers,
+                    seen.manufacturers,
+                    device_id,
+                )
+            )
+        conn.executemany(
+            "UPDATE devices SET last_seen = max(last_seen, ?),"
+            " identity_id = coalesce(?, identity_id),"
+            " identity_name = coalesce(?, identity_name), name = coalesce(?, name),"
+            " manufacturers = CASE WHEN ? != '' THEN ? ELSE manufacturers END"
+            " WHERE id = ?",
+            updates,
         )
-        conn.execute(
-            "INSERT INTO meta (key, value) VALUES ('next_seq', ?)"
+        self._set_meta("aggregated_seq", self.next_seq - 1)
+        self.counts.aggregate_writes += 1
+        self.counts.last_aggregate_rows = len(self.pending_minutes)
+        self.pending_minutes.clear()
+        self.pending_pairs.clear()
+        self.pending_devices.clear()
+        self.aggregated_at = now
+
+    def _recover(self) -> None:
+        """Add the raw records after the last aggregate write to the
+        pending aggregates: after a crash, the minute rows, pairs and
+        device times of those records were not on disk yet."""
+        after = self._meta_int("aggregated_seq", 0)
+        rows = self.conn.execute(
+            "SELECT seq, t, scanner, device, rssi, payload FROM raw WHERE seq > ?"
+            " ORDER BY seq",
+            (after,),
+        ).fetchall()
+        self._aggregate(rows)
+        devices = self.pending_devices
+        for _seq, t, _scanner, device_id, _rssi, _payload in rows:
+            seen = devices.get(device_id)
+            if seen is None:
+                devices[device_id] = _Seen("", t, t)
+            else:
+                seen.last_t = max(seen.last_t, t)
+        self.counts.recovered = len(rows)
+
+    def _meta_int(self, key: str, default: int) -> int:
+        row = self.conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (key,)
+        ).fetchone()
+        return int(row[0]) if row else default
+
+    def _set_meta(self, key: str, value: int) -> None:
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?)"
             " ON CONFLICT DO UPDATE SET value = excluded.value",
-            (str(seq),),
+            (key, str(value)),
         )
-        conn.execute(
-            "UPDATE sessions SET last_write_at = ? WHERE id = ?", (now, self.session)
-        )
-        self.next_seq = seq
-        return stored, heard
+
+    def _load_scanners(self) -> None:
+        self.scanner_ids = {
+            row[1]: (row[0], (row[2], row[3], row[4], bool(row[5])))
+            for row in self.conn.execute(
+                "SELECT id, source, name, device_id, area_id, connectable FROM scanners"
+            )
+        }
 
     def _scanner(self, kind: str, scanner: Scanner, now: float) -> int:
         fields = (scanner.name, scanner.device_id, scanner.area_id, scanner.connectable)
@@ -643,7 +773,6 @@ class Writer:
         cache = self.addresses
         ids: dict[str, int] = {}
         heard: list[tuple[int, str, dict[str, Any] | None, bool]] = []
-        updates = []
         for address, seen in latest.items():
             identity = seen.identity
             identity_id = identity["id"] if identity else None
@@ -681,28 +810,13 @@ class Writer:
             else:
                 cache.move_to_end(address)
             if not first:
-                updates.append(
-                    (
-                        seen.last_t,
-                        identity_id,
-                        identity_name,
-                        seen.name,
-                        seen.manufacturers,
-                        seen.manufacturers,
-                        device_id,
-                    )
-                )
+                pending = self.pending_devices.get(device_id)
+                if pending is None:
+                    self.pending_devices[device_id] = seen
+                else:
+                    pending.merge(seen)
             ids[address] = device_id
             heard.append((device_id, address, identity, first))
-        if updates:
-            conn.executemany(
-                "UPDATE devices SET last_seen = max(last_seen, ?),"
-                " identity_id = coalesce(?, identity_id),"
-                " identity_name = coalesce(?, identity_name), name = coalesce(?, name),"
-                " manufacturers = CASE WHEN ? != '' THEN ? ELSE manufacturers END"
-                " WHERE id = ?",
-                updates,
-            )
         return ids, heard
 
     def _payload(
@@ -742,18 +856,35 @@ class Writer:
 
     def retention(self, now: float, budget: float = RETENTION_BUDGET_SECONDS) -> None:
         """Run small deletes until the data is inside the windows and the
-        disk cap, or until ``budget`` seconds have passed."""
+        disk cap, or until ``budget`` seconds have passed.
+
+        Over the disk cap, each step deletes from the kind with the older
+        data: the oldest minute rows go first while they are older than
+        the oldest raw record. No step deletes data of the last
+        ``RAW_FLOOR_SECONDS``."""
         deadline = time.perf_counter() + budget
         while time.perf_counter() < deadline:
-            over = self.used_bytes() > self.config.disk_cap_mb * MIB
-            did = self._raw_step(now, over_cap=over)
-            if not did:
-                did = self._minute_step(now, over_cap=over)
+            if self.used_bytes() > self.config.disk_cap_mb * MIB:
+                did = self._cap_step(now)
+            else:
+                did = self._raw_step(now, over_cap=False)
+                did = self._minute_step(now, over_cap=False) or did
             did = self._device_step(now) or did
             did = self._payload_step(now) or did
             if not did:
                 break
         self._vacuum_step()
+
+    def _cap_step(self, now: float) -> bool:
+        raw_t = self._oldest_raw_t()
+        minute = self._oldest_minute()
+        if minute is not None and (raw_t is None or minute * 60.0 <= raw_t):
+            return self._minute_step(now, over_cap=True) or self._raw_step(
+                now, over_cap=True
+            )
+        return self._raw_step(now, over_cap=True) or self._minute_step(
+            now, over_cap=True
+        )
 
     def used_bytes(self) -> int:
         """The pages in use. The WAL file is not part of it: its size limit
@@ -799,9 +930,11 @@ class Writer:
             "SELECT seq FROM marks WHERE at >= ? ORDER BY at LIMIT 1", (now - window,)
         ).fetchone()
         cut = self.next_seq if mark is None else int(mark[0])
+        # The pending aggregates still need their raw records after a crash.
+        cut = min(cut, self._meta_int("aggregated_seq", 0) + 1)
         if cut <= oldest:
             return False
-        upper = min(cut, oldest + RAW_CHUNK)
+        upper = min(cut, oldest + (RAW_CHUNK // 4 if over_cap else RAW_CHUNK))
         deleted = conn.execute(
             "DELETE FROM raw WHERE seq >= ? AND seq < ?", (oldest, upper)
         ).rowcount
@@ -936,6 +1069,8 @@ class Writer:
 
     def close(self, now: float) -> None:
         with contextlib.suppress(sqlite3.Error):
+            if self.pending_minutes or self.pending_devices:
+                self.write_aggregates(now)
             self.conn.execute(
                 "UPDATE sessions SET stopped_at = ? WHERE id = ?", (now, self.session)
             )
@@ -989,6 +1124,8 @@ class RadioStore:
         self._last_drop_log = 0.0
         self._ready = threading.Event()
         self._start_error: BaseException | None = None
+        # The reason when the store could not open.
+        self.error: str | None = None
 
     # ------------------------------------------------------------ lifecycle
 
@@ -997,7 +1134,13 @@ class RadioStore:
         self.budget = Budget.of(self.config.memory_cap_mb)
         if self.path is None:
             self.path = ctx.config.data_dir / STORE_DIR / STORE_FILE
-        await self.open()
+        try:
+            await self.open()
+        except Exception as err:
+            # A broken store file must not stop the app: the store stays
+            # closed, and the link records are dropped and counted.
+            self.error = f"{type(err).__name__}: {err}"
+            _LOG.exception("the radio store could not open %s", self.path)
 
     async def open(self) -> None:
         """Open the file and start the writer thread (the tests call it
@@ -1085,6 +1228,7 @@ class RadioStore:
             "dropped": self.dropped,
             "buffered": self._buffered,
             "path": None if self.path is None else str(self.path),
+            "error": self.error,
             "retention": {
                 "raw_window_minutes": self.config.raw_window_minutes,
                 "long_window_days": self.config.long_window_days,

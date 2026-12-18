@@ -909,6 +909,11 @@ export const SETTINGS_SECTIONS = {
     title: "Memory",
     intro: "",
   },
+  radioStore: {
+    title: "Radio store",
+    intro:
+      "The app keeps the Bluetooth records of the radio tap in its own file, apart from the database. It keeps raw records for the raw window and per-minute figures for the long window. Above the disk cap it deletes the oldest data first. Change these values in the radio options of the app.",
+  },
   database: {
     title: "Database",
     intro:

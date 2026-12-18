@@ -70,7 +70,7 @@ configuration:
       raw_window_minutes:
         name: Raw window (minutes)
         description: >-
-          How long the radio store keeps each raw record. Default 120.
+          How long the radio store keeps each raw record. Default 720.
       long_window_days:
         name: Long window (days)
         description: >-

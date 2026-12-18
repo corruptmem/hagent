@@ -9508,10 +9508,34 @@ tracemalloc. It reads no file and is cheap:
                                        "interval_seconds": 5.0,
                                        "max_records": 1000,
                                        "budget_ms": 20.0}},
-            "counts": {"messages": 0, "records": 0, "invalid": 0,
-                       "pairs": 0, "max_pairs": 5000, "evicted": 0,
-                       "scanners": 0, "devices": 0,
-                       "first_at": null, "last_at": null}}
+            "counts": {"messages": 120, "records": 84000, "invalid": 0,
+                       "dropped": 0, "buffered": 700,
+                       "path": "/data/radio/radio.sqlite",
+                       "error": null,
+                       "retention": {"raw_window_minutes": 720.0,
+                                     "long_window_days": 10.0,
+                                     "disk_cap_mb": 6144,
+                                     "memory_cap_mb": 64,
+                                     "gone_after_seconds": 300.0,
+                                     "flush_seconds": 1.0},
+                       "store": {"written": 83300, "writes": 119,
+                                 "aggregate_writes": 2,
+                                 "last_aggregate_rows": 5400,
+                                 "recovered": 0,
+                                 "write_errors": 0, "last_write_ms": 18.2,
+                                 "max_write_ms": 41.0,
+                                 "records_per_second": 700.0,
+                                 "deleted_raw": 0, "deleted_minutes": 0,
+                                 "deleted_devices": 0,
+                                 "deleted_payloads": 0,
+                                 "cap_deletes": 0, "last_cap_at": null,
+                                 "file_bytes": 6291456,
+                                 "wal_bytes": 4120032,
+                                 "used_bytes": 6213632,
+                                 "oldest_raw_at": 1797000000.0,
+                                 "oldest_minute_at": 1797000000.0,
+                                 "devices": 640, "present": 590,
+                                 "session_started_at": 1797000000.0}}}
 }
 ```
 
@@ -9532,14 +9556,30 @@ tracemalloc. It reads no file and is cheap:
 - `database` is the size of the database (TASK-219, see "Read the database
   size"). The route reads it again on each call.
 - `radio` is the state of the radio tap (TASK-254.1, `docs/link.md`
-  "Radio tap"). `settings` is the object that the app sends to the
-  integration. `counts` covers the run of the app: the `radio_records`
-  messages, the valid and the dropped (`invalid`) records, and the pairs
-  (scanner and device address) in memory, at most `max_pairs`. `evicted`
-  counts the pairs that left memory for the cap. `scanners` and `devices`
-  count the different scanners and device addresses. `first_at` and
-  `last_at` are the times of the first and the last message. `radio` is
-  `null` when the app runs without the link.
+  "Radio tap") and of the radio store (TASK-254.2, design section 6).
+  `radio` is `null` when the app runs without the link.
+  - `settings` is the object that the app sends to the integration.
+  - `counts` is `null` when the app has no radio store. Else it holds the
+    counts of the run of the app: the `radio_records` messages, the valid
+    `records`, the `invalid` records, the records that the store `dropped`
+    (a full write buffer, a failed write or a closed store) and the
+    records that wait in the buffer (`buffered`). `path` is the store
+    file. `error` is the reason when the store could not open, else
+    `null`. `retention` holds the store settings (the `radio` section of
+    the options).
+  - `store` comes from the writer thread after each write. The route runs
+    no query. `records_per_second` is the write rate over the last
+    2 minutes. `aggregate_writes` counts the writes of the minute rows
+    (once a minute), `last_aggregate_rows` the minute rows of the last one,
+    and `recovered` the raw records whose minute rows the start built
+    again after a crash. `used_bytes` is the file less its free pages: the disk cap
+    applies to it. `file_bytes` and `wal_bytes` are the sizes of the file
+    and of its WAL file. `deleted_*` count the rows that retention deleted,
+    and `cap_deletes` the rows that the disk cap deleted (`last_cap_at`:
+    the last time). `oldest_raw_at` and `oldest_minute_at` are the times of
+    the oldest raw record and of the oldest minute row (Unix seconds).
+    `devices` counts the stored addresses, `present` the addresses that
+    the store heard in the last `gone_after_seconds`.
 
 ### Read the database size
 

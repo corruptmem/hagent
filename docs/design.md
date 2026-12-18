@@ -177,8 +177,55 @@ each scanner. So the integration does this work on request of the app:
   tap does nothing.
 
 `docs/link.md` ("Radio tap") gives the messages and the fields. The app
-keeps the records (TASK-254.2) and gives them to agents (TASK-254.3,
-TASK-254.4).
+keeps the records in the radio store (TASK-254.2) and gives them to agents
+(TASK-254.3, TASK-254.4).
+
+**The radio store** (TASK-254.2, `hagent_app.radio.store`) keeps the radio
+records in its own SQLite file, `radio/radio.sqlite` in the data folder.
+The live tap sent about 500 records a second on 2026-12-18. The writes of
+the app database go through one worker thread that every agent uses. So
+the store has its own file, its own writer thread and its own schema (the
+SQLite `user_version`, not the app migrations).
+
+- **Raw record**: one advert of one device at one scanner. The store keeps
+  each raw record for the raw window (`raw_window_minutes`, default 720, 12 hours)
+  and gives it a **seq**: a number that grows by one for each record in
+  the order of the writes. A reader resumes the stream after a seq.
+- **Minute row**: the RSSI sum, count, minimum and maximum and the last
+  payload of one device at one scanner in one minute. The store keeps the
+  minute rows for the long window (`long_window_days`, default 10, the HA
+  recorder default).
+- The store also keeps each device address (first and last time, resolved
+  identity, name, manufacturer IDs), the last RSSI of each scanner that
+  heard it, each scanner with its HA device and area, and each distinct
+  payload once.
+- **Session**: one run of the store. The time between two sessions is a
+  gap: the records of the link during a restart are lost, and the reads
+  show the gap.
+
+Writes and caps:
+
+- The link handler only appends each message to a bounded buffer. When the
+  buffer is full, the store drops the message, counts it and logs it.
+- The writer thread writes the raw records each second in one
+  transaction. It writes the minute rows, the last RSSI of each scanner and
+  the device times from memory once a minute. Each such write touches one
+  page for each active device: a write each second wrote about 3 MB a
+  second at the live rate, a write each minute about 130 KB a second.
+  After a crash, the next start builds the lost minute rows again from the
+  raw records.
+- Retention deletes old data in small steps after each write. Over the
+  disk cap (`disk_cap_mb`, default 6144), it deletes the oldest data
+  first, the raw records or the minute rows, whichever is older, and logs
+  it. It keeps the last minute in each case. A memory cap
+  (`memory_cap_mb`, default 64) sizes the SQLite page caches, the buffer
+  and the caches. Each has a fixed bound, so memory stays flat.
+- After each write, the store gives the written records with their seq and
+  the derived events (a new device, a device gone after
+  `gone_after_seconds`, a resolved identity seen or gone) to listeners on
+  the event loop. A listener must return at once. TASK-254.4 adds its own
+  bounded buffer.
+- The backup leaves the radio store out: the tap collects the data again.
 
 **The app** does all agent work:
 
@@ -567,6 +614,7 @@ on that group.
 | Agent skills (section 13.7) | The agent | The agent, through `skill.write`. The agent and its sub-agents read them. The user can promote or delete them. |
 | Agent state: the pipeline, triggers and managed outputs | The agent | The agent, through its tools. A managed output is an HA entity that the agent defines (section 11). Only the agent sets its value. The user can delete it. Each rule change creates a new rule version and a new pipeline version (section 7.4). The user can also turn off, delete or roll back rules, triggers and the pipeline. An agent with the `manage` group can change the rules and triggers of any agent. |
 | History | The runtime | The runtime records it. Agents and the user only read it. Retention deletes old records (section 13). |
+| Radio records: the radio store (section 6) | The runtime | The radio store records what the radio tap sends. Agents and the user only read it. Retention and the disk cap delete the oldest records. The backup leaves the store out. |
 
 An agent can read its own definition. Only the `manage` change tools
 and the sub-agent tools (section 7.6) write to a definition. The sub-agent

@@ -670,6 +670,66 @@ export interface DatabaseSize {
   warning_mb: number | null;
 }
 
+/** The figures of the radio store writer (TASK-254.2). Times are Unix
+ * seconds. */
+export interface RadioStoreFigures {
+  written: number;
+  writes: number;
+  aggregate_writes: number;
+  last_aggregate_rows: number;
+  recovered: number;
+  write_errors: number;
+  last_write_ms: number;
+  max_write_ms: number;
+  records_per_second: number;
+  deleted_raw: number;
+  deleted_minutes: number;
+  deleted_devices: number;
+  deleted_payloads: number;
+  cap_deletes: number;
+  last_cap_at: number | null;
+  file_bytes: number;
+  wal_bytes: number;
+  used_bytes: number;
+  oldest_raw_at: number | null;
+  oldest_minute_at: number | null;
+  devices: number | null;
+  present: number;
+  session_started_at: number | null;
+}
+
+/** The `radio` object of GET api/diagnostics (TASK-254.1, TASK-254.2). */
+export interface RadioStatus {
+  settings: {
+    bluetooth: {
+      enabled: boolean;
+      interval_seconds: number;
+      max_records: number;
+      budget_ms: number;
+    };
+  };
+  /** null: the app has no radio store. */
+  counts: {
+    messages: number;
+    records: number;
+    invalid: number;
+    dropped: number;
+    buffered: number;
+    path: string | null;
+    /** The reason when the store could not open. */
+    error: string | null;
+    retention: {
+      raw_window_minutes: number;
+      long_window_days: number;
+      disk_cap_mb: number;
+      memory_cap_mb: number;
+      gone_after_seconds: number;
+      flush_seconds: number;
+    };
+    store: Partial<RadioStoreFigures>;
+  } | null;
+}
+
 /** GET api/diagnostics. */
 export interface DiagnosticsStatus {
   now: string;
@@ -677,6 +737,8 @@ export interface DiagnosticsStatus {
   tracemalloc: AllocationStatus;
   /** TASK-219: null before the first read. An older app has no field. */
   database?: DatabaseSize | null;
+  /** TASK-254.2: null without the link. An older app has no field. */
+  radio?: RadioStatus | null;
 }
 
 /** PATCH api/diagnostics. */

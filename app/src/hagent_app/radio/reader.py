@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from itertools import pairwise
 from typing import Any, Literal
 
@@ -26,6 +27,11 @@ PAYLOAD_FIELDS = (
 )
 
 Resolution = Literal["raw", "minute"]
+# The raw records of this last time overlay the pairs in ``device``.
+RECENT_SECONDS = 180.0
+# A raw record reaches the store after its advert time; the clocks of HA and
+# the app can also differ. Raw reads by time widen their seq range by this.
+RAW_MARGIN_SECONDS = 120.0
 
 
 def _identity(identity_id: Any, identity_name: Any) -> dict[str, Any] | None:
@@ -97,10 +103,14 @@ def devices(  # noqa: PLR0913 - each filter is a keyword
       ``False`` only devices without one.
     - ``manufacturer``: with this manufacturer ID in the last advert that
       had manufacturer data (Apple is 76).
-    - ``scanner``: heard by this scanner (its source), at or after
-      ``since`` when given.
-    - ``area``: heard by a scanner in this HA area, at or after ``since``
-      when given.
+    - ``scanner``: heard by this scanner (its source) at or after
+      ``since`` (default: the last hour).
+    - ``area``: heard by a scanner in this HA area at or after ``since``
+      (default: the last hour).
+
+    The device times and the scanner filters read the minute rows and the
+    device table. The writer writes them once a minute, so they trail the
+    raw records by up to ``AGGREGATE_SECONDS`` (60 s).
 
     ``strongest`` is the scanner with the highest last RSSI among the
     scanners that heard the device in the last minute before its last
@@ -121,19 +131,19 @@ def devices(  # noqa: PLR0913 - each filter is a keyword
     if manufacturer is not None:
         where.append("instr(d.manufacturers, ?) > 0")
         args.append(f",{int(manufacturer)},")
-    pair_since = since if since is not None else float("-inf")
+    first_minute = int((since if since is not None else time.time() - 3600) // 60)
     if scanner is not None:
         where.append(
-            "d.id IN (SELECT p.device FROM pairs p WHERE p.scanner ="
-            " (SELECT id FROM scanners WHERE source = ?) AND p.last_seen >= ?)"
+            "d.id IN (SELECT m.device FROM minutes m WHERE m.scanner ="
+            " (SELECT id FROM scanners WHERE source = ?) AND m.minute >= ?)"
         )
-        args += [scanner, pair_since]
+        args += [scanner, first_minute]
     if area is not None:
         where.append(
-            "d.id IN (SELECT p.device FROM pairs p WHERE p.scanner IN"
-            " (SELECT id FROM scanners WHERE area_id = ?) AND p.last_seen >= ?)"
+            "d.id IN (SELECT m.device FROM minutes m WHERE m.scanner IN"
+            " (SELECT id FROM scanners WHERE area_id = ?) AND m.minute >= ?)"
         )
-        args += [area, pair_since]
+        args += [area, first_minute]
     sql = (
         "SELECT d.address, d.kind, d.first_seen, d.last_seen, d.identity_id,"
         " d.identity_name, d.name, d.manufacturers,"
@@ -195,26 +205,40 @@ def device(conn: sqlite3.Connection, address: str) -> dict[str, Any] | None:
         name,
         manufacturers,
     ) = row
-    heard = conn.execute(
-        "SELECT s.source, s.name, s.area_id, p.last_seen, p.rssi FROM pairs p"
-        " JOIN scanners s ON s.id = p.scanner WHERE p.device = ?"
-        " ORDER BY p.last_seen DESC",
-        (device_id,),
-    ).fetchall()
-    # The payload of the last raw record; after the raw window, the last
-    # payload of the newest minute row.
-    payload = (
-        conn.execute(
-            "SELECT p.data FROM raw r JOIN payloads p ON p.id = r.payload"
-            " WHERE r.device = ? ORDER BY r.t DESC LIMIT 1",
+    heard = {
+        source: [source, scanner_name, area_id, seen, rssi]
+        for source, scanner_name, area_id, seen, rssi in conn.execute(
+            "SELECT s.source, s.name, s.area_id, p.last_seen, p.rssi FROM pairs p"
+            " JOIN scanners s ON s.id = p.scanner WHERE p.device = ?",
             (device_id,),
+        )
+    }
+    # The pairs and the device time trail by up to one aggregate write: the
+    # raw records of the last minutes give the newest values.
+    lo, hi = seq_range(conn, time.time() - RECENT_SECONDS, None)
+    payload = None
+    recent = conn.execute(
+        "SELECT r.t, s.source, s.name, s.area_id, r.rssi, r.payload FROM raw r"
+        " JOIN scanners s ON s.id = r.scanner"
+        " WHERE r.seq >= ? AND r.seq < ? AND r.device = ? ORDER BY r.seq",
+        (lo, hi, device_id),
+    ).fetchall()
+    for t, source, scanner_name, area_id, rssi, payload_id in recent:
+        old = heard.get(source)
+        if old is None or t >= old[3]:
+            heard[source] = [source, scanner_name, area_id, t, rssi]
+        last_seen = max(last_seen, t)
+        payload = payload_id
+    if payload is not None:
+        payload_row = conn.execute(
+            "SELECT data FROM payloads WHERE id = ?", (payload,)
         ).fetchone()
-        or conn.execute(
+    else:
+        payload_row = conn.execute(
             "SELECT p.data FROM minutes m JOIN payloads p ON p.id = m.payload"
             " WHERE m.device = ? ORDER BY m.minute DESC LIMIT 1",
             (device_id,),
         ).fetchone()
-    )
     return {
         "address": address,
         "kind": kind,
@@ -231,10 +255,36 @@ def device(conn: sqlite3.Connection, address: str) -> dict[str, Any] | None:
                 "last_seen": seen,
                 "rssi": rssi,
             }
-            for source, scanner_name, area_id, seen, rssi in heard
+            for source, scanner_name, area_id, seen, rssi in sorted(
+                heard.values(), key=lambda item: -item[3]
+            )
         ],
-        "payload": None if payload is None else _payload(payload[0]),
+        "payload": None if payload_row is None else _payload(payload_row[0]),
     }
+
+
+def seq_range(
+    conn: sqlite3.Connection, since: float | None, until: float | None
+) -> tuple[int, int]:
+    """The seq range of the raw records that the store wrote from
+    ``RAW_MARGIN_SECONDS`` before ``since`` to that margin after ``until``
+    (``None``: no bound). A record arrives after its advert time, and the
+    clocks of HA and the app can differ: the margin covers both."""
+    lo = 0
+    if since is not None:
+        row = conn.execute(
+            "SELECT seq FROM marks WHERE at < ? ORDER BY at DESC LIMIT 1",
+            (since - RAW_MARGIN_SECONDS,),
+        ).fetchone()
+        lo = 0 if row is None else int(row[0])
+    hi = 2**62
+    if until is not None:
+        row = conn.execute(
+            "SELECT seq FROM marks WHERE at >= ? ORDER BY at LIMIT 1",
+            (until + RAW_MARGIN_SECONDS,),
+        ).fetchone()
+        hi = 2**62 if row is None else int(row[0])
+    return lo, hi
 
 
 def _id(conn: sqlite3.Connection, table: str, column: str, value: str) -> int | None:
@@ -264,7 +314,9 @@ def history(  # noqa: PLR0913 - each filter is a keyword
     - ``resolution="minute"``: the minute rows (``time`` is the start of the
       bucket; ``rssi_mean``, ``rssi_min``, ``rssi_max``, ``count``).
       ``bucket_minutes`` joins that many minutes into one row for each
-      scanner and device.
+      scanner and device. The writer writes the minute rows once a minute,
+      so the last minute or two can be missing or partial: the raw records
+      have them.
 
     ``truncated`` is true when ``limit`` cut the rows. ``gaps`` lists the
     times inside the range when the store did not run.
@@ -304,15 +356,17 @@ def _raw_history(  # noqa: PLR0913, PLR0917 - internal
     until: float,
     limit: int,
 ) -> list[dict[str, Any]]:
+    """The raw table has no index by device or scanner: read the seq range
+    of the time range and filter it."""
+    lo, hi = seq_range(conn, since, until)
+    where = "r.seq >= ? AND r.seq < ?"
+    args: list[Any] = [lo, hi]
     if device_id is not None:
-        where = "r.device = ?"
-        args: list[Any] = [device_id]
-        if scanner_id is not None:
-            where += " AND r.scanner = ?"
-            args.append(scanner_id)
-    else:
-        where = "r.scanner = ?"
-        args = [scanner_id]
+        where += " AND r.device = ?"
+        args.append(device_id)
+    if scanner_id is not None:
+        where += " AND r.scanner = ?"
+        args.append(scanner_id)
     sql = (
         "SELECT r.t, s.source, d.address, r.rssi FROM raw r"  # noqa: S608 - fixed parts
         " JOIN scanners s ON s.id = r.scanner JOIN devices d ON d.id = r.device"
@@ -336,15 +390,15 @@ def _minute_history(  # noqa: PLR0913, PLR0917 - internal
     # Each minute that overlaps the range.
     first = int(since // 60)
     last = int(-(-until // 60))
-    if scanner_id is not None:
-        where = "m.scanner = ? AND m.minute >= ? AND m.minute < ?"
-        args: list[Any] = [scanner_id, first, last]
-        if device_id is not None:
-            where += " AND m.device = ?"
-            args.append(device_id)
-    else:
+    if device_id is not None:
         where = "m.device = ? AND m.minute >= ? AND m.minute < ?"
-        args = [device_id, first, last]
+        args: list[Any] = [device_id, first, last]
+        if scanner_id is not None:
+            where += " AND m.scanner = ?"
+            args.append(scanner_id)
+    else:
+        where = "m.scanner = ? AND m.minute >= ? AND m.minute < ?"
+        args = [scanner_id, first, last]
     if bucket == 1:
         sql = (
             "SELECT m.minute, m.scanner, m.device, m.rssi_sum, m.n, m.rssi_min,"  # noqa: S608

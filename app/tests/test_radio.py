@@ -75,7 +75,7 @@ def test_default_settings() -> None:
     valid key, so that an old ``options.json`` still loads. The app schema
     allows no record limit below the bound of the integration (10)."""
     config = RadioConfig()
-    assert (config.raw_window_minutes, config.long_window_days) == (120.0, 10.0)
+    assert (config.raw_window_minutes, config.long_window_days) == (720.0, 10.0)
     assert (config.disk_cap_mb, config.memory_cap_mb) == (6144, 64)
     assert config.gone_after_seconds == 300.0
     assert RadioConfig(max_pairs=10).max_pairs == 10

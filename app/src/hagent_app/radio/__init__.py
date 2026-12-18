@@ -66,7 +66,7 @@ class RadioConfig:
     max_records: int = 1000
     budget_ms: float = 20.0
     max_pairs: int = 5000
-    raw_window_minutes: float = 120.0
+    raw_window_minutes: float = 720.0
     long_window_days: float = 10.0
     disk_cap_mb: int = 6144
     memory_cap_mb: int = 64

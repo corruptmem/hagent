@@ -751,11 +751,15 @@ title of the config entry.
 
 ### The app end
 
-In TASK-254.1 the app keeps the counts and the latest record of each pair
-in memory, with a cap (`max_pairs` of the `radio` options, default
-5000). One pair costs about 1.25 KB, so the default cap holds about 6 MB.
-`GET api/diagnostics` shows the settings and the counts
-(`docs/api.md`). TASK-254.2 replaces this sink with the radio store.
+The app keeps the records in the radio store (TASK-254.2, design section
+6): raw records for the raw window and minute rows for the long window, in
+a separate SQLite file, with a disk cap and a memory cap. The handler of
+`radio_records` only appends the message to a bounded buffer of the store
+and answers `{}`. When the buffer is full, the store drops the records and
+counts them. `GET api/diagnostics` shows the settings and the counts
+(`docs/api.md`). The `radio` options of the app also hold the store
+settings; the app does not send them to the integration. The option
+`max_pairs` of TASK-254.1 is not used any more. The app still accepts it.
 
 ## Messages from the app
 

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-18 21:45'
+updated_date: '2026-12-18 22:36'
 labels:
   - radio
   - app
@@ -51,3 +51,17 @@ Phones change their random address often, so the count of addresses grows withou
 8. Tests: store unit tests, EXPLAIN QUERY PLAN tests for the two target queries, restart gap test, retention and cap tests; an opt-in load test (HAGENT_RADIO_LOAD_TEST=1) at 5000 records a second with RSS samples, and a query timing on 10 days of synthetic minutes.
 9. Docs: design sections 6 and 7, docs/api.md, docs/link.md app end, changes/TASK-254.2.md, report.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-18 build (branch radio-store):
+- hagent_app.radio.store: RadioStore (component and RadioSink of the link) and Writer (writer thread). File data/radio/radio.sqlite, WAL, auto_vacuum incremental, own schema (PRAGMA user_version 1), not the app migrations. reader.py holds the read queries; schema.py the tables.
+- Layout: raw (seq INTEGER PRIMARY KEY, t, scanner, device, rssi, payload) with no other index; minutes WITHOUT ROWID, key (device, minute, scanner), index (scanner, minute); devices, pairs, payloads (deduplicated by a 64-bit hash, identity in the payload), marks (time to seq), sessions (gaps), meta (next_seq, aggregated_seq).
+- Writes: add() on the loop appends to a bounded buffer (drop, count, log once a minute). The writer writes raw records each flush (1 s). It keeps the minute rows, pairs and device times in memory and writes them once a minute (AGGREGATE_SECONDS) or at the bucket cap. Reason: with a write each second, each index by device touched one page per active device: 3.3 MB a second written at the live rate. After a crash the start builds the minute rows again from the raw records after aggregated_seq.
+- Fan-out after commit through call_soon_threadsafe: subscribe() gets StoredBatch (records with seq, same shape as records_after), subscribe_events() gets device_new, device_gone (silent or cap), identity_seen, identity_gone.
+- Retention after each write, time-boxed (150 ms), chunks of 20 000 raw rows and 2000 other rows; incremental vacuum in steps. Over the disk cap: delete from the kind with the older data (minute rows or raw records), never the last minute; log once a minute. Raw records go only after their aggregates are on disk.
+- Memory cap 64 MB: writer page cache 16 MB, two reader caches 8 MB each, buffer about 11 000 records, caches (address 21 000, payload 10 500, present 10 500, pending minute rows 42 000).
+- A broken store file does not stop the app start: the store stays closed, records are dropped and counted, stats show the error.
+- Defaults: raw window 120 min, long window 10 days, disk cap 6144 MB, memory cap 64 MB, gone after 300 s, flush 1 s. max_pairs stays a valid option and is ignored. hagent/config.yaml schema, translations, backup_exclude */radio.
+<!-- SECTION:NOTES:END -->

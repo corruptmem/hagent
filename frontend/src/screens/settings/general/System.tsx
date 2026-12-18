@@ -3,13 +3,15 @@ import { SETTINGS_SECTIONS as SECTION } from "../../../help";
 import { has } from "../model";
 import { NumberParts, PlainNumber, SettingCard } from "../parts";
 import { Diagnostics } from "../Diagnostics";
+import { RadioStore } from "../RadioStore";
 
 const GUARD_PARTS = [
   ["min_available_mb", 0, 1000000],
   ["pressure_percent", 0, 100],
 ] as const;
 
-/** General > System: the memory guard, the database and Troubleshooting. */
+/** General > System: the memory guard, the database, the radio store and
+ * Troubleshooting. */
 export function System({ data }: { data: ScopedSettings }) {
   return (
     <>
@@ -30,6 +32,7 @@ export function System({ data }: { data: ScopedSettings }) {
           <PlainNumber data={data} name="database_warning_mb" min={0} />
         </SettingCard>
       ) : null}
+      <RadioStore />
       <Diagnostics>
         <PlainNumber
           data={data}

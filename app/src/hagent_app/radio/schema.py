@@ -17,6 +17,17 @@ Terms:
   time. The store keeps each distinct payload once (by a hash).
 - **Mark**: the first seq of one write and its time. A reader finds the
   seq for a time through the marks.
+
+Layout choices (TASK-254.2):
+
+- The raw table has only its seq as a key, and no other index. Each index
+  by device would touch one page for each active device at each write.
+  A raw read by device or scanner reads the seq range of its time range
+  (through the marks) and filters it.
+- The minute rows are clustered by device and minute, so that the history
+  of one device over the long window is one range of the table. The index
+  on scanner and minute serves the history of one scanner and the
+  retention. The writer writes the minute rows once each minute.
 - **Session**: one run of the store, from its start to its stop. The time
   between two sessions is a gap: the store got no records then.
 """
@@ -69,7 +80,6 @@ CREATE TABLE pairs (
     rssi INTEGER NOT NULL,
     PRIMARY KEY (device, scanner)
 ) WITHOUT ROWID;
-CREATE INDEX pairs_scanner ON pairs (scanner, last_seen);
 CREATE TABLE payloads (
     id INTEGER PRIMARY KEY,
     hash INTEGER NOT NULL UNIQUE,
@@ -85,8 +95,6 @@ CREATE TABLE raw (
     rssi INTEGER NOT NULL,
     payload INTEGER
 );
-CREATE INDEX raw_device ON raw (device, t);
-CREATE INDEX raw_scanner ON raw (scanner, t);
 CREATE TABLE minutes (
     scanner INTEGER NOT NULL,
     minute INTEGER NOT NULL,
@@ -96,9 +104,9 @@ CREATE TABLE minutes (
     rssi_min INTEGER NOT NULL,
     rssi_max INTEGER NOT NULL,
     payload INTEGER,
-    PRIMARY KEY (scanner, minute, device)
+    PRIMARY KEY (device, minute, scanner)
 ) WITHOUT ROWID;
-CREATE INDEX minutes_device ON minutes (device, minute);
+CREATE INDEX minutes_scanner ON minutes (scanner, minute);
 CREATE TABLE marks (
     at REAL PRIMARY KEY,
     seq INTEGER NOT NULL
