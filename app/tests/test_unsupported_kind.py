@@ -10,6 +10,7 @@ unsupported.
 import json
 import sqlite3
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, default_components
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
+from hagent_app.providers.service import ProvidersComponent
 from hagent_app.storage import Database
 from helpers.fake_ha import FakeHA
 
@@ -27,6 +29,7 @@ NOW = "2026-12-18T00:00:00+00:00"
 PIPELINE_ID = "a" * 32
 NO_KIND_ID = "b" * 32
 CODE_ID = "c" * 32
+STORE_ID = "d" * 32
 _BASE = {
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
@@ -86,8 +89,44 @@ def test_a_definition_of_a_removed_kind_is_not_valid() -> None:
             AgentDefinition.model_validate(data)
 
 
+def _seed_app(conn: sqlite3.Connection) -> None:
+    """The agents, a knowledge store of the pipeline type with one note, and
+    a model call of the pipeline agent today."""
+    _seed(conn)
+    with conn:
+        conn.execute(
+            "INSERT INTO knowledge_stores (id, name, description, private,"
+            " builtin, created_at, agent_kind) VALUES (?, 'heating', 'd', 0, 0,"
+            " ?, 'pipeline')",
+            (STORE_ID, NOW),
+        )
+        conn.execute(
+            "INSERT INTO knowledge_items (store_id, path, kind, version, content,"
+            " size, created_at, updated_at) VALUES (?, 'a.md', 'file', 1, 'x', 1,"
+            " ?, ?)",
+            (STORE_ID, NOW, NOW),
+        )
+        conn.execute(
+            "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+            " agent_id, provider, call_type, model, status, input_tokens,"
+            " cache_read_tokens, cache_write_tokens, output_tokens, cost_pusd,"
+            " cost_source, reserved_pusd) VALUES (?, ?, date('now'), ?, 'openai',"
+            " 'chat', 'm', 'ok', 1, 0, 0, 1, 1000000, 'price_table', 0)",
+            (NOW, NOW, PIPELINE_ID),
+        )
+
+
+@dataclass
+class Api:
+    url: str
+    components: list[Any]
+
+    def component(self, kind: type[Any]) -> Any:
+        return next(c for c in self.components if isinstance(c, kind))
+
+
 @pytest.fixture
-async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[str]:
+async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     config = Config(
         ha_url=fake_ha.url,
         ha_token=fake_ha.token,
@@ -98,7 +137,7 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[str]:
     config.data_dir.mkdir(parents=True, exist_ok=True)
     db = await Database.open(config.database_path)
     try:
-        await db.run(_seed)
+        await db.run(_seed_app)
     finally:
         await db.close()
     components = default_components()
@@ -107,22 +146,37 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[str]:
     http = components[-1]
     assert isinstance(http, HttpServer)
     try:
-        yield f"http://127.0.0.1:{http.port}/api/agents"
+        yield Api(f"http://127.0.0.1:{http.port}/api", components)
     finally:
         await app.stop()
 
 
 async def test_the_app_starts_and_lists_an_agent_of_a_removed_kind(
-    api: str, caplog: pytest.LogCaptureFixture
+    api: Api, caplog: pytest.LogCaptureFixture
 ) -> None:
     # The start logs the agents that it does not load, once.
     warnings = [r.getMessage() for r in caplog.get_records("setup")]
     assert any("2 stored agents have a kind that no harness" in w for w in warnings)
     async with aiohttp.ClientSession() as session:
-        async with session.get(api) as resp:
+        async with session.get(f"{api.url}/agents") as resp:
             assert resp.status == 200
             body = await resp.json()
-        async with session.get(f"{api}/{PIPELINE_ID}") as resp:
+        async with session.get(f"{api.url}/agents/{PIPELINE_ID}") as resp:
             assert resp.status == 404
+        # A knowledge store of the pipeline type stays readable.
+        async with session.get(f"{api.url}/knowledge/stores") as resp:
+            assert resp.status == 200, await resp.text()
+            stores = await resp.json()
     assert body["agents"] == []
     assert [a["id"] for a in body["unsupported"]] == [PIPELINE_ID, NO_KIND_ID]
+    assert STORE_ID in json.dumps(stores)
+
+
+async def test_the_budget_reads_take_an_agent_of_a_removed_kind(api: Api) -> None:
+    """The model call of the pipeline agent today does not break a budget
+    read, and no budget of the removed harness shows."""
+    meter = api.component(ProvidersComponent).meter
+    spent = await meter.installation_spent()
+    assert all("pipeline" not in json.dumps(b.to_data()) for b in spent)
+    await meter.spent_budgets(PIPELINE_ID)
+    await meter.budget_state(PIPELINE_ID)

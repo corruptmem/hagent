@@ -18,17 +18,16 @@ from typing import Any
 import pytest
 from hagent_app.agents import store
 from hagent_app.knowledge.embedder import EmbeddingModel
-from hagent_app.pipeline.backtest.evaluate import _read_matcher
-from hagent_app.pipeline.backtest.records import item_key
-from hagent_app.pipeline.rules.spec import StoreFileItem
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import MigrationError, default_source
 from helpers.agents import definition, old_agent
 from helpers.knowledge import knowledge_env
+from helpers.migrations import DROP_PIPELINE
 
 VERSION = 20261210211643
 NAME = f"{VERSION}_knowledge_store_types.sql"
 REVERT = Path(__file__).resolve().parents[1] / "src/hagent_app/storage/revert" / NAME
+DROP_REVERT = REVERT.with_name("20261218224337_drop_pipeline.sql")
 NOW = "2026-12-01T00:00:00+00:00"
 REFERENCE = "00000000000000000000000000000a01"
 REFERENCE_PIPELINE = "00000000000000000000000000000a02"
@@ -40,8 +39,24 @@ def sid(char: str) -> str:
     return char * 32
 
 
-def file_item(store_id: str, path: str = 'notes/é "a".md') -> StoreFileItem:
-    return StoreFileItem(type="store_file", name="f", store_id=store_id, path=path)
+def file_item(store_id: str, path: str = 'notes/é "a".md') -> dict[str, Any]:
+    """A store file context item of a rule, as the pipeline harness wrote it
+    (TASK-255.3 removed the harness)."""
+    return {
+        "type": "store_file",
+        "name": "f",
+        "store_id": store_id,
+        "path": path,
+        "section": None,
+        "cache_seconds": 0,
+    }
+
+
+def item_key(item: dict[str, Any]) -> str:
+    """The key of a context item in an invocation record (the old
+    ``backtest/records.py``)."""
+    data = {k: v for k, v in item.items() if k not in {"cache_seconds", "name"}}
+    return json.dumps(data, sort_keys=True)
 
 
 # An empty database of the release before the migration, made by its own
@@ -69,7 +84,23 @@ class Old:
 
     def agent(self, name: str, *stores: str, kind: str = "pipeline") -> str:
         data = definition(name=name, kind=kind)
-        found = old_agent(self.conn, store.parse_definition(json.dumps(data)))
+        if kind == "pipeline":
+            # TASK-255.3 removed the pipeline harness, so the definition of a
+            # pipeline agent is not valid now: write the JSON of a valid
+            # definition with the kind of the older release.
+            valid = store.parse_definition(json.dumps({**data, "kind": "machine"}))
+            found = old_agent(self.conn, valid)
+            raw = {**json.loads(valid.to_json()), "kind": "pipeline"}
+            self.conn.execute(
+                "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
+                (json.dumps(raw), found.id),
+            )
+            # The trigger set the kind at the insert (migration 20261209).
+            self.conn.execute(
+                "UPDATE agents SET kind = 'pipeline' WHERE id = ?", (found.id,)
+            )
+        else:
+            found = old_agent(self.conn, store.parse_definition(json.dumps(data)))
         if stores:
             self.attach(found.id, *stores)
         return found.id
@@ -149,7 +180,7 @@ class Old:
             "1, ?, ?)",
             (rule_id, agent_id, NOW, NOW),
         )
-        spec = {"context": [file_item(s).model_dump(mode="json") for s in stores]}
+        spec = {"context": [file_item(s) for s in stores]}
         self.conn.execute(
             "INSERT INTO rule_versions (rule_id, version, spec, created_at) "
             "VALUES (?, 1, ?, ?)",
@@ -221,6 +252,13 @@ class Old:
         assert migrate(self.conn, only) == [VERSION]
 
     def revert(self) -> None:
+        # After the app ran, the drop of the pipeline tables (TASK-255.3) is
+        # applied. Its revert runs first: this revert reads those tables.
+        dropped = self.conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = ?", (DROP_PIPELINE,)
+        ).fetchone()
+        if dropped:
+            self.conn.executescript(DROP_REVERT.read_text())
         self.conn.executescript(REVERT.read_text())
 
     # ------------------------------------------------------------- reads
@@ -369,9 +407,8 @@ def test_a_private_store_that_a_code_agent_attaches(old: Old) -> None:
     assert [tuple(r) for r in rows] == [(sid("1"), 0, None), (copy, 1, pipe)]
     assert old.attached(code)[-1] == [sid("1")]
     assert old.attached(pipe)[-1] == [copy]
-    agent = store.get_agent(old.conn, pipe)
-    assert agent.private_store is not None
-    assert agent.private_store.id == copy
+    # The agent reads skip a pipeline agent since TASK-255.3: the rows above
+    # show that the copy is its private store.
     old.revert()
     rows = old.conn.execute(
         "SELECT id, private, owner_agent_id FROM knowledge_stores ORDER BY private"
@@ -437,7 +474,8 @@ async def test_the_first_start_makes_no_embedding_call(tmp_path: Path) -> None:
     async with knowledge_env(tmp_path) as k:
         await k.idle()
         assert len(await k.service.stores()) == 2
-        for kind in ("pipeline", "code"):
+        # TASK-255.3: only the code harness has stores now.
+        for kind in ("code",):
             model = k.embedder(kind).search_model
             assert model is not None and model.key == KEY
         rows = await k.rows("SELECT text FROM search_passages WHERE store_id IS NULL")
@@ -501,7 +539,7 @@ async def test_the_app_logs_the_removed_budget_one_time(
     async with knowledge_env(tmp_path) as k:
         await k.idle()
         assert f"no_agent_daily_budget_usd (value {value})" in caplog.text
-        assert ("turned vector search off for: code, pipeline" in caplog.text) is off
+        assert ("turned vector search off for: code" in caplog.text) is off
         assert (k.embeddings.calls == []) is off
         assert (k.embedder("code").model is None) is off
         rows = await k.rows(
@@ -545,7 +583,7 @@ async def test_the_option_was_the_limit_with_no_stored_number(
         await k.idle()
         limit = f"(value {option} of the option installation_daily_budget_usd)"
         assert limit in caplog.text
-        assert ("turned vector search off for: code, pipeline" in caplog.text) is off
+        assert ("turned vector search off for: code" in caplog.text) is off
         assert (k.embeddings.calls == []) is off
         assert (k.embedder("code").model is None) is off
         rows = await k.rows("SELECT DISTINCT model FROM search_embeddings")
@@ -558,7 +596,6 @@ async def test_the_option_was_the_limit_with_no_stored_number(
             await k.idle()
         async with knowledge_env(tmp_path, providers=providers) as k:
             assert k.embedder("code").model is not None
-            assert k.embedder("pipeline").model is None
         assert "no_agent_daily_budget_usd" not in caplog.text
     old.conn = connect(old.path)
     old.revert()
@@ -576,7 +613,7 @@ async def test_an_install_with_only_a_store_is_not_new(
     providers = {"installation_daily_budget_usd": 0}
     async with knowledge_env(tmp_path, options=options, providers=providers) as k:
         assert k.embedder("code").model is None
-    assert "turned vector search off for: code, pipeline" in caplog.text
+    assert "turned vector search off for: code." in caplog.text
 
 
 async def test_a_new_install_has_no_old_limit(
@@ -634,8 +671,8 @@ def test_a_backtest_finds_the_past_content_of_a_copied_store(old: Old) -> None:
 
     # The two lookups of a backtest, with the item of the migrated rule.
     spec = json.loads(old.one("SELECT spec FROM rule_versions"))
-    item = StoreFileItem.model_validate(spec["context"][0])
-    assert item.store_id == one
+    item = spec["context"][0]
+    assert item["store_id"] == one
     assert old.context("p") == {
         item_key(item): f"The text {look} é.",
         item_key(file_item(two, look)): {"store_id": sid("1"), "n": 1.5},
@@ -644,8 +681,8 @@ def test_a_backtest_finds_the_past_content_of_a_copied_store(old: Old) -> None:
         "no json": [look],
     }
     after = old.arguments("p")
-    read = file_item(one, "a.md")
-    assert _read_matcher(read)("knowledge.read", after[0])
+    # The read matches the item of the backtest: the same store and path.
+    assert after[0] == {"store_id": one, "path": "a.md"}
     assert after[1:] == [
         {"store_id": two, "path": sid("1"), "content": look},
         {"query": sid("1"), "store_ids": [sid("3"), two]},
@@ -680,8 +717,9 @@ def test_the_revert_names_a_store_one_time(old: Old) -> None:
     old.revert()
     assert old.attached(both)[-1] == [copy, sid("1")]
     assert old.attached(one)[-1] == [sid("1")]
-    # The older release reads each definition.
-    assert len(store.list_agents(old.conn)) == 3
+    # The older release reads each definition. The agent reads skip the
+    # pipeline agents since TASK-255.3: count the rows.
+    assert old.one("SELECT COUNT(*) FROM agents") == 3
     # The rules and the records of an agent name the store that it attaches.
     for agent, store_id in ((both, copy), (one, sid("1"))):
         spec = old.one("SELECT spec FROM rule_versions WHERE rule_id = ?", f"r-{agent}")
