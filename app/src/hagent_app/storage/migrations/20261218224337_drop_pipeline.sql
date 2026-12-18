@@ -38,6 +38,11 @@ SELECT key, value, updated_at FROM app_settings WHERE key LIKE 'pipeline.%';
 
 DELETE FROM app_settings WHERE key LIKE 'pipeline.%';
 
+-- Migration 1300 left a notice for the pipeline component, which logged it
+-- once and deleted it. No component reads it now. The revert does not
+-- restore it.
+DELETE FROM app_info WHERE key = 'migration_1300_unused_review_models';
+
 DROP TABLE IF EXISTS manage_changes;
 DROP TABLE IF EXISTS pipeline_rollbacks;
 DROP TABLE IF EXISTS pipeline_versions;

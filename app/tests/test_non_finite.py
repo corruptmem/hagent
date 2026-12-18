@@ -66,14 +66,11 @@ def _executor_for(h: Harness, origin: str) -> ToolExecutor:
     """The executor of each origin, as the app wires it."""
     if origin == "code":
         return h.executor.for_code()
-    if origin == "rule":
-        # The rule stage (``rules/stage.py``) uses the same executor.
-        return h.executor
     return h.executor
 
 
 @pytest.mark.parametrize("number", NON_FINITE, ids=["nan", "inf", "-inf"])
-@pytest.mark.parametrize("origin", ["turn", "code", "rule"])
+@pytest.mark.parametrize("origin", ["turn", "code"])
 async def test_the_executor_refuses_a_non_finite_ha_call(
     h: Harness, origin: str, number: float
 ) -> None:

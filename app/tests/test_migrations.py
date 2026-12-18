@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from hagent_app.storage import Database, MigrationError, connect, database, migrate
 from hagent_app.storage.migrate import default_source, discover
+from helpers.migrations import DROP_PIPELINE, before
 
 
 def _write(directory: Path, name: str, sql: str) -> None:
@@ -193,8 +194,8 @@ def test_1131_keeps_backtests_and_cases_and_allows_time_limit(
     )
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE rule_backtests SET status = 'time_limit'")
-    # Later migrations run too.
-    assert migrate(conn)[0] == 1131
+    # Later migrations run too, up to the drop of the pipeline tables.
+    assert migrate(conn, before(tmp_path, DROP_PIPELINE))[0] == 1131
     assert conn.execute("SELECT COUNT(*) FROM rule_backtest_cases").fetchone()[0] == 1
     conn.execute("UPDATE rule_backtests SET status = 'time_limit'")
     # The cascade still works after the rebuild.
@@ -260,7 +261,7 @@ def test_1150_keeps_rules_versions_and_stats_and_allows_shadow(
         )
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE rules SET state = 'shadow' WHERE id = 'r0'")
-    assert migrate(conn)[0] == 1150
+    assert migrate(conn, before(tmp_path, DROP_PIPELINE))[0] == 1150
     states = dict(conn.execute("SELECT id, state FROM rules").fetchall())
     assert states == {"r0": "draft", "r1": "active", "r2": "off"}
     stats = conn.execute(
