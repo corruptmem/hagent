@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-18 22:55'
+updated_date: '2026-12-18 23:42'
 labels:
   - radio
   - app
@@ -73,4 +73,15 @@ Measurements (this machine, 2026-12-18; load test app/tests/test_radio_load.py w
 - Disk cap arithmetic (default 6144 MB): live raw 47.5 MB an hour, so the 12 h raw window is about 570 MB; minute rows about 380 MB a day at 6140 active pairs (10 days = 3.8 GB). At the worst case of 20 262 pairs (33 x 614) about 1.25 GB a day: about 4 days fit, and the cap deletes the oldest minute rows.
 - Defaults: raw window 720 min (was 120 in the first plan: a raw record is only 26 B without its device index), long window 10 days, disk cap 6144 MB, memory cap 64 MB.
 - AC3 (VM timing) stays open: the lead measures after the deploy.
+
+Fix round 1 (review 2026-12-18), commits 84fda536 and 080991c4, branch rebased on main:
+- I-1: retention keeps a device with pending aggregates or in the present set. devices and payloads use AUTOINCREMENT. Test test_retention_keeps_a_device_heard_again, test_device_ids_are_never_given_twice.
+- I-2: history default 10 000 rows, at most 50 000. Reader results are outside memory_cap_mb (docstring).
+- I-3: present(). At the start, devices present at the last stop and older than gone_after_seconds go with reason restart. The seed takes the newest. Gone events carry last_seen.
+- I-4: gap rows (link_down, dropped, write_failed) in a new gaps table, merged into gaps(). RadioStore.link_state(up); the link calls it on the first connect and the last disconnect.
+- I-5: meta.next_seq and sessions.last_write_at go with the aggregates. A mark at most each 5 s. One transaction for each retention round, each 10 s.
+- Steady-state disk writes (store full to a 1-day long window, 6140 pairs, 500 records/s, 300 s): 907 KiB/s before, 883 KiB/s after fixes 1 and 2, 341 KiB/s (about 30 GB a day) with retention in one transaction. Cause: minute deletes in autocommit, one statement for each scanner, wrote each device leaf page once for each scanner.
+- Ingest at 5000 records/s for 300 s, cap 30 MB: 0 dropped, used 31.0 MB, RSS 281.9 then 282.4 MB.
+- M-1 to M-8 fixed (M-8 help text waits for TASK-255.6). M-3: a raw history over 1 hour raises ValueError. M-7: one constant RAW_LATE_SECONDS = 120 s.
+- Schema stays version 1: no store file exists outside the tests.
 <!-- SECTION:NOTES:END -->
