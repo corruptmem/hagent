@@ -111,7 +111,25 @@ def test_the_bounds_are_the_bounds_of_ha() -> None:
     """The HA recorder stores at most 16384 bytes of attributes; HA keeps
     room for its own attributes. orjson takes 64-bit integers only."""
     assert HA_MAX_ATTRIBUTES_BYTES == 16384
-    assert 15 * 1024 <= MAX_ATTRIBUTES_BYTES < HA_MAX_ATTRIBUTES_BYTES
+    assert 14 * 1024 <= MAX_ATTRIBUTES_BYTES < HA_MAX_ATTRIBUTES_BYTES
+
+
+def test_the_attributes_of_ha_fit_beside_the_largest_attributes() -> None:
+    """The worst case of the attributes that HA sets and records, with 4
+    UTF-8 bytes for each character of a free text, plus attributes at the
+    bound, stay within the 16384 bytes of the recorder."""
+    wide = "\U0001f525"
+    ha = {
+        "friendly_name": wide * 100 + " " + wide * 64,
+        "unit_of_measurement": wide * 32,
+        "device_class": "volatile_organic_compounds_parts",
+        "state_class": "total_increasing",
+        "icon": "mdi:" + "a" * 60,
+    }
+    fill = MAX_ATTRIBUTES_BYTES - _size({"t": ""})
+    ours = {"t": "x" * fill}
+    check_attributes("k", ours)
+    assert _size(ha | ours) <= HA_MAX_ATTRIBUTES_BYTES
     assert (ATTRIBUTE_INT_MIN, ATTRIBUTE_INT_MAX) == (-(2**63), 2**64 - 1)
 
 

@@ -59,16 +59,17 @@ MAX_DEVICES = 50
 #   (``MAX_STATE_ATTRS_BYTES``). Above that it stores no attributes. The
 #   bytes include the attributes that HA sets itself: ``friendly_name`` (a
 #   device name of 100 and an output name of 64 characters), the unit (32),
-#   ``device_class``, ``state_class`` and ``icon``. They take less than
-#   HA_ATTRIBUTES_ROOM_BYTES as UTF-8 JSON. The recorder does not store
-#   ``options``.
+#   ``device_class``, ``state_class`` and ``icon`` (64). With 4 bytes for
+#   each character they take about 1010 bytes as UTF-8 JSON, so
+#   HA_ATTRIBUTES_ROOM_BYTES keeps twice that. A test checks the worst
+#   case. The recorder does not store ``options``.
 # - HA encodes states with orjson. orjson refuses an integer outside the
 #   64-bit range (signed or unsigned) and a nesting depth of 255 or more.
 #   An HA message holds the attributes at most 6 levels deep.
 # MAX_ATTRIBUTES_BYTES counts compact JSON in the encoding of the link
 # (UTF-8, ``ensure_ascii`` off), as orjson writes it.
 HA_MAX_ATTRIBUTES_BYTES = 16384
-HA_ATTRIBUTES_ROOM_BYTES = 1024
+HA_ATTRIBUTES_ROOM_BYTES = 2048
 MAX_ATTRIBUTES_BYTES = HA_MAX_ATTRIBUTES_BYTES - HA_ATTRIBUTES_ROOM_BYTES
 # The deepest nesting of an attribute value: a list or an object in an
 # attribute is depth 1.

@@ -5346,12 +5346,12 @@ The app checks the attributes of each key:
 | Name | `a-z`, `0-9` and `_`, starts with a letter. |
 | Reserved names | The names that HA sets itself fail: `assumed_state`, `attribution`, `device_class`, `editable`, `entity_picture`, `friendly_name`, `icon`, `last_reset`, `options`, `restored`, `state_class`, `supported_features` and `unit_of_measurement`. |
 | Value | A JSON value (TASK-253): a text, a finite number, `true`, `false`, `null`, a list or an object. Lists and objects nest at most 240 levels deep. An integer is in the range -2^63 to 2^64 - 1. |
-| Size | At most 15360 bytes as compact JSON (UTF-8), for all the attributes of the key together. |
+| Size | At most 14336 bytes as compact JSON (UTF-8), for all the attributes of the key together. |
 
 The bounds are the bounds of HA. The HA recorder stores at most 16384
 bytes of attributes for one state. Above that, it stores no attributes. HA
 sets its own attributes (for example `friendly_name` and
-`unit_of_measurement`) in the same 16384 bytes, so the app keeps 1024 bytes
+`unit_of_measurement`) in the same 16384 bytes, so the app keeps 2048 bytes
 for them. HA encodes states with orjson (a JSON library). orjson refuses an
 integer outside the 64-bit range and a nesting depth of 255 or more. The
 app has no bound for the count of attributes, the length of a name or the

@@ -1,3 +1,4 @@
 - Output attributes take any JSON value: texts, numbers, booleans, `null`, lists and objects, nested up to 240 levels (TASK-253).
-- The bounds of output attributes are now the bounds of HA: at most 15360 bytes of compact JSON for each output (the HA recorder stores 16384 bytes, and HA keeps 1024 bytes for its own attributes), and integers in the 64-bit range. The bounds of 16 attributes, 32-character names and 255-character texts are gone (TASK-253).
+- The bounds of output attributes are now the bounds of HA: at most 14336 bytes of compact JSON for each output (the HA recorder stores 16384 bytes, and HA keeps 2048 bytes for its own attributes), and integers in the 64-bit range. The bounds of 16 attributes, 32-character names and 255-character texts are gone (TASK-253).
 - Link revision 17: the integration keeps list and object attribute values. An integration before revision 17 drops them (TASK-253).
+- Machine runner: a recorded service call keeps up to 14336 bytes of attributes before it cuts `data` and `target`, in place of 2048. The default machine image is now version 10 (TASK-253).

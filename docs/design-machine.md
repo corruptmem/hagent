@@ -6172,7 +6172,7 @@ TASK-241.
   - attributes: `domain`, `service`, `target` (JSON text), `data` (JSON
     text), `invocation_id`, `seq` and `at`. `seq` counts the calls of the
     child, so two equal calls are two changes. When the attributes pass
-    2048 bytes, the child cuts `data`, then `target`, and sets
+    14336 bytes (the bound of the app, TASK-253), the child cuts `data`, then `target`, and sets
     `truncated: true`.
 - The child also writes each call to
   `/var/lib/hagent-runner/<repo>/service_calls.jsonl`, in full. A call with

@@ -35,7 +35,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from pydantic import Field, JsonValue, StringConstraints
+from pydantic import Field, StringConstraints
 
 from hagent_app.outputs.spec import (
     ATTRIBUTE_NAME_PATTERN,
@@ -62,7 +62,9 @@ from hagent_app.tools.stores import OutputAccess
 MAX_VALUES = 50
 Value = bool | int | float | Annotated[str, StringConstraints(max_length=1000)] | None
 AttributeName = Annotated[str, StringConstraints(pattern=ATTRIBUTE_NAME_PATTERN)]
-Attributes = dict[AttributeName, JsonValue]
+# Any: ``check_attributes`` checks each JSON value. A recursive JSON schema
+# can fail at a provider.
+Attributes = dict[AttributeName, Any]
 
 
 class OutputSetArgs(Args):
@@ -155,7 +157,7 @@ class OutputSet(Tool):
         "characters. null sets the state unknown. Optional attributes maps "
         "an output key of values to an object of state attributes (names "
         "a-z, 0-9 and _; each value any JSON value, lists and objects too; "
-        "at most 15360 bytes as JSON); HA shows them on the entity. They "
+        "at most 14336 bytes as JSON); HA shows them on the entity. They "
         "are part of the value: a write without them clears them. Send the same value "
         "and attributes again to confirm it; a "
         "confirmation does not count against the limit of changed values "

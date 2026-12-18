@@ -61,9 +61,10 @@ NO_EQUIVALENT = "no_machine_equivalent"
 TOOL_REMOVED = "tool_removed"
 DEFAULT_TESTING_OUTPUT = "service_calls"
 # The limits of an output value (design section 11): a text state has at
-# most 255 characters; at most 16 attributes of at most 2048 bytes as JSON.
+# most 255 characters; the attributes have at most 14336 bytes as JSON (the
+# HA bound less the room for the attributes of HA, TASK-253).
 MAX_STATE_CHARS = 255
-MAX_ATTRIBUTE_BYTES = 2048
+MAX_ATTRIBUTE_BYTES = 14336
 STATE_TIMES = ("last_changed", "last_updated", "last_reported")
 # The target keys of a service call. The REST body holds them beside the
 # service data.

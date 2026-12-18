@@ -24,7 +24,7 @@ def set(
     with a unit, state_class or numeric device_class a number, and another sensor a text
     of at most 255 characters. null sets the state unknown. Optional attributes maps an
     output key of values to an object of state attributes (names a-z, 0-9 and _; each
-    value any JSON value, lists and objects too; at most 15360 bytes as JSON); HA shows
+    value any JSON value, lists and objects too; at most 14336 bytes as JSON); HA shows
     them on the entity. They are part of the value: a write without them clears them.
     Send the same value and attributes again to confirm it; a confirmation does not
     count against the limit of changed values in 60 s (guardrails.max_output_changes,

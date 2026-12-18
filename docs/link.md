@@ -427,7 +427,7 @@ shows the attributes as its state attributes. Since revision 17
 boolean, `null`, a list or an object.
 
 - The app checks each write (`docs/api.md`, "Output attributes"): names
-  `[a-z][a-z0-9_]*`, JSON values, and at most 15360 bytes as JSON. It
+  `[a-z][a-z0-9_]*`, JSON values, and at most 14336 bytes as JSON. It
   refuses the names that HA sets itself, for example `friendly_name`,
   `unit_of_measurement`, `device_class`, `state_class`, `options` and
   `icon`.

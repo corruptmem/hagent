@@ -282,7 +282,9 @@ def output_attributes(output: Mapping[str, Any] | None) -> dict[str, Any] | None
         if not isinstance(name, str) or name in RESERVED_ATTRIBUTES:
             continue
         try:
-            json_bytes(value)
+            # An HA message holds an attribute value 6 levels deep, and
+            # orjson stops at 255 levels.
+            json_bytes([[[[[[value]]]]]])
         except TypeError:
             continue
         attributes[name] = value
