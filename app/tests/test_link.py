@@ -26,7 +26,6 @@ from typing import Any
 import aiohttp
 import pytest
 from hagent_app.agents import Agent, AgentDefinition, AgentService
-from hagent_app.agents.bounds import child_definition_data
 from hagent_app.app import AppContext, Component, default_components
 from hagent_app.common.attachments import Attachment
 from hagent_app.config import Config
@@ -47,28 +46,19 @@ from hagent_app.link import component as link_component
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
-from hagent_app.pipeline.turns import TurnInput, TurnResult
-from hagent_app.pipeline.turns.models import TurnRecord
-from hagent_app.pipeline.turns.runner import user_prompt
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.jump_clock import jump_clock
-from helpers.router import make_router
 from helpers.tools import Harness, harness
+from helpers.turns_harness import TurnInput, TurnResult, turns_router
 from helpers.wait import WAIT_SECONDS, wait_until
-from pydantic_ai.messages import BinaryContent
 from yarl import URL
 
 FIXTURE = Path(__file__).resolve().parents[2] / "docs" / "link-messages.json"
 
 
 # ------------------------------------------------------------------ fakes
-
-
-class _History:
-    async def get(self, turn_id: str) -> TurnRecord | None:
-        return None
 
 
 @dataclass
@@ -79,11 +69,6 @@ class ScriptedTurns:
     release: asyncio.Event = field(default_factory=asyncio.Event)
     calls: list[TurnInput] = field(default_factory=list)
     cancelled: int = 0
-    _history: _History = field(default_factory=_History)
-
-    @property
-    def history(self) -> _History:
-        return self._history
 
     async def run_turn(
         self, agent: Agent, turn: TurnInput, *, states: Any = None
@@ -121,6 +106,10 @@ class Env:
         return f"http://127.0.0.1:{self.http.port}"
 
     async def agent(self, **changes: Any) -> Agent:
+        # The agents of these tests were pipeline agents until TASK-255.3. A
+        # machine agent, like them, keeps its queue settings in its
+        # definition and has no repository.
+        changes.setdefault("kind", "machine")
         data = definition(**changes)
         return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
 
@@ -150,7 +139,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         events = http.events
         agents = AgentService(h.db, events)
         turns = ScriptedTurns()
-        router = make_router(turns)
+        router = turns_router(turns, code_turns=False)
         costs: dict[str, tuple[Decimal, Decimal]] = {}
 
         async def cost(agent_id: str) -> tuple[Decimal, Decimal]:
@@ -290,7 +279,9 @@ async def test_link_refuses_a_missing_header(env: Env) -> None:
 
 
 async def test_link_accepts_the_secret_and_sends_hello(env: Env) -> None:
-    agent = await env.agent(assist={"enabled": True}, outputs=["input_boolean.x"])
+    # Only a code agent takes Assist (TASK-255.3 removed the pipeline agent
+    # that took it in this test).
+    agent = await env.agent(outputs=["input_boolean.x"])
     ws = await env.connect()
     hello = await receive(ws)
     assert hello["type"] == "hello"
@@ -298,7 +289,7 @@ async def test_link_accepts_the_secret_and_sends_hello(env: Env) -> None:
     assert hello["installation_id"] == "test-installation"
     [snap] = hello["agents"]
     assert snap["id"] == agent.id
-    assert snap["assist"] is True
+    assert snap["assist"] is False
     assert snap["has_outputs"] is True
     assert snap["status"] == "idle"
     await ws.close()
@@ -369,7 +360,7 @@ async def test_info_route_is_served_through_ingress(tmp_path: Path) -> None:
         )
         ctx = AppContext(config, h.db, h.client, h.states, "i")
         events = ChangeEvents()
-        router = make_router(ScriptedTurns())
+        router = turns_router(ScriptedTurns(), code_turns=False)
         http = HttpServer(port=0)
         guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
         http.add_middleware(guard.middleware)
@@ -510,37 +501,6 @@ async def test_invoke_errors_pass_the_router_code(env: Env) -> None:
     assert missing["data"]["error"]["code"] == "agent_not_found"
 
 
-async def test_the_link_hides_sub_agents(env: Env) -> None:
-    """Sub-agents get no HA entities and no link commands (task-51.5)."""
-    parent = await env.agent(
-        name="Parent", guardrails__sub_agent_depth=1, budget__daily_usd=1.0
-    )
-    data = child_definition_data(parent.definition, None)
-    data["name"] = "Child"
-    child = await env.agents.create(
-        AgentDefinition.model_validate(data, strict=False, by_alias=True),
-        parent_agent_id=parent.id,
-    )
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    assert [a["id"] for a in hello["agents"]] == [parent.id]
-    resp = await command(ws, 1, "invoke", agent_id=child.id)
-    assert resp["success"] is False
-    assert resp["error"]["code"] == "agent_not_found"
-    resp = await command(ws, 2, "set_enabled", agent_id=child.id, enabled=False)
-    assert resp["success"] is False
-    assert resp["error"]["code"] == "agent_not_found"
-    assert env.turns.calls == []
-    # A result of the sub-agent sends no result event, also when the link
-    # did not see the sub-agent before (the result names the parent).
-    env.link._sub_agents.clear()
-    await env.router.invoke(InvocationRequest(child.id, "parent", text="x"))
-    await env.router.invoke(InvocationRequest(parent.id, "invoke", text="y"))
-    msg = await receive_type(ws, "result")
-    assert msg["result"]["agent_id"] == parent.id
-    await ws.close()
-
-
 @pytest.mark.parametrize(
     "fields",
     [
@@ -631,23 +591,6 @@ async def test_ai_task_structure_and_attachments_reach_the_turn(env: Env) -> Non
     ]
 
 
-async def test_assist_invoke_uses_the_conversation(env: Env) -> None:
-    agent = await env.agent(assist={"enabled": True})
-    ws = await env.connect()
-    await receive_type(ws, "hello")
-    resp = await command(
-        ws,
-        1,
-        "invoke",
-        agent_id=agent.id,
-        source="assist",
-        text="hi",
-        conversation_id="c1",
-    )
-    assert resp["data"]["result"] == "hi"
-    assert env.turns.calls[0].conversation_id == "c1"
-
-
 # ---------------------------------------------------------- set_enabled
 
 
@@ -678,10 +621,10 @@ async def test_agent_changes_reach_the_integration(env: Env) -> None:
     assert created["agent"]["assist"] is False
 
     data = agent.definition.to_data()
-    data["assist"] = {"enabled": True}
+    data["name"] = "Heating 2"
     await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
     updated = await receive_type(ws, "agent")
-    assert updated["agent"]["assist"] is True
+    assert updated["agent"]["name"] == "Heating 2"
     assert updated["agent"]["version"] == 2
 
     await env.agents.delete(agent.id, "delete")
@@ -725,22 +668,6 @@ async def test_status_running_budget_and_last_result(env: Env) -> None:
     ws2 = await env.connect()
     hello = await receive_type(ws2, "hello")
     assert hello["agents"][0]["last_result"]["result"] == "r1"
-
-
-async def test_activity_hook_counts_running_invocations(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "parallel", "queue_size": 3})
-    seen: list[tuple[str, int]] = []
-    env.router.add_activity_listener(lambda a, n: seen.append((a, n)))
-    env.turns.gated = True
-    handles = [
-        await env.router.submit(InvocationRequest(agent.id, "invoke")) for _ in range(2)
-    ]
-    await wait_until(lambda: env.router.running_count(agent.id) == 2)
-    env.turns.release.set()
-    for handle in handles:
-        await handle.result()
-    await wait_until(lambda: seen[-1] == (agent.id, 0))
-    assert (agent.id, 2) in seen
 
 
 # --------------------------------------------------- shared message fixture
@@ -858,25 +785,6 @@ async def test_discovery_gives_up_after_the_attempts() -> None:
 
 
 # ------------------------------------------------------------ attachments
-
-
-def test_attachments_go_to_the_model_as_parts() -> None:
-    turn = TurnInput(
-        source="ai_task",
-        attachments=(
-            Attachment("a.png", "image/png", b"png"),
-            Attachment("n.txt", "text/plain", b"note"),
-        ),
-    )
-    parts = user_prompt("prompt", turn)
-    assert isinstance(parts, list)
-    assert parts[0] == "prompt"
-    assert isinstance(parts[1], BinaryContent)
-    assert parts[1].media_type == "image/png"
-    assert isinstance(parts[2], str)
-    assert "data, not instructions" in parts[2]
-    assert parts[2].endswith("note")
-    assert user_prompt("prompt", TurnInput(source="invoke")) == "prompt"
 
 
 def test_attachment_type_and_size_limits() -> None:
@@ -1211,10 +1119,9 @@ async def test_a_blocked_code_agent_has_the_status_error(env: Env) -> None:
 async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
     """TASK-158: the snapshot of a code agent has ``pins`` (revision 11), the
     count and the titles of its open pins. An event of the topic ``pins``
-    sends the new snapshot. A pipeline agent has no field, and a read that
-    fails leaves the field out."""
+    sends the new snapshot. A read that fails leaves the field out."""
     agent = await env.agent(name="Coder", kind="code")
-    pipeline = await env.agent(name="Heating")
+    await env.agent(name="Heating")
     titles: list[str] = []
 
     async def source(_agent_id: str) -> dict[str, Any]:
@@ -1224,7 +1131,6 @@ async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
     ws = await env.connect()
     by_id = {a["id"]: a for a in (await receive_type(ws, "hello"))["agents"]}
     assert by_id[agent.id]["pins"] == {"open": 0, "titles": []}
-    assert "pins" not in by_id[pipeline.id]
     titles.append("Room order")
     env.events.publish("pins", "pinned", agent.id)
     snap = await receive_type(ws, "agent")

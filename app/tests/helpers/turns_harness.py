@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from hagent_app.agents import Agent
+from hagent_app.code.harness import CodeHarness
+from hagent_app.common.attachments import Attachment
 from hagent_app.common.reviews import FollowUp
 from hagent_app.harness.descriptor import DESCRIPTORS, HarnessDescriptor
 from hagent_app.harness.interface import BaseHarness, HarnessRun
@@ -45,6 +47,8 @@ class TurnInput:
     conversation_id: str | None = None
     inputs: Mapping[str, Any] = field(default_factory=dict)
     dry_run: bool = False
+    result_schema: Mapping[str, Any] | None = None
+    attachments: tuple[Attachment, ...] = ()
 
 
 @dataclass
@@ -91,6 +95,8 @@ class TurnsHarness(BaseHarness):
                     conversation_id=request.conversation_id,
                     inputs=inputs,
                     dry_run=run.dry_run,
+                    result_schema=request.result_schema,
+                    attachments=request.attachments,
                 ),
                 states=run.states,
             )
@@ -109,11 +115,17 @@ class TurnsHarness(BaseHarness):
         return await run.fallback(reason, error=turn.error, turn_id=turn.turn_id)  # type: ignore[arg-type]
 
 
-def turns_router(turns: Turns, *, tools: Any = None) -> RouterComponent:
-    """A router whose machine and code agents run the fake ``turns``. Only
-    the code kind takes Assist; only the machine kind keeps the queue
-    settings in its definition."""
+def turns_router(
+    turns: Turns, *, tools: Any = None, code_turns: bool = True
+) -> RouterComponent:
+    """A router whose machine agents run the fake ``turns``. Only the code
+    kind takes Assist; only the machine kind keeps the queue settings in its
+    definition. With ``code_turns``, code agents run the fake turns too;
+    else they run the code harness (``router.code``), as in the app."""
     router = RouterComponent(tools=tools)
     router.harnesses.bind(TurnsHarness(turns))
-    router.harnesses.bind(TurnsHarness(turns, DESCRIPTORS.get("code")))
+    if code_turns:
+        router.harnesses.bind(TurnsHarness(turns, DESCRIPTORS.get("code")))
+    else:
+        router.harnesses.bind(CodeHarness(lambda: router.code))
     return router
