@@ -2166,6 +2166,18 @@ async def test_radio_records_reach_the_sink(env: Env, tmp_path: Path) -> None:
         resp = await command(ws, 3, "radio_records", source="zigbee", scanners=[])
         assert resp["success"] is False
         assert resp["error"]["code"] == "invalid_message"
+
+        # The link goes down after records came: the store opens a gap row
+        # (TASK-254.2 fix round, I-4).
+        await ws.close()
+        down: list[dict[str, Any]] = []
+        for _ in range(100):
+            down = [g for g in await store.gaps() if g["reason"] == "link_down"]
+            if down:
+                break
+            await asyncio.sleep(0.02)
+        assert len(down) == 1
+        assert down[0]["to"] is None
     finally:
         await store.stop()
 

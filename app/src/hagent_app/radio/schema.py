@@ -30,6 +30,12 @@ Layout choices (TASK-254.2):
   retention. The writer writes the minute rows once each minute.
 - **Session**: one run of the store, from its start to its stop. The time
   between two sessions is a gap: the store got no records then.
+- **Gap row**: a time inside a session when the store lost records: the
+  link was down (``link_down``), the write buffer was full (``dropped``)
+  or a write failed (``write_failed``). A gap row with no end is open.
+- The device and payload IDs use ``AUTOINCREMENT``: SQLite never gives
+  the ID of a deleted row again, so a stale ID can never point to a new
+  device or payload.
 """
 
 from __future__ import annotations
@@ -60,7 +66,7 @@ CREATE TABLE scanners (
     last_seen REAL NOT NULL
 );
 CREATE TABLE devices (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     address TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL,
     first_seen REAL NOT NULL,
@@ -81,7 +87,7 @@ CREATE TABLE pairs (
     PRIMARY KEY (device, scanner)
 ) WITHOUT ROWID;
 CREATE TABLE payloads (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     hash INTEGER NOT NULL UNIQUE,
     last_used REAL NOT NULL,
     data TEXT NOT NULL
@@ -116,6 +122,12 @@ CREATE TABLE sessions (
     started_at REAL NOT NULL,
     last_write_at REAL,
     stopped_at REAL
+);
+CREATE TABLE gaps (
+    id INTEGER PRIMARY KEY,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    reason TEXT NOT NULL
 );
 """
 

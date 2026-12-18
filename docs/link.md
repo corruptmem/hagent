@@ -756,7 +756,9 @@ The app keeps the records in the radio store (TASK-254.2, design section
 a separate SQLite file, with a disk cap and a memory cap. The handler of
 `radio_records` only appends the message to a bounded buffer of the store
 and answers `{}`. When the buffer is full, the store drops the records and
-counts them. `GET api/diagnostics` shows the settings and the counts
+counts them. When the last link connection closes after records came, the
+store opens a gap row (`link_down`). The next records close it. So a read
+shows the time without data. `GET api/diagnostics` shows the settings and the counts
 (`docs/api.md`). The `radio` options of the app also hold the store
 settings; the app does not send them to the integration. The option
 `max_pairs` of TASK-254.1 is not used any more. The app still accepts it.

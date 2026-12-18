@@ -112,14 +112,18 @@ class RadioBatch:
 
 
 class RadioSink(Protocol):
-    """Receives the radio records. The link calls ``add`` on the event
-    loop, so ``add`` must return at once."""
+    """Receives the radio records. The link calls ``add`` and
+    ``link_state`` on the event loop, so each must return at once."""
 
     def add(self, batch: RadioBatch) -> None:
         """Take the records of one message."""
 
     def stats(self) -> dict[str, Any]:
         """The counts for the diagnostics."""
+
+    def link_state(self, up: bool) -> None:
+        """The link to HA went up (the first connection) or down (the last
+        connection closed). The store marks a gap while it is down."""
 
 
 def _text(value: Any) -> str | None:

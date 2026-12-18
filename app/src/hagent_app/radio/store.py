@@ -33,21 +33,38 @@ Derived events (``RadioEvent``):
 - ``device_new``: the store hears an address that is not present. ``first``
   is true when the store has no earlier record of it.
 - ``device_gone``: a present address had no record for
-  ``gone_after_seconds``, or the present set reached its cap.
+  ``gone_after_seconds`` (reason ``silent``), the present set reached its
+  cap (``cap``), or the address was present at the last stop and the
+  store started again after ``gone_after_seconds`` (``restart``).
+  ``last_seen`` is the time of its last record.
 - ``identity_seen``: the first present address of a resolved identity.
 - ``identity_gone``: the last present address of an identity goes.
 
+The ``restart`` events go to each event listener that subscribes in the
+first ``STARTUP_EVENTS_SECONDS`` after the open. ``present()`` gives the
+present devices and identities at any time: a listener reads it when it
+subscribes.
+
+Gaps: the time between two sessions is a gap. Inside a session, the store
+writes a gap row when the link is down (``link_state``), when the write
+buffer drops records, and when a write fails (``schema`` "Gap row").
+
 Caps:
 
-- Disk: the used size of the file (its pages less the free pages) plus the
-  WAL file. Over ``disk_cap_mb``, the store deletes the oldest raw records
-  down to a raw floor of 1 minute, then the oldest minute rows, the
-  devices and the payloads. It logs each step. A file does not get smaller
-  when rows go: the store gives free pages back to the disk in small steps
-  (incremental vacuum).
+- Disk: the used size of the file (its pages less the free pages). The
+  WAL file is not part of it: ``journal_size_limit`` bounds it. Over
+  ``disk_cap_mb``, each step deletes from the kind with the older data:
+  the oldest minute rows while they are older than the oldest raw record,
+  else the oldest raw records. So a cap that is too small for the raw
+  window deletes the long-window minute rows first. No step deletes the
+  data of the last ``RAW_FLOOR_SECONDS``. The devices and the payloads go
+  when no kept data is older than them. The store logs the deletes once a
+  minute. A file does not get smaller when rows go: the store gives free
+  pages back to the disk in small steps (incremental vacuum).
 - Memory: ``memory_cap_mb`` sizes the SQLite page caches, the write
   buffer and the caches of the writer (``Budget``). Each has a fixed
-  bound, so memory stays flat when the data grows.
+  bound, so memory stays flat when the data grows. The results of the
+  reads are not part of it: ``reader.MAX_ROWS`` bounds one result.
 """
 
 from __future__ import annotations
@@ -79,15 +96,23 @@ _LOG = logging.getLogger(__name__)
 STORE_DIR = "radio"
 STORE_FILE = "radio.sqlite"
 MIB = 1024 * 1024
-# Over the disk cap, the raw records go first, down to this window. Then
-# the minute rows go, but never those of this window.
+# Over the disk cap, no delete touches the data of this last window.
 RAW_FLOOR_SECONDS = 60.0
 # The writer writes the minute rows, the pairs and the device times from
 # memory this often. Each write touches one page for each active device,
 # so a write each second wrote about 3 MB a second at the live rate.
 AGGREGATE_SECONDS = 60.0
-# A raw record can reach the store this much after an older one.
-RAW_LATE_SECONDS = 600.0
+# A raw record can reach the store this much after its advert time (one
+# constant for the store and the reader).
+RAW_LATE_SECONDS = queries.RAW_LATE_SECONDS
+# The writer writes a mark at most this often. The reads by time need only
+# coarse marks, and each mark is one more page write.
+MARK_SECONDS = 5.0
+# The restart events go to the event listeners that subscribe this soon
+# after the open.
+STARTUP_EVENTS_SECONDS = 60.0
+# The most gap rows that wait for their write; more merge into the last.
+PENDING_GAPS = 100
 # The writer refreshes the last use of a cached payload this often. The
 # payload retention keeps a margin of one hour over it.
 PAYLOAD_TOUCH_SECONDS = 600.0
@@ -101,6 +126,9 @@ ROW_CHUNK = 2000
 RECORD_BYTES = 1500
 CACHE_ENTRY_BYTES = 200
 LOG_EVERY_SECONDS = 60.0
+# The stop of the app waits 5 s for each component (COMPONENT_STOP_SECONDS).
+STOP_JOIN_SECONDS = 3.5
+READ_STOP_SECONDS = 1.0
 
 EventKind = Literal["device_new", "device_gone", "identity_seen", "identity_gone"]
 
@@ -150,6 +178,9 @@ class RadioEvent:
     identity_name: str | None = None
     first: bool = False
     reason: str | None = None
+    # The time of the last record of the address (``device_gone`` and
+    # ``identity_gone``); ``at`` is the time of the sweep.
+    last_seen: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -157,7 +188,10 @@ class RadioEvent:
 
 @dataclass(frozen=True, slots=True)
 class StoredBatch:
-    """The records of one write, with their seq, in seq order."""
+    """The records of one write, with their seq, in seq order.
+
+    Each listener gets the same record dicts: a listener must not change
+    them."""
 
     written_at: float
     records: Sequence[tuple[int, Scanner, dict[str, Any]]]
@@ -215,6 +249,24 @@ def _payload_hash(text: str) -> int:
     return int.from_bytes(digest, "big", signed=True)
 
 
+def _payload_seen(data: str) -> _Seen | None:
+    """The name, the manufacturer IDs and the identity of a stored
+    payload."""
+    try:
+        value = json.loads(data)
+    except ValueError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    seen = _Seen("", 0.0, 0.0)
+    name = value.get("name")
+    if isinstance(name, str) and name:
+        seen.name = name
+    seen.manufacturers = _manufacturers(value)
+    seen.identity = _identity_of(value)
+    return seen
+
+
 def _manufacturers(record: dict[str, Any]) -> str:
     data = record.get("manufacturer_data")
     if not isinstance(data, dict) or not data:
@@ -270,15 +322,21 @@ def _seen_by_address(
 
 @dataclass(slots=True)
 class _Present:
+    # The time of the last write with a record of the device: the sweep
+    # order. ``last_seen`` is the time of its last record.
     last_at: float
     identity_id: str | None
     identity_name: str | None
     address: str
+    last_seen: float
 
 
 class Presence:
     """The present devices and identities, with a cap, for the derived
-    events. The order is the order of the last record (the oldest first)."""
+    events. The order is the order of the last write (the oldest first).
+
+    The writer thread changes it under ``lock``; ``snapshot`` reads a copy
+    under the same lock from another thread."""
 
     def __init__(self, cap: int, gone_after: float) -> None:
         self.cap = cap
@@ -286,18 +344,55 @@ class Presence:
         self.devices: OrderedDict[int, _Present] = OrderedDict()
         self.identities: dict[str, int] = {}
         self.evicted = 0
+        self.lock = threading.Lock()
 
     def seed(
         self, rows: Sequence[tuple[int, str, str | None, str | None, float]]
     ) -> None:
-        """Load the devices of the last ``gone_after`` at the start, so that
-        a short restart does not report each device as new."""
+        """Load devices at the start, the oldest first, so that a short
+        restart does not report each device as new."""
         for device_id, address, identity_id, identity_name, last_at in rows:
             self.devices[device_id] = _Present(
-                last_at, identity_id, identity_name, address
+                last_at, identity_id, identity_name, address, last_at
             )
             if identity_id is not None:
                 self.identities[identity_id] = self.identities.get(identity_id, 0) + 1
+
+    def snapshot(self) -> dict[str, list[dict[str, Any]]]:
+        """The present devices (the last heard first) and identities."""
+        with self.lock:
+            entries = list(self.devices.values())
+        identities: dict[str, dict[str, Any]] = {}
+        for entry in entries:
+            if entry.identity_id is None:
+                continue
+            item = identities.get(entry.identity_id)
+            if item is None:
+                identities[entry.identity_id] = {
+                    "id": entry.identity_id,
+                    "name": entry.identity_name,
+                    "devices": 1,
+                    "last_seen": entry.last_seen,
+                }
+            else:
+                item["devices"] += 1
+                item["last_seen"] = max(item["last_seen"], entry.last_seen)
+        devices = [
+            {
+                "address": entry.address,
+                "identity": None
+                if entry.identity_id is None
+                else {"id": entry.identity_id, "name": entry.identity_name},
+                "last_seen": entry.last_seen,
+            }
+            for entry in reversed(entries)
+        ]
+        return {
+            "devices": devices,
+            "identities": sorted(
+                identities.values(), key=lambda item: -item["last_seen"]
+            ),
+        }
 
     def heard(  # noqa: PLR0913
         self,
@@ -306,6 +401,7 @@ class Presence:
         identity: dict[str, Any] | None,
         now: float,
         *,
+        seen_at: float,
         first: bool,
         events: list[RadioEvent],
     ) -> None:
@@ -313,7 +409,7 @@ class Presence:
         identity_id = identity["id"] if identity else None
         identity_name = identity["name"] if identity else None
         if entry is None:
-            entry = _Present(now, None, None, address)
+            entry = _Present(now, None, None, address, seen_at)
             self.devices[device_id] = entry
             events.append(
                 RadioEvent(
@@ -331,6 +427,7 @@ class Presence:
                 self._gone(old_id, old, now, "cap", events)
         else:
             entry.last_at = now
+            entry.last_seen = max(entry.last_seen, seen_at)
             self.devices.move_to_end(device_id)
         if identity_id is not None and entry.identity_id is None:
             entry.identity_id = identity_id
@@ -348,19 +445,16 @@ class Presence:
                     )
                 )
 
-    def sweep(self, now: float, events: list[RadioEvent]) -> None:
+    def sweep(
+        self, now: float, events: list[RadioEvent], reason: str = "silent"
+    ) -> None:
         limit = now - self.gone_after
         while self.devices:
             device_id, entry = next(iter(self.devices.items()))
             if entry.last_at >= limit:
                 break
             self.devices.popitem(last=False)
-            self._gone(device_id, entry, now, "silent", events)
-
-    def forget(self, device_id: int) -> None:
-        entry = self.devices.pop(device_id, None)
-        if entry is not None and entry.identity_id is not None:
-            self._drop_identity(entry.identity_id)
+            self._gone(device_id, entry, now, reason, events)
 
     def _drop_identity(self, identity_id: str) -> int:
         count = self.identities.get(identity_id, 0) - 1
@@ -387,6 +481,7 @@ class Presence:
                 identity_id=entry.identity_id,
                 identity_name=entry.identity_name,
                 reason=reason,
+                last_seen=entry.last_seen,
             )
         )
         if (
@@ -401,6 +496,7 @@ class Presence:
                     identity_id=entry.identity_id,
                     identity_name=entry.identity_name,
                     reason=reason,
+                    last_seen=entry.last_seen,
                 )
             )
 
@@ -469,15 +565,22 @@ class Writer:
         self.addresses: OrderedDict[str, int] = OrderedDict()
         self.payloads: OrderedDict[int, list[Any]] = OrderedDict()
         self.presence = Presence(budget.present_cap, config.gone_after_seconds)
-        self.next_seq = self._meta_int("next_seq", 1)
+        self.next_seq = self._next_seq()
         # The aggregates that wait for their write (``write_aggregates``).
         self.pending_minutes: dict[tuple[int, int, int], list[Any]] = {}
         self.pending_pairs: dict[tuple[int, int], tuple[float, int]] = {}
         self.pending_devices: dict[int, _Seen] = {}
+        # The gap notes that wait for their write (``note_gap``), and the
+        # open gap rows by reason.
+        self.pending_gaps: list[tuple[str, str, float, float | None]] = []
+        self.open_gaps: dict[str, int] = {}
         self._last_cap_log = 0.0
         self._cap_logged: dict[str, int] = {}
         self._stats_at = 0.0
+        # The first write of a session always writes a mark.
+        self.last_mark_at = float("-inf")
         now = time.time() if now is None else now
+        last_stop = self._end_last_session(now)
         self.session = int(
             self.conn.execute(
                 "INSERT INTO sessions (started_at) VALUES (?) RETURNING id", (now,)
@@ -485,18 +588,72 @@ class Writer:
         )
         self.counts.session_started_at = now
         self.aggregated_at = now
+        self.last_write_at: float | None = None
         self._load_scanners()
         self._recover()
-        if self.pending_minutes:
+        if self.pending_minutes or self.pending_devices:
             self.write_aggregates(now)
-        self.presence.seed(
-            self.conn.execute(
-                "SELECT id, address, identity_id, identity_name, last_seen FROM devices"
-                " WHERE last_seen >= ? ORDER BY last_seen LIMIT ?",
-                (now - config.gone_after_seconds, budget.present_cap),
-            ).fetchall()
-        )
+        # The devices that were present at the last stop. Those still inside
+        # ``gone_after_seconds`` stay present; the others are gone now
+        # (reason ``restart``). The query takes the newest; the present set
+        # wants the oldest first.
+        rows = self.conn.execute(
+            "SELECT id, address, identity_id, identity_name, last_seen FROM devices"
+            " WHERE last_seen >= ? ORDER BY last_seen DESC LIMIT ?",
+            (
+                min(now, last_stop if last_stop is not None else now)
+                - config.gone_after_seconds,
+                budget.present_cap,
+            ),
+        ).fetchall()
+        self.startup_events: list[RadioEvent] = []
+        with self.presence.lock:
+            self.presence.seed(rows[::-1])
+            self.presence.sweep(now, self.startup_events, reason="restart")
         self.refresh_stats(now, force=True)
+
+    def _end_last_session(self, now: float) -> float | None:
+        """Complete the rows of the last session before a new one starts.
+
+        The writer writes ``last_write_at`` only with the aggregates (once a
+        minute). After a crash, the last mark gives a closer time. A gap row
+        that a crash left open ends at the end of that session. Return that
+        end (``None`` for a new file)."""
+        conn = self.conn
+        row = conn.execute(
+            "SELECT id, started_at, last_write_at, stopped_at FROM sessions"
+            " ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        session, started, last_write, stopped = row
+        mark = conn.execute(
+            "SELECT max(at) FROM marks WHERE at >= ?", (started,)
+        ).fetchone()[0]
+        times = [t for t in (last_write, mark) if t is not None]
+        if stopped is None and times and max(times) != last_write:
+            last_write = max(times)
+            conn.execute(
+                "UPDATE sessions SET last_write_at = ? WHERE id = ?",
+                (last_write, session),
+            )
+        end = stopped if stopped is not None else max([started, *times])
+        conn.execute("UPDATE gaps SET ended_at = ? WHERE ended_at IS NULL", (end,))
+        conn.execute(
+            "DELETE FROM gaps WHERE coalesce(ended_at, started_at) < ?",
+            (now - self.long_window,),
+        )
+        return float(end)
+
+    def _next_seq(self) -> int:
+        """The next seq. ``meta.next_seq`` goes to disk only with the
+        aggregates, so the raw table can hold newer records."""
+        top = self.conn.execute("SELECT max(seq) FROM raw").fetchone()[0]
+        return max(
+            self._meta_int("next_seq", 1),
+            self._meta_int("aggregated_seq", 0) + 1,
+            0 if top is None else int(top) + 1,
+        )
 
     # ---------------------------------------------------------------- write
 
@@ -518,6 +675,11 @@ class Writer:
         the device times wait in memory and go to disk once each
         ``AGGREGATE_SECONDS`` (``write_aggregates``)."""
         events: list[RadioEvent] = []
+        if self.pending_gaps:
+            try:
+                self.write_gaps()
+            except sqlite3.Error:
+                _LOG.exception("the radio store could not write its gap rows")
         records = [
             (batch.source, scanner, record)
             for batch in batches
@@ -542,10 +704,18 @@ class Writer:
             conn.execute("ROLLBACK")
             self._reset()
             raise
-        for device_id, address, identity, first in heard:
-            self.presence.heard(
-                device_id, address, identity, now, first=first, events=events
-            )
+        self.last_write_at = now
+        with self.presence.lock:
+            for device_id, address, identity, seen_at, first in heard:
+                self.presence.heard(
+                    device_id,
+                    address,
+                    identity,
+                    now,
+                    seen_at=seen_at,
+                    first=first,
+                    events=events,
+                )
         took = (time.perf_counter() - started) * 1000
         counts = self.counts
         counts.written += len(stored)
@@ -565,14 +735,23 @@ class Writer:
         self.pending_minutes.clear()
         self.pending_pairs.clear()
         self.pending_devices.clear()
-        self.next_seq = self._meta_int("next_seq", 1)
+        self.open_gaps.clear()
+        self.open_gaps.update(
+            (reason, gap_id)
+            for gap_id, reason in self.conn.execute(
+                "SELECT id, reason FROM gaps WHERE ended_at IS NULL"
+            )
+        )
+        self.next_seq = self._next_seq()
+        # The mark of the failed write is gone: mark the next write.
+        self.last_mark_at = float("-inf")
         self._recover()
 
     def _write(
         self, records: list[tuple[str, Scanner, dict[str, Any]]], now: float
     ) -> tuple[
         list[tuple[int, Scanner, dict[str, Any]]],
-        list[tuple[int, str, dict[str, Any] | None, bool]],
+        list[tuple[int, str, dict[str, Any] | None, float, bool]],
     ]:
         conn = self.conn
         scanner_rows: dict[str, int] = {}
@@ -601,13 +780,15 @@ class Writer:
         self._aggregate(raw_rows)
         if touched:
             conn.executemany("UPDATE payloads SET last_used = ? WHERE id = ?", touched)
-        conn.execute(
-            "INSERT OR REPLACE INTO marks (at, seq) VALUES (?, ?)", (now, self.next_seq)
-        )
-        self._set_meta("next_seq", seq)
-        conn.execute(
-            "UPDATE sessions SET last_write_at = ? WHERE id = ?", (now, self.session)
-        )
+        # Coarse marks: a mark at most each MARK_SECONDS. ``meta.next_seq``
+        # and ``sessions.last_write_at`` go with the aggregates, not here:
+        # each one is one more page in each commit.
+        if now - self.last_mark_at >= MARK_SECONDS:
+            conn.execute(
+                "INSERT OR REPLACE INTO marks (at, seq) VALUES (?, ?)",
+                (now, self.next_seq),
+            )
+            self.last_mark_at = now
         self.next_seq = seq
         return stored, heard
 
@@ -687,6 +868,12 @@ class Writer:
             updates,
         )
         self._set_meta("aggregated_seq", self.next_seq - 1)
+        self._set_meta("next_seq", self.next_seq)
+        if self.last_write_at is not None:
+            conn.execute(
+                "UPDATE sessions SET last_write_at = ? WHERE id = ?",
+                (self.last_write_at, self.session),
+            )
         self.counts.aggregate_writes += 1
         self.counts.last_aggregate_rows = len(self.pending_minutes)
         self.pending_minutes.clear()
@@ -705,13 +892,29 @@ class Writer:
             (after,),
         ).fetchall()
         self._aggregate(rows)
+        # The name, the manufacturer IDs and the identity of each device
+        # come from the payloads of its records.
+        payloads: dict[int, _Seen] = {}
+        for payload_id in {row[5] for row in rows if row[5] is not None}:
+            found = self.conn.execute(
+                "SELECT data FROM payloads WHERE id = ?", (payload_id,)
+            ).fetchone()
+            known_payload = None if found is None else _payload_seen(found[0])
+            if known_payload is not None:
+                payloads[payload_id] = known_payload
         devices = self.pending_devices
-        for _seq, t, _scanner, device_id, _rssi, _payload in rows:
-            seen = devices.get(device_id)
-            if seen is None:
-                devices[device_id] = _Seen("", t, t)
+        for _seq, t, _scanner, device_id, _rssi, payload_id in rows:
+            seen = _Seen("", t, t)
+            known = payloads.get(payload_id) if payload_id is not None else None
+            if known is not None:
+                seen.name = known.name
+                seen.manufacturers = known.manufacturers
+                seen.identity = known.identity
+            old = devices.get(device_id)
+            if old is None:
+                devices[device_id] = seen
             else:
-                seen.last_t = max(seen.last_t, t)
+                old.merge(seen)
         self.counts.recovered = len(rows)
 
     def _meta_int(self, key: str, default: int) -> int:
@@ -768,11 +971,13 @@ class Writer:
 
     def _devices(
         self, latest: dict[str, _Seen]
-    ) -> tuple[dict[str, int], list[tuple[int, str, dict[str, Any] | None, bool]]]:
+    ) -> tuple[
+        dict[str, int], list[tuple[int, str, dict[str, Any] | None, float, bool]]
+    ]:
         conn = self.conn
         cache = self.addresses
         ids: dict[str, int] = {}
-        heard: list[tuple[int, str, dict[str, Any] | None, bool]] = []
+        heard: list[tuple[int, str, dict[str, Any] | None, float, bool]] = []
         for address, seen in latest.items():
             identity = seen.identity
             identity_id = identity["id"] if identity else None
@@ -816,7 +1021,7 @@ class Writer:
                 else:
                     pending.merge(seen)
             ids[address] = device_id
-            heard.append((device_id, address, identity, first))
+            heard.append((device_id, address, identity, seen.last_t, first))
         return ids, heard
 
     def _payload(
@@ -845,10 +1050,67 @@ class Writer:
             cache.popitem(last=False)
         return payload_id
 
+    # ----------------------------------------------------------------- gaps
+
+    def note_gap(
+        self, op: str, reason: str, start: float, end: float | None = None
+    ) -> None:
+        """Note a gap row for the next write (``write_gaps``).
+
+        - ``open``: a gap starts at ``start`` and has no end yet. The row
+          goes to disk at once, so that a crash keeps it.
+        - ``close``: the open gap of ``reason`` ends at ``start``.
+        - ``span``: a gap from ``start`` to ``end``.
+        """
+        gaps = self.pending_gaps
+        if len(gaps) >= PENDING_GAPS:
+            last = gaps[-1]
+            if op == "span" and last[0] == "span" and last[1] == reason:
+                gaps[-1] = (op, reason, last[2], end)
+            return
+        gaps.append((op, reason, start, end))
+
+    def write_gaps(self) -> None:
+        """Write the pending gap notes in their own transaction. After a
+        failure they stay pending."""
+        conn = self.conn
+        opened = dict(self.open_gaps)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for op, reason, start, end in self.pending_gaps:
+                if op == "open":
+                    if reason not in opened:
+                        opened[reason] = int(
+                            conn.execute(
+                                "INSERT INTO gaps (started_at, reason) VALUES (?, ?)"
+                                " RETURNING id",
+                                (start, reason),
+                            ).fetchone()[0]
+                        )
+                elif op == "close":
+                    gap_id = opened.pop(reason, None)
+                    if gap_id is not None:
+                        conn.execute(
+                            "UPDATE gaps SET ended_at = ? WHERE id = ?", (start, gap_id)
+                        )
+                else:
+                    conn.execute(
+                        "INSERT INTO gaps (started_at, ended_at, reason)"
+                        " VALUES (?, ?, ?)",
+                        (start, end, reason),
+                    )
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        self.pending_gaps.clear()
+        self.open_gaps = opened
+
     def sweep(self, now: float) -> list[RadioEvent]:
         """The ``device_gone`` and ``identity_gone`` events up to now."""
         events: list[RadioEvent] = []
-        self.presence.sweep(now, events)
+        with self.presence.lock:
+            self.presence.sweep(now, events)
         self.counts.present = len(self.presence.devices)
         return events
 
@@ -938,15 +1200,40 @@ class Writer:
         deleted = conn.execute(
             "DELETE FROM raw WHERE seq >= ? AND seq < ?", (oldest, upper)
         ).rowcount
-        conn.execute(
-            "DELETE FROM marks WHERE at IN (SELECT at FROM marks WHERE seq < ?"
-            " ORDER BY at LIMIT ?) AND seq < ?",
-            (upper, ROW_CHUNK, upper),
-        )
+        self._trim_marks(upper)
         self.counts.deleted_raw += deleted
         if over_cap:
             self._cap_log("raw records", deleted, now)
         return deleted > 0
+
+    def _trim_marks(self, upper: int) -> None:
+        """The raw records before the seq ``upper`` are gone: delete the
+        marks of the writes with no record left.
+
+        A mark covers the records from its seq up to the seq of the next
+        mark. The last mark at or before ``upper`` can still cover records
+        (a delete can cut one write): it stays, with its seq moved up to
+        ``upper``, so that a read by time starts at the first record
+        left. With no raw record left, each mark up to ``upper`` goes."""
+        conn = self.conn
+        if conn.execute("SELECT min(seq) FROM raw").fetchone()[0] is None:
+            # No raw record is left: no mark covers anything.
+            conn.execute("DELETE FROM marks WHERE seq <= ?", (upper,))
+            return
+        last = conn.execute(
+            "SELECT at, seq FROM marks WHERE seq <= ? ORDER BY at DESC LIMIT 1",
+            (upper,),
+        ).fetchone()
+        if last is None:
+            return
+        at, seq = last
+        conn.execute(
+            "DELETE FROM marks WHERE at IN"
+            " (SELECT at FROM marks WHERE at < ? ORDER BY at LIMIT ?)",
+            (at, ROW_CHUNK),
+        )
+        if seq < upper:
+            conn.execute("UPDATE marks SET seq = ? WHERE at = ?", (upper, at))
 
     def _oldest_minute(self) -> int | None:
         best: int | None = None
@@ -1003,18 +1290,27 @@ class Writer:
     def _device_step(self, now: float) -> bool:
         conn = self.conn
         keep = self._keep_from(now)
-        rows = conn.execute(
-            "DELETE FROM devices WHERE id IN"
-            " (SELECT id FROM devices WHERE last_seen < ?"
-            " ORDER BY last_seen LIMIT ?) RETURNING id, address",
+        # ``last_seen`` on disk trails by up to one aggregate write. A device
+        # with pending aggregates was heard again: it stays (and so do the
+        # devices of the present set). Its row goes to disk with the next
+        # aggregate write.
+        candidates = conn.execute(
+            "SELECT id, address FROM devices WHERE last_seen < ?"
+            " ORDER BY last_seen LIMIT ?",
             (keep, ROW_CHUNK),
         ).fetchall()
+        present = self.presence.devices
+        rows = [
+            (device_id, address)
+            for device_id, address in candidates
+            if device_id not in self.pending_devices and device_id not in present
+        ]
         if not rows:
             return False
+        conn.executemany("DELETE FROM devices WHERE id = ?", [(r[0],) for r in rows])
         conn.executemany("DELETE FROM pairs WHERE device = ?", [(r[0],) for r in rows])
-        for device_id, address in rows:
+        for _device_id, address in rows:
             self.addresses.pop(address, None)
-            self.presence.forget(device_id)
         self.counts.deleted_devices += len(rows)
         return True
 
@@ -1068,19 +1364,36 @@ class Writer:
             )
 
     def close(self, now: float) -> None:
+        """Stop the session. The stop marker goes first, so that a slow
+        step after it cannot lose it. The checkpoint is passive: it never
+        waits for a reader."""
+        conn = self.conn
+        with contextlib.suppress(sqlite3.Error):
+            conn.execute(
+                "UPDATE sessions SET stopped_at = ?,"
+                " last_write_at = coalesce(?, last_write_at) WHERE id = ?",
+                (now, self.last_write_at, self.session),
+            )
+        with contextlib.suppress(sqlite3.Error):
+            for reason in list(self.open_gaps):
+                self.note_gap("close", reason, now)
+            if self.pending_gaps:
+                self.write_gaps()
         with contextlib.suppress(sqlite3.Error):
             if self.pending_minutes or self.pending_devices:
                 self.write_aggregates(now)
-            self.conn.execute(
-                "UPDATE sessions SET stopped_at = ? WHERE id = ?", (now, self.session)
-            )
-            self.conn.execute(
+        with contextlib.suppress(sqlite3.Error):
+            conn.execute(
                 "DELETE FROM sessions"
                 " WHERE coalesce(stopped_at, last_write_at, started_at) < ?",
                 (now - self.long_window,),
             )
-            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        self.conn.close()
+            conn.execute(
+                "DELETE FROM gaps WHERE coalesce(ended_at, started_at) < ?",
+                (now - self.long_window,),
+            )
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        conn.close()
 
 
 def _when(at: float | None) -> str:
@@ -1113,6 +1426,14 @@ class RadioStore:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._readers: ThreadPoolExecutor | None = None
         self._local = threading.local()
+        # Each reader connection, to close them at the stop.
+        self._reader_conns: list[sqlite3.Connection] = []
+        # Gap notes for the writer (``Writer.note_gap``), under ``_lock``.
+        self._gap_notes: list[tuple[str, str, float, float | None]] = []
+        self._drop_from: float | None = None
+        self._link_down = False
+        self._startup_events: list[RadioEvent] = []
+        self._opened_at = 0.0
         self._batch_listeners: list[BatchListener] = []
         self._event_listeners: list[EventListener] = []
         self._failed_listeners: set[int] = set()
@@ -1162,6 +1483,12 @@ class RadioStore:
         self._readers = ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="radio-read"
         )
+        writer = self._writer
+        self._startup_events = [] if writer is None else list(writer.startup_events)
+        self._opened_at = time.monotonic()
+        if self._startup_events:
+            for listener in list(self._event_listeners):
+                self._loop.call_soon(self._call, listener, self._startup_events)
         _LOG.info(
             "radio store %s open: raw window %s min, long window %s days,"
             " disk cap %d MB,"
@@ -1174,16 +1501,33 @@ class RadioStore:
         )
 
     async def stop(self) -> None:
+        """Stop the reads, then the writer, inside the stop time of the app
+        (``COMPONENT_STOP_SECONDS``). A running read does not hold the
+        writer: its checkpoint is passive."""
+        readers = self._readers
+        self._readers = None
+        if readers is not None:
+            readers.shutdown(wait=False, cancel_futures=True)
         self._stop.set()
         self._wake.set()
         thread = self._thread
         if thread is not None:
-            await asyncio.to_thread(thread.join, 30)
+            await asyncio.to_thread(thread.join, STOP_JOIN_SECONDS)
         self._thread = None
-        readers = self._readers
-        self._readers = None
         if readers is not None:
-            await asyncio.to_thread(readers.shutdown, wait=True)
+            # Close the reader connections when no read runs.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.to_thread(readers.shutdown, wait=True), READ_STOP_SECONDS
+                )
+                self._close_readers()
+
+    def _close_readers(self) -> None:
+        with self._lock:
+            conns, self._reader_conns = self._reader_conns, []
+        for conn in conns:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
 
     # ------------------------------------------------------------- the sink
 
@@ -1195,27 +1539,45 @@ class RadioStore:
         self.received += count
         if not count:
             return
+        now = time.time()
         with self._lock:
+            if self._link_down:
+                self._link_down = False
+                self._gap_notes.append(("close", "link_down", now, None))
             if (
                 self._thread is None
                 or self._buffered + count > self.budget.buffer_records
             ):
                 self.dropped += count
+                if self._drop_from is None:
+                    self._drop_from = now
                 drop = True
             else:
                 self._buffer.append(batch)
                 self._buffered += count
                 drop = False
-        if drop:
-            now = time.time()
-            if now - self._last_drop_log >= LOG_EVERY_SECONDS:
-                self._last_drop_log = now
-                _LOG.warning(
-                    "the radio store buffer is full (%d records): it dropped %d"
-                    " records in all",
-                    self.budget.buffer_records,
-                    self.dropped,
-                )
+        if drop and now - self._last_drop_log >= LOG_EVERY_SECONDS:
+            self._last_drop_log = now
+            _LOG.warning(
+                "the radio store buffer is full (%d records): it dropped %d"
+                " records in all",
+                self.budget.buffer_records,
+                self.dropped,
+            )
+
+    def link_state(self, up: bool) -> None:
+        """The link to HA went up or down (on the event loop).
+
+        When the link goes down after records came in this run, a gap row
+        (``link_down``) opens. The next records close it. With the tap off,
+        no records come, and the call does nothing."""
+        with self._lock:
+            if up or self._link_down or self.received == 0:
+                return
+            self._link_down = True
+            if len(self._gap_notes) < PENDING_GAPS:
+                self._gap_notes.append(("open", "link_down", time.time(), None))
+        self._wake.set()
 
     def stats(self) -> dict[str, Any]:
         """The counts for the diagnostics. No query: the writer updates a
@@ -1250,14 +1612,28 @@ class RadioStore:
 
     def subscribe_events(self, listener: EventListener) -> Callable[[], None]:
         """Call ``listener`` on the loop with the derived events of each
-        write and sweep. It must return at once."""
+        write and sweep. It must return at once.
+
+        A listener that subscribes in the first ``STARTUP_EVENTS_SECONDS``
+        after the open also gets the ``restart`` events of the open. Read
+        ``present()`` for the present devices and identities."""
         self._event_listeners.append(listener)
+        loop = self._loop
+        if (
+            self._startup_events
+            and loop is not None
+            and time.monotonic() - self._opened_at < STARTUP_EVENTS_SECONDS
+        ):
+            loop.call_soon(self._call, listener, self._startup_events)
         return lambda: self._remove(self._event_listeners, listener)
 
     @staticmethod
     def _remove(items: list[Any], listener: Any) -> None:
         with contextlib.suppress(ValueError):
             items.remove(listener)
+
+    def _has_listeners(self) -> bool:
+        return bool(self._batch_listeners or self._event_listeners)
 
     def _deliver(self, stored: StoredBatch | None, events: list[RadioEvent]) -> None:
         if stored is not None:
@@ -1285,6 +1661,8 @@ class RadioStore:
                 self.path, cache_kib=self.budget.reader_cache_kib, read_only=True
             )
             self._local.conn = conn
+            with self._lock:
+                self._reader_conns.append(conn)
         return conn
 
     async def _read[T](self, fn: Callable[..., T], /, **kwargs: Any) -> T:
@@ -1316,17 +1694,37 @@ class RadioStore:
         return await self._read(queries.records_after, **kwargs)
 
     async def gaps(self, **kwargs: Any) -> list[dict[str, Any]]:
-        """The gaps between the runs of the store (``reader.gaps``)."""
+        """The times without data: between the runs of the store, and the
+        gap rows (``reader.gaps``)."""
         return await self._read(queries.gaps, **kwargs)
+
+    async def present(self) -> dict[str, list[dict[str, Any]]]:
+        """The present devices and identities now.
+
+        ``devices``: address, identity (``{id, name}`` or ``None``),
+        last_seen (the time of the last record), the last heard first.
+        ``identities``: id, name, devices (the present addresses),
+        last_seen. No query: a copy of the set of the writer."""
+        writer = self._writer
+        if writer is None or self._readers is None:
+            msg = "the radio store is not open"
+            raise RuntimeError(msg)
+        return writer.presence.snapshot()
 
     # --------------------------------------------------------- writer thread
 
-    def _take(self) -> list[RadioBatch]:
+    def _take(
+        self, now: float
+    ) -> tuple[list[RadioBatch], list[tuple[str, str, float, float | None]]]:
         with self._lock:
             batches = list(self._buffer)
             self._buffer.clear()
             self._buffered = 0
-        return batches
+            notes, self._gap_notes = self._gap_notes, []
+            if self._drop_from is not None:
+                notes.append(("span", "dropped", self._drop_from, now))
+                self._drop_from = None
+        return batches, notes
 
     def _run(self) -> None:
         assert self.path is not None  # noqa: S101 - open() checks it
@@ -1357,12 +1755,22 @@ class RadioStore:
         now = time.time()
         stored: StoredBatch | None = None
         events: list[RadioEvent] = []
-        batches = self._take()
+        batches, notes = self._take(now)
+        for note in notes:
+            writer.note_gap(*note)
         try:
             stored, events = writer.write(batches, now)
         except Exception:
             writer.counts.write_errors += 1
-            self.dropped += sum(len(b.records) for b in batches)
+            with self._lock:
+                self.dropped += sum(len(b.records) for b in batches)
+            if batches:
+                writer.note_gap(
+                    "span",
+                    "write_failed",
+                    writer.last_write_at or writer.counts.session_started_at or now,
+                    now,
+                )
             _LOG.exception("the radio store could not write %d messages", len(batches))
         events += writer.sweep(now)
         if retention:
@@ -1372,7 +1780,7 @@ class RadioStore:
                 _LOG.exception("the radio store retention failed")
         writer.refresh_stats(now)
         self._snapshot = writer.counts.snapshot()
-        if stored is not None or events:
+        if (stored is not None or events) and self._has_listeners():
             loop = self._loop
             if loop is not None:
                 with contextlib.suppress(RuntimeError):

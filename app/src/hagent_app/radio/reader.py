@@ -6,6 +6,10 @@ never waits for a reader: the file uses WAL mode.
 
 Times are Unix seconds. A device is one address: a phone that changes its
 random address shows as several devices with the same resolved identity.
+
+Memory: the store memory cap (``memory_cap_mb``) does not count the results
+of the reads. ``MAX_ROWS`` bounds the rows of one ``history`` call, and
+``MAX_RAW_SECONDS`` bounds the time range of a raw read.
 """
 
 from __future__ import annotations
@@ -30,8 +34,17 @@ Resolution = Literal["raw", "minute"]
 # The raw records of this last time overlay the pairs in ``device``.
 RECENT_SECONDS = 180.0
 # A raw record reaches the store after its advert time; the clocks of HA and
-# the app can also differ. Raw reads by time widen their seq range by this.
-RAW_MARGIN_SECONDS = 120.0
+# the app can also differ. Raw reads by time widen their seq range by this,
+# and the device retention keeps this margin before the oldest raw record.
+# Each second of margin adds about 500 records to the scan of a raw read.
+RAW_LATE_SECONDS = 120.0
+# The default and the most rows of one ``history`` call. One device over
+# 10 days at minute resolution has about 144 000 rows: ask for buckets.
+DEFAULT_ROWS = 10_000
+MAX_ROWS = 50_000
+# The longest time range of a raw history: the raw table has no index by
+# device or scanner, so a raw read scans each record of its range.
+MAX_RAW_SECONDS = 3600.0
 
 
 def _identity(identity_id: Any, identity_name: Any) -> dict[str, Any] | None:
@@ -215,7 +228,7 @@ def device(conn: sqlite3.Connection, address: str) -> dict[str, Any] | None:
     }
     # The pairs and the device time trail by up to one aggregate write: the
     # raw records of the last minutes give the newest values.
-    lo, hi = seq_range(conn, time.time() - RECENT_SECONDS, None)
+    lo, hi = seq_range(conn, time.time() - RECENT_SECONDS, None, margin=0.0)
     payload = None
     recent = conn.execute(
         "SELECT r.t, s.source, s.name, s.area_id, r.rssi, r.payload FROM raw r"
@@ -264,24 +277,29 @@ def device(conn: sqlite3.Connection, address: str) -> dict[str, Any] | None:
 
 
 def seq_range(
-    conn: sqlite3.Connection, since: float | None, until: float | None
+    conn: sqlite3.Connection,
+    since: float | None,
+    until: float | None,
+    *,
+    margin: float = RAW_LATE_SECONDS,
 ) -> tuple[int, int]:
     """The seq range of the raw records that the store wrote from
-    ``RAW_MARGIN_SECONDS`` before ``since`` to that margin after ``until``
-    (``None``: no bound). A record arrives after its advert time, and the
-    clocks of HA and the app can differ: the margin covers both."""
+    ``margin`` before ``since`` to ``margin`` after ``until`` (``None``: no
+    bound). A record arrives after its advert time, and the clocks of HA
+    and the app can differ: the margin covers both. The marks are coarse,
+    so the range can be a few seconds wider."""
     lo = 0
     if since is not None:
         row = conn.execute(
-            "SELECT seq FROM marks WHERE at < ? ORDER BY at DESC LIMIT 1",
-            (since - RAW_MARGIN_SECONDS,),
+            "SELECT seq FROM marks WHERE at <= ? ORDER BY at DESC LIMIT 1",
+            (since - margin,),
         ).fetchone()
         lo = 0 if row is None else int(row[0])
     hi = 2**62
     if until is not None:
         row = conn.execute(
-            "SELECT seq FROM marks WHERE at >= ? ORDER BY at LIMIT 1",
-            (until + RAW_MARGIN_SECONDS,),
+            "SELECT seq FROM marks WHERE at > ? ORDER BY at LIMIT 1",
+            (until + margin,),
         ).fetchone()
         hi = 2**62 if row is None else int(row[0])
     return lo, hi
@@ -304,13 +322,15 @@ def history(  # noqa: PLR0913 - each filter is a keyword
     scanner: str | None = None,
     resolution: Resolution = "minute",
     bucket_minutes: int = 1,
-    limit: int = 100_000,
+    limit: int = DEFAULT_ROWS,
 ) -> dict[str, Any]:
     """The RSSI history of one device, one scanner, or one pair, from
     ``since`` up to and without ``until``, in time order.
 
     - ``resolution="raw"``: each raw record (``time``, ``scanner``,
-      ``address``, ``rssi``). Only the raw window has them.
+      ``address``, ``rssi``). Only the raw window has them. The range can
+      be at most ``MAX_RAW_SECONDS`` (1 hour); a longer range raises
+      ``ValueError``.
     - ``resolution="minute"``: the minute rows (``time`` is the start of the
       bucket; ``rssi_mean``, ``rssi_min``, ``rssi_max``, ``count``).
       ``bucket_minutes`` joins that many minutes into one row for each
@@ -318,11 +338,18 @@ def history(  # noqa: PLR0913 - each filter is a keyword
       so the last minute or two can be missing or partial: the raw records
       have them.
 
-    ``truncated`` is true when ``limit`` cut the rows. ``gaps`` lists the
-    times inside the range when the store did not run.
+    ``limit`` is at most ``MAX_ROWS``. ``truncated`` is true when the limit
+    cut the rows. ``gaps`` lists the times inside the range without data
+    (``gaps``). The result is not part of the store memory cap.
     """
     if device is None and scanner is None:
         msg = "give a device, a scanner or both"
+        raise ValueError(msg)
+    if resolution == "raw" and until - since > MAX_RAW_SECONDS:
+        msg = (
+            f"a raw history covers at most {MAX_RAW_SECONDS / 60:g} minutes;"
+            " use resolution='minute' for a longer range"
+        )
         raise ValueError(msg)
     device_id = None if device is None else _id(conn, "devices", "address", device)
     scanner_id = None if scanner is None else _id(conn, "scanners", "source", scanner)
@@ -331,7 +358,7 @@ def history(  # noqa: PLR0913 - each filter is a keyword
         scanner is not None and scanner_id is None
     ):
         return {"rows": [], "truncated": False, "gaps": gap_list}
-    limit = max(0, int(limit))
+    limit = min(max(0, int(limit)), MAX_ROWS)
     if resolution == "raw":
         rows = _raw_history(conn, device_id, scanner_id, since, until, limit + 1)
     else:
@@ -451,7 +478,12 @@ def records_after(
     limit: int = 1000,
 ) -> dict[str, Any]:
     """The raw records after the seq ``after_seq`` in seq order (the order
-    of the writes), or from the first write at or after ``since``.
+    of the writes), or from the last mark at or before ``since``.
+
+    The writer writes a mark at most every few seconds (``MARK_SECONDS`` of
+    the store), so a read by ``since`` can start with records that the
+    store wrote up to that much before ``since``. A consumer drops them by
+    their seq.
 
     Each record has the fields of the link record (``docs/link.md``) plus
     ``seq`` and ``scanner``. ``last_seq`` is the seq to give as
@@ -465,13 +497,15 @@ def records_after(
             msg = "give after_seq or since"
             raise ValueError(msg)
         mark = conn.execute(
-            "SELECT seq FROM marks WHERE at >= ? ORDER BY at LIMIT 1", (since,)
+            "SELECT seq FROM marks WHERE at <= ? ORDER BY at DESC LIMIT 1", (since,)
         ).fetchone()
+        top = conn.execute("SELECT max(seq) FROM raw").fetchone()[0]
         if mark is None:
-            top = conn.execute(
-                "SELECT value FROM meta WHERE key = 'next_seq'"
-            ).fetchone()
-            after_seq = (int(top[0]) if top else 1) - 1
+            # Before the first mark: from the oldest record.
+            after_seq = 0 if oldest is None else int(oldest) - 1
+        elif top is not None and int(mark[0]) > int(top):
+            # The last mark has no record yet: from the next write.
+            after_seq = int(top)
         else:
             after_seq = int(mark[0]) - 1
     missed = oldest is not None and after_seq + 1 < oldest
@@ -504,11 +538,16 @@ def records_after(
 def gaps(
     conn: sqlite3.Connection, *, since: float | None = None, until: float | None = None
 ) -> list[dict[str, Any]]:
-    """The times between two runs of the store that touch the range.
+    """The times without data that touch the range, the oldest first.
 
-    ``from`` is the last write of the earlier run (its start when it wrote
-    nothing). ``to`` is the start of the next run. ``reason`` is
-    ``stopped`` after a clean stop, else ``unknown`` (a crash or a kill).
+    Between two runs of the store: ``from`` is the last write of the
+    earlier run (its start when it wrote nothing), ``to`` is the start of
+    the next run. ``reason`` is ``stopped`` after a clean stop, else
+    ``unknown`` (a crash or a kill).
+
+    Inside a run (the gap rows): ``reason`` is ``link_down`` (the link to
+    HA was down), ``dropped`` (the write buffer was full) or
+    ``write_failed``. ``to`` is ``None`` while the gap is open.
     """
     rows = conn.execute(
         "SELECT started_at, last_write_at, stopped_at FROM sessions ORDER BY id"
@@ -527,4 +566,20 @@ def gaps(
                 "reason": "stopped" if stopped is not None else "unknown",
             }
         )
+    where: list[str] = []
+    args: list[float] = []
+    if since is not None:
+        where.append("(ended_at IS NULL OR ended_at >= ?)")
+        args.append(since)
+    if until is not None:
+        where.append("started_at < ?")
+        args.append(until)
+    sql = "SELECT started_at, ended_at, reason FROM gaps"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    out.extend(
+        {"from": begin, "to": end, "reason": reason}
+        for begin, end, reason in conn.execute(sql, args)
+    )
+    out.sort(key=lambda gap: gap["from"])
     return out

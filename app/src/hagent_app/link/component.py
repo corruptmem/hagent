@@ -394,6 +394,8 @@ class LinkComponent:
         try:
             conn.send(await self._hello())
             self._connections.add(conn)
+            if len(self._connections) == 1 and self.radio_sink is not None:
+                self.radio_sink.link_state(True)
             _LOG.info("the integration link connected from %s", request.remote)
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
@@ -401,7 +403,11 @@ class LinkComponent:
                 elif msg.type == WSMsgType.ERROR:
                     break
         finally:
+            was_up = conn in self._connections
             self._connections.discard(conn)
+            if was_up and not self._connections and self.radio_sink is not None:
+                # The radio store marks the time without records (TASK-254.2).
+                self.radio_sink.link_state(False)
             for task in list(conn.tasks):
                 task.cancel()
             conn.close()

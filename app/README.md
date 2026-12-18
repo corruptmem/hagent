@@ -1490,13 +1490,16 @@ raise `SCHEMA_VERSION` and add the step to `schema.open_writer`.
 
 Read interface (async, on `RadioStore`): `scanners()`, `devices(...)`,
 `device(address)`, `history(...)`, `records_after(...)`, `gaps(...)`,
-`subscribe(listener)` and `subscribe_events(listener)`. The docstrings of
-`reader.py` give the arguments. The minute rows and the device times trail
+`present()`, `subscribe(listener)` and `subscribe_events(listener)`. The
+docstrings of `reader.py` give the arguments. The link calls
+`link_state(up)` when its first connection opens and when its last
+connection closes. The minute rows and the device times trail
 the raw records by up to one minute (`store.AGGREGATE_SECONDS`).
 
 The load test `tests/test_radio_load.py` runs only with
-`HAGENT_RADIO_LOAD_TEST=1`. It takes about 15 minutes and needs about 4 GB
-of disk.
+`HAGENT_RADIO_LOAD_TEST=1`. It takes about 22 minutes and needs about 4 GB
+of disk. Its part `test_write_rate_at_the_live_rate` measures the disk
+writes in the steady state (a store full to its long window).
 
 ## How to add a migration
 

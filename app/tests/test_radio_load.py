@@ -3,7 +3,7 @@
     HAGENT_RADIO_LOAD_TEST=1 scripts/heavy uv run pytest \\
         app/tests/test_radio_load.py -s
 
-Two parts:
+Three parts:
 
 - ``test_ingest_at_ten_times_the_live_rate``: 5000 records a second (10
   times the rate measured on 2026-12-18) from 33 scanners, through the link
@@ -11,6 +11,9 @@ Two parts:
   disk cap. It checks that the disk cap holds, that the oldest data goes
   first, that the app logs it, and that the memory of the process stays
   flat.
+- ``test_write_rate_at_the_live_rate``: the disk writes (``write_bytes``
+  of the process) at the live rate, from a store already full to its long
+  window, so that the retention deletes old minute rows all the time.
 - ``test_query_times_on_ten_days``: 10 days of synthetic minute rows at
   6000 active pairs (about 86 million rows, about 3.9 GB), then the two
   target queries of AC3.
@@ -18,7 +21,9 @@ Two parts:
 Settings (environment): ``HAGENT_RADIO_LOAD_SECONDS`` (default 300),
 ``HAGENT_RADIO_LOAD_RATE`` (5000), ``HAGENT_RADIO_LOAD_CAP_MB`` (30),
 ``HAGENT_RADIO_LOAD_DAYS`` (10), ``HAGENT_RADIO_LOAD_PAIRS`` (6000),
-``HAGENT_RADIO_LOAD_REPORT`` (a JSON file for the figures).
+``HAGENT_RADIO_LOAD_REPORT`` (a JSON file for the figures). The write-rate
+part: ``HAGENT_RADIO_RATE_SECONDS`` (360), ``HAGENT_RADIO_RATE_RATE`` (500),
+``HAGENT_RADIO_RATE_DAYS`` (1).
 
 The addresses, scanners and areas are made up.
 """
@@ -243,16 +248,25 @@ async def test_ingest_at_ten_times_the_live_rate(
     assert last_max - first_max < 32
 
 
-def _fill(path: Path, days: float, pairs: int, rng: random.Random) -> dict[str, Any]:
+def _fill(
+    path: Path,
+    days: float,
+    pairs: int,
+    rng: random.Random,
+    hearers: dict[int, list[int]] | None = None,
+) -> dict[str, Any]:
     """Write ``days`` of minute rows for ``pairs`` active pairs straight
-    into a new store file, in minute order like the writer."""
+    into a new store file, in minute order like the writer. ``hearers``
+    gives the scanners of each device (default: random)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     conn = open_writer(path, cache_kib=256 * 1024)
     conn.execute("PRAGMA synchronous = OFF")
     now = time.time()
     minutes = int(days * 1440)
     first_minute = int(now // 60) - minutes
-    per_device = max(1, round(pairs / DEVICES))
-    hearers = {d: rng.sample(range(SCANNERS), per_device) for d in range(DEVICES)}
+    if hearers is None:
+        per_device = max(1, round(pairs / DEVICES))
+        hearers = {d: rng.sample(range(SCANNERS), per_device) for d in range(DEVICES)}
     conn.execute("BEGIN")
     for i in range(SCANNERS):
         s = _scanner(i)
@@ -315,6 +329,75 @@ def _fill(path: Path, days: float, pairs: int, rng: random.Random) -> dict[str, 
     }
 
 
+def _write_bytes() -> int:
+    """The bytes that this process caused to be written to storage."""
+    for line in Path("/proc/self/io").read_text().splitlines():
+        if line.startswith("write_bytes:"):
+            return int(line.split()[1])
+    return 0
+
+
+async def test_write_rate_at_the_live_rate(tmp_path: Path) -> None:
+    """The disk writes of the store in the steady state: a store already
+    full to its long window, so that each minute the retention deletes the
+    oldest minute rows while the writer adds new ones.
+
+    To keep the fill cheap, the long window is one day (``_fill`` of one
+    day at the live pair count, about 8.8 million minute rows). The rows of
+    one minute and their delete do not depend on the window length; the
+    B-tree is one level smaller than for 10 days. The raw window is short,
+    so that the raw deletes also reach their steady state."""
+    seconds = int(_env("HAGENT_RADIO_RATE_SECONDS", 360))
+    rate = int(_env("HAGENT_RADIO_RATE_RATE", 500))
+    days = _env("HAGENT_RADIO_RATE_DAYS", 1)
+    warmup = 60
+    fleet = Fleet(random.Random(254))  # noqa: S311 - test data
+    path = tmp_path / "radio" / "radio.sqlite"
+    fill = _fill(path, days, 0, random.Random(2542), hearers=fleet.hearers)  # noqa: S311
+    config = RadioConfig(raw_window_minutes=2, long_window_days=days)
+    store = RadioStore(config, path)
+    await store.open()
+    started = time.monotonic()
+    marks: dict[str, int] = {}
+    try:
+        for tick in range(seconds):
+            due = started + tick
+            await asyncio.sleep(max(0.0, due - time.monotonic()))
+            if tick == warmup:
+                marks["from"] = _write_bytes()
+                marks["deleted_minutes"] = store.stats()["store"]["deleted_minutes"]
+                marks["aggregate_writes"] = store.stats()["store"]["aggregate_writes"]
+            if tick % 60 == 0:
+                fleet.rotation += 1
+            for message in fleet.messages(rate, time.time()):
+                store.add(parse_batch(message))
+        marks["to"] = _write_bytes()
+        stats = store.stats()
+    finally:
+        await store.stop()
+    snap = stats["store"]
+    span = seconds - warmup
+    result = {
+        "seconds": seconds,
+        "measured_seconds": span,
+        "rate": rate,
+        "fill": {k: v for k, v in fill.items() if k != "now"},
+        "write_kib_per_second": round((marks["to"] - marks["from"]) / 1024 / span, 1),
+        "gb_per_day": round((marks["to"] - marks["from"]) / span * 86400 / 1e9, 1),
+        "deleted_minutes_measured": snap["deleted_minutes"] - marks["deleted_minutes"],
+        "aggregate_writes_measured": snap["aggregate_writes"]
+        - marks["aggregate_writes"],
+        "last_aggregate_rows": snap["last_aggregate_rows"],
+        "dropped": stats["dropped"],
+        "written": snap["written"],
+        "max_write_ms": snap["max_write_ms"],
+    }
+    _report("write_rate", result)
+    assert stats["dropped"] == 0
+    # The retention deleted old minute rows during the measurement.
+    assert result["deleted_minutes_measured"] > 0
+
+
 def _table_bytes(path: Path) -> dict[str, Any]:
     """The bytes of each table and index (``dbstat``) and the bytes per row
     of each table with its indexes."""
@@ -366,16 +449,33 @@ def test_query_times_on_ten_days(tmp_path: Path) -> None:
         if label == "cold":
             _drop_file_cache(path)
         conn = connect(path, cache_kib=8 * 1024, read_only=True)
+        # ``history`` returns at most MAX_ROWS rows; the full minute rows of
+        # one device over 10 days are about three times as many. Time the
+        # query of ``history`` without that bound.
+        device_id = conn.execute(
+            "SELECT id FROM devices WHERE address = '02:00:00:00:01:2C'"
+        ).fetchone()[0]
+        ms, rows = _timed(
+            queries._minute_history,
+            conn=conn,
+            device_id=device_id,
+            scanner_id=None,
+            since=now - days * 86400,
+            until=now,
+            bucket=1,
+            limit=10**7,
+        )
+        times[f"device_{days:g}_days_{label}_ms"] = ms
+        times["device_rows"] = len(rows)
         ms, value = _timed(
             queries.history,
             conn=conn,
             device="02:00:00:00:01:2C",
             since=now - days * 86400,
             until=now,
-            limit=10**7,
+            limit=queries.MAX_ROWS,
         )
-        times[f"device_{days:g}_days_{label}_ms"] = ms
-        times["device_rows"] = len(value["rows"])
+        times[f"device_{days:g}_days_max_rows_{label}_ms"] = ms
         ms, value = _timed(
             queries.history,
             conn=conn,
@@ -383,7 +483,6 @@ def test_query_times_on_ten_days(tmp_path: Path) -> None:
             since=now - days * 86400,
             until=now,
             bucket_minutes=60,
-            limit=10**7,
         )
         times[f"device_{days:g}_days_hourly_{label}_ms"] = ms
         ms, value = _timed(
@@ -392,7 +491,7 @@ def test_query_times_on_ten_days(tmp_path: Path) -> None:
             scanner=_scanner(7)["source"],
             since=now - 3600,
             until=now,
-            limit=10**7,
+            limit=queries.MAX_ROWS,
         )
         times[f"scanner_hour_{label}_ms"] = ms
         times["scanner_hour_rows"] = len(value["rows"])

@@ -202,6 +202,11 @@ SQLite `user_version`, not the app migrations).
 - **Session**: one run of the store. The time between two sessions is a
   gap: the records of the link during a restart are lost, and the reads
   show the gap.
+- **Gap row**: a time inside a session without data. The store writes one
+  when the link is down (`link_down`), when the buffer drops records
+  (`dropped`) and when a write fails (`write_failed`). The reads show the
+  gap rows with the gaps between sessions. Without them, an agent reads
+  "not heard" where the store had no data.
 
 Writes and caps:
 
@@ -225,6 +230,13 @@ Writes and caps:
   `gone_after_seconds`, a resolved identity seen or gone) to listeners on
   the event loop. A listener must return at once. TASK-254.4 adds its own
   bounded buffer.
+- At the start, a device that was present at the last stop and is now
+  older than `gone_after_seconds` goes, with reason `restart`. A listener
+  that subscribes in the first minute after the start gets these events.
+  `present()` gives the present devices and identities at any time.
+- The memory cap does not count the results of the reads. One `history`
+  call returns at most 50 000 rows (default 10 000), and a raw history
+  covers at most one hour. Longer ranges use the minute rows in buckets.
 - The backup leaves the radio store out: the tap collects the data again.
 
 **The app** does all agent work:

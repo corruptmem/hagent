@@ -200,23 +200,35 @@ def test_records_after_seq_and_time(writer: Writer) -> None:
         ],
         T0 + 5,
     )
+    # A mark at most each MARK_SECONDS: the write at T0 + 5 has none.
+    third, _ = writer.write([batch((HALL, rec("02:00:00:00:00:03", T0 + 9)))], T0 + 9)
     assert first is not None
     assert second is not None
+    assert third is not None
     conn = read(writer)
-    page = queries.records_after(conn, after_seq=0)
+    assert conn.execute("SELECT at, seq FROM marks ORDER BY at").fetchall() == [
+        (T0 + 2, 1),
+        (T0 + 9, 4),
+    ]
+    page = queries.records_after(conn, after_seq=0, limit=3)
     assert [r["seq"] for r in page["records"]] == [1, 2, 3]
     # The live fan-out and the read give the same records.
     assert page["records"] == first.views() + second.views()
     assert page["records"][0]["identity"] == PHONE
     assert queries.records_after(conn, after_seq=1, limit=1)["records"][0]["seq"] == 2
-    assert queries.records_after(conn, after_seq=3)["records"] == []
-    assert queries.records_after(conn, after_seq=3)["last_seq"] == 3
-    # A time maps to the first write at or after it.
-    assert [r["seq"] for r in queries.records_after(conn, since=T0 + 3)["records"]] == [
-        2,
-        3,
-    ]
-    assert queries.records_after(conn, since=T0 + 99)["records"] == []
+    assert queries.records_after(conn, after_seq=4)["records"] == []
+    assert queries.records_after(conn, after_seq=4)["last_seq"] == 4
+
+    def since(at: float) -> list[int]:
+        return [r["seq"] for r in queries.records_after(conn, since=at)["records"]]
+
+    # A time maps to the last mark at or before it: the coarse marks can
+    # give some records written before it, never fewer.
+    assert since(T0 + 3) == [1, 2, 3, 4]
+    assert since(T0 + 9) == [4]
+    assert since(T0 + 99) == [4]
+    # Before the first mark: from the oldest record.
+    assert since(T0) == [1, 2, 3, 4]
     with pytest.raises(ValueError, match="after_seq or since"):
         queries.records_after(conn)
     conn.close()
@@ -249,6 +261,9 @@ def test_retention_deletes_old_raw_and_minutes(tmp_path: Path) -> None:
     later = T0 + 2 * 86400
     w.write([batch((HALL, rec("02:00:00:00:00:03", later, -40)))], later)
     w.write_aggregates(later)
+    # The writer thread sweeps before each retention round: a present
+    # device stays.
+    w.sweep(later)
     for _ in range(5):
         w.retention(later)
     assert queries.device(conn, old) is None
@@ -425,7 +440,7 @@ def test_restart_keeps_data_and_shows_the_gap(tmp_path: Path) -> None:
     assert [g["reason"] for g in gaps] == ["stopped", "unknown"]
     assert gaps[1]["from"] == T0 + 100
     history = queries.history(
-        conn, device="02:00:00:00:00:01", since=T0, until=T0 + 10**9, resolution="raw"
+        conn, device="02:00:00:00:00:01", since=T0, until=T0 + 3600, resolution="raw"
     )
     assert len(history["gaps"]) == 2
     assert queries.gaps(conn, since=T0 + 10**10) == []
@@ -507,7 +522,24 @@ def test_crash_recovers_the_pending_aggregates(tmp_path: Path) -> None:
         T0 + 3,
     )
     w.write_aggregates(T0 + 3)
-    w.write([batch((HALL, rec(address, T0 + 4, -60)))], T0 + 5)
+    w.write(
+        [
+            batch(
+                (
+                    HALL,
+                    rec(
+                        address,
+                        T0 + 4,
+                        -60,
+                        name="Tag",
+                        identity=PHONE,
+                        manufacturer_data={"76": "02"},
+                    ),
+                )
+            )
+        ],
+        T0 + 5,
+    )
     w.conn.close()  # a crash: no aggregate write, no stop
     w = Writer(path, RadioConfig(), Budget.of(16), now=T0 + 30)
     assert w.counts.recovered == 1
@@ -520,6 +552,13 @@ def test_crash_recovers_the_pending_aggregates(tmp_path: Path) -> None:
     one = queries.device(conn, address)
     assert one is not None
     assert one["last_seen"] == T0 + 4
+    # M-6: the name, the identity and the manufacturer IDs of the lost
+    # minute come back from the payloads.
+    assert one["name"] == "Tag"
+    assert one["identity"] == PHONE
+    assert one["manufacturer_ids"] == [76]
+    # The seq goes on after the raw records, not after the stale meta.
+    assert w.next_seq == 4
     conn.close()
     w.close(T0 + 30)
 
@@ -622,3 +661,314 @@ async def test_full_buffer_drops_and_logs(
     assert conn.execute("SELECT count(*) FROM raw").fetchone()[0] == 2
     assert conn.execute("SELECT stopped_at FROM sessions").fetchone()[0] is not None
     conn.close()
+
+
+# ------------------------------------------------------- fix round 1 (review)
+
+
+def test_retention_keeps_a_device_heard_again(tmp_path: Path) -> None:
+    """I-1: the device row on disk has an old ``last_seen`` while its new
+    time waits for the aggregate write. Retention must not delete it: that
+    left orphan minute rows and raw records, and a second ``device_new``."""
+    config = RadioConfig(long_window_days=0.01)  # 864 s
+    w = Writer(tmp_path / "r.sqlite", config, Budget.of(16), now=T0)
+    address = "02:00:00:00:00:01"
+    w.write([batch((HALL, rec(address, T0)))], T0)
+    w.write_aggregates(T0 + 1)
+    w.write_aggregates(T0 + 810)
+    w.write([batch((HALL, rec(address, T0 + 820)))], T0 + 820)
+    for _ in range(3):
+        w.retention(T0 + 870)
+    conn = read(w)
+    assert conn.execute("SELECT id, address FROM devices").fetchall() == [(1, address)]
+    page = queries.records_after(conn, after_seq=0)
+    assert [r["address"] for r in page["records"]] == [address]
+    w.write_aggregates(T0 + 880)
+    _, events = w.write([batch((HALL, rec(address, T0 + 880)))], T0 + 880)
+    assert events == []
+    orphans = conn.execute(
+        "SELECT count(*) FROM minutes WHERE device NOT IN (SELECT id FROM devices)"
+    ).fetchone()[0]
+    assert orphans == 0
+    one = queries.device(conn, address)
+    assert one is not None
+    assert one["first_seen"] == T0
+    conn.close()
+    w.close(T0 + 880)
+
+
+def test_device_ids_are_never_given_twice(tmp_path: Path) -> None:
+    """I-1: AUTOINCREMENT on devices and payloads."""
+    config = RadioConfig(raw_window_minutes=1, long_window_days=0.01)
+    w = Writer(tmp_path / "r.sqlite", config, Budget.of(16), now=T0)
+    w.write([batch((HALL, rec("02:00:00:00:00:01", T0, raw="a")))], T0)
+    w.write_aggregates(T0)
+    # Past the long window and the payload margin of one hour.
+    later = T0 + 5000
+    w.sweep(later)
+    for _ in range(5):
+        w.retention(later)
+    conn = read(w)
+    assert conn.execute("SELECT count(*) FROM devices").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM payloads").fetchone()[0] == 0
+    w.write([batch((HALL, rec("02:00:00:00:00:02", later, raw="b")))], later)
+    assert conn.execute("SELECT id FROM devices").fetchall() == [(2,)]
+    assert conn.execute("SELECT id FROM payloads").fetchall() == [(2,)]
+    conn.close()
+    w.close(later)
+
+
+def test_history_limits(writer: Writer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """I-2 and M-3: a default and a hard maximum of rows, and no raw read
+    over more than one hour."""
+    address = "02:00:00:00:00:01"
+    writer.write(
+        [batch(*[(HALL, rec(address, T0 + i * 60)) for i in range(5)])], T0 + 300
+    )
+    writer.write_aggregates(T0 + 300)
+    conn = read(writer)
+    assert queries.DEFAULT_ROWS == 10_000
+    assert queries.MAX_ROWS == 50_000
+    monkeypatch.setattr(queries, "MAX_ROWS", 3)
+    cut = queries.history(conn, device=address, since=T0, until=T0 + 600, limit=10**9)
+    assert len(cut["rows"]) == 3
+    assert cut["truncated"] is True
+    with pytest.raises(ValueError, match="at most 60 minutes"):
+        queries.history(
+            conn, device=address, since=T0, until=T0 + 3601, resolution="raw"
+        )
+    raw = queries.history(
+        conn, device=address, since=T0, until=T0 + 3600, resolution="raw"
+    )
+    assert len(raw["rows"]) == 3
+    conn.close()
+
+
+def test_restart_emits_gone_and_keeps_present(tmp_path: Path) -> None:
+    """I-3: the devices that were present at the stop and are older than
+    ``gone_after_seconds`` at the start go with reason ``restart``; the
+    others stay present. ``last_seen`` is the time of the last record."""
+    path = tmp_path / "r.sqlite"
+    config = RadioConfig(gone_after_seconds=300)
+    w = Writer(path, config, Budget.of(16), now=T0)
+    a, b, c = "42:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03"
+    w.write([batch((HALL, rec(c, T0 - 1)))], T0)
+    w.write(
+        [batch((HALL, rec(a, T0 + 99, identity=PHONE)), (HALL, rec(b, T0 + 199)))],
+        T0 + 200,
+    )
+    w.close(T0 + 210)
+    # 170 s after the stop: c (heard at T0 - 1) is older than 300 s.
+    w = Writer(path, config, Budget.of(16), now=T0 + 380)
+    gone = [(e.kind, e.address, e.reason, e.last_seen) for e in w.startup_events]
+    assert gone == [("device_gone", c, "restart", T0 - 1)]
+    present = w.presence.snapshot()
+    assert [d["address"] for d in present["devices"]] == [b, a]
+    assert present["identities"] == [
+        {"id": PHONE["id"], "name": PHONE["name"], "devices": 1, "last_seen": T0 + 99}
+    ]
+    w.close(T0 + 390)
+    # Much later: each device that was present goes, with the identity.
+    w = Writer(path, config, Budget.of(16), now=T0 + 5000)
+    kinds = [(e.kind, e.address, e.reason) for e in w.startup_events]
+    assert kinds == [
+        ("device_gone", a, "restart"),
+        ("identity_gone", a, "restart"),
+        ("device_gone", b, "restart"),
+    ]
+    assert w.startup_events[0].last_seen == T0 + 99
+    assert w.presence.snapshot() == {"devices": [], "identities": []}
+    w.close(T0 + 5000)
+
+
+def test_seed_keeps_the_newest_devices(tmp_path: Path) -> None:
+    """I-3: over the cap of the present set, the start keeps the newest."""
+    path = tmp_path / "r.sqlite"
+    w = Writer(path, RadioConfig(), Budget.of(16), now=T0)
+    w.write(
+        [batch(*[(HALL, rec(f"02:00:00:00:00:{i:02x}", T0 + i)) for i in range(6)])],
+        T0 + 10,
+    )
+    w.close(T0 + 10)
+    budget = Budget(1024, 1024, 1000, 1000, 1000, present_cap=3, bucket_cap=1000)
+    w = Writer(path, RadioConfig(), budget, now=T0 + 20)
+    assert [d["address"] for d in w.presence.snapshot()["devices"]] == [
+        "02:00:00:00:00:05",
+        "02:00:00:00:00:04",
+        "02:00:00:00:00:03",
+    ]
+    # The oldest is at the front, so the sweep order holds.
+    assert [e.address for e in w.sweep(T0 + 303.5)] == ["02:00:00:00:00:03"]
+    w.close(T0 + 20)
+
+
+def test_gap_rows(tmp_path: Path) -> None:
+    """I-4: gap rows for a link outage, dropped records and a failed write,
+    merged with the gaps between sessions. An open row survives a crash and
+    ends at the end of its session."""
+    path = tmp_path / "r.sqlite"
+    w = Writer(path, RadioConfig(), Budget.of(16), now=T0)
+    w.write([batch((HALL, rec("02:00:00:00:00:01", T0)))], T0)
+    w.note_gap("open", "link_down", T0 + 10)
+    w.note_gap("span", "dropped", T0 + 12, T0 + 13)
+    w.write([], T0 + 14)
+    conn = read(w)
+    assert queries.gaps(conn) == [
+        {"from": T0 + 10, "to": None, "reason": "link_down"},
+        {"from": T0 + 12, "to": T0 + 13, "reason": "dropped"},
+    ]
+    w.note_gap("close", "link_down", T0 + 20)
+    w.write([batch((HALL, rec("02:00:00:00:00:01", T0 + 20)))], T0 + 20)
+    assert queries.gaps(conn, since=T0 + 15)[0] == {
+        "from": T0 + 10,
+        "to": T0 + 20,
+        "reason": "link_down",
+    }
+    assert queries.gaps(conn, since=T0 + 21) == []
+    # Open again, then a crash: the next start ends it at the last write.
+    w.note_gap("open", "link_down", T0 + 30)
+    w.write([batch((HALL, rec("02:00:00:00:00:01", T0 + 32)))], T0 + 32)
+    w.conn.close()
+    w = Writer(path, RadioConfig(), Budget.of(16), now=T0 + 100)
+    gaps = queries.gaps(conn)
+    assert [(g["from"], g["to"], g["reason"]) for g in gaps] == [
+        (T0 + 10, T0 + 20, "link_down"),
+        (T0 + 12, T0 + 13, "dropped"),
+        (T0 + 30, T0 + 32, "link_down"),
+        (T0 + 32, T0 + 100, "unknown"),
+    ]
+    # A history shows them too.
+    history = queries.history(
+        conn, device="02:00:00:00:00:01", since=T0, until=T0 + 200
+    )
+    assert len(history["gaps"]) == 4
+    conn.close()
+    w.close(T0 + 100)
+
+
+def test_partly_deleted_write_keeps_its_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M-1: a raw delete can cut one write. The mark of that write stays
+    (with its seq moved up), so that a read by time does not skip the
+    records left."""
+    import hagent_app.radio.store as store_module  # noqa: PLC0415
+
+    monkeypatch.setattr(store_module, "RAW_CHUNK", 6)
+    config = RadioConfig(raw_window_minutes=1)
+    w = Writer(tmp_path / "r.sqlite", config, Budget.of(16), now=T0)
+    for n in range(3):
+        at = T0 + n * 10
+        w.write(
+            [batch(*[(HALL, rec(f"02:00:00:00:00:{i:02x}", at)) for i in range(4)])],
+            at,
+        )
+    w.write_aggregates(T0 + 200)
+    # One raw step deletes 6 records: the first write and half the second.
+    assert w._raw_step(T0 + 200, over_cap=False)
+    conn = read(w)
+    assert conn.execute("SELECT at, seq FROM marks ORDER BY at").fetchall() == [
+        (T0 + 10, 7),
+        (T0 + 20, 9),
+    ]
+    page = queries.records_after(conn, since=T0 + 15)
+    assert [r["seq"] for r in page["records"]] == [7, 8, 9, 10, 11, 12]
+    assert page["missed"] is False
+    conn.close()
+    w.close(T0 + 200)
+
+
+def test_close_does_not_wait_for_a_reader(writer: Writer) -> None:
+    """M-2: the stop marker goes first and the checkpoint is passive: a
+    reader with an open snapshot does not hold the close."""
+    writer.write([batch((HALL, rec("02:00:00:00:00:01", T0)))], T0)
+    conn = read(writer)
+    conn.execute("BEGIN")
+    conn.execute("SELECT count(*) FROM raw").fetchone()
+    started = time.monotonic()
+    writer.close(T0 + 5)
+    assert time.monotonic() - started < 2
+    conn.execute("COMMIT")
+    stopped = conn.execute("SELECT stopped_at, last_write_at FROM sessions").fetchone()
+    assert stopped == (T0 + 5, T0)
+    conn.close()
+    # The fixture closes it again: a second close must be harmless.
+    writer.conn = sqlite3.connect(":memory:")
+
+
+def test_flush_writes_no_hot_rows(writer: Writer) -> None:
+    """I-5: a write without aggregates touches neither ``meta`` nor
+    ``sessions``; ``last_write_at`` and ``next_seq`` go with the
+    aggregates."""
+    writer.write([batch((HALL, rec("02:00:00:00:00:01", T0)))], T0)
+    conn = read(writer)
+    assert conn.execute("SELECT count(*) FROM meta").fetchone()[0] == 0
+    assert conn.execute("SELECT last_write_at FROM sessions").fetchone()[0] is None
+    writer.write_aggregates(T0 + 1)
+    assert dict(conn.execute("SELECT key, value FROM meta").fetchall()) == {
+        "aggregated_seq": "1",
+        "next_seq": "2",
+    }
+    assert conn.execute("SELECT last_write_at FROM sessions").fetchone()[0] == T0
+    conn.close()
+
+
+async def test_store_present_link_gaps_and_startup_events(tmp_path: Path) -> None:
+    """I-3 and I-4 through the component: ``present()``, the restart events
+    for a listener that subscribes after the open, ``link_state`` and the
+    gap row of a full buffer."""
+    path = tmp_path / "radio.sqlite"
+    config = RadioConfig(flush_seconds=0.05, gone_after_seconds=300)
+    old = time.time() - 1000
+    w = Writer(path, config, Budget.of(16), now=old)
+    w.write([batch((HALL, rec("02:00:00:00:00:09", old, identity=PHONE)))], old)
+    w.close(old + 1)
+    store = RadioStore(config, path)
+    await store.open()
+    events: list[RadioEvent] = []
+    store.subscribe_events(events.extend)
+    await asyncio.sleep(0)
+    assert [(e.kind, e.reason) for e in events] == [
+        ("device_gone", "restart"),
+        ("identity_gone", "restart"),
+    ]
+    # The tap is off: no records yet, so a link drop marks nothing.
+    store.link_state(False)
+    now = time.time()
+    store.add(batch((HALL, rec("02:00:00:00:00:01", now))))
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        if (await store.present())["devices"]:
+            break
+    present = await store.present()
+    assert [d["address"] for d in present["devices"]] == ["02:00:00:00:00:01"]
+    assert present["identities"] == []
+    store.link_state(False)
+    store.link_state(True)
+    store.add(batch((HALL, rec("02:00:00:00:00:01", time.time()))))
+    # A full buffer drops records: a gap row.
+    store.budget = Budget(1024, 1024, 1, 10, 10, 10, 10)
+    store.add(
+        batch(
+            (HALL, rec("02:00:00:00:00:01", time.time())),
+            (HALL, rec("02:00:00:00:00:02", time.time())),
+        )
+    )
+    reasons: list[str] = []
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        reasons = [g["reason"] for g in await store.gaps()]
+        if "dropped" in reasons and "link_down" in reasons:
+            break
+    assert reasons == ["stopped", "link_down", "dropped"]
+    gaps = await store.gaps()
+    assert gaps[1]["to"] is not None
+    readers = list(store._reader_conns)
+    assert readers
+    await store.stop()
+    # M-8: the stop closes the reader connections.
+    assert store._reader_conns == []
+    with pytest.raises(sqlite3.ProgrammingError):
+        readers[0].execute("SELECT 1")
+    with pytest.raises(RuntimeError, match="not open"):
+        await store.present()
