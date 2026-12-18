@@ -71,7 +71,8 @@ sends. It keeps HA in step with the app:
   applies each snapshot the same way. An app before revision 8 sends empty
   lists for a shadow agent, and the runtime removes the entities then.
 - Output attributes (link revision 9, TASK-152): each output can have the
-  field ``attributes``, a flat object. The output entity shows it as its
+  field ``attributes``, an object. Since revision 17 (TASK-253) each value
+  is a JSON value, lists and objects too. The output entity shows it as its
   extra state attributes. An app before revision 9 sends no field: the
   entity then has no extra attributes.
 - Credit balance (link revision 12, TASK-186): the ``hello`` field and

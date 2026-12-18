@@ -17,11 +17,11 @@ Kinds of value:
 
 Each kind also takes ``null``: HA then shows the state ``unknown``.
 
-**Output attributes** (TASK-152): a value write can carry a small flat
-object of attributes. HA shows them as the state attributes of the entity.
-The attributes are part of the value: a write without attributes clears
-them. ``check_attributes`` holds the bounds.
-"""
+**Output attributes** (TASK-152): a value write can carry an object of
+attributes. Each attribute value is a JSON value (TASK-253). HA shows them
+as the state attributes of the entity. The attributes are part of the
+value: a write without attributes clears them. ``check_attributes`` holds
+the bounds."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ import json
 import math
 import re
 import unicodedata
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -52,12 +53,30 @@ DEFAULT_MAX_OUTPUTS = 100
 # The most managed devices of one agent (TASK-137). A runaway bound, far
 # above normal use: a home has tens of rooms, not hundreds.
 MAX_DEVICES = 50
-# Output attributes (TASK-152). The bounds keep the link form of one output
-# small: at most MAX_ATTRIBUTES names, and at most MAX_ATTRIBUTES_BYTES of
-# JSON in the encoding of the link (UTF-8, ``ensure_ascii`` off).
-MAX_ATTRIBUTES = 16
-MAX_ATTRIBUTES_BYTES = 2048
-ATTRIBUTE_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
+# Output attributes (TASK-152, TASK-253). An attribute value is any JSON
+# value. The bounds are the bounds of HA:
+# - The HA recorder stores at most 16384 bytes of attributes for one state
+#   (``MAX_STATE_ATTRS_BYTES``). Above that it stores no attributes. The
+#   bytes include the attributes that HA sets itself: ``friendly_name`` (a
+#   device name of 100 and an output name of 64 characters), the unit (32),
+#   ``device_class``, ``state_class`` and ``icon`` (64). With 4 bytes for
+#   each character they take about 1010 bytes as UTF-8 JSON, so
+#   HA_ATTRIBUTES_ROOM_BYTES keeps twice that. A test checks the worst
+#   case. The recorder does not store ``options``.
+# - HA encodes states with orjson. orjson refuses an integer outside the
+#   64-bit range (signed or unsigned) and a nesting depth of 255 or more.
+#   An HA message holds the attributes at most 6 levels deep.
+# MAX_ATTRIBUTES_BYTES counts compact JSON in the encoding of the link
+# (UTF-8, ``ensure_ascii`` off), as orjson writes it.
+HA_MAX_ATTRIBUTES_BYTES = 16384
+HA_ATTRIBUTES_ROOM_BYTES = 2048
+MAX_ATTRIBUTES_BYTES = HA_MAX_ATTRIBUTES_BYTES - HA_ATTRIBUTES_ROOM_BYTES
+# The deepest nesting of an attribute value: a list or an object in an
+# attribute is depth 1.
+MAX_ATTRIBUTE_DEPTH = 240
+ATTRIBUTE_INT_MIN = -(2**63)
+ATTRIBUTE_INT_MAX = 2**64 - 1
+ATTRIBUTE_NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
 _ATTRIBUTE_NAME = re.compile(ATTRIBUTE_NAME_PATTERN)
 # The attribute names that HA sets itself. An extra state attribute with one
 # of these names can hide or replace the value of HA (for example the unit
@@ -330,28 +349,25 @@ def _check_number(spec: OutputSpec, value: int | float) -> None:
 
 def check_attributes(key: str, attributes: Any) -> dict[str, Any]:
     """Return the attributes of a value write of output ``key`` in their
-    stored form: a flat object, sorted by name. ``None`` is no attributes.
+    stored form: an object, sorted by name. ``None`` is no attributes.
     Raise ``OutputValueError``."""
     if attributes is None:
         return {}
     if not isinstance(attributes, dict):
         msg = f"{key}: the attributes must be an object"
         raise OutputValueError(msg)
-    if len(attributes) > MAX_ATTRIBUTES:
-        msg = f"{key}: an output has at most {MAX_ATTRIBUTES} attributes"
-        raise OutputValueError(msg)
     for name, value in attributes.items():
         if not isinstance(name, str) or not _ATTRIBUTE_NAME.fullmatch(name):
             msg = (
                 f"{key}: the attribute name {name!r} must be a-z, 0-9 and _, "
-                "at most 32 characters, and start with a letter"
+                "and start with a letter"
             )
             raise OutputValueError(msg)
         if name in RESERVED_ATTRIBUTES:
             msg = f"{key}: HA sets the attribute {name!r}; use another name"
             raise OutputValueError(msg)
-        _check_attribute_value(key, name, value)
-    size = len(json.dumps(attributes, ensure_ascii=False).encode())
+        _check_attribute_value(key, name, value, 0)
+    size = attributes_size(attributes)
     if size > MAX_ATTRIBUTES_BYTES:
         msg = (
             f"{key}: the attributes have {size} bytes as JSON, more than "
@@ -361,29 +377,52 @@ def check_attributes(key: str, attributes: Any) -> dict[str, Any]:
     return dict(sorted(attributes.items()))
 
 
-def _check_attribute_value(key: str, name: str, value: Any) -> None:
-    """An attribute value is a text, a finite number, a bool or null."""
-    if value is None or isinstance(value, bool):
-        return
-    if isinstance(value, str):
-        if len(value) > TEXT_MAX_CHARS:
-            msg = (
-                f"{key}: the attribute {name!r} has more than {TEXT_MAX_CHARS} "
-                "characters"
-            )
-            raise OutputValueError(msg)
+def attributes_size(attributes: Mapping[str, Any]) -> int:
+    """The size of ``attributes`` as compact UTF-8 JSON, in bytes."""
+    return len(
+        json.dumps(attributes, ensure_ascii=False, separators=(",", ":")).encode()
+    )
+
+
+def _check_attribute_value(key: str, name: str, value: Any, depth: int) -> None:
+    """An attribute value is a JSON value: a text, a finite number in the
+    orjson range, a bool, null, a list or an object with text keys."""
+    if value is None or isinstance(value, bool | str):
         return
     if isinstance(value, int):
-        if value.bit_length() > _MAX_INT_BITS:
-            msg = f"{key}: the attribute {name!r} is too large"
+        if not ATTRIBUTE_INT_MIN <= value <= ATTRIBUTE_INT_MAX:
+            msg = (
+                f"{key}: an integer in the attribute {name!r} is outside the "
+                f"range {ATTRIBUTE_INT_MIN} to {ATTRIBUTE_INT_MAX}"
+            )
             raise OutputValueError(msg)
         return
     if isinstance(value, float):
         if not math.isfinite(value):
-            msg = f"{key}: the attribute {name!r} must be a finite number"
+            msg = f"{key}: a number in the attribute {name!r} must be finite"
             raise OutputValueError(msg)
         return
-    msg = f"{key}: the attribute {name!r} must be a text, a number, a bool or null"
+    if isinstance(value, list | dict):
+        if depth >= MAX_ATTRIBUTE_DEPTH:
+            msg = (
+                f"{key}: the attribute {name!r} has more than "
+                f"{MAX_ATTRIBUTE_DEPTH} levels of lists and objects"
+            )
+            raise OutputValueError(msg)
+        if isinstance(value, dict):
+            for item_key, item in value.items():
+                if not isinstance(item_key, str):
+                    msg = (
+                        f"{key}: an object in the attribute {name!r} has a "
+                        "key that is not a text"
+                    )
+                    raise OutputValueError(msg)
+                _check_attribute_value(key, name, item, depth + 1)
+        else:
+            for item in value:
+                _check_attribute_value(key, name, item, depth + 1)
+        return
+    msg = f"{key}: the attribute {name!r} must be a JSON value"
     raise OutputValueError(msg)
 
 
@@ -414,11 +453,15 @@ def parse_spec(data: Any) -> OutputSpec:
 
 
 __all__ = [
+    "ATTRIBUTE_INT_MAX",
+    "ATTRIBUTE_INT_MIN",
     "ATTRIBUTE_NAME_PATTERN",
     "DEFAULT_MAX_OUTPUTS",
+    "HA_ATTRIBUTES_ROOM_BYTES",
+    "HA_MAX_ATTRIBUTES_BYTES",
     "KEY_PATTERN",
-    "MAX_ATTRIBUTES",
     "MAX_ATTRIBUTES_BYTES",
+    "MAX_ATTRIBUTE_DEPTH",
     "MAX_DEVICES",
     "MAX_OPTIONS_BYTES",
     "RESERVED_ATTRIBUTES",
@@ -426,6 +469,7 @@ __all__ = [
     "OutputSpec",
     "OutputValueError",
     "ValidationError",
+    "attributes_size",
     "check_attributes",
     "check_value",
     "parse_spec",

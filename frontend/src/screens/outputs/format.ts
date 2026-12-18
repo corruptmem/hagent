@@ -49,17 +49,30 @@ export function valueText(
  * The state attributes of a write as short text (TASK-152):
  * "confidence: 0.8 · source: survey". Empty with no attributes.
  */
+/** The longest text of one attribute value, and of the whole line. */
+const ATTRIBUTE_VALUE_CHARS = 80;
+const ATTRIBUTES_LINE_CHARS = 400;
+
+function cut(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** The state attributes of a write as one short line, sorted by name. A
+ * list or an object shows as compact JSON (TASK-253). Long values are cut. */
 export function attributesText(
   attributes: OutputWrite["attributes"] | undefined,
 ): string {
   if (!attributes) return "";
-  return Object.keys(attributes)
+  const line = Object.keys(attributes)
     .sort()
     .map((name) => {
       const v = attributes[name];
-      return `${name}: ${v === null ? "null" : String(v)}`;
+      const text =
+        v !== null && typeof v === "object" ? JSON.stringify(v) : String(v);
+      return `${name}: ${cut(text, ATTRIBUTE_VALUE_CHARS)}`;
     })
     .join(" · ");
+  return cut(line, ATTRIBUTES_LINE_CHARS);
 }
 
 /** Whether an output is required, with its staleness duration: "within

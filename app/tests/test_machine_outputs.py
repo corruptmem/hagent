@@ -415,8 +415,8 @@ async def test_many_values_past_the_rate_bound_store_nothing(env: Env) -> None:
         {"values": {"mode": "heat"}, "attributes": [1]},
         {"values": {"mode": "heat"}, "attributes": {"mode": [1]}},
         {"values": {"mode": "heat"}, "attributes": {"power": {"a": 1}}},
-        {"values": {"mode": "heat"}, "attributes": {"mode": {"a": {"b": 1}}}},
-        {"values": {"mode": "heat"}, "attributes": {"mode": {"a": "x" * 3000}}},
+        {"values": {"mode": "heat"}, "attributes": {"mode": {"a": [1, 2**64]}}},
+        {"values": {"mode": "heat"}, "attributes": {"mode": {"a": "x" * 16000}}},
     ],
 )
 async def test_a_bad_many_values_body_is_a_bad_request(env: Env, body: Any) -> None:

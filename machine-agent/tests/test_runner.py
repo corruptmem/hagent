@@ -410,7 +410,7 @@ def test_recorded_value_fits_the_output_limits() -> None:
         "domain": "notify",
         "service": "send",
         "target": {"entity_id": [f"light.l{i}" for i in range(100)]},
-        "data": {"message": "x" * 5000},
+        "data": {"message": "x" * 20000},
         "invocation_id": "inv",
         "seq": 1,
         "at": "now",
@@ -421,7 +421,6 @@ def test_recorded_value_fits_the_output_limits() -> None:
         MAX_ATTRIBUTE_BYTES
     )
     assert attributes["truncated"] is True
-    assert len(attributes) <= 16
 
 
 def test_output_set_uses_the_prefix() -> None:

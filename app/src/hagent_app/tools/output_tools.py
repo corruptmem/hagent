@@ -18,10 +18,10 @@ conversation (``ToolContext.record_own``, a dry run) records each checked
 value as a would-be write, one for each key.
 
 Output attributes (TASK-152): ``attributes`` maps an output key of
-``values`` to a flat object. HA shows it as the state attributes of the
-entity. The attributes are part of the value: a key without attributes
-clears them, and the same value with other attributes is a change, not a
-confirmation.
+``values`` to an object. Each attribute value is a JSON value (TASK-253).
+HA shows the object as the state attributes of the entity. The attributes
+are part of the value: a key without attributes clears them, and the same
+value with other attributes is a change, not a confirmation.
 
 Each write gets a new HA context ID. The integration uses it for the state
 write, and the own-write tracker of the scheduler knows it, so that a
@@ -39,7 +39,6 @@ from pydantic import Field, StringConstraints
 
 from hagent_app.outputs.spec import (
     ATTRIBUTE_NAME_PATTERN,
-    MAX_ATTRIBUTES,
     Key,
     OutputValueError,
     check_attributes,
@@ -63,7 +62,9 @@ from hagent_app.tools.stores import OutputAccess
 MAX_VALUES = 50
 Value = bool | int | float | Annotated[str, StringConstraints(max_length=1000)] | None
 AttributeName = Annotated[str, StringConstraints(pattern=ATTRIBUTE_NAME_PATTERN)]
-Attributes = Annotated[dict[AttributeName, Value], Field(max_length=MAX_ATTRIBUTES)]
+# Any: ``check_attributes`` checks each JSON value. A recursive JSON schema
+# can fail at a provider.
+Attributes = dict[AttributeName, Any]
 
 
 class OutputSetArgs(Args):
@@ -154,10 +155,10 @@ class OutputSet(Tool):
         "one of its options, a sensor with a unit, state_class or numeric "
         "device_class a number, and another sensor a text of at most 255 "
         "characters. null sets the state unknown. Optional attributes maps "
-        "an output key of values to at most 16 state attributes (names "
-        "a-z, 0-9 and _, values text, number, bool or null, at most 2048 "
-        "bytes as JSON); HA shows them on the entity. They are part of the "
-        "value: a write without them clears them. Send the same value "
+        "an output key of values to an object of state attributes (names "
+        "a-z, 0-9 and _; each value any JSON value, lists and objects too; "
+        "at most 14336 bytes as JSON); HA shows them on the entity. They "
+        "are part of the value: a write without them clears them. Send the same value "
         "and attributes again to confirm it; a "
         "confirmation does not count against the limit of changed values "
         "in 60 s (guardrails.max_output_changes, default 120). Create "

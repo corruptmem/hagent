@@ -343,7 +343,15 @@ async def test_output_attributes_show_as_state_attributes(
     extra state attributes of the entity. A write without attributes clears
     them, with the context of the app."""
     fake_app.revision = 9
-    first = output(attributes={"source": "survey", "confidence": 0.8, "ok": True})
+    first = output(
+        attributes={
+            "source": "survey",
+            "confidence": 0.8,
+            "ok": True,
+            "rooms": ["hall", {"name": "kitchen", "people": [1, None]}],
+            "model": {"weights": {"a": 0.5}, "tags": []},
+        }
+    )
     fake_app.agents = [agent(outputs=[first])]
     await setup_entry(hass, fake_app)
     await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
@@ -352,6 +360,12 @@ async def test_output_attributes_show_as_state_attributes(
     assert room.attributes["source"] == "survey"
     assert room.attributes["confidence"] == 0.8
     assert room.attributes["ok"] is True
+    # TASK-253 (link revision 17): lists and objects at any depth.
+    assert room.attributes["rooms"] == [
+        "hall",
+        {"name": "kitchen", "people": [1, None]},
+    ]
+    assert room.attributes["model"] == {"weights": {"a": 0.5}, "tags": []}
 
     # The same value with no attributes: the app sends a new value_at.
     cleared = output(
@@ -376,8 +390,9 @@ async def test_output_attributes_cannot_replace_the_attributes_of_ha(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
     """TASK-152: the app refuses the names that HA sets itself. A forged
-    snapshot with such names, a nested value or too many names changes no
-    attribute of HA and shows only the valid names."""
+    snapshot with such names changes no attribute of HA. Since TASK-253 the
+    entity keeps lists, objects and each count of names, and drops only a
+    value that HA cannot encode."""
     fake_app.revision = 9
     forged = {
         "options": ["x"],
@@ -388,6 +403,7 @@ async def test_output_attributes_cannot_replace_the_attributes_of_ha(
         "icon": "mdi:alert",
         "nested": {"a": 1},
         "listed": [1, 2],
+        "huge": 2**64,
         **{f"a{i:02d}": i for i in range(20)},
     }
     fake_app.agents = [agent(outputs=[ZONE | {"attributes": forged}, TEMP])]
@@ -401,10 +417,11 @@ async def test_output_attributes_cannot_replace_the_attributes_of_ha(
     assert "state_class" not in zone.attributes
     assert "unit_of_measurement" not in zone.attributes
     assert "icon" not in zone.attributes
-    assert "nested" not in zone.attributes
-    assert "listed" not in zone.attributes
+    assert zone.attributes["nested"] == {"a": 1}
+    assert zone.attributes["listed"] == [1, 2]
+    assert "huge" not in zone.attributes
     extra = [k for k in zone.attributes if k.startswith("a") and k[1:].isdigit()]
-    assert extra == [f"a{i:02d}" for i in range(16)]
+    assert extra == [f"a{i:02d}" for i in range(20)]
 
 
 async def test_an_app_before_revision_9_sends_no_attributes(

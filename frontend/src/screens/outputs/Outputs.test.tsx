@@ -478,6 +478,17 @@ describe("attributesText", () => {
       "a: null · b: true · c: x",
     );
   });
+
+  it("shows lists and objects as short JSON (TASK-253)", () => {
+    expect(
+      attributesText({ rooms: ["hall", { n: 2 }], model: { a: [1, null] } }),
+    ).toBe('model: {"a":[1,null]} · rooms: ["hall",{"n":2}]');
+    const long = attributesText({
+      list: Array.from({ length: 50 }, (_, i) => i),
+    });
+    expect(long.length).toBe("list: ".length + 80);
+    expect(long.endsWith("…")).toBe(true);
+  });
 });
 
 describe("targetText", () => {
