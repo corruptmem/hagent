@@ -1,0 +1,476 @@
+"""The read queries of the radio store (TASK-254.2).
+
+Each function takes a read connection to the store file and returns plain
+JSON values. ``RadioStore`` runs them on its reader threads. The writer
+never waits for a reader: the file uses WAL mode.
+
+Times are Unix seconds. A device is one address: a phone that changes its
+random address shows as several devices with the same resolved identity.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from itertools import pairwise
+from typing import Any, Literal
+
+PAYLOAD_FIELDS = (
+    "tx_power",
+    "name",
+    "manufacturer_data",
+    "service_data",
+    "service_uuids",
+    "raw",
+    "connectable",
+)
+
+Resolution = Literal["raw", "minute"]
+
+
+def _identity(identity_id: Any, identity_name: Any) -> dict[str, Any] | None:
+    if identity_id is None:
+        return None
+    return {"id": identity_id, "name": identity_name}
+
+
+def _manufacturers(text: str) -> list[int]:
+    return [int(part) for part in text.split(",") if part.isdigit()]
+
+
+def _payload(data: str | None) -> dict[str, Any]:
+    """The payload fields and the record identity of a stored payload."""
+    value = json.loads(data) if data is not None else None
+    if not isinstance(value, dict):
+        value = {}
+    out = {key: value.get(key) for key in PAYLOAD_FIELDS}
+    out["identity"] = value.get("identity")
+    return out
+
+
+def scanners(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """All scanners, with their HA device and area."""
+    rows = conn.execute(
+        "SELECT source, kind, name, device_id, area_id, connectable, first_seen,"
+        " last_seen FROM scanners ORDER BY source"
+    ).fetchall()
+    return [
+        {
+            "source": source,
+            "kind": kind,
+            "name": name,
+            "device_id": device_id,
+            "area_id": area_id,
+            "connectable": bool(connectable),
+            "first_seen": first_seen,
+            "last_seen": last_seen,
+        }
+        for (
+            source,
+            kind,
+            name,
+            device_id,
+            area_id,
+            connectable,
+            first_seen,
+            last_seen,
+        ) in rows
+    ]
+
+
+def devices(  # noqa: PLR0913 - each filter is a keyword
+    conn: sqlite3.Connection,
+    *,
+    since: float | None = None,
+    identity: str | None = None,
+    resolved: bool | None = None,
+    manufacturer: int | None = None,
+    scanner: str | None = None,
+    area: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """The devices that match each given filter, the last heard first.
+
+    - ``since``: heard at or after this time.
+    - ``identity``: with this resolved identity ID.
+    - ``resolved``: ``True`` only devices with a resolved identity,
+      ``False`` only devices without one.
+    - ``manufacturer``: with this manufacturer ID in the last advert that
+      had manufacturer data (Apple is 76).
+    - ``scanner``: heard by this scanner (its source), at or after
+      ``since`` when given.
+    - ``area``: heard by a scanner in this HA area, at or after ``since``
+      when given.
+
+    ``strongest`` is the scanner with the highest last RSSI among the
+    scanners that heard the device in the last minute before its last
+    record.
+    """
+    where: list[str] = []
+    args: list[Any] = []
+    if since is not None:
+        where.append("d.last_seen >= ?")
+        args.append(since)
+    if identity is not None:
+        where.append("d.identity_id = ?")
+        args.append(identity)
+    if resolved is True:
+        where.append("d.identity_id IS NOT NULL")
+    elif resolved is False:
+        where.append("d.identity_id IS NULL")
+    if manufacturer is not None:
+        where.append("instr(d.manufacturers, ?) > 0")
+        args.append(f",{int(manufacturer)},")
+    pair_since = since if since is not None else float("-inf")
+    if scanner is not None:
+        where.append(
+            "d.id IN (SELECT p.device FROM pairs p WHERE p.scanner ="
+            " (SELECT id FROM scanners WHERE source = ?) AND p.last_seen >= ?)"
+        )
+        args += [scanner, pair_since]
+    if area is not None:
+        where.append(
+            "d.id IN (SELECT p.device FROM pairs p WHERE p.scanner IN"
+            " (SELECT id FROM scanners WHERE area_id = ?) AND p.last_seen >= ?)"
+        )
+        args += [area, pair_since]
+    sql = (
+        "SELECT d.address, d.kind, d.first_seen, d.last_seen, d.identity_id,"
+        " d.identity_name, d.name, d.manufacturers,"
+        " (SELECT s.source FROM pairs p JOIN scanners s ON s.id = p.scanner"
+        "  WHERE p.device = d.id AND p.last_seen >= d.last_seen - 60"
+        "  ORDER BY p.rssi DESC LIMIT 1),"
+        " (SELECT count(*) FROM pairs p WHERE p.device = d.id)"
+        " FROM devices d"
+    )
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY d.last_seen DESC LIMIT ?"
+    args.append(max(0, int(limit)))
+    return [
+        {
+            "address": address,
+            "kind": kind,
+            "first_seen": first_seen,
+            "last_seen": last_seen,
+            "identity": _identity(identity_id, identity_name),
+            "name": name,
+            "manufacturer_ids": _manufacturers(manufacturers),
+            "strongest": strongest,
+            "scanners": count,
+        }
+        for (
+            address,
+            kind,
+            first_seen,
+            last_seen,
+            identity_id,
+            identity_name,
+            name,
+            manufacturers,
+            strongest,
+            count,
+        ) in conn.execute(sql, args)
+    ]
+
+
+def device(conn: sqlite3.Connection, address: str) -> dict[str, Any] | None:
+    """One device in full: its times, its identity, the scanners that
+    heard it with the last RSSI of each, and its last payload."""
+    row = conn.execute(
+        "SELECT id, address, kind, first_seen, last_seen, identity_id, identity_name,"
+        " name, manufacturers FROM devices WHERE address = ?",
+        (address,),
+    ).fetchone()
+    if row is None:
+        return None
+    (
+        device_id,
+        address,
+        kind,
+        first_seen,
+        last_seen,
+        identity_id,
+        identity_name,
+        name,
+        manufacturers,
+    ) = row
+    heard = conn.execute(
+        "SELECT s.source, s.name, s.area_id, p.last_seen, p.rssi FROM pairs p"
+        " JOIN scanners s ON s.id = p.scanner WHERE p.device = ?"
+        " ORDER BY p.last_seen DESC",
+        (device_id,),
+    ).fetchall()
+    # The payload of the last raw record; after the raw window, the last
+    # payload of the newest minute row.
+    payload = (
+        conn.execute(
+            "SELECT p.data FROM raw r JOIN payloads p ON p.id = r.payload"
+            " WHERE r.device = ? ORDER BY r.t DESC LIMIT 1",
+            (device_id,),
+        ).fetchone()
+        or conn.execute(
+            "SELECT p.data FROM minutes m JOIN payloads p ON p.id = m.payload"
+            " WHERE m.device = ? ORDER BY m.minute DESC LIMIT 1",
+            (device_id,),
+        ).fetchone()
+    )
+    return {
+        "address": address,
+        "kind": kind,
+        "first_seen": first_seen,
+        "last_seen": last_seen,
+        "identity": _identity(identity_id, identity_name),
+        "name": name,
+        "manufacturer_ids": _manufacturers(manufacturers),
+        "scanners": [
+            {
+                "source": source,
+                "name": scanner_name,
+                "area_id": area_id,
+                "last_seen": seen,
+                "rssi": rssi,
+            }
+            for source, scanner_name, area_id, seen, rssi in heard
+        ],
+        "payload": None if payload is None else _payload(payload[0]),
+    }
+
+
+def _id(conn: sqlite3.Connection, table: str, column: str, value: str) -> int | None:
+    row = conn.execute(
+        f"SELECT id FROM {table} WHERE {column} = ?",  # noqa: S608 - fixed names
+        (value,),
+    ).fetchone()
+    return None if row is None else int(row[0])
+
+
+def history(  # noqa: PLR0913 - each filter is a keyword
+    conn: sqlite3.Connection,
+    *,
+    since: float,
+    until: float,
+    device: str | None = None,
+    scanner: str | None = None,
+    resolution: Resolution = "minute",
+    bucket_minutes: int = 1,
+    limit: int = 100_000,
+) -> dict[str, Any]:
+    """The RSSI history of one device, one scanner, or one pair, from
+    ``since`` up to and without ``until``, in time order.
+
+    - ``resolution="raw"``: each raw record (``time``, ``scanner``,
+      ``address``, ``rssi``). Only the raw window has them.
+    - ``resolution="minute"``: the minute rows (``time`` is the start of the
+      bucket; ``rssi_mean``, ``rssi_min``, ``rssi_max``, ``count``).
+      ``bucket_minutes`` joins that many minutes into one row for each
+      scanner and device.
+
+    ``truncated`` is true when ``limit`` cut the rows. ``gaps`` lists the
+    times inside the range when the store did not run.
+    """
+    if device is None and scanner is None:
+        msg = "give a device, a scanner or both"
+        raise ValueError(msg)
+    device_id = None if device is None else _id(conn, "devices", "address", device)
+    scanner_id = None if scanner is None else _id(conn, "scanners", "source", scanner)
+    gap_list = gaps(conn, since=since, until=until)
+    if (device is not None and device_id is None) or (
+        scanner is not None and scanner_id is None
+    ):
+        return {"rows": [], "truncated": False, "gaps": gap_list}
+    limit = max(0, int(limit))
+    if resolution == "raw":
+        rows = _raw_history(conn, device_id, scanner_id, since, until, limit + 1)
+    else:
+        rows = _minute_history(
+            conn,
+            device_id,
+            scanner_id,
+            since,
+            until,
+            max(1, int(bucket_minutes)),
+            limit + 1,
+        )
+    truncated = len(rows) > limit
+    return {"rows": rows[:limit], "truncated": truncated, "gaps": gap_list}
+
+
+def _raw_history(  # noqa: PLR0913, PLR0917 - internal
+    conn: sqlite3.Connection,
+    device_id: int | None,
+    scanner_id: int | None,
+    since: float,
+    until: float,
+    limit: int,
+) -> list[dict[str, Any]]:
+    if device_id is not None:
+        where = "r.device = ?"
+        args: list[Any] = [device_id]
+        if scanner_id is not None:
+            where += " AND r.scanner = ?"
+            args.append(scanner_id)
+    else:
+        where = "r.scanner = ?"
+        args = [scanner_id]
+    sql = (
+        "SELECT r.t, s.source, d.address, r.rssi FROM raw r"  # noqa: S608 - fixed parts
+        " JOIN scanners s ON s.id = r.scanner JOIN devices d ON d.id = r.device"
+        f" WHERE {where} AND r.t >= ? AND r.t < ? ORDER BY r.t LIMIT ?"
+    )
+    return [
+        {"time": t, "scanner": source, "address": address, "rssi": rssi}
+        for t, source, address, rssi in conn.execute(sql, [*args, since, until, limit])
+    ]
+
+
+def _minute_history(  # noqa: PLR0913, PLR0917 - internal
+    conn: sqlite3.Connection,
+    device_id: int | None,
+    scanner_id: int | None,
+    since: float,
+    until: float,
+    bucket: int,
+    limit: int,
+) -> list[dict[str, Any]]:
+    # Each minute that overlaps the range.
+    first = int(since // 60)
+    last = int(-(-until // 60))
+    if scanner_id is not None:
+        where = "m.scanner = ? AND m.minute >= ? AND m.minute < ?"
+        args: list[Any] = [scanner_id, first, last]
+        if device_id is not None:
+            where += " AND m.device = ?"
+            args.append(device_id)
+    else:
+        where = "m.device = ? AND m.minute >= ? AND m.minute < ?"
+        args = [device_id, first, last]
+    if bucket == 1:
+        sql = (
+            "SELECT m.minute, m.scanner, m.device, m.rssi_sum, m.n, m.rssi_min,"  # noqa: S608
+            f" m.rssi_max FROM minutes m WHERE {where} ORDER BY m.minute LIMIT ?"
+        )
+    else:
+        sql = (
+            "SELECT (m.minute / ?) * ?, m.scanner, m.device, sum(m.rssi_sum),"  # noqa: S608
+            " sum(m.n), min(m.rssi_min), max(m.rssi_max) FROM minutes m"
+            f" WHERE {where} GROUP BY 1, m.scanner, m.device ORDER BY 1 LIMIT ?"
+        )
+        args = [bucket, bucket, *args]
+    rows = conn.execute(sql, [*args, limit]).fetchall()
+    sources = dict(conn.execute("SELECT id, source FROM scanners").fetchall())
+    addresses = _addresses(conn, {row[2] for row in rows})
+    return [
+        {
+            "time": minute * 60,
+            "scanner": sources.get(scanner),
+            "address": addresses.get(dev),
+            "rssi_mean": rssi_sum / n,
+            "rssi_min": rssi_min,
+            "rssi_max": rssi_max,
+            "count": n,
+        }
+        for minute, scanner, dev, rssi_sum, n, rssi_min, rssi_max in rows
+    ]
+
+
+def _addresses(conn: sqlite3.Connection, ids: set[int]) -> dict[int, str]:
+    out: dict[int, str] = {}
+    chunk = list(ids)
+    for start in range(0, len(chunk), 500):
+        part = chunk[start : start + 500]
+        marks = ",".join("?" * len(part))
+        out.update(
+            conn.execute(
+                f"SELECT id, address FROM devices WHERE id IN ({marks})",  # noqa: S608
+                part,
+            ).fetchall()
+        )
+    return out
+
+
+def records_after(
+    conn: sqlite3.Connection,
+    *,
+    after_seq: int | None = None,
+    since: float | None = None,
+    limit: int = 1000,
+) -> dict[str, Any]:
+    """The raw records after the seq ``after_seq`` in seq order (the order
+    of the writes), or from the first write at or after ``since``.
+
+    Each record has the fields of the link record (``docs/link.md``) plus
+    ``seq`` and ``scanner``. ``last_seq`` is the seq to give as
+    ``after_seq`` in the next call. ``missed`` is true when retention
+    already deleted records after ``after_seq``.
+    """
+    oldest_row = conn.execute("SELECT min(seq) FROM raw").fetchone()
+    oldest = None if oldest_row is None else oldest_row[0]
+    if after_seq is None:
+        if since is None:
+            msg = "give after_seq or since"
+            raise ValueError(msg)
+        mark = conn.execute(
+            "SELECT seq FROM marks WHERE at >= ? ORDER BY at LIMIT 1", (since,)
+        ).fetchone()
+        if mark is None:
+            top = conn.execute(
+                "SELECT value FROM meta WHERE key = 'next_seq'"
+            ).fetchone()
+            after_seq = (int(top[0]) if top else 1) - 1
+        else:
+            after_seq = int(mark[0]) - 1
+    missed = oldest is not None and after_seq + 1 < oldest
+    rows = conn.execute(
+        "SELECT r.seq, r.t, s.source, d.address, r.rssi, p.data"
+        " FROM raw r JOIN scanners s ON s.id = r.scanner"
+        " JOIN devices d ON d.id = r.device LEFT JOIN payloads p ON p.id = r.payload"
+        " WHERE r.seq > ? ORDER BY r.seq LIMIT ?",
+        (after_seq, max(0, int(limit))),
+    ).fetchall()
+    records = [
+        {
+            "seq": seq,
+            "scanner": source,
+            "address": address,
+            "rssi": rssi,
+            "time": t,
+            **_payload(data),
+        }
+        for seq, t, source, address, rssi, data in rows
+    ]
+    return {
+        "records": records,
+        "last_seq": records[-1]["seq"] if records else after_seq,
+        "oldest_seq": oldest,
+        "missed": missed,
+    }
+
+
+def gaps(
+    conn: sqlite3.Connection, *, since: float | None = None, until: float | None = None
+) -> list[dict[str, Any]]:
+    """The times between two runs of the store that touch the range.
+
+    ``from`` is the last write of the earlier run (its start when it wrote
+    nothing). ``to`` is the start of the next run. ``reason`` is
+    ``stopped`` after a clean stop, else ``unknown`` (a crash or a kill).
+    """
+    rows = conn.execute(
+        "SELECT started_at, last_write_at, stopped_at FROM sessions ORDER BY id"
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for (started, last_write, stopped), (next_start, _w, _s) in pairwise(rows):
+        begin = last_write if last_write is not None else started
+        if since is not None and next_start < since:
+            continue
+        if until is not None and begin >= until:
+            continue
+        out.append(
+            {
+                "from": begin,
+                "to": next_start,
+                "reason": "stopped" if stopped is not None else "unknown",
+            }
+        )
+    return out
