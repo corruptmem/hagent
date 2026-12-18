@@ -22,10 +22,10 @@ from __future__ import annotations
 from typing import Any
 
 from hagent_app.agents import Agent
-from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.settings.model import operator_only
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS, inherited_core_settings
+from helpers.tools import ALL_TOOLS
 from test_manage_changes import RULE, Running, running  # noqa: F401 - the fixture
 
 # Change tools that would change or delete the caller's core: they refuse.

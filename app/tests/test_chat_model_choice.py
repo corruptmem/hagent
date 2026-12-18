@@ -174,17 +174,6 @@ async def test_the_route_refuses_a_bad_form(env: ChatEnv) -> None:
     assert await _invocations(env) == []
 
 
-async def test_a_pipeline_agent_refuses_a_choice(env: ChatEnv) -> None:
-    agent = await env.agent()
-    status, body = await env.post(
-        env.url(agent.id, "/messages"),
-        {"text": "hi", "model": {"provider": "openai", "model": "big-model"}},
-    )
-    assert status == 422, body
-    assert body["error"]["code"] == "model_choice_unsupported"
-    assert await _invocations(env) == []
-
-
 @pytest.mark.parametrize(
     ("model", "code"),
     [("nobody-knows-it", "model_unknown"), ("banned", "model_not_allowed")],
@@ -443,24 +432,20 @@ async def test_the_operator_stop_does_not_cancel_a_compaction(wenv: Env) -> None
 
 
 async def test_the_stop_route(wenv: Env) -> None:
-    """Review S3: 404 for an unknown agent, 409 for a pipeline agent,
-    ``stopped: false`` with the reason ``idle`` when no turn runs, and
-    ``stopped: true`` for a running turn."""
+    """Review S3: 404 for an unknown agent, ``stopped: false`` with the
+    reason ``idle`` when no turn runs, and ``stopped: true`` for a running
+    turn."""
     from aiohttp.test_utils import TestClient, TestServer  # noqa: PLC0415
     from hagent_app.code.api import CodeApi  # noqa: PLC0415
     from hagent_app.http import HttpServer  # noqa: PLC0415
 
     agent = await wenv.agent()
-    pipeline = await wenv.agent(kind="pipeline", name="Pipeline")
     http = HttpServer(host="127.0.0.1", port=0)
     http.add_routes(CodeApi(lambda: wenv.db, lambda: wenv.waker).routes())
     path = f"/api/agents/{agent.id}/conversation/stop"
     async with TestClient(TestServer(http.make_app())) as client:
         resp = await client.post(f"/api/agents/{'0' * 32}/conversation/stop")
         assert resp.status == 404
-        resp = await client.post(f"/api/agents/{pipeline.id}/conversation/stop")
-        assert resp.status == 409
-        assert (await resp.json())["error"]["code"] == "not_code_agent"
         resp = await client.post(path)
         assert resp.status == 200
         assert await resp.json() == {

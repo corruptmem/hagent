@@ -28,6 +28,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, AgentService
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.retention import prune_machine_ended_batch
 from hagent_app.app import AppContext
 from hagent_app.chat import ChatComponent
 from hagent_app.config import SUPERVISOR_WS_URL, Config
@@ -40,8 +41,6 @@ from hagent_app.machine.decisions import RequestDecisions
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.pins.component import PinsComponent
 from hagent_app.pins.notify import PinNotice
-from hagent_app.pipeline.retention import prune_machine_ended_batch
-from hagent_app.subagents.service import SubAgentService
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.router import make_router
 from helpers.tools import Harness, harness
@@ -53,12 +52,6 @@ KITCHEN = {"level": "control", "scope": {"entities": ["light.kitchen"]}}
 READ_LOCK = {"level": "read", "scope": {"entities": ["lock.front"]}}
 REASON = "I need the hall light for the night mode."
 NOTHING: dict[str, list[str]] = {"entities": [], "domains": []}
-
-
-class _NoTurns:
-    async def run_turn(self, *_: object, **__: object) -> Any:
-        msg = "a machine agent never runs a pipeline turn"
-        raise AssertionError(msg)
 
 
 @dataclass
@@ -184,7 +177,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = make_router(_NoTurns())
+        router = make_router()
         router.agent_events = h.agents._events
         # The lambda holds the executor only, not the harness: the harness
         # has an AgentService (test_the_channel_has_no_path_to_a_decision).
@@ -853,9 +846,7 @@ async def test_the_channel_has_no_path_to_a_decision(env: Env) -> None:
     channel has no such route."""
     agent = await env.agent(KITCHEN)
     assert _path_to(env.machine, RequestDecisions) == []
-    # The one known path is the sub-agent service of the tool executor
-    # (test_tools_no_writer.py).
-    chain = _path_to(env.machine.requests, AgentService, (SubAgentService,))
+    chain = _path_to(env.machine.requests, AgentService)
     assert chain == [], " > ".join(chain)
     assert _path_to(env.decisions, AgentService) != []
     found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})

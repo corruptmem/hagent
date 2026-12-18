@@ -73,7 +73,6 @@ from hagent_app.code.test_runs import (
 from hagent_app.code.tree_tools import CURRENT, TREE_TOOLS, HarnessCall
 from hagent_app.code.tree_workspace import MAX_READ_BYTES, PROVIDER, ROOT
 from hagent_app.code.worker import worker_tasks
-from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.repos.render import ENV_PATHS
 from hagent_app.repos.service import RepoService
 from hagent_app.sandbox import service as sandbox_service
@@ -88,7 +87,7 @@ from hagent_app.skills_library import APP_SKILLS
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.code import INTERPRETER, PLAIN_CAPABILITIES, make_rig
 from helpers.sandbox import open_to_others
-from helpers.tools import Harness, harness
+from helpers.tools import ALL_TOOLS, Harness, harness
 from helpers.wait import polls
 from pydantic_ai.messages import (
     ModelMessage,

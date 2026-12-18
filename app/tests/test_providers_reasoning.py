@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from hagent_app.agents.definition import ModelRef
 from hagent_app.code.transcript import build_parts
-from hagent_app.pipeline.turns.component import provider_chat_model
+from hagent_app.providers.chat_factory import provider_chat_model
 from hagent_app.providers.reasoning import EFFORTS, reasoning_settings, refused_summary
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv

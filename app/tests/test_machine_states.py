@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from hagent_app.agents.retention import prune_machine_ended_batch
 from hagent_app.http.errors import ApiError
 from hagent_app.machine import component as component_module
 from hagent_app.machine import states
@@ -27,7 +28,6 @@ from hagent_app.machine.states import (
     start_time,
     status_of,
 )
-from hagent_app.pipeline.retention import prune_machine_ended_batch
 from hagent_app.storage.database import transaction
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until

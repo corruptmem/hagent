@@ -40,6 +40,7 @@ from google.protobuf import json_format
 from google.protobuf.message import Message
 from google.rpc.status_pb2 import Status
 from hagent_app import json_text
+from hagent_app.agents.retention import prune_machine_batch
 from hagent_app.common.traces import current_trace
 from hagent_app.harness.kinds import CODE, MACHINE
 from hagent_app.http.errors import ApiError
@@ -55,7 +56,6 @@ from hagent_app.machine.inbox import Inbox, Item
 from hagent_app.machine.messages import Messages
 from hagent_app.machine.trace_api import MachineTraceApi
 from hagent_app.machine.traces import Traces, address_of
-from hagent_app.pipeline.retention import prune_machine_batch
 from hagent_app.settings.model import DEFAULT_TRACE_LIMITS
 from hagent_app.tools import audit
 from helpers.fake_incus import short_dir

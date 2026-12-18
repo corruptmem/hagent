@@ -45,11 +45,11 @@ from hagent_app.code import (
     wakes,
 )
 from hagent_app.envs.files import EnvFiles
-from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.repos.render import AGENT_TOML, core_of, layout_files
 from hagent_app.tools.base import Tool
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.agents import definition
+from helpers.tools import ALL_TOOLS
 
 import hagent
 

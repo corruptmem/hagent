@@ -32,6 +32,7 @@ import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
+from hagent_app.agents.retention import prune_machine_batch
 from hagent_app.app import AppContext
 from hagent_app.chat import ChatComponent
 from hagent_app.chat.model_choice import Choice
@@ -54,7 +55,6 @@ from hagent_app.machine.lifecycle import machine_name
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, HaPinNotifier, PinNotice, PinTargets
 from hagent_app.pins.phones import Delivery, PhoneMessage
-from hagent_app.pipeline.retention import prune_machine_batch
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from helpers.fake_incus import FakeIncus, fake_incus, free_range, short_dir

@@ -61,7 +61,6 @@ from hagent_app.code.test_runs import uid_key_of_test_runs
 from hagent_app.code.tree_tools import TREE_TOOLS
 from hagent_app.code.waker import TURN_RELOADS
 from hagent_app.code.worker import Worker
-from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.repos import agent_git
 from hagent_app.repos.git import OPERATOR as GIT_OPERATOR
 from hagent_app.repos.git import GitError, Identity, refused_option
@@ -75,7 +74,7 @@ from hagent_app.tools.base import ToolContext, ToolResult
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.code import PLAIN_CAPABILITIES, make_rig
 from helpers.code import Rig as CodeRig
-from helpers.tools import Harness, harness
+from helpers.tools import ALL_TOOLS, Harness, harness
 from helpers.wait import HANG_SECONDS, WAIT_SECONDS
 from test_code_conversation import OPERATOR, FakeRuntime, Script, _chat
 from test_code_files import _calls as _turn_calls

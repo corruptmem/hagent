@@ -168,6 +168,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.providers.api import (  # noqa: PLC0415 - import cycle
         catalogue_listing,
     )
+    from hagent_app.providers.chat_factory import (  # noqa: PLC0415 - import cycle
+        provider_chat_model,
+    )
     from hagent_app.providers.meter import (  # noqa: PLC0415 - import cycle
         blocking_budget,
     )
@@ -359,14 +362,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # knowledge components, and before the router and the link.
     builtin = BuiltinComponent(knowledge)
     # Chat models retry a failed request with backoff (design section 18).
-    # Each call sends the reasoning effort of its model reference.
     models = RetryingChatModels(
-        lambda ref, agent_id, cache_lifetime: providers.chat_model(
-            ref.provider,
-            ref.model,
-            agent_id=agent_id,
-            cache_lifetime=cache_lifetime,
-            reasoning_effort=ref.reasoning_effort,
+        lambda ref, agent_id, cache_lifetime: provider_chat_model(
+            providers, ref, agent_id, cache_lifetime
         )
     )
     # The model calls of the llm tools (task-51.3): metered chat models

@@ -35,7 +35,6 @@ from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.home import populate
 from helpers.jump_clock import jump_clock
-from helpers.router import with_pipeline_tools
 from helpers.runtime import seed_runtime
 from helpers.wait import WAIT_SECONDS, polls, wait_until
 
@@ -212,7 +211,7 @@ async def scheduler_env(
         options={"scheduler": {"timezone": "UTC", "own_write_hold_seconds": 3600}},
     )
     events = ChangeEvents()
-    tools = with_pipeline_tools(ToolsComponent(events))
+    tools = ToolsComponent(events)
     router = router or FakeRouter()
     clock = clock or Clock()
     scheduler = SchedulerComponent(router, tools, events, clock=clock)

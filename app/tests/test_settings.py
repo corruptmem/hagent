@@ -26,7 +26,6 @@ from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.http import ChangeEvent, ChangeEvents, HttpServer
-from hagent_app.pipeline.models import ModelAccess
 from hagent_app.providers import (
     BudgetExceededError,
     CallSpec,
@@ -41,6 +40,7 @@ from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.providers.prices import TokenUsage
 from hagent_app.settings import SettingsComponent
 from hagent_app.storage import Database
+from hagent_app.tools.model_access import ModelAccess
 from helpers.fake_providers import (
     OPENAI_KEY,
     QUESTIONS,

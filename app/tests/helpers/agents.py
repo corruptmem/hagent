@@ -16,9 +16,11 @@ def definition(**changes: Any) -> dict[str, Any]:
     """A valid definition as JSON data, with changes applied.
 
     A key uses ``__`` to name a nested field, for example
-    ``tools__ha__level="read"``.
+    ``tools__ha__level="read"``. The kind is ``code``: TASK-255.3 removed
+    the pipeline harness, the kind of a definition with no kind.
     """
     data: dict[str, Any] = {
+        "kind": "code",
         "name": "Heating",
         "instructions": "Keep the rooms warm.",
         "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},

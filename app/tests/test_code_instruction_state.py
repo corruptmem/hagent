@@ -41,8 +41,8 @@ from hagent_app.code.capabilities import (
 )
 from hagent_app.code.history import history_store
 from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
-from hagent_app.pipeline.turns.component import provider_chat_model
 from hagent_app.providers.chat import MeteredModel
+from hagent_app.providers.chat_factory import provider_chat_model
 from hagent_app.providers.retry import RetryingModel, RetryPolicy, model_retries
 from hagent_app.router.component import RetryingChatModels
 from helpers.fake_providers import FakeProviders, Reply, route

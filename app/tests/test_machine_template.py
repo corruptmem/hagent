@@ -58,12 +58,10 @@ from hagent_app.machine.template_files import (
     check_file,
     writes,
 )
-from hagent_app.manage.writer import ManageWriterComponent as ManageWriter
 from hagent_app.skills import store as skill_store
 from hagent_app.skills.format import compose_skill
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.skills.store import SkillSource
-from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.wait import wait_until
 from test_machine_harness import Env, _env, _status
@@ -750,13 +748,6 @@ async def test_the_defaults_of_a_new_machine_agent(api: Api) -> None:
     assert body["limits"]["disk_gib"] == 10
     assert body["limits"]["max"]["daily_usd"] == 2.0
     assert body["skills"] == []
-
-
-def test_the_manage_tools_cannot_set_the_limits() -> None:
-    with pytest.raises(StoreError) as found:
-        ManageWriter._keep_limits(MachineLimits(), MachineLimits(memory_mib=512))
-    assert found.value.code == "person_only_field"
-    ManageWriter._keep_limits(MachineLimits(cpus=0.5), MachineLimits(cpus=0.5))
 
 
 def test_a_kind_without_machine_fields_takes_no_limits() -> None:

@@ -46,7 +46,6 @@ from hagent_app.diagnostics.memory import (
 )
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard
-from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import (
     DEFAULT_STALL_THRESHOLD_MS,
@@ -55,6 +54,7 @@ from hagent_app.settings.model import (
     parse_patch,
 )
 from helpers.source import trees_with
+from helpers.tools import ALL_TOOLS
 from helpers.wait import HANG_SECONDS, wait_until
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"

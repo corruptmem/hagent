@@ -22,7 +22,6 @@ import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from hagent_app.agents import Agent
 from hagent_app.app import AppContext
 from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import DESCRIPTORS
@@ -30,8 +29,6 @@ from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.pool import DiskUse, PoolState
-from hagent_app.pipeline.turns import TurnInput, TurnResult
-from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import HARNESS_UNAVAILABLE
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
@@ -43,22 +40,6 @@ from helpers.wait import WAIT_SECONDS, polls, wait_until
 # (openai/gpt-5-mini) is not first, so the test sees the reorder.
 RELAY_MODELS = ["anthropic/claude-sonnet-5-5", "openai/gpt-5-mini", "openai/gpt-5.2"]
 SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
-
-
-class NoTurns:
-    """The turn component of the router: no machine agent may use it."""
-
-    class _History:
-        async def get(self, turn_id: str) -> TurnRecord | None:
-            return None
-
-    @property
-    def history(self) -> NoTurns._History:
-        return self._History()
-
-    async def run_turn(self, agent: Agent, turn: TurnInput, **_: object) -> TurnResult:
-        msg = "a machine agent never runs a pipeline turn"
-        raise AssertionError(msg)
 
 
 @dataclass
@@ -161,7 +142,7 @@ async def _env(
         )
         await asyncio.to_thread(DESCRIPTORS.check, config if available else SUPERVISOR)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = make_router(NoTurns())
+        router = make_router()
         router.agent_events = h.agents._events
         machine = MachineComponent(
             router.harnesses,
