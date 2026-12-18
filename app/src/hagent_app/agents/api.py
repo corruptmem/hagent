@@ -371,9 +371,16 @@ class AgentsApi:
         return json_response({"skills": [found[n] for n in sorted(found)]})
 
     async def index(self, _request: web.Request) -> web.Response:
-        """GET /api/agents."""
-        agents = await self._service().list_agents()
-        return json_response({"agents": [_summary_json(a) for a in agents]})
+        """GET /api/agents. ``unsupported`` lists the stored agents of a kind
+        that no harness takes (TASK-255.3): the app does not load them."""
+        service = self._service()
+        agents = await service.list_agents()
+        return json_response(
+            {
+                "agents": [_summary_json(a) for a in agents],
+                "unsupported": await service.unsupported_agents(),
+            }
+        )
 
     async def create(self, request: web.Request) -> web.Response:
         """POST /api/agents."""

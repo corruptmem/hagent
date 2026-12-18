@@ -996,17 +996,14 @@ def _delete_one(
         "UPDATE agents SET enabled = 0, deleted_at = ?, updated_at = ? WHERE id = ?",
         (now, now, agent.id),
     )
-    # Shadow runs hold rule and turn results: they go with the agent
-    # (task-42 review M1).
-    conn.execute("DELETE FROM rule_shadow_runs WHERE agent_id = ?", (agent.id,))
     # Managed outputs (task-64) belong to the agent: the integration removes
     # the agent device, and so their entities.
     conn.execute("DELETE FROM managed_outputs WHERE agent_id = ?", (agent.id,))
     # Their devices (TASK-137) go with them.
     conn.execute("DELETE FROM managed_devices WHERE agent_id = ?", (agent.id,))
     # Their write history (TASK-111) goes with them, in the background prune
-    # of the pipeline rows (TASK-219, pipeline/retention.py): one agent can
-    # have many writes.
+    # of the rows of deleted agents (TASK-219, agents/retention.py): one
+    # agent can have many writes.
     # The values of declared inputs (TASK-83) go with the agent too.
     conn.execute("DELETE FROM code_input_values WHERE agent_id = ?", (agent.id,))
     # The pending wake and the fix attempts of a code agent (TASK-66.16): the
@@ -1015,11 +1012,11 @@ def _delete_one(
     conn.execute("DELETE FROM code_wakes WHERE agent_id = ?", (agent.id,))
     conn.execute("DELETE FROM code_fingerprints WHERE agent_id = ?", (agent.id,))
     # The ports and the sandbox origin of a machine agent (TASK-210.5): the
-    # machine goes with the agent. The pipeline retention deletes its runs
-    # (pipeline/retention.py).
+    # machine goes with the agent. The agent retention deletes its runs
+    # (agents/retention.py).
     conn.execute("DELETE FROM machine_ports WHERE agent_id = ?", (agent.id,))
     conn.execute("DELETE FROM machine_origins WHERE agent_id = ?", (agent.id,))
-    # The webhook decisions of the operator (TASK-210.6). The pipeline
+    # The webhook decisions of the operator (TASK-210.6). The agent
     # retention deletes the call records.
     conn.execute("DELETE FROM machine_port_optins WHERE agent_id = ?", (agent.id,))
     # The version records and the backup exclusions (TASK-210.7): the

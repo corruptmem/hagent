@@ -213,6 +213,11 @@ class AgentService:
         """Every live agent."""
         return await self._db.run(store.list_agents)
 
+    async def unsupported_agents(self) -> list[dict[str, str]]:
+        """The live agents of a kind that no harness takes (TASK-255.3):
+        the ID, the name and the kind of each."""
+        return await self._db.run(store.unsupported_agents)
+
     async def get(self, agent_id: str) -> Agent:
         """One live agent. Raise ``AgentNotFoundError``."""
         return await self._db.run(lambda c: store.get_agent(c, agent_id))

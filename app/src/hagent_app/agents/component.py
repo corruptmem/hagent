@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +22,9 @@ from hagent_app.skills_library import SharedNames, check_library, unknown_names
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
+
+
+_LOG = logging.getLogger(__name__)
 
 
 class DefinitionChecker:
@@ -185,6 +189,16 @@ class AgentsComponent:
             kinds=self.kinds,
         )
         await self.kinds.load(ctx.db)
+        # TASK-255.3: a stored agent of a removed kind (the pipeline) stays
+        # in the database. The app does not load it, and it says so once.
+        unsupported = await self._service.unsupported_agents()
+        if unsupported:
+            _LOG.warning(
+                "%d stored agents have a kind that no harness takes; the app "
+                "does not load them: %s",
+                len(unsupported),
+                ", ".join(f"{a['name']} ({a['kind']}, {a['id']})" for a in unsupported),
+            )
 
     def check_definition(self, definition: AgentDefinition) -> list[dict[str, Any]]:
         """The errors of the checks against outside data (the cache lifetime

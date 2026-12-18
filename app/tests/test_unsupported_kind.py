@@ -1,0 +1,128 @@
+"""A stored agent of a removed kind (TASK-255.3).
+
+The app removed the pipeline harness. A database can still hold agents of
+the kind ``pipeline``: a definition with ``"kind": "pipeline"``, or an old
+definition with no kind. Such an agent must not stop the app start or the
+agent list. The app does not load it, and the list reports it as
+unsupported.
+"""
+
+import json
+import sqlite3
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import pytest
+from hagent_app.agents import store
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.app import App, default_components
+from hagent_app.config import Config
+from hagent_app.http import HttpServer
+from hagent_app.storage import Database
+from helpers.fake_ha import FakeHA
+
+NOW = "2026-12-18T00:00:00+00:00"
+PIPELINE_ID = "a" * 32
+NO_KIND_ID = "b" * 32
+CODE_ID = "c" * 32
+_BASE = {
+    "instructions": "Keep the rooms warm.",
+    "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
+}
+
+
+def _insert(
+    conn: sqlite3.Connection, agent_id: str, definition: dict[str, Any]
+) -> None:
+    """Insert an agent row and its first version, as an older release did.
+    The trigger ``agents_kind_on_create`` sets ``agents.kind``."""
+    conn.execute(
+        "INSERT INTO agents (id, name, enabled, current_version, created_at,"
+        " updated_at) VALUES (?, ?, 1, 1, ?, ?)",
+        (agent_id, definition["name"], NOW, NOW),
+    )
+    conn.execute(
+        "INSERT INTO agent_versions (agent_id, version, definition, change,"
+        " created_at) VALUES (?, 1, ?, 'create', ?)",
+        (agent_id, json.dumps(definition), NOW),
+    )
+
+
+def _seed(conn: sqlite3.Connection, *, code: bool = False) -> None:
+    with conn:
+        _insert(conn, PIPELINE_ID, {**_BASE, "name": "Heating", "kind": "pipeline"})
+        _insert(conn, NO_KIND_ID, {**_BASE, "name": "Lights"})
+        if code:
+            data = AgentDefinition.model_validate(
+                {**_BASE, "name": "Climate", "kind": "code"}
+            ).to_data()
+            _insert(conn, CODE_ID, data)
+
+
+async def test_the_store_reads_skip_an_agent_of_a_removed_kind(
+    tmp_path: Path,
+) -> None:
+    db = await Database.open(tmp_path / "hagent.db")
+    try:
+        await db.run(lambda c: _seed(c, code=True))
+        listed = await db.run(store.list_agents)
+        assert [a.id for a in listed] == [CODE_ID]
+        assert await db.run(lambda c: store.find_agent(c, PIPELINE_ID)) is None
+        assert await db.run(lambda c: store.find_agent(c, NO_KIND_ID)) is None
+        unsupported = await db.run(store.unsupported_agents)
+        assert unsupported == [
+            {"id": PIPELINE_ID, "name": "Heating", "kind": "pipeline"},
+            {"id": NO_KIND_ID, "name": "Lights", "kind": "pipeline"},
+        ]
+    finally:
+        await db.close()
+
+
+def test_a_definition_of_a_removed_kind_is_not_valid() -> None:
+    for data in ({**_BASE, "name": "x", "kind": "pipeline"}, {**_BASE, "name": "x"}):
+        with pytest.raises(ValueError, match="'code' or 'machine'"):
+            AgentDefinition.model_validate(data)
+
+
+@pytest.fixture
+async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[str]:
+    config = Config(
+        ha_url=fake_ha.url,
+        ha_token=fake_ha.token,
+        data_dir=tmp_path,
+        port=0,
+        options={"ingress": {"allowed_addresses": ["127.0.0.1"]}},
+    )
+    config.data_dir.mkdir(parents=True, exist_ok=True)
+    db = await Database.open(config.database_path)
+    try:
+        await db.run(_seed)
+    finally:
+        await db.close()
+    components = default_components()
+    app = App(config, components)
+    await app.start()
+    http = components[-1]
+    assert isinstance(http, HttpServer)
+    try:
+        yield f"http://127.0.0.1:{http.port}/api/agents"
+    finally:
+        await app.stop()
+
+
+async def test_the_app_starts_and_lists_an_agent_of_a_removed_kind(
+    api: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The start logs the agents that it does not load, once.
+    warnings = [r.getMessage() for r in caplog.get_records("setup")]
+    assert any("2 stored agents have a kind that no harness" in w for w in warnings)
+    async with aiohttp.ClientSession() as session:
+        async with session.get(api) as resp:
+            assert resp.status == 200
+            body = await resp.json()
+        async with session.get(f"{api}/{PIPELINE_ID}") as resp:
+            assert resp.status == 404
+    assert body["agents"] == []
+    assert [a["id"] for a in body["unsupported"]] == [PIPELINE_ID, NO_KIND_ID]
