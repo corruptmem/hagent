@@ -37,7 +37,7 @@ from hagent_app.harness.descriptor import (
     DESCRIPTORS,
     UnknownKindError,
 )
-from hagent_app.harness.kinds import LEGACY_KIND
+from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
 from hagent_app.pins.notify import PinTargets
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, model_allowed
 from hagent_app.providers.config import ProvidersConfig
@@ -96,8 +96,8 @@ class SettingsComponent:
         self._ha_token = ""
         self._harnesses: dict[str, HarnessSettings] = {}
         # The kind of an agent (the agents component, TASK-208.4). Unknown
-        # agents read as ``LEGACY_KIND``.
-        self.kind_of: Callable[[str], str] = lambda _agent_id: LEGACY_KIND
+        # agents read as ``UNKNOWN_AGENT_KIND``.
+        self.kind_of: Callable[[str], str] = lambda _agent_id: UNKNOWN_AGENT_KIND
         # Whether the app knows a model (the providers component, TASK-157).
         # A save of a model setting refuses a model that it does not know.
         self.model_known: Callable[[str, str], bool] | None = None

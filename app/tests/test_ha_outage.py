@@ -311,7 +311,7 @@ async def test_an_event_waits_for_ha_and_ends_with_the_outage_code(
     )
     rig.handler(agent, FAILING)
     outage.down = True
-    router = make_router(turns=None)
+    router = make_router()
     router.code = rig.runtime
     await router.start(_router_ctx(rig, outage))
     try:
@@ -663,7 +663,7 @@ async def test_an_expired_episode_runs_the_handler_at_once(
     rig.handler(agent, FAILING)
     outage.down = True
     outage.masking = False
-    router = make_router(turns=None)
+    router = make_router()
     router.code = rig.runtime
     await router.start(_router_ctx(rig, outage))
     try:
@@ -686,7 +686,7 @@ async def test_an_app_stop_cancels_a_waiting_invocation_at_once(
     agent = await rig.add_agent()
     rig.handler(agent, FAILING)
     outage.down = True
-    router = make_router(turns=None)
+    router = make_router()
     router.code = rig.runtime
     await router.start(_router_ctx(rig, outage))
     handle = await router.submit(InvocationRequest(agent.id, "event"))

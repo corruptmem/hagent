@@ -117,7 +117,7 @@ import anyio
 from hagent_app.common.traces import TraceContext, current_trace, touch
 from hagent_app.guardrails import runtime as guardrails_runtime
 from hagent_app.harness.descriptor import DESCRIPTORS
-from hagent_app.harness.kinds import LEGACY_KIND
+from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import (
@@ -434,13 +434,13 @@ class Meter:
 
     async def kind_of(self, agent_id: str) -> str:
         """The kind of ``agent_id`` (``agents.kind``). An unknown agent is
-        of ``LEGACY_KIND``."""
+        of ``UNKNOWN_AGENT_KIND``."""
         row = await self._db.run(
             lambda c: c.execute(
                 "SELECT kind FROM agents WHERE id = ?", (agent_id,)
             ).fetchone()
         )
-        return LEGACY_KIND if row is None else str(row[0])
+        return UNKNOWN_AGENT_KIND if row is None else str(row[0])
 
     async def harness_payer_of(self, agent_id: str) -> str:
         """The harness payer of ``agent_id``."""
@@ -756,7 +756,10 @@ class Meter:
                 )
             }
         )
-        payers = [harness_payer(k) for k in sorted(kinds | {LEGACY_KIND})]
+        # Only the registered harnesses: a stored agent of a removed kind
+        # (TASK-255.3) has no budget to show.
+        known = (kinds | {UNKNOWN_AGENT_KIND}) & set(DESCRIPTORS.kinds())
+        payers = [harness_payer(k) for k in sorted(known)]
         return await self._spent(payers)
 
     async def _spent(self, payers: Sequence[str]) -> list[SpentBudget]:
@@ -1325,12 +1328,12 @@ def _totals(conn: sqlite3.Connection, day: str, payer: str) -> tuple[int, int]:
     where, args = ("budget_day = ?", [day])
     kind = harness_kind(payer)
     if kind is not None:
-        # An agent ID with no agents row reads as ``LEGACY_KIND``.
+        # An agent ID with no agents row reads as ``UNKNOWN_AGENT_KIND``.
         where += (
             " AND CASE WHEN agent_id IS NULL THEN harness ELSE COALESCE("
             "(SELECT a.kind FROM agents AS a WHERE a.id = agent_id), ?) END = ?"
         )
-        args.extend([LEGACY_KIND, kind])
+        args.extend([UNKNOWN_AGENT_KIND, kind])
     else:
         where += " AND " + _SUBTREE
         args.append(payer)

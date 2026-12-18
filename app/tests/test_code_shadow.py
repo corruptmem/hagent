@@ -831,9 +831,10 @@ async def test_a_shadow_output_needs_a_valid_value(h: Harness) -> None:
 # ------------------------------------------------------------ AC1: no change
 
 
-def test_a_pipeline_agent_cannot_be_in_shadow_mode() -> None:
+def test_a_machine_agent_cannot_be_in_shadow_mode() -> None:
+    machine = {"kind": "machine", "mode": "shadow"}
     with pytest.raises(ValidationError, match="needs a harness with shadow mode"):
-        AgentDefinition.from_json(json.dumps(definition(mode="shadow")))
+        AgentDefinition.from_json(json.dumps(definition(**machine)))
     data = AgentDefinition.from_json(json.dumps(definition()))
     assert data.mode == "live"
     code = AgentDefinition.from_json(json.dumps(definition(kind="code", mode="shadow")))
@@ -842,8 +843,8 @@ def test_a_pipeline_agent_cannot_be_in_shadow_mode() -> None:
     assert core_block(code) == core_block(code.model_copy(update={"mode": "live"}))
 
 
-async def test_a_pipeline_agent_write_is_unchanged(h: Harness) -> None:
-    """A turn of a pipeline agent: the call reaches HA, with no row."""
+async def test_a_live_agent_write_is_unchanged(h: Harness) -> None:
+    """A turn of a live code agent: the call reaches HA, with no row."""
     agent = await h.agent(tools__ha=CONTROL_KITCHEN)
     h.reset()
     result = await h.call(agent, "ha.call_service", TURN_ON)
@@ -1115,7 +1116,7 @@ async def test_with_code_agents_off_a_shadow_agent_does_not_run(
     rig.handler(agent, RETURNS_OUTPUTS)
     rig.flag[0] = False
     config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=rig.base)  # noqa: S106
-    router = make_router(turns=None)
+    router = make_router()
     router.code = rig.runtime  # no chat or test here
     await router.start(AppContext(config, rig.db, None, None, "test"))  # type: ignore[arg-type]
     try:

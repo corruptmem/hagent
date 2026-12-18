@@ -70,12 +70,6 @@ SCHEMA = {
 }
 
 
-class _NoTurns:
-    async def run_turn(self, *_: object, **__: object) -> Any:
-        msg = "a machine agent never runs a pipeline turn"
-        raise AssertionError(msg)
-
-
 @dataclass
 class FakeNotifier:
     notices: list[PinNotice] = field(default_factory=list)
@@ -194,10 +188,10 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = make_router(_NoTurns())
+        router = make_router()
         router.agent_events = h.agents._events
         machine = MachineComponent(router.harnesses)
-        chat = ChatComponent(router, cast("Any", None))
+        chat = ChatComponent(router)
         pins = PinsComponent(chat)
         notifier = FakeNotifier()
         pins.notifier = notifier

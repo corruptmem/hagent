@@ -18,7 +18,6 @@ import pytest
 from hagent_app.agents.definition import AgentDefinition, DefaultJob, ModelRef
 from hagent_app.agents.job_models import JobDefaults
 from hagent_app.code.capabilities import PURPOSE_JUDGE
-from hagent_app.pipeline.turns.summaries import summary_model_ref
 from hagent_app.providers.cache import NO_CACHE, CacheEntry, no_cache_settings
 from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import DEFAULT_JOB_MODELS
@@ -102,19 +101,6 @@ def test_an_unusable_default_falls_back_to_the_chat_model(
     assert "chat_compaction" in caplog.records[0].getMessage()
     d = _code()
     assert d.models.job("chat_compaction", defaults("chat_compaction")) == d.models.chat
-
-
-def test_the_epoch_summary_uses_the_chat_compaction_default() -> None:
-    class _Agent:
-        def __init__(self, d: AgentDefinition) -> None:
-            self.definition = d
-            # TASK-82.2: no runtime settings, so the definition.
-            self.effective = d
-
-    unset = _Agent(_code())
-    assert summary_model_ref(unset, LUNA) == LUNA  # type: ignore[arg-type]
-    own = _Agent(_code(jobs={"chat_compaction": NANO}))
-    assert summary_model_ref(own, LUNA).model == "gpt-5-nano"  # type: ignore[arg-type]
 
 
 # ------------------------------------------------------------ the setting

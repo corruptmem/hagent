@@ -217,6 +217,10 @@ MACHINE = HarnessDescriptor(
 # pipeline harness (TASK-255.3). No harness takes it, so a definition with
 # no kind is not valid, and the agent reads skip a stored agent of it.
 LEGACY_KIND = "pipeline"
+# The kind that an agent ID with no agents row reads as: the meter and the
+# settings take its budgets and its settings from this harness. Before
+# TASK-255.3 it was the pipeline harness.
+UNKNOWN_AGENT_KIND = MACHINE.kind
 
 for _descriptor in (CODE, MACHINE):
     if _descriptor.kind not in DESCRIPTORS:

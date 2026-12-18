@@ -144,7 +144,7 @@ async def test_a_chat_invocation_shows_the_summed_cost_of_its_turns(
         wenv.db, [TurnOutcome(ok=False, error="boom"), TurnOutcome(reply="hi")]
     )
     wenv.waker.starter = starter
-    router = make_router(turns=None)
+    router = make_router()
     router.code = ChatCode(wenv.waker)
     await router.start(_ctx(wenv.db, wenv.base))
     try:

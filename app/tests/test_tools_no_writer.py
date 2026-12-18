@@ -1,18 +1,14 @@
-"""Only two deliberate paths lead from a tool to a definition writer.
+"""Only one deliberate path leads from a tool to a definition writer.
 
-Task-7 AC #4 kept every tool away from a definition writer. Task-31.2 adds
-one deliberate path: ``ToolEnv.manage_writer``, used only by the change
-tools in ``tools/manage_change.py``. The executor refuses those tools for a
-definition without the ``manage`` group. Task-51.5 adds the second:
-``ToolEnv.sub_agents`` (``SubAgentService``), used only by the sub-agent
-tools in ``tools/sub_agent_tools.py``. It writes only the cores of the
-sub-agents of the invocation agent, and the agents store refuses a core
-that passes the core of an ancestor. TASK-109 adds the third:
-``AcceptedDefinitionWriter`` (``code/definition_writer.py``), which the
-guard of a code agent uses after the judge accepts a change of ``[core]``
-or of the operator section. It takes only an agent id and a change kind,
-reads the bytes itself from the accepted snapshot, and writes one version
-through ``AgentService.update``. The checks below cover the rest.
+Task-7 AC #4 kept every tool away from a definition writer. TASK-109 adds
+the one deliberate path: ``AcceptedDefinitionWriter``
+(``code/definition_writer.py``), which the guard of a code agent uses after
+the judge accepts a change of ``[core]`` or of the operator section. It
+takes only an agent id and a change kind, reads the bytes itself from the
+accepted snapshot, and writes one version through ``AgentService.update``.
+TASK-255.3 removed the two paths of the pipeline harness: the manage writer
+of the manage change tools and the sub-agent service. The checks below
+cover the rest.
 
 The approval of a harness request (TASK-210.17, ``machine/decisions.py``)
 is no path of a tool: only the management API holds ``RequestDecisions``.
@@ -49,7 +45,6 @@ from hagent_app.config import Config
 from hagent_app.ha import HAClient
 from hagent_app.http import ChangeEvents
 from hagent_app.storage import Database
-from hagent_app.subagents.service import SubAgentService
 from hagent_app.tools import ToolsComponent
 from helpers.fake_ha import FakeHA
 from helpers.source import trees_with
@@ -88,39 +83,10 @@ def test_tools_package_imports_no_definition_writer() -> None:
     assert found == []
 
 
-def test_only_the_change_tools_use_the_manage_writer() -> None:
-    users = []
-    for path in sorted(TOOLS_DIR.glob("*.py")):
-        if path.name in {"manage_change.py", "base.py", "component.py"}:
-            # base.py declares the field; component.py passes it to the env.
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr == "manage_writer":
-                users.append(path.name)
-            if isinstance(node, ast.Name) and node.id == "manage_writer":
-                users.append(path.name)
-    assert users == []
-
-
-def test_only_the_sub_agent_tools_use_the_sub_agent_service() -> None:
-    users = []
-    for path in sorted(TOOLS_DIR.glob("*.py")):
-        if path.name in {"sub_agent_tools.py", "base.py", "component.py"}:
-            # base.py declares the field; component.py passes it to the env.
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr == "sub_agents":
-                users.append(path.name)
-            if isinstance(node, ast.Name) and node.id == "sub_agents":
-                users.append(path.name)
-    assert users == []
-
-
 def test_only_the_peer_tools_use_the_peer_service() -> None:
     """Task-55: ``env.peers`` serves the peer tools only, and only the
-    sub-agents component holds the peer service, which can submit."""
+    peers component holds the peer service, which can submit (the
+    sub-agents component held it before TASK-255.3)."""
     src = TOOLS_DIR.parent
     env_users = []
     service_users = []
@@ -139,7 +105,7 @@ def test_only_the_peer_tools_use_the_peer_service() -> None:
             ):
                 service_users += [name for a in node.names if a.name == "PeerService"]
     assert env_users == []
-    assert service_users == ["subagents/component.py"]
+    assert service_users == ["peers/component.py"]
 
 
 # Objects that link to the whole running program, not to the tool's own
@@ -207,9 +173,9 @@ async def h(tmp_path: Path) -> AsyncIterator[Harness]:
 async def test_executor_reaches_no_agent_service(h: Harness) -> None:
     # The harness holds an AgentService, so one exists in this process.
     assert isinstance(h.agents, AgentService)
-    # The one path is the sub-agent service (task-51.5).
-    assert _path_to(h.executor, AgentService, (SubAgentService,)) == []
-    assert _path_to(h.executor, AgentService) != []
+    # TASK-255.3 removed the one path of the tool rig, the sub-agent
+    # service: the executor reaches no AgentService at all.
+    assert _path_to(h.executor, AgentService) == []
 
 
 async def test_walk_finds_a_planted_writer(h: Harness) -> None:
@@ -225,16 +191,14 @@ async def test_walk_finds_a_planted_writer(h: Harness) -> None:
     assert _path_to(types.SimpleNamespace(fn=h.agents.update), AgentService) != []
 
 
-async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
+async def test_wired_tools_reach_a_writer_only_through_the_accepted_writer(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
     """The walk covers the tools component that the app wires (review N1).
 
     Each field of the wired tool env, and the scope monitor, reaches no
-    ``AgentService`` unless the path passes ``ManageWriterComponent``,
-    ``SubAgentService`` or ``AcceptedDefinitionWriter``: the three allowed
-    paths, which only the manage change tools, the sub-agent tools and the
-    guard of a code agent use.
+    ``AgentService`` unless the path passes ``AcceptedDefinitionWriter``: the
+    one allowed path, which only the guard of a code agent uses.
     """
     from hagent_app.app import default_components  # noqa: PLC0415
     from hagent_app.code.component import CodeComponent  # noqa: PLC0415
@@ -243,7 +207,6 @@ async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
     )
     from hagent_app.machine.component import MachineComponent  # noqa: PLC0415
     from hagent_app.machine.decisions import RequestDecisions  # noqa: PLC0415
-    from hagent_app.manage import ManageWriterComponent  # noqa: PLC0415
 
     config = Config(
         ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path, port=0
@@ -254,24 +217,15 @@ async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
     try:
         tools = next(c for c in components if isinstance(c, ToolsComponent))
         env = tools.executor().env
-        allowed = (ManageWriterComponent, SubAgentService, AcceptedDefinitionWriter)
+        allowed = (AcceptedDefinitionWriter,)
         for item in dataclasses.fields(env):
-            if item.name in {"manage_writer", "sub_agents"}:
-                continue
             value = getattr(env, item.name)
             path = _path_to(value, AgentService, allowed)
             assert path == [], (item.name, " > ".join(path))
         assert tools.monitor is not None
         assert _path_to(tools.monitor, AgentService, allowed) == []
         assert _path_to(tools.executor(), AgentService, allowed) == []
-        # A control: the allowed path exists, through the manage writer.
-        assert isinstance(env.manage_writer, ManageWriterComponent)
-        path = _path_to(env.manage_writer, AgentService)
-        assert path[0] == "ManageWriterComponent"
-        assert path[-1] == "AgentService"
-        assert isinstance(env.sub_agents, SubAgentService)
-        assert _path_to(env.sub_agents, AgentService)[-1] == "AgentService"
-        # A control: the third path exists, through the code component.
+        # A control: the allowed path exists, through the code component.
         code = next(c for c in components if isinstance(c, CodeComponent))
         assert isinstance(code.definitions, AcceptedDefinitionWriter)
         path = _path_to(code.definitions, AgentService)

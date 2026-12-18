@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 from hagent_app.code.conversation import error_text
 from hagent_app.config import ConfigError
-from hagent_app.pipeline.models import _call_error
 from hagent_app.providers.errors import (
     ProviderHTTPError,
     error_label,
@@ -29,6 +28,7 @@ from hagent_app.providers.retry import (
     retrying_like,
 )
 from hagent_app.router.config import RouterConfig
+from hagent_app.tools.model_access import _call_error
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import RetryOnModelErrors, retry_on_model_errors
 from pydantic_ai.exceptions import (
@@ -407,7 +407,7 @@ def test_router_config_checks_the_in_flight_options() -> None:
 
 
 def test_the_turn_error_names_the_reason() -> None:
-    """AC #2: a code agent turn and a pipeline model call start their error
+    """AC #2: a code agent turn and a model tool call start their error
     with the reason, so a cut of a long error keeps it."""
     text = error_text(quota_error())
     assert text.startswith("ModelQuotaExceededError (in_flight_budget_exhausted): ")

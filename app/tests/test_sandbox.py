@@ -27,7 +27,6 @@ from typing import Any
 import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.code.test_runs import RG_CONFIG, env_of_test_runs, script_of_test_run
-from hagent_app.pipeline.rules.python import rule_uid_key
 from hagent_app.sandbox import seccomp
 from hagent_app.sandbox import service as sandbox_service
 from hagent_app.sandbox.checks import NETWORK_CHECKS, check_code, isolation_report
@@ -1619,7 +1618,9 @@ async def test_runs_of_one_agent_take_turns(
     # locks itself: a run that ends in that time did not wait for them, also
     # on a slow host.
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
-    rule = rule_uid_key(AGENT_A)
+    # A second UID key of the same agent (the rule runs of the pipeline
+    # harness used one before TASK-255.3).
+    rule = f"{AGENT_A}/rule"
     async with sandbox.uid_lock(AGENT_A):
         free = await sandbox.run_scratch(
             AGENT_A, limits(), "bash", "true", uid_key=rule

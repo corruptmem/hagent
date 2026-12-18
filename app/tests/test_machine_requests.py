@@ -186,7 +186,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             registry=h.registry, audit=h.audit, executor=lambda: executor
         )
         machine = MachineComponent(router.harnesses, tools=cast("Any", tools))
-        chat = ChatComponent(router, cast("Any", None))
+        chat = ChatComponent(router)
         pins = PinsComponent(chat)
         notifier = FakeNotifier()
         pins.notifier = notifier

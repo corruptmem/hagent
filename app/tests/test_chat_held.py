@@ -115,7 +115,7 @@ async def test_a_held_message_does_not_block_a_flagged_message(henv: Env) -> Non
         await _spend(meter, agent.id)
     old = "a" * 32
     await _leave_running(env, agent, old)
-    router = make_router(turns=None)
+    router = make_router()
     router.code = ChatCode(env.waker)
     await router.start(_ctx(env.db, env.base))
     try:
@@ -228,7 +228,7 @@ async def test_a_free_budget_keeps_one_chat_message_at_a_time(henv: Env) -> None
     env = henv
     agent = await env.agent()
     env.starter.gate = asyncio.Event()
-    router = make_router(turns=None)
+    router = make_router()
     router.code = ChatCode(env.waker)
     await router.start(_ctx(env.db, env.base))
     try:
@@ -281,7 +281,7 @@ async def test_held_messages_still_count_toward_the_chat_queue(henv: Env) -> Non
 
     env.waker.parts.budget_left = spent
     env.waker.parts.operator_left = spent
-    router = make_router(turns=None)
+    router = make_router()
     router.code = ChatCode(env.waker)
     await router.start(_ctx(env.db, env.base))
     size = RouterConfig().assist_queue_size
@@ -334,7 +334,7 @@ async def test_a_turn_that_takes_a_held_message_holds_the_chat_queue(
     meter, starter = _bind(env, agent_daily_budget_usd=0.10)
     with pytest.raises(BudgetExceededError):
         await _spend(meter, agent.id)
-    router = make_router(turns=None)
+    router = make_router()
     router.code = ChatCode(env.waker)
     await router.start(_ctx(env.db, env.base))
     try:
@@ -372,7 +372,7 @@ async def test_a_budget_stop_after_a_hold_frees_the_chat_queue_again(
     meter, starter = _bind(env, agent_daily_budget_usd=0.10)
     with pytest.raises(BudgetExceededError):
         await _spend(meter, agent.id)
-    router = make_router(turns=None)
+    router = make_router()
     router.code = ChatCode(env.waker)
     await router.start(_ctx(env.db, env.base))
     try:
@@ -444,7 +444,7 @@ async def test_held_unflagged_messages_do_not_refuse_a_flagged_message(
     meter, starter = _bind(env, agent_daily_budget_usd=0.10)
     with pytest.raises(BudgetExceededError):
         await _spend(meter, agent.id)
-    router = make_router(turns=None)
+    router = make_router()
     router.code = ChatCode(env.waker)
     await router.start(_ctx(env.db, env.base))
     size = RouterConfig().assist_queue_size

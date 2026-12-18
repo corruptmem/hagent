@@ -712,7 +712,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = make_router(cast("Any", object()))
+        router = make_router()
         router.agent_events = h.agents._events
         machine = MachineComponent(router.harnesses)
         http = HttpServer()
