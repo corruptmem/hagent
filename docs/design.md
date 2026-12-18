@@ -216,12 +216,17 @@ Writes and caps:
   transaction. It writes the minute rows, the last RSSI of each scanner and
   the device times from memory once a minute. Each such write touches one
   page for each active device: a write each second wrote about 3 MB a
-  second at the live rate, a write each minute about 130 KB a second.
-  After a crash, the next start builds the lost minute rows again from the
-  raw records.
-- Retention deletes old data in small steps after each write. Over the
-  disk cap (`disk_cap_mb`, default 6144), it deletes the oldest data
-  first, the raw records or the minute rows, whichever is older, and logs
+  second at the live rate. After a crash, the next start builds the lost
+  minute rows again from the raw records.
+- Retention deletes old data in small steps, in one transaction each 10
+  seconds. A delete in autocommit for each scanner wrote each page again
+  for each scanner.
+- Disk writes in the steady state (a store full to its long window, 500
+  records a second, measured on 2026-12-18): about 340 KiB a second,
+  about 30 GB a day. With a retention delete in autocommit: about 900
+  KiB a second.
+- Over the disk cap (`disk_cap_mb`, default 6144), retention deletes the
+  oldest data first, the raw records or the minute rows, whichever is older, and logs
   it. It keeps the last minute in each case. A memory cap
   (`memory_cap_mb`, default 64) sizes the SQLite page caches, the buffer
   and the caches. Each has a fixed bound, so memory stays flat.

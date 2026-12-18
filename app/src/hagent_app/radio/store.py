@@ -20,8 +20,9 @@ Threads:
   batch to a bounded buffer. When the buffer is full, it drops the batch,
   counts it and logs once a minute.
 - One writer thread owns the write connection. Each ``flush_seconds`` it
-  writes the buffer in one transaction, computes the derived events, runs
-  a small step of retention and checks the disk cap.
+  writes the buffer in one transaction and computes the derived events.
+  Each ``RETENTION_EVERY_SECONDS`` it runs one round of retention (one
+  transaction of small deletes) and checks the disk cap.
 - The reads run on two reader threads with their own connections.
 - After each write, the loop gets the written records (``StoredBatch``)
   and the derived events through ``call_soon_threadsafe``. The listeners
@@ -119,6 +120,9 @@ PAYLOAD_TOUCH_SECONDS = 600.0
 PAYLOAD_MARGIN_SECONDS = 3600.0
 # The longest time of one retention round after a write.
 RETENTION_BUDGET_SECONDS = 0.15
+# The writer thread runs a retention round this often. Each round is one
+# commit: a round each second wrote the same B-tree pages each second.
+RETENTION_EVERY_SECONDS = 10.0
 RAW_CHUNK = 20_000
 ROW_CHUNK = 2000
 # The memory estimates of the budget (measured in the tests: about 1.3 KB
@@ -1123,18 +1127,29 @@ class Writer:
         Over the disk cap, each step deletes from the kind with the older
         data: the oldest minute rows go first while they are older than
         the oldest raw record. No step deletes data of the last
-        ``RAW_FLOOR_SECONDS``."""
+        ``RAW_FLOOR_SECONDS``.
+
+        One round is one transaction. In autocommit, each delete statement
+        (one for each scanner) wrote the same leaf pages to the WAL again:
+        about 420 KiB a second in the steady state at the live rate."""
         deadline = time.perf_counter() + budget
-        while time.perf_counter() < deadline:
-            if self.used_bytes() > self.config.disk_cap_mb * MIB:
-                did = self._cap_step(now)
-            else:
-                did = self._raw_step(now, over_cap=False)
-                did = self._minute_step(now, over_cap=False) or did
-            did = self._device_step(now) or did
-            did = self._payload_step(now) or did
-            if not did:
-                break
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            while time.perf_counter() < deadline:
+                if self.used_bytes() > self.config.disk_cap_mb * MIB:
+                    did = self._cap_step(now)
+                else:
+                    did = self._raw_step(now, over_cap=False)
+                    did = self._minute_step(now, over_cap=False) or did
+                did = self._device_step(now) or did
+                did = self._payload_step(now) or did
+                if not did:
+                    break
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
         self._vacuum_step()
 
     def _cap_step(self, now: float) -> bool:
@@ -1434,6 +1449,7 @@ class RadioStore:
         self._link_down = False
         self._startup_events: list[RadioEvent] = []
         self._opened_at = 0.0
+        self._retention_at = float("-inf")
         self._batch_listeners: list[BatchListener] = []
         self._event_listeners: list[EventListener] = []
         self._failed_listeners: set[int] = set()
@@ -1773,7 +1789,8 @@ class RadioStore:
                 )
             _LOG.exception("the radio store could not write %d messages", len(batches))
         events += writer.sweep(now)
-        if retention:
+        if retention and now - self._retention_at >= RETENTION_EVERY_SECONDS:
+            self._retention_at = now
             try:
                 writer.retention(now)
             except Exception:
