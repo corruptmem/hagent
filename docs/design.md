@@ -239,6 +239,9 @@ Writes and caps:
   older than `gone_after_seconds` goes, with reason `restart`. A listener
   that subscribes in the first minute after the start gets these events.
   `present()` gives the present devices and identities at any time.
+- While the link to HA is down, the store does not send devices gone for
+  silence: no record can come. When the link comes back, each present
+  device gets one `gone_after_seconds` from that time first (TASK-254.3).
 - The memory cap does not count the results of the reads. One `history`
   call returns at most 50 000 rows (default 10 000), and a raw history
   covers at most one hour. Longer ranges use the minute rows in buckets.
@@ -1369,8 +1372,12 @@ off by default. It has no narrower form: the operator decided on
 - `radio.get_history`: the RSSI history of a device, a scanner or one
   pair, as minute rows (in buckets of 1 to 1440 minutes) or as raw
   records. A raw read covers at most 60 minutes, because the raw table has
-  no device index. Without a bucket size, the bucket grows with the range:
-  each pair gets at most 360 rows.
+  no device index. A read gives at most 500 minute rows or 800 raw rows.
+  Without a bucket size, the tool counts the scanner and device pairs of
+  the read and picks the smallest bucket that gives all their rows inside
+  the limit. A cut history gives `next_since`, the start of the first time
+  that it left out.
+- `radio.list_present`: the devices and identities that are present now.
 
 The executor refuses each tool with `tool_off` for a definition without
 the group, before the tool reads the store. `authorize` checks the
@@ -2703,18 +2710,40 @@ fires on the derived events of the radio store (section 6):
 - `identity_seen`: the first present address of a resolved identity.
 - `identity_gone`: the last present address of an identity goes.
 
-`radio_events` names one to four of these kinds. `identity` (a resolved
-identity ID) and `address` filter the events: an event passes only when it
-names that identity or that address. `include_own_writes` does not apply.
-The trigger needs the `radio` tool group, when it is made and again at
-each delivery. A delivery after the group goes records the event as
-`denied` with `tool_off`.
+`radio_events` names one to four of these kinds. Filters:
+
+- `identity`: the event names this resolved identity ID.
+- `address`: the event names this address. The case does not matter.
+- `first: true`: a `device_new` event passes only for an address that the
+  store never heard before. It needs `radio_events: ["device_new"]`.
+- `reasons`: a `device_gone` or `identity_gone` event passes only with one
+  of these reasons: `silent`, `cap` or `restart`. It needs a gone kind.
+
+`include_own_writes` does not apply. The trigger needs the `radio` tool
+group, when it is made and again at each delivery. A delivery after the
+group goes records the event as `denied` with `tool_off`. The check at
+delivery needs no HA registry.
 
 The store sends its events to the scheduler after each write, so the
 scheduler needs no HA subscription for them. A radio event has no HA
-context: its origin is `external`. The debounce of the trigger joins a
-burst of events into one delivery, so a trigger never fires once for each
-advert. The delivery has `subscription.event_type` `hagent.radio` and
+context: its origin is `external`.
+
+Debounce rule of a radio trigger. A trigger never fires once for each
+advert:
+
+- The debounce is a quiet period. Each new event moves the timer to one
+  debounce after that event. So a burst gives one delivery.
+- A steady stream gets one delivery for each maximum wait: 10 debounce
+  periods from the first pending event, and at least 60 s.
+- A `device_new` or `device_gone` trigger without `identity` or `address`
+  has a debounce floor of 60 s. Phones and watches change their random
+  address about each 15 minutes, so such a trigger sees a steady stream.
+- While the link to HA is down, the store sends no `device_gone` or
+  `identity_gone` events. When the link comes back, each present device
+  gets one `gone_after_seconds` from that time first. So an HA restart
+  does not fire a gone trigger. A restart of the store sends its gone
+  events with the reason `restart`: a trigger with `reasons: ["silent"]`
+  drops them. The delivery has `subscription.event_type` `hagent.radio` and
 `events` with the fields of each event in `data` (`kind`, `at`, `address`,
 `identity_id`, `identity_name`, `first`, `reason`). The scheduler index
 uses the event type `hagent.radio`. No HA event type of a spec can be that

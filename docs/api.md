@@ -390,11 +390,13 @@ An `event` invocation of a state change trigger:
   `changes`. Each entry has `origin`, `own`, `time` and `data`.
 - An event trigger with `radio_events` (TASK-254.3) gives `events` too.
   `subscription.event_type` is `hagent.radio`, and the trigger block holds
-  `radio_events`, `identity` and `address` when the spec has them. The
-  `data` of each entry holds the radio event: `kind` (`device_new`,
-  `device_gone`, `identity_seen` or `identity_gone`), `at` (seconds since
-  the epoch), `address`, `identity_id`, `identity_name`, `first` and
-  `reason`. `origin` is `external` and `own` is false.
+  `radio_events`, `identity`, `address`, `first` and `reasons` when the
+  spec has them. The `data` of each entry holds the radio event: `kind`
+  (`device_new`, `device_gone`, `identity_seen` or `identity_gone`), `at`
+  (seconds since the epoch), `address`, `identity_id`, `identity_name`,
+  `first`, `reason` and `last_seen`. `origin` is `external` and `own` is
+  false. The debounce of a radio trigger is a quiet period with a maximum
+  wait (design section 12).
 
 A `schedule` invocation:
 
