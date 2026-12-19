@@ -33,9 +33,9 @@ from hagent_app.agents.pipeline import PipelineConfig
 from hagent_app.agents.store import find_agent, find_version
 from hagent_app.pipeline.component import take_review_model_notice
 from hagent_app.scheduler.cron import cron_trigger
+from hagent_app.scheduler.specs import TimeTriggerSpec
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from hagent_app.tools.store_tools import TimeTriggerSpec
 
 OLD = json.loads(
     (

@@ -171,6 +171,7 @@ every default value.
 | `tools.sandbox` | true or false | `false` | `sandbox.run`: bash and Python code in the isolated sandbox (see "Code sandbox"). It needs `tools.workspace`. |
 | `tools.skill` | true or false | `false` | `skill.list`, `skill.load` and `skill.write`: the skills that the agent sees, and its own skills (see "Skills"). |
 | `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). An agent receives messages without it. A sub-agent never has it. |
+| `tools.radio` | true or false | `false` | TASK-254.3. The `radio` tools and the `/radio` paths of the machine channel: the scanners, the devices and the RSSI history of the radio store, and the event triggers with `radio_events` (design section 8 and section 12). A machine agent reads it (`docs/design-machine.md` section 5.12). |
 | `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
 | `tools.ha.control` | scope | empty | TASK-248. The entities that the agent can control. Control implies read. See "HA scope". |
 | `tools.ha.services.any` | true or false | `false` | TASK-248. True permits each service that is not indirect. It never permits an indirect service. |
@@ -387,6 +388,15 @@ An `event` invocation of a state change trigger:
   with `.get()`.
 - An event trigger of another event type gives `events` in place of
   `changes`. Each entry has `origin`, `own`, `time` and `data`.
+- An event trigger with `radio_events` (TASK-254.3) gives `events` too.
+  `subscription.event_type` is `hagent.radio`, and the trigger block holds
+  `radio_events`, `identity`, `address`, `first` and `reasons` when the
+  spec has them. The `data` of each entry holds the radio event: `kind`
+  (`device_new`, `device_gone`, `identity_seen` or `identity_gone`), `at`
+  (seconds since the epoch), `address`, `identity_id`, `identity_name`,
+  `first`, `reason` and `last_seen`. `origin` is `external` and `own` is
+  false. The debounce of a radio trigger is a quiet period with a maximum
+  wait (design section 12).
 
 A `schedule` invocation:
 
@@ -9508,10 +9518,34 @@ tracemalloc. It reads no file and is cheap:
                                        "interval_seconds": 5.0,
                                        "max_records": 1000,
                                        "budget_ms": 20.0}},
-            "counts": {"messages": 0, "records": 0, "invalid": 0,
-                       "pairs": 0, "max_pairs": 5000, "evicted": 0,
-                       "scanners": 0, "devices": 0,
-                       "first_at": null, "last_at": null}}
+            "counts": {"messages": 120, "records": 84000, "invalid": 0,
+                       "dropped": 0, "buffered": 700,
+                       "path": "/data/radio/radio.sqlite",
+                       "error": null,
+                       "retention": {"raw_window_minutes": 720.0,
+                                     "long_window_days": 10.0,
+                                     "disk_cap_mb": 6144,
+                                     "memory_cap_mb": 64,
+                                     "gone_after_seconds": 300.0,
+                                     "flush_seconds": 1.0},
+                       "store": {"written": 83300, "writes": 119,
+                                 "aggregate_writes": 2,
+                                 "last_aggregate_rows": 5400,
+                                 "recovered": 0,
+                                 "write_errors": 0, "last_write_ms": 18.2,
+                                 "max_write_ms": 41.0,
+                                 "records_per_second": 700.0,
+                                 "deleted_raw": 0, "deleted_minutes": 0,
+                                 "deleted_devices": 0,
+                                 "deleted_payloads": 0,
+                                 "cap_deletes": 0, "last_cap_at": null,
+                                 "file_bytes": 6291456,
+                                 "wal_bytes": 4120032,
+                                 "used_bytes": 6213632,
+                                 "oldest_raw_at": 1797000000.0,
+                                 "oldest_minute_at": 1797000000.0,
+                                 "devices": 640, "present": 590,
+                                 "session_started_at": 1797000000.0}}}
 }
 ```
 
@@ -9532,14 +9566,30 @@ tracemalloc. It reads no file and is cheap:
 - `database` is the size of the database (TASK-219, see "Read the database
   size"). The route reads it again on each call.
 - `radio` is the state of the radio tap (TASK-254.1, `docs/link.md`
-  "Radio tap"). `settings` is the object that the app sends to the
-  integration. `counts` covers the run of the app: the `radio_records`
-  messages, the valid and the dropped (`invalid`) records, and the pairs
-  (scanner and device address) in memory, at most `max_pairs`. `evicted`
-  counts the pairs that left memory for the cap. `scanners` and `devices`
-  count the different scanners and device addresses. `first_at` and
-  `last_at` are the times of the first and the last message. `radio` is
-  `null` when the app runs without the link.
+  "Radio tap") and of the radio store (TASK-254.2, design section 6).
+  `radio` is `null` when the app runs without the link.
+  - `settings` is the object that the app sends to the integration.
+  - `counts` is `null` when the app has no radio store. Else it holds the
+    counts of the run of the app: the `radio_records` messages, the valid
+    `records`, the `invalid` records, the records that the store `dropped`
+    (a full write buffer, a failed write or a closed store) and the
+    records that wait in the buffer (`buffered`). `path` is the store
+    file. `error` is the reason when the store could not open, else
+    `null`. `retention` holds the store settings (the `radio` section of
+    the options).
+  - `store` comes from the writer thread after each write. The route runs
+    no query. `records_per_second` is the write rate over the last
+    2 minutes. `aggregate_writes` counts the writes of the minute rows
+    (once a minute), `last_aggregate_rows` the minute rows of the last one,
+    and `recovered` the raw records whose minute rows the start built
+    again after a crash. `used_bytes` is the file less its free pages: the disk cap
+    applies to it. `file_bytes` and `wal_bytes` are the sizes of the file
+    and of its WAL file. `deleted_*` count the rows that retention deleted,
+    and `cap_deletes` the rows that the disk cap deleted (`last_cap_at`:
+    the last time). `oldest_raw_at` and `oldest_minute_at` are the times of
+    the oldest raw record and of the oldest minute row (Unix seconds).
+    `devices` counts the stored addresses, `present` the addresses that
+    the store heard in the last `gone_after_seconds`.
 
 ### Read the database size
 

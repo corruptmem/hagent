@@ -41,7 +41,7 @@ from hagent_app.machine.ha_api import (
     split_target,
     state_data,
 )
-from hagent_app.tools.store_tools import UNFILTERED_EVENT_TYPES
+from hagent_app.scheduler.specs import UNFILTERED_EVENT_TYPES
 
 if TYPE_CHECKING:
     from hagent_app.ha.client import HAClient, Subscription

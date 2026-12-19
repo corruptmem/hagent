@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Protocol
 
 from pydantic import Field, JsonValue, StringConstraints, model_validator
 
+from hagent_app.scheduler.specs import SPEC_CHECKS, require_current_kind
 from hagent_app.settings.model import operator_only, scoped
 from hagent_app.tools.base import (
     Args,
@@ -61,10 +62,8 @@ from hagent_app.tools.base import (
 from hagent_app.tools.manage import GROUP, HexId, ShortText, Version
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import (
-    SPEC_CHECKS,
     PathArg,
     Text,
-    require_current_kind,
 )
 from hagent_app.tools.stores import StoreError
 

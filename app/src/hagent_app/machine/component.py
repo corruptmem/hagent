@@ -82,6 +82,7 @@ from hagent_app.machine.problems import (
     inbox_problem,
     refused_call,
 )
+from hagent_app.machine.radio_routes import RadioChannel
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
@@ -408,6 +409,11 @@ class MachineComponent:
                 a2a=self.a2a,
                 outputs=self.outputs,
                 repos=self.repos,
+                radio=(
+                    RadioChannel(self._reader, self._executor)
+                    if self._tools is not None
+                    else None
+                ),
             ),
             total,
         )

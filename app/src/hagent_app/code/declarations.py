@@ -87,9 +87,9 @@ from hagent_app.code.agent_toml import (
 from hagent_app.code.contract import AGENT_TOML_FINGERPRINT
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.inputs.component import link_size
+from hagent_app.scheduler.specs import SPEC_CHECKS
 from hagent_app.tools.base import ToolContext
 from hagent_app.tools.scope import ScopeDeniedError
-from hagent_app.tools.store_tools import SPEC_CHECKS
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:

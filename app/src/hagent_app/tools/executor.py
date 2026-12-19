@@ -91,6 +91,7 @@ from hagent_app.tools.operator_tools import OPERATOR_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pin_tools import PIN_TOOLS
+from hagent_app.tools.radio_tools import RADIO_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
 from hagent_app.tools.scope import ScopeDeniedError
@@ -154,6 +155,7 @@ _AFTER_HARNESS: tuple[Tool, ...] = (
     + OUTPUT_TOOLS
     + OPERATOR_TOOLS
     + PIN_TOOLS
+    + RADIO_TOOLS
 )
 # The tools of the surface: each executor has them. The harness tools come
 # from the app (``ToolsComponent.harness_tools``).
@@ -190,6 +192,12 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
         "self.pin",
         "self.unpin",
         "self.list_pins",
+        # TASK-254.3: the reads of the radio store.
+        "radio.list_scanners",
+        "radio.list_devices",
+        "radio.get_device",
+        "radio.get_history",
+        "radio.list_present",
     }
 )
 # The model tools of the client library. Their audit rows from code count as

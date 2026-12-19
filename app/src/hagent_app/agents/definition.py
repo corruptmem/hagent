@@ -66,6 +66,7 @@ TOOL_GROUPS = (
     "sandbox",
     "skill",
     "peer",
+    "radio",
 )
 
 # Services that run other actions. A ``read`` or ``control`` scope permits
@@ -691,6 +692,12 @@ class Tools(_Model):
     ``peer`` turns on ``peer.list`` and ``peer.send``: messages to the
     peer agents of ``AgentDefinition.peers`` (task-55). It is off by
     default. An agent receives messages without it.
+
+    ``radio`` turns on the reads of the radio store (TASK-254.3): the
+    scanners, the devices and the RSSI history of the Bluetooth tap, and
+    the event triggers on the derived radio events. It is off by default.
+    It has no narrower form: the operator decided on 2026-12-18 that the
+    radio data has no privacy limit.
     """
 
     self_: bool = Field(default=False, alias="self")
@@ -702,6 +709,7 @@ class Tools(_Model):
     sandbox: bool = False
     skill: bool = False
     peer: bool = False
+    radio: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True

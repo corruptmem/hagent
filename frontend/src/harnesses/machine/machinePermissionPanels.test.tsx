@@ -691,6 +691,27 @@ describe("/permissions (TASK-210.28)", () => {
     expect(saves()[1]?.definition.machine.egress).toEqual(["pypi.org:443"]);
   });
 
+  it("turns the radio scope on and off (TASK-254.3)", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    const radio = await panel.findByRole("switch", { name: "Radio access" });
+    expect(radio).not.toBeChecked();
+    expect(panel.getByText("No access")).toBeVisible();
+    await userEvent.click(radio);
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.radio).toBe(true);
+    await waitFor(() => {
+      expect(panel.getByRole("switch", { name: "Radio access" })).toBeChecked();
+    });
+    await userEvent.click(panel.getByRole("switch", { name: "Radio access" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(2);
+    });
+    expect(saves()[1]?.definition.tools.radio).toBe(false);
+  });
+
   it("shows the allowed models of the type with no edit, and edits peers", async () => {
     const { saves } = app(machine());
     const panel = await open("permissions", "Permissions");

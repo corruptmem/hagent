@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
-from hagent_app.radio import LatestRadio, RadioConfig, parse_batch, radio_state
+from hagent_app.radio import RadioConfig, parse_batch, radio_state
 
 
 def message(*records: Any, source: str = "AA:BB:CC:00:00:01") -> dict[str, Any]:
@@ -69,38 +70,20 @@ def test_parse_refuses_a_bad_message(value: dict[str, Any]) -> None:
         parse_batch(value)
 
 
-def test_latest_keeps_one_record_per_pair_with_a_cap() -> None:
-    sink = LatestRadio(max_pairs=2)
-    sink.add(parse_batch(message(record("02:00:00:00:00:01", -70))))
-    sink.add(parse_batch(message(record("02:00:00:00:00:01", -65, 2.0))))
-    assert len(sink.latest) == 1
-    assert sink.latest["AA:BB:CC:00:00:01", "02:00:00:00:00:01"][1]["rssi"] == -65
-    sink.add(
-        parse_batch(message(record("02:00:00:00:00:01"), source="AA:BB:CC:00:00:02"))
-    )
-    sink.add(parse_batch(message(record("02:00:00:00:00:03"))))
-    assert len(sink.latest) == 2
-    stats = sink.stats()
-    assert (stats["messages"], stats["records"], stats["evicted"]) == (4, 4, 1)
-    assert (stats["pairs"], stats["scanners"], stats["devices"]) == (2, 2, 2)
-    # The oldest update went.
-    assert ("AA:BB:CC:00:00:01", "02:00:00:00:00:01") not in sink.latest
-
-
-def test_latest_with_no_memory_only_counts() -> None:
-    sink = LatestRadio(max_pairs=0)
-    sink.add(parse_batch(message(record("02:00:00:00:00:01"))))
-    assert sink.stats()["records"] == 1
-    assert sink.latest == {}
-
-
-def test_default_caps() -> None:
-    """The store holds about 1.25 KB a pair: the default cap keeps it near
-    6 MB (review of TASK-254.1, I2). The app schema allows no record limit
-    below the bound of the integration (10)."""
-    assert RadioConfig().max_pairs == 5000
-    assert LatestRadio().max_pairs == 5000
-    config = yaml.safe_load(
+def test_default_settings() -> None:
+    """The store defaults (TASK-254.2). ``max_pairs`` of TASK-254.1 stays a
+    valid key, so that an old ``options.json`` still loads. The app schema
+    allows no record limit below the bound of the integration (10)."""
+    config = RadioConfig()
+    assert (config.raw_window_minutes, config.long_window_days) == (720.0, 10.0)
+    assert (config.disk_cap_mb, config.memory_cap_mb) == (6144, 64)
+    assert config.gone_after_seconds == 300.0
+    assert RadioConfig(max_pairs=10).max_pairs == 10
+    app = yaml.safe_load(
         (Path(__file__).parents[2] / "hagent" / "config.yaml").read_text("utf-8")
     )
-    assert config["schema"]["radio"]["max_records"] == "int(10,20000)?"
+    assert app["schema"]["radio"]["max_records"] == "int(10,20000)?"
+    assert set(app["schema"]["radio"]) == {f.name for f in fields(RadioConfig)}
+    # The backup leaves the radio store out.
+    assert "*/radio" in app["backup_exclude"]
+    assert "*/radio/*" in app["backup_exclude"]

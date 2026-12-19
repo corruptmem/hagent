@@ -44,7 +44,8 @@ configuration:
   radio:
     name: Radio tap
     description: >-
-      Raw Bluetooth adverts of each HA scanner, from the hagent integration.
+      Raw Bluetooth adverts of each HA scanner, from the hagent integration,
+      and the radio store that keeps them.
     fields:
       bluetooth:
         name: Bluetooth tap
@@ -63,9 +64,36 @@ configuration:
         description: >-
           The longest time in milliseconds of one read on the HA event loop.
       max_pairs:
-        name: Pairs in memory
+        name: Pairs in memory (not used)
         description: >-
-          The most scanner and device pairs that the app keeps in memory.
+          Not used since the radio store. The app ignores this value.
+      raw_window_minutes:
+        name: Raw window (minutes)
+        description: >-
+          How long the radio store keeps each raw record. Default 720.
+      long_window_days:
+        name: Long window (days)
+        description: >-
+          How long the radio store keeps the per-minute RSSI figures and the
+          devices. Default 10.
+      disk_cap_mb:
+        name: Disk cap (MB)
+        description: >-
+          The most disk space of the radio store. Over it, the store deletes
+          the oldest data first. Default 6144.
+      memory_cap_mb:
+        name: Memory cap (MB)
+        description: >-
+          The memory of the radio store for its caches and its write buffer.
+          Default 64.
+      gone_after_seconds:
+        name: Gone after (seconds)
+        description: >-
+          A device that no scanner hears for this long is gone. Default 300.
+      flush_seconds:
+        name: Write interval (seconds)
+        description: >-
+          The seconds between two writes of the radio store. Default 1.
   states:
     name: Entity states
     description: How the app reads entity states from HA.

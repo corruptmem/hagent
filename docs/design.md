@@ -177,8 +177,79 @@ each scanner. So the integration does this work on request of the app:
   tap does nothing.
 
 `docs/link.md` ("Radio tap") gives the messages and the fields. The app
-keeps the records (TASK-254.2) and gives them to agents (TASK-254.3,
-TASK-254.4).
+keeps the records in the radio store (TASK-254.2) and gives them to agents
+(TASK-254.3, TASK-254.4).
+
+**The radio store** (TASK-254.2, `hagent_app.radio.store`) keeps the radio
+records in its own SQLite file, `radio/radio.sqlite` in the data folder.
+The live tap sent about 500 records a second on 2026-12-18. The writes of
+the app database go through one worker thread that every agent uses. So
+the store has its own file, its own writer thread and its own schema (the
+SQLite `user_version`, not the app migrations).
+
+- **Raw record**: one advert of one device at one scanner. The store keeps
+  each raw record for the raw window (`raw_window_minutes`, default 720, 12 hours)
+  and gives it a **seq**: a number that grows by one for each record in
+  the order of the writes. A reader resumes the stream after a seq.
+- **Minute row**: the RSSI sum, count, minimum and maximum and the last
+  payload of one device at one scanner in one minute. The store keeps the
+  minute rows for the long window (`long_window_days`, default 10, the HA
+  recorder default).
+- The store also keeps each device address (first and last time, resolved
+  identity, name, manufacturer IDs), the last RSSI of each scanner that
+  heard it, each scanner with its HA device and area, and each distinct
+  payload once.
+- **Session**: one run of the store. The time between two sessions is a
+  gap: the records of the link during a restart are lost, and the reads
+  show the gap.
+- **Gap row**: a time inside a session without data. The store writes one
+  when the link is down (`link_down`), when the buffer drops records
+  (`dropped`) and when a write fails (`write_failed`). The reads show the
+  gap rows with the gaps between sessions. Without them, an agent reads
+  "not heard" where the store had no data.
+
+Writes and caps:
+
+- The link handler only appends each message to a bounded buffer. When the
+  buffer is full, the store drops the message, counts it and logs it.
+- The writer thread writes the raw records each second in one
+  transaction. It writes the minute rows, the last RSSI of each scanner and
+  the device times from memory once a minute. Each such write touches one
+  page for each active device: a write each second wrote about 3 MB a
+  second at the live rate. After a crash, the next start builds the lost
+  minute rows again from the raw records.
+- Retention deletes old data in small steps, in one transaction each 10
+  seconds. A delete in autocommit for each scanner wrote each page again
+  for each scanner.
+- Disk writes in the steady state (a store full to its long window, 500
+  records a second, measured on 2026-12-18): about 340 KiB a second,
+  about 30 GB a day. With a retention delete in autocommit: about 900
+  KiB a second.
+- Over the disk cap (`disk_cap_mb`, default 6144), retention deletes the
+  oldest data first, the raw records or the minute rows, whichever is older, and logs
+  it. It keeps the last minute in each case. A memory cap
+  (`memory_cap_mb`, default 64) sizes the SQLite page caches, the buffer
+  and the caches. Each has a fixed bound, so memory stays flat.
+- After each write, the store gives the written records with their seq and
+  the derived events (a new device, a device gone after
+  `gone_after_seconds`, a resolved identity seen or gone) to listeners on
+  the event loop. A listener must return at once. TASK-254.4 adds its own
+  bounded buffer.
+- At the start, a device that was present at the last stop and is now
+  older than `gone_after_seconds` goes, with reason `restart`. A listener
+  that subscribes in the first minute after the start gets these events.
+  `present()` gives the present devices and identities at any time.
+- While the link to HA is down, the store does not send devices gone for
+  silence: no record can come. When the link comes back, each present
+  device gets one `gone_after_seconds` from that time first (TASK-254.3).
+  The same hold runs from the start of the store until the first link-up
+  or the first records.
+- The store writes each address and each scanner source in upper case.
+  Its reads compare in upper case.
+- The memory cap does not count the results of the reads. One `history`
+  call returns at most 50 000 rows (default 10 000), and a raw history
+  covers at most one hour. Longer ranges use the minute rows in buckets.
+- The backup leaves the radio store out: the tap collects the data again.
 
 **The app** does all agent work:
 
@@ -567,6 +638,7 @@ on that group.
 | Agent skills (section 13.7) | The agent | The agent, through `skill.write`. The agent and its sub-agents read them. The user can promote or delete them. |
 | Agent state: the pipeline, triggers and managed outputs | The agent | The agent, through its tools. A managed output is an HA entity that the agent defines (section 11). Only the agent sets its value. The user can delete it. Each rule change creates a new rule version and a new pipeline version (section 7.4). The user can also turn off, delete or roll back rules, triggers and the pipeline. An agent with the `manage` group can change the rules and triggers of any agent. |
 | History | The runtime | The runtime records it. Agents and the user only read it. Retention deletes old records (section 13). |
+| Radio records: the radio store (section 6) | The runtime | The radio store records what the radio tap sends. Agents and the user only read it. Retention and the disk cap delete the oldest records. The backup leaves the store out. |
 
 An agent can read its own definition. Only the `manage` change tools
 and the sub-agent tools (section 7.6) write to a definition. The sub-agent
@@ -1160,7 +1232,7 @@ receiver and the text, or the refusal code.
 
 ## 8. Tools and scopes
 
-The definition turns on tool groups. hagent supplies nine groups.
+The definition turns on tool groups. hagent supplies ten groups.
 
 **`self`** — change agent state:
 
@@ -1289,6 +1361,39 @@ skill never grants a tool or a scope.
 `peer.send`. It is off by default. The scope is the pair: the core of the
 sender lists the receiver, and the core of the receiver lists the sender.
 `peer.send` is audited. A test invocation sends no message.
+
+**`radio`** — reads of the radio store (section 6, TASK-254.3). It is
+off by default. It has no narrower form: the operator decided on
+2026-12-18 that the radio data has no privacy limit. The tools:
+
+- `radio.list_scanners`: the scanners (HA Bluetooth adapters and
+  proxies), with their HA device and area.
+- `radio.list_devices`: the devices (addresses), the last heard first,
+  with the filters `since`, `identity` (a resolved identity ID),
+  `resolved`, `manufacturer`, `scanner`, `area` and `limit` (at most 500).
+- `radio.get_device`: one device in full, with the last RSSI of each
+  scanner. RSSI is the received signal strength in dBm.
+- `radio.get_history`: the RSSI history of a device, a scanner or one
+  pair, as minute rows (in buckets of 1 to 1440 minutes) or as raw
+  records. A raw read covers at most 60 minutes, because the raw table has
+  no device index. A read gives at most 500 minute rows or 800 raw rows.
+  Without a bucket size, the tool counts the scanner and device pairs of
+  the read and picks the smallest bucket that gives all their rows inside
+  the limit. When no bucket does, it picks the smallest bucket that
+  covers the range in one or two buckets. A cut history gives
+  `next_since`, the start of the first time that it left out. When one
+  bucket has more rows than the limit, the cut gives a `message` and no
+  `next_since`.
+- `radio.list_present`: the devices and identities that are present now.
+
+The executor refuses each tool with `tool_off` for a definition without
+the group, before the tool reads the store. `authorize` checks the
+arguments and reads nothing. A result holds at most 100,000 characters of
+JSON. A longer result loses items from the end of its longest list and
+gets `truncated: true`. A machine agent reads the same data through the
+`/radio` paths of the channel (`docs/design-machine.md` section 5.12), and
+a repository in a machine through `hagent.radio` of the client library.
+The radio triggers of section 12 need the group too.
 
 **`ha`** — Home Assistant, per target (TASK-248). `tools.ha` has four
 fields:
@@ -2478,8 +2583,9 @@ A **trigger** starts work for an agent at a time or on an HA event
 - `type`: `time` or `event`. A **time trigger** has one of `cron` (a cron
   expression), `every_seconds` (an interval; code agents and the `self`
   tools), `delay_seconds` or `at` (one run). An **event trigger** has
-  `entity_ids` (state changes of these entities) or `event_type` (another
-  HA event type).
+  `entity_ids` (state changes of these entities), `event_type` (another
+  HA event type) or `radio_events` (derived events of the radio store, see
+  "Radio triggers" below).
 - `deliver`: `code` (the default) or `conversation`. See below.
 - `instructions` (optional, at most 4,000 characters): text that goes
   with the message of each fire.
@@ -2601,6 +2707,56 @@ probe and its result.
 
 A code agent declares its triggers in `agent.toml` instead
 (`docs/design-code-first.md` section 6).
+
+**Radio triggers** (TASK-254.3). An event trigger with `radio_events`
+fires on the derived events of the radio store (section 6):
+
+- `device_new`: the store hears an address that is not present.
+- `device_gone`: a present address went silent, or the store lost track
+  of it (for example at a restart).
+- `identity_seen`: the first present address of a resolved identity.
+- `identity_gone`: the last present address of an identity goes.
+
+`radio_events` names one to four of these kinds. Filters:
+
+- `identity`: the event names this resolved identity ID.
+- `address`: the event names this address. The case does not matter.
+- `first: true`: a `device_new` event passes only for an address that the
+  store never heard before. It needs `radio_events: ["device_new"]`.
+- `reasons`: a `device_gone` or `identity_gone` event passes only with one
+  of these reasons: `silent`, `cap` or `restart`. It needs a gone kind.
+
+`include_own_writes` does not apply. The trigger needs the `radio` tool
+group, when it is made and again at each delivery. A delivery after the
+group goes records the event as `denied` with `tool_off`. The check at
+delivery needs no HA registry.
+
+The store sends its events to the scheduler after each write, so the
+scheduler needs no HA subscription for them. A radio event has no HA
+context: its origin is `external`.
+
+Debounce rule of a radio trigger. A trigger never fires once for each
+advert:
+
+- The debounce is a quiet period. Each new event moves the timer to one
+  debounce after that event. So a burst gives one delivery.
+- A steady stream gets one delivery for each maximum wait: 10 debounce
+  periods from the first pending event, and at least 60 s.
+- A `device_new` or `device_gone` trigger without `identity` or `address`
+  has a debounce floor of 60 s. Phones and watches change their random
+  address about each 15 minutes, so such a trigger sees a steady stream.
+- While the link to HA is down, the store sends no `device_gone` or
+  `identity_gone` events. When the link comes back, each present device
+  gets one `gone_after_seconds` from that time first. So an HA restart
+  does not fire a gone trigger. The store holds the sweep in the same way
+  from its start until the first link-up or records. A restart of the store sends its gone
+  events with the reason `restart`: a trigger with `reasons: ["silent"]`
+  drops them. The delivery has `subscription.event_type` `hagent.radio` and
+`events` with the fields of each event in `data` (`kind`, `at`, `address`,
+`identity_id`, `identity_name`, `first`, `reason`). The scheduler index
+uses the event type `hagent.radio`. No HA event type of a spec can be that
+name, so an `admin` agent cannot get the radio events through
+`event_type`.
 
 **Missed runs.** If the app was stopped when a time trigger was due, the
 trigger runs once when the app starts, if it is less than 10 minutes late.

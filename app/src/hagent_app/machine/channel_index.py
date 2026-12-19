@@ -93,6 +93,20 @@ TEXTS: Mapping[str, str] = {
         "Declare options of the message box: {options}. A choice: {value,"
         " label, hint}; the hint is optional."
     ),
+    "GET /radio/scanners": "The Bluetooth scanners of HA, with device and area.",
+    "GET /radio/devices": (
+        "The radio devices, the last heard first. Query: since, identity,"
+        " resolved, manufacturer, scanner, area, limit."
+    ),
+    "GET /radio/devices/<address>": (
+        "One radio device with the scanners that heard it; found is false"
+        " for an unknown address."
+    ),
+    "GET /radio/history": (
+        "The RSSI history of a device and/or a scanner. Query: since, until,"
+        " device, scanner, resolution (minute or raw), bucket_minutes, limit."
+    ),
+    "GET /radio/present": "The radio devices and identities that are present now.",
     "GET /pins": "The pinned messages.",
     "DELETE /pins/<id>": "Unpin a message.",
     "POST /files": "Upload a file. Query: name. The body is the file.",

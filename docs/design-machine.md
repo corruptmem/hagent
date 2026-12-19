@@ -612,6 +612,7 @@ of its own error shape that best fits it.
 | `peer_*` | A peer check refused an A2A call. The codes of design section 7.7. The A2A error format carries the code (section 5.5). | 403 | n/a | n/a | n/a | n/a |
 | `egress_denied` | The egress proxy refused a request (section 10). It is the text of the answer of the proxy, not a channel error. | 403, and 429 for a limit | n/a | n/a | n/a | n/a |
 | `ha_unavailable` | The HA connection is down. | 503 | n/a | n/a | 503 | `home_assistant_error` |
+| `radio_unavailable` | The radio store does not run: a broken store file at the start, or the app stops (section 5.12). | 503 | n/a | n/a | n/a | n/a |
 | `upstream_error` | The provider or HA failed. | 502 | `api_error` | `api_error` | 500 | `home_assistant_error` |
 | `machine_busy` | The agent endpoint did not answer. Inbound only: A2A and port calls (section 7). | 503 | n/a | n/a | n/a | n/a |
 | `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request (sections 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
@@ -669,6 +670,7 @@ which check applies. "Budget" says whether the call pays.
 | `/versions/...`, `/backup` | hagent | the agent's own machine | no (disk cap) |
 | `/requests/...` | hagent | the agent's own harness requests | no |
 | `/otel/v1/traces` | native (OTLP/HTTP) | the agent's own traces | no (size and rate limits) |
+| `/radio/...` | hagent | the `radio` tool group of the definition | no (result limit) |
 
 The paths `/ui/events`, `/ui/thread` and `/ui/pins` of the first spec go
 with TASK-210.16. They answer `not_supported` after it.
@@ -1754,6 +1756,7 @@ definition view. `app/tests/test_machine_fields.py` proves each read.
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
+| `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
 
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
 agent. For the other harnesses it holds the fallback instructions. A
@@ -2335,6 +2338,106 @@ A channel call without trace context goes into the "outside a turn"
 group of its hour (section 13). It adds nothing to the cost of a turn.
 An agent of its own makes the same choice: it sends the header, or its
 turns show no cost.
+
+### 5.12 Radio: `/radio/...` (TASK-254.3)
+
+The radio store (design section 6, TASK-254.2) keeps what each HA
+Bluetooth scanner hears. A **scanner** is an HA Bluetooth adapter or
+proxy. A **device** is one address that a scanner hears. RSSI is the
+received signal strength in dBm. The `/radio` paths read the store:
+
+| Path | Tool | Answer |
+|---|---|---|
+| `GET /radio/scanners` | `radio.list_scanners` | `{"scanners": [...]}`: source, kind, name, device_id, area_id, connectable, first_seen, last_seen |
+| `GET /radio/devices` | `radio.list_devices` | `{"devices": [...]}`. Query: `since`, `identity`, `resolved`, `manufacturer`, `scanner`, `area`, `limit` (1 to 500, default 100) |
+| `GET /radio/devices/<address>` | `radio.get_device` | the device in full: times, identity, name, manufacturer_ids, payload, and each scanner with its last RSSI. An unknown address gives `{"found": false, "address": ...}`. `not_found` means that the agent of the socket does not exist. |
+| `GET /radio/history` | `radio.get_history` | `{"rows": [...], "gaps": [...], "bucket_minutes": n}`, and `next_since` when it is cut. Query: `since`, `until` (default now; a later time counts as now), `device`, `scanner` (one or both), `resolution` (`minute` or `raw`), `bucket_minutes` (1 to 1440), `limit` (at most 500 minute rows or 800 raw rows; the default is the most) |
+| `GET /radio/present` | `radio.list_present` | `{"devices": [...], "identities": [...]}`: the devices and identities that are present now |
+
+Rules:
+
+- **Scope.** The scope is the group `radio` of the definition
+  (`tools.radio`, off by default). It has no narrower form: the operator
+  decided on 2026-12-18 that the radio data has no privacy limit. Each path
+  runs the tool of the same name through the tool executor with the origin
+  `machine`. The executor refuses a call of an agent without the group with
+  `tool_off`, before the tool reads the store. The channel answers
+  `scope_denied` (403). The agent is the agent of the socket, with its
+  current definition. Each call gets an audit row, as each HA read of the
+  channel does.
+- **Times.** A query time is ISO 8601 text or seconds since the epoch. A
+  time without a zone is UTC. A time in an answer is seconds since the
+  epoch (UTC), as the store keeps it.
+- **Result limit.** An answer holds at most 100,000 characters of JSON. A
+  longer answer loses items from the end of its longest list and gets
+  `truncated: true`. A device list or a history that `limit` cut also gets
+  `truncated: true`. The history row limits come from this budget, so a
+  history inside its limit is not cut by the budget.
+- **Pages.** A cut history leaves out each row of its last time and gives
+  `next_since`, that time. Read the rest with `since` set to `next_since`
+  and the same `bucket_minutes`. A bucket starts at a multiple of its
+  size, so the first bucket can start before `since`. One bucket of a
+  scanner read can hold more rows than `limit`: phones and watches change
+  their random address about each 15 minutes, so one scanner can hear
+  more than 500 addresses in an hour. Then the cut gives no `next_since`
+  and gives a `message`. Read one pair (`device` and `scanner`) instead.
+- **Raw reads.** `resolution=raw` covers at most 60 minutes: the raw table
+  has no device index, so a raw read scans the whole time range. A longer
+  range is `bad_request`. Use the minute rows for it.
+- **Minute buckets.** Without `bucket_minutes`, the tool counts the pairs
+  (scanner and device) of the read: one for a pair, the scanners that ever
+  heard a device, or the devices that a scanner heard from `since` up to
+  `until`. The store counts the devices of a scanner with one query that
+  stops after `limit` + 1. Then the tool picks the smallest bucket that
+  gives all the rows of these pairs inside `limit`. When no bucket does,
+  it picks the smallest bucket that covers the range in one or two
+  buckets. The answer gives the bucket that it used.
+- **Trail.** The store writes the minute rows and the device times once a
+  minute. So the device filters `since`, `scanner` and `area`, and the
+  minute rows, trail the live data by up to 60 s. `GET
+  /radio/devices/<address>` adds the raw records of the last 3 minutes to
+  the RSSI of each scanner.
+- **Gaps.** `gaps` lists the times inside the range when the store did not
+  run or lost records, each with its reason.
+- **Errors.** A bad query, an unknown query key or a repeated query key is
+  `bad_request`. A store that does not run is `radio_unavailable` (503).
+- **Addresses.** The store writes each address and each scanner source
+  in upper case, and its reads compare in upper case. The tools and the
+  trigger filter change an address and a scanner to upper case.
+
+The runner gives a repository the same reads through the client library:
+`hagent.radio.list_scanners`, `list_devices`, `get_device`, `get_history`
+and `list_present` (section 20).
+
+**Triggers.** A machine agent declares its radio triggers in `agent.toml`
+(`radio_events`, section 20.3). The runner gets the events from a radio
+event feed of the channel. TASK-254.4 builds the feed and the `agent.toml`
+support. Until then, a machine agent has no radio triggers: the self tools
+and the `manage` tools that can make an app trigger belong to the
+retired harnesses (TASK-255).
+
+The app scheduler keeps the radio part of the trigger index
+(`scheduler/specs.py`): the spec fields, the debounce and the scope check.
+The rule is the same for the app index and for the runner:
+
+- The kinds are `device_new`, `device_gone`, `identity_seen` and
+  `identity_gone` (design section 12). The filters are `identity`,
+  `address`, `first` (new addresses only) and `reasons` (`silent`, `cap`
+  or `restart`).
+- The debounce is a quiet period: each new event moves the timer to one
+  debounce after it. A steady stream still gets a delivery after 10
+  debounce periods from the first pending event, and after at least 60 s.
+  A trigger never fires once for each advert.
+- A `device_new` or `device_gone` trigger without `identity` or `address`
+  has a debounce floor of 60 s.
+- While the link to HA is down, the store holds its gone sweep. When the
+  link comes back, each present device gets one `gone_after_seconds` from
+  that time before it can go. So an HA restart gives no `device_gone` or
+  `identity_gone` events. The store also holds the sweep from its start
+  until the first link-up or the first records. So an app restart with a
+  slow reconnect gives no gone events for the devices that the store kept
+  present. A restart of the store gives gone events with the reason
+  `restart` for the devices that went before the start.
 
 ## 6. Limits
 
@@ -6023,6 +6126,7 @@ So the child runs the triggers of `agent.toml` itself:
 | event, `entities` | `subscribe_events` for `state_changed` on `/ha/api/websocket`. The channel filters each event by the read scope (section 5.2). |
 | event, `event_type` | `subscribe_events` for that type. |
 | `deliver = "conversation"` | Does not run. The child logs a note. |
+| `radio_events` | Not supported yet. TASK-254.4 adds a radio event feed on the channel and `radio_events` triggers in `agent.toml`, with the filters and the debounce rule of section 5.12. |
 | old `[[schedules]]`, `[[subscriptions]]` | Read as time and event triggers with the same IDs, as the parser of the app does. A subscription with the ID of a schedule gets the ID `<id>_event` (then `<id>_event_2`, and so on), as `repos.trigger_rewrite.event_id` gives it. `[wake]` delivers to the conversation and does not run. |
 
 - The data of each invocation has the form of the app scheduler
@@ -6133,6 +6237,7 @@ policy.
 | `self.pin` | `POST /messages` with `pin`, or `POST /messages/<id>/pin`; then `GET /pins` | `{"pin_id", "message_id", "title"}`. `pin_id` is the ID of the pin from `GET /pins`, `title` has the mark of the repository. |
 | `self.unpin` | `GET /pins`, then `DELETE /pins/<id>` | `{"pin_id", "unpinned": true}`. A pin without the mark of the repository gives `not_found`. |
 | `self.list_pins` | `GET /pins` | `{"pins": [...]}`: only the pins with the mark of the repository. |
+| `radio.list_scanners`, `radio.list_devices`, `radio.get_device`, `radio.get_history`, `radio.list_present` | `GET /radio/...` (section 5.12) | The answer of the path. Each argument goes into the query as text: a time as ISO 8601, a flag as `true` or `false`. TASK-254.3. |
 | `operator.ask`, `operator.request_call` | none | `tool_removed`, as in the app. |
 | each other call | none | `no_machine_equivalent` |
 
