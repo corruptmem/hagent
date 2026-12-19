@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import json
 import os
 import socket
 import tempfile
@@ -122,6 +123,12 @@ class FakeIncus:
     output: Callable[[list[str]], tuple[AsyncIterator[bytes], int]] | None = None
     execs: list[dict[str, Any]] = field(default_factory=list)
     signals: list[str] = field(default_factory=list)
+    # TASK-258: an interactive command has one stream. The fake sends the
+    # chunks of ``output``, then echoes each input. The input ``exit\r`` ends
+    # the shell. A signal on the control stream ends the operation.
+    terminal_input: list[bytes] = field(default_factory=list)
+    # The shell takes no notice of the hang-up signal: only a kill ends it.
+    hangup_ignored: bool = False
     # The writes of the file API by instance and path: the type, the mode and
     # the data (TASK-210.30). ``running_writes`` counts writes to a machine
     # that runs.
@@ -526,6 +533,11 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         found = fake._operations.get(request.match_info["id"])
         if found is None:
             return _error(404, "Operation not found")
+        # As Incus: the call waits while the operation runs, up to ``timeout``.
+        loop = asyncio.get_running_loop()
+        end = loop.time() + float(request.query.get("timeout", "0") or 0)
+        while found["status"] == "Running" and loop.time() < end:  # noqa: ASYNC110 - the status is a plain field
+            await asyncio.sleep(0.02)
         return _sync(found)
 
     async def events(request: web.Request) -> web.StreamResponse:
@@ -550,15 +562,17 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         fake.execs.append(request[BODY])
         chunks, code = fake.output(request[BODY]["command"])
         op_id = uuid.uuid4().hex
-        fds = {fd: uuid.uuid4().hex for fd in ("0", "1", "2", "control")}
+        interactive = bool(request[BODY].get("interactive"))
+        names = ("0", "control") if interactive else ("0", "1", "2", "control")
+        fds = {fd: uuid.uuid4().hex for fd in names}
         fake._operations[op_id] = {
             "id": op_id,
-            "status": "Success",
+            "status": "Running" if interactive else "Success",
             "status_code": 200,
             "err": "",
             "metadata": {"return": code},
         }
-        runs[op_id] = {"fds": fds, "chunks": chunks}
+        runs[op_id] = {"fds": fds, "chunks": chunks, "interactive": interactive}
         return web.json_response(
             {
                 "type": "async",
@@ -574,6 +588,19 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         fd = next(k for k, v in run["fds"].items() if v == request.query["secret"])
         ws = web.WebSocketResponse()
         await ws.prepare(request)
+        operation = fake._operations[request.match_info["id"]]
+        if run["interactive"] and fd == "0":
+            with contextlib.suppress(ConnectionError):
+                async for chunk in run["chunks"]:
+                    await ws.send_bytes(chunk)
+                async for message in ws:
+                    fake.terminal_input.append(message.data)
+                    if message.data == b"exit\r":
+                        operation["status"] = "Success"
+                        break
+                    await ws.send_bytes(b"echo:" + message.data)
+            await ws.close()
+            return ws
         if fd == "1":
             with contextlib.suppress(ConnectionError):
                 async for chunk in run["chunks"]:
@@ -582,6 +609,9 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         async for message in ws:
             if fd == "control":
                 fake.signals.append(message.data)
+                signal = json.loads(message.data).get("signal")
+                if signal == 9 or (signal == 1 and not fake.hangup_ignored):
+                    operation["status"] = "Success"
         return ws
 
     async def write_file(request: web.Request) -> web.Response:

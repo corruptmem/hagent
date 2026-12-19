@@ -5492,7 +5492,8 @@ machine, also of the agent.
   The limits of the machine limit the rest. The journal goes with the machine.
 - **The command** is `journalctl`, with fixed arguments. Only the level, the
   number of days, the place and the name of a service change, and the allowlist
-  checks each. No shell runs. The app never uses `record-output` of Incus: it
+  checks each. No shell runs for the log. (The terminal panel of section 18.17
+  is a separate check.) The app never uses `record-output` of Incus: it
   would write the output to the disk of the host with no limit.
 - **Root in the machine can replace `journalctl`.** So the answer is text that
   nobody checked. The limits are 500 lines, 1 MiB, 4,000 characters for a line,
@@ -6026,6 +6027,47 @@ Rules:
   The budget of the receiver and the 1 MiB body limit still apply, and the
   record of each call stays. So the reset is not a real risk. A count in the
   database would add a write for each call, also for refused calls.
+
+### 18.17 Terminal panel (TASK-258)
+
+The `/terminal` panel (aliases `/shell` and `/console`) gives the operator a
+shell in the running machine of the agent. A **PTY** is a pseudo-terminal: a
+device that makes a program act as if a person types at a real terminal.
+
+- **Decision: the operator gets a root login shell.** The shell is
+  `/usr/bin/bash --login`, as root, in `/root`. A login shell loads
+  `/opt/hagent/env` (section 3.5). The operator owns the machine and can already
+  revert it, stop it and read its files. A shell adds no new access to the
+  host: root in the machine is the unprivileged root of the container.
+- **The allowlist.** The new check `check_terminal` takes this one command
+  only. `check_exec` stays as it was: it still takes only `journalctl`. The
+  app sends no command of its own to the shell. Only the operator types.
+- **Incus.** The app starts an interactive exec with a PTY of the size of the
+  panel. Incus gives an interactive command one data stream and one control
+  stream. A resize of the panel goes to the control stream as
+  `window-resize`.
+- **The route.** `GET /api/agents/<id>/machine/terminal` is a WebSocket of
+  the management API. The channel of the agent has no such route, and a test
+  checks that no other module of the harness opens a terminal.
+- **Origin.** A browser always sends an `Origin` header with a WebSocket. The
+  route refuses a request without it, and an origin that is not the host of
+  the request. The route makes this check itself, because the Origin guard
+  skips some requests. So a page of another site cannot open
+  a shell (cross-site WebSocket hijacking).
+- **The end of a shell.** When the panel closes, the app sends `SIGHUP` to
+  the shell. After 2 seconds it sends `SIGKILL`. So no shell stays after its
+  panel. When the shell ends, the panel tells so and offers a new shell.
+- **Limits.** 2 open terminals for each agent and 8 for all agents. An input
+  message has at most 64 KiB, so the panel sends a long paste in parts of
+  32 KiB. The machine must run: the route does not start
+  a machine that is off.
+- **Records.** The audit log records each terminal (tool `terminal`) with its
+  start, its end and its status. No log of the app keeps a byte of the
+  terminal.
+- **Phone.** A phone keyboard has no Esc, Tab, Ctrl or arrow keys. On a touch
+  screen, a row of keys under the terminal gives them.
+- **The emulator.** The panel uses xterm.js (`@xterm/xterm`) with its fit
+  add-on (`@xterm/addon-fit`).
 
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 

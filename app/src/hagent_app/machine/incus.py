@@ -30,12 +30,14 @@ from hagent_app.machine.allowlist import (
     META_DEVICE,
     RETIRED_DEVICES,
     SNAPSHOT_NAME,
+    TERMINAL_COMMAND,
     ForbiddenConfigError,
     MachinePaths,
     check_create,
     check_devices,
     check_exec,
     check_patch,
+    check_terminal,
     extra_device_check,
 )
 from hagent_app.machine.config import MachineConfig
@@ -106,6 +108,42 @@ _EXEC_MESSAGE = 1024 * 1024
 # The time for the end of a command that the app stops.
 _EXEC_STOP_SECONDS = 2.0
 _EXEC_CLOSE_SECONDS = 0.5
+# The environment of the terminal. The login shell adds /opt/hagent/env.
+_TERMINAL_ENV = {
+    "TERM": "xterm-256color",
+    "LANG": "C.UTF-8",
+    "HOME": "/root",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+}
+# The time for a shell to end after its hang-up signal.
+_TERMINAL_HANGUP_SECONDS = 2.0
+SIGHUP = 1
+SIGKILL = 9
+TERMINAL_COLUMNS = range(2, 1001)
+TERMINAL_ROWS = range(2, 501)
+
+
+@dataclass(frozen=True, slots=True)
+class Terminal:
+    """An interactive shell in a machine (TASK-258). ``data`` carries the
+    bytes of the terminal in both directions: Incus gives an interactive
+    command one stream only."""
+
+    data: aiohttp.ClientWebSocketResponse
+    control: aiohttp.ClientWebSocketResponse
+
+    async def resize(self, columns: int, rows: int) -> None:
+        """Change the size of the window of the terminal."""
+        if columns not in TERMINAL_COLUMNS or rows not in TERMINAL_ROWS:
+            msg = "the size of the terminal is out of range"
+            raise ValueError(msg)
+        args = {"width": str(columns), "height": str(rows)}
+        await self.control.send_str(
+            json.dumps({"command": "window-resize", "args": args})
+        )
+
+    async def signal(self, number: int) -> None:
+        await self.control.send_str(json.dumps({"command": "signal", "signal": number}))
 
 
 class IncusClient:
@@ -296,32 +334,12 @@ class IncusClient:
             "wait-for-websocket": True,
             "interactive": False,
         }
-        async with self._http().post(
-            self._url(f"/1.0/instances/{quote(name)}/exec"), json=body
-        ) as response:
-            data = await response.json(content_type=None)
-        if data.get("type") != "async":
-            raise IncusError(
-                int(data.get("error_code") or response.status),
-                str(data.get("error") or "unknown Incus error"),
-            )
-        operation = str(data["operation"]).split("?", 1)[0]
-        secrets = data["metadata"]["metadata"]["fds"]
+        operation, secrets = await self._start_exec(name, body)
 
-        @asynccontextmanager
-        async def stream(fd: str) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
-            socket = await self._http().ws_connect(
-                self._url(f"{operation}/websocket", {"secret": secrets[fd]}),
-                max_msg_size=_EXEC_MESSAGE,
-            )
-            try:
-                yield socket
-            finally:
-                # The close reads up to the answer of the other side. A program
-                # that still writes must not hold it.
-                with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(_EXEC_CLOSE_SECONDS):
-                        await socket.close()
+        def stream(
+            fd: str,
+        ) -> contextlib.AbstractAsyncContextManager[aiohttp.ClientWebSocketResponse]:
+            return self._exec_stream(operation, secrets[fd])
 
         async with (
             stream("control") as control,
@@ -348,6 +366,102 @@ class IncusClient:
                             )
         code = result.get("return") if isinstance(result, dict) else None
         return ExecResult(output, code if isinstance(code, int) else None, cut=False)
+
+    @asynccontextmanager
+    async def terminal(
+        self, name: str, paths: MachinePaths, columns: int, rows: int
+    ) -> AsyncIterator[Terminal]:
+        """Open the login shell of the operator in the machine, as root, with
+        a terminal of ``columns`` x ``rows``. The allowlist takes this one
+        command only (``check_terminal``). The caller checks first that the
+        machine runs. At the end the shell gets a hang-up signal, and after
+        ``_TERMINAL_HANGUP_SECONDS`` a kill signal: no shell outlives the
+        terminal of the browser."""
+        if columns not in TERMINAL_COLUMNS or rows not in TERMINAL_ROWS:
+            msg = "the size of the terminal is out of range"
+            raise ValueError(msg)
+        self._target(name, paths, "terminal")
+        check_terminal(TERMINAL_COMMAND)
+        body = {
+            "command": list(TERMINAL_COMMAND),
+            "environment": _TERMINAL_ENV,
+            "wait-for-websocket": True,
+            "interactive": True,
+            "width": columns,
+            "height": rows,
+            "user": 0,
+            "group": 0,
+            "cwd": "/root",
+        }
+        operation, secrets = await self._start_exec(name, body)
+        async with (
+            self._exec_stream(operation, secrets["control"]) as control,
+            self._exec_stream(operation, secrets["0"]) as data,
+        ):
+            found = Terminal(data, control)
+            try:
+                yield found
+            finally:
+                await self._end_terminal(found, operation)
+
+    async def _end_terminal(self, found: Terminal, operation: str) -> None:
+        """Send the hang-up signal, wait a short time for the end of the
+        operation, then send the kill signal."""
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(_EXEC_STOP_SECONDS):
+                await found.signal(SIGHUP)
+        try:
+            async with asyncio.timeout(_TERMINAL_HANGUP_SECONDS):
+                await self._ended(operation)
+        except Exception:  # any fault: the kill below ends the shell
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(_EXEC_STOP_SECONDS):
+                    await found.signal(SIGKILL)
+
+    async def _ended(self, operation: str) -> None:
+        """Wait until the operation ends. Raise if it still runs."""
+        async with self._http().get(
+            self._url(f"{operation}/wait", {"timeout": "1"})
+        ) as response:
+            data = await response.json(content_type=None)
+        meta = data.get("metadata") or {}
+        if meta.get("status") in {"Running", "Pending", "Cancelling"}:
+            msg = "the shell still runs"
+            raise IncusError(int(HTTPStatus.GATEWAY_TIMEOUT), msg)
+
+    async def _start_exec(
+        self, name: str, body: Mapping[str, Any]
+    ) -> tuple[str, Mapping[str, str]]:
+        """Start an exec operation. Return its path and the secrets of its
+        streams."""
+        async with self._http().post(
+            self._url(f"/1.0/instances/{quote(name)}/exec"), json=body
+        ) as response:
+            data = await response.json(content_type=None)
+        if data.get("type") != "async":
+            raise IncusError(
+                int(data.get("error_code") or response.status),
+                str(data.get("error") or "unknown Incus error"),
+            )
+        operation = str(data["operation"]).split("?", 1)[0]
+        return operation, data["metadata"]["metadata"]["fds"]
+
+    @asynccontextmanager
+    async def _exec_stream(
+        self, operation: str, secret: str
+    ) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
+        socket = await self._http().ws_connect(
+            self._url(f"{operation}/websocket", {"secret": secret}),
+            max_msg_size=_EXEC_MESSAGE,
+        )
+        try:
+            yield socket
+        finally:
+            # The close reads up to the answer of the other side. A program
+            # that still writes must not hold it.
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(_EXEC_CLOSE_SECONDS):
+                    await socket.close()
 
     # ----------------------------------------------------------- writes
 

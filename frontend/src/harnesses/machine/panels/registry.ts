@@ -124,6 +124,14 @@ export const PANELS: readonly PanelSpec[] = [
     content: load(() => import("./LogsPanel")),
   },
   {
+    name: "terminal",
+    title: "Terminal",
+    hint: "A root shell in the machine",
+    icon: "M4 7l5 5-5 5M12 18h8",
+    aliases: ["shell", "console"],
+    content: load(() => import("./TerminalPanel")),
+  },
+  {
     name: "inbox",
     title: "Inbox",
     hint: "Items waiting for the agent",
