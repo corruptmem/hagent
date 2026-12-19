@@ -903,7 +903,7 @@ needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 @needs_git
 async def test_a_code_agent_gets_the_template_and_one_build(stack: Stack) -> None:
     await stack.flag(True)
-    pipeline = await stack.create()
+    pipeline = await stack.create(kind="machine", name="Machine")
     agent = await stack.create(kind="code", name="Coder")
     assert [c[0] for c in stack.builder.calls] == [agent["id"]]
     assert stack.builder.calls[0][1] == template()

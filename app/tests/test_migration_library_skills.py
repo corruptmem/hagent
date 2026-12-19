@@ -60,7 +60,8 @@ def test_live_code_agents_get_the_default_set(tmp_path: Path) -> None:
         ),
     )
     pipeline = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(name="Pipe")))
+        conn,
+        store.parse_definition(json.dumps(definition(kind="machine", name="Pipe"))),
     )
     conn.executescript((default_source() / MIGRATION).read_text())
     assert _selection(conn, code.id) == list(DEFAULT_LIBRARY_SKILLS)
@@ -83,7 +84,8 @@ def test_the_revert_file_removes_the_field_and_the_setting(tmp_path: Path) -> No
         ),
     )
     pipe = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(name="Pipe")))
+        conn,
+        store.parse_definition(json.dumps(definition(kind="machine", name="Pipe"))),
     )
     conn.execute(
         "INSERT INTO app_settings (key, value, updated_at) VALUES "

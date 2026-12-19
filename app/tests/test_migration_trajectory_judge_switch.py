@@ -73,7 +73,8 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, dict[str, str]]:
     """A database as release 0.6.0 stored it: a code agent with the judge
     off (shaped like the live Heating Agent at version 18, with earlier
     versions that had the judge on), a code agent with the judge on, and a
-    pipeline agent with the old flag false."""
+    machine agent with the old flag false (a pipeline agent before
+    TASK-255.3)."""
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, default_source())
     ids = {
@@ -84,7 +85,7 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, dict[str, str]]:
             operator_instructions="Keep the rooms warm.",
         ),
         "on": _create(conn, name="Lights", kind="code"),
-        "pipeline": _create(conn, name="Pipe"),
+        "machine": _create(conn, name="Machine", kind="machine"),
     }
     off = ids["off"]
     conn.execute(
@@ -95,7 +96,7 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, dict[str, str]]:
     )
     conn.execute("UPDATE agents SET current_version = 2 WHERE id = ?", (off,))
     _set_flags(conn, ids["on"], judge=True)
-    _set_flags(conn, ids["pipeline"], judge=False)
+    _set_flags(conn, ids["machine"], judge=False)
     for version, judge in ((1, True), (2, False)):
         flags = {**OLD_FLAGS, "trajectory_judge": judge}
         conn.execute(
@@ -139,7 +140,7 @@ def test_the_old_flag_false_keeps_the_judge_off_after_the_upgrade(
     assert agent.definition.capabilities is None
     assert "capabilities" not in agent.definition.to_data()
     assert agent.definition.to_data()["trajectory_judge"] == {"enabled": False}
-    for other in ("on", "pipeline"):
+    for other in ("on", "machine"):
         loaded = store.get_agent(conn, ids[other])
         assert loaded is not None
         assert loaded.definition.trajectory_judge.enabled

@@ -104,14 +104,14 @@ async def test_the_harness_budget_covers_its_agents_and_its_calls_of_no_agent(
         agent_daily_budget_usd=0.50, installation_daily_budget_usd=0.40
     )
     entered, refused, _ = await _parallel_calls(env, ["a1", "a2", None, "a3"])
-    # Two agent calls fit the pipeline budget; the call of no agent fits the
+    # Two agent calls fit the machine budget; the call of no agent fits the
     # code budget.
     assert (entered, refused) == (3, 1)
     with pytest.raises(BudgetExceededError) as info:
         await env.component.meter.reserve(_spec("a4"), 200_000_000_000, priced=True)
-    assert (info.value.scope, info.value.payer) == ("installation", "harness:pipeline")
+    assert (info.value.scope, info.value.payer) == ("installation", "harness:machine")
     meter = env.component.meter
-    state = await meter.budget_state("harness:pipeline")
+    state = await meter.budget_state("harness:machine")
     assert state.spent_usd == Decimal("0.30")
     assert (await meter.budget_state("harness:code")).spent_usd == Decimal("0.15")
 
@@ -134,11 +134,11 @@ async def test_the_installation_list_names_each_spent_harness(
     [harness] = await meter.installation_spent()
     assert (harness.scope, harness.harness, harness.agent_id) == (
         "installation",
-        "pipeline",
+        "machine",
         None,
     )
     assert harness.spent_usd == Decimal("0.15")
-    assert harness.to_data()["harness"] == "pipeline"
+    assert harness.to_data()["harness"] == "machine"
 
 
 async def test_per_agent_budget_override(providers_env: StartEnv) -> None:
@@ -316,11 +316,11 @@ async def test_a_spent_harness_budget_stops_every_agent_of_the_harness(
     with pytest.raises(BudgetExceededError) as info:
         async with meter.call(_spec("a2"), MILLION_INPUT):
             pass
-    assert (info.value.scope, info.value.payer) == ("installation", "harness:pipeline")
+    assert (info.value.scope, info.value.payer) == ("installation", "harness:machine")
     for agent_id in ("a1", "a2", "a3"):
         [spent] = await meter.spent_budgets(agent_id)
         assert (spent.scope, spent.agent_id) == ("installation", None)
-        assert spent.harness == "pipeline"
+        assert spent.harness == "machine"
         assert "agent_id" not in spent.to_data()
 
 
@@ -543,9 +543,9 @@ async def test_a_refusal_names_the_budget_and_its_numbers(
     held = await meter.reserve(_spec("a2"), 100_000_000_000, priced=True)
     with pytest.raises(BudgetExceededError) as info:
         await meter.reserve(_spec("a3"), 200_000_000_000, priced=True)
-    assert (info.value.scope, info.value.payer) == ("installation", "harness:pipeline")
+    assert (info.value.scope, info.value.payer) == ("installation", "harness:machine")
     assert str(info.value) == (
-        "daily budget of the pipeline harness is spent: 0.15 USD spent and"
+        "daily budget of the machine harness is spent: 0.15 USD spent and"
         " 0.10 USD reserved of 0.40 USD; the call needs 0.20 USD"
     )
     with pytest.raises(BudgetExceededError) as info:
@@ -565,8 +565,9 @@ def _agent_row(conn: sqlite3.Connection, agent_id: str, parent: str | None) -> N
     now = datetime.now(UTC).isoformat()
     with conn:
         conn.execute(
-            "INSERT INTO agents (id, name, enabled, current_version, created_at,"
-            " updated_at, parent_agent_id) VALUES (?, ?, 1, 1, ?, ?, ?)",
+            "INSERT INTO agents (id, name, kind, enabled, current_version,"
+            " created_at, updated_at, parent_agent_id)"
+            " VALUES (?, ?, 'machine', 1, 1, ?, ?, ?)",
             (agent_id, agent_id, now, now, parent),
         )
 
@@ -625,8 +626,8 @@ async def test_the_use_of_today_sums_the_agent_and_its_sub_agents(
         "budget_usd": 2.0,
     }
     assert data["agent"]["spent_usd"] > 0
-    whole = await meter.budget_state("harness:pipeline")
-    assert data["harness"]["kind"] == "pipeline"
+    whole = await meter.budget_state("harness:machine")
+    assert data["harness"]["kind"] == "machine"
     assert data["harness"]["spent_usd"] == float(whole.spent_usd)
     assert data["harness"]["budget_usd"] == 5.0
     assert data["harness"]["spent_usd"] > data["agent"]["spent_usd"]
@@ -937,15 +938,15 @@ async def test_the_budgets_of_all_agents_agree_with_the_budget_check(
         state = await meter.budget_state(agent_id)
         assert entry == {
             "agent_id": agent_id,
-            "kind": "pipeline",
+            "kind": "machine",
             "spent_usd": float(state.spent_usd),
             "reserved_usd": float(state.reserved_usd),
             "budget_usd": 2.0,
         }
     assert by_id[parent]["spent_usd"] == 2 * by_id[child]["spent_usd"] > 0
     assert by_id[other]["reserved_usd"] == 0.1
-    whole = await meter.budget_state("harness:pipeline")
-    assert data["harnesses"]["pipeline"] == {
+    whole = await meter.budget_state("harness:machine")
+    assert data["harnesses"]["machine"] == {
         "spent_usd": float(whole.spent_usd),
         "reserved_usd": 0.1,
         "budget_usd": 5.0,
@@ -976,7 +977,7 @@ async def test_the_budgets_route_gives_the_credit_balance(
     if data["credit"] is not None:
         assert data["credit"]["balance_usd"] is None
         assert data["credit"]["low"] is False
-    assert data["harnesses"]["pipeline"]["budget_usd"] == 5.0
+    assert data["harnesses"]["machine"]["budget_usd"] == 5.0
 
 
 # ------------------------------ the calls of no agent (TASK-231.6)
@@ -1003,7 +1004,7 @@ async def test_a_call_of_no_agent_pays_from_the_budget_of_its_type(
     [row] = await env.calls()
     assert (row["agent_id"], row["harness"]) == (None, "code")
     assert (await meter.budget_state("harness:code")).spent_usd == Decimal("0.02")
-    assert (await meter.budget_state("harness:pipeline")).spent_usd == 0
+    assert (await meter.budget_state("harness:machine")).spent_usd == 0
 
 
 async def test_a_refused_call_of_no_agent_does_not_hold_the_budget_of_its_type(
@@ -1017,12 +1018,12 @@ async def test_a_refused_call_of_no_agent_does_not_hold_the_budget_of_its_type(
     meter = env.component.meter
     large = TokenUsage(input_tokens=3_000_000)
     with pytest.raises(BudgetExceededError) as info:
-        async with meter.call(_type_spec("pipeline"), large):
+        async with meter.call(_type_spec("machine"), large):
             pass
-    assert (info.value.scope, info.value.payer) == ("installation", "harness:pipeline")
-    assert "daily budget of the pipeline harness" in str(info.value)
+    assert (info.value.scope, info.value.payer) == ("installation", "harness:machine")
+    assert "daily budget of the machine harness" in str(info.value)
     assert await env.calls() == []
-    # "a1" has no agents row, so it counts as a pipeline agent.
+    # "a1" has no agents row, so it counts as a machine agent.
     assert await meter.spent_budgets("a1") == []
     assert await meter.installation_spent() == []
     async with meter.call(_type_spec("code"), MILLION_INPUT) as call:
@@ -1039,7 +1040,7 @@ async def _refused_text(env: ProvidersEnv, purpose: str = "embedding") -> None:
             "text-embedding-3-small",
             ["x" * 9_000_000],
             agent_id="a1",
-            harness="pipeline",
+            harness="machine",
             purpose=purpose,
         )
 
@@ -1079,7 +1080,7 @@ async def test_the_tries_of_the_queue_do_not_delay_the_check_of_a_hold(
         clock.now += timedelta(minutes=1)
         await _refused_text(env)
     [hold] = await meter.due_holds()
-    assert hold.payer == "harness:pipeline"
+    assert hold.payer == "harness:machine"
     assert await meter.settle_hold(hold, None)
     assert await meter.spent_budgets("a2") == []
 

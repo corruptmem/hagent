@@ -45,7 +45,7 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
     assert data["default_kind"] == "machine"
     by_kind = {h["kind"]: h for h in data["harnesses"]}
     assert list(by_kind) == list(DESCRIPTORS.kinds())
-    code, pipeline = by_kind["code"], by_kind["pipeline"]
+    code = by_kind["code"]
     assert code["definition_fields"] == [
         "library_skills",
         "models.jobs",
@@ -73,13 +73,8 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
             *runtime,
         ]
     )
-    assert pipeline["definition_fields"] == sorted(
-        ["budget.max_tokens", "budget.max_tool_calls", "models.summary", *runtime]
-    )
     assert "conversation" in code["features"]
     assert code["tabs"] == ["repository"]
-    assert pipeline["tabs"][0] == "pipeline"
-    assert code["new_agent_order"] < pipeline["new_agent_order"]
     assert code["available"] is True
     assert code["unavailable_reason"] is None
     machine = by_kind["machine"]
@@ -99,7 +94,6 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
     assert machine["shown_fields"] == list(MACHINE_SHOWN_FIELDS)
     assert machine["hidden_fields"] == []
     assert code["shown_fields"] is None
-    assert pipeline["shown_fields"] is None
     assert "conversation" not in machine["features"]
 
 
@@ -230,14 +224,14 @@ def test_the_default_kind_has_the_lowest_order() -> None:
 async def test_each_kind_has_its_own_schema(api: Api) -> None:  # noqa: F811
     _, data = await api.call("GET", "/api/harnesses")
     by_kind = {h["kind"]: h["schema"] for h in data["harnesses"]}
-    code, pipeline = by_kind["code"], by_kind["pipeline"]
+    code, machine = by_kind["code"], by_kind["machine"]
     assert code["properties"]["kind"]["const"] == "code"
-    assert "operator_instructions" in code["properties"]
-    assert "operator_instructions" not in pipeline["properties"]
+    assert machine["properties"]["kind"]["const"] == "machine"
+    assert "library_skills" in code["properties"]
+    assert "library_skills" not in machine["properties"]
     assert "jobs" in code["$defs"]["Models"]["properties"]
     assert "summary" not in code["$defs"]["Models"]["properties"]
-    assert "summary" in pipeline["$defs"]["Models"]["properties"]
-    assert "jobs" not in pipeline["$defs"]["Models"]["properties"]
+    assert "jobs" not in machine["$defs"]["Models"]["properties"]
     # The common schema route stays the same.
     _, schema = await api.call("GET", "/api/agents/schema")
     assert schema == AgentDefinition.model_json_schema(by_alias=True, mode="validation")

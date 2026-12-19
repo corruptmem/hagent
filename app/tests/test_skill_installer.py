@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import json
 import subprocess
 import time
 from collections.abc import AsyncIterator
@@ -517,40 +516,6 @@ async def test_a_skill_in_use_stays(api: Api) -> None:
     await api.refused(
         422, "settings_invalid", "PATCH", "/api/settings", {setting: ["charts"]}
     )
-
-
-async def test_a_skill_of_a_handler_stays(api: Api) -> None:
-    skill = await api.install("skills/charts")
-    data = definition(name="Pipe")
-    agent = await api.ok("POST", "/api/agents", {"definition": data})
-    spec = {"action": {"type": "decide", "skills": [{"name": "charts"}]}}
-
-    def add(conn: Any) -> None:
-        row = {
-            "id": "r1",
-            "agent_id": agent["id"],
-            "current_version": 1,
-            "created_at": "t",
-            "updated_at": "t",
-            "latest_version": 1,
-            "position": 0,
-            "state": "active",
-        }
-        marks = ", ".join("?" * len(row))
-        conn.execute(
-            f"INSERT INTO rules ({', '.join(row)}) VALUES ({marks})",  # noqa: S608
-            tuple(row.values()),
-        )
-        conn.execute(
-            "INSERT INTO rule_versions (rule_id, version, spec, created_at) "
-            "VALUES ('r1', 1, ?, 't')",
-            (json.dumps(spec),),
-        )
-
-    await api.skills.library()._db.run(add)
-    path = f"/api/skills/{skill['id']}"
-    error = await api.refused(409, "skill_in_use", "DELETE", path)
-    assert error["details"]["agents"] == [{"id": agent["id"], "name": "Pipe"}]
 
 
 async def test_a_machine_agent_holds_its_skill_also_when_it_is_off(api: Api) -> None:

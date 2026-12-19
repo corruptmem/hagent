@@ -54,8 +54,7 @@ def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str
 
     ``prompts`` holds the effective wake-up note (``review_prompt``) and
     summary instructions and the level that supplied each
-    (``agents/prompts.py``). ``pipeline_version`` is the current version of
-    the agent-owned pipeline. ``changed_at`` is the later of
+    (``agents/prompts.py``). ``changed_at`` is the later of
     ``updated_at`` and the time of the last commit by the agent
     (``code_commit``, TASK-85).
     """

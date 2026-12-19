@@ -87,17 +87,6 @@ def test_an_old_code_definition_loads_and_the_next_save_drops_the_fields() -> No
     assert AgentDefinition.from_json(code.to_json()) == code
 
 
-def test_a_pipeline_definition_keeps_the_fields() -> None:
-    definition = _definition("pipeline")
-    assert definition.concurrency.queue_size == 4
-    assert definition.on_failure.value == 3
-    assert definition.scheduling.max_schedules == 7
-    assert definition.models.cache_lifetime == "1h"
-    data = definition.to_data()
-    assert data["concurrency"]["mode"] == "single"
-    assert data["models"]["cache_lifetime"] == "1h"
-
-
 def test_a_machine_definition_keeps_only_the_fields_the_router_reads() -> None:
     """TASK-210.13: the router reads ``concurrency`` and ``on_failure`` of
     a machine agent. The machine creates no schedules, has no tool results

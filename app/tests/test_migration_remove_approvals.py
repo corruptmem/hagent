@@ -25,7 +25,7 @@ from hagent_app.agents import store
 from hagent_app.code.goal import STALL_QUESTION
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from helpers.agents import definition
+from helpers.agents import definition, old_agent
 from helpers.migrations import REMOVE_APPROVALS, before
 
 REVERT = (
@@ -83,10 +83,10 @@ def _change_request(
 def _db(tmp_path: Path) -> tuple[sqlite3.Connection, tuple[str, int]]:
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, before(tmp_path, REMOVE_APPROVALS))
-    agent = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(kind="code")))
-    )
-    key = (agent.id, agent.version)
+    # The store reads the agents.kind column of a later schema
+    # (TASK-255.3), so the test writes the agent with plain SQL.
+    agent = old_agent(conn, store.parse_definition(json.dumps(definition(kind="code"))))
+    key = (agent.id, 1)
     # The approval rules of a definition of an older release.
     conn.execute(
         "UPDATE agent_versions SET definition = json_set(definition, "

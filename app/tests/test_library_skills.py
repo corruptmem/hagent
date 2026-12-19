@@ -94,8 +94,8 @@ async def test_a_new_code_agent_gets_the_installation_default_set(api: Api) -> N
     )
     assert status == 201, data
     assert data["definition"]["library_skills"] == []
-    # A pipeline agent has no library skills.
-    status, data = await api.create(name="Pipe")
+    # A machine agent has no library skills.
+    status, data = await api.create(kind="machine", name="Machine")
     assert status == 201, data
     assert data["definition"]["library_skills"] is None
 
@@ -134,10 +134,10 @@ async def test_a_bad_default_set_is_refused(api: Api) -> None:
     )
 
 
-def test_the_definition_refuses_a_pipeline_selection_and_a_duplicate() -> None:
+def test_the_definition_refuses_a_machine_selection_and_a_duplicate() -> None:
     with pytest.raises(ValidationError, match="library_skills is not a field"):
         AgentDefinition.from_json(
-            json.dumps(definition(library_skills=["agent-notes"]))
+            json.dumps(definition(kind="machine", library_skills=["agent-notes"]))
         )
     with pytest.raises(ValidationError, match="named twice"):
         AgentDefinition.from_json(

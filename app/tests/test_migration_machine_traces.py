@@ -21,6 +21,7 @@ VERSION = 20261210110031
 NOW = "2026-12-10T00:00:00.000000+00:00"
 LATER = "2026-12-10T01:00:00.000000+00:00"
 DEFINITION = {
+    "kind": "machine",
     "name": "Box",
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},

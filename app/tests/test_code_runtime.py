@@ -1174,7 +1174,7 @@ def handle(inv):
     return {"response": "fine"}
 """),
     )
-    router = make_router(turns=None)
+    router = make_router()
     router.code = rig.runtime  # no chat or test here
     await router.start(_router_ctx(rig))
     try:

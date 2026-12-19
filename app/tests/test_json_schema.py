@@ -26,7 +26,6 @@ from hagent_app.json_schema import (
     schema_errors,
 )
 from helpers.wait import HANG_SECONDS, check_step_budget
-from pydantic_ai.exceptions import UnexpectedModelBehavior
 from referencing import Registry
 
 EVIL = "^(a+)+$"
@@ -255,45 +254,6 @@ async def test_the_result_check_runs_off_the_loop_with_a_time_limit(
     checked = await check_result_async(ReturnedValue({}, "dict"), specs={}, kind="call")
     refused.set()
     assert [e.code for e in checked.errors] == ["check_timeout"]
-
-
-def test_the_pipeline_fails_closed_on_a_refused_result_schema() -> None:
-    """TASK-66.8.4 re-review S1: ``pipeline/models.py`` fails the call for
-    a schema that the app refuses. It never drops the check."""
-    from types import SimpleNamespace  # noqa: PLC0415
-
-    from hagent_app.common.errors import ModelCallError  # noqa: PLC0415
-    from hagent_app.pipeline.models import (  # noqa: PLC0415
-        _result_validator,
-    )
-
-    def agent(schema: dict[str, Any] | None, kind: str = "structured") -> Any:
-        result = SimpleNamespace(type=kind, schema_=schema)
-        return SimpleNamespace(definition=SimpleNamespace(result=result))
-
-    for schema in (
-        {"$ref": "http://127.0.0.1:9/x"},
-        {"type": "object", "properties": {"a": {"pattern": "(?=a)"}}},
-    ):
-        with pytest.raises(ModelCallError) as err:
-            _result_validator(agent(schema))
-        assert err.value.code == "invalid_schema"
-        assert "refuses the result schema" in err.value.message
-    assert _result_validator(agent({"type": "object"})) is not None
-    assert _result_validator(agent(None, "text")) is None
-
-
-def test_the_turn_runner_refuses_a_remote_result_schema() -> None:
-    from types import SimpleNamespace  # noqa: PLC0415
-
-    from hagent_app.pipeline.turns.runner import _schema_validator  # noqa: PLC0415
-
-    state: Any = SimpleNamespace(invalid_result=False)
-    with pytest.raises(UnexpectedModelBehavior):
-        _schema_validator({"$ref": "http://127.0.0.1:9/x"}, state)
-    assert state.invalid_result is True
-    assert _schema_validator(None, state) is None
-    assert _schema_validator({"type": "object"}, state) is not None
 
 
 @pytest.mark.parametrize("where", ["const", "enum", "default", "examples", "x-data"])

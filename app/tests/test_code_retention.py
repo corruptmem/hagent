@@ -861,7 +861,7 @@ async def test_the_chat_of_a_machine_agent_follows_the_turn_rule(
     """TASK-210.16: a machine agent has no turns. Its posts (the agent side
     of the chat) go by the rule of the free posts, and its operator
     messages and answers (the operator side) go by the same rule. A waiting
-    operator item and the other item kinds stay (the pipeline retention
+    operator item and the other item kinds stay (the agent retention
     deletes them)."""
     agent = await make_agent(db, "Machine")
 
@@ -880,7 +880,6 @@ async def test_the_chat_of_a_machine_agent_follows_the_turn_rule(
         }
 
     rows = await db.run(fill)
-    assert await db.run(lambda c: count(c, "SELECT COUNT(*) FROM turns")) == 0
     report = await prune(db, POLICY, NOW, pause=0)
     assert report.deleted == {"code_chat_posts": 1, "machine_inbox": 2}
     found = await db.run(

@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.store import find_agent, find_version
+from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import definition
@@ -133,8 +134,12 @@ def test_only_the_old_default_becomes_null(migrated: sqlite3.Connection) -> None
 def test_the_other_fields_stay(migrated: sqlite3.Connection) -> None:
     expected = _written(None)
     assert _stored(migrated, A, 2) == expected
-    assert _stored(migrated, B, 2) == expected
     assert _builtin(migrated, B) == expected
+    # The test agents are code agents since TASK-255.3 removed the pipeline
+    # harness. A later migration gives the current version of each code
+    # agent the default skills (version 2 of B).
+    expected["library_skills"] = list(DEFAULT_LIBRARY_SKILLS)
+    assert _stored(migrated, B, 2) == expected
 
 
 def test_every_definition_loads_with_the_new_default(

@@ -21,6 +21,7 @@ from helpers.agents import old_agent
 
 NOW = "2026-11-30T00:00:00+00:00"
 DEFINITION = {
+    "kind": "code",
     "name": "Heater",
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},

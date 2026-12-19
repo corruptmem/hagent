@@ -206,8 +206,8 @@ async def test_the_agent_api_shows_the_runtime(s: Sync) -> None:  # noqa: F811
     assert effective["on_failure"] == {"mode": "fixed", "value": 21.5}
     json.dumps(data)
     assert "runtime" not in _summary_json(current)
-    pipeline = await s.env.agent(kind="pipeline")
-    assert agent_json(await s.env.agents.get(pipeline.id))["runtime"] is None
+    machine = await s.env.agent(kind="machine")
+    assert agent_json(await s.env.agents.get(machine.id))["runtime"] is None
 
 
 async def test_a_bad_field_keeps_its_last_valid_value(s: Sync) -> None:  # noqa: F811

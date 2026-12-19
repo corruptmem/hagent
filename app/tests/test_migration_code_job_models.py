@@ -38,11 +38,16 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, str, str]:
     code = store.create_agent(
         conn, store.parse_definition(json.dumps(definition(kind="code")))
     )
+    # TASK-255.3 removed the pipeline harness, so the test writes the old
+    # pipeline row with SQL: a definition with no kind.
     pipeline = store.create_agent(
-        conn,
-        store.parse_definition(
-            json.dumps(definition(name="Pipe", models__summary=SUMMARY))
-        ),
+        conn, store.parse_definition(json.dumps(definition(name="Pipe")))
+    )
+    conn.execute(
+        "UPDATE agent_versions SET definition = json_set(json_remove(definition, "
+        "'$.kind', '$.models.jobs'), '$.models.summary', json(?)) "
+        "WHERE agent_id = ?",
+        (json.dumps(SUMMARY), pipeline.id),
     )
     # The old release stored the summary model of a code agent, and had no
     # field models.jobs.

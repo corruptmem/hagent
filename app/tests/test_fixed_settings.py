@@ -81,25 +81,3 @@ def test_the_next_save_drops_the_removed_fields(tmp_path: Path) -> None:
     assert row["name"] == "Renamed"
     assert not {"capabilities", "worker"} & row.keys()
     assert "max_tool_calls" not in row["budget"]
-
-
-def test_a_pipeline_agent_keeps_its_turn_limits() -> None:
-    """AC4: a pipeline definition keeps ``budget.max_tool_calls`` and
-    ``budget.max_tokens``, with their defaults when it sets none."""
-    loaded = AgentDefinition.model_validate(_old("pipeline"))
-    assert loaded.to_data()["budget"] == {
-        "daily_usd": 2.0,
-        "max_tool_calls": 50,
-        "max_tokens": 5000,
-    }
-    assert loaded.budget.tool_calls_limit == 50
-    assert loaded.budget.tokens_limit == 5000
-    plain = AgentDefinition.model_validate(definition()).to_data()
-    assert plain["budget"] == {
-        "daily_usd": None,
-        "max_tool_calls": 10_000,
-        "max_tokens": 200_000,
-    }
-    # The capability flags and the worker limits were never pipeline
-    # settings: a pipeline definition also drops them.
-    assert not {"capabilities", "worker"} & loaded.to_data().keys()

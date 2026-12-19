@@ -23,6 +23,7 @@ from helpers.agents import old_agent
 
 VERSION = 20261209092108
 DEFINITION = {
+    "kind": "machine",
     "name": "Box",
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},

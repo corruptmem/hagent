@@ -45,8 +45,10 @@ SETTINGS_TEXT = {
     "review_prompt": "Settings review text.",
     "summary_instructions": "Settings summary text.",
 }
-# The same texts as settings of the pipeline harness (TASK-208.4).
-SCOPED_TEXT = {f"pipeline.{name}": text for name, text in SETTINGS_TEXT.items()}
+# The summary text as a setting of the code harness (TASK-208.4). The
+# review prompt was a setting of the pipeline harness only (removed in
+# TASK-255.3), so no harness sets it now.
+SCOPED_TEXT = {"code.summary_instructions": SETTINGS_TEXT["summary_instructions"]}
 
 
 def _definition(**changes: Any) -> AgentDefinition:
@@ -236,32 +238,27 @@ async def test_settings_store_clear_and_show_the_default(api: Api) -> None:
     """AC3, AC5: optional settings texts; null returns to the default."""
     status, body = await api.call("GET", "/api/settings")
     assert status == 200
-    assert body["settings"]["pipeline.review_prompt"] is None
-    assert body["settings"]["pipeline.summary_instructions"] is None
-    assert body["defaults"]["pipeline.review_prompt"] == DEFAULT_REVIEW_PROMPT
-    assert (
-        body["defaults"]["pipeline.summary_instructions"]
-        == DEFAULT_SUMMARY_INSTRUCTIONS
-    )
+    assert body["settings"]["code.summary_instructions"] is None
+    assert body["defaults"]["code.summary_instructions"] == DEFAULT_SUMMARY_INSTRUCTIONS
+    assert "pipeline.review_prompt" not in body["settings"]
 
     status, body = await api.call("PATCH", "/api/settings", SCOPED_TEXT)
     assert status == 200, body
-    assert body["settings"]["pipeline.review_prompt"] == SETTINGS_TEXT["review_prompt"]
+    assert body["settings"]["code.summary_instructions"] == "Settings summary text."
     status, body = await api.call(
-        "PATCH", "/api/settings", {"pipeline.review_prompt": None}
+        "PATCH", "/api/settings", {"code.summary_instructions": None}
     )
     assert status == 200
-    assert body["settings"]["pipeline.review_prompt"] is None
-    assert body["settings"]["pipeline.summary_instructions"] == "Settings summary text."
+    assert body["settings"]["code.summary_instructions"] is None
 
 
 @pytest.mark.parametrize(
     "body",
     [
-        {"pipeline.review_prompt": ""},
-        {"pipeline.summary_instructions": "  "},
-        {"pipeline.summary_instructions": "x" * (MAX_PROMPT_CHARS + 1)},
-        {"pipeline.review_prompt": 3},
+        {"code.summary_instructions": ""},
+        {"code.summary_instructions": "  "},
+        {"code.summary_instructions": "x" * (MAX_PROMPT_CHARS + 1)},
+        {"code.summary_instructions": 3},
     ],
 )
 async def test_invalid_settings_prompts_are_refused(
@@ -289,18 +286,21 @@ async def test_the_api_shows_the_effective_text_and_its_level(api: Api) -> None:
     await api.call("PATCH", "/api/settings", SCOPED_TEXT)
     status, agent = await api.call("GET", f"/api/agents/{agent['id']}")
     assert agent["prompts"] == {
-        name: {"text": SETTINGS_TEXT[name], "level": "settings"}
-        for name in PROMPT_NAMES
+        "review_prompt": {"text": DEFAULT_REVIEW_PROMPT, "level": "default"},
+        "summary_instructions": {
+            "text": SETTINGS_TEXT["summary_instructions"],
+            "level": "settings",
+        },
     }
-    status, defaults = await api.call("GET", "/api/agents/defaults")
-    assert defaults["prompts"]["review_prompt"]["level"] == "settings"
+    status, defaults = await api.call("GET", "/api/agents/defaults?kind=code")
+    assert defaults["prompts"]["summary_instructions"]["level"] == "settings"
 
     agent = await api.put(agent, summary={"instructions": "Own summary."})
     assert agent["prompts"]["summary_instructions"] == {
         "text": "Own summary.",
         "level": "agent",
     }
-    assert agent["prompts"]["review_prompt"]["level"] == "settings"
+    assert agent["prompts"]["review_prompt"]["level"] == "default"
     # The list holds no prompts.
     status, listed = await api.call("GET", "/api/agents")
     assert "prompts" not in listed["agents"][0]

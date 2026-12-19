@@ -13,6 +13,8 @@ from pathlib import Path
 
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
+from helpers.migrations import DROP_PIPELINE
+from helpers.migrations import before as migrations_before
 
 NOW = "2026-11-26T00:00:00+00:00"
 A = "a" * 32
@@ -61,7 +63,7 @@ def test_old_rows_stay_and_get_no_reasoning(tmp_path: Path) -> None:
             (A, seq, NOW, kind, f"entry {seq}"),
         )
     before = _rows(conn)
-    migrate(conn, default_source())
+    migrate(conn, migrations_before(tmp_path, DROP_PIPELINE))
     assert _rows(conn) == before
     nulls = conn.execute(
         "SELECT COUNT(*) FROM history_entries WHERE reasoning IS NULL"
@@ -89,7 +91,7 @@ def test_old_epochs_send_replays(tmp_path: Path) -> None:
             " VALUES (?, ?, ?, '[\"first\"]', 1, 'x', 'y', '{}', 'base', '{}')",
             (A, epoch, NOW),
         )
-    migrate(conn, default_source())
+    migrate(conn, migrations_before(tmp_path, DROP_PIPELINE))
     flags = [
         r[0]
         for r in conn.execute(

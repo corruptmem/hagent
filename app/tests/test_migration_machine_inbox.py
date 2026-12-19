@@ -21,6 +21,7 @@ from helpers.migrations import before
 VERSION = 20261210025627
 NOW = "2026-12-10T00:00:00+00:00"
 DEFINITION = {
+    "kind": "machine",
     "name": "Box",
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
