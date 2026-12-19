@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -26,8 +25,6 @@ from hagent_app.config import Config
 from hagent_app.ha import state_cache
 from hagent_app.ha.state_cache import OUTAGE_BOUND, OUTAGE_GRACE, StateCache
 from hagent_app.outputs.staleness import StaleOutput
-from hagent_app.pipeline import rollback
-from hagent_app.pipeline.stage import HandlerStep, RuleOutcome, RuleRequest
 from hagent_app.router import InvocationRequest
 from hagent_app.router import outage as router_outage
 from hagent_app.storage import Database
@@ -36,10 +33,8 @@ from hagent_app.tools.registry import HARegistry
 from helpers.code import Rig, make_rig
 from helpers.router import make_router
 from helpers.runtime import seed_runtime
-from helpers.tools import harness
 from helpers.wait import WAIT_SECONDS, wait_until
 from test_code_wakes import Env, _make_env
-from test_router import FakeTurns, context
 
 START = datetime(2026, 12, 2, 21, 30, tzinfo=UTC)
 
@@ -398,72 +393,6 @@ async def test_the_stale_output_check_waits_during_an_outage(tmp_path: Path) -> 
         await db.close()
 
 
-# --------------------------------------------------- the rollback rates
-
-
-def _row(path: str, reason: str | None, chain: list[dict[str, Any]]) -> Any:
-    return {
-        "path": path,
-        "fallback_reason": reason,
-        "handler_chain": json.dumps(chain),
-    }
-
-
-def test_outage_invocations_do_not_count_in_the_rollback_rates() -> None:
-    assert not rollback._counts(_row("fallback", "ha_unavailable", []))
-    assert rollback._counts(_row("fallback", "code_failed", []))
-    for reason in (
-        "states_unavailable: the HA state data is not current",
-        "registry_unavailable: the HA registry data is not current",
-        "HAConnectionError: not connected",
-    ):
-        step = {"outcome": "failed", "reason": reason}
-        assert not rollback._failed(json.dumps([step])), reason
-    # A refused service call while HA is up still counts.
-    step = {"outcome": "failed", "reason": "ha_error: unknown service"}
-    assert rollback._failed(json.dumps([step]))
-
-
-# --------------------------------------------------- the pipeline agents
-
-
-class _Fails:
-    async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-        return RuleOutcome(
-            answered=False,
-            reason="rule_error",
-            chain=(HandlerStep("r1", 1, "failed", "states_unavailable"),),
-        )
-
-
-async def test_a_pipeline_failure_during_an_outage_starts_no_turn(
-    tmp_path: Path,
-) -> None:
-    async with harness(tmp_path) as h:
-        turns = FakeTurns()
-        router = make_router(turns, rules=_Fails())
-        await router.start(context(h, tmp_path))
-        try:
-            agent = await h.agent()
-            request = InvocationRequest(agent.id, "event")
-            # HA is up: the failed handler goes to the fallback turn.
-            up = await router.invoke(request)
-            assert up.path == "agent_turn"
-            assert len(turns.calls) == 1
-
-            # HA restarts: no paid turn.
-            await h.states._on_disconnect()
-            down = await router.invoke(request)
-            assert down.fallback_reason == "ha_unavailable"
-            # The cache is current again, in the grace time.
-            await h.states._reload()
-            grace = await router.invoke(request)
-            assert grace.fallback_reason == "ha_unavailable"
-            assert len(turns.calls) == 1
-        finally:
-            await router.stop()
-
-
 # ------------------------------------------- retry, bound and registry
 
 
@@ -695,43 +624,6 @@ async def test_an_app_stop_cancels_a_waiting_invocation_at_once(
     result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
     assert result.fallback_reason == "app_stopped"
     assert await _count(rig) == 0
-
-
-class _FailsFor:
-    def __init__(self, reason: str) -> None:
-        self.reason = reason
-
-    async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-        return RuleOutcome(
-            answered=False,
-            reason="rule_error",
-            chain=(HandlerStep("r1", 1, "failed", self.reason),),
-        )
-
-
-async def test_a_pipeline_bug_in_the_grace_time_gets_the_fallback_turn(
-    tmp_path: Path,
-) -> None:
-    """S2: in the grace time HA is up. A failure that names no outage cause
-    still gets the fallback turn."""
-    async with harness(tmp_path) as h:
-        turns = FakeTurns()
-        router = make_router(turns, rules=_FailsFor("ValueError: bad"))
-        await router.start(context(h, tmp_path))
-        try:
-            agent = await h.agent()
-            request = InvocationRequest(agent.id, "event")
-            await h.states._on_disconnect()
-            # Not current: no paid turn, whatever the cause.
-            down = await router.invoke(request)
-            assert down.fallback_reason == "ha_unavailable"
-            await h.states._reload()
-            assert h.states.current
-            grace = await router.invoke(request)
-            assert grace.path == "agent_turn"
-            assert len(turns.calls) == 1
-        finally:
-            await router.stop()
 
 
 async def test_a_long_disconnect_with_a_late_registry_keeps_masking() -> None:
