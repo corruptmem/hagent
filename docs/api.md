@@ -4728,7 +4728,7 @@ design-machine section 18.17). The default size is 80 columns and 24 rows.
   closes the WebSocket after each of them.
 - The error codes are `agent_not_found`, `harness_unavailable`,
   `machine_not_running`, `busy` (2 terminals for each agent, 8 for all),
-  `timeout` and `open_failed`.
+  `timeout`, `open_failed` and `audit_failed`.
 - When the WebSocket closes, the app ends the shell. The audit log records each
   terminal.
 

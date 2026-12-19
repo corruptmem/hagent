@@ -5894,7 +5894,7 @@ device that makes a program act as if a person types at a real terminal.
 
 - **Decision: the operator gets a root login shell.** The shell is
   `/usr/bin/bash --login`, as root, in `/root`. A login shell loads
-  `/opt/hagent/env` (section 4). The operator owns the machine and can already
+  `/opt/hagent/env` (section 3.5). The operator owns the machine and can already
   revert it, stop it and read its files. A shell adds no new access to the
   host: root in the machine is the unprivileged root of the container.
 - **The allowlist.** The new check `check_terminal` takes this one command

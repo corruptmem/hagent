@@ -9,6 +9,7 @@ const ERRORS: Partial<Record<string, string>> = {
   harness_unavailable: "The machine harness does not run.",
   timeout: "The machine did not answer in time.",
   open_failed: "The app could not open a terminal in the machine.",
+  audit_failed: "The app could not record the terminal, so it did not open it.",
 };
 
 /** The keys that a phone keyboard does not have. */

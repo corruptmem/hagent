@@ -59,8 +59,11 @@ class Reader:
 class Audit:
     calls: list[AuditCall] = field(default_factory=list)
     ends: list[tuple[int, str, str | None]] = field(default_factory=list)
+    broken: bool = False
 
     async def begin(self, call: AuditCall) -> int:
+        if self.broken:
+            raise OSError(5, "disk I/O error")
         self.calls.append(call)
         return len(self.calls)
 
@@ -314,6 +317,14 @@ async def test_too_many_terminals_are_busy(env: Env) -> None:
         assert await _bytes(again) == b"root@machine:~# "
 
 
+async def test_no_terminal_opens_without_its_record(env: Env) -> None:
+    env.audit.broken = True
+    async with env.open() as ws:
+        assert (await _text(ws))["code"] == "audit_failed"
+    assert env.fake.execs == []
+    assert env.terminals.places() == 0
+
+
 async def test_a_failed_open_tells_no_text_of_incus(env: Env) -> None:
     env.fake.output = None
     async with env.open() as ws:
@@ -377,3 +388,41 @@ async def test_the_slot_is_free_after_a_cancelled_open(env: Env) -> None:
         await ws.close()
     gate.set()
     await wait_until(lambda: env.terminals.places() == 0)
+
+
+async def test_a_stop_of_the_app_ends_an_open_terminal() -> None:
+    """A forgotten terminal tab does not hold a restart of the app."""
+    async with short_dir() as base, fake_incus(base) as fake:
+        config = MachineConfig(incus_socket=fake.socket, root_dir=str(base / "m"))
+        incus = IncusClient(config)
+        machines = Machines(config, incus)
+
+        async def running(agent_id: str) -> Machine:
+            machine = await machines.get(agent_id)
+            assert machine is not None
+            return machine
+
+        await machines.provision(AGENT)
+        await machines.start(AGENT)
+        fake.output = _prompt
+        parts = TerminalParts(cast("Any", Reader()), incus, running, None)
+        terminals = TerminalApi(lambda: parts)
+        http = HttpServer(host="127.0.0.1", port=0)
+        http.add_routes(terminals.routes())
+        await http.start(cast("AppContext", None))
+        try:
+            async with (
+                ClientSession(f"http://127.0.0.1:{http.port}") as api,
+                api.ws_connect(
+                    f"/api/agents/{AGENT}/machine/terminal", headers=ORIGIN
+                ) as ws,
+            ):
+                await _bytes(ws)
+                loop = asyncio.get_running_loop()
+                start = loop.time()
+                await http.stop()
+                assert loop.time() - start < 3
+                await wait_until(lambda: HANGUP in fake.signals)
+                await wait_until(lambda: terminals.places() == 0)
+        finally:
+            await incus.close()

@@ -533,6 +533,11 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         found = fake._operations.get(request.match_info["id"])
         if found is None:
             return _error(404, "Operation not found")
+        # As Incus: the call waits while the operation runs, up to ``timeout``.
+        loop = asyncio.get_running_loop()
+        end = loop.time() + float(request.query.get("timeout", "0") or 0)
+        while found["status"] == "Running" and loop.time() < end:  # noqa: ASYNC110 - the status is a plain field
+            await asyncio.sleep(0.02)
         return _sync(found)
 
     async def events(request: web.Request) -> web.StreamResponse:

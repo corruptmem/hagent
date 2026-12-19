@@ -2038,8 +2038,8 @@ async def _screen_with(data: Any, text: bytes) -> bytes:
 
 async def test_the_operator_terminal_is_a_login_shell(live: Live) -> None:
     """TASK-258: the real Incus gives a PTY of the size of the panel, a
-    resize reaches the shell, the login shell loads /opt/hagent/env, and the
-    hang-up at the end leaves no shell."""
+    resize reaches the shell, the login shell loads /opt/hagent/env
+    (section 3.5), and the hang-up at the end leaves no shell."""
     machine = await live.machines.get(AGENT)
     assert machine is not None
     async with live.incus.terminal(machine.name, machine.paths, 100, 30) as term:

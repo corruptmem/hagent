@@ -156,7 +156,13 @@ class TerminalApi:
         if agent is None or not MACHINE.owns(agent.definition):
             raise _RefusedError("agent_not_found", "no machine agent with this ID")
         with self._slot(agent.id):
-            row = await _begin(parts.audit, agent)
+            try:
+                row = await _begin(parts.audit, agent)
+            except Exception as err:
+                _LOG.exception("cannot record a terminal of %s", agent.id)
+                raise _RefusedError(
+                    "audit_failed", "the app could not record the terminal"
+                ) from err
             status: Status = "error"
             error: str | None = "the terminal did not open"
             try:
