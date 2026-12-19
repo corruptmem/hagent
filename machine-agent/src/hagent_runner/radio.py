@@ -128,6 +128,8 @@ class RadioStream:
     max_wait: float = MAX_WAIT
     stop: threading.Event = field(default_factory=threading.Event)
     sleep: Callable[[float], bool] | None = None
+    # Called with each refusal that a kept reader waits out.
+    on_refusal: Callable[[ChannelError], None] | None = None
     # The number of connects, for the tests and the logs.
     connects: int = 0
     _conn: _Connection | None = None
@@ -196,6 +198,8 @@ class RadioStream:
                 _LOG.warning("radio stream %s: %s", self.path, err)
                 if refused:
                     wait = self.max_wait
+                    if self.on_refusal is not None:
+                        self.on_refusal(err)
             except (OSError, TimeoutError, ValueError) as err:
                 # A failed or quiet connection, or a broken event.
                 _LOG.info("radio stream %s ended: %s", self.path, err)

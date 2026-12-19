@@ -19,6 +19,7 @@ The ID in each block is the ID of ``agent.toml``. ``item_id`` is
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -30,7 +31,22 @@ from hagent_runner.spec import Trigger
 # The most changes of one delivery (``scheduler.max_changes_per_delivery``).
 MAX_CHANGES = 10
 _TIME_FIELDS = ("cron", "every_seconds")
-_EVENT_FIELDS = ("entity_ids", "event_type")
+_EVENT_FIELDS = (
+    "entity_ids",
+    "event_type",
+    "radio_events",
+    "identity",
+    "address",
+    "first",
+    "reasons",
+)
+# The radio triggers (TASK-254.4). The values and the rules are those of
+# the app scheduler (``hagent_app.scheduler.specs``): the runner cannot
+# import the app.
+RADIO_EVENT_TYPE = "hagent.radio"
+RADIO_UNFILTERED_DEBOUNCE_SECONDS = 60.0
+RADIO_MAX_WAIT_FACTOR = 10
+RADIO_MIN_MAX_WAIT_SECONDS = 60.0
 
 
 def _iso(value: datetime) -> str:
@@ -127,7 +143,11 @@ def event_payload(
     trigger: Trigger, item_id: str, changes: list[Change], debounce: float
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The data and the caller of one delivery of an event trigger."""
-    event_type = str(trigger.spec.get("event_type") or "state_changed")
+    event_type = (
+        RADIO_EVENT_TYPE
+        if trigger.spec.get("radio_events")
+        else str(trigger.spec.get("event_type") or "state_changed")
+    )
     items: list[dict[str, Any]] = []
     for change in changes[-MAX_CHANGES:]:
         data = change.event.get("data") or {}
@@ -365,3 +385,138 @@ class EventTriggers:
             self._held.clear()
         for timer in timers:
             timer.cancel()
+
+
+# ------------------------------------------------------------------ radio
+
+
+def radio_debounce_floor(spec: Mapping[str, Any]) -> float:
+    """The debounce floor of a radio trigger: ``device_new`` and
+    ``device_gone`` without an ``identity`` or ``address`` filter get
+    ``RADIO_UNFILTERED_DEBOUNCE_SECONDS``."""
+    kinds = set(spec.get("radio_events") or ())
+    if not kinds & {"device_new", "device_gone"}:
+        return 0.0
+    if spec.get("identity") is not None or spec.get("address") is not None:
+        return 0.0
+    return RADIO_UNFILTERED_DEBOUNCE_SECONDS
+
+
+def radio_max_wait(debounce: float) -> float:
+    """The longest wait of a radio trigger from its first pending event."""
+    return max(debounce * RADIO_MAX_WAIT_FACTOR, RADIO_MIN_MAX_WAIT_SECONDS)
+
+
+def radio_passes(spec: Mapping[str, Any], data: Mapping[str, Any]) -> bool:
+    """True when a radio event passes the filters of a radio trigger.
+    ``first`` applies to ``device_new`` only, and ``reasons`` to the gone
+    kinds only."""
+    kind = data.get("kind")
+    if kind not in (spec.get("radio_events") or ()):
+        return False
+    identity = spec.get("identity")
+    if identity is not None and data.get("identity_id") != identity:
+        return False
+    address = spec.get("address")
+    if address is not None and str(data.get("address") or "").upper() != address:
+        return False
+    if spec.get("first") and kind == "device_new" and not data.get("first"):
+        return False
+    reasons = spec.get("reasons")
+    return not (
+        reasons is not None
+        and kind in {"device_gone", "identity_gone"}
+        and data.get("reason") not in reasons
+    )
+
+
+def radio_event(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The event form of one radio event of ``/radio/events`` (as
+    ``scheduler.component.radio_event`` of the app)."""
+    at = data.get("at")
+    fired = (
+        datetime.fromtimestamp(at, UTC).isoformat()
+        if isinstance(at, int | float)
+        else None
+    )
+    return {"event_type": RADIO_EVENT_TYPE, "data": dict(data), "time_fired": fired}
+
+
+def radio_kinds(triggers: list[Trigger]) -> list[str]:
+    """The kinds that the radio triggers need, each once."""
+    found: set[str] = set()
+    for trigger in triggers:
+        found.update(trigger.spec.get("radio_events") or ())
+    return sorted(found)
+
+
+@dataclass(slots=True)
+class RadioTriggers:
+    """The debounce of the radio triggers of one repository (design-machine
+    20.3, the rule of the app scheduler).
+
+    The debounce is a quiet period: each matching event moves the timer to
+    one debounce after it. A steady stream still delivers once
+    ``radio_max_wait`` passed after the first pending event. The debounce
+    is the spec value, at least ``debounce`` of the configuration and at
+    least ``radio_debounce_floor``. A debounce of 0 delivers each event at
+    once. ``drop`` forgets the pending events (the scope went)."""
+
+    triggers: list[Trigger]
+    debounce: float
+    deliver: Callable[[Trigger, list[Change]], None]
+    clock: Callable[[], float] = time.monotonic
+    _pending: dict[str, list[Change]] = field(default_factory=dict)
+    _first: dict[str, float] = field(default_factory=dict)
+    _timers: dict[str, threading.Timer] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def effective_debounce(self, trigger: Trigger) -> float:
+        value = trigger.spec.get("debounce_seconds")
+        given = float(value) if value is not None else 0.0
+        return max(given, self.debounce, radio_debounce_floor(trigger.spec))
+
+    def feed(self, data: Mapping[str, Any]) -> None:
+        """Take one event of ``/radio/events`` (its ``data``)."""
+        for trigger in self.triggers:
+            if not radio_passes(trigger.spec, data):
+                continue
+            debounce = self.effective_debounce(trigger)
+            change = Change(radio_event(data), own=False)
+            if debounce <= 0:
+                self.deliver(trigger, [change])
+                continue
+            now = self.clock()
+            with self._lock:
+                self._pending.setdefault(trigger.id, []).append(change)
+                first = self._first.setdefault(trigger.id, now)
+                old = self._timers.pop(trigger.id, None)
+                wait = min(debounce, max(0.0, first + radio_max_wait(debounce) - now))
+                timer = threading.Timer(wait, self.flush, (trigger,))
+                timer.daemon = True
+                self._timers[trigger.id] = timer
+            if old is not None:
+                old.cancel()
+            timer.start()
+
+    def flush(self, trigger: Trigger) -> None:
+        """Deliver the pending events of ``trigger``."""
+        with self._lock:
+            self._timers.pop(trigger.id, None)
+            self._first.pop(trigger.id, None)
+            changes = self._pending.pop(trigger.id, [])
+        if changes:
+            self.deliver(trigger, changes)
+
+    def drop(self) -> None:
+        """Forget each pending event: no delivery."""
+        with self._lock:
+            timers = list(self._timers.values())
+            self._timers.clear()
+            self._first.clear()
+            self._pending.clear()
+        for timer in timers:
+            timer.cancel()
+
+    def stop(self) -> None:
+        self.drop()

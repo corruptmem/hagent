@@ -2410,11 +2410,10 @@ The runner gives a repository the same reads through the client library:
 and `list_present` (section 20).
 
 **Triggers.** A machine agent declares its radio triggers in `agent.toml`
-(`radio_events`, section 20.3). The runner gets the events from a radio
-event feed of the channel. TASK-254.4 builds the feed and the `agent.toml`
-support. Until then, a machine agent has no radio triggers: the self tools
-and the `manage` tools that can make an app trigger belong to the
-retired harnesses (TASK-255).
+(`radio_events`, section 20.3). The runner gets the events from
+`GET /radio/events` (section 5.13, TASK-254.4). The self tools and the
+`manage` tools that can make an app trigger belong to the retired
+harnesses (TASK-255).
 
 The app scheduler keeps the radio part of the trigger index
 (`scheduler/specs.py`): the spec fields, the debounce and the scope check.
@@ -6236,7 +6235,7 @@ So the child runs the triggers of `agent.toml` itself:
 | event, `entities` | `subscribe_events` for `state_changed` on `/ha/api/websocket`. The channel filters each event by the read scope (section 5.2). |
 | event, `event_type` | `subscribe_events` for that type. |
 | `deliver = "conversation"` | Does not run. The child logs a note. |
-| `radio_events` | Not supported yet. TASK-254.4 adds a radio event feed on the channel and `radio_events` triggers in `agent.toml`, with the filters and the debounce rule of section 5.12. |
+| `radio_events` | `GET /radio/events` (section 5.13), with `kind` set to the kinds of the radio triggers. The child filters each event with the rule of section 5.12 (`identity`, `address`, `first`, `reasons`) and debounces it on a quiet period (TASK-254.4, below). |
 | old `[[schedules]]`, `[[subscriptions]]` | Read as time and event triggers with the same IDs, as the parser of the app does. A subscription with the ID of a schedule gets the ID `<id>_event` (then `<id>_event_2`, and so on), as `repos.trigger_rewrite.event_id` gives it. `[wake]` delivers to the conversation and does not run. |
 
 - The data of each invocation has the form of the app scheduler
@@ -6253,6 +6252,24 @@ So the child runs the triggers of `agent.toml` itself:
   arrives, with no timer. For a debounce of 0, set `debounce_seconds = 0`
   in the configuration (section 20.7) and give the trigger no larger
   value.
+- **Radio triggers** (TASK-254.4). The child checks a `radio_events`
+  trigger with the rules of the app spec (`scheduler/specs.py`): 1 to 4
+  different kinds; `first` with `["device_new"]` only; `reasons` with a
+  gone kind only; no `include_own_writes`. The debounce is the spec value,
+  at least `debounce_seconds` of the configuration, and at least 60 s for
+  a `device_new` or `device_gone` trigger with no `identity` or `address`.
+  It is a quiet period: each event moves the timer to one debounce after
+  it, and a steady stream delivers after `max(10 × debounce, 60 s)` from
+  the first pending event. So a burst gives one delivery. The delivery has
+  the form of the app: `subscription.event_type` is `hagent.radio`, and
+  each item of `events` holds the event in `data`.
+- One stream of the child feeds all its radio triggers. It connects again
+  after a failure (section 5.13). The event stream has no resume, so the
+  events of an outage are lost; `present` at each connect gives no fire.
+- Without `tools.radio`, the channel refuses the stream. The child then
+  drops the pending radio events, waits 60 s and tries again: no trigger
+  fires. When the operator turns the group off, the channel ends the
+  stream at once (section 5.13), and the child drops the pending events.
 - **Own writes.** The child calls services on the HA WebSocket. The answer
   holds the context of the call, which the state changes of the call also
   carry. A state change with the context of a call of this repository is
