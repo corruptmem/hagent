@@ -160,7 +160,6 @@ def _harness_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "daily_budget_usd": base.installation_daily_budget_usd,
         "agent_daily_budget_usd": base.agent_daily_budget_usd,
         "decision_models": [dict(m) for m in base.decision_models],
-        "review_prompt": DEFAULTS["review_prompt"],
         "summary_instructions": DEFAULTS["summary_instructions"],
         "workspace_quota_mb": DEFAULT_WORKSPACE_QUOTA_MB,
         "workspace_max_entries": DEFAULT_WORKSPACE_MAX_ENTRIES,

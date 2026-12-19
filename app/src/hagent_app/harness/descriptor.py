@@ -228,7 +228,6 @@ HARNESS_SETTINGS = frozenset(
         "decision_models",
         "refusal_fallback_model",
         "default_cache_lifetime",
-        "review_prompt",
         "summary_instructions",
         "workspace_quota_mb",
         "workspace_max_entries",

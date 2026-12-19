@@ -598,7 +598,8 @@ class HarnessPatch(_Strict):
     # The refusal fallback model (TASK-90): a model, or "off".
     refusal_fallback_model: DecisionModelEntry | Literal["off"] | None = None
     default_cache_lifetime: CacheLifetime | None = None
-    review_prompt: PromptText | None = None
+    # The review prompt (the wake-up note) was a setting of the pipeline
+    # harness only (removed in TASK-255.3). Its built-in text applies.
     summary_instructions: PromptText | None = None
     workspace_quota_mb: Annotated[int, Field(ge=1, le=100_000)] | None = None
     workspace_max_entries: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
