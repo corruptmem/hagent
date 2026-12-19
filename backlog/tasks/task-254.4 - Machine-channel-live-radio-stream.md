@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:33'
-updated_date: '2026-12-19 00:13'
+updated_date: '2026-12-19 00:40'
 labels:
   - radio
   - app
@@ -56,4 +56,14 @@ Part 1 built (base radio-tools 8bcdad87): machine/radio_stream.py (hub, GET /rad
 Rebased onto radio-tools 5334850e (conflicts: channel index test names, runner transport table, wheel lock; resolved, lock regenerated). Part 2: runner agent.toml triggers with radio_events (spec.py checks mirror scheduler/specs.py), RadioTriggers in triggers.py (filters, quiet-period debounce, floor 60 s unfiltered, max wait max(10 x debounce, 60 s)), child feeds them from GET /radio/events (keep_on_refusal; a refusal drops pending events). Tests machine-agent/tests/test_radio_triggers.py (18): burst gives one fire, steady stream fires at max wait, floor, child burst = one job, no scope = no fire, refusal drops pending. Docs: design-machine 5.12, 20.3; changes fragment.
 
 Review fixes: Last-Event-ID wins over after and since (a since stream can reconnect); over the agent bound the fullest stream drops (no starvation of the trigger feed); SSE answers carry Hagent-Request; the runner trigger feed logs dropped. Tests added: reconnect with since (app and runner), slow stream does not starve, request header, a real RadioStore (record within 2 s of add, resume by time). App touched and structure tests 176 passed; machine-agent tests 113 passed.
+
+Fix round 1 (review-254.4): commits 5f6b577c (app) and f13ef936 (runner, client, docs).
+- B-1: the scope check runs at most one heartbeat after the last check, also while data flows and during a resume. The connect checks again after the stream registers.
+- B-2: the scanner filter takes any case.
+- B-3: the runner client connects again after a cut chunked answer. The child starts the radio feed again after an error, with back-off.
+- I-1: reason filters the gone kinds only; first filters device_new only.
+- I-2: a radio trigger keeps 10 pending events, counts the others and has one timer.
+- I-3: a refusal during a resume read sends nothing of that page and no live event.
+- M-1 to M-6: fixed or documented. M-2 adds the thin store read RadioStore.last_seq().
+- Each B and I fix has a test that failed before the fix. No new tool, route or code tool name.
 <!-- SECTION:NOTES:END -->
