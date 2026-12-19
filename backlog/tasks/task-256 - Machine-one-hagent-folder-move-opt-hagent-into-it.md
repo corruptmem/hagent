@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-19 02:17'
+updated_date: '2026-12-19 02:19'
 labels:
   - machine
 dependencies: []
@@ -95,4 +95,6 @@ Open points for the lead:
 8, 9. Old path texts (design.md, hagent.container.d-machine.conf) and STE splits.
 Checks: ruff, ruff format, strict mypy (808 files), machine-agent mypy; touched app tests 339 passed, 1 skipped (shellcheck; run separately via uvx, clean); vitest src/harnesses/machine 267 passed. Incus tests not run: the old-layout move test there now also proves that the file API reads /etc/hagent-image of a stopped machine.
 VM order: import image 11 (README step 3) before the app deploy; then the steps above. README step 5 (rm opt/) waits until no agent shows image_outdated.
+
+2026-12-19 builder, commit 02c12861: new Incus test test_a_machine_of_an_old_image_keeps_the_old_layout (written, not run). It proves on the VM that the file API reads /etc/hagent-image of a stopped machine, that image 10 keeps the old layout with a working channel, and that version 11 moves at the next start. Decision for the lead: image_outdated in the availability check stops the whole harness (also the existing machines). An alternative is a warning in the check, as pool_on_root_disk, plus a refusal only at provision. Not changed. Note for TASK-257: metadata.write_set writes files with mode 0644; the CLI needs exec.
 <!-- SECTION:NOTES:END -->
