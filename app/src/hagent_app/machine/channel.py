@@ -362,7 +362,11 @@ class ChannelServer:
             RadioRoutes(services.radio, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.radio_streams is not None:
             RadioStreamRoutes(
-                services.radio_streams, channel_error, lambda r: r.app[AGENT], agent_id
+                services.radio_streams,
+                channel_error,
+                lambda r: r.app[AGENT],
+                agent_id,
+                lambda r: r.get(RECORD),
             ).add(app)
         app.router.add_route("*", "/{tail:.*}", self._other)
         runner = web.AppRunner(

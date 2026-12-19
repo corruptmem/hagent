@@ -2483,12 +2483,20 @@ the store: `kind`, `at`, `address`, `identity_id`, `identity_name`,
 **Buffer.** Each stream has a bounded buffer for a slow reader (section 6).
 The buffers of one agent also share one bound. When a buffer is full, the
 stream drops its oldest record and sends `dropped` with `count` before
-the next record. App memory does not grow with a slow reader.
+the next record. Over the bound of the agent, the stream of the agent that
+holds the most drops its oldest, so one slow stream cannot starve the
+others (for example the trigger feed of the runner). App memory does not
+grow with a slow reader.
+
+**Order.** The stream follows the seq order (the write order), not the
+advert time. The tap can deliver the records of one scanner late, so
+`time` is not always rising.
 
 **Resume of `/radio/stream`.** A client resumes with the header
 `Last-Event-ID` (the last seq that it got), the query `after` (a seq) or
 `since` (an ISO 8601 time or seconds since the epoch). Give at most one of
-them. The stream:
+`after` and `since`. `Last-Event-ID` wins over both: a client that connects
+again sends the same query and the last seq. The stream:
 
 1. subscribes to the new writes first, into its buffer;
 2. reads the stored records after the resume point in pages of 1000, and

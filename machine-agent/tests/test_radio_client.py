@@ -216,3 +216,21 @@ def test_the_transport_streams_only_in_an_invocation() -> None:
         with pytest.raises(ToolError) as caught:
             next(transport.stream(RECORDS, {}))
     assert caught.value.code == "scope_denied"
+
+
+def test_a_since_stream_reconnects_with_the_last_seq() -> None:
+    answers = [
+        ok(sse(("record", {"seq": 4}, 4))),
+        ok(sse(("record", {"seq": 5}, 5))),
+    ]
+    with fake_channel(answers) as (path, heads):
+        reader = RadioStream(
+            RECORDS,
+            {"since": "2026-12-18T10:00:00+00:00"},
+            socket=path,
+            sleep=lambda _s: False,
+        )
+        events = reader.events()
+        assert [next(events)["seq"], next(events)["seq"]] == [4, 5]
+    assert "since=2026-12-18T10%3A00%3A00%2B00%3A00" in heads[1]
+    assert "Last-Event-ID: 4" in heads[1]

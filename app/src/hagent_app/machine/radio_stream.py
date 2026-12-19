@@ -259,8 +259,13 @@ def record_query(
     query = _scalars(items, _RECORD_SCALARS, _RECORD_LISTS)
     lists = {key: _values(items, key) for key in _RECORD_LISTS}
     addresses = lists["address"]
+    if query.after is not None and query.since is not None:
+        raise StreamRefusal("bad_request", "give one of after and since")
     after = query.after
+    since = None if query.since is None else query.since.timestamp()
     if last_event_id is not None and last_event_id.strip():
+        # A reconnect sends the same query and the last seq: the header
+        # wins over ``after`` and ``since``.
         try:
             after = int(last_event_id.strip())
         except ValueError:
@@ -268,10 +273,7 @@ def record_query(
             raise StreamRefusal("bad_request", msg) from None
         if after < 0:
             raise StreamRefusal("bad_request", "Last-Event-ID must not be negative")
-    if after is not None and query.since is not None:
-        msg = "give one of after, since and Last-Event-ID"
-        raise StreamRefusal("bad_request", msg)
-    since = None if query.since is None else query.since.timestamp()
+        since = None
     return (
         RecordFilter(
             addresses=None
@@ -588,17 +590,26 @@ class RadioStreams:
         for item in items:
             stream.queue.append(item)
             entry.held += 1
-            while stream.queue and (
-                len(stream.queue) > limits.stream_buffer
-                or entry.held > limits.agent_buffer
-            ):
-                seq, _ = stream.queue.popleft()
-                entry.held -= 1
-                if stream.live:
-                    stream.dropped += 1
-                else:
-                    stream.lost_upto = max(stream.lost_upto, seq)
+            if len(stream.queue) > limits.stream_buffer:
+                self._drop_oldest(entry, stream)
+            if entry.held > limits.agent_buffer:
+                # The fullest stream of the agent gives way, so that one slow
+                # stream cannot starve the others (a trigger feed).
+                fullest = max(entry.streams, key=lambda s: len(s.queue))
+                self._drop_oldest(entry, fullest)
         stream.wake.set()
+
+    @staticmethod
+    def _drop_oldest(entry: _Agent, stream: _Stream) -> None:
+        if not stream.queue:
+            return
+        seq, _ = stream.queue.popleft()
+        entry.held -= 1
+        if stream.live:
+            stream.dropped += 1
+            stream.wake.set()
+        else:
+            stream.lost_upto = max(stream.lost_upto, seq)
 
     def _take(self, stream: _Stream) -> tuple[int, dict[str, Any]]:
         item = stream.queue.popleft()
@@ -666,8 +677,11 @@ class RadioStreams:
         agent_id: str,
         kind: Kind,
         error: Callable[..., web.Response],
+        record: str | None = None,
     ) -> web.StreamResponse:
-        """Serve one stream. ``error`` builds a hagent error response."""
+        """Serve one stream. ``error`` builds a hagent error response.
+        ``record`` is the ID of the record of the request (header
+        ``Hagent-Request``)."""
         try:
             stream, resume, row, feed = await self._admit(request, agent_id, kind)
         except StreamRefusal as err:
@@ -687,6 +701,10 @@ class RadioStreams:
                     "X-Accel-Buffering": "no",
                 }
             )
+            # The middleware sets this header only on an answer that is not
+            # sent yet (section 3.4).
+            if record is not None:
+                response.headers["Hagent-Request"] = record
             await response.prepare(request)
             failure = await self._serve(feed, stream, response, start, resume)
         except RuntimeError:
@@ -926,11 +944,13 @@ class RadioStreamRoutes:
         error: Callable[..., web.Response],
         agent_of: Callable[[web.Request], str],
         agent_id: str,
+        record_of: Callable[[web.Request], str | None] = lambda _r: None,
     ) -> None:
         self._streams = streams
         self._error = error
         self._agent_of = agent_of
         self._agent_id = agent_id
+        self._record_of = record_of
 
     def add(self, app: web.Application) -> None:
         app.router.add_get("/radio/stream", self._records)
@@ -942,10 +962,18 @@ class RadioStreamRoutes:
 
     async def _records(self, request: web.Request) -> web.StreamResponse:
         return await self._streams.open(
-            request, self._agent_of(request), "records", self._error
+            request,
+            self._agent_of(request),
+            "records",
+            self._error,
+            self._record_of(request),
         )
 
     async def _events(self, request: web.Request) -> web.StreamResponse:
         return await self._streams.open(
-            request, self._agent_of(request), "events", self._error
+            request,
+            self._agent_of(request),
+            "events",
+            self._error,
+            self._record_of(request),
         )

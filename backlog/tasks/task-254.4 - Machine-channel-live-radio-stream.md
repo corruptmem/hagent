@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:33'
-updated_date: '2026-12-19 00:08'
+updated_date: '2026-12-19 00:13'
 labels:
   - radio
   - app
@@ -54,4 +54,6 @@ Part 2 (after the radio-tools fix): runner triggers radio_events in agent.toml f
 Part 1 built (base radio-tools 8bcdad87): machine/radio_stream.py (hub, GET /radio/stream and GET /radio/events), scope at connect, on converge and at each heartbeat; buffers per stream and per agent with dropped counts; resume by Last-Event-ID, after or since with no hole (re-reads what the buffer dropped during the resume); missed outside the raw window; events: no store resume, present first. Runner client hagent_runner/radio.py (reconnect with the last seq, back-off 1 to 60 s); client module hagent.radio_stream (hand-written). Docs: design-machine 5.13 and section 6 rows; changes/TASK-254.4.md. Tests: app/tests/test_radio_stream.py (21), test_radio_stream_runner.py (3), machine-agent/tests/test_radio_client.py (8). No store change.
 
 Rebased onto radio-tools 5334850e (conflicts: channel index test names, runner transport table, wheel lock; resolved, lock regenerated). Part 2: runner agent.toml triggers with radio_events (spec.py checks mirror scheduler/specs.py), RadioTriggers in triggers.py (filters, quiet-period debounce, floor 60 s unfiltered, max wait max(10 x debounce, 60 s)), child feeds them from GET /radio/events (keep_on_refusal; a refusal drops pending events). Tests machine-agent/tests/test_radio_triggers.py (18): burst gives one fire, steady stream fires at max wait, floor, child burst = one job, no scope = no fire, refusal drops pending. Docs: design-machine 5.12, 20.3; changes fragment.
+
+Review fixes: Last-Event-ID wins over after and since (a since stream can reconnect); over the agent bound the fullest stream drops (no starvation of the trigger feed); SSE answers carry Hagent-Request; the runner trigger feed logs dropped. Tests added: reconnect with since (app and runner), slow stream does not starve, request header, a real RadioStore (record within 2 s of add, resume by time). App touched and structure tests 176 passed; machine-agent tests 113 passed.
 <!-- SECTION:NOTES:END -->

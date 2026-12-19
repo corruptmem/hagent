@@ -390,6 +390,14 @@ class Child:
             for event in stream.events():
                 if event["event"] == "radio" and isinstance(event["data"], dict):
                     radio.feed(event["data"])
+                elif event["event"] == "dropped":
+                    # The channel dropped events for a slow reader: the
+                    # triggers miss them.
+                    _LOG.warning(
+                        "%s: the channel dropped %s radio events",
+                        self.repo.name,
+                        (event.get("data") or {}).get("count"),
+                    )
         except Exception:
             _LOG.exception("%s: the radio trigger feed failed", self.repo.name)
 

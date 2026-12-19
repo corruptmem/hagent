@@ -31,8 +31,8 @@ from hagent_app.machine.radio_stream import (
     event_query,
     record_query,
 )
-from hagent_app.radio import Scanner
-from hagent_app.radio.store import RadioEvent, StoredBatch
+from hagent_app.radio import RadioBatch, RadioConfig, Scanner
+from hagent_app.radio.store import RadioEvent, RadioStore, StoredBatch
 from hagent_app.storage import Database
 from hagent_app.tools.audit import AuditLog
 from helpers.agents import definition
@@ -746,3 +746,114 @@ def test_event_query_reads_its_filters() -> None:
     assert filters.first is False
     with pytest.raises(StreamRefusal):
         event_query([("after", "3")])
+
+
+async def test_a_reconnect_with_since_resumes_by_the_header(tmp_path: Path) -> None:
+    feed = FakeFeed()
+    fill(feed, 10, start=1_766_052_000.0)
+    async with stream_env(tmp_path, feed) as env:
+        agent = await env.agent(radio=True)
+        async with channel(env, agent) as client:
+            # A client sends the same URL again, with the last seq.
+            sse = await opened(
+                client,
+                "/radio/stream?since=2025-12-18T10:00:00Z",
+                env,
+                agent,
+                headers={"Last-Event-ID": "7"},
+            )
+            got = await sse.take(4)
+            assert [e.get("id") for e in got] == ["8", "9", "10", None]
+            assert got[3]["event"] == "live"
+
+
+async def test_a_slow_stream_does_not_starve_the_others(tmp_path: Path) -> None:
+    feed = FakeFeed()
+    limits = StreamLimits(stream_buffer=100, agent_buffer=4)
+    async with stream_env(tmp_path, feed, limits) as env:
+        agent = await env.agent(radio=True)
+        async with channel(env, agent) as client:
+            await opened(client, "/radio/stream", env, agent)
+            events = await opened(client, "/radio/events", env, agent, count=2)
+            assert (await events.next())["event"] == "present"
+            # In one tick: the record stream fills the agent bound, then one
+            # event comes. The fullest stream (records) gives way.
+            feed.commit([(KITCHEN, record(PHONE, -60, float(i))) for i in range(10)])
+            feed.emit([RadioEvent("device_new", 7.0, address=PHONE, first=True)])
+            got = await events.next()
+            assert got["event"] == "radio"
+            assert got["data"]["at"] == 7.0
+
+
+async def test_a_stream_has_the_request_header(tmp_path: Path) -> None:
+    feed = FakeFeed()
+    async with stream_env(tmp_path, feed) as env:
+        agent = await env.agent(radio=True)
+        app = web.Application()
+        app[AGENT] = agent.id
+        RadioStreamRoutes(
+            env.streams,
+            channel_error,
+            lambda r: r.app[AGENT],
+            agent.id,
+            lambda _r: "record-1",
+        ).add(app)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/radio/events")
+            assert response.status == 200
+            assert response.headers["Hagent-Request"] == "record-1"
+            response.close()
+
+
+async def test_the_stream_of_a_real_store(tmp_path: Path) -> None:
+    """The real store: a record leaves the stream within 2 s of ``add``,
+    and a resume by time reads ``records_after`` of the store."""
+    store = RadioStore(RadioConfig(flush_seconds=0.05), tmp_path / "radio.sqlite")
+    await store.open()
+    try:
+        old = time.time()
+        store.add(RadioBatch("bluetooth", [(KITCHEN, store_record(PHONE, old))]))
+        for _ in range(100):
+            if (await store.records_after(after_seq=0))["records"]:
+                break
+            await asyncio.sleep(0.02)
+        async with stream_env(tmp_path, store) as env:
+            agent = await env.agent(radio=True)
+            async with channel(env, agent) as client:
+                sse = await opened(client, "/radio/stream", env, agent)
+                started = time.monotonic()
+                store.add(
+                    RadioBatch("bluetooth", [(HALL, store_record(WATCH, time.time()))])
+                )
+                got = await sse.next()
+                assert time.monotonic() - started < 2.0
+                assert got["data"]["address"] == WATCH
+                assert got["data"]["scanner"] == HALL.source
+                resumed = await opened(
+                    client, f"/radio/stream?since={old - 1}", env, agent, count=2
+                )
+                first = await resumed.next()
+                if first["event"] == "missed":
+                    first = await resumed.next()
+                assert (first["event"], first["data"]["address"]) == ("record", PHONE)
+                second = await resumed.next()
+                assert second["data"]["address"] == WATCH
+                assert (await resumed.next())["event"] == "live"
+    finally:
+        await store.stop()
+
+
+def store_record(address: str, t: float) -> dict[str, Any]:
+    return {
+        "address": address,
+        "rssi": -60,
+        "time": t,
+        "tx_power": None,
+        "name": None,
+        "manufacturer_data": {},
+        "service_data": {},
+        "service_uuids": [],
+        "raw": None,
+        "connectable": True,
+        "identity": None,
+    }
