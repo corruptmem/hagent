@@ -26,7 +26,6 @@ from hagent_app.inspection.queries import (
     summary_statements,
 )
 from hagent_app.link.secret import load_or_create_secret
-from hagent_app.pipeline.turns.models import TurnResult
 from hagent_app.providers import CallSpec, ConfigKeySource, Meter, PriceTable
 from hagent_app.providers import ProvidersConfig as PConfig
 from hagent_app.providers.cache import CacheUse
@@ -36,8 +35,8 @@ from hagent_app.router import InvocationRequest
 from hagent_app.router.models import InvocationResult
 from hagent_app.tools import ToolContext, ToolsComponent
 from hagent_app.tools.audit import AuditCall
-from helpers.router import make_router, with_pipeline_tools
 from helpers.tools import Harness, harness
+from helpers.turns_harness import TurnResult, turns_router
 from helpers.views import TRACE_VIEWS
 from helpers.wait import wait_until
 
@@ -140,7 +139,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         events = ChangeEvents()
         seen: list[ChangeEvent] = []
         events.subscribe(seen.append)
-        tools = with_pipeline_tools(ToolsComponent())
+        tools = ToolsComponent()
         link_secret = load_or_create_secret(tmp_path)
         inspect = InspectComponent(
             events,
@@ -219,24 +218,12 @@ async def test_the_invocation_list_filters(env: Env, api: TestClient[Any, Any]) 
         assert (status, body["error"]["code"]) == (400, "invalid_query"), bad
 
 
-async def test_the_history_search_matches_requests_results_and_turns(
+async def test_the_history_search_matches_requests_and_results(
     env: Env, api: TestClient[Any, Any]
 ) -> None:
     agent = await env.h.agent()
     await env.invocation(agent, _hex("1"), request={"data": {"room": "Kitchen"}})
     await env.invocation(agent, _hex("2"), result="Heating 21%_x")
-    await env.invocation(agent, _hex("3"), turn_id="t3")
-    await env.sql(
-        "INSERT INTO turns (id, agent_id, agent_version, invocation_id, source,"
-        " source_key, dry_run, started_at, status, input, instructions_sha256,"
-        " prompt) VALUES ('t3', ?, ?, ?, 'invoke', 'invoke', 0, ?, 'ok', ?, 'x',"
-        " 'p')",
-        agent.id,
-        agent.version,
-        _hex("3"),
-        datetime.now(UTC).isoformat(),
-        json.dumps({"note": "window open"}),
-    )
 
     async def ids(q: str) -> list[str]:
         _, body = await _get(api, f"/api/inspect/invocations?q={q}")
@@ -245,7 +232,6 @@ async def test_the_history_search_matches_requests_results_and_turns(
     assert await ids("kitchen") == [_hex("1")]
     assert await ids("21%25_x") == [_hex("2")]
     assert await ids("21%25_y") == []
-    assert await ids("window") == [_hex("3")]
 
 
 async def test_the_invocation_list_has_a_date_range_and_a_result_preview(
@@ -551,101 +537,6 @@ async def test_summary_buckets_follow_the_local_clock(env: Env) -> None:
     ]
 
 
-async def test_a_trace_shows_tool_calls_with_their_scope_decision(
-    env: Env, api: TestClient[Any, Any]
-) -> None:
-    agent = await env.h.agent(
-        tools__ha={"level": "control", "scope": {"entities": ["light.hall"]}}
-    )
-    inv = _hex("a")
-    executor = env.tools.executor()
-    ctx = ToolContext(agent, invocation_id=inv)
-    allowed = await executor.execute(
-        ctx,
-        "ha.call_service",
-        HALL_ON,
-    )
-    denied = await executor.execute(
-        ctx,
-        "ha.call_service",
-        {"domain": "lock", "service": "unlock", "target": {"entity_id": "lock.front"}},
-    )
-    read = await executor.execute(ctx, "ha.get_state", {"entity_id": "light.hall"})
-    assert allowed.ok and read.ok and not denied.ok
-    assert allowed.audit_id is not None and denied.audit_id is not None
-    await env.invocation(agent, inv, turn_id="turn1")
-    now = datetime.now(UTC).isoformat()
-    await env.sql(
-        "INSERT INTO turns (id, agent_id, agent_version, invocation_id, source,"
-        " source_key, dry_run, started_at, finished_at, status, input,"
-        " instructions_sha256, prompt, result, messages, requests, tool_calls,"
-        " input_tokens, cache_read_tokens, output_tokens) VALUES"
-        " ('turn1', ?, ?, ?, 'invoke', 'invoke', 0, ?, ?, 'ok', ?, 'x', 'prompt',"
-        " ?, ?, 2, 3, 500, 300, 40)",
-        agent.id,
-        agent.version,
-        inv,
-        now,
-        now,
-        json.dumps({"data": {}}),
-        json.dumps("done"),
-        json.dumps([{"kind": "request", "parts": [{"content": ACTION_ID}]}]),
-    )
-    for seq, (tool, result) in enumerate(
-        [
-            ("ha.call_service", allowed),
-            ("ha.call_service", denied),
-            ("ha.get_state", read),
-        ],
-        start=1,
-    ):
-        await env.sql(
-            "INSERT INTO turn_tool_calls (turn_id, seq, created_at, tool, arguments,"
-            " ok, error_code, result, result_chars, cut, audit_id)"
-            " VALUES ('turn1', ?, ?, ?, '{}', ?, ?, ?, 2, 0, ?)",
-            seq,
-            now,
-            tool,
-            int(result.ok),
-            result.error_code,
-            json.dumps({"ok": result.ok}),
-            result.audit_id,
-        )
-    await env.sql(
-        "INSERT INTO turn_compactions (turn_id, created_at, kind, detail)"
-        " VALUES ('turn1', ?, 'tool_result_cut', ?)",
-        now,
-        json.dumps({"seq": 3}),
-    )
-    await env.provider_call(agent.id, inv, usd=0.02, cache_read=300)
-
-    status, body = await _get(api, f"/api/inspect/invocations/{inv}")
-    assert status == 200
-    assert body["invocation"]["request"] == {"data": {}}
-    assert body["invocation"]["result"] == "done"
-    (turn,) = body["turns"]
-    assert turn["prompt"] == "prompt"
-    assert turn["usage"]["cache_read_tokens"] == 300
-    decisions = [(c["tool"], c["scope_decision"]) for c in turn["tool_calls"]]
-    assert decisions == [
-        ("ha.call_service", "allowed"),
-        ("ha.call_service", "denied"),
-        ("ha.get_state", "allowed"),
-    ]
-    assert turn["tool_calls"][1]["audit"]["reason_code"] is not None
-    assert turn["tool_calls"][2]["audit"] is None
-    assert [c["kind"] for c in turn["compactions"]] == ["tool_result_cut"]
-    assert [a["decision"] for a in body["audit"]] == ["allowed", "denied"]
-    assert body["cost"]["total_usd"] == pytest.approx(0.02)
-    assert body["cost"]["cache_read_tokens"] == 300
-    # An approval action ID never reaches the UI.
-    assert ACTION_ID not in json.dumps(body)
-
-    status, body = await _get(api, f"/api/inspect/invocations/{_hex('f')}")
-    assert (status, body["error"]["code"]) == (404, "invocation_not_found")
-
-
-# The stream statistics of a failed streamed call (TASK-110).
 STREAM_STATS = {
     "streamed": True,
     "events": 120,
@@ -810,36 +701,6 @@ async def test_the_trace_route_refuses_other_ids(
     assert resp.status == 404
 
 
-async def test_a_rule_trace_has_the_rule_version_and_its_trial(
-    env: Env, api: TestClient[Any, Any]
-) -> None:
-    agent = await env.h.agent()
-    inv = _hex("b")
-    await env.invocation(agent, inv, path="rule")
-    await env.sql(
-        "UPDATE invocations SET rule_id = ?, rule_version = 2 WHERE id = ?",
-        _hex("e"),
-        inv,
-    )
-    await env.sql(
-        "INSERT INTO rule_trials (id, agent_id, rule_id, version, invocation_id,"
-        " created_at, status, rule_result, agent_result, cost_pusd)"
-        " VALUES (?, ?, ?, 2, ?, ?, 'agreed', '1', '1', 5)",
-        _hex("d"),
-        agent.id,
-        _hex("e"),
-        inv,
-        datetime.now(UTC).isoformat(),
-    )
-    _, body = await _get(api, f"/api/inspect/invocations/{inv}")
-    assert (body["invocation"]["rule_id"], body["invocation"]["rule_version"]) == (
-        _hex("e"),
-        2,
-    )
-    assert [t["status"] for t in body["trials"]] == ["agreed"]
-    assert body["turns"] == []
-
-
 # ---------------------------------------------------------------- audit log
 
 
@@ -888,25 +749,21 @@ async def test_the_audit_log_keeps_previous_versions_and_filters(
 async def test_changes_view_lists_only_calls_that_change_ha(
     env: Env, api: TestClient[Any, Any]
 ) -> None:
-    """Manage reads stay in the full audit log, not in "Changes to HA"."""
+    """A denied read is in "Changes to HA"; an allowed change is too. The
+    test had a manage read until TASK-255.3 removed the manage tools; the
+    next test covers the reads of code."""
     agent = await env.h.agent(
-        tools__manage=True,
         tools__ha={"level": "control", "scope": {"entities": ["light.hall"]}},
     )
     ctx = ToolContext(agent, invocation_id="i1")
     executor = env.tools.executor()
     change = await executor.execute(ctx, "ha.call_service", HALL_ON)
-    read = await executor.execute(ctx, "manage.list_agents", {})
     denied = await executor.execute(ctx, "ha.get_state", {"entity_id": "lock.front"})
     assert change.ok and not denied.ok
-    # The harness has no manage reader: the read fails, but its audit row
-    # is written before the run.
-    assert read.error_code == "unavailable"
 
     _, body = await _get(api, "/api/inspect/audit")
     assert {e["tool"] for e in body["entries"]} == {
         "ha.call_service",
-        "manage.list_agents",
         "ha.get_state",
     }
     _, body = await _get(api, "/api/inspect/audit?view=changes")
@@ -914,10 +771,7 @@ async def test_changes_view_lists_only_calls_that_change_ha(
     _, body = await _get(api, "/api/inspect/audit?view=changes&decision=allowed")
     assert [e["tool"] for e in body["entries"]] == ["ha.call_service"]
     _, body = await _get(api, "/api/inspect/audit?decision=allowed")
-    assert [e["tool"] for e in body["entries"]] == [
-        "manage.list_agents",
-        "ha.call_service",
-    ]
+    assert [e["tool"] for e in body["entries"]] == ["ha.call_service"]
 
 
 async def test_changes_view_leaves_out_the_reads_of_code(
@@ -1114,7 +968,7 @@ async def test_cost_by_agent_day_and_path(env: Env, api: TestClient[Any, Any]) -
     assert by_agent == pytest.approx({None: 0.125, one.id: 0.5, two.id: 0.25})
     # A call of no agent from before TASK-231.6 names no type.
     by_kind = {a["kind"]: a["cost_usd"] for a in body["by_kind"]}
-    assert by_kind == pytest.approx({None: 0.125, "pipeline": 0.75})
+    assert by_kind == pytest.approx({None: 0.125, "code": 0.75})
     assert [d["day"] for d in body["by_day"]] == [today.isoformat()]
 
     _, body = await _get(api, "/api/inspect/cost?days=60")
@@ -1437,19 +1291,13 @@ async def test_no_route_returns_a_secret(env: Env, api: TestClient[Any, Any]) ->
 
 async def test_the_real_router_publishes_invocation_events(env: Env) -> None:
     class Turns:
-        class History:
-            async def get(self, turn_id: str) -> None:
-                return None
-
-        history = History()
-
         async def run_turn(self, agent: Agent, turn: Any, **_: Any) -> TurnResult:
             return TurnResult(turn_id=f"t-{turn.invocation_id}", status="ok", result=1)
 
     events = ChangeEvents()
     seen: list[ChangeEvent] = []
     events.subscribe(seen.append)
-    router = make_router(Turns(), tools=env.tools)
+    router = turns_router(Turns(), tools=env.tools)
     InspectComponent(events, router=router)
     config = Config(ha_url=env.h.ha.url, ha_token=env.h.ha.token, data_dir=env.data_dir)
     await router.start(AppContext(config, env.h.db, env.h.client, env.h.states, "i"))

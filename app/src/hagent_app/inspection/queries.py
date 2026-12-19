@@ -142,8 +142,7 @@ def list_invocations(
     (``harness/views.py``). Each one adds its data to the items.
 
     ``query`` is the history search: a case-insensitive text match on the
-    request, the result and the error of the invocation, and on the input
-    and the result of its agent turns.
+    request, the result and the error of the invocation.
     """
     where = ["1 = 1"]
     args: list[Any] = []
