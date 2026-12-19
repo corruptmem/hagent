@@ -586,39 +586,6 @@ async def test_a_hidden_tool_inside_the_core_and_a_wake_trigger_are_kept(
     assert wake.spec["instructions"] == "Check your code."
 
 
-@pytest.mark.parametrize("kind", ["schedule", "subscription"])
-async def test_the_self_tools_refuse_an_old_kind_and_name_the_new_one(
-    s: Sync, kind: str
-) -> None:
-    agent = await s.env.agent(tools__self=True)
-    result = await s.env.call(
-        agent,
-        "self.create",
-        {"kind": kind, "spec": {"type": "time", "every_seconds": 600}},
-    )
-    assert not result.ok
-    assert result.error_code == "renamed"
-    assert "trigger" in (result.error or "")
-
-
-async def test_the_outputs_allowlist_also_holds_for_the_self_tools(s: Sync) -> None:
-    agent = await s.env.agent(
-        tools__self=True,
-        guardrails__output_keys=["flow_*"],
-        guardrails__output_platforms=["sensor"],
-    )
-    spec = {"key": "other", "name": "Other", "platform": "sensor"}
-    result = await s.env.call(agent, "self.create", {"kind": "output", "spec": spec})
-    assert not result.ok
-    assert result.error_code == "not_allowed"
-    spec = {"key": "flow_a", "name": "A", "platform": "binary_sensor"}
-    result = await s.env.call(agent, "self.create", {"kind": "output", "spec": spec})
-    assert result.error_code == "not_allowed"
-    spec = {"key": "flow_a", "name": "A", "platform": "sensor"}
-    result = await s.env.call(agent, "self.create", {"kind": "output", "spec": spec})
-    assert result.ok, result.error
-
-
 # ------------------------------------------------------------ reloads
 
 
@@ -886,28 +853,6 @@ async def test_a_waiting_check_of_a_new_agent_uses_the_entry_of_the_file(
     assert plan.waiting
     assert (plan.entry, plan.invocation) == ("control.main:run", "typed")
     assert plan.declarations is None
-
-
-@pytest.mark.parametrize("kind", ["time", "event", "output", "device"])
-async def test_a_code_agent_cannot_create_an_item_that_agent_toml_owns(
-    s: Sync, kind: str
-) -> None:
-    agent = await s.agent(tools__self=True)
-    specs = {
-        "time": {"type": "time", "cron": "0 4 * * *"},
-        "event": {"type": "event", "entity_ids": ["sensor.lounge_temp"]},
-        "output": {"key": "x", "name": "X", "platform": "sensor"},
-        "device": {"key": "x", "name": "X"},
-    }
-    item_kind = "trigger" if kind in {"time", "event"} else kind
-    result = await s.env.call(
-        agent, "self.create", {"kind": item_kind, "spec": specs[kind]}
-    )
-    assert not result.ok
-    assert result.error_code == "declared_in_agent_toml"
-    assert await s.items(agent) == {}
-    assert await s.output_specs(agent) == {}
-    assert await _devices(s, agent) == {}
 
 
 async def test_the_errors_of_one_event_have_a_total_size_cap(s: Sync) -> None:
@@ -1356,31 +1301,3 @@ async def test_a_device_that_the_self_tools_made_is_stray(s: Sync) -> None:
     await s.outputs.create(agent.id, "device", {"key": "x", "name": "X"})
     lines = await s.apply(agent, DEV_A)
     assert lines == ["- device removed: x", "- device added: a ('A')"]
-
-
-async def test_the_self_tools_manage_devices_on_the_production_route(s: Sync) -> None:
-    """TASK-137: a pipeline agent reaches the kind device through the
-    scheduler state store, the route of the app. Another agent gets
-    not_owner, and the device stays."""
-    owner = await s.env.agent(tools__self=True, name="Owner")
-    intruder = await s.env.agent(tools__self=True, name="Intruder")
-    spec = {"key": "bed", "name": "Bed"}
-    created = await s.env.call(owner, "self.create", {"kind": "device", "spec": spec})
-    assert created.ok, created.error
-    device_id = created.data["id"]
-    output = {"key": "t", "name": "T", "platform": "sensor", "device": "bed"}
-    made = await s.env.call(owner, "self.create", {"kind": "output", "spec": output})
-    assert made.ok, made.error
-    for tool, args in [
-        ("self.update", {"kind": "device", "item_id": device_id, "spec": spec}),
-        ("self.delete", {"kind": "device", "item_id": device_id}),
-    ]:
-        result = await s.env.call(intruder, tool, args)
-        assert result.error_code == "not_owner"
-    result = await s.env.call(
-        owner, "self.delete", {"kind": "device", "item_id": device_id}
-    )
-    assert result.error_code == "device_in_use"
-    listed = await s.env.call(owner, "self.list", {"kind": "device"})
-    assert [d["key"] for d in listed.data] == ["bed"]
-    assert await _devices(s, owner) == {"bed": spec}

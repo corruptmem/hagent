@@ -75,8 +75,8 @@ def test_the_setting_takes_patterns_with_no_price_limit() -> None:
     patterns = ["openai/*", "openrouter/anthropic/*"]
     patch = parse_patch({"code.allowed_models": patterns})
     assert patch.changes() == {"code.allowed_models": patterns}
-    none = parse_patch({"pipeline.allowed_models": None})
-    assert none.changes() == {"pipeline.allowed_models": None}
+    none = parse_patch({"machine.allowed_models": None})
+    assert none.changes() == {"machine.allowed_models": None}
 
 
 @pytest.mark.parametrize(
@@ -294,7 +294,7 @@ def test_a_narrowed_list_turns_the_default_fallback_off() -> None:
     assert code.allowed_models() == ("openai/*",)
     assert code.refusal_fallback_model() is None
     # The list of another harness does not narrow this one.
-    component._service = _StoredSettings({"pipeline.allowed_models": ["openai/*"]})  # type: ignore[assignment]
+    component._service = _StoredSettings({"machine.allowed_models": ["openai/*"]})  # type: ignore[assignment]
     assert code.allowed_models() == DEFAULT_ALLOWED_MODELS
     component._service = _StoredSettings(  # type: ignore[assignment]
         {

@@ -94,6 +94,16 @@ def _code_case(case: Case) -> Case | None:
 
 
 CODE_CASES = [c for c in map(_code_case, CASES) if c is not None]
+# The decision model case. It came from the case of self.decide until
+# TASK-255.3 removed the self tools of the pipeline harness.
+CODE_CASES.append(
+    Case(
+        "llm.decide",
+        {"values": {}, "questions": DECIDE_ACTION["questions"]},
+        "no_decision_model",
+        {"kind": "code"},
+    )
+)
 
 
 @pytest.fixture
@@ -156,7 +166,7 @@ def test_each_code_tool_has_an_out_of_scope_case_from_code() -> None:
     # (test_code_llm.py); llm.list_models reads the catalogue only.
     model_tools = {"llm.ask", "llm.list_models"}
     assert CODE_TOOL_NAMES - covered == filters | retired | pins | model_tools
-    assert filters == {"peer.list"}
+    assert filters == {"peer.list", "llm.list_models"}
 
 
 @pytest.mark.parametrize("case", CODE_CASES, ids=lambda c: f"{c.tool}-{c.code}")
@@ -167,7 +177,6 @@ async def test_an_out_of_scope_call_from_code_never_reaches_ha_or_a_store(
     assert agent.definition.kind == "code"
     args = _resolve_args(agent, case.args)
     h.reset()
-    files = h.workspace_files()
     result = await _calls(h, agent).run(case.tool, args)
     assert not result.ok
     assert result.error_code == case.code, result.error
@@ -175,7 +184,6 @@ async def test_an_out_of_scope_call_from_code_never_reaches_ha_or_a_store(
     assert h.store_calls() == []
     assert h.outputs is not None
     assert h.outputs.published == []
-    assert h.workspace_files() == files
     entries = await h.audit.entries(agent.id)
     denied = [e for e in entries if e.decision == "denied"]
     assert denied[0].reason_code == case.code
@@ -232,10 +240,10 @@ async def test_a_tool_outside_the_code_set_fails_with_unknown_tool(
         tools__skill=True,
     )
     calls = _calls(h, agent)
-    others = sorted({t.name for t in ALL_TOOLS} - CODE_TOOL_NAMES)
-    assert {"self.create", "self.fork", "manage.update_agent", "sandbox.run"} <= set(
-        others
-    )
+    # TASK-255.3 removed the tools of the pipeline harness: each name is an
+    # unknown tool now, and the rig has no tool outside the code set.
+    assert {t.name for t in ALL_TOOLS} <= CODE_TOOL_NAMES
+    others = ["self.create", "self.fork", "manage.update_agent", "sandbox.run"]
     for name in others:
         h.reset()
         result = await calls.run(name, {})
@@ -247,16 +255,6 @@ async def test_a_tool_outside_the_code_set_fails_with_unknown_tool(
     assert {(e.decision, e.origin, e.invocation_id) for e in entries} == {
         ("denied", "code", "inv-code")
     }
-
-
-async def test_the_llm_tools_are_off_for_pipeline_agents(h: Harness) -> None:
-    agent = await h.agent(tools__self=True)
-    names = {spec.name for spec in h.executor.tools_for(agent.definition)}
-    assert "self.ask_model" in names
-    assert not names & {"llm.ask", "llm.decide"}
-    result = await h.call(agent, "llm.ask", {"model": STRONG, "question": "q"})
-    assert result.error_code == "tool_off"
-    assert h.models.calls == []
 
 
 # ------------------------------------------------------------ identity

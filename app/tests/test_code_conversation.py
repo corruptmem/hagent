@@ -130,6 +130,7 @@ from test_code_shadow import (
 )
 from test_tool_executor import (
     CASES,
+    DECIDE_ACTION,
     NOT_SCOPE_CODES,
     Case,
     _agent_for,
@@ -766,7 +767,8 @@ def _conversation_case(case: Case) -> Case | None:
     tool = {"self.ask_model": "llm.ask", "self.decide": "llm.decide"}.get(
         case.tool, case.tool
     )
-    if tool not in CODE_TOOL_NAMES:
+    if tool not in CODE_TOOL_NAMES or tool.startswith("operator."):
+        # A turn has no operator tool (retired, TASK-158).
         return None
     if tool.startswith("llm.") and case.code == "tool_off":
         return None
@@ -778,6 +780,16 @@ def _conversation_case(case: Case) -> Case | None:
 
 
 CONVERSATION_CASES = [c for c in map(_conversation_case, CASES) if c is not None]
+# The decision model case. It came from the case of self.decide until
+# TASK-255.3 removed the self tools of the pipeline harness.
+CONVERSATION_CASES.append(
+    Case(
+        "llm.decide",
+        {"values": {}, "questions": DECIDE_ACTION["questions"]},
+        "no_decision_model",
+        {"kind": "code"},
+    )
+)
 
 
 def test_each_conversation_tool_has_an_out_of_scope_case() -> None:
