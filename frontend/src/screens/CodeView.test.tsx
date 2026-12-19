@@ -196,15 +196,6 @@ function lineClass(diff: HTMLElement, text: string): string | undefined {
 }
 
 describe("code view: tabs", () => {
-  it("shows the workspace below the Code tab of a pipeline agent", async () => {
-    withRepo({ agent: makeAgent() });
-    renderApp(`/agents/${AGENT_ID}/workspace`);
-    const nav = await screen.findByRole("navigation", { name: "Pipeline" });
-    expect(
-      within(nav).getByRole("link", { name: "Workspace" }),
-    ).toHaveAttribute("aria-current", "page");
-  });
-
   it("replaces the workspace with the Code tab for a code agent", async () => {
     const { calls } = withRepo();
     const { router } = renderApp(`/agents/${AGENT_ID}/workspace`);

@@ -10,7 +10,9 @@ import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
 const FAULT = new URLSearchParams(location.search).get("fault");
 
-export const DEFAULTS = defaults.definition as AgentDefinition;
+// The fixture holds the default definition of a machine agent, with none
+// of the fields of the other kinds (TASK-255.3).
+export const DEFAULTS = defaults.definition as unknown as AgentDefinition;
 export const PROMPTS = defaults.prompts as Prompts;
 
 export const HEATING = hexId(0xa001, 1);
@@ -48,9 +50,12 @@ const ALL = {
 };
 const NONE = { ...ALL, all: false };
 
+// The seed agents of the removed pipeline harness are code agents now
+// (TASK-255.3).
 function definition(change: Partial<AgentDefinition>): AgentDefinition {
   return {
     ...DEFAULTS,
+    kind: "code",
     models: { ...DEFAULTS.models, chat: MODEL },
     tools: {
       ...DEFAULTS.tools,

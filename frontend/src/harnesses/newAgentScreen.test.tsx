@@ -33,24 +33,8 @@ describe("the creation screen (TASK-231.3)", () => {
     const nav = screen.getByRole("navigation", { name: NEW_AGENT_TEXT.kind });
     const links = within(nav).getAllByRole("link");
     // The order of the menu: the default first, then new_agent_order.
-    expect(links.map((l) => l.textContent)).toEqual([
-      "Code",
-      "Machine",
-      "Pipeline",
-    ]);
+    expect(links.map((l) => l.textContent)).toEqual(["Code", "Machine"]);
     expect(within(nav).getByRole("link", { name: "Code" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-
-    await userEvent.click(within(nav).getByRole("link", { name: "Pipeline" }));
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/agents/new/pipeline");
-    });
-    expect(
-      await screen.findByRole("heading", { name: "New pipeline agent" }),
-    ).toBeInTheDocument();
-    expect(within(nav).getByRole("link", { name: "Pipeline" })).toHaveAttribute(
       "aria-current",
       "page",
     );

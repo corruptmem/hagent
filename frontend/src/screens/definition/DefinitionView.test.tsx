@@ -20,11 +20,9 @@ const RETIRED_FOR_CODE = [
   ...harnessOf("code").hidden_fields,
   ...harnessOf("code").other_fields,
 ];
-const ONLY_FOR_CODE = harnessOf("pipeline").other_fields;
 const under = (list: readonly string[]) => (path: string) =>
   list.some((p) => path === p || path.startsWith(`${p}.`));
 const retiredForCode = under(RETIRED_FOR_CODE);
-const onlyForCode = under(ONLY_FOR_CODE);
 
 // The read-only definition view (TASK-105). The operator changes only the
 // on/off state, the operator instructions and the library skills.
@@ -66,39 +64,6 @@ function rowOf(container: HTMLElement, path: string): Element | null {
 const shown = () => screen.findByRole("button", { name: "Show raw" });
 
 describe("definition view", () => {
-  it("shows every definition field read-only, with its help as a tooltip", async () => {
-    withAgent(makeAgent());
-    const { container } = renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
-    await shown();
-    // The fixture is the output of GET api/agents/defaults (a Python test
-    // keeps it equal), so this list holds every field of the definition.
-    const paths = leafPaths(DEFAULTS).filter(
-      (p) =>
-        p !== "operator_instructions" &&
-        p !== "library_skills" &&
-        !onlyForCode(p),
-    );
-    expect(paths).toContain("tools.ha.control.labels");
-    expect(paths.filter((p) => !rowOf(container, p))).toEqual([]);
-    // The job models are only for a code agent (TASK-143).
-    for (const path of ONLY_FOR_CODE) {
-      expect(
-        container.querySelector(`[data-path^="${path}"]`),
-        path,
-      ).toBeNull();
-    }
-    // No edit control outside the on/off switch.
-    const view = container.querySelector(".definition-view");
-    expect(view?.querySelectorAll("input, select, textarea")).toHaveLength(1);
-    const name = container.querySelector('[data-path="name"]');
-    expect(name).toHaveTextContent("Test agent");
-    expect(name?.querySelector("dt")).toHaveAttribute(
-      "title",
-      DEFINITION_FIELDS.name?.help,
-    );
-    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-  });
-
   it("shows the per-target HA fields and no outputs field (TASK-248.3)", async () => {
     const ha = {
       read: { ...DEFAULTS.tools.ha.read, all: true },
@@ -106,7 +71,7 @@ describe("definition view", () => {
       services: { any: false, allow: ["light.turn_on"] },
       admin: false,
     };
-    for (const kind of ["pipeline", "code"] as const) {
+    for (const kind of ["code"] as const) {
       const agent = makeAgent();
       withAgent({
         ...agent,
@@ -472,14 +437,6 @@ describe("definition view", () => {
     });
   });
 
-  it("has no operator instructions editor for a pipeline agent", async () => {
-    withAgent(makeAgent());
-    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
-    await shown();
-    expect(screen.queryByLabelText("Operator instructions")).toBeNull();
-    expect(screen.queryByText("Library skills")).toBeNull();
-  });
-
   it("shows the library skills and saves only the selection", async () => {
     const base = codeAgent();
     const agent = {
@@ -619,23 +576,6 @@ describe("definition view", () => {
     };
     expect("remote" in removed.definition).toBe(false);
   });
-
-  it("has no remote control for a pipeline agent", async () => {
-    withAgent(makeAgent());
-    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
-    await shown();
-    expect(screen.queryByRole("button", { name: "Set remote" })).toBeNull();
-    expect(document.querySelector('[data-path="remote"]')).toBeNull();
-  });
-
-  it("has no judge switch for a pipeline agent", async () => {
-    withAgent(makeAgent());
-    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
-    await shown();
-    expect(
-      screen.queryByRole("checkbox", { name: "Trajectory judge" }),
-    ).toBeNull();
-  });
 });
 
 describe("new agent", () => {
@@ -668,42 +608,6 @@ describe("new agent", () => {
       name: "Heating",
       kind: "code",
       operator_instructions: "Keep it warm.",
-    });
-  });
-
-  it("creates a pipeline agent with a name and instructions", async () => {
-    const created = makeAgent({ version: 1 });
-    const api = fakeApi((call) =>
-      call.method === "POST" && call.path === "/api/agents"
-        ? { status: 201, body: created }
-        : undefined,
-    );
-    const { router, container } = renderApp("/agents/new/pipeline");
-    const form = await waitFor(() => {
-      const el = container.querySelector<HTMLElement>("form.new-agent");
-      if (!el) throw new Error("no form");
-      return el;
-    });
-    const create = within(form).getByRole("button", { name: "Create agent" });
-    await userEvent.type(within(form).getByLabelText("Name"), "Lights");
-    const instructions = form.querySelector<HTMLTextAreaElement>(
-      'textarea[data-path="instructions"]',
-    );
-    if (!instructions) throw new Error("no instructions field");
-    await userEvent.type(instructions, "Dim at night.");
-    await userEvent.click(create);
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
-    });
-    const post = api.calls.find((c) => c.method === "POST")?.body as {
-      definition: AgentDefinition;
-    };
-    expect(post.definition).toEqual({
-      ...DEFAULTS,
-      name: "Lights",
-      kind: "pipeline",
-      instructions: "Dim at night.",
-      operator_instructions: null,
     });
   });
 });

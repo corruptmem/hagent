@@ -197,15 +197,4 @@ describe("/plan view", () => {
       false,
     );
   });
-
-  it("says that only a code agent has a plan, with no plan request", async () => {
-    const { calls } = planApi(makeAgent());
-    renderApp(`/agents/${AGENT_ID}/chat?view=plan`);
-    expect(
-      await screen.findByText("This agent has no plan."),
-    ).toBeInTheDocument();
-    expect(calls.some((c) => c.path.includes("/conversation/plan"))).toBe(
-      false,
-    );
-  });
 });

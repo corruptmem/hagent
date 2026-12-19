@@ -17,13 +17,10 @@ const DEFAULTS: SettingValues = {
   genai_prices_auto_update: false,
   openrouter_anthropic_first_party: true,
   decision_models: [],
-  review_prompt: "Built-in review prompt.",
   summary_instructions: "Built-in summary instructions.",
   default_cache_lifetime: null,
   cache_lifetime_overrides: {},
   workspace_quota_mb: 100,
-  tool_result_threshold_chars: 4000,
-  tool_result_retention_days: 7,
   workspace_max_entries: 10000,
   sandbox_limits: {
     cpu_seconds: 30,
@@ -35,8 +32,6 @@ const DEFAULTS: SettingValues = {
     runs_per_turn: 10,
   },
   sandbox_min_free_disk_mb: 1024,
-  rule_backtest_cases: 50,
-  rule_backtest_seconds: 120,
   repo_git_warning_mb: 512,
   commit_reminder_hours: 6,
   refusal_fallback_model: {
@@ -129,7 +124,7 @@ describe("settings defaults", () => {
           preview: true,
           changes: [
             {
-              name: "pipeline.daily_budget_usd",
+              name: "code.daily_budget_usd",
               old: 3,
               new: null,
               default: 5,
@@ -146,7 +141,7 @@ describe("settings defaults", () => {
     const box = screen.getByRole("dialog", { name: "Reset all settings" });
     expect(
       await within(box).findByRole("list", { name: "Changes" }),
-    ).toHaveTextContent("pipeline.daily_budget_usd: 3 → 5");
+    ).toHaveTextContent("code.daily_budget_usd: 3 → 5");
     expect(within(box).queryByText(/API keys are deleted/)).toBeNull();
     await userEvent.click(
       within(box).getByLabelText("Also delete the API keys set here"),
@@ -221,10 +216,13 @@ describe("settings defaults", () => {
       screen.getByRole("button", { name: "Reset all settings" }),
     );
     const box = screen.getByRole("dialog", { name: "Reset all settings" });
-    await within(box).findByLabelText(/vector search of Pipeline agents/);
+    // Only the code agents have knowledge stores since TASK-255.3.
     await userEvent.click(
-      within(box).getByLabelText(/vector search of Code agents/),
+      await within(box).findByLabelText(/vector search of Code agents/),
     );
+    expect(
+      within(box).queryByLabelText(/vector search of Pipeline/),
+    ).toBeNull();
     await userEvent.click(
       within(box).getByRole("button", { name: "Reset all" }),
     );

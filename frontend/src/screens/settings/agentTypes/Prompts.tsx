@@ -1,16 +1,16 @@
 import { useState } from "react";
 import { helpId } from "../../../components/helpProps";
 import { SETTINGS_SECTIONS as SECTION } from "../../../help";
-import type { PromptName, ScopedSettings } from "../../../api/types";
+import type { ScopedSettings } from "../../../api/types";
 import { has, hasAny } from "../model";
 import { SelfSaving, SettingCard } from "../parts";
 import { usePatch } from "../usePatch";
 import { CacheLifetimeSetting } from "./CacheLifetime";
 
-const PROMPTS: readonly PromptName[] = [
-  "review_prompt",
-  "summary_instructions",
-];
+// The review prompt was a setting of the pipeline harness only (removed in
+// TASK-255.3).
+type SettingPrompt = "summary_instructions";
+const PROMPTS: readonly SettingPrompt[] = ["summary_instructions"];
 
 /** The wake-up note (of conversation triggers without instructions), the
  * summary instructions (task-26) and the prompt cache. */
@@ -39,7 +39,7 @@ function PromptSetting({
   name,
 }: {
   data: ScopedSettings;
-  name: PromptName;
+  name: SettingPrompt;
 }) {
   const patch = usePatch();
   const [draft, setDraft] = useState<string | null>(null);

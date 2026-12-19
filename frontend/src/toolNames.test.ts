@@ -19,9 +19,8 @@ describe("friendly tool names", () => {
     }
   });
 
-  it("reads the dotted name of a pipeline agent", () => {
+  it("reads the dotted name of an old turn", () => {
     expect(toolName("ha.get_state")).toEqual(toolName("ha__get_state"));
-    expect(toolName("self.create").label).toBe("Create rule");
   });
 
   it("gives an unknown tool a name from its parts", () => {

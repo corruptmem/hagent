@@ -99,8 +99,9 @@ describe("invocation activity log", () => {
     const list = await screen.findByRole("list", { name: "Invocations" });
     const first = rows(list)[0];
     if (!first) throw new Error("no row");
-    // Row 1 is a rule answer: the rule name comes from the rule routes.
-    expect(await within(first).findByText("Rule: warm room")).toBeVisible();
+    // Row 1 is a rule answer. The rule routes went with the pipeline
+    // harness (TASK-255.3), so the row names no rule.
+    expect(await within(first).findByText("Rule")).toBeVisible();
     expect(within(first).getByText("schedule")).toBeInTheDocument();
     expect(within(first).getByText("ok")).toBeInTheDocument();
     expect(within(first).getByText("1.5 s")).toBeInTheDocument();
@@ -492,6 +493,11 @@ describe("invocation activity log", () => {
     const first = rows(list)[0];
     if (!first) throw new Error("no row");
     expect(within(first).getByText("running")).toBeInTheDocument();
+    // The first load of the new rows is no event: wait for it to end.
+    await waitFor(() => {
+      expect(freshCalls(api.calls)).toHaveLength(1);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
     const pages = pageCalls(api.calls).length;
     state.rows[0] = {
       ...state.rows[0],

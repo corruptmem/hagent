@@ -26,18 +26,13 @@ import { isInvocationId } from "./api/invocationId";
 import {
   CodeView,
   KnowledgeList,
-  Pipeline,
   Report,
-  RuleView,
-  Rules,
   Settings,
   Health,
   SkillView,
   SkillsList,
   StoreView,
   Trace,
-  Versions,
-  Workspace,
 } from "./lazyScreens";
 import { chatSearch, type ChatView } from "./screens/chat/views";
 
@@ -145,7 +140,10 @@ const agentVersionsRoute = createRoute({
     const { agentId } = agentVersionsRoute.useParams();
     // A harness with no tabs keeps its versions in its Code panel
     // (TASK-231.10).
-    const panels = tabPanelsOf(useAgentHarness(agentId).kind);
+    const { kind, settled } = useAgentHarness(agentId);
+    // Wait for the kind of the agent: it picks the view.
+    if (!settled) return null;
+    const panels = tabPanelsOf(kind);
     if (panels)
       return (
         <Navigate
@@ -155,25 +153,15 @@ const agentVersionsRoute = createRoute({
           replace
         />
       );
+    // Only the pipeline harness had a Versions screen (removed in
+    // TASK-255.3): another harness opens the definition view.
     return (
-      <HarnessTab tab="versions">
-        <Versions agentId={agentId} />
-      </HarnessTab>
-    );
-  },
-});
-
-// The agent-owned pipeline (task-51.6). Not an inspect tab: the inspect
-// area has no pipeline screen.
-const agentPipelineRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/pipeline",
-  component: function AgentPipelinePage() {
-    const { agentId } = agentPipelineRoute.useParams();
-    return (
-      <HarnessTab tab="pipeline">
-        <Pipeline agentId={agentId} />
-      </HarnessTab>
+      <Navigate
+        to="/agents/$agentId/chat"
+        params={{ agentId }}
+        search={{ view: "definition" }}
+        replace
+      />
     );
   },
 });
@@ -224,43 +212,6 @@ function searchText(value: unknown): string | undefined {
   if (typeof value === "number") return String(value);
   return typeof value === "string" && value ? value : undefined;
 }
-
-const agentWorkspaceRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/workspace",
-  validateSearch: placeSearch,
-  component: function AgentWorkspacePage() {
-    const { agentId } = agentWorkspaceRoute.useParams();
-    const search = agentWorkspaceRoute.useSearch();
-    const navigate = agentWorkspaceRoute.useNavigate();
-    const { harness, settled, error } = useAgentHarness(agentId);
-    // An agent with a repository has no analysis workspace: its
-    // repository replaces it (TASK-66.13.1). Wait for the harness, so that
-    // no workspace request runs.
-    if (!harness && !settled) return <Loading />;
-    if (!harness && error) return <ErrorMessage error={error} />;
-    if (hasTab(harness, "repository")) {
-      return (
-        <Navigate to="/agents/$agentId/code" params={{ agentId }} replace />
-      );
-    }
-    return (
-      <HarnessTab tab="workspace">
-        <Workspace
-          agentId={agentId}
-          path={searchText(search.path) ?? ""}
-          file={searchText(search.file) ?? null}
-          onOpen={(place) => {
-            const next: { path?: string; file?: string } = {};
-            if (place.path) next.path = place.path;
-            if (place.file) next.file = place.file;
-            void navigate({ search: next });
-          }}
-        />
-      </HarnessTab>
-    );
-  },
-});
 
 /** The search of the Code view: the part, the folder, the file and the
  * commit. */
@@ -327,12 +278,6 @@ const agentCodeRoute = createRoute({
           <Suspense fallback={<Loading />}>
             <Screen agentId={agentId} />
           </Suspense>
-        </HarnessTab>
-      );
-    if (harness && !hasTab(harness, "repository"))
-      return (
-        <HarnessTab tab="pipeline">
-          <Pipeline agentId={agentId} />
         </HarnessTab>
       );
     return (
@@ -411,31 +356,6 @@ const agentTraceRoute = createRoute({
   },
 });
 
-const agentRulesRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/rules",
-  component: function AgentRulesPage() {
-    return (
-      <HarnessTab tab="rules">
-        <Rules />
-      </HarnessTab>
-    );
-  },
-});
-
-const agentRuleRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/rules/$ruleId",
-  component: function AgentRulePage() {
-    const { agentId, ruleId } = agentRuleRoute.useParams();
-    return (
-      <HarnessTab tab="rules">
-        <RuleView key={ruleId} agentId={agentId} ruleId={ruleId} />
-      </HarnessTab>
-    );
-  },
-});
-
 const agentMovedRoutes = [
   movedRoute("/goal", "goal"),
   movedRoute("/outputs", "outputs"),
@@ -450,7 +370,25 @@ const agentMovedRoutes = [
   movedRoute("/approvals/$approvalId", null),
   movedRoute("/invocations", "report"),
   movedRoute("/cost", "report"),
+  // The screens of the pipeline harness (removed in TASK-255.3).
+  movedRoute("/pipeline", "definition"),
+  movedRoute("/rules", "definition"),
+  movedRoute("/rules/$ruleId", "definition"),
 ];
+
+// The analysis workspace of a pipeline agent (removed in TASK-255.3): an
+// old link opens the Code tab.
+const agentWorkspaceRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/workspace",
+  beforeLoad: ({ params }) => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw redirect({
+      to: "/agents/$agentId/code",
+      params: { agentId: params.agentId },
+    });
+  },
+});
 
 const skillsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -570,15 +508,16 @@ const inspectRoute = createRoute({
   },
 });
 
-// An old rule link opens the rule of the agent (review nit 5).
+// An old rule link opens the chat of the agent: the rules went with the
+// pipeline harness (TASK-255.3).
 const inspectRuleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/inspect/rules/$agentId/$ruleId",
   beforeLoad: ({ params }) => {
     // eslint-disable-next-line @typescript-eslint/only-throw-error
     throw redirect({
-      to: "/agents/$agentId/rules/$ruleId",
-      params: { agentId: params.agentId, ruleId: params.ruleId },
+      to: "/agents/$agentId/chat",
+      params: { agentId: params.agentId },
     });
   },
 });
@@ -620,14 +559,11 @@ export const routeTree = rootRoute.addChildren([
   agentRoute.addChildren([
     agentIndexRoute,
     agentVersionsRoute,
-    agentPipelineRoute,
     agentChatRoute,
-    agentWorkspaceRoute,
     agentCodeRoute,
     agentReportRoute,
     agentTraceRoute,
-    agentRulesRoute,
-    agentRuleRoute,
+    agentWorkspaceRoute,
     ...agentMovedRoutes,
   ]),
   knowledgeRoute,

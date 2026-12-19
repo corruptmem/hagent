@@ -37,9 +37,6 @@ export type ToolGroup =
   | "workflow"
   | "advisor"
   | "code"
-  | "manage"
-  | "self"
-  | "workspace"
   | "skill"
   | "other";
 
@@ -79,15 +76,6 @@ export const GROUP_PHRASES: Record<ToolGroup, [string, string]> = {
   workflow: ["ran 1 workflow", "ran {n} workflows"],
   advisor: ["asked the advisor 1 time", "asked the advisor {n} times"],
   code: ["ran code 1 time", "ran code {n} times"],
-  manage: [
-    "used the management tools 1 time",
-    "used the management tools {n} times",
-  ],
-  self: [
-    "changed or read its pipeline 1 time",
-    "changed or read its pipeline {n} times",
-  ],
-  workspace: ["used the workspace 1 time", "used the workspace {n} times"],
   skill: ["used skills 1 time", "used skills {n} times"],
   other: ["used 1 other tool", "used {n} other tools"],
 };
@@ -189,97 +177,6 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   run_workflow: { label: "Workflow", group: "workflow" },
   advisor: { label: "Ask advisor", group: "advisor" },
   run_code: { label: "Run code", group: "code" },
-  // The tools of a pipeline agent.
-  manage__change_settings: { label: "Change settings", group: "manage" },
-  manage__copy_agent: { label: "Copy agent", group: "manage" },
-  manage__cost_report: { label: "Cost report", group: "manage" },
-  manage__create_agent: { label: "Create agent", group: "manage" },
-  manage__create_agent_item: { label: "Create agent item", group: "manage" },
-  manage__create_store: { label: "Create store", group: "manage" },
-  manage__delete_agent: { label: "Delete agent", group: "manage" },
-  manage__delete_agent_item: { label: "Delete agent item", group: "manage" },
-  manage__diff_versions: { label: "Compare versions", group: "manage" },
-  manage__get_agent: { label: "Get agent", group: "manage" },
-  manage__get_approval: { label: "Get approval", group: "manage" },
-  manage__get_backtest: { label: "Get backtest", group: "manage" },
-  manage__get_rule: { label: "Get rule", group: "manage" },
-  manage__get_trace: { label: "Get trace", group: "manage" },
-  manage__get_version: { label: "Get version", group: "manage" },
-  manage__ha_catalog: { label: "HA catalogue", group: "manage" },
-  manage__list_agents: { label: "List agents", group: "manage" },
-  manage__list_approvals: { label: "List approvals", group: "manage" },
-  manage__list_backtests: { label: "List backtests", group: "manage" },
-  manage__list_invocations: {
-    label: "List agent invocations",
-    group: "manage",
-  },
-  manage__list_items: { label: "List store items", group: "manage" },
-  manage__list_rules: { label: "List rules", group: "manage" },
-  manage__list_triggers: { label: "List triggers", group: "manage" },
-  manage__list_stores: { label: "List stores", group: "manage" },
-  manage__list_trials: { label: "List trials", group: "manage" },
-  manage__list_versions: { label: "List versions", group: "manage" },
-  manage__read_audit: { label: "Read audit log", group: "manage" },
-  manage__read_item: { label: "Read store item", group: "manage" },
-  manage__read_settings: { label: "Read settings", group: "manage" },
-  manage__read_text: { label: "Read long text", group: "manage" },
-  manage__read_turn: { label: "Read agent turn", group: "manage" },
-  manage__search_history: { label: "Search agent history", group: "manage" },
-  manage__search_knowledge: { label: "Search stores", group: "manage" },
-  manage__set_agent_enabled: { label: "Turn agent on or off", group: "manage" },
-  manage__set_agent_item_enabled: {
-    label: "Turn agent item on or off",
-    group: "manage",
-  },
-  manage__update_agent: { label: "Update agent", group: "manage" },
-  manage__update_agent_item: { label: "Update agent item", group: "manage" },
-  manage__update_store: { label: "Update store", group: "manage" },
-  manage__write_file: { label: "Write store file", group: "manage" },
-  memory__search: { label: "Search own history", group: "history" },
-  memory__read_turn: { label: "Read own turn", group: "history" },
-  memory__rule_stats: { label: "Rule statistics", group: "history" },
-  memory__export_invocations: { label: "Export invocations", group: "history" },
-  self__list: { label: "List own rules", group: "self" },
-  self__create: { label: "Create rule", group: "self" },
-  self__update: { label: "Update rule", group: "self" },
-  self__set_enabled: { label: "Turn rule on or off", group: "self" },
-  self__delete: { label: "Delete rule", group: "self" },
-  self__reorder_rules: { label: "Reorder rules", group: "self" },
-  self__rollback_rule: { label: "Roll back rule", group: "self" },
-  self__backtest_rule: { label: "Backtest rule", group: "self" },
-  self__set_rule_state: { label: "Set rule state", group: "self" },
-  self__test_template: { label: "Test template", group: "self" },
-  self__get_pipeline: { label: "Read pipeline", group: "self" },
-  self__pipeline_history: { label: "Pipeline history", group: "self" },
-  self__diff_pipeline: { label: "Compare pipelines", group: "self" },
-  self__rollback_pipeline: { label: "Roll back pipeline", group: "self" },
-  self__set_pipeline_settings: { label: "Pipeline settings", group: "self" },
-  self__change_pipeline: { label: "Change pipeline", group: "self" },
-  self__ask_model: { label: "Ask model", group: "model" },
-  self__decide: { label: "Model decision", group: "model" },
-  self__list_models: { label: "List models", group: "model" },
-  self__get_next_review: { label: "Next review", group: "self" },
-  self__set_next_review: { label: "Set next review", group: "self" },
-  self__fork: { label: "Start fork", group: "sub_agent" },
-  self__list_sub_agents: { label: "List sub-agents", group: "sub_agent" },
-  self__create_sub_agent: { label: "Create sub-agent", group: "sub_agent" },
-  self__update_sub_agent: { label: "Update sub-agent", group: "sub_agent" },
-  self__delete_sub_agent: { label: "Delete sub-agent", group: "sub_agent" },
-  self__message_sub_agent: { label: "Message sub-agent", group: "sub_agent" },
-  self__sub_agent_result: { label: "Sub-agent result", group: "sub_agent" },
-  self__sub_agent_trace: { label: "Sub-agent trace", group: "sub_agent" },
-  workspace__list: { label: "List workspace", group: "workspace" },
-  workspace__read: { label: "Read workspace file", group: "workspace" },
-  workspace__delete: { label: "Delete workspace file", group: "workspace" },
-  workspace__clear: { label: "Clear workspace", group: "workspace" },
-  workspace__copy: { label: "Copy workspace file", group: "workspace" },
-  workspace__pin: { label: "Pin workspace file", group: "workspace" },
-  workspace__unpin: { label: "Unpin workspace file", group: "workspace" },
-  workspace__save_to_store: { label: "Save to store", group: "workspace" },
-  sandbox__run: { label: "Sandbox run", group: "shell" },
-  skill__list: { label: "List skills", group: "skill" },
-  skill__load: { label: "Load skill", group: "skill" },
-  skill__write: { label: "Write skill", group: "skill" },
 };
 
 /**
@@ -287,7 +184,7 @@ export const TOOL_NAMES: Record<string, ToolName> = {
  * newer app) gets a name from its parts: `abc__do_it` gives "Abc do it".
  */
 export function toolName(tool: string): ToolName {
-  // A pipeline agent names a tool with a dot (`ha.get_state`), a code turn
+  // An old turn names a tool with a dot (`ha.get_state`), a code turn
   // with two underscores (`ha__get_state`).
   const key = tool.replaceAll(".", "__");
   const known = Object.hasOwn(TOOL_NAMES, key) ? TOOL_NAMES[key] : undefined;

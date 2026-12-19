@@ -107,8 +107,6 @@ export type StepKind =
   | "helpers"
   | "web"
   | "pin"
-  | "manage"
-  | "pipeline"
   | "other";
 
 /** The past and the present name of each kind. */
@@ -129,8 +127,6 @@ export const KIND_NAMES: Record<StepKind, [string, string]> = {
   helpers: ["Asked helpers", "Asking helpers"],
   web: ["Searched the web", "Searching the web"],
   pin: ["Pinned for you", "Pinning for you"],
-  manage: ["Used the management tools", "Using the management tools"],
-  pipeline: ["Changed its pipeline", "Changing its pipeline"],
   other: ["Other steps", "Running a step"],
 };
 
@@ -144,7 +140,6 @@ const GROUP_KIND: Record<ToolGroup, StepKind> = {
   logs: "read",
   tools: "read",
   skill: "read",
-  workspace: "read",
   history: "history",
   edit: "edit",
   shell: "shell",
@@ -166,8 +161,6 @@ const GROUP_KIND: Record<ToolGroup, StepKind> = {
   web_search: "web",
   web_fetch: "web",
   operator: "pin",
-  manage: "manage",
-  self: "pipeline",
   other: "other",
 };
 

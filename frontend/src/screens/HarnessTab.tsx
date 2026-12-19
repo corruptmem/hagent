@@ -10,10 +10,6 @@ import { hasTab, useHarness, useHarnesses } from "../harnesses/descriptors";
 /** The routes and labels of the harness screens below the Code tab
  * (`tabs` of a descriptor, TASK-208.3). */
 const TABS: Record<string, { label: string; to: string }> = {
-  pipeline: { label: "Pipeline", to: "/agents/$agentId/code" },
-  rules: { label: "Rules", to: "/agents/$agentId/rules" },
-  versions: { label: "Versions", to: "/agents/$agentId/versions" },
-  workspace: { label: "Workspace", to: "/agents/$agentId/workspace" },
   repository: { label: "Code", to: "/agents/$agentId/code" },
 };
 

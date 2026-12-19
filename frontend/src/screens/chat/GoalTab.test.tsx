@@ -81,17 +81,6 @@ describe("Goal tab", () => {
     renderApp(`/agents/${AGENT_ID}/chat?view=goal`);
     expect(await screen.findByText(NOTES.goalNone)).toBeInTheDocument();
   });
-
-  it("says that only a code agent has a goal, with no goal request", async () => {
-    const { calls } = goalApi(makeAgent());
-    renderApp(`/agents/${AGENT_ID}/chat?view=goal`);
-    expect(
-      await screen.findByText("This agent has no goal."),
-    ).toBeInTheDocument();
-    expect(calls.some((c) => c.path.includes("/conversation/goal"))).toBe(
-      false,
-    );
-  });
 });
 
 describe("goal outside the Goal tab", () => {

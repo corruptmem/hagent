@@ -3,7 +3,7 @@ import { useState } from "react";
 import { api } from "../api/client";
 import { keys, managedOutputsQuery } from "../api/queries";
 import type { ManagedOutput } from "../api/types";
-import { PIPELINE_TEXT } from "../help";
+import { OUTPUTS_TEXT } from "../help";
 import { EmptyState, ErrorMessage, Loading, TableWrap } from "../components/ui";
 import { when } from "./inspect/format";
 
@@ -37,13 +37,13 @@ export function ManagedOutputs({ agentId }: { agentId: string }) {
   const items = outputs.data.items;
   return (
     <>
-      <p className="muted">{PIPELINE_TEXT.outputsNote}</p>
+      <p className="muted">{OUTPUTS_TEXT.outputsNote}</p>
       <ErrorMessage error={remove.error} />
       {items.length === 0 ? (
-        <EmptyState>{PIPELINE_TEXT.noOutputs}</EmptyState>
+        <EmptyState>{OUTPUTS_TEXT.noOutputs}</EmptyState>
       ) : (
         <TableWrap>
-          <table className="data" aria-label={PIPELINE_TEXT.outputs}>
+          <table className="data" aria-label={OUTPUTS_TEXT.outputs}>
             <thead>
               <tr>
                 <th>Key</th>

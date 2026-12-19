@@ -171,7 +171,13 @@ describe("the New machine agent page (TASK-210.30)", () => {
       { name: "tariff-math", version: null },
     ]);
     expect(body.definition.budget.daily_usd).toBe(0.5);
-    expect(body.definition.machine.limits).toBeUndefined();
+    // No own limits: the machine defaults hold no value (the fixture is
+    // the default definition of a machine agent since TASK-255.3).
+    expect(
+      Object.values(body.definition.machine.limits ?? {}).every(
+        (v) => v === null,
+      ),
+    ).toBe(true);
   });
 
   it("shows the template before Create and sends the shown commit", async () => {

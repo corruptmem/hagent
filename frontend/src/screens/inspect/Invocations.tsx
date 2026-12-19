@@ -1,7 +1,6 @@
 import {
   keepPreviousData,
   useInfiniteQuery,
-  useQueries,
   useQuery,
 } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -20,7 +19,6 @@ import {
   invocationLogQuery,
   invocationSummaryQuery,
   invocationsQuery,
-  rulesQuery,
 } from "../../api/queries";
 import type {
   InvocationBucket,
@@ -289,8 +287,7 @@ const PATH_WORDS: Record<string, string> = {
   machine: "Machine",
 };
 
-function pathText(inv: InvocationListItem, ruleName: string | null): string {
-  if (inv.path === "rule") return ruleName ? `Rule: ${ruleName}` : "Rule";
+function pathText(inv: InvocationListItem): string {
   if (!inv.path) return "–";
   return PATH_WORDS[inv.path] ?? inv.path.replace(/_/g, " ");
 }
@@ -478,27 +475,6 @@ export function Invocations({
       ) ?? box?.querySelector<HTMLElement>(".virtual-list");
     target?.focus();
   }, [traceId]);
-
-  // The rule names of the rule answers, from the rule routes.
-  const ruleAgents = useMemo(
-    () => [
-      ...new Set(
-        items
-          .filter((i) => i.path === "rule" && i.rule_id)
-          .map((i) => i.agent_id),
-      ),
-    ],
-    [items],
-  );
-  const ruleLists = useQueries({
-    queries: ruleAgents.map((id) => ({ ...rulesQuery(id), staleTime: 60_000 })),
-  });
-  const ruleName = (inv: InvocationListItem): string | null => {
-    if (!inv.rule_id) return null;
-    const list = ruleLists[ruleAgents.indexOf(inv.agent_id)]?.data;
-    const name = list?.find((r) => r.id === inv.rule_id)?.spec.name;
-    return typeof name === "string" && name ? name : inv.rule_id.slice(0, 8);
-  };
 
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = log;
   const loadMore = useCallback(() => {
@@ -713,7 +689,7 @@ export function Invocations({
                   <span
                     className={`badge path-badge path-${inv.path ?? "none"}`}
                   >
-                    {pathText(inv, ruleName(inv))}
+                    {pathText(inv)}
                   </span>
                 );
                 const status = (

@@ -31,7 +31,6 @@ import {
   machineWeek,
 } from "./seed/machine";
 import {
-  chatTimeline,
   conversation,
   conversationTurn,
   goalView,
@@ -53,8 +52,6 @@ import {
   HA_USERS,
   NOTIFY_SERVICES,
   KNOWLEDGE_STATUS,
-  PIPELINE_VERSIONS,
-  ROLLBACKS,
   SANDBOX,
   DIAGNOSTICS,
   MEMORY_REPORT,
@@ -64,16 +61,10 @@ import {
   itemHistory,
   outputHistoryOf,
   outputsOf,
-  pipelineOf,
-  pipelineStats,
-  ruleDetail,
-  RULES,
   skillDetail,
   storeFolder,
   storeItem,
   storeItems,
-  workspaceFile,
-  workspaceFolder,
 } from "./seed/misc";
 import {
   CODE_CHANGES,
@@ -275,10 +266,6 @@ const GET: Route[] = [
   ],
   [/^api\/models\/catalogue$/, (_m, q) => ok(catalogueOf(q.get("provider")))],
   [
-    /^api\/agents\/(\w+)\/chat\/timeline$/,
-    (m, q) => ok(chatTimeline(m[1] ?? "", q.get("before"))),
-  ],
-  [
     /^api\/agents\/(\w+)\/conversation$/,
     (m, q) =>
       ok(
@@ -401,68 +388,6 @@ const GET: Route[] = [
             }
           : CODE_STORAGE,
       ),
-  ],
-  [
-    /^api\/agents\/(\w+)\/workspace$/,
-    () =>
-      ok({
-        files: [],
-        count: 0,
-        truncated: false,
-        used_bytes: 0,
-        quota_bytes: 0,
-        max_entries: 0,
-        quota_mb: 50,
-        quota_source: "settings",
-      }),
-  ],
-  [
-    /^api\/agents\/(\w+)\/workspace\/folders(?:\/(.*))?$/,
-    (m) => ok(workspaceFolder(dec(m[2]))),
-  ],
-  [
-    /^api\/agents\/(\w+)\/workspace\/files\/(.*)$/,
-    (m) => ok(workspaceFile(dec(m[2]))),
-  ],
-  [/^api\/agents\/(\w+)\/pipeline$/, (m) => ok(pipelineOf(m[1] ?? ""))],
-  [/^api\/agents\/(\w+)\/pipeline\/stats$/, () => ok(pipelineStats())],
-  [
-    /^api\/agents\/(\w+)\/pipeline\/versions$/,
-    () => ok({ versions: PIPELINE_VERSIONS }),
-  ],
-  [
-    /^api\/agents\/(\w+)\/pipeline\/rollbacks$/,
-    () => ok({ rollbacks: ROLLBACKS }),
-  ],
-  [/^api\/agents\/(\w+)\/rules$/, () => ok({ rules: RULES })],
-  [
-    /^api\/agents\/(\w+)\/rules\/coverage$/,
-    () =>
-      ok({
-        days: 7,
-        since: "2026-11-23T12:00:00+00:00",
-        invocations: 120,
-        answered_by_rules: 70,
-        share: 0.58,
-        by_source: [],
-        rules: [],
-      }),
-  ],
-  [
-    /^api\/agents\/(\w+)\/rules\/(\w+)$/,
-    (m) => {
-      const r = ruleDetail(m[2] ?? "");
-      return r ? ok(r) : notFound("The rule");
-    },
-  ],
-  [
-    /^api\/agents\/(\w+)\/rules\/(\w+)\/backtests$/,
-    () => ok({ backtests: [] }),
-  ],
-  [/^api\/agents\/(\w+)\/rules\/(\w+)\/trials$/, () => ok({ trials: [] })],
-  [
-    /^api\/agents\/(\w+)\/rules\/(\w+)\/shadow-runs$/,
-    () => ok({ shadow_runs: [] }),
   ],
   [
     /^api\/agents\/(\w+)\/outputs$/,

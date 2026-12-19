@@ -49,7 +49,7 @@ describe("Explain", () => {
       <table>
         <thead>
           <tr>
-            <ExplainedHeader label="Outcome" term="rollback.outcome" />
+            <ExplainedHeader label="Outcome" term="pipeline.chain" />
           </tr>
         </thead>
       </table>,

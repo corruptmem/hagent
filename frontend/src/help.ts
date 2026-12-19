@@ -50,7 +50,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   kind: {
     label: "Kind",
-    help: "pipeline: the agent answers with its pipeline of handlers and with agent turns. code: a code agent keeps its logic as Python code in its own git repository. You select the kind when you make the agent. Later it cannot change. The settings must allow code agents.",
+    help: "code: a code agent keeps its logic as Python code in its own git repository. machine: a machine agent runs its own harness in its own Linux machine. You select the kind when you make the agent. Later it cannot change. The settings must allow code agents.",
   },
   mode: {
     label: "Mode",
@@ -174,10 +174,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Chat reasoning effort",
     help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. A code agent with the Thinking capability on sends medium instead. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low. An unset summary model or job model uses the chat model with this effort.",
   },
-  "models.cache_lifetime": {
-    label: "Prompt cache lifetime",
-    help: "How long the provider keeps the prompt cache of the chat model. A longer lifetime keeps the cache warm between runs, but a cache write can cost more. The list shows only the lifetimes that the chat model supports, with the price effect of each. When it is not set, the agent uses the default cache lifetime of the settings, if the chat model supports it. Else the provider default applies. The summary model uses the same lifetime where it supports it.",
-  },
   "models.refusal_fallback": {
     label: "Refusal fallback model",
     help: "Only for a code agent. The model that gets a conversation request when the chat model refuses it and the app cannot remove the cause. Settings default: the refusal fallback model of the settings applies. Off: the turn fails with the refusal error. Own model: this agent uses the model that you select. The budgets apply to this model.",
@@ -254,6 +250,22 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Messages per hour from one peer",
     help: "The most messages from one sender to one receiver in one hour. The app uses the lower limit of the sender and the receiver. It refuses a message past the limit, and the refused message costs nothing. 1 to 120.",
   },
+  "machine.egress": {
+    label: "Egress hosts",
+    help: "The hosts that the programs of the machine can reach, as host:port or *.domain:port. Empty: no host.",
+  },
+  "machine.limits.memory_mib": {
+    label: "Memory (MiB)",
+    help: "The memory of the machine. Empty: the value of the machine settings. A value above the settings fails. 128 to 1,048,576.",
+  },
+  "machine.limits.cpus": {
+    label: "CPU time (CPUs)",
+    help: "The CPU time of the machine, in CPUs: 0.5 is half of one CPU. Empty: the value of the machine settings. A value above the settings fails. 0.1 to 256.",
+  },
+  "machine.limits.disk_gib": {
+    label: "Disk (GiB)",
+    help: "The root disk of the machine, without the image. Empty: the value of the machine settings. A value above the settings fails. 1 to 65,536.",
+  },
   "machine.notify_critical": {
     label: "Allow critical notices",
     help: "On: a message of the machine agent with the notice level 'critical' goes to the phones as a critical notice, which sounds also in Do Not Disturb. Off: such a message goes out as a normal notice. Critical notices count against the same limit as the other notices.",
@@ -301,30 +313,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   "turns.goal_stall_turns": {
     label: "Goal stall turns",
     help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a plan step, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open plan step waits for time or outside data, a pinned question to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open plan step waits does not count. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, an error or an attention text ends at its answer and does not count. After this count of turns in a row, the goal escalates: the goal view shows that it needs the operator, with the reason. Resume goal, a reply to the pin of the app, or a change of the operator instructions ends the escalation. 1 to 100. The default is 6.",
-  },
-  "tool_results.summaries": {
-    label: "Summarise large tool results",
-    help: "On: when a tool result is larger than the threshold, the app saves the full result as a file in the workspace of the agent, under tool-results/. The agent receives a summary with the file path, the size and the structure. The summary model writes the summary, and the cost counts against the agent budget. If the budget does not allow it, the app writes a short structural summary itself. Off: the agent receives each result in full, up to the hard limit of the app options. In both cases a tool call can ask for the full result or for the file only.",
-  },
-  "tool_results.threshold_chars": {
-    label: "Summary threshold (characters)",
-    help: "A tool result larger than this many characters gets a summary and a workspace file. Empty: the default threshold of the settings. The hard limit of the app options (8,000 characters by default) caps it. 500 to 1,000,000.",
-  },
-  "tool_results.retention_days": {
-    label: "Keep result files (days)",
-    help: "The app deletes the result files of large tool results (tool-results/ in the workspace) after this many days. It also deletes the oldest result files when they would use more than a quarter of the workspace quota. Your own workspace files are never deleted. Empty: the default of the settings. 1 to 365.",
-  },
-  "tool_results.collapse": {
-    label: "Collapse earlier tool results",
-    help: "On: inside one turn, each tool result goes in full to the next model request. After that, later requests carry a short fixed form of it: the tool name, the arguments in short, ok or the error code, the summary or the start of the result, and the workspace file of a large result. The agent can read that file again. The short form never changes again, so the provider prompt cache keeps working and each request costs fewer tokens. The trace keeps the full results. Off: each request carries every earlier result in full.",
-  },
-  "tool_results.keep_full": {
-    label: "Tool results kept in full",
-    help: "How many of the newest tool results stay in full when collapse is on, 1 to 5. The results of the newest step always stay in full for one request. 1 keeps the cache best: each later request starts with the same text as the request before it. A larger value keeps more detail, but each request sends more tokens and the provider cache writes more, because the cache breakpoint must stay before the oldest result in full.",
-  },
-  "tool_results.collapse_unverified_providers": {
-    label: "Collapse with unverified cache forms",
-    help: "The app skips the collapse when the chat model uses a provider prompt cache form that is not verified with it: OpenAI GPT-5.6 and later (direct or through OpenRouter), and OpenRouter routes that keep the cache breakpoint on the newest result (Gemini). There, the collapse could make the cache write the whole turn again on each request. On: collapse there too. Use it only for a live check of the cache reads and writes in the provider calls of the trace.",
   },
   "history.reasoning_turn_max_chars": {
     label: "Carried reasoning per turn (characters)",
@@ -439,14 +427,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Daily budget (USD)",
     help: "The maximum cost of the agent in one day. When the agent reaches it, agent turns stop and return the fallback result until the next day. Rules continue. Your chat messages and a manual compaction still run, and their cost counts toward the budget. Empty: the default agent budget of the settings. 0 to 1000.",
   },
-  "budget.max_tool_calls": {
-    label: "Maximum tool calls per turn",
-    help: "Pipeline agents only. When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 1,000,000.",
-  },
-  "budget.max_tokens": {
-    label: "Maximum tokens per turn",
-    help: "Pipeline agents only. When a turn reaches this number of tokens, the turn stops and returns the fallback result. 1,000 to 10,000,000.",
-  },
   "concurrency.mode": {
     label: "When a call arrives during a run",
     help: "queued: the new call waits, and runs when the current one ends. single: the new call fails at once. restart: the app cancels the current call and starts the new one. The cancelled call writes nothing more. parallel: both run. Only for agents with no outputs. Each Assist conversation always has its own queue. The chat of the agent has one queue: its messages run one at a time, and do not wait for this mode.",
@@ -475,18 +455,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Fixed result (JSON)",
     help: "Only for the fixed mode. Any JSON value. The app applies its writes, if the result has writes.",
     example: '{"temperature": 20}',
-  },
-  "scheduling.min_interval_seconds": {
-    label: "Minimum time between scheduled runs (seconds)",
-    help: "A timer must be at least this time in the future. A cron schedule must not run more often. 1 to 86,400.",
-  },
-  "scheduling.max_schedules": {
-    label: "Maximum triggers",
-    help: "The maximum number of time and event triggers that the agent can have at one time. 0 to 1000.",
-  },
-  "scheduling.debounce_seconds": {
-    label: "Wait time for event changes (seconds)",
-    help: "After an event or a state change, an event trigger waits for this time and collects more changes. Then it starts one invocation with all of them. A trigger can set a longer time, but not a shorter one. 0 to 3600.",
   },
   "summary.instructions": {
     label: "Summary instructions",
@@ -522,7 +490,6 @@ export const DEFINITION_OPTIONS = {
     all: "all: every agent turn",
   },
   kind: {
-    pipeline: "pipeline",
     code: "code: Python code in a repository",
   },
   mode: {
@@ -570,10 +537,6 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Default workspace quota (MiB)",
     help: "The quota of each agent workspace whose definition sets no quota. A write that would pass the quota fails and writes nothing. Empty: 100 MiB.",
   },
-  tool_result_threshold_chars: {
-    label: "Default summary threshold (characters)",
-    help: "The summary threshold of each agent whose definition sets none. A tool result larger than this gets a summary, and the full result goes to a file in the workspace of the agent. The hard limit of the app options caps it. Empty: 4,000 characters.",
-  },
   "sandbox_limits.cpu_seconds": {
     label: "Default CPU time (seconds)",
     help: "The most CPU time of each sandbox process, 1 to 600. At the limit the kernel stops the process, and the result names the limit cpu_time. It is also the ceiling for the value in an agent definition. Empty: 30.",
@@ -605,18 +568,6 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   sandbox_min_free_disk_mb: {
     label: "Least free disk space (MiB)",
     help: "A sandbox run does not start, and a running one stops, when the data folder has less free space than this, 100 to 1,000,000. It protects HA from a full disk: a file that code deletes while it holds it open takes space that the workspace quota cannot see. The app checks the free space every 0.1 s, so very fast storage can pass the floor by some hundred MiB; set a larger value there. Empty: 1,024.",
-  },
-  rule_backtest_cases: {
-    label: "Cases in a python rule backtest",
-    help: "The default number of past invocations that a backtest of a python rule tests, 1 to 1,000. Each case starts one sandbox run, and an agent turn that starts the backtest waits for all of them. A backtest call can ask for more, up to 1,000. Empty: 50.",
-  },
-  rule_backtest_seconds: {
-    label: "Time budget of a python rule backtest (s)",
-    help: "The most clock time of one backtest of a python rule, 10 to 3,600 seconds. At the budget the backtest stops the running case and ends with the status time_limit. The cases that finished stay in the result. Empty: 120.",
-  },
-  tool_result_retention_days: {
-    label: "Default retention of result files (days)",
-    help: "The app deletes the result files of large tool results after this many days, for each agent whose definition sets no value. The result files of an agent also never use more than a quarter of its workspace quota. Empty: 7 days.",
   },
   workspace_max_entries: {
     label: "Workspace entry limit",
@@ -653,14 +604,6 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   "code_retention.shadow_write_days": {
     label: "Shadow writes (days)",
     help: "How long the app keeps the would-be writes of an agent in shadow mode, 2 to 3,660 days. Empty: 30.",
-  },
-  "pipeline_retention.turn_days": {
-    label: "Turns (days)",
-    help: "How long the app keeps the turns of a pipeline agent, with their model messages, tool calls and compactions, 1 to 3,660 days. The history entries, the runs and their cost stay. Backtests read the tool calls of a turn: a backtest case of a pruned turn reads its context live. The cap of turns per agent often deletes turns first. Empty: 30.",
-  },
-  "pipeline_retention.turns_per_agent": {
-    label: "Turns per agent",
-    help: "The most turns of one pipeline agent, 10 to 10,000,000. The oldest turns go first. Turns of the last day always stay. One turn can hold about 1 MB. A low cap makes older backtest cases read their context live. Empty: 500.",
   },
   "trace_limits.retention_days": {
     label: "Traces (days)",
@@ -769,10 +712,6 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     name: "Decision models",
     help: "Decision models return typed answers with probabilities. The list has the built-in models, with a lock, and your own models. Add a model that the providers offer and the built-in list does not hold. The agent form does not check the decision model of an agent against this list.",
     example: "openrouter:typesafe/jev-1.14",
-  },
-  review_prompt: {
-    label: "Wake-up note",
-    help: "The request text of each conversation trigger without instructions, and of each review that no handler answers, of all agents. The instructions of a trigger replace it for that trigger.",
   },
   summary_instructions: {
     label: "Summary instructions",
@@ -889,11 +828,6 @@ export const SETTINGS_SECTIONS = {
     title: "Retention",
     intro:
       "The app deletes old audit rows, call traces and turn records of code agents every hour. A row goes when it is older than the days or past the count of its agent. Only you can change these values, so that an agent cannot shorten its own audit trail.",
-  },
-  pipelineRetention: {
-    title: "Retention",
-    intro:
-      "The app deletes old turns of pipeline agents every hour, in small batches. A turn goes when it is older than the days or past the count of its agent. The app also deletes the turns, history and records of a deleted agent soon after the delete. Only you can change these values.",
   },
   network: {
     title: "Network",
@@ -1109,45 +1043,12 @@ export const AGENT_SKILLS = {
     `An agent has at most ${String(most)} skills. Remove one first.`,
 } as const;
 
-// ------------------------------------------------------------- pipeline
-
-/** The fields of the pipeline screen (task-51.6). */
-export const PIPELINE_FIELDS = {
-  rollback_reason: {
-    label: "Reason",
-    help: "Optional. Why you roll the pipeline back, at most 500 characters. hagent adds it to the reason of the new version, and the agent sees it in its pipeline history.",
-  },
-} satisfies Record<string, FieldText>;
-
-/** The other texts of the pipeline screen (task-51.6). */
-export const PIPELINE_TEXT = {
-  core: "Core",
-  coreNote:
-    "The agent cannot change the core: the fallback instructions and model and the guardrails.",
-  editCore: "See the definition",
-  current: "Current version",
-  noVersion:
-    "The pipeline has no version yet. The agent makes the first version when it adds a handler.",
-  handlers: "Handlers",
-  noHandlers:
-    "The pipeline has no handlers. The fallback answers each invocation.",
-  scheduler: "Triggers",
-  schedulerNote: "Triggers are live scheduler state, with no versions.",
+/** The texts of the managed outputs of an agent (task-64). */
+export const OUTPUTS_TEXT = {
   outputs: "Managed outputs",
   outputsNote:
     "HA entities that the agent defines and sets: a delete here removes the entity from HA.",
   noOutputs: "The agent has no managed outputs.",
-  history: "Version history",
-  noHistory: "No versions.",
-  diffTitle: (to: string) => `Changes in version ${to}`,
-  noDiff: "This version changed no handler and no setting.",
-  rollbacks: "Automatic rollbacks",
-  noRollbacks: "hagent has not rolled back the pipeline of this agent.",
-  unchanged:
-    "The current pipeline was already the same as that version, so hagent made no new version.",
-  loadMore: "Load more",
-  maxShown:
-    "The list shows the newest 1000 entries. The app keeps the older entries.",
 } as const;
 
 /** The pins of code agents (TASK-158). Titles and messages are agent text. */
@@ -1247,13 +1148,56 @@ export interface IntroText {
 export const RUNTIME_TITLE = "Runtime (set by the agent in agent.toml)";
 
 /**
- * Runtime rows whose label differs from the definition field of the same
- * path: a code agent has no pipeline, so its chat model is no fallback.
+ * The help of the runtime rows of a code agent. A row with no entry here
+ * uses the definition field of the same path. The chat model of a code
+ * agent is no fallback. The other fields here were also fields of the
+ * pipeline definition (removed in TASK-255.3); now only the runtime has
+ * them.
  */
 export const RUNTIME_FIELDS: Record<string, FieldText> = {
   "models.chat": {
     label: "Chat model",
     help: "The model of each turn of the code agent. Until agent.toml names a model, the agent uses the model of its definition.",
+  },
+  "models.cache_lifetime": {
+    label: "Prompt cache lifetime",
+    help: "How long the provider keeps the prompt cache of the chat model. A longer lifetime keeps the cache warm between runs, but a cache write can cost more. The list shows only the lifetimes that the chat model supports, with the price effect of each. When it is not set, the agent uses the default cache lifetime of the settings, if the chat model supports it. Else the provider default applies. The summary model uses the same lifetime where it supports it.",
+  },
+  "tool_results.summaries": {
+    label: "Summarise large tool results",
+    help: "On: when a tool result is larger than the threshold, the app saves the full result as a file in the workspace of the agent, under tool-results/. The agent receives a summary with the file path, the size and the structure. The summary model writes the summary, and the cost counts against the agent budget. If the budget does not allow it, the app writes a short structural summary itself. Off: the agent receives each result in full, up to the hard limit of the app options. In both cases a tool call can ask for the full result or for the file only.",
+  },
+  "tool_results.threshold_chars": {
+    label: "Summary threshold (characters)",
+    help: "A tool result larger than this many characters gets a summary and a workspace file. Empty: the default threshold of the settings. The hard limit of the app options (8,000 characters by default) caps it. 500 to 1,000,000.",
+  },
+  "tool_results.retention_days": {
+    label: "Keep result files (days)",
+    help: "The app deletes the result files of large tool results (tool-results/ in the workspace) after this many days. It also deletes the oldest result files when they would use more than a quarter of the workspace quota. Your own workspace files are never deleted. Empty: the default of the settings. 1 to 365.",
+  },
+  "tool_results.collapse": {
+    label: "Collapse earlier tool results",
+    help: "On: inside one turn, each tool result goes in full to the next model request. After that, later requests carry a short fixed form of it: the tool name, the arguments in short, ok or the error code, the summary or the start of the result, and the workspace file of a large result. The agent can read that file again. The short form never changes again, so the provider prompt cache keeps working and each request costs fewer tokens. The trace keeps the full results. Off: each request carries every earlier result in full.",
+  },
+  "tool_results.keep_full": {
+    label: "Tool results kept in full",
+    help: "How many of the newest tool results stay in full when collapse is on, 1 to 5. The results of the newest step always stay in full for one request. 1 keeps the cache best: each later request starts with the same text as the request before it. A larger value keeps more detail, but each request sends more tokens and the provider cache writes more, because the cache breakpoint must stay before the oldest result in full.",
+  },
+  "tool_results.collapse_unverified_providers": {
+    label: "Collapse with unverified cache forms",
+    help: "The app skips the collapse when the chat model uses a provider prompt cache form that is not verified with it: OpenAI GPT-5.6 and later (direct or through OpenRouter), and OpenRouter routes that keep the cache breakpoint on the newest result (Gemini). There, the collapse could make the cache write the whole turn again on each request. On: collapse there too. Use it only for a live check of the cache reads and writes in the provider calls of the trace.",
+  },
+  "scheduling.min_interval_seconds": {
+    label: "Minimum time between scheduled runs (seconds)",
+    help: "A timer must be at least this time in the future. A cron schedule must not run more often. 1 to 86,400.",
+  },
+  "scheduling.max_schedules": {
+    label: "Maximum triggers",
+    help: "The maximum number of time and event triggers that the agent can have at one time. 0 to 1000.",
+  },
+  "scheduling.debounce_seconds": {
+    label: "Wait time for event changes (seconds)",
+    help: "After an event or a state change, an event trigger waits for this time and collects more changes. Then it starts one invocation with all of them. A trigger can set a longer time, but not a shorter one. 0 to 3600.",
   },
 };
 
@@ -1263,15 +1207,6 @@ export const INSTALLATION_DEFAULT = "Installation default";
 export const INTROS = {
   definition: {
     all: "Here you change only the on/off state and the operator settings.",
-  },
-  versions: {
-    all: "Each change of the definition makes a version.",
-  },
-  pipeline: {
-    all: "The handlers that the agent tries in order before an agent turn.",
-  },
-  test: {
-    all: "Run one agent turn with sample data and no writes to HA.",
   },
   chat: {
     all: "Talk to the agent.",
@@ -1297,13 +1232,6 @@ export const INTROS = {
   },
   trace: {
     all: "The full record of one invocation.",
-  },
-  rules: {
-    all: "Fast paths that agents write to answer without an agent turn.",
-    agent: "Fast paths that this agent wrote.",
-  },
-  rule: {
-    all: "One rule with its versions, statistics and tests.",
   },
   triggers: {
     all: "The time and event triggers of the agents, and where each one delivers.",
@@ -1487,33 +1415,9 @@ export const TERMS = {
     name: "Previous version",
     text: "For an admin change, the app saves the item before the change. Use it to restore the item in HA.",
   },
-  "pipeline.handler_type": {
-    name: "Type",
-    text: "rule: a rule with a template or python action. It answers with no model call. decision: a rule that asks the decision model of the pipeline a fixed set of questions. model: a model-call handler. It runs one model turn with a model that the app knows and allows. The action of the current version sets the type.",
-  },
-  "pipeline.handler_state": {
-    name: "State",
-    text: "active: the handler can answer invocations. shadow: the handler runs next to the fallback turn and hagent compares the results, but the handler never answers and never writes. draft: the handler waits for its backtest and does not run. off: the handler does not run.",
-  },
-  "pipeline.stats": {
-    name: "Statistics",
-    text: "The counts of the current version of the handler since hagent made that version. Matched: the match condition was true. Answered: the handler gave the result. Declined: the handler passed the invocation on. Errors: the handler failed. Open the handler for each version, its backtests and its shadow runs.",
-  },
-  "pipeline.author": {
-    name: "Author",
-    text: "Who made the version. agent: the agent itself, through its self tools. agent with a name: another agent, through its manage tools. user: a person, through this UI or the API. app: hagent itself, for example an automatic rollback. migration: an update of hagent.",
-  },
   "pipeline.chain": {
     name: "Outcome",
     text: "The result of each handler that the invocation reached, in order. answered: the handler gave the result, and no later handler ran. declined: the handler passed the invocation on to the next handler. failed: the handler had an error, and the invocation went on. no_match: the match condition was false. It does not count toward the chain depth. skipped: the chain reached the maximum chain depth of the core. When no handler answers, the fallback gets the invocation and the reasons of the steps.",
-  },
-  "rollback.outcome": {
-    name: "Outcome",
-    text: "rolled_back: hagent made the last good version current again, as a new version. blocked: hagent could not restore it, for example because the core no longer allows a model of that version. The pipeline then stays as it is.",
-  },
-  "rollback.notified": {
-    name: "Told the agent",
-    text: "The fallback invocation that received the reason of the rollback. Empty while the notice waits for the next fallback invocation.",
   },
   "trigger.type": {
     name: "Type",
@@ -2057,8 +1961,6 @@ export const NEW_AGENT_TEXT = {
   namePlaceholder: "Heating",
   codeIntro:
     "An agent with its own git repository. It writes Python, keeps notes and works towards the brief you give it.",
-  pipelineIntro:
-    "An agent that tries a pipeline of handlers in order before each agent turn.",
   machineIntro:
     "An agent that builds and runs its own harness. It has full control of its own Linux machine: it installs what it needs, changes how it works, and keeps itself running. It reaches models and Home Assistant only through hagent.",
   brief: "Brief",

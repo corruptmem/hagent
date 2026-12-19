@@ -104,7 +104,6 @@ async function openSettings(scope: string, page: string) {
 
 const GROUPS: Record<string, string> = {
   general: "General",
-  pipeline: "Pipeline agents",
   code: "Code agents",
   machine: "Machine agents",
 };
@@ -227,7 +226,7 @@ describe("settings", () => {
       api.calls
         .filter((c) => c.method === "PUT")
         .map((c) => [c.path, (c.body as Confirmation).confirm_estimate]);
-    await openSettings("pipeline", "knowledge");
+    await openSettings("code", "knowledge");
     await userEvent.type(
       screen.getByLabelText("Embedding model"),
       "text-embedding-3-large",
@@ -252,7 +251,7 @@ describe("settings", () => {
       within(dialog).getByRole("button", { name: "Cancel" }),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
-    const path = "/api/knowledge/settings/pipeline";
+    const path = "/api/knowledge/settings/code";
     expect(puts()).toEqual([[path, undefined]]);
     await userEvent.click(save);
     const confirm = async () => {
@@ -389,23 +388,20 @@ describe("settings", () => {
     });
   });
 
-  it("shows the prompt texts in use, saves one and reverts the other", async () => {
+  it("shows the prompt text in use, saves it and reverts it", async () => {
     const values: Record<string, unknown> = {
       summary_instructions: "Stored summary text.",
     };
     const api = settingsApi((call) => {
       if (call.path !== "/api/settings") return undefined;
       for (const [name, value] of Object.entries(call.body ?? {}))
-        values[name.replace("pipeline.", "")] = value;
+        values[name.replace("code.", "")] = value;
       return ok(makeSettings({ settings: values }));
     });
-    await openSettings("pipeline", "prompts");
+    await openSettings("code", "prompts");
     expect(screen.queryByText(/Not set|Write own text/)).toBeNull();
-    const review = within(screen.getByRole("form", { name: "Wake-up note" }));
-    const note = review.getByLabelText<HTMLTextAreaElement>("Wake-up note");
-    // Not set: the field shows the built-in text, ready for a change.
-    expect(note.value).toBe("Built-in review prompt.");
-    expect(review.queryByRole("button", { name: /^Revert/ })).toBeNull();
+    // The wake-up note was a setting of the pipeline harness only.
+    expect(screen.queryByRole("form", { name: "Wake-up note" })).toBeNull();
     const summary = within(
       screen.getByRole("form", { name: "Summary instructions" }),
     );
@@ -413,23 +409,26 @@ describe("settings", () => {
       "Summary instructions",
     );
     expect(text.value).toBe("Stored summary text.");
-    await userEvent.clear(note);
-    await userEvent.type(note, "Check the rules.");
-    await userEvent.click(review.getByRole("button", { name: /^Save/ }));
     await userEvent.click(summary.getByRole("button", { name: /^Revert/ }));
     await waitFor(() => {
       expect(text.value).toBe("Built-in summary instructions.");
     });
-    // An empty text gives the built-in text.
-    await userEvent.clear(note);
-    await userEvent.click(review.getByRole("button", { name: /^Save/ }));
+    await userEvent.clear(text);
+    await userEvent.type(text, "Keep the decisions.");
+    await userEvent.click(summary.getByRole("button", { name: /^Save/ }));
     await waitFor(() => {
-      expect(note.value).toBe("Built-in review prompt.");
+      expect(text.value).toBe("Keep the decisions.");
+    });
+    // An empty text gives the built-in text.
+    await userEvent.clear(text);
+    await userEvent.click(summary.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => {
+      expect(text.value).toBe("Built-in summary instructions.");
     });
     expect(patches(api)).toEqual([
-      { "pipeline.review_prompt": "Check the rules." },
-      { "pipeline.summary_instructions": null },
-      { "pipeline.review_prompt": null },
+      { "code.summary_instructions": null },
+      { "code.summary_instructions": "Keep the decisions." },
+      { "code.summary_instructions": null },
     ]);
   });
 
@@ -785,11 +784,11 @@ describe("settings", () => {
             search_mode: "keyword",
             search_embedding: null,
             fallback_reason: "no embedding model is set",
-            pending_embeddings: call.path.endsWith("kind=pipeline") ? 7 : 0,
+            pending_embeddings: call.path.endsWith("kind=code") ? 7 : 0,
           })
         : undefined,
     );
-    await openSettings("pipeline", "knowledge");
+    await openSettings("code", "knowledge");
     const tiles = await waitFor(() => {
       const list = must(document.querySelector<HTMLElement>(".stat-tiles"));
       expect(list).toHaveTextContent("7");
@@ -806,7 +805,7 @@ describe("settings", () => {
     // Without a model, keyword search is no fault.
     expect(screen.queryByText("no embedding model is set")).toBeNull();
     expect(api.calls.map((c) => c.path)).toContain(
-      "/api/knowledge/status?kind=pipeline",
+      "/api/knowledge/status?kind=code",
     );
   });
 
@@ -928,12 +927,10 @@ describe("settings", () => {
     const api = settingsApi((call) => {
       if (call.path !== "/api/settings") return undefined;
       if (call.method === "PATCH")
-        stored = (call.body as Record<string, unknown>)[
-          "pipeline.decision_models"
-        ];
+        stored = (call.body as Record<string, unknown>)["code.decision_models"];
       return ok(makeSettings({ settings: { decision_models: stored } }));
     });
-    await openSettings("pipeline", "models");
+    await openSettings("code", "models");
     const form = within(screen.getByRole("form", { name: "Decision models" }));
     const chips = () =>
       form.getAllByRole("listitem").map((chip) => chip.textContent);
@@ -957,13 +954,13 @@ describe("settings", () => {
     const save = form.getByRole("button", { name: /^Save/ });
     await userEvent.click(save);
     await waitFor(() => {
-      expect(patches(api)).toEqual([{ "pipeline.decision_models": [own] }]);
+      expect(patches(api)).toEqual([{ "code.decision_models": [own] }]);
     });
     await userEvent.click(
       await form.findByRole("button", { name: /^Revert to default/ }),
     );
     await waitFor(() => {
-      expect(patches(api)[1]).toEqual({ "pipeline.decision_models": null });
+      expect(patches(api)[1]).toEqual({ "code.decision_models": null });
     });
   });
 
@@ -1005,7 +1002,6 @@ describe("number fields of an agent type", () => {
   const defaults = {
     daily_budget_usd: 5,
     sandbox_limits: limits,
-    rule_backtest_cases: 50,
     repo_git_warning_mb: 512,
     code_retention: {
       audit_read_days: 14,
@@ -1015,7 +1011,6 @@ describe("number fields of an agent type", () => {
       trace_days: 30,
       shadow_write_days: 30,
     },
-    pipeline_retention: { turn_days: 30, turns_per_agent: 2000 },
     trace_limits: {
       retention_days: 7,
       spans_per_request: 5000,
@@ -1056,20 +1051,12 @@ describe("number fields of an agent type", () => {
       { "code.repo_git_warning_mb": 1024 },
     ],
     [
-      "pipeline",
+      "code",
       "sandbox",
       "Default CPU time (seconds)",
       30,
       5,
-      { "pipeline.sandbox_limits": { ...nulls(limits), cpu_seconds: 5 } },
-    ],
-    [
-      "pipeline",
-      "sandbox",
-      "Cases in a python rule backtest",
-      50,
-      10,
-      { "pipeline.rule_backtest_cases": 10 },
+      { "code.sandbox_limits": { ...nulls(limits), cpu_seconds: 5 } },
     ],
     [
       "code",
@@ -1081,19 +1068,6 @@ describe("number fields of an agent type", () => {
         "code.code_retention": {
           ...nulls(defaults.code_retention),
           turn_days: 90,
-        },
-      },
-    ],
-    [
-      "pipeline",
-      "retention",
-      "Turns per agent",
-      2000,
-      1000,
-      {
-        "pipeline.pipeline_retention": {
-          turn_days: null,
-          turns_per_agent: 1000,
         },
       },
     ],
@@ -1151,7 +1125,7 @@ describe("number fields of an agent type", () => {
         ? ok(makeSettings({ defaults }))
         : undefined,
     );
-    await openSettings("pipeline", "sandbox");
+    await openSettings("code", "sandbox");
     for (const text of screen.getAllByText(/Default:/))
       expect(text).toHaveClass("visually-hidden");
     expect(screen.queryByRole("status", { name: /sandbox/i })).toBeNull();
@@ -1176,12 +1150,7 @@ describe("settings sidebar", () => {
   it("shows the categories and pages in order, each with a stable URL", async () => {
     settingsApi();
     await openSettings("general", "providers");
-    expect(groupNames()).toEqual([
-      "General",
-      "Pipeline agents",
-      "Code agents",
-      "Machine agents",
-    ]);
+    expect(groupNames()).toEqual(["General", "Code agents", "Machine agents"]);
     expect(links("General")).toEqual([
       ["Appearance", "/settings/general/appearance"],
       ["Providers", "/settings/general/providers"],
@@ -1229,7 +1198,8 @@ describe("settings sidebar", () => {
     ["/settings", "/settings/general/appearance"],
     ["/settings?tab=general", "/settings/general/appearance"],
     ["/settings?tab=code", "/settings/code/budget"],
-    ["/settings/pipeline", "/settings/pipeline/budget"],
+    // The pipeline harness is gone (TASK-255.3): its old address falls back.
+    ["/settings/pipeline", "/settings/general/appearance"],
     ["/settings/code/unknown", "/settings/code/budget"],
     ["/settings/unknown/page", "/settings/general/appearance"],
     ["/settings/code/knowledge", "/settings/code/knowledge"],

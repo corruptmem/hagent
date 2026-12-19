@@ -93,11 +93,7 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     id: "prompts",
     title: "Prompts",
     Content: PromptsPage,
-    settings: [
-      "review_prompt",
-      "summary_instructions",
-      "default_cache_lifetime",
-    ],
+    settings: ["summary_instructions", "default_cache_lifetime"],
   },
   {
     id: "workspaces",
@@ -106,8 +102,6 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     settings: [
       "workspace_quota_mb",
       "workspace_max_entries",
-      "tool_result_threshold_chars",
-      "tool_result_retention_days",
       "repo_git_warning_mb",
       "commit_reminder_hours",
     ],
@@ -116,18 +110,13 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     id: "sandbox",
     title: "Sandbox",
     Content: SandboxPage,
-    settings: [
-      "sandbox_limits",
-      "sandbox_min_free_disk_mb",
-      "rule_backtest_cases",
-      "rule_backtest_seconds",
-    ],
+    settings: ["sandbox_limits", "sandbox_min_free_disk_mb"],
   },
   {
     id: "retention",
     title: "Retention",
     Content: RetentionPage,
-    settings: ["code_retention", "pipeline_retention", "trace_limits"],
+    settings: ["code_retention", "trace_limits"],
   },
   // TASK-210.40: the refused networks of the egress proxy.
   {

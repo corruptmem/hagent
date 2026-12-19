@@ -2,7 +2,6 @@ import type {
   AuditEntry,
   InvocationListItem,
   ProviderCall,
-  RuleDetail,
   Trace,
 } from "../api/types";
 import { AGENT_ID } from "./fakeApi";
@@ -192,62 +191,6 @@ export function makeTrace(change: Partial<Trace> = {}): Trace {
       },
       unpriced_calls: 0,
     },
-    ...change,
-  };
-}
-
-export function makeRule(change: Partial<RuleDetail> = {}): RuleDetail {
-  const stats = {
-    created_at: "2026-11-14T10:00:00+00:00",
-    declined: 0,
-    cache_hits: 0,
-    errors: 0,
-    last_used_at: null,
-    last_error: null,
-  };
-  return {
-    id: RULE_ID,
-    state: "active",
-    current_version: 2,
-    latest_version: 2,
-    deleted: false,
-    spec: { name: "warm room", match: "{{ true }}" },
-    versions: [
-      {
-        version: 1,
-        matched: 10,
-        answered: 9,
-        cost_usd: 0,
-        ...stats,
-        backtest: { runs: 1, cost_usd: 0, agreement_rate: 0.9 },
-        trial: {
-          runs: 0,
-          agreed: 0,
-          disagreed: 0,
-          errors: 0,
-          budget: 0,
-          agreement_rate: null,
-          cost_usd: 0,
-        },
-      },
-      {
-        version: 2,
-        matched: 4,
-        answered: 4,
-        cost_usd: 0.001,
-        ...stats,
-        backtest: { runs: 2, cost_usd: 0, agreement_rate: 0.75 },
-        trial: {
-          runs: 5,
-          agreed: 4,
-          disagreed: 1,
-          errors: 0,
-          budget: 0,
-          agreement_rate: 0.8,
-          cost_usd: 0.004,
-        },
-      },
-    ],
     ...change,
   };
 }

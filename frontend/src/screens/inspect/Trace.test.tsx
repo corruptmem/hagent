@@ -561,32 +561,9 @@ describe("invocation trace", () => {
     );
   });
 
-  it("shows the spec of the rule version that answered", async () => {
-    const trace = makeTrace({ turns: [] });
-    trace.invocation = {
-      ...trace.invocation,
-      ...makeInvocation({ path: "rule", rule_id: RULE_ID, rule_version: 3 }),
-    };
-    const api = fakeApi((call) => {
-      if (call.path === `/api/inspect/invocations/${INV_ID}`) {
-        return { status: 200, body: trace };
-      }
-      if (call.path === `/api/agents/${AGENT_ID}/rules/${RULE_ID}/versions/3`) {
-        return {
-          status: 200,
-          body: { rule_id: RULE_ID, version: 3, spec: { name: "warm room" } },
-        };
-      }
-      return undefined;
-    });
-    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
-    expect(await screen.findByLabelText("Rule spec")).toHaveTextContent(
-      "warm room",
-    );
-    expect(api.calls.some((c) => c.path.includes("/rules/"))).toBe(true);
-  });
-
-  it("shows the decline reason and the script of a python rule", async () => {
+  // The rule routes went with the pipeline harness (TASK-255.3): an old
+  // trace shows the outcome line, and no spec or script.
+  it("shows the decline reason of a rule of an old trace", async () => {
     const trace = makeTrace({ turns: [] });
     trace.invocation = {
       ...trace.invocation,
@@ -601,28 +578,13 @@ describe("invocation trace", () => {
       if (call.path === `/api/inspect/invocations/${INV_ID}`) {
         return { status: 200, body: trace };
       }
-      if (call.path === `/api/agents/${AGENT_ID}/rules/${RULE_ID}/versions/2`) {
-        return {
-          status: 200,
-          body: {
-            rule_id: RULE_ID,
-            version: 2,
-            spec: {
-              name: "trim",
-              action: { type: "python", script: "print(1)" },
-            },
-          },
-        };
-      }
       return undefined;
     });
     renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     expect(await screen.findByLabelText("Rule outcome")).toHaveTextContent(
       "python: the script timed out (wall_time limit)",
     );
-    expect((await screen.findByLabelText("Rule script")).textContent).toBe(
-      "print(1)",
-    );
+    expect(screen.queryByLabelText("Rule script")).toBeNull();
   });
 
   it("links a coalesced invocation and the invocation that answered it", async () => {
@@ -756,21 +718,6 @@ describe("invocation trace", () => {
             summarise([makeInvocation()], new Date(0), new Date(3_600_000)),
           );
         }
-        if (path === `/api/agents/${AGENT_ID}/rules`) {
-          return ok({
-            rules: [
-              {
-                id: RULE_ID,
-                position: 0,
-                state: "active",
-                current_version: 2,
-                latest_version: 2,
-                updated_at: "2026-11-15T10:00:00+00:00",
-                spec: { name: "warm room" },
-              },
-            ],
-          });
-        }
         return undefined;
       });
     }
@@ -778,9 +725,10 @@ describe("invocation trace", () => {
     function checkChain(table: HTMLElement) {
       const rows = within(table).getAllByRole("row").slice(1);
       expect(rows).toHaveLength(3);
-      expect(rows[0]).toHaveTextContent("warm room");
+      // Each handler shows its short ID (the rule names went with the
+      // pipeline harness, TASK-255.3).
+      expect(rows[0]).toHaveTextContent(RULE_ID.slice(0, 8));
       expect(rows[0]).toHaveTextContent("no_match");
-      // A handler that the rule list does not hold shows its short ID.
       expect(rows[1]).toHaveTextContent(OTHER.slice(0, 8));
       expect(rows[1]).toHaveTextContent("declined");
       expect(rows[1]).toHaveTextContent("the request is not about the heating");
@@ -815,7 +763,6 @@ describe("invocation trace", () => {
       chainApi();
       const { router } = renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
       const table = await screen.findByRole("table", { name: "Handler chain" });
-      await within(table).findByText("warm room");
       checkChain(table);
       await checkTurnButton(table, router);
       expect(
@@ -825,9 +772,7 @@ describe("invocation trace", () => {
       ).toBeInTheDocument();
       // The chain holds the reason, so the old rule line does not repeat it.
       expect(screen.queryByLabelText("Rule outcome")).toBeNull();
-      expect(
-        within(table).getByRole("link", { name: "warm room" }),
-      ).toHaveAttribute("href", `/agents/${AGENT_ID}/rules/${RULE_ID}`);
+      expect(within(table).queryByRole("link")).toBeNull();
     });
 
     it("shows the chain in the side panel too", async () => {
@@ -841,7 +786,6 @@ describe("invocation trace", () => {
       const table = await within(panel).findByRole("table", {
         name: "Handler chain",
       });
-      await within(table).findByText("warm room");
       checkChain(table);
       await checkTurnButton(table, router);
     });

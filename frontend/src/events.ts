@@ -19,9 +19,6 @@ interface ChangeEvent {
   data?: Record<string, unknown>;
 }
 
-/** The time that the pipeline refreshes of a burst of events wait. */
-export const PIPELINE_COALESCE_MS = 300;
-
 /**
  * Keep the query cache current with the change-event WebSocket.
  *
@@ -39,27 +36,6 @@ export function useChangeEvents(): void {
     let delay = 1000;
     let stopped = false;
     let first = true;
-    // The pipeline refreshes that wait, by agent: true reloads every
-    // pipeline query of the agent, false only its handler statistics. A
-    // burst of events (one rules event for each handler of a change, or
-    // many finished invocations) gives one reload.
-    const pending = new Map<string, boolean>();
-    let flushTimer: ReturnType<typeof setTimeout> | undefined;
-    const flush = () => {
-      flushTimer = undefined;
-      for (const [agent, all] of pending) {
-        void client.invalidateQueries({
-          queryKey: all ? keys.agentPipeline(agent) : keys.pipelineStats(agent),
-          exact: !all,
-        });
-      }
-      pending.clear();
-    };
-    const pipelineRefresh = (agent: string, all: boolean) => {
-      pending.set(agent, (pending.get(agent) ?? false) || all);
-      flushTimer ??= setTimeout(flush, PIPELINE_COALESCE_MS);
-    };
-
     const reloader = createReloader(client);
 
     const connect = () => {
@@ -87,10 +63,6 @@ export function useChangeEvents(): void {
           void client.invalidateQueries({ queryKey: budgetsKey });
           // The store list shows which agents attach each store.
           void client.invalidateQueries({ queryKey: keys.stores });
-          // The workspace quota comes from the definition.
-          void client.invalidateQueries({ queryKey: keys.workspaces });
-        } else if (event.topic === "workspaces") {
-          void client.invalidateQueries({ queryKey: keys.workspaces });
         } else if (event.topic === "skills") {
           void client.invalidateQueries({ queryKey: keys.skills });
           void client.invalidateQueries({ queryKey: keys.librarySkills });
@@ -105,34 +77,17 @@ export function useChangeEvents(): void {
           // the settings.
           void client.invalidateQueries({ queryKey: keys.defaults });
           void client.invalidateQueries({ queryKey: keys.agents });
-          // The default workspace quota is a setting.
-          void client.invalidateQueries({ queryKey: keys.workspaces });
         } else if (event.topic === "invocations") {
           // New and finished invocations change the lists, the traces and
           // the cost.
           void client.invalidateQueries({ queryKey: keys.inspect });
-          // A finished invocation changes the handler statistics only.
           const agent = event.data?.agent_id;
           if (event.action === "finished" && typeof agent === "string") {
-            pipelineRefresh(agent, false);
             // A confirmation or a shadow write of an output publishes no
             // outputs event, but changes the Outputs tab (TASK-111).
             void client.invalidateQueries({
               queryKey: keys.agentOutputs(agent),
             });
-          }
-        } else if (event.topic === "pipeline") {
-          // The app also sends a rules event for the same change.
-          pipelineRefresh(event.id, true);
-        } else if (event.topic === "rules") {
-          void client.invalidateQueries({ queryKey: keys.rules });
-          // A handler change adds a pipeline version of that agent.
-          const agent = event.data?.agent_id;
-          if (
-            typeof agent === "string" &&
-            event.action !== "backtest_finished"
-          ) {
-            pipelineRefresh(agent, true);
           }
         } else if (event.topic === "outputs") {
           // A managed output of the agent changed (task-64).
@@ -198,7 +153,6 @@ export function useChangeEvents(): void {
       document.removeEventListener("visibilitychange", onVisible);
       stopped = true;
       clearTimeout(timer);
-      clearTimeout(flushTimer);
       reloader.stop();
       socket?.close();
     };

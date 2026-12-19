@@ -1039,23 +1039,6 @@ describe("polls and caches of a running turn", () => {
   });
 });
 
-describe("chat of a pipeline agent", () => {
-  it("keeps the timeline and never reads the conversation", async () => {
-    const { calls } = transcriptApi(makeAgent());
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(
-      await screen.findByRole("list", { name: "Chat history" }),
-    ).toBeInTheDocument();
-    await waitFor(() => {
-      expect(paths(calls)).toContain(`${BASE}/chat/timeline`);
-    });
-    expect(paths(calls)).not.toContain(`${BASE}/conversation`);
-    expect(
-      screen.queryByRole("list", { name: "Conversation turns" }),
-    ).not.toBeInTheDocument();
-  });
-});
-
 describe("brief pages (TASK-185)", () => {
   // The page has the brief form: the edit arguments are cut, so the open
   // steps show only the path until the full turn is there.

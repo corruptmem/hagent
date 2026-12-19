@@ -2,7 +2,6 @@
  * Retention. Each field saves itself. */
 import type {
   CodeRetention,
-  PipelineRetention,
   SandboxLimits,
   ScopedSettings,
   TraceLimits,
@@ -44,18 +43,6 @@ export function WorkspacesPage({ data }: { data: ScopedSettings }) {
           name="workspace_max_entries"
           min={100}
           max={1000000}
-        />
-        <PlainNumber
-          data={data}
-          name="tool_result_threshold_chars"
-          min={500}
-          max={1000000}
-        />
-        <PlainNumber
-          data={data}
-          name="tool_result_retention_days"
-          min={1}
-          max={365}
         />
       </SettingCard>
       {hasAny(data, ["repo_git_warning_mb", "commit_reminder_hours"]) ? (
@@ -102,13 +89,6 @@ export function SandboxPage({ data }: { data: ScopedSettings }) {
         min={100}
         max={1000000}
       />
-      <PlainNumber data={data} name="rule_backtest_cases" min={1} max={1000} />
-      <PlainNumber
-        data={data}
-        name="rule_backtest_seconds"
-        min={10}
-        max={3600}
-      />
     </SettingCard>
   );
 }
@@ -122,12 +102,6 @@ const CODE_PARTS = [
   ["trace_days", 1, 3660],
   ["shadow_write_days", 2, 3660],
 ] as const satisfies readonly [keyof CodeRetention, number, number][];
-
-/** TASK-219: the turns of pipeline agents. */
-const PIPELINE_PARTS = [
-  ["turn_days", 1, 3660],
-  ["turns_per_agent", 10, 10000000],
-] as const satisfies readonly [keyof PipelineRetention, number, number][];
 
 /** TASK-210.18: the stored traces of machine agents. */
 const TRACE_PARTS = [
@@ -143,17 +117,10 @@ const TRACE_PARTS = [
 export function RetentionPage({ data }: { data: ScopedSettings }) {
   const section = has(data, "code_retention")
     ? SECTION.retention
-    : has(data, "trace_limits")
-      ? SECTION.traceLimits
-      : SECTION.pipelineRetention;
+    : SECTION.traceLimits;
   return (
     <SettingCard title={section.title} help={section.intro}>
       <NumberParts data={data} name="code_retention" parts={CODE_PARTS} />
-      <NumberParts
-        data={data}
-        name="pipeline_retention"
-        parts={PIPELINE_PARTS}
-      />
       <NumberParts data={data} name="trace_limits" parts={TRACE_PARTS} />
     </SettingCard>
   );

@@ -2,63 +2,6 @@
   "default_kind": "machine",
   "harnesses": [
     {
-      "kind": "pipeline",
-      "title": "Pipeline",
-      "features": [
-        "analysis_workspace",
-        "knowledge_stores",
-        "parallel",
-        "private_store",
-        "sub_agent"
-      ],
-      "definition_fields": [
-        "budget.max_tokens",
-        "budget.max_tool_calls",
-        "concurrency",
-        "models.cache_lifetime",
-        "models.summary",
-        "on_failure",
-        "scheduling",
-        "tool_results"
-      ],
-      "other_fields": [
-        "library_skills",
-        "machine.egress",
-        "machine.limits",
-        "machine.notify_critical",
-        "machine.repos",
-        "models.jobs",
-        "operator_instructions",
-        "remote",
-        "trajectory_judge.enabled"
-      ],
-      "hidden_fields": [],
-      "shown_fields": null,
-      "tabs": ["pipeline", "rules", "versions", "workspace"],
-      "commands": ["review"],
-      "new_agent_order": 2,
-      "settings": [
-        "daily_budget_usd",
-        "agent_daily_budget_usd",
-        "allowed_models",
-        "decision_models",
-        "default_cache_lifetime",
-        "review_prompt",
-        "summary_instructions",
-        "workspace_quota_mb",
-        "workspace_max_entries",
-        "tool_result_threshold_chars",
-        "tool_result_retention_days",
-        "sandbox_limits",
-        "sandbox_min_free_disk_mb",
-        "rule_backtest_cases",
-        "rule_backtest_seconds",
-        "pipeline_retention"
-      ],
-      "available": true,
-      "unavailable_reason": null
-    },
-    {
       "kind": "code",
       "title": "Code",
       "features": [

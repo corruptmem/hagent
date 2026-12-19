@@ -4,11 +4,10 @@ import { describe, expect, it } from "vitest";
 import type { Agent } from "../api/types";
 import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
 import { renderApp } from "../test/render";
-import { KINDS_KEY } from "../api/prefetch";
 
 // The agent screen of a code agent without the retired pipeline features
-// (TASK-66.13.2, design-code-first section 18). Pipeline agents keep the
-// full screen.
+// (TASK-66.13.2, design-code-first section 18). The pipeline harness is
+// gone (TASK-255.3): its old addresses open the definition.
 
 /** A code agent whose retired fields hold values other than the defaults,
  * so that a save that drops them would show. */
@@ -62,18 +61,6 @@ describe("code agent screen: tabs", () => {
     expect(await tabLabels()).toEqual(["Chat", "Code", "Report"]);
   });
 
-  it("has the same tabs for a pipeline agent, and its Code tab shows the pipeline screens", async () => {
-    withAgent(makeAgent());
-    renderApp(`/agents/${AGENT_ID}/code`);
-    expect(await tabLabels()).toEqual(["Chat", "Code", "Report"]);
-    const nav = await screen.findByRole("navigation", { name: "Pipeline" });
-    expect(
-      within(nav)
-        .getAllByRole("link")
-        .map((l) => l.textContent),
-    ).toEqual(["Pipeline", "Rules", "Versions", "Workspace"]);
-  });
-
   it.each(["pipeline", "rules", "rules/r1", "versions"])(
     "opens the definition for the %s URL of a code agent",
     async (tab) => {
@@ -96,25 +83,14 @@ describe("code agent screen: tabs", () => {
     },
   );
 
-  it("offers no /review to a code agent and /review to a pipeline agent", async () => {
+  it("offers neither /review nor /compact to a code agent", async () => {
+    // Both commands ran the turns of the pipeline harness (TASK-255.3).
     withAgent(codeAgent());
-    const view = renderApp(`/agents/${AGENT_ID}/chat`);
+    renderApp(`/agents/${AGENT_ID}/chat`);
     const box = await screen.findByLabelText("Message");
     await userEvent.type(box, "/");
     const palette = screen.getByRole("listbox", { name: "Commands" });
     expect(within(palette).queryByText("/review")).toBeNull();
-    expect(within(palette).getByText("/compact")).toBeInTheDocument();
-    view.unmount();
-    // The same ID is now a pipeline agent: a real agent never changes its
-    // kind, so forget the kind that the browser stored (TASK-185).
-    window.localStorage.removeItem(KINDS_KEY);
-    withAgent(makeAgent());
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    await userEvent.type(await screen.findByLabelText("Message"), "/");
-    expect(
-      within(screen.getByRole("listbox", { name: "Commands" })).getByText(
-        "/review",
-      ),
-    ).toBeInTheDocument();
+    expect(within(palette).queryByText("/compact")).toBeNull();
   });
 });

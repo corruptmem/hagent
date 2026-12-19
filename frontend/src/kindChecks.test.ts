@@ -125,10 +125,10 @@ describe("kind checks (TASK-208.3)", () => {
     const found = kindChecks(
       [
         'if (agent.definition.kind === "code") run();',
-        'const x = "pipeline" !== kind;',
+        'const x = "machine" !== kind;',
         'switch (kind) { case "code": break; }',
         'const c = { name: "goal", kind: "code" };',
-        'const e = <Box kind="pipeline" />;',
+        'const e = <Box kind="machine" />;',
         'const ok = entry.kind === "dir" || trigger.deliver === "code";',
         "const ok2 = hasFeature(harness, 'conversation');",
       ].join("\n"),

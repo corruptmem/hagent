@@ -213,13 +213,12 @@ describe("top bar", () => {
     expect(router.state.location.search).toEqual({ view: "goal" });
   });
 
-  it("sends an old rule link to the rule of the agent", async () => {
+  it("sends an old rule link to the chat of the agent", async () => {
+    // The rules went with the pipeline harness (TASK-255.3).
     chatApi();
     const { router } = renderApp(`/inspect/rules/${AGENT_ID}/r1`);
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe(
-        `/agents/${AGENT_ID}/rules/r1`,
-      );
+      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
     });
   });
 
@@ -257,8 +256,11 @@ describe("slash commands", () => {
     const box = await screen.findByLabelText("Message");
     await userEvent.type(box, "/");
     const palette = screen.getByRole("listbox", { name: "Commands" });
-    for (const group of ["Look", "Configure", "Mode", "Context"])
+    for (const group of ["Look", "Configure", "Mode"])
       expect(within(palette).getByText(group)).toBeInTheDocument();
+    // The Context group (/compact, /review) went with the pipeline harness
+    // (TASK-255.3).
+    expect(within(palette).queryByText("Context")).toBeNull();
     await userEvent.type(box, "def");
     await userEvent.keyboard("{Enter}");
     expect(
@@ -276,7 +278,7 @@ describe("slash commands", () => {
     const { calls } = chatApi();
     const { router } = renderApp(`/agents/${AGENT_ID}/chat`);
     const box = await screen.findByLabelText("Message");
-    // /review is a command of pipeline agents only.
+    // /review was a command of the removed pipeline harness.
     await userEvent.type(box, "/review{Control>}{Enter}{/Control}");
     expect(
       await screen.findByText(

@@ -33,7 +33,7 @@ function makeStore(change: Partial<Store> = {}): Store {
     description: "Facts about the heating.",
     private: false,
     owner_agent_id: null,
-    agent_kind: "pipeline",
+    agent_kind: "code",
     copy_of: null,
     size_limit: 1_000_000,
     size: 5120,
@@ -257,7 +257,7 @@ describe("knowledge list", () => {
       within(shared).getByRole("link", { name: "Test agent" }),
     ).toHaveAttribute("href", `/agents/${AGENT_ID}`);
     expect(shared).toHaveTextContent("read_write");
-    expect(shared).toHaveTextContent("Pipeline");
+    expect(shared).toHaveTextContent("Code");
     const priv = must(
       rows.find((r) => r.textContent.includes("test_agent_private")),
     );
@@ -319,12 +319,10 @@ describe("knowledge list", () => {
     await userEvent.type(screen.getByLabelText("Name"), "heating");
     await userEvent.type(screen.getByLabelText("Description"), "Facts");
     const type = screen.getByLabelText<HTMLSelectElement>("Agent type");
-    // A machine agent has no stores.
-    expect(Array.from(type.options).map((o) => o.value)).toEqual([
-      "pipeline",
-      "code",
-    ]);
-    await userEvent.selectOptions(type, "pipeline");
+    // A machine agent has no stores, and the pipeline harness is gone
+    // (TASK-255.3).
+    expect(Array.from(type.options).map((o) => o.value)).toEqual(["code"]);
+    await userEvent.selectOptions(type, "code");
     await userEvent.type(screen.getByLabelText("Size limit (bytes)"), "2000");
     await userEvent.click(screen.getByRole("button", { name: "Create store" }));
     await waitFor(() => {
@@ -335,7 +333,7 @@ describe("knowledge list", () => {
       path: "/api/knowledge/stores",
       body: {
         name: "heating",
-        agent_kind: "pipeline",
+        agent_kind: "code",
         description: "Facts",
         size_limit: 2000,
       },
@@ -373,7 +371,10 @@ describe("store view", () => {
   it("moves a free store to another agent type after the cost is confirmed", async () => {
     const api = knowledgeApi((call) => {
       if (call.path !== BASE) return undefined;
-      if (call.method === "GET") return ok(makeStore({ attached: [] }));
+      // A store of the removed pipeline harness (TASK-255.3) moves to the
+      // code agents.
+      if (call.method === "GET")
+        return ok(makeStore({ attached: [], agent_kind: "pipeline" }));
       const body = call.body as { confirm_estimate?: unknown };
       return body.confirm_estimate === undefined
         ? {
@@ -483,7 +484,7 @@ describe("store view", () => {
       name: "test_agent_private",
     });
     expect(link).toHaveAttribute("href", `/knowledge/${STORE_ID}`);
-    expect(note).toHaveTextContent("(Pipeline)");
+    expect(note).toHaveTextContent("(Code)");
   });
 
   it("explains why a store in use cannot be deleted", async () => {

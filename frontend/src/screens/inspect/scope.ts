@@ -1,4 +1,3 @@
-import { useNavigate } from "@tanstack/react-router";
 import { createContext, useContext, useState } from "react";
 
 /**
@@ -24,14 +23,4 @@ export function useAgentFilter(): [string, (id: string) => void] {
 }
 
 /** The lists that `InspectListLink` opens (TASK-161). */
-export type InspectTab = "rules" | "report" | "triggers";
-
-/** Go to the rules of the agent. */
-export function useOpenRules(): () => Promise<void> {
-  const agentId = useScopedAgent();
-  const navigate = useNavigate();
-  return () =>
-    agentId
-      ? navigate({ to: "/agents/$agentId/rules", params: { agentId } })
-      : navigate({ to: "/agents" });
-}
+export type InspectTab = "report" | "triggers";

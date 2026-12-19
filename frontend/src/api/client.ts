@@ -5,10 +5,6 @@ import type {
   CacheLifetimeTable,
   ModelCatalogue,
   LibrarySkill,
-  WorkspaceFilePart,
-  WorkspaceFolder,
-  WorkspaceListing,
-  WorkspaceSort,
   SortOrder,
   SandboxStatus,
   DiagnosticsPatch,
@@ -18,33 +14,16 @@ import type {
   AgentDefaults,
   HarnessDescriptor,
   HarnessList,
-  ChatTimelinePage,
   CodeTurnState,
-  CompactResult,
   ConfirmedEstimate,
-  EpochTrace,
   AuditEntry,
-  Backtest,
   CostReport,
   InvocationFilters,
   InvocationPage,
   InvocationSummaryParams,
   InvocationSummaryReport,
   Permissions,
-  HandlerStats,
-  Pipeline,
-  PipelineDiff,
-  PipelineRollback,
-  PipelineRollbackResult,
-  PipelineVersion,
-  PipelineVersionSummary,
-  RuleCoverage,
-  RuleDetail,
-  RuleState,
-  RuleSummary,
-  ShadowRun,
   Trace,
-  Trial,
   Triggers,
   AgentDefinition,
   AgentSummary,
@@ -224,63 +203,6 @@ export const api = {
     request<DiagnosticsStatus>("PATCH", "api/diagnostics", body),
   getMemoryReport: (top = 10) =>
     request<MemoryReport>("GET", `api/diagnostics/memory?top=${String(top)}`),
-  getWorkspace: (id: string) =>
-    request<WorkspaceListing>("GET", `${agentPath(id)}/workspace`),
-  deleteWorkspaceFile: (id: string, path: string) =>
-    request<{ deleted: string }>(
-      "DELETE",
-      `${agentPath(id)}/workspace/files/${itemPath(path)}`,
-    ),
-  getWorkspaceFolder: (
-    id: string,
-    path: string,
-    options: {
-      sort: WorkspaceSort;
-      order: SortOrder;
-      offset: number;
-      limit: number;
-    },
-  ) => {
-    const query = new URLSearchParams({
-      sort: options.sort,
-      order: options.order,
-      offset: String(options.offset),
-      limit: String(options.limit),
-    });
-    const folder = path ? `/${itemPath(path)}` : "";
-    return request<WorkspaceFolder>(
-      "GET",
-      `${agentPath(id)}/workspace/folders${folder}?${query.toString()}`,
-    );
-  },
-  readWorkspaceFile: (
-    id: string,
-    path: string,
-    offset: number,
-    length: number,
-  ) =>
-    request<WorkspaceFilePart>(
-      "GET",
-      `${agentPath(id)}/workspace/files/${itemPath(path)}?offset=${offset}&length=${length}`,
-    ),
-  /** The relative download URL of a workspace file (an attachment). */
-  workspaceDownloadUrl: (id: string, path: string) =>
-    appUrl(`${agentPath(id)}/workspace/download/${itemPath(path)}`).toString(),
-  pinWorkspacePath: (id: string, path: string) =>
-    request<{ pins: string[] }>(
-      "PUT",
-      `${agentPath(id)}/workspace/pins/${itemPath(path)}`,
-    ),
-  unpinWorkspacePath: (id: string, path: string) =>
-    request<{ pins: string[] }>(
-      "DELETE",
-      `${agentPath(id)}/workspace/pins/${itemPath(path)}`,
-    ),
-  clearWorkspace: (id: string) =>
-    request<{ cleared: boolean; entries: number }>(
-      "DELETE",
-      `${agentPath(id)}/workspace`,
-    ),
   listAgents: () =>
     request<{ agents: AgentSummary[] }>("GET", "api/agents").then(
       (r) => r.agents,
@@ -569,59 +491,7 @@ export const api = {
       `api/inspect/agents/${encodeURIComponent(agentId)}/permissions`,
     ),
 
-  // Pipeline (docs/api.md, "Pipeline")
-  getPipeline: (agentId: string) =>
-    request<Pipeline>("GET", pipelinePath(agentId)),
-  getPipelineStats: (agentId: string) =>
-    request<{ handlers: HandlerStats[] }>(
-      "GET",
-      `${pipelinePath(agentId)}/stats`,
-    ).then((r) => r.handlers),
-  listPipelineVersions: (agentId: string, limit = 100) =>
-    request<{ versions: PipelineVersionSummary[] }>(
-      "GET",
-      `${pipelinePath(agentId)}/versions?limit=${String(limit)}`,
-    ).then((r) => r.versions),
-  getPipelineVersion: (agentId: string, version: number) =>
-    request<PipelineVersion>(
-      "GET",
-      `${pipelinePath(agentId)}/versions/${String(version)}`,
-    ),
-  diffPipeline: (agentId: string, from: number, to: number) =>
-    request<PipelineDiff>(
-      "GET",
-      `${pipelinePath(agentId)}/diff?from=${String(from)}&to=${String(to)}`,
-    ),
-  rollbackPipeline: (agentId: string, version: number, reason: string) =>
-    request<PipelineRollbackResult>(
-      "POST",
-      `${pipelinePath(agentId)}/versions/${String(version)}/rollback`,
-      reason ? { reason } : {},
-    ),
-  listPipelineRollbacks: (agentId: string, limit = 100) =>
-    request<{ rollbacks: PipelineRollback[] }>(
-      "GET",
-      `${pipelinePath(agentId)}/rollbacks?limit=${String(limit)}`,
-    ).then((r) => r.rollbacks),
-
-  // Rules
-  listRules: (agentId: string) =>
-    request<{ rules: RuleSummary[] }>("GET", rulesPath(agentId)).then(
-      (r) => r.rules,
-    ),
-  getRule: (agentId: string, ruleId: string) =>
-    request<RuleDetail>("GET", rulesPath(agentId, ruleId)),
-  getRuleVersion: (agentId: string, ruleId: string, version: number) =>
-    request<{ rule_id: string; version: number; spec: unknown }>(
-      "GET",
-      `${rulesPath(agentId, ruleId)}/versions/${version}`,
-    ),
-  setRuleState: (agentId: string, ruleId: string, state: RuleState) =>
-    request<{ id: string; version: number; state: RuleState }>(
-      "POST",
-      `${rulesPath(agentId, ruleId)}/state`,
-      { state },
-    ),
+  // Managed outputs
   listManagedOutputs: (agentId: string) =>
     request<{ items: ManagedOutput[] }>(
       "GET",
@@ -632,48 +502,7 @@ export const api = {
       "DELETE",
       `api/agents/${encodeURIComponent(agentId)}/outputs/${encodeURIComponent(key)}`,
     ),
-  deleteRule: (agentId: string, ruleId: string) =>
-    request<{ deleted: string }>("DELETE", rulesPath(agentId, ruleId)),
-  rollbackRule: (agentId: string, ruleId: string, version: number) =>
-    request<{ id: string; version: number }>(
-      "POST",
-      `${rulesPath(agentId, ruleId)}/rollback`,
-      { version },
-    ),
-  listBacktests: (agentId: string, ruleId: string) =>
-    request<{ backtests: Backtest[] }>(
-      "GET",
-      `${rulesPath(agentId, ruleId)}/backtests`,
-    ).then((r) => r.backtests),
-  getBacktest: (agentId: string, ruleId: string, backtestId: string) =>
-    request<Backtest>(
-      "GET",
-      `${rulesPath(agentId, ruleId)}/backtests/${encodeURIComponent(backtestId)}`,
-    ),
-  listTrials: (agentId: string, ruleId: string) =>
-    request<{ trials: Trial[] }>(
-      "GET",
-      `${rulesPath(agentId, ruleId)}/trials`,
-    ).then((r) => r.trials),
-  listShadowRuns: (agentId: string, ruleId: string) =>
-    request<{ shadow_runs: ShadowRun[] }>(
-      "GET",
-      `${rulesPath(agentId, ruleId)}/shadow-runs`,
-    ).then((r) => r.shadow_runs),
-  getRuleCoverage: (agentId: string, days = 7) =>
-    request<RuleCoverage>(
-      "GET",
-      `${rulesPath(agentId)}/coverage?days=${String(days)}`,
-    ),
-
   // Chat
-  chatTimeline: (agentId: string, before?: string) =>
-    request<ChatTimelinePage>(
-      "GET",
-      `${agentPath(agentId)}/chat/timeline${
-        before ? `?before=${encodeURIComponent(before)}` : ""
-      }`,
-    ),
   /** `choice`: the model and the effort of this message (TASK-161). */
   sendChatMessage: (
     agentId: string,
@@ -693,18 +522,6 @@ export const api = {
       /** Why nothing stopped (docs/api.md). */
       reason?: "idle" | "ending" | "compacting";
     }>("POST", `${agentPath(agentId)}/conversation/stop`),
-  chatReview: (agentId: string) =>
-    request<{ invocation_id: string }>(
-      "POST",
-      `${agentPath(agentId)}/chat/review`,
-    ),
-  chatCompact: (agentId: string) =>
-    request<CompactResult>("POST", `${agentPath(agentId)}/chat/compact`),
-  chatEpoch: (agentId: string, epoch: number) =>
-    request<EpochTrace>(
-      "GET",
-      `${agentPath(agentId)}/chat/epochs/${String(epoch)}`,
-    ),
 };
 
 /**
@@ -739,13 +556,4 @@ function query(params: Record<string, string | undefined>): string {
   }
   const text = search.toString();
   return text ? `?${text}` : "";
-}
-
-function pipelinePath(agentId: string): string {
-  return `api/agents/${encodeURIComponent(agentId)}/pipeline`;
-}
-
-function rulesPath(agentId: string, ruleId?: string): string {
-  const base = `api/agents/${encodeURIComponent(agentId)}/rules`;
-  return ruleId ? `${base}/${encodeURIComponent(ruleId)}` : base;
 }

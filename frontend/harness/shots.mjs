@@ -25,13 +25,11 @@ const hexId = (tag, n) =>
     n.toString(16).padStart(8, "0")
   ).slice(0, 32);
 const HEATING = hexId(0xa001, 1);
-const ENERGY = hexId(0xa001, 3);
 const ASSIST = hexId(0xa001, 4);
 const MACHINE = hexId(0xa001, 7);
 const HOUSE = hexId(0xb001, 1);
 const COPY = hexId(0xb001, 3);
 const SKILL = hexId(0x5c01, 1);
-const RULE = hexId(0xe001, 2);
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 
 /** Search in the finder of skills, and wait for the list. */
@@ -52,7 +50,6 @@ const SCREENS = [
   ["agents-empty", "agents?empty=1"],
   ["agent-new", "agents/new"],
   ["agent-new-code", "agents/new/code"],
-  ["agent-new-pipeline", "agents/new/pipeline"],
   ["agent-new-machine", "agents/new/machine"],
   [
     "agent-new-machine-template",
@@ -133,15 +130,6 @@ const SCREENS = [
   ["settings-system", "settings/general/system"],
   ["health", "health"],
   ...Object.entries({
-    pipeline: [
-      "budget",
-      "models",
-      "knowledge",
-      "prompts",
-      "workspaces",
-      "sandbox",
-      "retention",
-    ],
     code: [
       "budget",
       "models",
@@ -253,27 +241,15 @@ const SCREENS = [
   ["code-permissions", `agents/${HEATING}/chat?view=permissions`],
   ["code-knowledge", `agents/${HEATING}/chat?view=knowledge`],
   ["code-skills", `agents/${HEATING}/chat?view=skills`],
-  ["pipeline-chat", `agents/${ENERGY}/chat`],
-  [
-    "pipeline-workspace",
-    `agents/${ENERGY}/workspace?path=reports&file=reports%2F2026-11.md`,
-  ],
-  ["pipeline-code", `agents/${ENERGY}/code`],
-  ["pipeline-rules", `agents/${ENERGY}/rules`],
-  ["pipeline-rule", `agents/${ENERGY}/rules/${RULE}`],
-  ["pipeline-versions", `agents/${ENERGY}/versions`],
   // The end of the list: the events that the app did not deliver (TASK-233).
   ...[
     ["code", HEATING],
-    ["pipeline", ENERGY],
     ["machine", MACHINE],
   ].map(([name, id]) => [
     `${name}-triggers-denied`,
     `agents/${id}/chat?view=triggers`,
     (page) => page.locator(".trigger-denied").last().scrollIntoViewIfNeeded(),
   ]),
-  ["pipeline-definition", `agents/${ENERGY}/chat?view=definition`],
-  ["pipeline-report", `agents/${ENERGY}/report`],
   ["assist-chat", `agents/${ASSIST}/chat`],
   // The chat scrolls in its own box, so each part has a screenshot.
   ["machine-chat", `agents/${MACHINE}/chat`],

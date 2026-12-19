@@ -18,7 +18,7 @@ describe("goal and plan commands", () => {
   });
 
   it("offers /plan only to a code agent", () => {
-    expect(exactCommand("/plan", harnessOf("pipeline"))).toBeNull();
+    expect(exactCommand("/plan", harnessOf("machine"))).toBeNull();
     expect(
       matchCommands("pla", harnessOf("code")).map((c) => c.name),
     ).toContain("plan");

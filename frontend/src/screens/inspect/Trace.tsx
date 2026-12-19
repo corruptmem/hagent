@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { requestReview, reviewWords } from "./reviewText";
 import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
-import { api, ApiError } from "../../api/client";
-import { rulesQuery, traceQuery } from "../../api/queries";
+import { ApiError } from "../../api/client";
+import { traceQuery } from "../../api/queries";
 import type {
   HandlerStep,
   Trace as TraceData,
@@ -14,13 +14,7 @@ import { ShowMore } from "../../components/ShowMore";
 import { cutText } from "../../components/markdownText";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { RequestId } from "../../components/RequestId";
-import {
-  InspectListLink,
-  InvocationLink,
-  Json,
-  RuleLink,
-  RuleScript,
-} from "./common";
+import { InspectListLink, InvocationLink, Json } from "./common";
 import { TraceCost } from "./TraceCost";
 import {
   FullToolCallText,
@@ -192,40 +186,6 @@ function ToolCalls({
 }
 
 /** The spec of the rule version that answered, from the rule routes. */
-function RuleSpec({
-  agentId,
-  ruleId,
-  version,
-}: {
-  agentId: string;
-  ruleId: string;
-  version: number;
-}) {
-  const spec = useQuery({
-    queryKey: ["rules", agentId, ruleId, "version", version],
-    queryFn: () => api.getRuleVersion(agentId, ruleId, version),
-    staleTime: Infinity,
-  });
-  return (
-    <div className="panel">
-      <h2>
-        Rule{" "}
-        <RuleLink agentId={agentId} ruleId={ruleId}>
-          {ruleId.slice(0, 8)}
-        </RuleLink>{" "}
-        version {version}
-      </h2>
-      <ErrorMessage error={spec.error} />
-      {spec.data ? (
-        <>
-          <RuleScript label="Rule script" spec={spec.data.spec} />
-          <Json label="Rule spec" value={spec.data.spec} />
-        </>
-      ) : null}
-    </div>
-  );
-}
-
 /** The chip tone of a handler step outcome. */
 function outcomeTone(outcome: string) {
   if (outcome === "answered") return statusTone("ok");
@@ -261,23 +221,14 @@ function showTurn(id: string) {
  * handler answered, and why each earlier handler did not.
  */
 function HandlerChain({
-  agentId,
   steps,
   pipelineVersion,
   scope,
 }: {
-  agentId: string;
   steps: HandlerStep[];
   pipelineVersion: number | null | undefined;
   scope: string;
 }) {
-  const rules = useQuery(rulesQuery(agentId));
-  const names = new Map(
-    (rules.data ?? []).map((r) => [
-      r.id,
-      typeof r.spec.name === "string" ? r.spec.name : r.id.slice(0, 8),
-    ]),
-  );
   const answered = steps.some((s) => s.outcome === "answered");
   return (
     <Card title="Handler chain">
@@ -304,9 +255,9 @@ function HandlerChain({
               <tr key={`${step.handler_id}-${String(i)}`}>
                 <td>{i + 1}</td>
                 <td>
-                  <RuleLink agentId={agentId} ruleId={step.handler_id}>
-                    {names.get(step.handler_id) ?? step.handler_id.slice(0, 8)}
-                  </RuleLink>
+                  {/* The rule routes went with the pipeline harness
+                      (TASK-255.3): an old trace shows the handler ID. */}
+                  {step.handler_id.slice(0, 8)}
                 </td>
                 <td>{step.type}</td>
                 <td>{step.version ?? "–"}</td>
@@ -616,7 +567,6 @@ export function Trace({
       </Card>
       {inv.handler_chain && inv.handler_chain.length > 0 ? (
         <HandlerChain
-          agentId={inv.agent_id}
           steps={inv.handler_chain}
           pipelineVersion={inv.pipeline_version}
           scope={scope}
@@ -626,13 +576,6 @@ export function Trace({
         <p className="muted" aria-label="Rule outcome">
           The rule did not answer: {inv.rule_detail}
         </p>
-      ) : null}
-      {inv.rule_id && inv.rule_version ? (
-        <RuleSpec
-          agentId={inv.agent_id}
-          ruleId={inv.rule_id}
-          version={inv.rule_version}
-        />
       ) : null}
       {trace.data.turns.map((turn) => (
         <TurnView

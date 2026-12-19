@@ -1017,6 +1017,9 @@ export interface ItemContent extends Item {
 export type StoreFolderSort =
   "name" | "kind" | "size" | "version" | "updated" | "updated_by";
 
+/** The sort order of a folder listing. */
+export type SortOrder = "asc" | "desc";
+
 /** One direct entry of a store folder: a folder, a file or a document. */
 export interface StoreFolderEntry {
   name: string;
@@ -1177,18 +1180,13 @@ export interface SettingValues {
   /** The max_tokens of each Anthropic compaction request (TASK-195). */
   compaction_max_output_tokens?: number | null;
   decision_models: ModelRef[] | null;
-  review_prompt: string | null;
   summary_instructions: string | null;
   default_cache_lifetime: CacheLifetime | null;
   cache_lifetime_overrides: Record<string, CacheLifetimeEntry> | null;
   workspace_quota_mb: number | null;
-  tool_result_threshold_chars: number | null;
-  tool_result_retention_days: number | null;
   workspace_max_entries: number | null;
   sandbox_limits: SandboxLimits<number | null> | null;
   sandbox_min_free_disk_mb: number | null;
-  rule_backtest_cases: number | null;
-  rule_backtest_seconds: number | null;
   /** The commit reminder of code agents in hours (TASK-82.1). */
   commit_reminder_hours?: number | null;
   /** The git size warning of an agent repository in MiB (task-66.20). */
@@ -1212,9 +1210,6 @@ export interface SettingValues {
    * (TASK-66.16). Each null: the built-in default. An older app has no
    * field. */
   code_retention?: CodeRetention<number | null> | null;
-  /** The retention of the turns of pipeline agents (TASK-219). Each null:
-   * the built-in default. An older app has no field. */
-  pipeline_retention?: PipelineRetention<number | null> | null;
   /** The limits of the stored traces of machine agents (TASK-210.18). Each
    * null: the built-in default. An older app has no field. */
   trace_limits?: TraceLimits<number | null> | null;
@@ -1240,12 +1235,6 @@ export interface SettingValues {
 export interface SandboxMemoryGuard<T = number> {
   min_available_mb: T;
   pressure_percent: T;
-}
-
-/** The fields of the `pipeline_retention` setting (TASK-219). */
-export interface PipelineRetention<T = number> {
-  turn_days: T;
-  turns_per_agent: T;
 }
 
 /** The fields of the `trace_limits` setting (TASK-210.18). */
@@ -1277,84 +1266,6 @@ export interface LibrarySkill {
   license: string | null;
   id: string | null;
   source: SkillSource | null;
-}
-
-/** One entry of an agent workspace (docs/api.md, "Workspaces"). */
-export interface WorkspaceEntry {
-  path: string;
-  kind: "file" | "dir" | "symlink" | "other";
-  size: number;
-  modified: string;
-}
-
-export interface WorkspaceListing {
-  files: WorkspaceEntry[];
-  count: number;
-  truncated: boolean;
-  used_bytes: number;
-  quota_bytes: number;
-  max_entries: number;
-  quota_mb: number;
-  quota_source: "definition" | "settings";
-}
-
-/** One entry of a workspace folder (docs/api.md, "List one folder"). */
-export interface WorkspaceFolderEntry {
-  name: string;
-  path: string;
-  kind: "file" | "dir" | "symlink" | "other";
-  size: number;
-  modified: string;
-  /** Folders only: the entries and the file bytes below the folder. */
-  entries?: number;
-  total_bytes?: number;
-  /** false: the routes cannot name the path, so no open or delete. */
-  addressable: boolean;
-  /** Files only: the last use (task-50); null for other entries. */
-  last_used?: string | null;
-  /** True for a pinned path or a path under keep/. */
-  pinned?: boolean;
-}
-
-export type WorkspaceSort = "name" | "size" | "modified" | "last_used";
-export type SortOrder = "asc" | "desc";
-
-/** One page of one workspace folder. */
-export interface WorkspaceFolder {
-  path: string;
-  entries: WorkspaceFolderEntry[];
-  count: number;
-  offset: number;
-  limit: number;
-  sort: WorkspaceSort;
-  order: SortOrder;
-  truncated: boolean;
-  next_offset: number | null;
-  listing_truncated: boolean;
-  totals_truncated: boolean;
-  used_bytes: number;
-  used_partial: boolean;
-  workspace_entries: number;
-  quota_bytes: number;
-  max_entries: number;
-  quota_mb: number;
-  quota_source: "definition" | "settings";
-  eviction?: WorkspaceEviction;
-  pins?: string[];
-}
-
-/** One part of a workspace file (docs/api.md, "Read a file"). */
-export interface WorkspaceFilePart {
-  path: string;
-  size: number;
-  offset: number;
-  length: number;
-  /** null for a binary part. */
-  content: string | null;
-  binary: boolean;
-  content_type: string;
-  truncated: boolean;
-  next_offset: number | null;
 }
 
 /** One scope of the settings (TASK-208.4): "general", or the kind of a
@@ -1862,211 +1773,7 @@ export interface CostReport {
   by_day_agent: (CostTotals & { day: string; agent_id: string | null })[];
 }
 
-export type RuleState = "draft" | "active" | "shadow" | "off";
-
-export interface RuleSummary {
-  id: string;
-  position: number;
-  state: RuleState;
-  current_version: number;
-  latest_version: number;
-  updated_at: string;
-  spec: Record<string, unknown>;
-}
-
-export interface Backtest {
-  id: string;
-  rule_id: string;
-  version: number;
-  status: string;
-  started_at: string;
-  finished_at: string | null;
-  candidates: number;
-  matched: number;
-  answered?: number;
-  coverage?: number | null;
-  compared: number;
-  agreed: number;
-  disagreed: number;
-  declined: number;
-  errors: number;
-  skipped: number;
-  agreement_rate: number | null;
-  cost_usd: number;
-  error: string | null;
-  cases?: {
-    seq: number;
-    invocation_id: string;
-    invocation_at: string;
-    outcome: string;
-    rule_result: unknown;
-    agent_result: unknown;
-    detail: string | null;
-  }[];
-}
-
-export interface RuleVersionStats {
-  version: number;
-  created_at: string;
-  matched: number;
-  answered: number;
-  declined: number;
-  cache_hits: number;
-  errors: number;
-  cost_usd: number;
-  last_used_at: string | null;
-  last_error: string | null;
-  last_decline?: string | null;
-  last_decline_at?: string | null;
-  backtest?: {
-    runs: number;
-    cost_usd: number;
-    agreement_rate: number | null;
-  };
-  trial?: {
-    runs: number;
-    agreed: number;
-    disagreed: number;
-    errors: number;
-    budget: number;
-    agreement_rate: number | null;
-    cost_usd: number;
-  };
-  shadow?: {
-    matches: number;
-    agreed: number;
-    disagreed: number;
-    declined: number;
-    errors: number;
-    skipped: number;
-    budget: number;
-    agreement_rate: number | null;
-    cost_usd: number;
-  };
-}
-
-export interface RuleDetail {
-  id: string;
-  state: RuleState;
-  current_version: number;
-  latest_version: number;
-  deleted: boolean;
-  spec: Record<string, unknown>;
-  versions: RuleVersionStats[];
-}
-
-export interface Trial {
-  id: string;
-  version: number;
-  invocation_id: string;
-  created_at: string;
-  status: string;
-  rule_result: unknown;
-  agent_result: unknown;
-  detail: string | null;
-  cost_usd: number;
-}
-
-export interface ShadowRun {
-  id: string;
-  version: number;
-  invocation_id: string;
-  created_at: string;
-  status: string;
-  rule_result: unknown;
-  agent_result: unknown;
-  writes: unknown[];
-  detail: string | null;
-  cost_usd: number;
-}
-
-export interface RuleCoverage {
-  days: number;
-  since: string;
-  invocations: number;
-  answered_by_rules: number;
-  share: number | null;
-  by_source: {
-    source: string;
-    invocations: number;
-    answered_by_rules: number;
-    share: number;
-  }[];
-  rules: {
-    rule_id: string;
-    answered: number;
-    not_answered: number;
-    share: number | null;
-  }[];
-}
-
 // Chat (docs/api.md, "Chat")
-
-export type ChatStatus =
-  "queued" | "pending" | "running" | "ok" | "budget" | "failed" | "cancelled";
-
-export interface ChatToolCall {
-  seq: number;
-  tool: string;
-  arguments: unknown;
-  ok: boolean;
-  error_code: string | null;
-  result: string;
-  result_cut: boolean;
-}
-
-/** One invocation in the chat timeline, of any source. */
-export interface ChatMessage {
-  type: "turn";
-  invocation_id: string;
-  source: string;
-  text: string | null;
-  created_at: string;
-  finished_at: string | null;
-  status: ChatStatus;
-  invocation_status: InvocationStatus;
-  path: InvocationPath | null;
-  fallback_reason: string | null;
-  error: { code: string | null; message: string | null } | null;
-  reply: unknown;
-  turn_id: string | null;
-  stop_reason: string | null;
-  tool_calls: ChatToolCall[];
-  cost_usd: number;
-  /** The sender of a message from a peer agent (task-55), else null. */
-  peer?: {
-    agent_id: string | null;
-    agent_name: string | null;
-    depth: number | null;
-  } | null;
-  /**
-   * A fork (source "fork", task-58): its task, what started it and the
-   * invocation that started it. Null for any other invocation.
-   */
-  fork?: {
-    task: string | null;
-    origin: "tool" | "handler" | null;
-    started_by: string | null;
-    handler: { id: string; version: number } | null;
-  } | null;
-  /**
-   * The review reason of a review (task-59): trigger (TASK-160),
-   * instructions_changed, manual, or for an old row wake_up or schedule.
-   * Null for other invocations.
-   */
-  review?: string | null;
-  /**
-   * The trigger block of a review with the reason "trigger" (TASK-161):
-   * the trigger card of the row. Null for other invocations.
-   */
-  trigger?: unknown;
-  /**
-   * The turn of a chat message of a code agent that has not ended
-   * (TASK-68): "pending" waits for a turn (with the reason), "running" is
-   * in the running turn.
-   */
-  code_turn?: CodeTurnState | null;
-}
 
 /** The state of the conversation turn of a chat message of a code agent. */
 export interface CodeTurnState {
@@ -2095,40 +1802,6 @@ export interface BudgetWait {
   resets_at: string;
 }
 
-/** The start of a history epoch in the chat timeline. */
-export interface ChatEpochMarker {
-  type: "epoch";
-  epoch: number;
-  created_at: string;
-  /** The place of the marker in the timeline (docs/api.md, "Chat"). */
-  anchor: string;
-  reasons: string[];
-  summary: string | null;
-  model: string | null;
-  summary_error: string | null;
-  trace_invocation_id: string | null;
-}
-
-export type ChatEntry = ChatMessage | ChatEpochMarker;
-
-/** One page of the chat timeline, newest first. */
-export interface ChatTimelinePage {
-  agent_id: string;
-  agent_enabled: boolean;
-  next_cursor: string | null;
-  entries: ChatEntry[];
-}
-
-export interface CompactResult {
-  epoch: number;
-  previous_epoch: number | null;
-  reasons: string[];
-  summary: string | null;
-  model: string | null;
-  summary_error: string | null;
-  review_queued: boolean;
-}
-
 export interface EpochTrace {
   epoch: number;
   created_at: string;
@@ -2140,9 +1813,10 @@ export interface EpochTrace {
   trace_invocation_id: string | null;
 }
 
-// ----------------------------------------------------------------- pipeline
+// ------------------------------------------------------------ handler chain
 
-/** The handler type (docs/api.md, "Read the pipeline"). */
+/** The handler type of a step of an old trace (the pipeline harness went
+ * with TASK-255.3). */
 export type HandlerType = "rule" | "decision" | "model";
 
 /** The outcome of one handler step of an invocation. */
@@ -2162,135 +1836,12 @@ export interface HandlerStep {
   turn_id: string | null;
 }
 
-/** One rule handler of a pipeline version. */
-export interface PipelineHandlerRef {
-  type: "rule";
-  rule_id: string;
-  version: number;
-  state: RuleState;
-}
-
-/** The decision model of the pipeline. */
-export interface PipelineModel {
-  provider: Provider;
-  model: string;
-}
-
-/** The configuration of one pipeline version. */
-export interface PipelineConfig {
-  handlers: PipelineHandlerRef[];
-  settings: { decision_model: PipelineModel | null };
-}
-
-/** One live handler of the pipeline, in order. */
-export interface HandlerView {
-  id: string;
-  type: HandlerType;
-  name: string | null;
-  version: number;
-  state: RuleState;
-  model: PipelineModel | null;
-}
-
-/** GET api/agents/{id}/pipeline. */
-export interface Pipeline {
-  agent_id: string;
-  /** 0: the agent has no pipeline version yet. */
-  version: number;
-  reason: string | null;
-  author: string | null;
-  created_at: string | null;
-  config: PipelineConfig;
-  handlers: HandlerView[];
-  /** The live triggers of the agent (TASK-160), not versioned. */
-  triggers?: TriggerItem[];
-}
-
-/** The statistics of the current version of one live handler. */
-export interface HandlerStats {
-  handler_id: string;
-  version: number;
-  matched: number;
-  answered: number;
-  declined: number;
-  cache_hits: number;
-  errors: number;
-  cost_usd: number;
-  last_used_at: string | null;
-  last_error: string | null;
-  last_decline: string | null;
-}
-
-/** One entry of the pipeline history, newest first. */
-export interface PipelineVersionSummary {
-  version: number;
-  reason: string;
-  author: string;
-  created_at: string;
-  /** The number of handlers. */
-  handlers: number;
-}
-
-export interface PipelineVersion {
-  version: number;
-  reason: string;
-  author: string;
-  created_at: string;
-  config: PipelineConfig;
-}
-
-/** The difference between two pipeline versions. */
-export interface PipelineDiff {
-  from: number;
-  to: number;
-  diff: {
-    handlers: {
-      added: PipelineHandlerRef[];
-      removed: PipelineHandlerRef[];
-      changed: {
-        id: string;
-        from: PipelineHandlerRef;
-        to: PipelineHandlerRef;
-      }[];
-      order: { from: string[]; to: string[] } | null;
-    };
-    settings: {
-      from: PipelineConfig["settings"];
-      to: PipelineConfig["settings"];
-    } | null;
-  };
-}
-
-export interface PipelineRollbackResult {
-  version: number;
-  rolled_back_to: number;
-  changed: boolean;
-  diff: PipelineDiff["diff"];
-}
-
 /** The invocation counts of one side of a rollback comparison. */
 export interface RollbackMetrics {
   invocations: number;
   failure_rate: number;
   fallback_rate: number;
   mean_cost_usd: number;
-}
-
-/** One audit record of the automatic pipeline rollback. */
-export interface PipelineRollback {
-  id: number;
-  agent_id: string;
-  watched_version: number;
-  first_version: number;
-  target_version: number;
-  /** null when the outcome is blocked. */
-  new_version: number | null;
-  outcome: "rolled_back" | "blocked";
-  reason: string;
-  metrics: { before?: RollbackMetrics; after?: RollbackMetrics } | null;
-  created_at: string;
-  notified_at: string | null;
-  notified_invocation: string | null;
 }
 
 /** A JSON value. */

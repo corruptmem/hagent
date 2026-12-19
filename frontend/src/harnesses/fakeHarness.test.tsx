@@ -27,7 +27,7 @@ const REASON = "Needs a standalone install with a machine runtime.";
 
 function fake(change: Partial<HarnessDescriptor> = {}): HarnessDescriptor {
   return {
-    ...harnessOf("pipeline"),
+    ...harnessOf("code"),
     kind: "fake",
     title: "Fake",
     features: [],
@@ -95,12 +95,7 @@ describe("a new harness (TASK-208.3)", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.querySelector(".menu-item-name")?.textContent),
-    ).toEqual([
-      "New code agent",
-      "New machine agent",
-      "New pipeline agent",
-      "New fake agent",
-    ]);
+    ).toEqual(["New code agent", "New machine agent", "New fake agent"]);
     expect(
       within(menu).getByRole("menuitem", { name: /New code agent/ }),
     ).toHaveTextContent("Default");
@@ -147,17 +142,12 @@ describe("a new harness (TASK-208.3)", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.querySelector(".menu-item-name")?.textContent),
-    ).toEqual([
-      "New code agent",
-      "New machine agent",
-      "New fake agent",
-      "New pipeline agent",
-    ]);
+    ).toEqual(["New code agent", "New machine agent", "New fake agent"]);
     expect(
       within(menu).getByRole("menuitem", { name: /New code agent/ }),
     ).toHaveTextContent("Default");
     expect(
-      within(menu).getByRole("menuitem", { name: "New pipeline agent" }),
+      within(menu).getByRole("menuitem", { name: /New code agent/ }),
     ).not.toHaveAttribute("aria-disabled");
     const off = within(menu).getByRole("menuitem", {
       name: /New fake agent/,
@@ -170,7 +160,15 @@ describe("a new harness (TASK-208.3)", () => {
   });
 
   it("shows an agent of an unavailable harness with the reason", async () => {
-    withHarness(fake({ available: false, unavailable_reason: REASON }));
+    // The conversation feature gives the chat view of a code agent. A
+    // harness with no chat view shows a notice (TASK-255.3).
+    withHarness(
+      fake({
+        features: ["conversation"],
+        available: false,
+        unavailable_reason: REASON,
+      }),
+    );
     renderApp(`/agents/${AGENT_ID}/chat`);
     const note = await screen.findByText(/Fake agents are unavailable/);
     expect(note.closest("[role=status]")).toHaveTextContent(REASON);
@@ -181,6 +179,15 @@ describe("a new harness (TASK-208.3)", () => {
     expect(
       await screen.findByPlaceholderText(/Message|commands/),
     ).toBeInTheDocument();
+  });
+
+  it("shows a notice for a harness with no chat view", async () => {
+    withHarness(fake());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(
+      await screen.findByText("The harness of this agent has no chat view."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Chat history" })).toBeNull();
   });
 
   it("shows the error when the descriptors fail to load", async () => {

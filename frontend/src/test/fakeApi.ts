@@ -14,7 +14,10 @@ import type { MachineNew } from "../api/machineNew";
 import defaults from "./fixtures/defaults.json";
 import harnesses from "./fixtures/harnesses.json";
 
-export const DEFAULTS = defaults.definition as AgentDefinition;
+// The defaults of the default harness (the machine). No harness takes every
+// field since TASK-255.3 removed the pipeline, so the fixture has no
+// `scheduling` or `tool_results`, as the API sends it.
+export const DEFAULTS = defaults.definition as unknown as AgentDefinition;
 /** The body of GET api/harnesses without the schemas (TASK-208.3). A
  * Python test keeps it equal to the app. */
 export const HARNESSES = harnesses as HarnessList;
@@ -88,8 +91,11 @@ export function makeAgent(change: Partial<Agent> = {}): Agent {
     created_at: "2026-11-14T10:00:00+00:00",
     updated_at: "2026-11-14T11:00:00+00:00",
     private_store: { id: STORE_ID, name: "test_agent_private" },
+    // A code agent: the pipeline agent of the older tests went with
+    // TASK-255.3.
     definition: {
       ...DEFAULTS,
+      kind: "code",
       name: "Test agent",
       knowledge: [
         { store_id: STORE_ID, access: "read_write", inject_main: true },

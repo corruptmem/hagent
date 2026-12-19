@@ -1,18 +1,12 @@
 import type {
   AgentKind,
   Catalog,
-  HandlerStats,
   HaUsers,
   NotifyServices,
   Item,
   ItemContent,
   ItemVersion,
   KnowledgeStatus,
-  Pipeline,
-  PipelineRollback,
-  PipelineVersionSummary,
-  RuleDetail,
-  RuleSummary,
   SandboxStatus,
   SettingValues,
   SettingsResponse,
@@ -24,9 +18,6 @@ import type {
   Store,
   StoreFolder,
   StoreFolderEntry,
-  WorkspaceFilePart,
-  WorkspaceFolder,
-  WorkspaceFolderEntry,
 } from "../../src/api/types";
 import {
   AGENTS,
@@ -39,7 +30,6 @@ import {
   STORE_ENERGY,
   STORE_HOUSE,
 } from "./agents";
-import { RULE_IDS } from "./inspect";
 import type { OutputState, OutputWrite } from "../../src/api/outputs";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 import HARNESSES from "../../src/test/fixtures/harnesses.json";
@@ -137,7 +127,7 @@ export const STORES: Store[] = [
     "Rooms, devices, tariffs and routines of the house.",
     false,
     null,
-    "pipeline",
+    "code",
   ),
   storeOf(
     STORE_ENERGY,
@@ -277,277 +267,6 @@ export const KNOWLEDGE_STATUS: KnowledgeStatus = {
   last_error: null,
   entity_catalog: 412,
 };
-
-// ---------------------------------------------------------- workspace
-
-const WS: Record<string, [number, number]> = {
-  "reports/2026-11.md": [2410, 2],
-  "data/meter-2026-11.csv": [1_840_000, 5],
-  "data/meter-2026-10.csv": [1_790_000, 40],
-  "charts/week-47.png": [88_000, 30],
-  "charts/week-48.png": [91_000, 6],
-  "keep/tariff.json": [612, 300],
-  "scratch.py": [1_204, 1],
-};
-
-export function workspaceFolder(path: string): WorkspaceFolder {
-  const prefix = path ? `${path}/` : "";
-  const dirs = new Map<string, { n: number; bytes: number }>();
-  const entries: WorkspaceFolderEntry[] = [];
-  for (const [p, [bytes, hours]] of Object.entries(WS)) {
-    if (!p.startsWith(prefix)) continue;
-    const [head, ...tail] = p.slice(prefix.length).split("/");
-    if (!head) continue;
-    if (tail.length) {
-      const d = dirs.get(head) ?? { n: 0, bytes: 0 };
-      dirs.set(head, { n: d.n + 1, bytes: d.bytes + bytes });
-    } else {
-      entries.push({
-        name: head,
-        path: p,
-        kind: "file",
-        size: bytes,
-        modified: ago(hours * HOUR),
-        addressable: true,
-        last_used: ago(hours * HOUR - 600_000),
-        pinned: p.startsWith("keep/"),
-      });
-    }
-  }
-  const folders: WorkspaceFolderEntry[] = [...dirs.entries()].map(
-    ([name, d]) => ({
-      name,
-      path: prefix + name,
-      kind: "dir",
-      size: 4096,
-      modified: ago(2 * HOUR),
-      entries: d.n,
-      total_bytes: d.bytes,
-      addressable: true,
-      last_used: null,
-      pinned: name === "keep",
-    }),
-  );
-  const all = [...folders, ...entries];
-  return {
-    path,
-    entries: all,
-    count: all.length,
-    offset: 0,
-    limit: 200,
-    sort: "name",
-    order: "asc",
-    truncated: false,
-    next_offset: null,
-    listing_truncated: false,
-    totals_truncated: false,
-    used_bytes: Object.values(WS).reduce((s, [b]) => s + b, 0),
-    used_partial: false,
-    workspace_entries: Object.keys(WS).length + 4,
-    quota_bytes: 50 * 1024 * 1024,
-    max_entries: 10000,
-    quota_mb: 50,
-    quota_source: "settings",
-    eviction: "lru",
-    pins: [],
-  };
-}
-
-export function workspaceFile(path: string): WorkspaceFilePart {
-  const text = path.endsWith(".csv")
-    ? "time,power_kw\n" +
-      Array.from(
-        { length: 60 },
-        (_, n) =>
-          `2026-11-29T${String(Math.floor(n / 6)).padStart(2, "0")}:${String((n % 6) * 10).padStart(2, "0")}:00,${(0.3 + (n % 9) * 0.21).toFixed(2)}`,
-      ).join("\n")
-    : path.endsWith(".md")
-      ? "# November report\n\n| Week | kWh |\n|---|---:|\n| 45 | 101.2 |\n| 46 | 98.4 |\n| 47 | 104.9 |\n| 48 | 95.0 |\n\nThe mean fell by 3 % after the night setback.\n"
-      : "import pandas as pd\n\ndf = pd.read_csv('data/meter-2026-11.csv', parse_dates=['time'])\nprint(df.resample('D', on='time').sum())\n";
-  return {
-    path,
-    size: WS[path]?.[0] ?? text.length,
-    offset: 0,
-    length: text.length,
-    content: path.endsWith(".png") ? null : text,
-    binary: path.endsWith(".png"),
-    content_type: path.endsWith(".png") ? "image/png" : "text/plain",
-    truncated: path.endsWith(".csv"),
-    next_offset: path.endsWith(".csv") ? text.length : null,
-  };
-}
-
-// ------------------------------------------------------ pipeline, rules
-
-const RULE_NAMES = [
-  "Report at 07:00",
-  "High peak alert",
-  "Night tariff note",
-  "Weekend summary",
-];
-
-export const RULES: RuleSummary[] = RULE_IDS.map((id, n) => ({
-  id,
-  position: n,
-  state: (["active", "active", "shadow", "draft"] as const)[n] ?? "off",
-  current_version: 3 - (n % 2),
-  latest_version: 3,
-  updated_at: ago((n + 1) * 20 * HOUR),
-  spec: {
-    name: RULE_NAMES[n],
-    match:
-      n === 1
-        ? "{{ states('sensor.meter_power') | float > 3.5 }}"
-        : "{{ trigger.source == 'schedule' }}",
-    action: {
-      type: "text",
-      text: "The use was {{ states('sensor.meter_energy_today') }} kWh.",
-    },
-  },
-}));
-
-export function ruleDetail(id: string): RuleDetail | undefined {
-  const r = RULES.find((x) => x.id === id);
-  if (!r) return undefined;
-  return {
-    id,
-    state: r.state,
-    current_version: r.current_version,
-    latest_version: r.latest_version,
-    deleted: false,
-    spec: r.spec,
-    versions: [1, 2, 3].map((v) => ({
-      version: v,
-      created_at: ago((4 - v) * 3 * DAY),
-      matched: 40 * v,
-      answered: 36 * v,
-      declined: 3 * v,
-      cache_hits: 0,
-      errors: v === 2 ? 1 : 0,
-      cost_usd: 0,
-      last_used_at: ago(v * HOUR),
-      last_error: v === 2 ? "Template error: float of 'unavailable'" : null,
-      backtest: {
-        runs: v,
-        cost_usd: 0.002 * v,
-        agreement_rate: 0.8 + v * 0.05,
-      },
-      trial: {
-        runs: 10,
-        agreed: 9,
-        disagreed: 1,
-        errors: 0,
-        budget: 20,
-        agreement_rate: 0.9,
-        cost_usd: 0.011,
-      },
-    })),
-  };
-}
-
-export function pipelineOf(id: string): Pipeline {
-  const has = id === ENERGY || id === ASSIST;
-  return {
-    agent_id: id,
-    version: has ? 6 : 0,
-    reason: has
-      ? "Turn on the rule 'High peak alert' after 20 agreeing trials."
-      : null,
-    author: has ? "agent" : null,
-    created_at: has ? ago(26 * HOUR) : null,
-    config: {
-      handlers: has
-        ? RULES.map((r) => ({
-            type: "rule",
-            rule_id: r.id,
-            version: r.current_version,
-            state: r.state,
-          }))
-        : [],
-      settings: {
-        decision_model: { provider: "openrouter", model: "vendor/model-mini" },
-      },
-    },
-    handlers: has
-      ? RULES.map((r, n) => ({
-          id: r.id,
-          type: "rule",
-          name: RULE_NAMES[n] ?? null,
-          version: r.current_version,
-          state: r.state,
-          model: null,
-        }))
-      : [],
-    triggers: [],
-  };
-}
-
-export function pipelineStats(): { handlers: HandlerStats[] } {
-  return {
-    handlers: RULES.map((r, n) => ({
-      handler_id: r.id,
-      version: r.current_version,
-      matched: 120 - n * 25,
-      answered: 110 - n * 25,
-      declined: 6,
-      cache_hits: 0,
-      errors: n === 1 ? 2 : 0,
-      cost_usd: 0,
-      last_used_at: ago((n + 1) * HOUR),
-      last_error: n === 1 ? "Template error: float of 'unavailable'" : null,
-      last_decline: "The meter was unavailable.",
-    })),
-  };
-}
-
-export const PIPELINE_VERSIONS: PipelineVersionSummary[] = [
-  6, 5, 4, 3, 2, 1,
-].map((v) => ({
-  version: v,
-  reason:
-    [
-      "",
-      "Create the pipeline with the rule 'Report at 07:00'.",
-      `Add the rule ${RULE_IDS[1] ?? ""} in shadow mode.`,
-      "Move the weekend summary after the night tariff note.",
-      "Roll back to version 3: the failure rate rose by 25 %.",
-      "Change the decision model to vendor/model-mini.",
-      "Turn on the rule 'High peak alert' after 20 agreeing trials.",
-    ][v] ?? "",
-  author: v === 4 ? "app" : "agent",
-  created_at: ago((7 - v) * 2 * DAY + 2 * HOUR),
-  handlers: Math.min(4, v),
-}));
-
-export const ROLLBACKS: PipelineRollback[] = [
-  {
-    id: 1,
-    agent_id: ENERGY,
-    watched_version: 4,
-    first_version: 4,
-    target_version: 3,
-    new_version: 5,
-    outcome: "rolled_back",
-    reason: "The failure rate rose from 2 % to 27 %.",
-    metrics: {
-      before: {
-        invocations: 48,
-        failure_rate: 0.02,
-        fallback_rate: 0.04,
-        mean_cost_usd: 0.0021,
-      },
-      after: {
-        invocations: 33,
-        failure_rate: 0.27,
-        fallback_rate: 0.12,
-        mean_cost_usd: 0.0034,
-      },
-    },
-    created_at: ago(6 * DAY),
-    notified_at: ago(6 * DAY),
-    notified_invocation: null,
-  },
-];
 
 /** One write of an output, at `minutes` ago. */
 function outputWrite(
@@ -817,14 +536,10 @@ const SETTING_DEFAULTS: SettingValues = {
   anthropic_max_output_tokens: 32000,
   compaction_max_output_tokens: 16000,
   decision_models: [],
-  review_prompt:
-    "Review the last day. Improve the rules where the agent answered the same question many times.",
   summary_instructions: "Summarise the conversation in at most 200 words.",
   default_cache_lifetime: null,
   cache_lifetime_overrides: {},
   workspace_quota_mb: 50,
-  tool_result_threshold_chars: 4000,
-  tool_result_retention_days: 30,
   workspace_max_entries: 10000,
   sandbox_limits: {
     cpu_seconds: 30,
@@ -836,8 +551,6 @@ const SETTING_DEFAULTS: SettingValues = {
     runs_per_turn: 10,
   },
   sandbox_min_free_disk_mb: 500,
-  rule_backtest_cases: 200,
-  rule_backtest_seconds: 120,
   repo_git_warning_mb: 8192,
   commit_reminder_hours: 6,
   refusal_fallback_model: {
@@ -871,7 +584,6 @@ const SETTING_DEFAULTS: SettingValues = {
     trace_days: 30,
     shadow_write_days: 30,
   },
-  pipeline_retention: { turn_days: 30, turns_per_agent: 500 },
   trace_limits: {
     retention_days: 7,
     spans_per_request: 5000,
@@ -973,7 +685,7 @@ export const SETTINGS: SettingsResponse = {
       "openai:gpt-6-luna": { tier: "light", note: "Fast and cheap" },
     },
     sandbox_memory_guard: { min_available_mb: 512, pressure_percent: null },
-    "pipeline.decision_models": [
+    "code.decision_models": [
       { provider: "openrouter", model: "vendor/model-mini" },
     ],
   },

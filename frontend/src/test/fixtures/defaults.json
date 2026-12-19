@@ -1,7 +1,7 @@
 {
   "definition": {
     "name": "New agent",
-    "kind": "pipeline",
+    "kind": "machine",
     "mode": "live",
     "instructions": "Describe what the agent is for.",
     "operator_instructions": null,
@@ -12,7 +12,6 @@
         "reasoning_effort": null
       },
       "summary": null,
-      "cache_lifetime": null,
       "refusal_fallback": null,
       "jobs": {
         "chat_compaction": null,
@@ -96,9 +95,7 @@
       "enabled": false
     },
     "budget": {
-      "daily_usd": null,
-      "max_tool_calls": 10000,
-      "max_tokens": 200000
+      "daily_usd": null
     },
     "concurrency": {
       "mode": "queued",
@@ -111,11 +108,6 @@
       "mode": "last_result",
       "value": null
     },
-    "scheduling": {
-      "min_interval_seconds": 60,
-      "max_schedules": 20,
-      "debounce_seconds": 5.0
-    },
     "summary": {
       "instructions": null
     },
@@ -126,14 +118,6 @@
     "workspace": {
       "quota_mb": null,
       "eviction": "lru"
-    },
-    "tool_results": {
-      "summaries": true,
-      "threshold_chars": null,
-      "retention_days": null,
-      "collapse": true,
-      "keep_full": 1,
-      "collapse_unverified_providers": false
     },
     "sandbox": {
       "cpu_seconds": null,
@@ -157,7 +141,13 @@
       "max_per_hour": 12
     },
     "machine": {
-      "notify_critical": false
+      "egress": [],
+      "notify_critical": false,
+      "limits": {
+        "memory_mib": null,
+        "cpus": null,
+        "disk_gib": null
+      }
     }
   },
   "prompts": {

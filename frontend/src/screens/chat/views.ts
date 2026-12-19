@@ -17,8 +17,7 @@ export type ChatView =
   | "skills";
 
 /** An action that a slash command runs. */
-export type ChatAction =
-  "shadow" | "live" | "disable" | "enable" | "compact" | "review";
+export type ChatAction = "shadow" | "live" | "disable" | "enable";
 
 export interface SlashCommand {
   /** The name after the slash. */
@@ -26,7 +25,7 @@ export interface SlashCommand {
   /** One short phrase. */
   help: string;
   /** The heading above the command in the list. */
-  group?: "Look" | "Configure" | "Mode" | "Context";
+  group?: "Look" | "Configure" | "Mode";
   /** A `ChatView`, or a view of the chat of a harness (TASK-210.22). */
   view?: string;
   action?: ChatAction;
@@ -109,19 +108,6 @@ export const COMMANDS: SlashCommand[] = [
     help: "Turn the agent on",
     group: "Mode",
     action: "enable",
-  },
-  {
-    name: "compact",
-    help: "Compact the history now",
-    group: "Context",
-    action: "compact",
-  },
-  {
-    name: "review",
-    help: "Run a review now",
-    group: "Context",
-    action: "review",
-    harness: true,
   },
 ];
 

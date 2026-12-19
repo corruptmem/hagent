@@ -1,12 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { Suspense, createElement } from "react";
 import { chatViewOf } from "../harnesses/registry";
-import { Loading } from "../components/ui";
+import { EmptyState, Loading } from "../components/ui";
 import { hasFeature, useAgentHarness } from "../harnesses/descriptors";
 import { agentQuery } from "../api/queries";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { useMediaQuery } from "../components/ui";
-import { Thread } from "./chat/Thread";
 import { Transcript } from "./chat/Transcript";
 import { ChatViewPanel } from "./chat/ChatViews";
 import { useChatAction } from "./chat/useChatAction";
@@ -19,8 +18,10 @@ import {
 
 /**
  * The chat with one agent (docs/api.md, "Chat"). Each agent has one chat.
- * A code agent shows its conversation turns (`Transcript`, TASK-72), a
- * pipeline agent its timeline (`Thread`). The slash commands of the
+ * A code agent shows its conversation turns (`Transcript`, TASK-72). A
+ * harness with a chat view of its own (the machine) shows that view. A
+ * harness with neither shows a notice: the timeline view of the pipeline
+ * agents went with TASK-255.3. The slash commands of the
  * composer (TASK-161) open a view (`view`) or run an action. A view is
  * local to the operator: the chat sends nothing to the agent. A wide
  * window shows the view as a side panel next to the chat, a narrow one as
@@ -143,13 +144,7 @@ export function Chat({
             onCommand={onCommand}
           />
         ) : (
-          <Thread
-            key={agentId}
-            agentId={agentId}
-            disabled={off}
-            agentLoading={agentLoading}
-            onCommand={onCommand}
-          />
+          <EmptyState>The harness of this agent has no chat view.</EmptyState>
         )}
       </div>
       {panel}
