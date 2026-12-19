@@ -12,7 +12,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -69,7 +69,9 @@ class FakeFeed:
     def commit(self, rows: Sequence[tuple[Scanner, dict[str, Any]]]) -> StoredBatch:
         written = []
         for scanner, rec in rows:
-            written.append((self.next_seq, scanner, rec))
+            # As the store: the scanner source in upper case.
+            upper = replace(scanner, source=scanner.source.upper())
+            written.append((self.next_seq, upper, rec))
             self.next_seq += 1
         self.stored.extend(written)
         batch = StoredBatch(time.time(), written)
@@ -133,7 +135,9 @@ class FakeFeed:
 
     async def scanners(self) -> list[dict[str, Any]]:
         self._open()
-        return [{"source": s.source, "area_id": s.area_id} for s in (KITCHEN, HALL)]
+        return [
+            {"source": s.source.upper(), "area_id": s.area_id} for s in (KITCHEN, HALL)
+        ]
 
     async def present(self) -> dict[str, list[dict[str, Any]]]:
         self._open()
@@ -141,6 +145,10 @@ class FakeFeed:
             "devices": [{"address": PHONE, "identity": IDENTITY, "last_seen": 1.0}],
             "identities": [],
         }
+
+    async def last_seq(self) -> int:
+        self._open()
+        return self.next_seq - 1
 
 
 class RaisingFeed:
@@ -173,6 +181,10 @@ class RaisingFeed:
     async def present(self) -> dict[str, list[dict[str, Any]]]:
         self._reach("present")
         return {}
+
+    async def last_seq(self) -> int:
+        self._reach("last_seq")
+        return 0
 
 
 @dataclass
@@ -366,7 +378,7 @@ async def test_the_stream_sends_new_records_that_pass_the_filters(
                 ("1", PHONE),
                 ("4", WATCH),
             ]
-            assert got[0]["data"]["scanner"] == KITCHEN.source
+            assert got[0]["data"]["scanner"] == KITCHEN.source.upper()
             assert got[0]["data"]["rssi"] == -60
 
 
@@ -732,7 +744,7 @@ def test_record_query_reads_lists_and_resume() -> None:
         "41",
     )
     assert filters.addresses == frozenset({PHONE, WATCH})
-    assert filters.scanners == frozenset({"scanner-hall"})
+    assert filters.scanners == frozenset({"SCANNER-HALL"})
     assert filters.identities is None
     assert filters.min_interval == 2.5
     assert resume.after == 41
@@ -828,7 +840,7 @@ async def test_the_stream_of_a_real_store(tmp_path: Path) -> None:
                 got = await sse.next()
                 assert time.monotonic() - started < 2.0
                 assert got["data"]["address"] == WATCH
-                assert got["data"]["scanner"] == HALL.source
+                assert got["data"]["scanner"] == HALL.source.upper()
                 resumed = await opened(
                     client, f"/radio/stream?since={old - 1}", env, agent, count=2
                 )
@@ -857,3 +869,192 @@ def store_record(address: str, t: float) -> dict[str, Any]:
         "connectable": True,
         "identity": None,
     }
+
+
+# ------------------------------------------------- review fixes (round 1)
+
+
+async def test_a_busy_stream_checks_the_scope_again(tmp_path: Path) -> None:
+    """B-1: the scope check runs by time, also while records flow. The
+    records come faster than the heartbeat, so the wait never times out."""
+    feed = FakeFeed()
+    limits = StreamLimits(heartbeat=0.2)
+    async with stream_env(tmp_path, feed, limits) as env:
+        agent = await env.agent(radio=True)
+        async with channel(env, agent) as client:
+            sse = await opened(client, "/radio/stream", env, agent)
+            done = asyncio.Event()
+
+            async def write() -> None:
+                i = 0
+                while not done.is_set():
+                    feed.commit([(KITCHEN, record(PHONE, -60, float(i)))])
+                    i += 1
+                    await asyncio.sleep(0.02)
+
+            writer = asyncio.create_task(write())
+            try:
+                assert (await sse.next())["event"] == "record"
+                # No recheck call: only the timed check finds the change.
+                await env.set_radio(agent, radio=False)
+                changed = time.monotonic()
+                async with asyncio.timeout(10):
+                    event = await sse.next()
+                    while event["event"] == "record":
+                        event = await sse.next()
+                elapsed = time.monotonic() - changed
+            finally:
+                done.set()
+                await writer
+            assert event["event"] == "error"
+            assert event["data"]["error"]["code"] == "scope_denied"
+            # One check interval (0.2 s) after the change; a wide margin for
+            # a loaded host.
+            assert elapsed < 5.0
+
+
+async def test_a_scope_change_during_the_connect_ends_the_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B-1: the definition changes while the connect writes its audit row.
+    ``recheck`` runs then, before the stream registers."""
+    feed = FakeFeed()
+    async with stream_env(tmp_path, feed) as env:
+        agent = await env.agent(radio=True)
+        original = AuditLog.begin
+
+        async def begin(self: AuditLog, *args: Any, **kwargs: Any) -> Any:
+            await env.set_radio(agent, radio=False)
+            env.streams.recheck(agent.id)
+            return await original(self, *args, **kwargs)
+
+        monkeypatch.setattr(AuditLog, "begin", begin)
+        async with channel(env, agent) as client:
+            response = await client.get("/radio/stream")
+            assert response.status == 403
+            body = await response.json()
+            assert body["error"]["code"] == "scope_denied"
+        assert env.streams.open_count(agent.id) == 0
+        assert feed.batch_listeners == []
+
+
+async def test_a_lower_case_scanner_filter_on_the_real_store(tmp_path: Path) -> None:
+    """B-2: the store keeps the scanner source in upper case; the filter
+    takes any case."""
+    store = RadioStore(RadioConfig(flush_seconds=0.05), tmp_path / "radio.sqlite")
+    await store.open()
+    try:
+        async with stream_env(tmp_path, store) as env:
+            agent = await env.agent(radio=True)
+            async with channel(env, agent) as client:
+                sse = await opened(
+                    client, "/radio/stream?scanner=scanner-hall", env, agent
+                )
+                store.add(
+                    RadioBatch(
+                        "bluetooth",
+                        [
+                            (KITCHEN, store_record(PHONE, time.time())),
+                            (HALL, store_record(WATCH, time.time())),
+                        ],
+                    )
+                )
+                got = await sse.next()
+                assert got["event"] == "record"
+                assert got["data"]["scanner"] == "SCANNER-HALL"
+                assert got["data"]["address"] == WATCH
+    finally:
+        await store.stop()
+
+
+async def test_first_and_reason_filter_only_their_kinds(tmp_path: Path) -> None:
+    """I-1: as the triggers, ``reason`` filters the gone kinds only and
+    ``first`` filters ``device_new`` only."""
+    feed = FakeFeed()
+    async with stream_env(tmp_path, feed) as env:
+        agent = await env.agent(radio=True)
+        async with channel(env, agent) as client:
+            by_reason = await opened(
+                client,
+                "/radio/events?kind=device_new,device_gone&reason=silent",
+                env,
+                agent,
+            )
+            assert (await by_reason.next())["event"] == "present"
+            feed.emit(
+                [
+                    RadioEvent("device_new", 1.0, address=PHONE, first=False),
+                    RadioEvent("device_gone", 2.0, address=PHONE, reason="restart"),
+                    RadioEvent("device_gone", 3.0, address=PHONE, reason="silent"),
+                ]
+            )
+            assert [e["data"]["at"] for e in await by_reason.take(2)] == [1.0, 3.0]
+            by_first = await opened(
+                client,
+                "/radio/events?kind=device_new,device_gone&first=true",
+                env,
+                agent,
+                count=2,
+            )
+            assert (await by_first.next())["event"] == "present"
+            feed.emit(
+                [
+                    RadioEvent("device_new", 4.0, address=PHONE, first=False),
+                    RadioEvent("device_gone", 5.0, address=PHONE, reason="restart"),
+                    RadioEvent("device_new", 6.0, address=WATCH, first=True),
+                ]
+            )
+            assert [e["data"]["at"] for e in await by_first.take(2)] == [5.0, 6.0]
+
+
+async def test_a_refusal_during_a_resume_sends_no_more_records(
+    tmp_path: Path,
+) -> None:
+    """I-3: the scope goes while the resume reads a page: the stream sends
+    nothing of that page, and no ``live``."""
+    feed = FakeFeed()
+    fill(feed, 30)
+    limits = StreamLimits(page=10)
+    async with stream_env(tmp_path, feed, limits) as env:
+        agent = await env.agent(radio=True)
+        feed.on_read = lambda: env.streams.end_agent(agent.id, "scope_denied", "off")
+        async with channel(env, agent) as client:
+            response = await client.get("/radio/stream?after=0")
+            assert response.status == 200
+            sse = Sse(response)
+            end = await sse.next()
+            assert end["event"] == "error", end
+            assert end["data"]["error"]["code"] == "scope_denied"
+            assert (await sse.next())["event"] == "eof"
+        assert len(feed.reads) == 1
+
+
+@pytest.mark.parametrize("stored", [5, 0])
+async def test_a_resume_seq_above_the_store_says_missed(
+    tmp_path: Path, stored: int
+) -> None:
+    """M-2: a resume seq that the store never gave (a new store file, or an
+    empty store) gives ``missed`` and starts at the live point."""
+    feed = FakeFeed()
+    if stored:
+        fill(feed, stored)
+    async with stream_env(tmp_path, feed) as env:
+        agent = await env.agent(radio=True)
+        async with channel(env, agent) as client:
+            sse = await opened(
+                client, "/radio/stream", env, agent, headers={"Last-Event-ID": "50"}
+            )
+            assert await sse.take(2) == [
+                {
+                    "event": "missed",
+                    "data": {
+                        "after": 50,
+                        "oldest_seq": 1 if stored else None,
+                        "last_seq": stored,
+                    },
+                },
+                {"event": "live", "data": {"seq": stored}},
+            ]
+            fill(feed, 1)
+            got = await sse.next()
+            assert (got["event"], got["id"]) == ("record", str(stored + 1))

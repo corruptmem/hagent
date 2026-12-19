@@ -1815,6 +1815,17 @@ class RadioStore:
             raise RuntimeError(msg)
         return writer.presence.snapshot()
 
+    async def last_seq(self) -> int:
+        """The highest seq that the writer gave, 0 for an empty store. No
+        query: the next seq of the writer, less one. A stream resume
+        (TASK-254.4) uses it to find a resume seq that the store never
+        gave."""
+        writer = self._writer
+        if writer is None or self._readers is None:
+            msg = "the radio store is not open"
+            raise RuntimeError(msg)
+        return writer.next_seq - 1
+
     # --------------------------------------------------------- writer thread
 
     def _take(

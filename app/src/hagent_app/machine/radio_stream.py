@@ -20,16 +20,22 @@ seq) or ``since`` (a time). The stream subscribes first, so the live
 records go into its buffer. Then it reads the store from the resume point
 in pages, up to the point where the buffer starts. It reads again what the
 buffer dropped in that time. Then it sends the buffer, without the seqs that
-it already read. So a resume has no hole and no repeat. The store keeps no
-derived events, so the event stream has no resume: it sends the present
-devices and identities (``present``) first.
+it already read. So a resume by seq has no hole and no repeat. A resume by
+``since`` starts at the last mark of the store at or before that time, so it
+can repeat records of up to a few seconds: the client drops them by seq. A
+resume seq above the top seq of the store (a new store file) gives
+``missed`` and starts at the live point. The store keeps no derived events,
+so the event stream has no resume: it sends the present devices and
+identities (``present``) first.
 
 Scope: the group ``radio`` of the current definition of the agent of the
 socket (``tools.radio``), as for the other ``/radio`` paths. The check runs
-at the connect, at each change of the definition (``recheck``) and at each
-heartbeat. A refusal before the first byte is a JSON error of section 4.
-After the first byte, the stream sends ``event: error`` with the same shape
-and closes.
+at the connect, again after the stream registers (so a ``recheck`` during
+the connect sees it), at each change of the definition (``recheck``), and
+at most one heartbeat interval after the last check, also while data flows.
+A refusal before the first byte is a JSON error of section 4. After the
+first byte, the stream sends ``event: error`` with the same shape and
+closes.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -58,8 +65,9 @@ _LOG = logging.getLogger(__name__)
 # Runaway limits (design-machine section 6).
 # The open radio streams of one agent, both paths together.
 MAX_STREAMS = 4
-# A comment line after this many seconds without data. Each heartbeat also
-# checks the scope again.
+# A comment line after this many seconds without data. The scope check runs
+# again at most this many seconds after the last check, also while data
+# flows.
 HEARTBEAT_SECONDS = 15.0
 # The records (or events) that one stream holds for a slow reader.
 STREAM_BUFFER = 5000
@@ -82,6 +90,7 @@ MAX_PAIRS = 20_000
 
 EVENT_KINDS = frozenset({"device_new", "device_gone", "identity_seen", "identity_gone"})
 EVENT_REASONS = frozenset({"silent", "cap", "restart"})
+_GONE_KINDS = frozenset({"device_gone", "identity_gone"})
 
 type Kind = Literal["records", "events"]
 
@@ -111,6 +120,10 @@ class RadioFeed(Protocol):
 
     async def present(self) -> dict[str, list[dict[str, Any]]]:
         """The present devices and identities."""
+        ...
+
+    async def last_seq(self) -> int:
+        """The highest seq that the store gave, 0 for an empty store."""
         ...
 
 
@@ -171,6 +184,12 @@ def _values(items: Iterable[tuple[str, str]], key: str) -> frozenset[str] | None
     return frozenset(out)
 
 
+def _upper(values: frozenset[str] | None) -> frozenset[str] | None:
+    """The values in upper case: the store keeps addresses and scanner
+    sources in upper case, so the case of a filter does not matter."""
+    return None if values is None else frozenset(v.upper() for v in values)
+
+
 @dataclass(frozen=True, slots=True)
 class RecordFilter:
     """The filters of a record stream. ``None`` passes each value."""
@@ -185,7 +204,10 @@ class RecordFilter:
         """True if the record passes each filter but the minimum interval."""
         if self.addresses is not None and view.get("address") not in self.addresses:
             return False
-        if self.scanners is not None and view.get("scanner") not in self.scanners:
+        if (
+            self.scanners is not None
+            and str(view.get("scanner") or "").upper() not in self.scanners
+        ):
             return False
         if self.areas is not None and area not in self.areas:
             return False
@@ -217,9 +239,20 @@ class EventFilter:
             return False
         if self.addresses is not None and event.get("address") not in self.addresses:
             return False
-        if self.reasons is not None and event.get("reason") not in self.reasons:
+        kind = event.get("kind")
+        # As ``radio_passes`` of the triggers: ``reason`` filters the gone
+        # kinds only, and ``first`` filters ``device_new`` only.
+        if (
+            self.reasons is not None
+            and kind in _GONE_KINDS
+            and event.get("reason") not in self.reasons
+        ):
             return False
-        return self.first is None or bool(event.get("first")) == self.first
+        return (
+            self.first is None
+            or kind != "device_new"
+            or bool(event.get("first")) == self.first
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,11 +309,9 @@ def record_query(
         since = None
     return (
         RecordFilter(
-            addresses=None
-            if addresses is None
-            else frozenset(a.upper() for a in addresses),
+            addresses=_upper(addresses),
             identities=lists["identity"],
-            scanners=lists["scanner"],
+            scanners=_upper(lists["scanner"]),
             areas=lists["area"],
             min_interval=query.min_interval,
         ),
@@ -297,13 +328,10 @@ def event_query(items: Sequence[tuple[str, str]]) -> EventFilter:
         if unknown:
             msg = f"unknown {key} {', '.join(unknown)}; use {', '.join(sorted(known))}"
             raise StreamRefusal("bad_request", msg)
-    addresses = lists["address"]
     return EventFilter(
         kinds=lists["kind"],
         identities=lists["identity"],
-        addresses=None
-        if addresses is None
-        else frozenset(a.upper() for a in addresses),
+        addresses=_upper(lists["address"]),
         reasons=lists["reason"],
         first=query.first,
     )
@@ -361,6 +389,8 @@ class _Stream:
     closed: bool = False
     task: asyncio.Task[Any] | None = None
     writing: bool = False
+    # The monotonic time of the last scope check.
+    checked: float = field(default_factory=time.monotonic)
 
     def stop(self, code: str | None = None, message: str = "") -> None:
         """End the stream. With a code, the stream sends it as an error
@@ -464,6 +494,37 @@ class RadioStreams:
     async def check(self, agent_id: str) -> tuple[str, str] | None:
         """The scope check of the current definition."""
         return self.permitted(await self._reader.get(agent_id))
+
+    async def _check_registered(self, stream: _Stream) -> tuple[str, str] | None:
+        """The scope check of a stream that is registered. ``recheck`` can
+        end the stream during the read."""
+        try:
+            refusal = await self.check(stream.agent_id)
+        except Exception:
+            _LOG.exception("radio stream scope check of %s failed", stream.agent_id)
+            refusal = ("upstream_error", "the scope check failed")
+        stream.checked = time.monotonic()
+        if refusal is None and stream.closed:
+            # A close with no code: the channel closes.
+            refusal = stream.end or ("radio_unavailable", "the channel closed")
+        return refusal
+
+    async def _check_due(self, stream: _Stream) -> bool:
+        """Check the scope when one heartbeat interval passed since the
+        last check. ``False`` when the stream ended (a refusal stops it)."""
+        if time.monotonic() - stream.checked < self.limits.heartbeat:
+            return not stream.closed
+        try:
+            refusal = await self.check(stream.agent_id)
+        except Exception:
+            # A failed read is not a refusal: the next interval and each
+            # definition change check again.
+            _LOG.exception("radio stream scope check failed")
+            refusal = None
+        stream.checked = time.monotonic()
+        if refusal is not None:
+            stream.stop(*refusal)
+        return not stream.closed
 
     def recheck(self, agent_id: str) -> None:
         """The definition of ``agent_id`` changed: check its open streams
@@ -689,6 +750,14 @@ class RadioStreams:
         stream.task = asyncio.current_task()
         stream.live = resume.after is None and resume.since is None
         self._register(stream)
+        # Check again: a definition change during the connect awaits ran
+        # ``recheck`` before the stream registered, so ``recheck`` did not
+        # see it. From here on, ``recheck`` sees the stream.
+        refusal = await self._check_registered(stream)
+        if refusal is not None:
+            self._unregister(stream)
+            await self._audit_close(row, refusal[0])
+            return error(*refusal)
         self._subscribe(feed)
         failure: str | None = None
         response: web.StreamResponse | None = None
@@ -762,9 +831,10 @@ class RadioStreams:
                 await self._write(stream, response, b"".join(start))
             if not stream.live:
                 await self._catch_up(feed, stream, response, resume)
-                await self._write(
-                    stream, response, frame("live", {"seq": stream.done_seq})
-                )
+                if not stream.closed:
+                    await self._write(
+                        stream, response, frame("live", {"seq": stream.done_seq})
+                    )
             await self._pump(stream, response)
         except ConnectionError, TimeoutError:
             return "closed"
@@ -784,50 +854,67 @@ class RadioStreams:
         resume: Resume,
     ) -> None:
         """Send the stored records from the resume point, then switch the
-        stream to live. One resume of an agent reads at a time."""
+        stream to live. One resume of an agent reads the store at a time;
+        the lock does not cover the writes, so a slow reader does not hold
+        the other resumes of the agent."""
         assert stream.records is not None  # noqa: S101 - a record stream
         lock = self._agents[stream.agent_id].catch_up
-        async with lock:
-            cursor = resume.after
-            since = resume.since
-            first = True
-            while not stream.closed:
-                kwargs: dict[str, Any] = {"limit": self.limits.page}
-                if cursor is None:
-                    kwargs["since"] = since
-                else:
-                    kwargs["after_seq"] = cursor
+        cursor = resume.after
+        since = resume.since
+        first = True
+        while await self._check_due(stream):
+            kwargs: dict[str, Any] = {"limit": self.limits.page}
+            if cursor is None:
+                kwargs["since"] = since
+            else:
+                kwargs["after_seq"] = cursor
+            async with lock:
                 page = await feed.records_after(**kwargs)
-                rows: list[dict[str, Any]] = page.get("records") or []
-                if first:
-                    first = False
-                    missed = self._missed(page, rows, resume)
-                    if missed is not None:
-                        await self._write(stream, response, frame("missed", missed))
-                    if cursor is None:
-                        cursor = (
-                            int(rows[0]["seq"]) - 1 if rows else int(page["last_seq"])
-                        )
-                    stream.done_seq = cursor
-                chunk = self._render(stream, rows)
-                if chunk:
-                    await self._write(stream, response, chunk)
-                cursor = int(page["last_seq"])
-                stream.done_seq = max(stream.done_seq, cursor)
-                reached = len(rows) < self.limits.page or (
-                    stream.first_live is not None and cursor >= stream.first_live - 1
-                )
-                if reached and stream.lost_upto <= cursor:
-                    break
-            stream.live = True
+                top = await feed.last_seq() if first else None
+            if stream.closed:
+                # The scope went (or the channel closed) during the read:
+                # send nothing of this page.
+                break
+            rows: list[dict[str, Any]] = page.get("records") or []
+            if first:
+                first = False
+                missed = self._missed(page, rows, resume, top)
+                if missed is not None:
+                    await self._write(stream, response, frame("missed", missed))
+                if cursor is None:
+                    cursor = int(rows[0]["seq"]) - 1 if rows else int(page["last_seq"])
+                if top is not None and cursor > top:
+                    # A seq the store never gave (a new store file): start at
+                    # the live point, or each live record has a lower seq.
+                    cursor = top
+                    rows = []
+                    page = {"last_seq": top}
+                stream.done_seq = cursor
+            chunk = self._render(stream, rows)
+            if chunk:
+                await self._write(stream, response, chunk)
+            cursor = int(page["last_seq"])
+            stream.done_seq = max(stream.done_seq, cursor)
+            reached = len(rows) < self.limits.page or (
+                stream.first_live is not None and cursor >= stream.first_live - 1
+            )
+            if reached and stream.lost_upto <= cursor:
+                break
+        stream.live = True
 
     @staticmethod
     def _missed(
-        page: Mapping[str, Any], rows: list[dict[str, Any]], resume: Resume
+        page: Mapping[str, Any],
+        rows: list[dict[str, Any]],
+        resume: Resume,
+        top: int | None,
     ) -> dict[str, Any] | None:
         """The ``missed`` event when the resume point is older than the
-        oldest stored record, else ``None``."""
+        oldest stored record, or a seq above the top seq of the store (a
+        new store file), else ``None``."""
         oldest = page.get("oldest_seq")
+        if resume.after is not None and top is not None and resume.after > top:
+            return {"after": resume.after, "oldest_seq": oldest, "last_seq": top}
         if page.get("missed"):
             return {"after": resume.after, "oldest_seq": oldest}
         if (
@@ -879,7 +966,10 @@ class RadioStreams:
         return b"".join(parts)
 
     async def _pump(self, stream: _Stream, response: web.StreamResponse) -> None:
-        while not stream.closed:
+        """Send what waits. The scope check runs by time, also while data
+        flows (``_check_due``); a heartbeat goes out after one interval
+        without data."""
+        while await self._check_due(stream):
             chunk = self._next_chunk(stream)
             if chunk:
                 await self._write(stream, response, chunk)
@@ -891,17 +981,8 @@ class RadioStreams:
                 async with asyncio.timeout(self.limits.heartbeat):
                     await stream.wake.wait()
             except TimeoutError:
-                try:
-                    refusal = await self.check(stream.agent_id)
-                except Exception:
-                    # A failed read is not a refusal: the next heartbeat
-                    # and each definition change check again.
-                    _LOG.exception("radio stream scope check failed")
-                    refusal = None
-                if refusal is not None:
-                    stream.stop(*refusal)
-                    return
-                await self._write(stream, response, HEARTBEAT)
+                if await self._check_due(stream):
+                    await self._write(stream, response, HEARTBEAT)
 
     async def stop(self) -> None:
         """End every stream and the subscription (the app stops)."""
