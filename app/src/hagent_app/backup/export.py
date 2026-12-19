@@ -106,7 +106,7 @@ PAUSE_MARGIN_SECONDS = 60.0
 _SPOOL_BYTES = 8 * 1024 * 1024
 
 # The entries of the data folder that the export leaves out, with the
-# reason. The first five are also in ``backup_exclude`` of
+# reason. The first six are also in ``backup_exclude`` of
 # ``hagent/config.yaml`` (a test keeps them the same).
 LEFT_OUT: Mapping[str, str] = {
     "workspaces": "derived data files of the agents; a file to keep goes "
@@ -115,6 +115,8 @@ LEFT_OUT: Mapping[str, str] = {
     "envs": "the Python environments of the code agents; the app builds "
     "them again from the approved environment files",
     "uv-cache": "the download cache of uv",
+    "radio": "the radio store (TASK-254.2): a cache of the radio tap; the "
+    "tap collects the data again",
     TOKEN_FILE: "the instance token of the hot backup",
     SNAPSHOT_DIR: "the snapshots of a hot backup; the export makes its own "
     "database copies",

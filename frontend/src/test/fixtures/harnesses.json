@@ -127,6 +127,7 @@
         "tools.ha.admin",
         "inputs.entities",
         "inputs.devices",
+        "tools.radio",
         "guardrails.max_output_changes",
         "skills",
         "peers.accept_from",

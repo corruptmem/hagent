@@ -81,7 +81,7 @@ from hagent_app.repos.trigger_rewrite import (
     event_id,
     old_names,
 )
-from hagent_app.tools.store_tools import (
+from hagent_app.scheduler.specs import (
     AwareTime,
     Debounce,
     Delivery,

@@ -83,7 +83,8 @@
       "workspace": false,
       "sandbox": false,
       "skill": false,
-      "peer": false
+      "peer": false,
+      "radio": false
     },
     "knowledge": [],
     "retrieval": {

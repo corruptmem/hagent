@@ -46,7 +46,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
@@ -74,16 +74,21 @@ from hagent_app.scheduler.config import SchedulerConfig
 from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
 from hagent_app.scheduler.jobstore import WriteBehindJobStore, load_rows
 from hagent_app.scheduler.redact import redact
+from hagent_app.scheduler.specs import (
+    DENIED_EVENT_TYPES,
+    MAX_TIMER_DELAY,
+    RADIO_EVENT_TYPE,
+    SPEC_CHECKS,
+    check_radio_trigger,
+    event_type_of,
+    radio_debounce_floor,
+    radio_max_wait,
+    radio_passes,
+    time_kind,
+)
 from hagent_app.storage import transaction
 from hagent_app.tools.base import ToolContext, ToolEnv
 from hagent_app.tools.scope import ScopeDeniedError
-from hagent_app.tools.store_tools import (
-    DENIED_EVENT_TYPES,
-    MAX_TIMER_DELAY,
-    SPEC_CHECKS,
-    event_type_of,
-    time_kind,
-)
 from hagent_app.tools.stores import (
     Guard,
     ItemStore,
@@ -153,7 +158,15 @@ def _utc_now() -> datetime:
 # receiver (and the trigger card of the chat) sees the time or the event
 # without another request.
 _TIME_FIELDS = ("cron", "every_seconds")
-_EVENT_FIELDS = ("entity_ids", "event_type")
+_EVENT_FIELDS = (
+    "entity_ids",
+    "event_type",
+    "radio_events",
+    "identity",
+    "address",
+    "first",
+    "reasons",
+)
 
 
 def spec_block(
@@ -324,12 +337,39 @@ class _Sub:
     declared_id: str | None = None
     pending: list[Classified[Payload]] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
+    # The loop time of the first pending event of a radio trigger: its
+    # quiet-period debounce waits at most ``radio_max_wait`` from it.
+    first_at: float | None = None
     # A conversation delivery waits for the minimum interval (TASK-160):
     # the buffer is held, and ``extra`` counts the changes that it dropped.
     held: bool = False
     extra: int = 0
     # The reason why HA refused the event type, when a record has it.
     refused: str | None = None
+
+
+class RadioEvents(Protocol):
+    """The derived events of the radio store (``RadioStore``, TASK-254.3)."""
+
+    def subscribe_events(
+        self, listener: Callable[[Sequence[Any]], None]
+    ) -> Callable[[], None]:
+        """Call ``listener`` on the loop with the events of each write."""
+        ...
+
+
+def radio_event(event: Any) -> dict[str, Any]:
+    """The event form of one ``RadioEvent`` for the index and the
+    delivery: ``event_type`` ``RADIO_EVENT_TYPE`` and the event fields as
+    ``data``."""
+    data = dict(event.as_dict())
+    at = data.get("at")
+    fired = (
+        datetime.fromtimestamp(at, UTC).isoformat()
+        if isinstance(at, int | float)
+        else None
+    )
+    return {"event_type": RADIO_EVENT_TYPE, "data": data, "time_fired": fired}
 
 
 class _CallObserver:
@@ -504,6 +544,10 @@ class SchedulerComponent:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._loops: list[asyncio.Task[None]] = []
         self._unsubscribe: Callable[[], None] | None = None
+        # The derived events of the radio store (TASK-254.3). ``app.py``
+        # sets it. The radio triggers need no HA subscription.
+        self.radio: RadioEvents | None = None
+        self._radio_off: Callable[[], None] | None = None
         # The waiting schedule runs of each agent (``_hold``): at most one
         # for each item, and one release task for each agent. ``sleep``
         # waits for a free slot; a test replaces it.
@@ -568,9 +612,14 @@ class SchedulerComponent:
         ]
         if self._events is not None:
             self._unsubscribe = self._events.subscribe(self._on_change)
+        if self.radio is not None:
+            self._radio_off = self.radio.subscribe_events(self._on_radio)
 
     async def stop(self) -> None:
         """Stop the jobs and the subscriptions."""
+        if self._radio_off is not None:
+            self._radio_off()
+            self._radio_off = None
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
@@ -1429,9 +1478,12 @@ class SchedulerComponent:
     # -------------------------------------------------- event triggers
 
     def _debounce(self, agent_id: str, spec: Mapping[str, Any]) -> float:
-        """The debounce of an event trigger: the definition value is a floor."""
+        """The debounce of an event trigger: the definition value is a floor.
+        A radio trigger on all devices has a higher floor
+        (``radio_debounce_floor``)."""
         agent = self._agents.get(agent_id)
         floor = 0.0 if agent is None else agent.effective.scheduling.debounce_seconds
+        floor = max(floor, radio_debounce_floor(spec))
         return max(float(spec.get("debounce_seconds") or 0.0), floor)
 
     def _index(self, item: store.Item) -> None:
@@ -1478,7 +1530,7 @@ class SchedulerComponent:
         ha = self._ctx.ha
         async with self._ha_lock:
             wanted = {sub.event_type for sub in self._subs.values()}
-            wanted -= DENIED_EVENT_TYPES
+            wanted -= DENIED_EVENT_TYPES | {RADIO_EVENT_TYPE}
             for event_type in list(self._ha_subs):
                 if event_type not in wanted:
                     await ha.unsubscribe(self._ha_subs.pop(event_type))
@@ -1578,8 +1630,30 @@ class SchedulerComponent:
         before = self._clock() - timedelta(days=self._config.retention_days)
         await self._db.run(lambda c: store.prune(c, before))
 
+    def _on_radio(self, events: Sequence[Any]) -> None:
+        """The listener of the radio events. It runs on the loop after each
+        write of the store, so it only routes the events to the radio
+        triggers. Their debounce gives one delivery for a burst. A radio
+        event has no HA context: its origin is ``external``."""
+        if self.tracker is None:
+            return
+        if not any(s.event_type == RADIO_EVENT_TYPE for s in self._subs.values()):
+            return
+        received = _iso(self._clock())
+        released: list[Classified[Payload]] = [
+            Classified((radio_event(e), received), "", "external", None) for e in events
+        ]
+        self.handle_classified(released)
+
     def _matching(self, event: Mapping[str, Any]) -> list[_Sub]:
         event_type = event.get("event_type")
+        if event_type == RADIO_EVENT_TYPE:
+            data = event.get("data") or {}
+            return [
+                s
+                for s in self._subs.values()
+                if s.event_type == RADIO_EVENT_TYPE and radio_passes(s.spec, data)
+            ]
         if event_type == "state_changed":
             entity_id = (event.get("data") or {}).get("entity_id")
             ids = self._by_entity.get(str(entity_id), set())
@@ -1610,15 +1684,34 @@ class SchedulerComponent:
                 self._trim(sub)
                 if sub.timer is None:
                     delay = self._debounce(sub.agent_id, sub.spec)
+                    sub.first_at = loop.time()
                     sub.timer = loop.call_later(delay, self._flush, sub.item_id)
+                elif sub.event_type == RADIO_EVENT_TYPE and not sub.held:
+                    self._quiet(sub, loop)
         if ignored:
             self._spawn(self._db.run(lambda c: store.insert_events(c, ignored)))
+
+    def _quiet(self, sub: _Sub, loop: asyncio.AbstractEventLoop) -> None:
+        """Move the timer of a radio trigger: it fires after a quiet period
+        of one debounce, and at most ``radio_max_wait`` after its first
+        pending event. So a burst gives one delivery, and a steady stream
+        gives one delivery for each maximum wait."""
+        assert sub.timer is not None  # noqa: S101 - the caller checks it
+        delay = self._debounce(sub.agent_id, sub.spec)
+        now = loop.time()
+        first = now if sub.first_at is None else sub.first_at
+        due = min(now + delay, first + radio_max_wait(delay))
+        if due <= sub.timer.when():
+            return
+        sub.timer.cancel()
+        sub.timer = loop.call_at(due, self._flush, sub.item_id)
 
     def _flush(self, item_id: str) -> None:
         sub = self._subs.get(item_id)
         if sub is None:
             return
         changes, sub.pending, sub.timer = sub.pending, [], None
+        sub.first_at = None
         extra, sub.extra, sub.held = sub.extra, 0, False
         if changes:
             self._spawn(self._deliver(sub, changes, extra))
@@ -1657,7 +1750,13 @@ class SchedulerComponent:
 
     def _recheck(self, agent: Agent, sub: _Sub) -> str | None:
         """Check the event trigger against the current scope. Return a
-        denial."""
+        denial. A radio trigger needs no HA registry."""
+        if sub.event_type == RADIO_EVENT_TYPE:
+            try:
+                check_radio_trigger(ToolContext(agent), sub.spec)
+            except ScopeDeniedError as err:
+                return err.code
+            return None
         env = self._tool_env()
         if env is None:
             return "registry_unavailable"

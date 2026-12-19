@@ -57,7 +57,9 @@ backup_post: /opt/venv/bin/python -m hagent_app.backup post
 # them out too. The Python environments of the code agents (/data/envs) and
 # the uv download cache (/data/uv-cache) held about 9 GB on one
 # installation. The app builds them again from the approved environment
-# files in the database, so the backup leaves them out (TASK-178). The
+# files in the database, so the backup leaves them out (TASK-178). The radio
+# store (/data/radio, TASK-254.2) can hold several GB of Bluetooth records.
+# The tap collects them again, so the backup leaves them out too. The
 # database files and their WAL files stay in the backup: a backup of a
 # stopped app needs them.
 backup_exclude:
@@ -70,6 +72,8 @@ backup_exclude:
   - "*/envs/*"
   - "*/uv-cache"
   - "*/uv-cache/*"
+  - "*/radio"
+  - "*/radio/*"
   - "*/machine-templates-git"
   - "*/machine-templates-git/*"
 options:
@@ -99,5 +103,11 @@ schema:
     max_records: int(10,20000)?
     budget_ms: float(2,100)?
     max_pairs: int(0,)?
+    raw_window_minutes: float(1,)?
+    long_window_days: float(0.1,3650)?
+    disk_cap_mb: int(10,)?
+    memory_cap_mb: int(8,4096)?
+    gone_after_seconds: float(10,86400)?
+    flush_seconds: float(0.1,60)?
   states:
     report_refresh_seconds: float(0,)?

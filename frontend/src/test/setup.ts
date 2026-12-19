@@ -8,6 +8,10 @@ import { resetPulse } from "../pulse";
 
 installLayout();
 
+// xterm.js needs a real browser: the tests use a fake terminal.
+vi.mock("@xterm/xterm", () => import("./fakeXterm"));
+vi.mock("@xterm/addon-fit", () => import("./fakeXterm"));
+
 // findBy and waitFor give up after this time. The default (1 s) is too short
 // while parallel test runs share the CPU. A passing check returns at once.
 configure({ asyncUtilTimeout: 10_000 });

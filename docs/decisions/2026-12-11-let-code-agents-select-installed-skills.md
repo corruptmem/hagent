@@ -57,3 +57,5 @@ Tradeoffs:
   section 15.
 - The code: `app/src/hagent_app/skills/github.py` and
   `app/src/hagent_app/skills/workspace.py`.
+
+- 2026-12-18: replaced by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`).

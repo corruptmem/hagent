@@ -131,6 +131,7 @@ from test_code_shadow import (
 from test_tool_executor import (
     CASES,
     DECIDE_ACTION,
+    GROUP_SCOPE_TOOLS,
     NOT_SCOPE_CODES,
     Case,
     _agent_for,
@@ -799,6 +800,9 @@ def test_each_conversation_tool_has_an_out_of_scope_case() -> None:
     # (test_pin_tools.test_an_agent_cannot_touch_pins_of_another_agent).
     # The providers component checks the model of llm.ask (TASK-157,
     # test_code_llm.py); llm.list_models reads the catalogue only.
+    # TASK-254.3: the whole scope of a radio tool is its group, so
+    # "tool_off" is its scope denial. Each one has a tool_off case.
+    radio = {t for t in GROUP_SCOPE_TOOLS if t in CODE_TOOL_NAMES}
     assert CODE_TOOL_NAMES - covered == {
         "llm.ask",
         "llm.list_models",
@@ -808,7 +812,16 @@ def test_each_conversation_tool_has_an_out_of_scope_case() -> None:
         "self.pin",
         "self.unpin",
         "self.list_pins",
+        *radio,
     }
+    assert radio == {
+        "radio.list_scanners",
+        "radio.list_devices",
+        "radio.get_device",
+        "radio.get_history",
+        "radio.list_present",
+    }
+    assert {c.tool for c in CONVERSATION_CASES if c.code == "tool_off"} >= radio
 
 
 async def test_a_turn_has_no_request_call(rig: Rig) -> None:

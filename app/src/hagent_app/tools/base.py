@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         OutputAccess,
         PeerAccess,
         PinAccess,
+        RadioAccess,
         ShadowRecorder,
     )
     from hagent_app.workspace.files import AgentWorkspace
@@ -182,6 +183,8 @@ class ToolEnv:
     outputs: OutputAccess | None = None
     shadow: ShadowRecorder | None = None
     shadow_overlay: OverlaySource | None = None
+    # The reads of the radio store (TASK-254.3): only the radio tools use it.
+    radio: RadioAccess | None = None
 
 
 @dataclass(frozen=True, slots=True)

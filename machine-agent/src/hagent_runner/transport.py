@@ -21,6 +21,12 @@ The results have the shapes of the code harness tools:
 | ``self.pin`` | ``POST /messages`` with ``pin``, or ``POST /messages/<id>/pin`` |
 | ``self.unpin`` | ``DELETE /pins/<id>`` |
 | ``self.list_pins`` | ``GET /pins`` |
+| ``radio.list_scanners`` | ``GET /radio/scanners`` |
+| ``radio.list_devices`` | ``GET /radio/devices`` with the filters as the query |
+| ``radio.get_device`` | ``GET /radio/devices/<address>`` |
+| ``radio.get_history`` | ``GET /radio/history`` with the arguments as the query |
+| ``radio.list_present`` | ``GET /radio/present`` |
+| ``hagent.radio_stream`` | ``GET /radio/stream``, ``GET /radio/events`` (SSE) |
 
 Each other tool fails with ``no_machine_equivalent`` (``NO_EQUIVALENT``):
 the knowledge stores, the LLM tools, the peer tools and the admin tools.
@@ -52,6 +58,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
+from hagent_runner import radio
 from hagent_runner.channel import ChannelError, Http
 
 _LOG = logging.getLogger(__name__)
@@ -299,6 +306,8 @@ class Transport:
         self.ha_socket = ha_socket
         self.own = own if own is not None else OwnContexts()
         self.invocation_id: str | None = None
+        # The socket of the radio streams; ``None`` is the channel socket.
+        self.stream_socket: str | None = None
         self.recorded: list[dict[str, Any]] = []
         self._seq = 0
         self._lock = threading.Lock()
@@ -312,6 +321,11 @@ class Transport:
             "self.pin": self._pin,
             "self.unpin": self._unpin,
             "self.list_pins": self._list_pins,
+            "radio.list_scanners": self._radio_scanners,
+            "radio.list_devices": self._radio_devices,
+            "radio.get_device": self._radio_device,
+            "radio.get_history": self._radio_history,
+            "radio.list_present": self._radio_present,
         }
 
     # ------------------------------------------------------------ module
@@ -320,6 +334,7 @@ class Transport:
         """Put the module ``_hagent_channel`` into ``sys.modules``."""
         module = types.ModuleType(CHANNEL_MODULE)
         module.call = self.call  # type: ignore[attr-defined]
+        module.stream = self.stream  # type: ignore[attr-defined]
         sys.modules[CHANNEL_MODULE] = module
         return module
 
@@ -350,6 +365,60 @@ class Transport:
         except Exception as err:
             _LOG.exception("the tool %s failed in the runner", tool)
             return _fail("call_failed", f"the runner failed: {err}")
+
+    # ------------------------------------------------------------ radio
+
+    def stream(
+        self, path: str, filters: dict[str, Any], after: int | None = None
+    ) -> Iterator[dict[str, Any]]:
+        """A live radio stream of the client library (``hagent.radio_stream``,
+        design-machine 5.13): ``/radio/stream`` or ``/radio/events``. It
+        works only while the invocation that opened it runs, as ``call``.
+        The checks run at the call; the stream checks the invocation again
+        at each item and ends with ``no_invocation`` when it changed. Raise
+        ``ToolError``."""
+        invocation = self.invocation_id
+        if invocation is None:
+            msg = "no invocation runs: a stream must come from the entry function"
+            raise ToolError("no_invocation", msg)
+        if path not in {radio.RECORDS, radio.EVENTS}:
+            raise ToolError("invalid_arguments", f"no radio stream at {path}")
+        return self._stream(path, filters, after, invocation)
+
+    def _stream(
+        self, path: str, filters: dict[str, Any], after: int | None, invocation: str
+    ) -> Iterator[dict[str, Any]]:
+        source = radio.stream(path, filters, after=after, socket=self.stream_socket)
+        try:
+            for item in source:
+                if self.invocation_id != invocation:
+                    msg = "the invocation of the stream ended: open a new one"
+                    raise ToolError("no_invocation", msg)
+                yield item
+        except ChannelError as err:
+            raise ToolError(err.code, err.message) from None
+        finally:
+            close = getattr(source, "close", None)
+            if close is not None:
+                close()
+
+    def _radio_scanners(self, _args: dict[str, Any]) -> Any:
+        return self.http.request("GET", "/radio/scanners")
+
+    def _radio_devices(self, args: dict[str, Any]) -> Any:
+        return self.http.request("GET", "/radio/devices", None, radio_query(args))
+
+    def _radio_device(self, args: dict[str, Any]) -> Any:
+        # The route answers an unknown address with found: false, as the
+        # tool does; not_found is an error (the agent does not exist).
+        address = str(args.get("address", ""))
+        return self.http.request("GET", f"/radio/devices/{quote(address, safe='')}")
+
+    def _radio_history(self, args: dict[str, Any]) -> Any:
+        return self.http.request("GET", "/radio/history", None, radio_query(args))
+
+    def _radio_present(self, _args: dict[str, Any]) -> Any:
+        return self.http.request("GET", "/radio/present")
 
     # ------------------------------------------------------------ HA
 
@@ -659,6 +728,22 @@ class Transport:
 
     def _list_pins(self, _args: dict[str, Any]) -> Any:
         return {"pins": self._pins()}
+
+
+def radio_query(args: Mapping[str, Any]) -> dict[str, str]:
+    """The query of a radio route: each given argument as text. A time
+    goes as ISO 8601 text and a flag as ``true`` or ``false``."""
+    query: dict[str, str] = {}
+    for key, value in args.items():
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            query[key] = "true" if value else "false"
+        elif isinstance(value, datetime):
+            query[key] = value.isoformat()
+        else:
+            query[key] = str(value)
+    return query
 
 
 def recorded_value(entry: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:

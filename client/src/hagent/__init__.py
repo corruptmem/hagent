@@ -18,6 +18,8 @@ while an invocation runs (``no_invocation``). The app has no approvals
 (TASK-159): the scope of the agent decides each call. The functions are
 synchronous.
 
+``hagent.radio_stream`` reads the live radio streams of a machine (TASK-254.4).
+
 ``hagent.self`` holds the pin tools (TASK-158): ``hagent.self.pin`` posts a
 chat message for the operator and pins it.
 
@@ -28,7 +30,18 @@ gets the typed value. Without it, it gets the plain JSON object, and
 ``parse_invocation`` gives the typed value.
 """
 
-from hagent import files, ha, knowledge, llm, operator, output, peer, self
+from hagent import (
+    files,
+    ha,
+    knowledge,
+    llm,
+    operator,
+    output,
+    peer,
+    radio,
+    radio_stream,
+    self,
+)
 from hagent._call import ToolError
 from hagent.types import (
     CallInvocation,
@@ -66,5 +79,7 @@ __all__ = [
     "output",
     "parse_invocation",
     "peer",
+    "radio",
+    "radio_stream",
     "self",
 ]

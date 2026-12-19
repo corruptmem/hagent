@@ -612,6 +612,7 @@ of its own error shape that best fits it.
 | `peer_*` | A peer check refused an A2A call. The codes of design section 7.7. The A2A error format carries the code (section 5.5). | 403 | n/a | n/a | n/a | n/a |
 | `egress_denied` | The egress proxy refused a request (section 10). It is the text of the answer of the proxy, not a channel error. | 403, and 429 for a limit | n/a | n/a | n/a | n/a |
 | `ha_unavailable` | The HA connection is down. | 503 | n/a | n/a | 503 | `home_assistant_error` |
+| `radio_unavailable` | The radio store does not run: a broken store file at the start, or the app stops (section 5.12). | 503 | n/a | n/a | n/a | n/a |
 | `upstream_error` | The provider or HA failed. | 502 | `api_error` | `api_error` | 500 | `home_assistant_error` |
 | `machine_busy` | The agent endpoint did not answer. Inbound only: A2A and port calls (section 7). | 503 | n/a | n/a | n/a | n/a |
 | `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request (sections 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
@@ -669,6 +670,7 @@ which check applies. "Budget" says whether the call pays.
 | `/versions/...`, `/backup` | hagent | the agent's own machine | no (disk cap) |
 | `/requests/...` | hagent | the agent's own harness requests | no |
 | `/otel/v1/traces` | native (OTLP/HTTP) | the agent's own traces | no (size and rate limits) |
+| `/radio/...` | hagent | the `radio` tool group of the definition | no (result limit) |
 
 The paths `/ui/events`, `/ui/thread` and `/ui/pins` of the first spec go
 with TASK-210.16. They answer `not_supported` after it.
@@ -1754,6 +1756,7 @@ definition view. `app/tests/test_machine_fields.py` proves each read.
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
+| `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
 
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
 agent. For the other harnesses it holds the fallback instructions. A
@@ -2336,6 +2339,243 @@ group of its hour (section 13). It adds nothing to the cost of a turn.
 An agent of its own makes the same choice: it sends the header, or its
 turns show no cost.
 
+### 5.12 Radio: `/radio/...` (TASK-254.3)
+
+The radio store (design section 6, TASK-254.2) keeps what each HA
+Bluetooth scanner hears. A **scanner** is an HA Bluetooth adapter or
+proxy. A **device** is one address that a scanner hears. RSSI is the
+received signal strength in dBm. The `/radio` paths read the store:
+
+| Path | Tool | Answer |
+|---|---|---|
+| `GET /radio/scanners` | `radio.list_scanners` | `{"scanners": [...]}`: source, kind, name, device_id, area_id, connectable, first_seen, last_seen |
+| `GET /radio/devices` | `radio.list_devices` | `{"devices": [...]}`. Query: `since`, `identity`, `resolved`, `manufacturer`, `scanner`, `area`, `limit` (1 to 500, default 100) |
+| `GET /radio/devices/<address>` | `radio.get_device` | the device in full: times, identity, name, manufacturer_ids, payload, and each scanner with its last RSSI. An unknown address gives `{"found": false, "address": ...}`. `not_found` means that the agent of the socket does not exist. |
+| `GET /radio/history` | `radio.get_history` | `{"rows": [...], "gaps": [...], "bucket_minutes": n}`, and `next_since` when it is cut. Query: `since`, `until` (default now; a later time counts as now), `device`, `scanner` (one or both), `resolution` (`minute` or `raw`), `bucket_minutes` (1 to 1440), `limit` (at most 500 minute rows or 800 raw rows; the default is the most) |
+| `GET /radio/present` | `radio.list_present` | `{"devices": [...], "identities": [...]}`: the devices and identities that are present now |
+
+Rules:
+
+- **Scope.** The scope is the group `radio` of the definition
+  (`tools.radio`, off by default). It has no narrower form: the operator
+  decided on 2026-12-18 that the radio data has no privacy limit. Each path
+  runs the tool of the same name through the tool executor with the origin
+  `machine`. The executor refuses a call of an agent without the group with
+  `tool_off`, before the tool reads the store. The channel answers
+  `scope_denied` (403). The agent is the agent of the socket, with its
+  current definition. Each call gets an audit row, as each HA read of the
+  channel does.
+- **Times.** A query time is ISO 8601 text or seconds since the epoch. A
+  time without a zone is UTC. A time in an answer is seconds since the
+  epoch (UTC), as the store keeps it.
+- **Result limit.** An answer holds at most 100,000 characters of JSON. A
+  longer answer loses items from the end of its longest list and gets
+  `truncated: true`. A device list or a history that `limit` cut also gets
+  `truncated: true`. The history row limits come from this budget, so a
+  history inside its limit is not cut by the budget.
+- **Pages.** A cut history leaves out each row of its last time and gives
+  `next_since`, that time. Read the rest with `since` set to `next_since`
+  and the same `bucket_minutes`. A bucket starts at a multiple of its
+  size, so the first bucket can start before `since`. One bucket of a
+  scanner read can hold more rows than `limit`: phones and watches change
+  their random address about each 15 minutes, so one scanner can hear
+  more than 500 addresses in an hour. Then the cut gives no `next_since`
+  and gives a `message`. Read one pair (`device` and `scanner`) instead.
+- **Raw reads.** `resolution=raw` covers at most 60 minutes: the raw table
+  has no device index, so a raw read scans the whole time range. A longer
+  range is `bad_request`. Use the minute rows for it.
+- **Minute buckets.** Without `bucket_minutes`, the tool counts the pairs
+  (scanner and device) of the read: one for a pair, the scanners that ever
+  heard a device, or the devices that a scanner heard from `since` up to
+  `until`. The store counts the devices of a scanner with one query that
+  stops after `limit` + 1. Then the tool picks the smallest bucket that
+  gives all the rows of these pairs inside `limit`. When no bucket does,
+  it picks the smallest bucket that covers the range in one or two
+  buckets. The answer gives the bucket that it used.
+- **Trail.** The store writes the minute rows and the device times once a
+  minute. So the device filters `since`, `scanner` and `area`, and the
+  minute rows, trail the live data by up to 60 s. `GET
+  /radio/devices/<address>` adds the raw records of the last 3 minutes to
+  the RSSI of each scanner.
+- **Gaps.** `gaps` lists the times inside the range when the store did not
+  run or lost records, each with its reason.
+- **Errors.** A bad query, an unknown query key or a repeated query key is
+  `bad_request`. A store that does not run is `radio_unavailable` (503).
+- **Addresses.** The store writes each address and each scanner source
+  in upper case, and its reads compare in upper case. The tools and the
+  trigger filter change an address and a scanner to upper case.
+
+The runner gives a repository the same reads through the client library:
+`hagent.radio.list_scanners`, `list_devices`, `get_device`, `get_history`
+and `list_present` (section 20).
+
+**Triggers.** A machine agent declares its radio triggers in `agent.toml`
+(`radio_events`, section 20.3). The runner gets the events from
+`GET /radio/events` (section 5.13, TASK-254.4). The self tools and the
+`manage` tools that can make an app trigger belong to the retired
+harnesses (TASK-255).
+
+The app scheduler keeps the radio part of the trigger index
+(`scheduler/specs.py`): the spec fields, the debounce and the scope check.
+The rule is the same for the app index and for the runner:
+
+- The kinds are `device_new`, `device_gone`, `identity_seen` and
+  `identity_gone` (design section 12). The filters are `identity`,
+  `address`, `first` (new addresses only) and `reasons` (`silent`, `cap`
+  or `restart`).
+- The debounce is a quiet period: each new event moves the timer to one
+  debounce after it. A steady stream still gets a delivery after 10
+  debounce periods from the first pending event, and after at least 60 s.
+  A trigger never fires once for each advert.
+- A `device_new` or `device_gone` trigger without `identity` or `address`
+  has a debounce floor of 60 s.
+- While the link to HA is down, the store holds its gone sweep. When the
+  link comes back, each present device gets one `gone_after_seconds` from
+  that time before it can go. So an HA restart gives no `device_gone` or
+  `identity_gone` events. The store also holds the sweep from its start
+  until the first link-up or the first records. So an app restart with a
+  slow reconnect gives no gone events for the devices that the store kept
+  present. A restart of the store gives gone events with the reason
+  `restart` for the devices that went before the start.
+
+### 5.13 Live radio streams: `/radio/stream` and `/radio/events` (TASK-254.4)
+
+A machine agent reads the new radio records as they arrive, so that it can
+track RSSI and estimate distance itself. Both paths are server-sent events
+(SSE): one HTTP response that sends text events until the client or the
+channel ends it. A **seq** is the number that the radio store gives each
+raw record when it writes it. The seq order is the write order. The
+source is `app/src/hagent_app/machine/radio_stream.py`.
+
+| Path | Events |
+|---|---|
+| `GET /radio/stream` | `record` (with `id: <seq>`), `dropped`, `missed`, `live`, `error` |
+| `GET /radio/events` | `present` (first), `radio`, `dropped`, `error` |
+
+**Records.** A `record` event holds one raw record in the shape of the
+store read `records_after`: `seq`, `scanner` (the source), `address`,
+`rssi`, `time` (the advert time), the payload fields (`tx_power`, `name`,
+`manufacturer_data`, `service_data`, `service_uuids`, `raw`) and `identity`
+(`{id, name}` or `null`). The stream sends the records in seq order. The
+store writes once a second and gives each write to the stream at once, so
+a record leaves the channel about 1 s after it reaches the app.
+
+**Filters of `/radio/stream`.** Each list filter takes repeated keys or a
+comma list, at most 100 values. A record passes when it matches one value
+of each filter that the query sets.
+
+| Key | Meaning |
+|---|---|
+| `address` | Device addresses. Case does not matter. |
+| `identity` | Resolved identity IDs (the IRK identity of the record). |
+| `scanner` | Scanner sources. Case does not matter: the store keeps them in upper case. |
+| `area` | HA area IDs of the scanner. |
+| `min_interval` | Seconds, 0 to 3600. The stream sends a record of a scanner and device pair only when its advert time is at least this much after the last record of the pair that it sent. |
+| `after`, `since` | The resume point (below). |
+
+**Filters of `/radio/events`.** `kind` (`device_new`, `device_gone`,
+`identity_seen`, `identity_gone`), `identity`, `address`, `first` (`true`
+or `false`: a `device_new` of a new or a known address) and `reason`
+(`silent`, `cap`, `restart`). As in the radio triggers (section 5.12),
+`first` filters only the `device_new` events, and `reason` filters only
+the `device_gone` and `identity_gone` events. The other kinds pass these
+two filters. A `radio` event holds one derived event of
+the store: `kind`, `at`, `address`, `identity_id`, `identity_name`,
+`first`, `reason` and `last_seen`.
+
+**Buffer.** Each stream has a bounded buffer for a slow reader (section 6).
+The buffers of one agent also share one bound. When a buffer is full, the
+stream drops its oldest record and sends `dropped` with `count` before
+the next record. Over the bound of the agent, the stream of the agent that
+holds the most drops its oldest, so one slow stream cannot starve the
+others (for example the trigger feed of the runner). App memory does not
+grow with a slow reader.
+
+**Order.** The stream follows the seq order (the write order), not the
+advert time. The tap can deliver the records of one scanner late, so
+`time` is not always rising.
+
+**Resume of `/radio/stream`.** A client resumes with the header
+`Last-Event-ID` (the last seq that it got), the query `after` (a seq) or
+`since` (an ISO 8601 time or seconds since the epoch). Give at most one of
+`after` and `since`. `Last-Event-ID` wins over both: a client that connects
+again sends the same query and the last seq. The stream:
+
+1. subscribes to the new writes first, into its buffer;
+2. reads the stored records after the resume point in pages of 1000, and
+   sends them;
+3. reads again from the store each record that the buffer dropped in that
+   time;
+4. sends `live` with the last seq that it read, then the buffer without
+   the seqs that it already sent.
+
+So a resume by seq (`Last-Event-ID` or `after`) has no hole and no repeat.
+A resume by `since` has no hole, but it can repeat records: the stream
+maps `since` to the last write mark of the store at or before it (a mark
+each 5 s), so the first records can be up to 5 s older than `since`. A
+client that resumes by time drops the records that it already has by
+`seq`. It must not drop them by `time`, because `time` is the advert time
+and does not follow the seq order.
+
+A resume point older than the oldest stored record (the raw window, 12
+hours by default) gives `missed` with `oldest_seq`, and the stream starts
+at the oldest record. A resume seq above the highest seq of the store (for
+example after a new store file starts the seqs at 1 again) gives `missed`
+with `after`, `oldest_seq` and `last_seq` (the highest seq of the store,
+0 for an empty store). The stream then starts at the live point.
+
+A resume over a long range reads many records on the two reader threads of
+the store, also with a narrow filter, because the raw table has no device
+index. One resume of an agent reads the store at a time. The lock covers
+the store reads only, so a slow reader does not hold the other resumes of
+the agent.
+
+**No resume of `/radio/events`.** The store keeps no derived events. So the
+event stream starts with `present`: the present devices and identities of
+the store (`devices`: address, identity, last_seen; `identities`: id, name,
+devices, last_seen). A client that connects again compares it with what it
+knew.
+
+**Scope.** Both paths need the group `radio` of the current definition
+(`tools.radio`), as the other `/radio` paths. The check runs:
+
+- at the connect. A refusal is `scope_denied` (403) in the JSON shape of
+  section 4.1, before the stream reads the store;
+- again after the stream registers, before its first byte. A saved change
+  of the definition during the connect then cannot let the stream open
+  with the old scope;
+- at each saved change of the definition (the converge of the machine);
+- at most one heartbeat interval (15 s) after the last check, also while
+  records flow and during a resume. A refusal during a resume read sends
+  nothing more of that read.
+
+After the first byte, a refusal goes into the stream as `event: error`
+with the shape of section 4.1, and the stream ends (section 4.2, "Errors
+in a stream"). A stream with no group gets no record. Each connect gets an
+audit row with the origin `machine` (`channel:/radio/stream` or
+`channel:/radio/events`): `denied` for a refusal, else a row that ends
+with the stream.
+
+**Other errors.** A bad query or an unknown key is `bad_request`. A store
+that does not run is `radio_unavailable` (503). More than the open streams
+of section 6 is `rate_limited`. At the close of the channel, its streams
+end at once.
+
+**Runner and client library.** `hagent_runner.radio.RadioStream` reads
+either path with the standard library. It connects again after a failure
+or after 45 s with no data, with a wait that doubles from 1 s to 60 s. A
+record stream sends `Last-Event-ID` with its last seq at each connect. A
+refusal raises, unless the reader keeps on: then it waits 60 s. The client
+library has `hagent.radio_stream.records(...)` and
+`hagent.radio_stream.events(...)`, written by hand. They work under the
+runner, while an invocation runs, and raise `ToolError` with the code of a
+refusal. The invocation check runs at the call. A stream that outlives its
+invocation (for example code that keeps it in a global) raises `ToolError`
+with `no_invocation` at its next item. A cut connection (the app restarts)
+is a failed connection: the reader connects again. The radio trigger feed
+of the runner (section 20.3) also starts again after an unexpected error,
+with a wait that doubles from 1 s to 60 s.
+
 ## 6. Limits
 
 The budget is the guardrail. The limits below only stop a runaway, so
@@ -2490,6 +2730,11 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
 | Attached skills in `/hagent` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
+| Radio streams (section 5.13) | 4 open for each agent, `/radio/stream` and `/radio/events` together | channel server | `rate_limited` |
+| Radio stream buffer (section 5.13) | 5000 records or events for each stream, 10,000 for all streams of one agent | channel server | the oldest go first; the stream sends `dropped` with the count |
+| Radio stream heartbeat (section 5.13) | a comment line after 15 s with no data; the scope check runs at most 15 s after the last check, also while data flows | channel server | none |
+| Radio stream write (section 5.13) | 60 s for one write to a reader that does not read | channel server | the stream closes |
+| Radio stream resume (section 5.13) | one resume of an agent reads the store at a time, 1000 records a read; the lock covers the reads, not the writes to the reader | channel server | a second resume waits for the read in progress |
 
 Root in the machine cannot change a limit (spike, section 5). The
 settings view shows the limits. A hit of a limit goes into the record of
@@ -5247,7 +5492,8 @@ machine, also of the agent.
   The limits of the machine limit the rest. The journal goes with the machine.
 - **The command** is `journalctl`, with fixed arguments. Only the level, the
   number of days, the place and the name of a service change, and the allowlist
-  checks each. No shell runs. The app never uses `record-output` of Incus: it
+  checks each. No shell runs for the log. (The terminal panel of section 18.17
+  is a separate check.) The app never uses `record-output` of Incus: it
   would write the output to the disk of the host with no limit.
 - **Root in the machine can replace `journalctl`.** So the answer is text that
   nobody checked. The limits are 500 lines, 1 MiB, 4,000 characters for a line,
@@ -5782,6 +6028,47 @@ Rules:
   record of each call stays. So the reset is not a real risk. A count in the
   database would add a write for each call, also for refused calls.
 
+### 18.17 Terminal panel (TASK-258)
+
+The `/terminal` panel (aliases `/shell` and `/console`) gives the operator a
+shell in the running machine of the agent. A **PTY** is a pseudo-terminal: a
+device that makes a program act as if a person types at a real terminal.
+
+- **Decision: the operator gets a root login shell.** The shell is
+  `/usr/bin/bash --login`, as root, in `/root`. A login shell loads
+  `/opt/hagent/env` (section 3.5). The operator owns the machine and can already
+  revert it, stop it and read its files. A shell adds no new access to the
+  host: root in the machine is the unprivileged root of the container.
+- **The allowlist.** The new check `check_terminal` takes this one command
+  only. `check_exec` stays as it was: it still takes only `journalctl`. The
+  app sends no command of its own to the shell. Only the operator types.
+- **Incus.** The app starts an interactive exec with a PTY of the size of the
+  panel. Incus gives an interactive command one data stream and one control
+  stream. A resize of the panel goes to the control stream as
+  `window-resize`.
+- **The route.** `GET /api/agents/<id>/machine/terminal` is a WebSocket of
+  the management API. The channel of the agent has no such route, and a test
+  checks that no other module of the harness opens a terminal.
+- **Origin.** A browser always sends an `Origin` header with a WebSocket. The
+  route refuses a request without it, and an origin that is not the host of
+  the request. The route makes this check itself, because the Origin guard
+  skips some requests. So a page of another site cannot open
+  a shell (cross-site WebSocket hijacking).
+- **The end of a shell.** When the panel closes, the app sends `SIGHUP` to
+  the shell. After 2 seconds it sends `SIGKILL`. So no shell stays after its
+  panel. When the shell ends, the panel tells so and offers a new shell.
+- **Limits.** 2 open terminals for each agent and 8 for all agents. An input
+  message has at most 64 KiB, so the panel sends a long paste in parts of
+  32 KiB. The machine must run: the route does not start
+  a machine that is off.
+- **Records.** The audit log records each terminal (tool `terminal`) with its
+  start, its end and its status. No log of the app keeps a byte of the
+  terminal.
+- **Phone.** A phone keyboard has no Esc, Tab, Ctrl or arrow keys. On a touch
+  screen, a row of keys under the terminal gives them.
+- **The emulator.** The panel uses xterm.js (`@xterm/xterm`) with its fit
+  add-on (`@xterm/addon-fit`).
+
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 
 A person can create a machine agent from a template repository. A template
@@ -6023,6 +6310,7 @@ So the child runs the triggers of `agent.toml` itself:
 | event, `entities` | `subscribe_events` for `state_changed` on `/ha/api/websocket`. The channel filters each event by the read scope (section 5.2). |
 | event, `event_type` | `subscribe_events` for that type. |
 | `deliver = "conversation"` | Does not run. The child logs a note. |
+| `radio_events` | `GET /radio/events` (section 5.13), with `kind` set to the kinds of the radio triggers. The child filters each event with the rule of section 5.12 (`identity`, `address`, `first`, `reasons`) and debounces it on a quiet period (TASK-254.4, below). |
 | old `[[schedules]]`, `[[subscriptions]]` | Read as time and event triggers with the same IDs, as the parser of the app does. A subscription with the ID of a schedule gets the ID `<id>_event` (then `<id>_event_2`, and so on), as `repos.trigger_rewrite.event_id` gives it. `[wake]` delivers to the conversation and does not run. |
 
 - The data of each invocation has the form of the app scheduler
@@ -6039,6 +6327,33 @@ So the child runs the triggers of `agent.toml` itself:
   arrives, with no timer. For a debounce of 0, set `debounce_seconds = 0`
   in the configuration (section 20.7) and give the trigger no larger
   value.
+- **Radio triggers** (TASK-254.4). The child checks a `radio_events`
+  trigger with the rules of the app spec (`scheduler/specs.py`): 1 to 4
+  different kinds; `first` with `["device_new"]` only; `reasons` with a
+  gone kind only; no `include_own_writes`. The debounce is the spec value,
+  at least `debounce_seconds` of the configuration, and at least 60 s for
+  a `device_new` or `device_gone` trigger with no `identity` or `address`.
+  It is a quiet period: each event moves the timer to one debounce after
+  it, and a steady stream delivers after `max(10 × debounce, 60 s)` from
+  the first pending event. So a burst gives one delivery. The delivery has
+  the form of the app: `subscription.event_type` is `hagent.radio`, and
+  each item of `events` holds the event in `data`.
+- A radio trigger keeps the newest 10 pending events and counts the
+  others, as the app does: `count` is the number of all the events of the
+  delivery. Each trigger has one timer. When the timer fires before the due
+  time (the due time moved), it waits again for the rest.
+- One stream of the child feeds all its radio triggers. It connects again
+  after a failure (section 5.13), also after a cut connection. An
+  unexpected error starts the feed again after a wait that doubles from
+  1 s to 60 s, until the child stops. The event stream has no resume, so
+  the events of an outage are lost; `present` at each connect gives no
+  fire.
+- Without `tools.radio`, the channel refuses the stream. The child then
+  drops the pending radio events, waits 60 s and tries again: no trigger
+  fires. When the operator turns the group off, the channel ends the
+  stream at once (section 5.13), and the child drops the pending events.
+  A delivery runs under the lock of the triggers, so a drop cannot meet a
+  delivery in progress, and a timer from before a drop delivers nothing.
 - **Own writes.** The child calls services on the HA WebSocket. The answer
   holds the context of the call, which the state changes of the call also
   carry. A state change with the context of a call of this repository is
@@ -6133,6 +6448,7 @@ policy.
 | `self.pin` | `POST /messages` with `pin`, or `POST /messages/<id>/pin`; then `GET /pins` | `{"pin_id", "message_id", "title"}`. `pin_id` is the ID of the pin from `GET /pins`, `title` has the mark of the repository. |
 | `self.unpin` | `GET /pins`, then `DELETE /pins/<id>` | `{"pin_id", "unpinned": true}`. A pin without the mark of the repository gives `not_found`. |
 | `self.list_pins` | `GET /pins` | `{"pins": [...]}`: only the pins with the mark of the repository. |
+| `radio.list_scanners`, `radio.list_devices`, `radio.get_device`, `radio.get_history`, `radio.list_present` | `GET /radio/...` (section 5.12) | The answer of the path. Each argument goes into the query as text: a time as ISO 8601, a flag as `true` or `false`. TASK-254.3. |
 | `operator.ask`, `operator.request_call` | none | `tool_removed`, as in the app. |
 | each other call | none | `no_machine_equivalent` |
 

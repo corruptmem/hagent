@@ -5,14 +5,12 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-12 03:49'
+updated_date: '2026-12-18 22:24'
 labels:
   - machine
   - security
 dependencies:
   - TASK-210.3
-references:
-  - TASK-165
 documentation:
   - >-
     docs/decisions/2026-12-08-add-a-sandbox-harness-with-a-minimal-outer-shell.md

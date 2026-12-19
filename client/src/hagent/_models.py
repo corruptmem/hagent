@@ -176,6 +176,44 @@ class PeerSend(_Args):
     text: str
 
 
+class RadioGetDevice(_Args):
+    """The arguments of ``radio.get_device``."""
+
+    address: str
+
+
+class RadioGetHistory(_Args):
+    """The arguments of ``radio.get_history``."""
+
+    since: str
+    until: str | None = None
+    device: str | None = None
+    scanner: str | None = None
+    resolution: str | None = None
+    bucket_minutes: int | None = None
+    limit: int | None = None
+
+
+class RadioListDevices(_Args):
+    """The arguments of ``radio.list_devices``."""
+
+    since: str | None = None
+    identity: str | None = None
+    resolved: bool | None = None
+    manufacturer: int | None = None
+    scanner: str | None = None
+    area: str | None = None
+    limit: int | None = None
+
+
+class RadioListPresent(_Args):
+    """The arguments of ``radio.list_present``."""
+
+
+class RadioListScanners(_Args):
+    """The arguments of ``radio.list_scanners``."""
+
+
 class SelfListPins(_Args):
     """The arguments of ``self.list_pins``."""
 

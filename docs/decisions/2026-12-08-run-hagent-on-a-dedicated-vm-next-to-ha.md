@@ -100,3 +100,5 @@ Accepted costs:
 - ADR 2026-12-08 "Add a sandbox harness with a minimal outer shell".
 - `docs/link.md` (the link protocol).
 - Backlog: TASK-209 and its subtasks.
+
+- 2026-12-18: changed by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`): the HA app packaging goes; the VM install is the only target.

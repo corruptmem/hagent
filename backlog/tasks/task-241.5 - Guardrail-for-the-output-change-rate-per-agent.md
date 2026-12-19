@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 19:23'
-updated_date: '2026-12-12 19:52'
+updated_date: '2026-12-18 22:35'
 labels:
   - machine
 dependencies: []
@@ -34,7 +34,7 @@ The outputs store lets each agent change at most 120 output values in 60 s (MAX_
 2. OutputsComponent.set_values reads the bound of the agent in the write transaction. Remove the fixed MAX_CHANGES_PER_WINDOW and the constructor override.
 3. Add the field to the reach limits of the code guard.
 4. Update docs (api.md, design.md, design-machine.md), tool texts, the outputs skill and the generated client library.
-5. UI: types, help text, defaults fixture, Pipeline core summary.
+5. UI: types, help text, defaults fixture.
 6. Tests: store, output.set, rule writes and machine routes with raised and lowered bounds.
 <!-- SECTION:PLAN:END -->
 

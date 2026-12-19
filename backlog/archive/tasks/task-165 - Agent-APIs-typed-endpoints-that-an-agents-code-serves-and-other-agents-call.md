@@ -4,7 +4,7 @@ title: 'Agent APIs: typed endpoints that an agent''s code serves and other agent
 status: To Do
 assignee: []
 created_date: '2026-12-05 23:30'
-updated_date: '2026-12-05 23:30'
+updated_date: '2026-12-18 22:24'
 labels:
   - feature
   - code-agents
@@ -42,3 +42,13 @@ Points to design (ADR first; consult the existing ADRs on peer messages, code-fi
 - [ ] #5 Each call is recorded and visible in Inspect and Report for both agents.
 - [ ] #6 Tests prove an out-of-scope call never reaches HA or a store, and docs/design.md and docs/api.md describe the feature.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-18 22:24
+---
+Archived on 2026-12-18 by TASK-255: hagent runs machine agents only. The operator removed the code harness, the pipeline harness and the knowledge stores.
+---
+<!-- COMMENTS:END -->

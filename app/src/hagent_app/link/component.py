@@ -24,7 +24,7 @@ Terms:
   advert table of each HA Bluetooth scanner and sends new records with
   the command ``radio_records``. The ``hello`` holds the settings (the
   ``radio`` section of the options, off by default). ``radio_sink``
-  receives the records. TASK-254.2 replaces the in-memory sink.
+  receives the records: the radio store (TASK-254.2).
 - **Duration cache** (TASK-153): the duration fields of the snapshot
   (``last_invocation``, ``last_turn``) of each agent, with the loop time
   of the read. A snapshot reads the durations again only when the cache is
@@ -98,7 +98,6 @@ from hagent_app.link.protocol import (
 )
 from hagent_app.link.secret import load_or_create_secret, secret_matches
 from hagent_app.radio import (
-    LatestRadio,
     RadioConfig,
     RadioSink,
     parse_batch,
@@ -257,7 +256,8 @@ class LinkComponent:
         self._ctx: AppContext | None = None
         self._config = LinkConfig()
         # The radio tap (TASK-254.1): its settings and the sink of the
-        # records. ``start`` creates a ``LatestRadio`` when no sink is set.
+        # records. The app sets the radio store (TASK-254.2) as the sink.
+        # With no sink, the link takes the records and drops them.
         self._radio = RadioConfig()
         self.radio_sink: RadioSink | None = None
         self._radio_seen = False
@@ -301,8 +301,6 @@ class LinkComponent:
         """Load the secret, then accept connections."""
         self._config = ctx.config.section("link", LinkConfig)
         self._radio = ctx.config.section("radio", RadioConfig)
-        if self.radio_sink is None:
-            self.radio_sink = LatestRadio(max_pairs=self._radio.max_pairs)
         self._secret = await asyncio.to_thread(
             load_or_create_secret, ctx.config.data_dir
         )
@@ -396,6 +394,8 @@ class LinkComponent:
         try:
             conn.send(await self._hello())
             self._connections.add(conn)
+            if len(self._connections) == 1 and self.radio_sink is not None:
+                self.radio_sink.link_state(True)
             _LOG.info("the integration link connected from %s", request.remote)
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
@@ -403,7 +403,11 @@ class LinkComponent:
                 elif msg.type == WSMsgType.ERROR:
                     break
         finally:
+            was_up = conn in self._connections
             self._connections.discard(conn)
+            if was_up and not self._connections and self.radio_sink is not None:
+                # The radio store marks the time without records (TASK-254.2).
+                self.radio_sink.link_state(False)
             for task in list(conn.tasks):
                 task.cancel()
             conn.close()

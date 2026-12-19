@@ -50,6 +50,7 @@ from hagent_app.harness.kinds import CODE, MACHINE
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
+from hagent_app.radio.store import RadioStore
 from hagent_app.repos.component import ReposComponent
 from hagent_app.storage import Database, transaction
 from hagent_app.storage.modes import secure_data_folder
@@ -497,6 +498,16 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         budgets=spent_budgets,
     )
     http.add_routes(link.routes())
+    # TASK-254.2: the radio store keeps the records of the radio tap. It
+    # starts before the link and stops after it.
+    radio = RadioStore()
+    link.radio_sink = radio
+    # TASK-254.3: the radio tools and the channel routes read it, and the
+    # scheduler runs the radio triggers on its derived events.
+    tools.radio = radio
+    scheduler.radio = radio
+    # TASK-254.4: the live radio streams of the machine channel.
+    machine.radio = radio
     outputs.link_state = link.output_state
     # TASK-186: the low credit balance of OpenRouter goes to HA as a repair
     # issue.
@@ -655,6 +666,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         scheduler,
         inspect_area,
         chat,
+        radio,
         link,
         catalog,
         ui,

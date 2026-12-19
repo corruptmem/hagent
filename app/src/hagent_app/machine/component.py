@@ -82,6 +82,8 @@ from hagent_app.machine.problems import (
     inbox_problem,
     refused_call,
 )
+from hagent_app.machine.radio_routes import RadioChannel
+from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
@@ -98,6 +100,7 @@ from hagent_app.machine.template import TemplateError, TemplateGit
 from hagent_app.machine.template_api import NewAgentApi, NewAgentParts
 from hagent_app.machine.template_files import FileWrite
 from hagent_app.machine.templates import KNOWN_HOSTS, STAGING_DIR, Templates
+from hagent_app.machine.terminal_api import TerminalApi, TerminalParts
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.version_api import VersionApi
@@ -193,6 +196,7 @@ class MachineComponent:
         self.records: StateRecords | None = None
         self.monitor: MachineMonitor | None = None
         self.logs: MachineLogs | None = None
+        self.terminals = TerminalApi(self._terminal_parts)
         # The way of the machines to the web (TASK-210.39).
         self.egress: Egress | None = None
         # The step that runs for a machine now: starting, stopping or
@@ -253,6 +257,10 @@ class MachineComponent:
         self.machines: Machines | None = None
         self.versions: MachineVersions | None = None
         self.channel: ChannelServer | None = None
+        # The radio store that the app binds (TASK-254.4), and the hub of the
+        # live radio streams of the channel.
+        self.radio: RadioFeed | None = None
+        self.radio_streams: RadioStreams | None = None
         # The definition version that each machine agent had at its last
         # converge: a higher one is a definition change (TASK-210.7).
         self._reader: AgentReader | None = None
@@ -390,6 +398,15 @@ class MachineComponent:
             wake=self._wake_reverted,
             start=self._run_machine,
         )
+        self.radio_streams = (
+            RadioStreams(
+                lambda: self.radio,
+                self._reader,
+                lambda: None if self._tools is None else self._tools.audit,
+            )
+            if self._tools is not None
+            else None
+        )
         self.channel = ChannelServer(
             self._facts,
             ChannelServices(
@@ -408,6 +425,12 @@ class MachineComponent:
                 a2a=self.a2a,
                 outputs=self.outputs,
                 repos=self.repos,
+                radio=(
+                    RadioChannel(self._reader, self._executor)
+                    if self._tools is not None
+                    else None
+                ),
+                radio_streams=self.radio_streams,
             ),
             total,
         )
@@ -499,6 +522,8 @@ class MachineComponent:
         if self._harness is not None:
             await self._harness.close()
             self._harness = None
+        if self.radio_streams is not None:
+            await self.radio_streams.stop()
         if self.channel is not None:
             await self.channel.close_all()
         if self.egress is not None:
@@ -514,8 +539,8 @@ class MachineComponent:
     def routes(self) -> list[web.RouteDef]:
         """The management routes of the MCP Apps views (TASK-210.5), of the
         versions (TASK-210.7), of the files (TASK-210.14), of the state and
-        the log (TASK-210.24, TASK-210.25) and of the machine pool
-        (TASK-210.32)."""
+        the log (TASK-210.24, TASK-210.25), of the machine pool
+        (TASK-210.32) and of the terminal (TASK-258)."""
         return [
             *ViewRoutes(
                 self._view_parts,
@@ -524,6 +549,7 @@ class MachineComponent:
             *VersionApi(self._version_parts).routes(),
             *BrowseApi(self._browse_parts).routes(),
             *StatusApi(self._status_parts).routes(),
+            *self.terminals.routes(),
             *RepoApi(self._repo_parts).routes(),
             web.get("/api/machine/pool", self._pool_route),
             # The webhook ports (TASK-210.6): on the main HTTP port, outside
@@ -627,6 +653,12 @@ class MachineComponent:
         if self._reader is None or self.monitor is None or self.logs is None:
             return None
         return StatusParts(self._reader, self, self.monitor, self.logs)
+
+    def _terminal_parts(self) -> TerminalParts | None:
+        if self._reader is None or self._incus is None or self.machines is None:
+            return None
+        audit = None if self._tools is None else self._tools.audit
+        return TerminalParts(self._reader, self._incus, self._running_machine, audit)
 
     def _view_parts(self) -> tuple[AgentReader, SandboxOrigins, Endpoints] | None:
         if self._reader is None or self.origins is None or self.endpoints is None:
@@ -1064,6 +1096,9 @@ class MachineComponent:
         if self.ha is not None:
             # A definition change can change the HA scope at once.
             self.ha.invalidate(agent_id)
+        if self.radio_streams is not None:
+            # And the radio scope: end the streams that it no longer permits.
+            self.radio_streams.recheck(agent_id)
         if self.egress is not None:
             # Before the lock: a step of the machine can hold it for minutes.
             await self.egress.apply(agent_id)

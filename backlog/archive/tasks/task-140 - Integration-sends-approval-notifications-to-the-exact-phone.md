@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-03 01:28'
-updated_date: '2026-12-09 11:15'
+updated_date: '2026-12-18 22:24'
 labels:
   - waiting-operator
 dependencies: []
@@ -47,3 +47,13 @@ Findings:
 - Value: TASK-159 removed the approvals. Only pin notices (TASK-158) use the phone path, and two phones with one name are refused safely (TASK-138).
 Operator decisions needed: shape A or B, the handshake, and whether the task is still worth it for pin notices only.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-18 22:24
+---
+Archived on 2026-12-18 by TASK-255: hagent runs machine agents only. The operator removed the code harness, the pipeline harness and the knowledge stores.
+---
+<!-- COMMENTS:END -->

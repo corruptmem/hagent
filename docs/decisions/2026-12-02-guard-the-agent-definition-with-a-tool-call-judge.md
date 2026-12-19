@@ -325,3 +325,5 @@ The operator answered two questions on 2026-12-02:
   records: `app/src/hagent_app/code/guard_service.py`. The application
   of an accepted change: `app/src/hagent_app/code/guard_apply.py`. The
   accepted snapshot: `app/src/hagent_app/repos/accepted.py`.
+
+- 2026-12-18: replaced by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`).

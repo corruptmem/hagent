@@ -115,3 +115,5 @@ Tradeoffs:
   owner of the brain commits. It keeps the rule that the repository is
   the full agent brain.
 - `docs/design-code-first.md` sections 5.1, 5.3 and 11.3.
+
+- 2026-12-18: replaced by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`).

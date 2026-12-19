@@ -115,3 +115,5 @@ Accepted costs:
   third harness).
 - ADR 2026-12-08 "Run hagent on a dedicated VM next to HA" (deployment).
 - Backlog: TASK-208 and its subtasks.
+
+- 2026-12-18: changed by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`): the machine harness is the only harness.

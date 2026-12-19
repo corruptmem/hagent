@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 00:44'
-updated_date: '2026-12-10 01:49'
+updated_date: '2026-12-18 22:35'
 labels:
   - machine
   - frontend
@@ -32,7 +32,7 @@ On the VM (2026-12-10) the definition view of a machine agent shows many code an
 
 <!-- SECTION:PLAN:BEGIN -->
 1. Merge machine-deploy (TASK-210.12): it holds the /self change that reads models.chat.
-2. Add shown_fields (a whitelist of exact paths or prefixes) to HarnessDescriptor and to GET api/harnesses. Code and pipeline keep null.
+2. Add shown_fields (a whitelist of exact paths or prefixes) to HarnessDescriptor and to GET api/harnesses.
 3. MACHINE: shown_fields = the fields the machine path reads (name, kind, models.chat, inputs, outputs, tools.ha.*, peers.*, budget.daily_usd, concurrency, on_failure). Drop hidden_fields. Drop scheduling, tool_results and models.cache_lifetime from definition_fields.
 4. Frontend showsField uses shown_fields when set. Test the machine rows exactly.
 5. Backend test: one behaviour case for each shown field of the machine.

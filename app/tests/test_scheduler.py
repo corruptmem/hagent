@@ -30,9 +30,9 @@ from hagent_app.router import InvocationRequest, InvocationResult, RouterNotRunn
 from hagent_app.scheduler import SchedulerComponent, contains_secret, redact
 from hagent_app.scheduler import store as sched_store
 from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
+from hagent_app.scheduler.specs import SPEC_CHECKS
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from hagent_app.tools.scope import ScopeDeniedError
-from hagent_app.tools.store_tools import SPEC_CHECKS
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError, FakeHA

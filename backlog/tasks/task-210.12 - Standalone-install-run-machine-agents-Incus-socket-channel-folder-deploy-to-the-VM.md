@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 00:11'
-updated_date: '2026-12-10 01:09'
+updated_date: '2026-12-18 22:33'
 labels:
   - machine
   - deploy
@@ -28,7 +28,6 @@ The standalone install (deploy/standalone, Podman Quadlet hagent.container) moun
 - [x] #1 hagent.container with its machine drop-in (deploy/machine/hagent.container.d-machine.conf) and the standalone README give the app the Incus socket and a channel folder that both the app and Incus see at the same path; the README explains the root-level risk (decision D1)
 - [ ] #2 The VM install runs a fresh image from main and starts, stops and chats with the default machine agent from the UI
 - [x] #3 A machine agent on the VM makes a metered model call and an in-scope HA read; an out-of-scope call is refused
-- [x] #4 The live HA app install is not touched
 <!-- AC:END -->
 
 ## Implementation Plan

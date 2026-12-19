@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-14 00:00'
+updated_date: '2026-12-18 22:33'
 labels:
   - frontend
 dependencies: []
@@ -17,8 +17,8 @@ ordinal: 365000
 <!-- AC:BEGIN -->
 - [ ] #1 Each row's Read or Control switch maps directly to read or control; no level step
 - [ ] #2 A Services section lists, adds and removes services with suggestions from the HA catalogue, and has an explicit Any service choice
-- [ ] #3 The code and pipeline definition forms show the new fields; the outputs field control is gone
-- [ ] #4 Frontend tests cover each change
+- [ ] #3 Frontend tests cover each change
+- [ ] #4 The machine definition view shows the new fields; the outputs field control is gone
 <!-- AC:END -->
 
 ## Implementation Plan

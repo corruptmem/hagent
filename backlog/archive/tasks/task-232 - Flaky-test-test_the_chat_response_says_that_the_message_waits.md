@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 15:45'
-updated_date: '2026-12-10 23:25'
+updated_date: '2026-12-18 22:25'
 labels:
   - test
   - flaky
@@ -32,3 +32,13 @@ Failed once in the full check on 2026-12-10 after the TASK-210.19 merge (sent['t
 
 2026-12-10 lead: full check green, pushed (f34c38d0). Criterion 2 is open: the 50 runs had 4 busy processes as load, not the full suite. Run them again during the next full check.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-18 22:25
+---
+Archived on 2026-12-18 by TASK-255: hagent runs machine agents only. The operator removed the code harness, the pipeline harness and the knowledge stores.
+---
+<!-- COMMENTS:END -->

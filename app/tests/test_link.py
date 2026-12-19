@@ -2024,31 +2024,68 @@ async def test_hello_has_the_radio_tap_off_by_default(env: Env) -> None:
     assert hello["radio"]["bluetooth"]["enabled"] is False
 
 
-async def test_radio_records_reach_the_sink(env: Env) -> None:
+async def test_radio_records_reach_the_sink(env: Env, tmp_path: Path) -> None:
     """The example ``radio_records`` command of the shared fixture: the app
-    answers ``{}`` and keeps the latest record of each pair."""
-    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    ws = await env.connect()
-    await receive_type(ws, "hello")
-    body = {
-        k: v for k, v in fixture["radio_records"].items() if k not in {"id", "type"}
-    }
-    resp = await command(ws, 1, "radio_records", **body)
-    assert resp == {**fixture["radio_records_response"], "id": 1}
-    stats = env.link.radio_stats()
-    assert stats["settings"] == fixture["hello"]["radio"]
-    counts = stats["counts"]
-    assert (counts["messages"], counts["records"], counts["pairs"]) == (1, 2, 2)
-    assert (counts["scanners"], counts["invalid"]) == (1, 0)
+    answers ``{}`` and the radio store (TASK-254.2) keeps the records."""
+    from hagent_app.radio import RadioConfig  # noqa: PLC0415
+    from hagent_app.radio.store import RadioStore  # noqa: PLC0415
 
-    # A bad record is dropped and counted; a bad message is refused.
-    bad = {"source": "bluetooth", "scanners": [{"source": "AA", "records": [{}]}]}
-    resp = await command(ws, 2, "radio_records", **bad)
-    assert resp["success"] is True
-    assert env.link.radio_stats()["counts"]["invalid"] == 1
-    resp = await command(ws, 3, "radio_records", source="zigbee", scanners=[])
-    assert resp["success"] is False
-    assert resp["error"]["code"] == "invalid_message"
+    # No sink: the link takes the records and has no counts.
+    assert env.link.radio_stats()["counts"] is None
+    # The fixture records are from 2026-01-01: a long window keeps them.
+    store = RadioStore(
+        RadioConfig(flush_seconds=0.05, long_window_days=3650),
+        tmp_path / "radio.sqlite",
+    )
+    await store.open()
+    env.link.radio_sink = store
+    try:
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        ws = await env.connect()
+        await receive_type(ws, "hello")
+        body = {
+            k: v for k, v in fixture["radio_records"].items() if k not in {"id", "type"}
+        }
+        resp = await command(ws, 1, "radio_records", **body)
+        assert resp == {**fixture["radio_records_response"], "id": 1}
+        stats = env.link.radio_stats()
+        assert stats["settings"] == fixture["hello"]["radio"]
+        counts = stats["counts"]
+        assert (counts["messages"], counts["records"], counts["invalid"]) == (1, 2, 0)
+        page: dict[str, Any] = {"records": []}
+        for _ in range(100):
+            page = await store.records_after(after_seq=0)
+            if len(page["records"]) == 2:
+                break
+            await asyncio.sleep(0.02)
+        sent = body["scanners"][0]
+        assert [r["address"] for r in page["records"]] == [
+            r["address"] for r in sent["records"]
+        ]
+        assert [s["source"] for s in await store.scanners()] == [sent["source"]]
+
+        # A bad record is dropped and counted; a bad message is refused.
+        bad = {"source": "bluetooth", "scanners": [{"source": "AA", "records": [{}]}]}
+        resp = await command(ws, 2, "radio_records", **bad)
+        assert resp["success"] is True
+        assert env.link.radio_stats()["counts"]["invalid"] == 1
+        resp = await command(ws, 3, "radio_records", source="zigbee", scanners=[])
+        assert resp["success"] is False
+        assert resp["error"]["code"] == "invalid_message"
+
+        # The link goes down after records came: the store opens a gap row
+        # (TASK-254.2 fix round, I-4).
+        await ws.close()
+        down: list[dict[str, Any]] = []
+        for _ in range(100):
+            down = [g for g in await store.gaps() if g["reason"] == "link_down"]
+            if down:
+                break
+            await asyncio.sleep(0.02)
+        assert len(down) == 1
+        assert down[0]["to"] is None
+    finally:
+        await store.stop()
 
 
 async def test_set_radio_sends_the_settings(env: Env) -> None:

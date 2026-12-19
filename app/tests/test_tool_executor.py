@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.tools.radio_tools import RADIO_TOOLS
 from helpers.fake_ha import FakeHA
 from helpers.home import DEV_BEDROOM, DEV_THERMO
 from helpers.tools import ALL_TOOLS, Harness, harness
@@ -638,6 +639,8 @@ CASES = [
         setup="other_store",
     ),
     Case("knowledge.list", {}, "tool_off", {"tools__knowledge": False}),
+    # TASK-254.3: the radio tools have the group as their whole scope.
+    *(Case(tool.name, {}, "tool_off") for tool in RADIO_TOOLS),
     # Unknown tool names.
     Case("ha.run_anything", {}, "unknown_tool"),
     *REVIEW_8_CASES,
@@ -672,14 +675,18 @@ CODE_ONLY_TOOLS = {
     "self.unpin",
     "self.list_pins",
 }
+# Tools whose whole scope is their group: "tool_off" is their scope denial.
+GROUP_SCOPE_TOOLS = {tool.name for tool in RADIO_TOOLS}
 
 
 def test_every_tool_has_an_out_of_scope_case() -> None:
     names = {tool.name for tool in ALL_TOOLS}
     covered = {case.tool for case in CASES if case.code not in NOT_SCOPE_CODES}
-    assert names - covered == set(FILTER_TOOLS) | CODE_ONLY_TOOLS
+    assert names - covered == set(FILTER_TOOLS) | GROUP_SCOPE_TOOLS | CODE_ONLY_TOOLS
     for test in FILTER_TOOLS.values():
         assert test in globals()
+    group_off = {case.tool for case in CASES if case.code == "tool_off"}
+    assert group_off >= GROUP_SCOPE_TOOLS
 
 
 async def _add_services(h: Harness) -> None:

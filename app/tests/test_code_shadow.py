@@ -312,6 +312,12 @@ CODE_READS = {
     "llm.list_models",
     "peer.list",
     "self.list_pins",
+    # TASK-254.3: the reads of the radio store.
+    "radio.list_scanners",
+    "radio.list_devices",
+    "radio.get_device",
+    "radio.get_history",
+    "radio.list_present",
 }
 
 

@@ -26,6 +26,8 @@
     "@tanstack/react-router": "^1.170.46",
     "@tanstack/react-table": "^9.3.1",
     "@tanstack/react-virtual": "3.14.26",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "highlight.js": "^11.12.0",
     "katex": "^0.19.1",
     "react": "^19.3.1",

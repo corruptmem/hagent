@@ -120,6 +120,14 @@ def _scope(key: str) -> Callable[[Env, Agent], Awaitable[Any]]:
     return read
 
 
+async def _radio_status(env: Env, agent: Agent) -> int:
+    """The status of ``GET /radio/scanners`` (TASK-254.3): 403 without the
+    radio group. The test app has no radio store, so with the group the
+    executor reaches the tool, which answers ``radio_unavailable`` (503)."""
+    status, _ = await _get(_sock(env, agent), "/radio/scanners")
+    return status
+
+
 def _pair(
     base: dict[str, Any],
     changed: dict[str, Any],
@@ -400,6 +408,7 @@ PROBES: dict[str, Probe] = {
     **_ha_probes(),
     "inputs.entities": _pair({}, {"inputs__entities": ["light.hall"]}, _scope("read")),
     "inputs.devices": _pair({}, {"inputs__devices": [DEV_BEDROOM]}, _scope("read")),
+    "tools.radio": _pair({}, {"tools__radio": True}, _radio_status),
     "guardrails.max_output_changes": _output_changes,
     "skills": _skills,
     "peers.accept_from": _accept_from,

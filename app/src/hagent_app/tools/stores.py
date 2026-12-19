@@ -276,6 +276,38 @@ class PeerAccess(Protocol):
         ...
 
 
+class RadioAccess(Protocol):
+    """The reads of the radio store, for the ``radio`` tools (TASK-254.3).
+
+    ``radio/store.py`` (``RadioStore``) implements it. Each method reads
+    only. A read of a store that is not open raises ``RuntimeError``.
+    """
+
+    async def scanners(self) -> list[dict[str, Any]]:
+        """All scanners, with their HA device and area."""
+        ...
+
+    async def devices(self, **filters: Any) -> list[dict[str, Any]]:
+        """The devices that match the filters, the last heard first."""
+        ...
+
+    async def device(self, address: str) -> dict[str, Any] | None:
+        """One device in full, or ``None``."""
+        ...
+
+    async def history(self, **kwargs: Any) -> dict[str, Any]:
+        """The RSSI history of a device, a scanner or a pair."""
+        ...
+
+    async def pair_count(self, **kwargs: Any) -> int:
+        """The devices that a scanner heard in a range, up to a cap."""
+        ...
+
+    async def present(self) -> dict[str, list[dict[str, Any]]]:
+        """The present devices and identities."""
+        ...
+
+
 class PinAccess(Protocol):
     """The pins of chat messages of the context agent, for the pin tools
     (TASK-158). ``pins/component.py`` (``PinsComponent``) implements it.

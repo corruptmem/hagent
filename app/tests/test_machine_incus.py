@@ -2025,6 +2025,40 @@ async def test_the_operator_reads_the_journal(live: Live) -> None:
     assert last["lines"] == []
 
 
+async def _screen_with(data: Any, text: bytes) -> bytes:
+    """The output of the terminal up to ``text``."""
+    seen = b""
+    async with asyncio.timeout(20):
+        while text not in seen:
+            message = await data.receive()
+            assert message.type is aiohttp.WSMsgType.BINARY, message
+            seen += message.data
+    return seen
+
+
+async def test_the_operator_terminal_is_a_login_shell(live: Live) -> None:
+    """TASK-258: the real Incus gives a PTY of the size of the panel, a
+    resize reaches the shell, the login shell loads /opt/hagent/env
+    (section 3.5), and the hang-up at the end leaves no shell."""
+    machine = await live.machines.get(AGENT)
+    assert machine is not None
+    async with live.incus.terminal(machine.name, machine.paths, 100, 30) as term:
+        await term.data.send_bytes(b"echo h258-$((6*7)) $(stty size)\r")
+        assert b"h258-42 30 100" in await _screen_with(term.data, b"h258-42 30")
+        await term.resize(120, 40)
+        await term.data.send_bytes(b"echo h258-$(stty size) $(id -u)\r")
+        assert b"h258-40 120 0" in await _screen_with(term.data, b"h258-40")
+        await term.data.send_bytes(b"echo h258-env=${OPENAI_BASE_URL:+set}\r")
+        assert b"h258-env=set" in await _screen_with(term.data, b"h258-env=")
+    for _ in range(50):
+        # The pattern does not match the command line of this check.
+        _, out, _ = await sh(live, "pgrep -c -f '^/usr/bin/bash --login$' || true")
+        if out.strip() == "0":
+            break
+        await asyncio.sleep(0.2)
+    assert out.strip() == "0", "a login shell outlived its terminal"
+
+
 async def _agent_line(live: Live, logs: MachineLogs) -> dict[str, Any]:
     """The log of the agent, with one line of its service.
 

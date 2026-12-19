@@ -46,6 +46,7 @@ from hagent_app.guardrails.runtime import (
 from hagent_app.sandbox.launcher import SANDBOX_ENV, WORKER_ENV
 from hagent_app.tools.audit import AuditCall
 from hagent_app.tools.executor import CODE_ORIGIN, CODE_TOOL_NAMES
+from hagent_app.tools.radio_tools import RADIO_TOOLS
 from helpers.code import Rig, make_rig
 from helpers.tools import ALL_TOOLS, Harness, harness
 from helpers.wait import WAIT_SECONDS, wait_until
@@ -53,6 +54,7 @@ from test_tool_executor import (
     CASES,
     DECIDE_ACTION,
     FILTER_TOOLS,
+    GROUP_SCOPE_TOOLS,
     NOT_SCOPE_CODES,
     STRONG,
     Case,
@@ -165,7 +167,12 @@ def test_each_code_tool_has_an_out_of_scope_case_from_code() -> None:
     # TASK-157: the providers component checks the model of llm.ask
     # (test_code_llm.py); llm.list_models reads the catalogue only.
     model_tools = {"llm.ask", "llm.list_models"}
-    assert CODE_TOOL_NAMES - covered == filters | retired | pins | model_tools
+    # TASK-254.3: the whole scope of a radio tool is its group, so
+    # "tool_off" is its scope denial. Each one has a tool_off case from code.
+    radio = {t for t in GROUP_SCOPE_TOOLS if t in CODE_TOOL_NAMES}
+    assert CODE_TOOL_NAMES - covered == filters | retired | pins | model_tools | radio
+    assert radio == {t.name for t in RADIO_TOOLS}
+    assert {c.tool for c in CODE_CASES if c.code == "tool_off"} >= radio
     assert filters == {"peer.list", "llm.list_models"}
 
 
@@ -269,6 +276,9 @@ async def test_the_identity_comes_from_the_channel_not_the_arguments(
         tools__self=True,
         tools__peer=True,
         tools__ha={"level": "admin"},
+        # TASK-254.3: with the radio group off, the executor refuses a radio
+        # tool with tool_off before it checks the arguments.
+        tools__radio=True,
     )
     calls = _calls(h, agent)
     for name in sorted(CODE_TOOL_NAMES):

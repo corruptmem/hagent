@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-12 11:00'
+updated_date: '2026-12-18 22:33'
 labels:
   - performance
   - app
@@ -17,7 +17,7 @@ ordinal: 231000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The app main loop stalls for seconds (2 s on 2026-12-07 01:09, 13.6 s on 2026-12-06 17:35); every request and HA call waits, so the UI shows Loading and code worker calls time out. The app runs on a GIL build of Python 3.14, so CPU work in worker threads (Pydantic validation of whole conversation snapshots of about 1 MB, snapshot saves, compaction) can hold the loop. The TASK-180 watchdog records stall stacks. TASK-185 measured the cold transcript parse at 6 to 60 ms idle and up to 662 ms under load.
+The app main loop stalls for seconds (2 s on 2026-12-07 01:09, 13.6 s on 2026-12-06 17:35). Every request and HA call waits, so the UI shows Loading and calls of the machine channel time out. The app runs on a GIL build of Python 3.14, so CPU work in worker threads (Pydantic validation of large JSON, file writes) can hold the loop. The TASK-180 watchdog records stall stacks.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

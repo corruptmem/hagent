@@ -1,9 +1,11 @@
 ---
 id: TASK-254.4
 title: 'Machine channel: live radio stream'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-18 15:33'
+updated_date: '2026-12-19 00:40'
 labels:
   - radio
   - app
@@ -28,3 +30,40 @@ A machine agent reads a live stream of radio records through the machine channel
 - [ ] #4 A reconnect with the last record time resumes from the store, inside the raw window
 - [ ] #5 docs/design-machine.md describes the paths, the filters and the limits
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Base: branch radio-stream on radio-tools 8bcdad87 (TASK-254.3 build), because tools.radio exists only there. Rebase onto the fixed radio-tools before Part 2.
+Part 1:
+1. New module machine/radio_stream.py: a hub that subscribes once to the store (records and events), builds the record views once for each write, and fans out to the open streams. Routes GET /radio/stream and GET /radio/events, registered in channel.py.
+2. Scope: tools.radio of the current definition, checked at connect (403 scope_denied) and again on each definition change (converge) and at each heartbeat. After the first byte: event error in the hagent shape, then close.
+3. Filters: address, identity, scanner, area (repeated keys or comma lists), min_interval per scanner-device pair (LRU cap). Events: kind, identity, address, first, reason.
+4. Buffer: bounded per stream and per agent; drop the oldest and send event dropped with the count.
+5. Resume (records): Last-Event-ID or after (seq) or since (time). Subscribe first, read records_after in pages up to the oldest buffered seq, dedupe on seq, then live. missed when the resume point is outside the raw window. One catch-up per agent at a time.
+6. Events: no store resume (the store keeps no events); a present snapshot at connect.
+7. Limits in design-machine section 6: streams per agent, heartbeat, buffers. Close open streams fast at channel close.
+8. Runner: stdlib SSE client with reconnect (Last-Event-ID) and back-off; hand-written client module hagent.radio_stream over a stream hook of the runner transport.
+9. Docs: design-machine 5.13 and section 6; changes/TASK-254.4.md. Tests: scope refusal with a store double that raises, filters, drop, resume without hole or duplicate, missed, scope loss mid-stream, close.
+Part 2 (after the radio-tools fix): runner triggers radio_events in agent.toml fed by /radio/events, quiet-period debounce; tests burst=one fire, no scope=no fire.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Part 1 built (base radio-tools 8bcdad87): machine/radio_stream.py (hub, GET /radio/stream and GET /radio/events), scope at connect, on converge and at each heartbeat; buffers per stream and per agent with dropped counts; resume by Last-Event-ID, after or since with no hole (re-reads what the buffer dropped during the resume); missed outside the raw window; events: no store resume, present first. Runner client hagent_runner/radio.py (reconnect with the last seq, back-off 1 to 60 s); client module hagent.radio_stream (hand-written). Docs: design-machine 5.13 and section 6 rows; changes/TASK-254.4.md. Tests: app/tests/test_radio_stream.py (21), test_radio_stream_runner.py (3), machine-agent/tests/test_radio_client.py (8). No store change.
+
+Rebased onto radio-tools 5334850e (conflicts: channel index test names, runner transport table, wheel lock; resolved, lock regenerated). Part 2: runner agent.toml triggers with radio_events (spec.py checks mirror scheduler/specs.py), RadioTriggers in triggers.py (filters, quiet-period debounce, floor 60 s unfiltered, max wait max(10 x debounce, 60 s)), child feeds them from GET /radio/events (keep_on_refusal; a refusal drops pending events). Tests machine-agent/tests/test_radio_triggers.py (18): burst gives one fire, steady stream fires at max wait, floor, child burst = one job, no scope = no fire, refusal drops pending. Docs: design-machine 5.12, 20.3; changes fragment.
+
+Review fixes: Last-Event-ID wins over after and since (a since stream can reconnect); over the agent bound the fullest stream drops (no starvation of the trigger feed); SSE answers carry Hagent-Request; the runner trigger feed logs dropped. Tests added: reconnect with since (app and runner), slow stream does not starve, request header, a real RadioStore (record within 2 s of add, resume by time). App touched and structure tests 176 passed; machine-agent tests 113 passed.
+
+Fix round 1 (review-254.4): commits 5f6b577c (app) and f13ef936 (runner, client, docs).
+- B-1: the scope check runs at most one heartbeat after the last check, also while data flows and during a resume. The connect checks again after the stream registers.
+- B-2: the scanner filter takes any case.
+- B-3: the runner client connects again after a cut chunked answer. The child starts the radio feed again after an error, with back-off.
+- I-1: reason filters the gone kinds only; first filters device_new only.
+- I-2: a radio trigger keeps 10 pending events, counts the others and has one timer.
+- I-3: a refusal during a resume read sends nothing of that page and no live event.
+- M-1 to M-6: fixed or documented. M-2 adds the thin store read RadioStore.last_seq().
+- Each B and I fix has a test that failed before the fix. No new tool, route or code tool name.
+<!-- SECTION:NOTES:END -->

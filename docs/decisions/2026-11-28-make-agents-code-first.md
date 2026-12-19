@@ -136,3 +136,5 @@ the conversation.
 moves the brain commits of the app from `main` to a separate brain
 repository. Each commit of the agent carries the brain folder. The
 repository stays the full agent brain.
+
+- 2026-12-18: replaced by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`).

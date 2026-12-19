@@ -152,6 +152,7 @@ const NAMES = [
   "budget",
   "report",
   "logs",
+  "terminal",
   "inbox",
   "pins",
 ];

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 09:58'
-updated_date: '2026-12-09 14:36'
+updated_date: '2026-12-18 22:26'
 labels:
   - observing
 dependencies: []
@@ -50,3 +50,13 @@ AC #3 open: measured only on a synthetic database: 40.8 bytes per knowledge pass
 
 2026-12-09: merged into main (full check 5599 passed). AC #3 (live data) is checked after the next release.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-18 22:26
+---
+Archived on 2026-12-18 by TASK-255: hagent runs machine agents only. The operator removed the code harness, the pipeline harness and the knowledge stores.
+---
+<!-- COMMENTS:END -->
