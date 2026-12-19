@@ -26,6 +26,7 @@ The results have the shapes of the code harness tools:
 | ``radio.get_device`` | ``GET /radio/devices/<address>`` |
 | ``radio.get_history`` | ``GET /radio/history`` with the arguments as the query |
 | ``radio.list_present`` | ``GET /radio/present`` |
+| ``hagent.radio_stream`` | ``GET /radio/stream``, ``GET /radio/events`` (SSE) |
 
 Each other tool fails with ``no_machine_equivalent`` (``NO_EQUIVALENT``):
 the knowledge stores, the LLM tools, the peer tools and the admin tools.
@@ -57,6 +58,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
+from hagent_runner import radio
 from hagent_runner.channel import ChannelError, Http
 
 _LOG = logging.getLogger(__name__)
@@ -304,6 +306,8 @@ class Transport:
         self.ha_socket = ha_socket
         self.own = own if own is not None else OwnContexts()
         self.invocation_id: str | None = None
+        # The socket of the radio streams; ``None`` is the channel socket.
+        self.stream_socket: str | None = None
         self.recorded: list[dict[str, Any]] = []
         self._seq = 0
         self._lock = threading.Lock()
@@ -330,6 +334,7 @@ class Transport:
         """Put the module ``_hagent_channel`` into ``sys.modules``."""
         module = types.ModuleType(CHANNEL_MODULE)
         module.call = self.call  # type: ignore[attr-defined]
+        module.stream = self.stream  # type: ignore[attr-defined]
         sys.modules[CHANNEL_MODULE] = module
         return module
 
@@ -362,6 +367,25 @@ class Transport:
             return _fail("call_failed", f"the runner failed: {err}")
 
     # ------------------------------------------------------------ radio
+
+    def stream(
+        self, path: str, filters: dict[str, Any], after: int | None = None
+    ) -> Iterator[dict[str, Any]]:
+        """A live radio stream of the client library (``hagent.radio_stream``,
+        design-machine 5.13): ``/radio/stream`` or ``/radio/events``. It
+        works only while an invocation runs, as ``call``. Raise
+        ``ToolError``."""
+        if self.invocation_id is None:
+            msg = "no invocation runs: a stream must come from the entry function"
+            raise ToolError("no_invocation", msg)
+        if path not in {radio.RECORDS, radio.EVENTS}:
+            raise ToolError("invalid_arguments", f"no radio stream at {path}")
+        try:
+            yield from radio.stream(
+                path, filters, after=after, socket=self.stream_socket
+            )
+        except ChannelError as err:
+            raise ToolError(err.code, err.message) from None
 
     def _radio_scanners(self, _args: dict[str, Any]) -> Any:
         return self.http.request("GET", "/radio/scanners")

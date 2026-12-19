@@ -1,0 +1,2 @@
+- Machine channel: `GET /radio/stream` sends the new raw radio records as server-sent events, with filters (address, identity, scanner, area, a minimum interval for each scanner and device pair), a bounded buffer with `dropped` counts, and a resume from the store by seq or time. `GET /radio/events` sends the derived radio events, the present devices first. Both need `tools.radio`.
+- Runner: `hagent_runner.radio` reads the streams and connects again with the last seq. The client library has `hagent.radio_stream.records` and `hagent.radio_stream.events`.

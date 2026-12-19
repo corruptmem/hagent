@@ -2439,6 +2439,111 @@ The rule is the same for the app index and for the runner:
   present. A restart of the store gives gone events with the reason
   `restart` for the devices that went before the start.
 
+### 5.13 Live radio streams: `/radio/stream` and `/radio/events` (TASK-254.4)
+
+A machine agent reads the new radio records as they arrive, so that it can
+track RSSI and estimate distance itself. Both paths are server-sent events
+(SSE): one HTTP response that sends text events until the client or the
+channel ends it. A **seq** is the number that the radio store gives each
+raw record when it writes it. The seq order is the write order. The
+source is `app/src/hagent_app/machine/radio_stream.py`.
+
+| Path | Events |
+|---|---|
+| `GET /radio/stream` | `record` (with `id: <seq>`), `dropped`, `missed`, `live`, `error` |
+| `GET /radio/events` | `present` (first), `radio`, `dropped`, `error` |
+
+**Records.** A `record` event holds one raw record in the shape of the
+store read `records_after`: `seq`, `scanner` (the source), `address`,
+`rssi`, `time` (the advert time), the payload fields (`tx_power`, `name`,
+`manufacturer_data`, `service_data`, `service_uuids`, `raw`) and `identity`
+(`{id, name}` or `null`). The stream sends the records in seq order. The
+store writes once a second and gives each write to the stream at once, so
+a record leaves the channel about 1 s after it reaches the app.
+
+**Filters of `/radio/stream`.** Each list filter takes repeated keys or a
+comma list, at most 100 values. A record passes when it matches one value
+of each filter that the query sets.
+
+| Key | Meaning |
+|---|---|
+| `address` | Device addresses. Case does not matter. |
+| `identity` | Resolved identity IDs (the IRK identity of the record). |
+| `scanner` | Scanner sources. |
+| `area` | HA area IDs of the scanner. |
+| `min_interval` | Seconds, 0 to 3600. The stream sends a record of a scanner and device pair only when its advert time is at least this much after the last record of the pair that it sent. |
+| `after`, `since` | The resume point (below). |
+
+**Filters of `/radio/events`.** `kind` (`device_new`, `device_gone`,
+`identity_seen`, `identity_gone`), `identity`, `address`, `first` (`true`
+or `false`: a `device_new` of a new or a known address) and `reason`
+(`silent`, `cap`, `restart`). A `radio` event holds one derived event of
+the store: `kind`, `at`, `address`, `identity_id`, `identity_name`,
+`first`, `reason` and `last_seen`.
+
+**Buffer.** Each stream has a bounded buffer for a slow reader (section 6).
+The buffers of one agent also share one bound. When a buffer is full, the
+stream drops its oldest record and sends `dropped` with `count` before
+the next record. App memory does not grow with a slow reader.
+
+**Resume of `/radio/stream`.** A client resumes with the header
+`Last-Event-ID` (the last seq that it got), the query `after` (a seq) or
+`since` (an ISO 8601 time or seconds since the epoch). Give at most one of
+them. The stream:
+
+1. subscribes to the new writes first, into its buffer;
+2. reads the stored records after the resume point in pages of 1000, and
+   sends them;
+3. reads again from the store each record that the buffer dropped in that
+   time;
+4. sends `live` with the last seq that it read, then the buffer without
+   the seqs that it already sent.
+
+So a resume has no hole and no repeat. A resume point older than the oldest
+stored record (the raw window, 12 hours by default) gives `missed` with
+`oldest_seq`, and the stream starts at the oldest record. A `since` maps to
+the last write mark of the store at or before it (a mark each 5 s), so the
+first records can be up to 5 s older than `since`. A resume over a long
+range reads many records on the two reader threads of the store, also with
+a narrow filter, because the raw table has no device index. One resume of
+an agent reads at a time.
+
+**No resume of `/radio/events`.** The store keeps no derived events. So the
+event stream starts with `present`: the present devices and identities of
+the store (`devices`: address, identity, last_seen; `identities`: id, name,
+devices, last_seen). A client that connects again compares it with what it
+knew.
+
+**Scope.** Both paths need the group `radio` of the current definition
+(`tools.radio`), as the other `/radio` paths. The check runs:
+
+- at the connect. A refusal is `scope_denied` (403) in the JSON shape of
+  section 4.1, before the stream reads the store;
+- at each saved change of the definition (the converge of the machine);
+- at each heartbeat.
+
+After the first byte, a refusal goes into the stream as `event: error`
+with the shape of section 4.1, and the stream ends (section 4.2, "Errors
+in a stream"). A stream with no group gets no record. Each connect gets an
+audit row with the origin `machine` (`channel:/radio/stream` or
+`channel:/radio/events`): `denied` for a refusal, else a row that ends
+with the stream.
+
+**Other errors.** A bad query or an unknown key is `bad_request`. A store
+that does not run is `radio_unavailable` (503). More than the open streams
+of section 6 is `rate_limited`. At the close of the channel, its streams
+end at once.
+
+**Runner and client library.** `hagent_runner.radio.RadioStream` reads
+either path with the standard library. It connects again after a failure
+or after 45 s with no data, with a wait that doubles from 1 s to 60 s. A
+record stream sends `Last-Event-ID` with its last seq at each connect. A
+refusal raises, unless the reader keeps on: then it waits 60 s. The client
+library has `hagent.radio_stream.records(...)` and
+`hagent.radio_stream.events(...)`, written by hand. They work under the
+runner, while an invocation runs, and raise `ToolError` with the code of a
+refusal.
+
 ## 6. Limits
 
 The budget is the guardrail. The limits below only stop a runaway, so
@@ -2593,6 +2698,11 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
 | Attached skills in `/hagent` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
+| Radio streams (section 5.13) | 4 open for each agent, `/radio/stream` and `/radio/events` together | channel server | `rate_limited` |
+| Radio stream buffer (section 5.13) | 5000 records or events for each stream, 10,000 for all streams of one agent | channel server | the oldest go first; the stream sends `dropped` with the count |
+| Radio stream heartbeat (section 5.13) | a comment line after 15 s with no data; each heartbeat checks the scope again | channel server | none |
+| Radio stream write (section 5.13) | 60 s for one write to a reader that does not read | channel server | the stream closes |
+| Radio stream resume (section 5.13) | one resume of an agent reads the store at a time, 1000 records a read | channel server | a second resume waits |
 
 Root in the machine cannot change a limit (spike, section 5). The
 settings view shows the limits. A hit of a limit goes into the record of
