@@ -23,6 +23,7 @@ from hagent_app.http import ChangeEvents, HttpServer
 from hagent_app.outputs import OutputsComponent, OutputSpec
 from hagent_app.outputs.spec import DeviceSpec
 from hagent_app.tools import ToolContext, ToolResult
+from hagent_app.tools.stores import StateKind
 from helpers.outputs_env import Env
 from helpers.outputs_env import outputs_env as _start
 from pydantic import ValidationError
@@ -48,7 +49,7 @@ async def _tool(env: Env, agent: Agent, tool: str, args: dict[str, Any]) -> Tool
 
 
 async def _create(
-    env: Env, agent: Agent, kind: str, spec: dict[str, Any]
+    env: Env, agent: Agent, kind: StateKind, spec: dict[str, Any]
 ) -> dict[str, Any]:
     # TASK-255.3 removed the tool self.create.
     return await env.outputs.create(agent.id, kind, spec)

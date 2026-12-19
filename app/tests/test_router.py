@@ -100,7 +100,7 @@ def failing(stop_reason: str, status: str = "failed") -> Behaviour:
         return TurnResult(
             turn_id=f"turn-{turn.invocation_id}",
             status=status,  # type: ignore[arg-type]
-            stop_reason=stop_reason,  # type: ignore[arg-type]
+            stop_reason=stop_reason,
             error=f"{stop_reason} happened",
         )
 

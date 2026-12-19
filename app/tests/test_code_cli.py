@@ -289,12 +289,15 @@ async def test_the_library_in_a_command_keeps_the_rules(real: Real, live: bool) 
     channel: an out-of-scope service call, a store that the agent cannot
     reach and an agent that is no peer never get the call. By default the
     in-scope write is only recorded; HAGENT_LIVE=1 makes it real."""
-    other = await real.h.agent(name="Other")
-    assert other.private_store is not None
-    real.h.knowledge.owners[other.private_store.id] = other.id
+    # A store of another agent. Only the pipeline agents had a private store
+    # (removed in TASK-255.3), so the test names the store of the other
+    # agent in the fake knowledge service.
+    other = await real.h.agent(name="Other", kind="machine")
+    other_store = "f" * 32
+    real.h.knowledge.owners[other_store] = other.id
     agent = await _code_agent(real, tools__ha=CONTROL_KITCHEN, tools__peer=True)
     real.h.reset()
-    script = SCRIPT.replace("STORE", other.private_store.id).replace("PEER", other.id)
+    script = SCRIPT.replace("STORE", other_store).replace("PEER", other.id)
     env = {"HAGENT_LIVE": "1"} if live else None
     result = await _command(real, agent, script, env=env)
     assert result.exit_code == 0, result.stderr

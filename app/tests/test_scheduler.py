@@ -253,7 +253,6 @@ async def scheduler_env(
     router = router or FakeRouter()
     clock = clock or Clock()
     scheduler = SchedulerComponent(router, tools, events, clock=clock)
-    tools.agent_state = scheduler.state_store
     tools.calls = scheduler.calls
     client = HAClient(ha.url, ha.token, backoff_initial=0.05, backoff_max=0.1)
     app = App(config, [tools, scheduler], client=client)
@@ -343,9 +342,14 @@ async def test_a_timer_fires_through_apscheduler(home: FakeHA, tmp_path: Path) -
         assert request.data["trigger"]["type"] == "time"
         assert request.data["trigger"]["deliver"] == "code"
         assert request.data["data"] == {"a": 1}
-        # A timer runs once; the app then deletes it.
+        # A timer runs once; the app then deletes it. It drops the job before
+        # it deletes the row, so the test waits for the row too.
         await wait_until(lambda: env.job(f"item:{timer}") is None)
-        listed = await env.call(agent, "self.list", {"kind": "trigger"})
+        for _ in polls():
+            listed = await env.call(agent, "self.list", {"kind": "trigger"})
+            if listed.data == []:
+                break
+            await asyncio.sleep(0.01)
         assert listed.data == []
         runs = await env.runs(agent)
         assert [r["status"] for r in runs] == ["submitted"]

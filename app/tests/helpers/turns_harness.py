@@ -121,7 +121,14 @@ def turns_router(
     """A router whose machine agents run the fake ``turns``. Only the code
     kind takes Assist; only the machine kind keeps the queue settings in its
     definition. With ``code_turns``, code agents run the fake turns too;
-    else they run the code harness (``router.code``), as in the app."""
+    else they run the code harness (``router.code``), as in the app.
+
+    An app start in an earlier test of the same process can record the
+    machine harness as unavailable (``DESCRIPTORS.check``). The fake turns
+    need no machine runtime, so the helper records each harness as
+    available."""
+    for kind in DESCRIPTORS.kinds():
+        DESCRIPTORS.record(kind, None, runs=True)
     router = RouterComponent(tools=tools)
     router.harnesses.bind(TurnsHarness(turns))
     if code_turns:
