@@ -107,6 +107,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 import shlex
 import stat
 import subprocess
@@ -117,6 +118,7 @@ import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -146,7 +148,7 @@ from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.export import write_export
 from hagent_app.machine.ha_api import HAGateway, HAServices
 from hagent_app.machine.inbox import Inbox, Item
-from hagent_app.machine.incus import IncusClient, IncusError
+from hagent_app.machine.incus import IMAGE_FILE, IncusClient, IncusError
 from hagent_app.machine.journal import LogLimits, MachineLogs
 from hagent_app.machine.lifecycle import (
     Machine,
@@ -1939,6 +1941,71 @@ async def test_a_machine_of_the_old_layout_moves_at_its_next_start(
             " && cat /hagent/run/brief.md",
         )
         assert code == 0, err
+
+
+async def _put_image_version(live: Live, version: str) -> None:
+    """Set ``IMAGE_VERSION`` in /etc/hagent-image of the machine of ``live``,
+    past the allowlist of the template files, as ``update-agent.sh`` does."""
+    paths = live.machine.paths
+    before = await live.incus.read_small_file(live.machine.name, paths, IMAGE_FILE)
+    assert before is not None
+    text = re.sub(
+        r"(?m)^IMAGE_VERSION=.*$", f"IMAGE_VERSION={version}", before.decode()
+    )
+    url = live.incus._url(
+        f"/1.0/instances/{live.machine.name}/files", {"path": IMAGE_FILE}
+    )
+    headers = {
+        "X-Incus-type": "file",
+        "X-Incus-uid": "0",
+        "X-Incus-gid": "0",
+        "X-Incus-mode": "0644",
+        "X-Incus-write": "overwrite",
+        "Content-Type": "application/octet-stream",
+    }
+    async with live.incus._http().post(
+        url, data=text.encode(), headers=headers
+    ) as response:
+        assert response.status == HTTPStatus.OK, await response.text()
+
+
+async def test_a_machine_of_an_old_image_keeps_the_old_layout(live: Live) -> None:
+    """Review of TASK-256: the app reads /etc/hagent-image of a stopped
+    machine through the file API of Incus. A machine of the old layout with
+    an image before version 11 keeps the old layout at its start and still
+    works. After ``update-agent.sh`` (version 11) its next start moves it."""
+    async with _second_machine(live) as other:
+        agent_id = other.machine.agent_id
+        paths = other.machine.paths
+        await live.machines.stop(agent_id)
+        await _put_old_layout(other)
+        image = await live.incus.read_small_file(other.machine.name, paths, IMAGE_FILE)
+        assert image is not None
+        assert re.search(rb"(?m)^IMAGE_VERSION=1[1-9]$", image), image
+        await _put_image_version(other, "10")
+        await live.machines.start(agent_id)
+        await _wait_running(other)
+        data = await live.incus.instance(other.machine.name)
+        assert "run/hagent" in data["config"]["raw.lxc"]
+        assert {"hagent-opt", "hagent-meta"} <= set(data["devices"])
+        assert {BIN_DEVICE, RUN_DEVICE}.isdisjoint(data["devices"])
+        assert live.machines.old_image.get(agent_id) == 10
+        code, out, err = await sh(
+            other,
+            "curl -s -f --unix-socket /run/hagent/hagent.sock http://h/self"
+            " >/dev/null && cat /opt/hagent/env",
+        )
+        assert code == 0, err
+        assert "HAGENT_SOCKET=/run/hagent/hagent.sock\n" in out
+
+        await live.machines.stop(agent_id)
+        await _put_image_version(other, "11")
+        await live.machines.start(agent_id)
+        await _wait_running(other)
+        devices = (await live.incus.instance(other.machine.name))["devices"]
+        assert {BIN_DEVICE, RUN_DEVICE} <= set(devices)
+        assert {"hagent-opt", "hagent-meta"}.isdisjoint(devices)
+        assert agent_id not in live.machines.old_image
 
 
 def _browser(live: Live, limits: Limits | None = None) -> MachineFiles:
