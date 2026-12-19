@@ -121,8 +121,7 @@ A sub-agent with the kind `code` gives the `type` `kind_not_allowed`.
 
 The definition holds the fields of design section 7.1. The definition is
 the **core** of the agent: the part that the user owns and the agent cannot
-change through any tool (ADR 2026-11-22). The agent owns its **pipeline**
-apart from it (see "Pipeline"). The app rejects unknown fields. The types are strict: for example, the app rejects the text
+change through any tool (ADR 2026-11-22). The app rejects unknown fields. The types are strict: for example, the app rejects the text
 `"0.5"` where it expects a number.
 
 `GET api/agents/schema` returns the JSON schema of the definition. The UI can
@@ -167,7 +166,7 @@ every default value.
 | `tools.knowledge` | true or false | `true` | |
 | `tools.memory` | true or false | `true` | |
 | `tools.manage` | true or false | `false` | Read and change the management data of the whole installation (design section 8): other agents (no agent changes its own core), rules and triggers of any agent, knowledge stores and files, and the settings except API keys. The `ha` level does not limit it. |
-| `tools.workspace` | true or false | `false` | The workspace tools and the `output_file` argument of the data tools (see "Workspaces"). |
+| `tools.workspace` | true or false | `false` | The workspace tools and the `output_file` argument of the data tools. No harness reads it since TASK-255.3. |
 | `tools.sandbox` | true or false | `false` | `sandbox.run`: bash and Python code in the isolated sandbox (see "Code sandbox"). It needs `tools.workspace`. |
 | `tools.skill` | true or false | `false` | `skill.list`, `skill.load` and `skill.write`: the skills that the agent sees, and its own skills (see "Skills"). |
 | `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). An agent receives messages without it. A sub-agent never has it. |
@@ -197,7 +196,7 @@ every default value.
 | `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
 | `history.reasoning_turn_max_chars` | integer | `20000` | 0 to 1,000,000. The carried reasoning (design section 13.1): a turn whose stored final response (JSON with the encrypted reasoning) has more characters keeps no reasoning. `0` turns the carried reasoning off, also for the reasoning that is already stored. Characters, not tokens. The app checks a non-zero value when it writes the entry. |
 | `history.reasoning_epoch_max_chars` | integer | `100000` | 0 to 10,000,000. When the stored reasoning of the current epoch would go over this many characters, later turns of the epoch keep none. Stored reasoning stays until the epoch ends. `0` turns the carried reasoning off, also for the reasoning that is already stored. |
-| `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings (see "Workspaces"). |
+| `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings. |
 | `workspace.eviction` | `lru` or `off` | `lru` | `lru`: a write that would pass the quota or the entry limit first evicts the least recently used files that are not pinned (see "Eviction"). `off`: such a write fails and writes nothing. |
 | `tool_results.summaries` | true or false | `true` | Automatic summaries of large tool results (see "Large tool results"). `false`: the model receives each result in full, up to the hard limit. |
 | `tool_results.threshold_chars` | integer or `null` | `null` | 500 to 1,000,000. A tool result larger than this many characters gets a summary and a result file. `null` uses `tool_result_threshold_chars` of the settings. The hard limit caps it. |
@@ -2492,7 +2491,6 @@ The API returns an agent as this object:
   "code_commit": {"sha": "<commit SHA>", "at": "<time>"},
   "private_store": {"id": "<store ID>", "name": "heating_private"},
   "definition": {"name": "Heating", "...": "..."},
-  "pipeline_version": 4,
   "parent_agent_id": null,
   "prompts": {
     "review_prompt": {"text": "<effective text>", "level": "default"},
@@ -2521,8 +2519,6 @@ The API returns an agent as this object:
   until the first commit by the agent, and for a pipeline agent.
 - `changed_at` is the later of `updated_at` and `code_commit.at`. The
   agents list shows it in the column Changed.
-- `pipeline_version` is the current version of the pipeline of the agent
-  (see "Pipeline"). 0 means that the agent has no pipeline version yet.
 - `parent_agent_id` names the parent agent of a **sub-agent**: an agent
   that another agent created with its sub-agent tools (design section
   7.6). It is `null` for every other agent. The list returns sub-agents
@@ -2547,15 +2543,17 @@ A list returns the same object without `definition`, `prompts` and
 
 ### Prompts
 
-The summary instructions have three levels, and the wake-up note has two
+The summary instructions have three levels, and the wake-up note has one
 (design section 7.1). The wake-up note keeps the name `review_prompt` in
-the API and the settings. The first level that sets a text supplies the
+the API. The first level that sets a text supplies the
 **effective text**. The `level` names that level:
 
 1. `agent`: `summary.instructions` of the definition. The wake-up note has
    no agent level since TASK-160: the instructions of a conversation
    trigger take its place.
-2. `settings`: `review_prompt` or `summary_instructions` of the settings.
+2. `settings`: `summary_instructions` of the settings. The wake-up note has
+   no settings level since TASK-255.3: only the removed pipeline harness had
+   the setting `review_prompt`.
 3. `default`: the built-in text of the app.
 
 `null` at a level means "not set". The next level then supplies the text.
@@ -2570,10 +2568,15 @@ All paths are relative to the Ingress base path.
 
 `GET api/agents`
 
-Returns `{"agents": [<agent without definition>, ...]}`, sorted by name.
-An agent in the list has no `definition` and no `prompts`. It has two
-fields of its definition: `kind` (`pipeline` or `code`) and `mode` (`live`
-or `shadow`).
+Returns `{"agents": [<agent without definition>, ...], "unsupported":
+[...]}`. `agents` is sorted by name. An agent in the list has no
+`definition` and no `prompts`. It has two fields of its definition: `kind`
+(`code` or `machine`) and `mode` (`live` or `shadow`).
+
+`unsupported` lists the stored agents of a kind that no harness takes, for
+example a pipeline agent after TASK-255.3: `[{"id", "name", "kind"}]`. The
+app does not load these agents, and no other route returns them. Their
+rows stay in the database.
 
 ### Create an agent
 
@@ -4137,78 +4140,6 @@ When nothing stops, `stopped` is false and `reason` tells why:
 
 Errors: 404 `agent_not_found`; 409 `not_code_agent`.
 
-#### Run a review now
-
-`POST api/agents/{id}/chat/review`
-
-Submits one invocation with the source `system` (design section 14). The
-review goes through the handlers, as every invocation does (task-59). If no
-handler answers it, the fallback gets it with the effective wake-up note.
-Returns status 202 with `{"invocation_id": "<32 hex>"}`. The caller data
-holds `{"review": {"reason": "manual"}}`. The review waits as a follow-up
-(design section 13.1): it never cancels running work, a busy agent never
-refuses it, and the mode `restart` never cancels it. While a manual review
-of the agent is queued or running, a new request returns the ID of that
-review and queues no other one. "Read an invocation trace" shows its status and trace.
-
-#### Compact now
-
-`POST api/agents/{id}/chat/compact`
-
-Starts a new history epoch of the agent at once (design section 13.1). The
-summary model of the definition compacts the current epoch. For a code
-agent, the model of the job `chat_compaction` compacts it (`models.jobs`,
-else the setting `job_models`, else `models.chat`). The new epoch
-starts with the current base prompt, the summary and the latest messages
-of each recent conversation in full. The call waits for the summary
-model. The provider call counts toward the spend of the agent. A person
-starts the compaction, so it is an operator turn (TASK-142, see "Code
-agents"): a spent daily budget of the agent does not refuse it, but a spent
-budget of its harness does.
-
-Response (status 200):
-
-```json
-{
-  "epoch": 4,
-  "previous_epoch": 3,
-  "reasons": ["manual"],
-  "summary": "<the summary that replaced the old entries>",
-  "model": "openai/<model>",
-  "summary_error": null,
-  "review_queued": false
-}
-```
-
-A manual epoch starts outside an agent turn. The first turn of the new
-epoch therefore records the epoch change and the summary in its trace (a
-compaction with kind `epoch`). "Read an epoch" names that turn.
-
-Errors: 404 `agent_not_found`; 409 `agent_off`; 409 `budget_exceeded`
-when the harness budget blocks the summary call; 502 `compaction_failed` when the
-summary model fails (the history does not change); 503 `not_ready`.
-
-#### Read an epoch
-
-`GET api/agents/{id}/chat/epochs/{epoch}`
-
-```json
-{
-  "epoch": 4,
-  "created_at": "2026-11-21T10:00:00+00:00",
-  "reasons": ["manual"],
-  "summary": "<summary>",
-  "model": "openai/<model>",
-  "summary_error": null,
-  "trace_turn_id": "<32 hex or null>",
-  "trace_invocation_id": "<32 hex or null>"
-}
-```
-
-`trace_invocation_id` is the invocation whose trace shows the start of a
-manual epoch. It is null until the first turn of the epoch starts.
-Errors: 404 `agent_not_found`, 404 `epoch_not_found`.
-
 ### New machine agent
 
 The New machine agent page (TASK-210.30, design-machine section 19). A
@@ -4977,205 +4908,7 @@ A peer edit applies only the added and the removed agents to the newest
 list. The allowed models are a setting of the machine type
 (`machine.allowed_models`). The panel shows them with no edit.
 
-## Pipeline
-
-The **pipeline** is the configuration that the agent owns (ADR
-2026-11-22, design section 7). It is one versioned document:
-
-- `handlers`: the ordered handlers. A **handler** is one step that can
-  answer an invocation, decline it, or fail. Each rule of the agent is a
-  **rule handler**: `{"type": "rule", "rule_id", "version", "state"}`.
-- `settings`: `decision_model`, the decision model of the decision rules
-  (`{"provider", "model"}` or `null`). The app checks the model at each
-  call (TASK-157): a model that it does not know fails with
-  `model_unknown`, and a model out of the setting `allowed_models` fails
-  with `model_not_allowed`. An agent write (`self.set_pipeline_settings`)
-  also refuses a model that the app does not know (`model_unknown`).
-
-The latest version is the current version. A version never changes. Each
-change of a rule (through the `self` tools, the `manage` tools or the rule
-routes) adds a version in the same transaction, with a reason and an
-author. A change that changes nothing adds no version. The **author** is
-`agent` (the agent itself, through a `self` tool), `agent:<agent ID>`
-(another agent through the `manage` tools), `user`, `migration` or `app`
-(any other caller). Triggers are live scheduler state: the pipeline view
-shows them, but they have no versions.
-
-Errors of the pipeline routes:
-
-| Status | Code | Cause |
-|---|---|---|
-| 400 | `invalid_query` or `invalid_body` | A field has the wrong type or is out of range. |
-| 404 | `agent_not_found` | The agent does not exist, or the user deleted it. |
-| 404 | `unknown_version` | The pipeline has no version with this number. |
-| 409 | `missing_rule` | A rule version of the target version does not exist. |
-
-### Read the pipeline
-
-`GET api/agents/{id}/pipeline`
-
-```json
-{"agent_id": "<32 hex>", "version": 4, "reason": "rule <ID>: draft -> shadow",
- "author": "agent", "created_at": "...",
- "config": {"handlers": [{"type": "rule", "rule_id": "<32 hex>",
-                          "version": 2, "state": "shadow"}],
-            "settings": {"decision_model": null}},
- "handlers": [{"id": "<32 hex>", "type": "model", "name": "review",
-               "version": 2, "state": "shadow",
-               "model": {"provider": "openai", "model": "gpt-..."}}],
- "triggers": []}
-```
-
-`handlers` lists the live handlers in order (task-51.3). `type` is the
-**handler type**: `rule` (a template or python action), `decision` (a
-decision-model handler), `model` (a model-call handler) or `sub_agent` (a
-sub-agent handler, design section 7.6). The action type
-of the current version sets it (design section 10). `model` is the model
-that the action names, or `null`. `triggers` are the items of `self.list`
-with the kind `trigger` (TASK-160). The keys `schedules`, `subscriptions`
-and `wake_up` are gone.
-
-### Read the handler statistics
-
-`GET api/agents/{id}/pipeline/stats`
-
-Returns the statistics of the current version of each live handler, in
-order, in one request (task-51.6):
-
-```json
-{"handlers": [{"handler_id": "<32 hex>", "version": 2, "created_at": "...",
-  "matched": 7, "answered": 4, "declined": 2, "cache_hits": 0,
-  "errors": 1, "cost_usd": 0.25, "last_used_at": "...",
-  "last_error": "...", "last_error_at": "...",
-  "last_decline": "...", "last_decline_at": "..."}]}
-```
-
-The counts are those of "Read a rule" for the same version. A version with
-no run has zero counts. The app replaces approval action IDs and tags in
-`last_error` and `last_decline` with `[redacted]`. Errors: 404
-`agent_not_found`.
-
-### List pipeline versions
-
-`GET api/agents/{id}/pipeline/versions?limit=100`
-
-Returns `{"versions": [{"version", "reason", "author", "created_at",
-"handlers"}]}`, newest first. `handlers` is the number of handlers.
-`limit` is 1 to 1000.
-
-### Read a pipeline version
-
-`GET api/agents/{id}/pipeline/versions/{version}`
-
-Returns `{"version", "reason", "author", "created_at", "config"}`.
-
-### Compare two pipeline versions
-
-`GET api/agents/{id}/pipeline/diff?from=<version>&to=<version>`
-
-`to` is optional: the current version. Version 0 is the empty pipeline.
-Returns `{"from", "to", "diff"}`. `diff.handlers` has `added`, `removed`
-and `changed` (each `{"id", "from", "to"}`), and `order` (`{"from", "to"}`
-lists of handler IDs, or `null` if the order of the kept handlers is the
-same). `diff.settings` is `{"from", "to"}` or `null`.
-
-### Roll the pipeline back
-
-`POST api/agents/{id}/pipeline/versions/{version}/rollback`
-
-Body (optional): `{"reason": "<text, at most 500 characters>"}`. Each rule
-of the target version gets back its order, current version and state. A
-deleted rule comes back. A rule that the target version does not hold is
-deleted: its versions and statistics stay, so a later rollback can bring
-it back. The settings come back too. The rollback is a new version with the
-author `user` and the reason `rollback to version <n>: <reason>`. Returns
-`{"version", "rolled_back_to", "changed", "diff"}`. `changed` is false if
-the current content was already the same. The app sends the change events
-`pipeline` and `rules`. A rollback does not check the models: the app
-checks each model at each call (TASK-157).
-
-### Automatic rollback
-
-The app watches each pipeline change by an agent (design section 7.5). When
-failures, cost or fallback invocations rise past the limits of
-`guardrails.rollback`, the app makes the last good version current again.
-The rollback is a new version with the author `app` and the reason
-`automatic rollback of pipeline version(s) ... to version <n>: in version
-<k> <rises>`. `first_version` to `watched_version` are the versions that
-the rollback reverted; `target_version` is the last good version.
-The next fallback turn of the agent gets the reason in
-`data._pipeline.rollbacks`.
-
-`GET api/agents/{id}/pipeline/rollbacks?limit=100`
-
-Returns the audit records, newest first:
-
-```json
-{"rollbacks": [{"id": 1, "agent_id": "<32 hex>", "watched_version": 7,
-  "first_version": 6, "target_version": 5, "new_version": 8,
-  "outcome": "rolled_back",
-  "reason": "automatic rollback of pipeline versions 6 to 7 to version 5: in version 7 the failure rate rose from 0% to 60% (limit +20%)",
-  "metrics": {"before": {"invocations": 40, "failure_rate": 0.0,
-                         "fallback_rate": 0.1, "mean_cost_usd": 0.0002},
-              "after": {"invocations": 10, "failure_rate": 0.6,
-                        "fallback_rate": 0.6, "mean_cost_usd": 0.0009}},
-  "created_at": "...", "notified_at": null, "notified_invocation": null}]}
-```
-
-- `outcome` is `rolled_back`, or `blocked` when the app could not restore
-  the target (for example, the current core forbids it). `new_version` is
-  then `null`.
-- `notified_at` and `notified_invocation` name the fallback turn that got
-  the notice. `null` while the notice waits.
-- `limit` is 1 to 1000. Errors: 400 `invalid_query`, 404
-  `agent_not_found`.
-
-### Pipeline tools
-
-The `self` group has eight pipeline tools. Each takes the agent ID from the
-invocation.
-
-| Tool | Arguments | Result |
-|---|---|---|
-| `self.get_pipeline` | none | "Read the pipeline", and `core` with the read-only `guardrails` and `skills` of the core. |
-| `self.pipeline_history` | `limit` (1 to 200, default 20) | `{"versions": [...]}` as "List pipeline versions". |
-| `self.diff_pipeline` | `from_version`, `to_version` (optional) | As "Compare two pipeline versions". |
-| `self.rollback_pipeline` | `version`, `reason` (1 to 500 characters) | As "Roll the pipeline back", with the author `agent`. |
-| `self.set_pipeline_settings` | `decision_model` (or `null`), `reason` | `{"version", "changed", "settings"}`. The tool refuses a decision model that the app does not know (`model_unknown`), before the store. The app also checks the model at each call (`model_unknown`, `model_not_allowed`). |
-| `self.change_pipeline` | `changes` (1 to 20), `reason` | `{"version", "changed", "results"}`. Each change is `{"op": "add", "spec", "position"?}`, `{"op": "edit", "handler_id", "spec"}`, `{"op": "set_state", "handler_id", "state"}` (`active`, `shadow` or `off`), `{"op": "remove", "handler_id"}` or `{"op": "reorder", "handler_ids"}`. A spec passes the checks of `self.create`. All changes apply as one version with the author `agent`, or none applies. Errors before the store: `not_owner`, `tool_off`, `unknown_tool`, `skill_not_found`, `model_unknown` (the model of a model or decision handler that the app does not know; also for `self.create` and `self.update`) and the rule spec errors. The app also checks the model of a handler at each run (`model_unknown`, `model_not_allowed`). Errors of the store: `invalid_order`, `invalid_state`, `too_many_shadow_rules`. |
-| `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Errors before any model call: `model_unknown` (the app does not know the model; `self.list_models` lists the known models) and `model_not_allowed` (the setting `allowed_models` does not allow it). The call counts towards the agent budget (purpose `ask`) and towards `guardrails.max_model_calls` of the invocation: error `guardrail` (`model_call_limit: ...`). A model with no known price fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set. |
-| `self.decide` | `model` (optional decision model), `values` (a JSON object, at most 20,000 characters), `questions` (1 to 50, as in a decision action) | `{"model", "answers"}`. Each answer has the form of `answers` in a decision rule. Without `model`, the pipeline decision model applies. Errors before any call: `no_decision_model`, `model_unknown`, `model_not_allowed`, and `guardrail` as for `self.ask_model`. |
-| `self.list_models` | `provider` (optional: `openai`, `openrouter` or `anthropic`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50), `usage` (`none`, `7d` or `30d`, default `7d`: the window of the measured use, TASK-222), `purpose` (optional: only the figures of this meter purpose), `sort` (optional: `price` or `tier`, as the query parameter `sort` of "List the catalogue", TASK-226) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `price_known` (`false`: a call fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set), `reasoning`, `reasoning_efforts`, `first_seen`, `sources`, `allowed`, `tier` and `note` (the operator label, setting `model_labels`), `has_key` (`false`: no API key is set for the provider, so a call fails; TASK-229) and `usage` (the measured use of the model, see "Measured use of a model"). The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
-
-### Sub-agent tools
-
-The `self` group has seven sub-agent tools (design section 7.6). They are
-available when the core turns on `self` and sets
-`guardrails.sub_agent_depth` to 1 or more. Each takes the parent from the
-invocation. `sub_agent` names a live sub-agent of the caller by ID or
-name. Any other target fails before any write with `not_a_sub_agent`.
-
-| Tool | Arguments | Result |
-|---|---|---|
-| `self.list_sub_agents` | none | `{"sub_agents": [{"id", "name", "enabled", "version", "pipeline_version", "model", "skills", "sub_agent_depth"}]}` |
-| `self.create_sub_agent` | `name`, `instructions`, `model` (optional; default the caller's fallback model), `skills` (optional), `core` (optional JSON merge patch of other definition fields) | The sub-agent as in the list. The core starts as the caller's core, narrowed (design section 7.6). An empty or `null` bounded limit (`guardrails.max_model_calls`, `budget.daily_usd`, `workspace.quota_mb`, the sandbox limits) takes the caller's value. Errors before the write: `exceeds_parent` (the core passes the caller's core) and `invalid_arguments` (the core is not valid). Errors of the store: `definition_invalid` (the core passes the current core of an ancestor), `name_conflict`, `sub_agent_limit` (20 sub-agents of one parent, 50 in a tree). |
-| `self.update_sub_agent` | `sub_agent`, and at least one of `name`, `instructions`, `model`, `skills`, `core`, `enabled` | The sub-agent. Errors as for create, and `version_conflict`. |
-| `self.delete_sub_agent` | `sub_agent`, `private_store` (`keep`, default, or `delete`) | `{"deleted": [<IDs>]}`: the sub-agent first, then every sub-agent below it, which go too. |
-| `self.message_sub_agent` | `sub_agent`, `text` (at most 20,000 characters), `data` (a JSON object, at most 20,000 characters), `wait` (default true), `timeout_seconds` (1 to 600, default 120) | With `wait`, the result `{"invocation_id", "status", "path", "result", "fallback_reason", "error", "cost_usd"}`, or `{"invocation_id", "status": "running"}` at the time limit. Without `wait`, `{"invocation_id", "status": "queued"}`. The message counts as one model call toward `guardrails.max_model_calls` of the invocation, when it has a limit: error `guardrail`. When the turn stops while it waits, the app cancels the message. |
-| `self.sub_agent_result` | `invocation_id` | The result as for a message. |
-| `self.sub_agent_trace` | `invocation_id` | The result, with `agent_id`, `source`, `request` (`text`, `data`), `created_at`, `finished_at`, `pipeline_version`, `handler_chain`, `turns` (each with its tool calls, at most 100) and `sub_invocations` (the invocations that it sent to its own sub-agents). Approval secrets are redacted. |
-
-A message is an invocation of the sub-agent with the source `parent`. Its
-caller data holds `parent_agent_id` and `parent_invocation_id`. The
-integration link refuses this source. A sub-agent invocation can end with
-the error codes `parent_not_found` (an ancestor is deleted), `parent_off`
-(an ancestor is turned off) and `exceeds_parent` (the core of the
-sub-agent passes the current core of an ancestor).
-
-The create, update, delete and message tools count as writes: a dry run
-records the call and does not make it.
-
-### Peer tools
+## Peer tools
 
 The `peer` group has two tools (design section 7.7). The core turns it on
 with `tools.peer`. Each tool takes the sender from the invocation. A
@@ -5219,76 +4952,6 @@ error codes:
 
 `peer.send` counts as a write: a dry run records the call and does not
 make it. The audit log records each call.
-
-### Fork tool
-
-The `self` group has the tool `self.fork` (task-58, ADR 2026-11-24 "Run
-forked turns off the main thread"). A **fork** is an invocation with the
-source `fork` that runs outside the queue of the agent. Its fork ID is its
-invocation ID.
-
-| Tool | Arguments | Result |
-|---|---|---|
-| `self.fork` | `task` (1 to 8000 characters) | `{"fork_id", "status": "started", "note"}`. The tool does not wait for the fork. |
-
-- The fork is an agent turn with the fallback model. Its prompt starts
-  with the base prompt and the history entries of the main thread, so the
-  provider cache covers them. The task follows as the invocation. Its
-  caller data and `data.fork` hold `{"task", "origin": "tool",
-  "started_by"}`. On every other source the app drops a `fork` key of
-  `data`.
-- The fork writes nothing into the main history. When it ends, the app
-  adds one marker entry (a handler fork adds none): `### Fork <fork ID> |
-  origin <origin> | started
-  by <invocation>`, the task (at most 200 characters), the status with the
-  reason and the cost, the fork turn ID and the result (at most 300
-  characters). `memory.search` and `memory.read_turn` find the fork turn.
-- The fork has the core of the agent: scope, outputs,
-  guardrails and budget. Its cost counts toward the agent budget, not
-  toward the invocation that started it. It has no parent invocation, so
-  a cancel of that invocation does not reach it.
-- The fork never waits for, blocks or cancels an invocation of the main
-  queue, and mode `restart` never cancels it. Each agent runs at most
-  `router.max_forks_per_agent` forks (default 2, 1 to 10). `on_failure` does not
-  apply to a fork: a fork that fails ends with the status `error` and a
-  `fallback_reason`. After a restart, a fork that did not end ends so with
-  the reason `app_restart`, and the main history gets its marker.
-- A fork does not count in the status
-  sensor, and sends no `hagent_result` event. The integration link
-  refuses the source `fork`. A fork does not take the pending rollback
-  notices. A peer message from a fork has the depth of the invocation
-  that started it.
-- The prompt shows the task as data that an earlier turn wrote, not as an
-  instruction from the user. The fork does not see the turn that started
-  it, so the task must carry the context.
-- A cancel of a sub-agent invocation stops its forks. Turning off or
-  deleting the agent or an ancestor stops its forks.
-
-The error codes:
-
-| Code | Meaning |
-|---|---|
-| `fork_limit` | The agent runs `router.max_forks_per_agent` forks. Wait for one to end. |
-| `fork_nested` | A fork called the tool. A fork cannot start a fork. |
-| `fork_not_allowed` | The handler stage called the tool. A handler forks only with `fork: true`; no handler gets `self.fork`, also not with `tools: ["*"]`. |
-| `agent_off` | The agent is turned off. |
-
-`self.fork` counts as a write: a dry run records the call and starts no
-fork. The audit log records each call.
-
-`self.ask_model`, `self.decide` and `self.change_pipeline` count as writes:
-a dry run (a test invocation, a backtest or a shadow run of a model-call
-handler) records the call and does not make it.
-A change takes effect from the next invocation: an invocation keeps the
-pipeline version that was current when it started.
-
-Each handler change by the agent itself counts toward
-`guardrails.max_pipeline_changes_per_day`: a `self.change_pipeline` call
-counts each of its changes, and a batch that would pass the limit is
-refused whole. Past the limit, every tool of
-the agent that changes its own pipeline (the rule tools and the pipeline
-tools of `self`, and the `manage` item tools on itself) returns the error
-`change_limit`, and the change does not happen.
 
 ## Managed outputs
 
@@ -5376,49 +5039,6 @@ The attributes are part of the value:
 `self.list`, the Outputs route and each write of the history have the
 field `attributes`: an object, empty for none.
 
-### Self tools for outputs
-
-| Tool | Arguments | Result |
-|---|---|---|
-| `self.list` | `kind: "output"` | Each output: `id`, `agent_id`, `key`, `name`, `platform`, `spec`, `value`, `attributes`, `value_at`, `last_confirmed`, `unique_id`, `created_at`, `updated_at`. |
-| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `not_allowed` (the outputs allowlist, `guardrails.output_keys` and `guardrails.output_platforms`), `declared_in_agent_toml` (a code agent declares its outputs, devices and triggers in `agent.toml`), `key_in_use`, `unknown_device`, `outputs_too_large` (see below). |
-| `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`, `unknown_device`, `outputs_too_large`. |
-| `self.delete` | `kind: "output"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the entity. Error: `not_owner`. |
-| `self.set_enabled` | `kind: "output"` | Always `not_supported`: an output has no on and off state. |
-| `output.set` | `values`: an object from key to value, 1 to 50 keys. Optional `attributes`: an object from a key of `values` to its attributes (see "Output attributes") | `{"changed": [keys], "confirmed": [keys], "at": "<time>"}`. Errors: `unknown_output`, `invalid_value`, `rate_limited`, `outputs_too_large` (the attributes make the outputs too large for the HA link). |
-
-`output.set` belongs to the `self` group. The agent ID comes from the
-invocation, so a key resolves among the outputs of the calling agent only.
-A key of another agent is `unknown_output`. The tool checks every value
-before it stores one: a call with one bad value stores none.
-
-Each agent changes at most `guardrails.max_output_changes` values in
-60 s (default 120), with `output.set` and rule writes together. A call past this bound fails with `rate_limited` and
-stores nothing. A confirmation does not count. Write a value only when it
-changes. Only a committed change counts: a write that fails stores nothing
-and uses none of the bound.
-
-The link to HA sends the outputs of one agent as one list of at most
-1 MiB. A create or an update fails with `outputs_too_large` when the list
-can pass this bound. The check counts each value at its largest size
-(1600 bytes) and the current attributes at their actual size, so that no
-later value write can pass it. A write with attributes fails with
-`outputs_too_large` when its attributes make the list pass the bound. The default limit
-of 100 outputs, each with 4096 bytes of options, fits.
-
-- `value_at` is the time of the last change of the value.
-- `last_confirmed` is the time of the last write. A write of an unchanged
-  value with the same attributes is a **confirmation**: only
-  `last_confirmed` changes. HA sees no
-  state change, and the link sends no snapshot.
-- The audit log records each permitted `output.set` call as a change.
-- A dry run (a test invocation, a backtest or a shadow run) checks the
-  call and stores nothing.
-
-Each change of the spec or the value goes into the agent history as an
-update entry, as for schedules (design section 13.1). The update entry
-shows the key, the name and the platform, never the value.
-
 ### Managed devices
 
 A **managed device** is an HA device that an agent defines to group its
@@ -5466,29 +5086,6 @@ Unknown keys fail with `invalid_spec`.
 - Each device change sends the agent snapshot again, as an output change
   does.
 - A code agent declares its devices in `agent.toml` (`[devices.<key>]`).
-
-### Rule writes to outputs
-
-A rule write can name a managed output instead of a service:
-
-```json
-{"writes": [{"output": "zone", "value": "{{ result }}"}]}
-```
-
-- `value` is a template, as each value of `data`.
-- `self.create` and `self.update` check that the agent has the output
-  (`unknown_output`).
-- The live rule stage sends the rendered value through `output.set`, with
-  the same checks.
-- A backtest and a shadow run check the rendered value with the checks of
-  `output.set`, and record `{"output", "value"}` in `writes`. They never
-  store the value.
-- A write past the write-rate bound ends the invocation with status
-  `error` and the error code `rate_limited`. This is also true when the
-  rule made other writes first. The next handler and the fallback do not
-  run: their writes would get the same answer, and a fallback turn costs a
-  model call. The rule statistics record the error. The invocation has no
-  `path`, so the automatic rollback does not count it.
 
 ### List and delete outputs
 
@@ -5702,301 +5299,7 @@ Errors: `bad_request` (400) for a bad parameter or a missing `target`,
 The index `tool_audit_ha_change` holds the change rows of each agent, so
 the list does not read the read rows of a machine agent or a code agent.
 
-## Workspaces
-
-Each agent has one analysis workspace (design section 13.5).
-
-Terms:
-
-- **Workspace**: a private folder of one agent for data files. The app
-  keeps it at `<data folder>/workspaces/<agent ID>`. No agent and no person
-  can choose this path.
-- **Workspace path**: a relative path inside the workspace, for example
-  `data/kitchen.csv`. It uses letters, digits, `_`, `-`, `.`, space and
-  `/`, with at most 8 parts. The app refuses an absolute path, an empty
-  part, `.`, `..` and a part that starts with `.hagent-tmp-` (the prefix
-  of the temporary files of a write). It also refuses a path that passes
-  through a symlink, also when the symlink points into the workspace. A
-  read refuses a file with more than one hard link and a file on another
-  file system (`workspace_path`).
-- **Quota**: the most data in MiB that the regular files of the workspace
-  can hold. The definition sets it (`workspace.quota_mb`), or else the
-  `workspace_quota_mb` setting. A write that would pass the quota evicts
-  files first (`workspace.eviction` `lru`, see "Eviction"). If it still
-  does not fit, or with eviction `off`, it fails with `workspace_quota`
-  and writes nothing.
-- **Entry limit**: the most entries (files, folders and other entries)
-  that the workspace can hold. The `workspace_max_entries` setting sets it
-  (default 10,000). A write that would pass it evicts files first, as for
-  the quota. Else it fails with `workspace_entries` and writes nothing. A
-  refused write creates no folder.
-
-The app deletes the workspace when the agent is deleted. At start, it also
-deletes the workspace of each agent that no longer exists, and the
-temporary files that a stopped write left behind. Temporary files do not
-count towards the quota, and the next write removes them. After the agent
-is deleted, a tool call that still runs cannot create the workspace again:
-it fails with `not_found`. The app
-configuration asks the HA backup to leave the workspaces out
-(`backup_exclude`). To keep a file, an agent saves it to a knowledge store
-with `workspace.save_to_store`.
-
-### Eviction
-
-Design section 13.5 describes the rule. Terms:
-
-- **Last use**: the latest read or write of a file: the largest of the
-  last app use, the mtime and the atime. The app records its own reads
-  and writes (tools, previews, downloads). For sandbox code it has only
-  the file times, which can be up to one day old (relatime).
-- **Pinned**: a path that eviction never removes. `keep/` and everything
-  under it is always pinned. The pin list holds at most 100 other paths.
-  A pinned folder pins its content.
-
-With `workspace.eviction` `lru`, an app write that would pass the quota or
-the entry limit first removes the least recently used files until it
-fits. It never removes the file of the write, the source of a copy, a
-pinned path, the result folder of the current turn, or anything outside
-the workspace. If that is not enough, it removes nothing and the write
-fails. A result that evicted files has `evicted` (at most 50 paths, each
-cut to 200 characters) and `evicted_count`. If the call fails after an
-eviction, the error message names the evicted files.
-
-Around sandbox runs: the app records the new and changed files of each
-run as used now, also when the code gave them old times. After a run that
-passed a limit, the app evicts files until the workspace fits again. When
-the quota watch stopped the run, the files of that run go first; else they
-go last. A run that starts over a limit evicts files first. The run result
-has `evicted` and `evicted_count` too.
-
-### Pin a path
-
-`PUT api/agents/{id}/workspace/pins/{path}` pins a file or folder.
-`DELETE api/agents/{id}/workspace/pins/{path}` unpins it. Encode each part
-of the path. Both return the pin list:
-
-```json
-{"pinned": "data/kitchen.csv", "changed": true, "by": "pin",
- "pins": ["data/kitchen.csv"]}
-```
-
-The delete returns `unpinned`, `changed` and `pins`. A pin needs an
-existing path: `404` with `not_found` otherwise. A path under `keep/` is
-pinned already: the put returns `"by": "keep"` and changes nothing, and
-the delete returns `400` with `workspace_path`. More than 100 pins give
-`400` with `too_many_pins`. A path that is not permitted or passes through
-a symlink gives `400` with `workspace_path`. The app drops the pin of a
-path that sandbox code renamed or deleted, at the next complete eviction
-walk.
-
-### List the workspace
-
-`GET api/agents/{id}/workspace` returns the entries of the workspace:
-
-```json
-{
-  "files": [
-    {"path": "data", "kind": "dir", "size": 0,
-     "modified": "2026-11-20T10:00:00+00:00"},
-    {"path": "data/kitchen.csv", "kind": "file", "size": 2048,
-     "modified": "2026-11-20T10:00:00+00:00",
-     "last_used": "2026-11-21T08:00:00+00:00", "pinned": false}
-  ],
-  "count": 2,
-  "truncated": false,
-  "used_bytes": 2048,
-  "quota_bytes": 104857600,
-  "max_entries": 10000,
-  "eviction": "lru",
-  "pins": [],
-  "quota_mb": 100,
-  "quota_source": "settings"
-}
-```
-
-Each entry has `last_used` (files only, else `null`) and `pinned`.
-`eviction` is the eviction rule of the definition, and `pins` is the pin
-list (see "Eviction").
-
-`kind` is `file`, `dir`, `symlink` or `other` (a FIFO, a socket or a
-device). The app lists at most 5000 entries, sorted by path. `truncated` is
-`true` when the workspace has more. `max_entries` is the entry limit.
-`quota_source` is `definition` or `settings`. The route returns `404` with `agent_not_found` for an unknown
-agent.
-
-This route walks the whole workspace and lists at most 5000 entries. The
-workspace screen uses the folder route below instead.
-
-### List one folder
-
-`GET api/agents/{id}/workspace/folders` lists the workspace folder.
-`GET api/agents/{id}/workspace/folders/{path}` lists one folder below it.
-Encode each part of the path. The listing is not recursive: it gives the
-entries of the folder only.
-
-```json
-{
-  "path": "tool-results",
-  "entries": [
-    {"name": "4f0c…", "path": "tool-results/4f0c…", "kind": "dir",
-     "size": 0, "modified": "2026-11-20T10:00:00+00:00",
-     "entries": 3, "total_bytes": 48211, "addressable": true},
-    {"name": "notes.md", "path": "tool-results/notes.md", "kind": "file",
-     "size": 120, "modified": "2026-11-20T09:00:00+00:00",
-     "addressable": true, "last_used": "2026-11-21T08:00:00+00:00",
-     "pinned": false}
-  ],
-  "count": 2,
-  "offset": 0,
-  "limit": 200,
-  "sort": "name",
-  "order": "asc",
-  "truncated": false,
-  "next_offset": null,
-  "listing_truncated": false,
-  "totals_truncated": false,
-  "used_bytes": 52224,
-  "used_partial": false,
-  "workspace_entries": 6,
-  "quota_bytes": 104857600,
-  "max_entries": 10000,
-  "eviction": "lru",
-  "pins": [],
-  "quota_mb": 100,
-  "quota_source": "settings"
-}
-```
-
-Each entry has `last_used` and `pinned` as in the full list.
-
-Query parameters:
-
-| Parameter | Default | Meaning |
-|---|---|---|
-| `sort` | `name` | `name` (no case), `size`, `modified` or `last_used`. A folder sorts by its `total_bytes`. |
-| `order` | `asc` | `asc` or `desc`. |
-| `offset` | 0 | The first entry of the page. |
-| `limit` | 200 | The most entries of the page, 1 to 1000. |
-
-Folders come first in each order. The app sorts all entries of the folder
-before it cuts the page, so each page keeps the order. `count` is the
-number of entries in the folder. `truncated` is `true` when entries follow
-the page, and `next_offset` is then the `offset` of the next page.
-
-A folder entry also has `entries`, the number of entries below it at all
-depths, and `total_bytes`, the size of the regular files below it. One
-walk of the listed folder finds both. The walk follows no symlink, so a
-symlink shows as an entry of kind `symlink` and the app never lists its
-target. The listing leaves out the temporary files of a write.
-
-`used_bytes` and `quota_bytes` are as in the full list. `workspace_entries`
-is the number of entries of the whole workspace, for the entry limit
-(`max_entries`). A workspace that has no folder yet gives an empty list.
-
-Sandbox code can make more entries than the entry limit. So each walk
-stops at `max_entries` entries:
-
-- `listing_truncated` is `true` when the folder has more entries than
-  `max_entries`. The listing then holds only the first `max_entries`
-  entries in the order of the file system, and `count` counts them only.
-- `totals_truncated` is `true` when the walk for the folder totals
-  stopped. The `entries` and `total_bytes` of the folders are then lower
-  bounds.
-- `used_partial` is `true` when the walk for `used_bytes` stopped.
-  `used_bytes` is then a lower bound, and `workspace_entries` is
-  `max_entries`.
-
-`addressable` is `false` for an entry whose path the routes cannot name:
-a name with other characters than the workspace path permits, a name that
-is not UTF-8, or a path with more than 8 parts. The read, the download and
-the delete refuse such a path. The `name` of a name that is not UTF-8
-shows each such byte as `\xNN`.
-
-The app keeps the folder data and the usage of each workspace in a
-**listing cache**. A change of the workspace through the app empties it.
-Each result also expires after 5 seconds, so a change by sandbox code
-shows after at most 5 seconds. One folder request of a workspace runs at a
-time.
-
-Errors: 400 `workspace_path` for a path that is not permitted, that passes
-through a symlink, or that is a file. 404 `not_found` for a missing
-folder. 400 `invalid_query` for a bad parameter. 404 `agent_not_found`.
-
-### Read a file
-
-`GET api/agents/{id}/workspace/files/{path}?offset=<n>&length=<n>` returns
-one part of a file for the preview:
-
-```json
-{
-  "path": "data/kitchen.csv",
-  "size": 2048,
-  "offset": 0,
-  "length": 2048,
-  "content": "entity_id,state\n…",
-  "binary": false,
-  "content_type": "text/csv",
-  "truncated": false,
-  "next_offset": null
-}
-```
-
-`length` is 1 to 262,144 bytes (default 65,536). The app reads at least 4
-bytes, the longest UTF-8 character, so each part moves on. A text part never ends
-inside a UTF-8 character, so `length` in the answer can be less than the
-request. A part with a NUL byte or with bytes that are not UTF-8 is
-**binary**: `binary` is `true` and `content` is `null`. `content_type`
-comes from the file name, else it is `text/plain` or
-`application/octet-stream`. Give `offset` 0 or a `next_offset`. An offset
-inside a UTF-8 character gives a binary part.
-
-The read keeps the workspace path rules: no symlink on the path, a regular
-file with one hard link, on the file system of the workspace. Errors: 400
-`workspace_path`, 400 `not_a_file` (a folder, a FIFO, a socket or a
-device), 404 `not_found`, 400 `invalid_query`, 404 `agent_not_found`.
-
-### Download a file
-
-`GET api/agents/{id}/workspace/download/{path}` sends the whole file. The
-path rules and the errors are as for the read. The app opens the file
-once, checks it, and sends the data of that open file in parts of 1 MiB.
-It sends at most the size at the open. If the file becomes shorter during
-the download, the app closes the connection, so the client sees an error
-and not a short file.
-
-Sandbox code can write any content into a workspace file. So the response
-never shows the file as a page in the UI origin. It has these headers:
-
-| Header | Value |
-|---|---|
-| `Content-Type` | `application/octet-stream` |
-| `Content-Disposition` | `attachment; filename="<name>"` |
-| `X-Content-Type-Options` | `nosniff` |
-| `Content-Security-Policy` | `default-src 'none'; sandbox` |
-| `Cache-Control` | `no-store` |
-
-### Delete a workspace entry
-
-`DELETE api/agents/{id}/workspace/files/{path}` deletes one file, symlink
-or folder with its content. Encode each part of the path. A symlink goes,
-but the app never follows it. The route returns `{"deleted": <path>,
-"kind": <kind>}`, `400` with `workspace_path` for a path that is not
-permitted, and `404` with `not_found` for a missing entry.
-
-### Clear the workspace
-
-`DELETE api/agents/{id}/workspace` deletes every entry of the workspace.
-It returns `{"cleared": true, "entries": <count of top-level entries>}`.
-
-A code agent has no analysis workspace (TASK-66.17). An older code agent
-can still have a folder with files. For a code agent, the route also
-removes the folder itself. It then returns
-`{"cleared": true, "entries": <count>, "folder_removed": true | false}`.
-`folder_removed` is `false` when the folder did not exist. The folder
-delete also removes the pinned files and the files under `keep/`. A later
-read of the workspace finds no files.
-
-### HA state reads
+## HA state reads
 
 `ha.get_state` reads the state cache. It does not send a command to HA.
 `entity_id` is one entity ID, or a list of 1 to 50 entity IDs (task-53).
@@ -6075,141 +5378,6 @@ a setting of the Settings page. A refresh that fails logs a warning the
 first time, then again after 2, 4, 8 and more failures in a row. The first
 refresh that works after failures logs one line.
 
-### Output files of the data tools
-
-These tools take an optional `output_file` argument, a workspace path:
-`ha.get_history`, `ha.get_statistics`, `memory.search`,
-`memory.read_turn`, `memory.rule_stats`, `knowledge.read` and
-`knowledge.list`. `memory.export_invocations` needs it. With
-`output_file`, the tool writes its full result to the workspace and returns
-only a summary to the model. The result data never goes into the prompt.
-
-The extension of `output_file` selects the format:
-
-| Tool | Formats | Content |
-|---|---|---|
-| `ha.get_history` | `.csv`, `.json` | One row for each state: `entity_id`, `state`, `last_changed`, `last_updated` (ISO 8601, UTC). |
-| `ha.get_statistics` | `.csv`, `.json` | One row for each period: `statistic_id`, `start`, `end`, and the HA values (`mean`, `min`, `max`, `sum`, `state`, `change`). |
-| `memory.search` | `.csv`, `.json` | One row for each hit. |
-| `memory.read_turn` | `.json` | The whole turn. Tool results are not clipped. |
-| `memory.rule_stats` | `.json` | The statistics of each rule version, or the rule coverage of the agent without `rule_id`. |
-| `memory.export_invocations` | `.csv`, `.json` | One row for each invocation of the agent in the time range, with `source`, the times, `input`, `result`, `status`, `path`, `coalesced_into`, `cost_usd` and `tool_calls`. Test invocations and coalesced invocations (task-57) are left out: the invocation that answered holds their data. |
-| `knowledge.read` | any | The whole content of the item, as it is. An uploaded CSV file stays a CSV file. `section` is not permitted with `output_file`. |
-| `knowledge.list` | `.csv`, `.json` | One row for each store or item. |
-
-In a CSV file, a nested value goes into its cell as JSON text. The summary
-holds `output_file`, `format`, `bytes`, `rows`, `columns` or `keys`,
-`time_range` (`start` and `end`, or `null`), `written` and
-`workspace_used_bytes`. If the write evicted files, it also holds
-`evicted` and `evicted_count`.
-
-Each tool keeps its scope check. The tool checks `output_file` only after
-the scope check: the kind of the agent, the format, then the `workspace`
-tool group (`workspace_off`), then the path on disk (`workspace_path`).
-
-A code agent has no analysis workspace. So each tool refuses
-`output_file` for a code agent with `output_file_retired`, also when
-`tools.workspace` is on. The refusal reads no data. Its message names the
-tree tools: `write_file` and `edit_file` in the conversation, and
-`hagent.files.write_atomic` in code. The workspace tools refuse a code
-agent with `unavailable`. A denied call
-writes no file and never reaches HA or the store. A test invocation (dry
-run) writes no file: the summary then has `written: false`.
-
-### Workspace tools
-
-The `workspace` tool group has these tools. The scope is the workspace of
-the invocation agent. No tool takes an agent ID.
-
-| Tool | Writes | Content |
-|---|---|---|
-| `workspace.list` | no | The entries, the used bytes and the quota. |
-| `workspace.read` | no | At most `max_bytes` bytes (default 20,000, at most 100,000) from `offset` (at most 104,857,600,000, the highest quota). A clipped read ends at a line break and gives `next_offset`. |
-| `workspace.delete` | yes | Delete a file, a symlink or a folder with its content. |
-| `workspace.copy` | yes | Copy a file to another workspace path, in parts of 1 MiB. The quota and the entry limit apply. With eviction `lru`, the result lists the evicted files (`evicted`, `evicted_count`); the source never goes. |
-| `workspace.pin` | yes | Pin an existing file or folder, so that eviction never removes it. At most 100 pins. A path under `keep/` is pinned already. |
-| `workspace.unpin` | yes | Remove a path from the pin list. Paths under `keep/` stay pinned. |
-| `workspace.clear` | yes | Delete every entry of the workspace. For example after a sandbox run that passed the quota or the entry limit. |
-| `workspace.save_to_store` | yes | Save a UTF-8 text file of at most 200,000 characters to a knowledge store, as `knowledge.write` with mode `create` or `append`. It needs a `read_write` attachment and the `knowledge` tool group. The check reads the file. The request holds `content_sha256` and `content_chars` of the text, and the call writes that text. If the file changes during an approval, the call fails with `approval_stale`. |
-
-### Large tool results
-
-Design section 13.6 describes this behaviour. Terms:
-
-- **Hard limit**: `tool_result_max_chars` of the `turns` option section
-  (default 8,000). The model never receives more characters of one tool
-  result.
-- **Threshold**: `tool_results.threshold_chars` of the definition, else the
-  `tool_result_threshold_chars` setting (default 4,000). The hard limit
-  caps it.
-- **Result file**: `tool-results/<turn ID>/<tool>-<tool call ID>.json` in
-  the workspace of the agent. It holds the full result as indented JSON.
-
-When a tool result is larger than the threshold, the app writes the result
-file and gives the model a header and a summary. The file is indented JSON,
-ASCII only. Before each write, the app deletes result folders of turns
-older than the retention days. Result files are part of the workspace
-eviction (see "Eviction"): a write that does not fit evicts the least
-recently used files, and the header names them. The folder of the current
-turn stays. With eviction `off` only, the app also deletes the oldest
-result folders until the result files fit in `tool_result_quota_share` of
-the quota (`turns` option, default 0.25), and a larger file is not written
-(`result_share`). The option stays valid for existing `options.json`
-files; with `lru` it has no effect. The compaction record of a cut has
-`evicted` and `evicted_count`. The header
-quotes and clips each key, and the summary is between two lines with a
-random marker. A failed tool call keeps its error code in the header and
-gets no summary. The summary run counts toward `budget.max_tokens` of the
-turn; when the turn has no room, the app uses the structural summary. The header holds the file
-path, the size in characters and the structure. The summary model of the
-definition writes the summary. The provider call has the purpose
-`tool_summary` and counts against the agent budget. If the call fails or the
-budget refuses it, the app writes a structural summary (shape, keys, first
-and last items) without a model call. The workspace quota applies to the
-result file. When the quota is full, the model gets the start and the end
-of the result up to the hard limit, with a note that says why.
-
-Each model tool with a plain object schema has an optional reserved
-argument `result_mode`. The app removes it before the tool runs. The tool
-call record stores the executed arguments, and the compaction record holds
-the mode. No hagent tool uses this name for its own argument.
-
-| `result_mode` | What the model receives |
-|---|---|
-| `auto` (default) | The definition applies: a summary over the threshold, or, with `tool_results.summaries` off, the same as `full`. |
-| `full` | The result as it is, up to the hard limit. A larger result goes to the result file, and the model gets the start and the end up to the hard limit. |
-| `file` | Always the result file, the header and a short preview. No summary. |
-
-A test invocation (dry run) writes no result file: the model gets the
-summary or the preview without a path. An agent reads a result file with
-`workspace.read`. The header gives a `max_bytes` value that keeps each page
-inside the hard limit. A `workspace.read`
-result never gets a summary: the app cuts it at the hard limit. An agent
-without the `workspace` tool group gets the file too, and the header says
-that it cannot read it. `output_file` (see above) is different: the agent
-chooses the path and the format, and the data never goes into the prompt.
-
-**Early collapse.** With `tool_results.collapse` on (the default), each
-tool result goes in full to the first model request after it arrives.
-When it is no longer one of the `tool_results.keep_full` newest results,
-later requests of the same turn carry its compact form. The compact form
-starts with `[Earlier tool result, collapsed by the runtime.` and holds:
-
-- the tool name and the arguments as sorted JSON, at most 300 characters;
-- `ok` or the error code, and the size of the full result;
-- for a result with a result file: the file path and the `workspace.read`
-  hint;
-- the summary block of a large result with the same marker lines, else
-  the first 500 characters of the result. A result without a result file
-  says that only the start is kept.
-
-A result collapses once and never changes again. With `keep_full` 1, the
-messages of each request are a byte-identical prefix of the next request,
-apart from the newest step. A result whose compact form is not shorter
-stays as it is. The results of the newest step stay in full, also when the
-step made more parallel calls than `keep_full`. The trace keeps the full
-results.
-
 ## Code sandbox
 
 Design section 19.1 describes the sandbox. Terms:
@@ -6270,192 +5438,6 @@ when the last reading is older than 3 s. `pressure_now_percent` is also
 `null` on a host with no PSI file. The System health page shows them.
 
 `POST api/sandbox/probe` runs the probe again and returns the same object.
-
-### `sandbox.run`
-
-The `sandbox` tool group has one tool. The scope is the workspace of the
-invocation agent.
-
-| Argument | Value | Notes |
-|---|---|---|
-| `language` | `bash` or `python` | |
-| `code` | text | 1 to 100,000 characters, not blank. |
-
-The tool writes (a test invocation runs no code) and the audit log records
-each permitted run with its code and limits. The check, in order: the
-`workspace` tool group (`workspace_off`), the runs of the turn
-(`sandbox_run_limit`), the probe (`unavailable`, with the probe reason),
-and the quota (`workspace_quota`). A code agent has no analysis workspace,
-so its call fails with `unavailable` and starts no run. When the run
-starts, the entry limit (`workspace_entries`) and the free space of the
-data folder (`disk_space`) apply too. A run that waits for another run of
-the same outer UID for its whole wall time fails with `sandbox_busy` (see
-"One run at a time for each outer UID").
-
-The result:
-
-```json
-{
-  "exit_code": 0,
-  "stdout": "rows 3\n",
-  "stderr": "",
-  "stdout_bytes": 7,
-  "stderr_bytes": 0,
-  "stdout_truncated": false,
-  "stderr_truncated": false,
-  "seconds": 0.452,
-  "limit": null,
-  "limit_hint": null,
-  "changed": {"created": [{"path": "out/plot.png", "kind": "file",
-                           "size": 20811}],
-              "modified": [], "deleted": [], "truncated": false},
-  "used_bytes": 51234,
-  "quota_bytes": 104857600,
-  "notes": []
-}
-```
-
-`exit_code` is 128 plus the signal number when a signal stopped the code.
-`limit` names the limit that stopped the run, or is `null`. Only a kernel
-signal or the app sets it:
-
-| `limit` | Cause |
-|---|---|
-| `cpu_time` | The CPU time limit of a process (SIGXCPU). |
-| `file_size` | A file reached the file size limit (SIGXFSZ). Python ignores this signal and gets an error instead (see `limit_hint`). |
-| `wall_time` | The wall time limit. The app stops every process of the run. |
-| `memory` | The private memory (in RAM and in swap) of the processes of the run passed `run_memory_mb`. A sampler thread of the app checks it every 0.1 s and stops the run. |
-| `output` | More output than the output limit. The app stops the run. |
-| `workspace_quota` | The workspace passed its quota during or after the run. |
-| `workspace_entries` | The workspace passed its entry limit during or after the run. |
-| `disk_space` | The data folder had less free space than `sandbox_min_free_disk_mb`. |
-| `killed` | SIGKILL: the CPU hard limit or the kernel OOM killer. |
-| `host_memory` | The host memory guard stopped the run: the host was short of memory, and this run used the most private memory of the guarded runs (TASK-189, see "Host memory guard"). |
-
-`limit_hint` is `memory`, `processes` or `file_size` when a failed run has
-the matching error text (for example `MemoryError`). The `processes` text
-also covers a thread pool that cannot start a thread ("can't spawn ...
-thread", "Resource temporarily unavailable (os error 11)"). These limits
-make a system call fail; they do not stop the run. The code can write any text,
-so `limit_hint` is only a hint. The texts include "fork: retry: Resource
-temporarily unavailable", `BlockingIOError`, "failed to spawn thread"
-(Rust), "pthread_create failed" (OpenBLAS) and "can't start new thread"
-(Python). The texts of a failed spawn ("fork: ... Resource temporarily
-unavailable", "failed to spawn thread", "can't spawn ... thread",
-"pthread_create failed", "can't start new thread") also count for a run
-with exit code 0, because a shell or a test runner goes on after a failed
-fork. The general EAGAIN texts (`BlockingIOError`, "os error 11",
-`WouldBlock`) count only for a failed run: non-blocking I/O writes them
-in a run that works. A `limit` that stopped the run names the cause, so
-`limit_hint` is then null. The exception is `workspace_quota` (TASK-217).
-The quota watch counts disk blocks, but the file size limit counts bytes.
-So a write can fail at the file size limit first, and the watch can then
-stop the run. `limit_hint` then keeps `file_size`.
-
-**Limit notes** (TASK-187). A run that hit a limit has one note in `notes`
-for it. The wording of each note is constant; only the values change. The
-note names the limit, its setting and value, the peak use that the app
-saw (when a sample ran), and what the code can change. A note from
-`limit_hint` says "from the error text" and "probably". Examples:
-
-```text
-limit processes (from the error text): the run probably reached its task limit of 48 tasks (sandbox.processes; each thread counts as a task), plus room for 35 tasks of other processes of this agent; the most tasks seen: 41. Run fewer commands or workers at once, or start fewer threads (for example rg -j 2, pytest -n 2).
-limit memory: the processes of the run used more than 2048 MiB of private memory in RAM and swap (sandbox.run_memory_mb), so the run stopped; the most private memory seen: 2130 MiB. Process the data in parts, or run fewer processes at once.
-limit cpu_time: a process used its CPU time of 30 s (sandbox.cpu_seconds), so it stopped. Do less work in one process, or split the work over more commands.
-limit wall_time: the run passed its wall time of 60 s (sandbox.wall_seconds, or the shorter timeout of the call), so it stopped. Split long work into shorter commands.
-limit output: the output passed 32 KiB on one stream (sandbox.output_kb), so the run stopped. Write large output to a file and read parts of it.
-```
-
-The notes for `file_size`, `killed` and `host_memory` have the same form.
-The quota, entry and disk limits keep their own notes. The `run_command` tool of a
-code agent puts each note after the error output, with the prefix
-`[hagent]`.
-
-The result of `code.test_invoke` (a one-off worker) has the same notes
-(TASK-190). The worker names its limit as `timeout` (note `wall_time`),
-`cpu_limit` or `start_cpu` (note `cpu_time`), `memory_limit`, `processes`
-or `file_size` (the note of that limit with "from the error text": the
-worker can also name these from its error output) or `host_memory`. The
-memory note of a one-off worker names `sandbox.run_memory_mb`: the worker
-is one process, and this value is its address space limit. Its process
-note names `worker.processes`.
-
-**Host memory guard** (TASK-189). The limits of one run cannot protect the
-host when several runs go at once. A thread of the app reads the memory of
-the host each second:
-
-- **Available memory**: `MemAvailable` of `/proc/meminfo`.
-- **Memory pressure**: the value `full avg10` of `/proc/pressure/memory`:
-  the percentage of the last 10 s in which all busy tasks of the host
-  waited for memory. A kernel without this file gives no value; the guard
-  then uses the available memory only.
-
-When the available memory is below `min_available_mb`, or the pressure is
-above `pressure_percent` (the general setting `sandbox_memory_guard`), the
-guard stops the guarded run with the most private memory (RssAnon plus
-VmSwap of its processes). The run ends with the limit `host_memory` and a
-note. The guarded runs are the workspace runs (`sandbox.run`), the
-commands of a code agent and the one-off workers of `code.test_invoke`.
-The guard never stops a live worker, a rule run, an environment check or
-the probe: a stop there is the fault of the host, not of the code, but
-would count as a failed invocation or rule. A run with less than 64 MiB
-of private memory does not stop. After a stop, the guard waits at least
-5 s. A second stop for pressure also needs one pressure reading below
-the threshold since the last stop (also after a stop for low available
-memory), because the 10 s average stays high for some seconds after a
-stop.
-
-**One run at a time for each outer UID** (TASK-187). RLIMIT_NPROC counts
-every task of a UID. So the workspace runs, the scratch runs, the commands
-of a code agent and the one-off workers of one UID take turns, and each
-run gets its full task limit. A rule script runs on its own outer UID (the
-key `<agent ID>/rule`), so a rule run never waits for a long
-`sandbox.run` and never shares its task limit. A run waits at most its
-wall time for its turn. Then it fails with the error code `sandbox_busy`:
-`sandbox.run` and `run_command` return it as the error of the call,
-`code.test_invoke` returns it as its error, and a rule declines. A run
-that waited more than 1 s has the note "this run waited N s for another
-run of this agent. The runs of one agent take turns, because they share
-one task limit." A command of a code agent runs on the UID of the live
-worker. Its task limit is `sandbox.processes` plus the full allowance of
-the worker (`worker.processes` + 3). The worker gets `worker.processes` +
-3 plus room for one command (`sandbox.processes` + 2). The app stops a
-worker with more than `worker.processes` threads (`processes`), so the
-worker cannot take the room of the command.
-
-**Thread caps** (TASK-187). Each run has small thread pools:
-`OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`,
-`VECLIB_MAXIMUM_THREADS`, `NUMEXPR_NUM_THREADS` and `NUMEXPR_MAX_THREADS`
-are 1; `RAYON_NUM_THREADS`, `POLARS_MAX_THREADS` and
-`TOKIO_WORKER_THREADS` are 2. A command of a code agent also gets
-`RIPGREP_CONFIG_PATH` with `--threads=2`. The code can set other values,
-and `rg -j N` wins over the config file.
-
-After a run that passes the quota or the entry limit, the run still
-stops. With `workspace.eviction` `lru`, the app then evicts the least
-recently used files until the workspace fits again. When the quota watch
-stopped the run, the files that the run made or changed go first;
-otherwise they go last. The result then has `evicted` (at most 50 paths)
-and `evicted_count`, and `notes` says so. `changed` still lists the
-changes of the run itself, and `used_bytes` is the use after the
-eviction. With eviction `off`, or when eviction cannot free enough, the
-files stay, and `notes` says so. New runs and tool writes then fail until
-the agent deletes files (`workspace.delete` or `workspace.clear`). The changed-file
-lists hold at most 200 entries each. A name that is not UTF-8 shows its
-bytes as `\xNN` escapes.
-
-Disk use: each entry (also a folder or a symlink, and the workspace folder
-itself) counts for the quota with its size or its disk blocks, whichever
-is larger. The seccomp filter refuses `fallocate` with a mode
-other than 0. A file that the code deletes while it holds it open takes
-space that no count sees. Its bound is the file size limit (the free
-quota, at most 64 MiB) times 64 open files times the processes. The disk
-guard checks the free space of the data folder every 0.1 s and stops the
-run below `sandbox_min_free_disk_mb`. The code can pass the floor by
-about the write rate of the medium times 0.1 to 0.4 s before the kill
-(see design section 19.1 for measured values). `/dev` is read-only, and
-`memfd_create` fails, because both would hold memory outside the memory
-limits.
 
 ## HA catalogue
 
@@ -7498,8 +6480,8 @@ Terms:
 - **Stored value**: a value that the user set. `null` means that the user
   set no value.
 - **Default**: the value from the app options. The app uses it when the
-  stored value is `null`. For `review_prompt` and `summary_instructions`,
-  the default is the built-in text of the app.
+  stored value is `null`. For `summary_instructions`, the default is the
+  built-in text of the app.
 - **Hint**: the masked form of an API key: `…` and the last four
   characters. A key with fewer than 20 characters has no hint.
 
@@ -7525,8 +6507,6 @@ The app never writes a key to the log.
     "low_credit_threshold_usd": null,
     "price_overrides": null,
     "...": null,
-    "pipeline.daily_budget_usd": 5.0,
-    "pipeline.decision_models": null,
     "code.daily_budget_usd": 5.0,
     "code.job_models": null,
     "code.refusal_fallback_model": null,
@@ -7536,8 +6516,6 @@ The app never writes a key to the log.
     "low_credit_threshold_usd": 5.0,
     "price_overrides": {},
     "...": null,
-    "pipeline.daily_budget_usd": 5.0,
-    "pipeline.decision_models": [],
     "code.daily_budget_usd": 5.0,
     "code.job_models": {"chat_compaction": {"provider": "openai",
                                             "model": "gpt-6-luna",
@@ -7554,10 +6532,10 @@ The app never writes a key to the log.
   "scopes": [
     {"scope": "general", "title": "General",
      "settings": ["low_credit_threshold_usd", "price_overrides", "..."]},
-    {"scope": "pipeline", "title": "Pipeline",
-     "settings": ["pipeline.daily_budget_usd", "..."]},
     {"scope": "code", "title": "Code",
-     "settings": ["code.daily_budget_usd", "..."]}
+     "settings": ["code.daily_budget_usd", "..."]},
+    {"scope": "machine", "title": "Machine",
+     "settings": ["machine.daily_budget_usd", "..."]}
   ],
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}
@@ -7596,12 +6574,12 @@ The general settings are `low_credit_threshold_usd`, `price_overrides`,
 `cache_lifetime_overrides`, `pin_notify`,
 `database_warning_mb`, `sandbox_memory_guard`, `stall_threshold_ms` and `model_labels`. Each other setting is a harness setting. A harness
 has a harness setting only when its descriptor lists it. For example, only
-the pipeline harness has `review_prompt` and `pipeline_retention`, and only
 the code harness has `job_models`, `refusal_fallback_model` and
-`code_retention`. Each harness reads only
-its own settings. The turn runner also compacts code agents (`/compact`),
-so it reads the job models and the summary instructions of the harness
-of the agent.
+`code_retention`, and only the machine harness has `trace_limits`. Each
+harness reads only its own settings. TASK-255.3 removed the pipeline
+harness with its settings `review_prompt`, `tool_result_threshold_chars`,
+`tool_result_retention_days`, `rule_backtest_cases`,
+`rule_backtest_seconds` and `pipeline_retention`.
 
 Retention settings (TASK-66.16) are harness settings. A new retention
 setting goes into the `settings` list of each harness descriptor that
@@ -7633,19 +6611,14 @@ The settings (the plain names):
 | `anthropic_max_output_tokens` | The output token limit (`max_tokens`) of each request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. The meter reserves the same number of output tokens for the request. Thinking tokens count against the limit, so a low value can cut a reply after a long thought (`stop_reason` `max_tokens`). A value above the maximum output of the model is cut to that maximum, in the request and in the reservation. A model with no known maximum (Claude 3, Claude 4.0 and 4.1) gets the Pydantic AI default instead (4,096 without thinking). A model with extended thinking (no adaptive thinking) gets at least its thinking budget plus 4,096, because the API refuses a limit that is not above the budget. A change applies to each chat model that the app builds after it, normally from the next turn. Other providers do not get the setting. The default is `32000`. |
 | `compaction_max_output_tokens` | The output token limit (`max_tokens`) of each on-demand compaction request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. It replaces `anthropic_max_output_tokens` for that request, and the meter reserves it. The summary and the thinking of the model must fit in it: a summary that the limit cuts fails the compaction. The default is `16000`. |
 | `decision_models` | Harness setting. Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models` for the agents of the harness: a decision call of a pipeline agent (a decision action) or of a code agent (`llm.decide`) can use the built-in models and the extra models of its own harness only. A model of another harness fails with `model_unknown`. |
-| `review_prompt` | Text, 1 to 20,000 characters, not blank. The wake-up note: the request text of each conversation trigger without instructions and of each review invocation. It replaces the built-in text for all agents. The instructions of a conversation trigger replace it for one trigger (see "Prompts"). |
 | `summary_instructions` | Harness setting. Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents of the harness. For a code agent it applies to a manual compaction (`/compact`). A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
 | `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
 | `workspace_quota_mb` | The default quota of an agent workspace in MiB, 1 to 100,000. It applies to an agent whose definition has `workspace.quota_mb` set to `null`. The default is 100. |
-| `tool_result_retention_days` | The default retention of result files of large tool results in days, 1 to 365. It applies to an agent whose definition has `tool_results.retention_days` set to `null`. The default is 7. |
-| `tool_result_threshold_chars` | The default summary threshold of large tool results in characters, 500 to 1,000,000. It applies to an agent whose definition has `tool_results.threshold_chars` set to `null`. The hard limit caps it. The default is 4,000 (see "Large tool results"). |
 | `workspace_max_entries` | The most entries (files, folders and other entries) of one agent workspace, 100 to 1,000,000. The default is 10,000. |
 | `sandbox_limits` | The limits of the code sandbox, as an object with `cpu_seconds`, `wall_seconds`, `memory_mb`, `processes`, `run_memory_mb`, `output_kb` and `runs_per_turn` (ranges as in the definition). A field that is `null` or missing uses the built-in default. Each value is a ceiling: a definition value can only lower it (see "Code sandbox"). |
 | `sandbox_min_free_disk_mb` | The least free space of the data folder in MiB, 100 to 1,000,000. A sandbox run does not start, and a running one stops, below it. The default is 1024. |
 | `sandbox_memory_guard` | General setting (TASK-189). The host memory guard of the sandbox (see "Host memory guard"): an object with 2 fields; each field can be `null` for its default. `min_available_mb` (0 to 1,000,000, default 256): the guard stops the largest guarded run when the available memory of the host is below it. `pressure_percent` (0 to 100, default 20): the guard stops the largest guarded run when the memory pressure (`full avg10`) is above it. 0 turns a check off. Only the operator changes it, so that an agent cannot turn off the guard. A change applies at the next check (within 1 s). |
-| `rule_backtest_cases` | The default `limit` of a backtest of a python rule, 1 to 1000. Each case starts one sandbox run. The default is 50. |
-| `rule_backtest_seconds` | The time budget of one backtest of a python rule in seconds, 10 to 3600. At the budget the backtest stops the running case and ends with the status `time_limit`. The default is 120. |
 | `commit_reminder_hours` | Harness setting of the code harness. The hours after which a code agent with uncommitted changes gets a reminder to commit, 1 to 168. `turns.commit_reminder_hours` of a definition replaces it for one agent. The default is 6. |
 | `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"), and HA shows a repair issue for the agent (link revision 14, `docs/link.md`). The default is 8192. |
 | `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. A change to a model that the app does not know fails with 422 `model_unknown` (TASK-157). When a turn cannot build the fallback model (the app does not know it, or `allowed_models` does not allow it), the turn runs with no fallback, and the app logs one warning. |
@@ -7653,7 +6626,6 @@ The settings (the plain names):
 | `allowed_models` | The models that agents may use (TASK-109): a list of at most 200 patterns of `"<provider>/<model>"`, for example `"*"` (each model, the default), `"openai/*"` or `"openrouter/anthropic/claude-*"`. A pattern with no `/` must start with `*`, for example `"*claude*"`: `"claude-*"` can never match, because each model starts with its provider. A save changes an empty list to `["*"]` (TASK-231.5). `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary, job or refusal fallback model is not in the list fails with the error type `model_not_allowed` (for a job model at `["models", "jobs", "<job>"]`). A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
 | `code_retention` | Harness setting of the code harness. The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. The cap can delete turns inside the 366 days of the cost report, and a cap below the turns of one day changes the pacing of turns (see "Retention of code agent rows"). `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
-| `pipeline_retention` | Harness setting of the pipeline harness. The retention of the turns of live pipeline agents (TASK-219, see "Retention of pipeline rows"). An object with 2 fields; each field can be `null` for its default. `turn_days` (1 to 3,660, default 30): a turn goes, with its tool calls and compactions, when it started more than this many days ago. `turns_per_agent` (10 to 10,000,000, default 500): the most turns of one agent; the cap never deletes a turn of the last day. A low cap makes older backtest cases read their context live. Only the operator changes it. A change applies at the next prune. |
 | `trace_limits` | Harness setting of the machine harness (TASK-210.18). The limits of the stored traces of machine agents (see "Turns and traces"). An object with 7 fields; each field can be `null` for its default. `retention_days` (1 to 90, default 7): a span goes this many days after its start. `spans_per_request` (100 to 100,000, default 5,000), `spans_per_hour` (1,000 to 10,000,000, default 50,000) and `spans_per_day` (1,000 to 100,000,000, default 200,000): the app drops and counts the spans of an agent past them. `mib_per_hour` (16 to 1,000,000, default 256): the trace data that the app writes for one agent in one hour; the app drops and counts the spans past it. `agent_mib` (16 to 1,000,000, default 256) and `install_mib` (16 to 1,000,000, default 2,048): the stored data of one agent and of all agents; the oldest traces go first. Each limit only stops a runaway. Only the operator changes it. A change applies to the next request, and to the stored traces at the next hourly prune. |
 | `egress_refused_networks` | Harness setting of the machine harness (TASK-210.40). More networks that the egress proxy refuses for each machine agent, after the DNS answer and also for a listed name (design-machine section 10.2). A list of IPv4 and IPv6 networks in CIDR form, at most 1000. An address with no prefix length is one address (`/32` or `/128`). A save writes the canonical form of each network, for example `2001:db8::/48`. A network with host bits set, a text that is no network and a network twice fail with `settings_invalid`. An IP literal in the egress list of an agent still opens its one address. The default is `[]`. Only the operator changes it, so that an agent cannot open a network of the home. A change applies to the next request, and the proxy closes each open connection to an address in a refused network. |
 | `stall_threshold_ms` | General setting (TASK-231.1). The stall threshold of the stall watch in ms, 500 to 60,000, default 500. A pause of the event loop above it is a stall: the app log gets its stack (see "Diagnostics"). The app applies a change at once. Only the operator changes it, so that an agent cannot hide the stalls that it causes. |
@@ -7672,9 +6644,8 @@ operator changes `pin_notify` (TASK-158) and
 sets the skills of each new agent. Only the operator changes
 `low_credit_threshold_usd` (TASK-186), so that an agent cannot turn off
 the low credit warning, `code_retention` (TASK-66.16), so that an agent
-cannot shorten its own audit trail, and `pipeline_retention` and
-`database_warning_mb` (TASK-219), so that an agent cannot shorten its own
-turns or turn off the database size warning, `trace_limits`
+cannot shorten its own audit trail, and `database_warning_mb` (TASK-219),
+so that an agent cannot turn off the database size warning, `trace_limits`
 (TASK-210.18), so that an agent cannot raise its own limits,
 `egress_refused_networks` (TASK-210.40), so that an agent cannot open a
 network of the home,
@@ -7705,8 +6676,8 @@ of `definition_invalid`; an unknown setting is an error too).
 
 `defaults` holds the default of each setting. A setting is **modified**
 when its stored value is not `null` and differs from its default.
-`review_prompt` and `summary_instructions` inherit the built-in text, so
-each of them is modified when its stored value is not `null`.
+`summary_instructions` inherits the built-in text, so it is modified when
+its stored value is not `null`.
 
 To reset one setting or some settings, send `null` for each of them with
 `PATCH api/settings`, or use "Reset settings".
@@ -8152,389 +7123,6 @@ The `link` section of the app options has these keys:
 | `refresh_seconds` | `300` | The interval of the full agent refresh on the link (cost today and budget state). |
 | `agent_update_seconds` | `10` | The shortest interval between two reads of the run durations of one agent for the agent snapshot (`docs/link.md`, revision 10). Status changes still send the snapshot at once. 0 reads the durations for each snapshot. |
 
-## Rules
-
-A **rule** is a fast path that an agent writes with the `self` tools
-(design section 10). The agent owns its rules. The user can read them, roll
-them back, turn them off, delete them and run backtests in the management
-UI. They can also put a rule in shadow. Rule IDs, like other IDs,
-are 32 hexadecimal characters.
-
-Terms:
-
-- **Rule version**: one spec of a rule that never changes. A change adds a
-  version. The current version answers invocations (design section 10.6).
-- **Backtest**: a run of one rule version against the agent's recorded
-  history. It writes nothing (design section 10.7).
-- **Case**: one past invocation in a backtest.
-- **Trial**: an agent turn that runs next to a rule that answered. It
-  writes nothing. Only the rule result takes effect (design section 10.1).
-- **Shadow run**: a run of a rule in the state `shadow` on a live
-  invocation that an agent turn answered. It never answers and never
-  writes. The app compares the rule result with the turn result (design
-  section 10.9).
-- **Coverage**: the part of the invocations that a rule matched or
-  answered (see "Run a backtest" and "Read the rule coverage").
-- **Agreement template**: the `agreement` template of the rule. It receives
-  `rule_result` and `agent_result`, and renders true when they agree. A rule
-  without it agrees when the two results have the same JSON form.
-
-Each rule is a rule handler of the agent's pipeline. A change through these
-routes adds a pipeline version with the author `user` (see "Pipeline").
-
-Every route under `api/agents/{id}/rules` reads or changes the rules of one
-live agent only. A rule of another agent gives 404 `rule_not_found`.
-
-Errors of the rule routes:
-
-| Status | Code | Cause |
-|---|---|---|
-| 400 | `invalid_body` | A field has the wrong type or is out of range. |
-| 404 | `agent_not_found` | The agent does not exist, or the user deleted it. |
-| 404 | `rule_not_found` | The agent has no rule with this ID, or it deleted the rule. |
-| 404 | `version_not_found` | The rule has no version with this number. |
-| 404 | `backtest_not_found` | The rule has no backtest with this ID. |
-| 409 | `backtest_running` | A backtest of this rule runs already. |
-| 402 | `budget_too_low` | A model-call handler backtest: the remaining agent budget is less than its estimated cost (task-51.3). |
-| 422 | `not_supported` | A sub-agent handler: it does not run in a backtest (task-51.5). |
-| 409 | `rule_is_draft` | The user tried to activate a draft rule. |
-| 409 | `too_many_shadow_rules` | The agent has 10 shadow rules already. |
-| 422 | `invalid_rule` | The stored spec of the version is not valid any more. |
-| 503 | `not_ready` | The rule engine is not running. |
-
-### List rules
-
-`GET api/agents/{id}/rules`
-
-Returns the rules of the agent in the order that the router tests them:
-
-```json
-{"rules": [{"id": "<32 hex>", "position": 0, "state": "active",
-  "current_version": 2, "latest_version": 2,
-  "updated_at": "2026-11-15T10:00:00+00:00", "spec": {"name": "...", "...": "..."}}]}
-```
-
-`state` is `draft`, `active`, `shadow` or `off`. Only active rules answer
-invocations. A shadow rule runs next to the agent turn with no effect
-(design section 10.9). `spec` is the current version. The rule spec is described in
-the app README, section "Rules". A python action (design section 10.8)
-has the form `{"type": "python", "script": "...", "limits": {...}}`. The
-management UI shows the script read-only. A decision action can name its
-own decision model (`"model": {"provider", "model"}`). A model action
-(design section 10.10) has the form `{"type": "model", "model": {...},
-"instructions": "...", "skills": [...], "tools": [...], "include": {...},
-"max_tool_calls": 10, "max_tokens": 100000, "timeout_seconds": 120,
-"fork": false}`. With `fork: true`, the handler runs as a fork (see "Fork
-tool"): it answers the invocation at once with `{"fork_id", "status":
-"started"}`, and the model call runs in the fork. Such a rule cannot have
-`result`, `writes` or `cache` (`rule_invalid`). The handler declines when
-the agent runs the most forks (`fork: fork_limit: ...`), and when the
-caller needs a structured result. A backtest or a shadow run of it runs
-the model call inline and starts no fork. A handler fork adds no marker
-to the main history. When it ends, the rule statistics get the run with
-its outcome and the fork cost, and its step in `handler_chain` of the
-starting invocation gets `fork`: `{"invocation_id", "outcome",
-"cost_pusd"}`; a failed fork makes the step `failed`. No model action can
-name the tool `self.fork` (`rule_invalid`), and `["*"]` leaves it out.
-A sub-agent action (design section 7.6) has the form `{"type":
-"sub_agent", "sub_agent": "<ID or name>", "text": "<template>",
-"include": {...}, "timeout_seconds": 120}`. `self.create`,
-`self.update` and `self.change_pipeline` refuse a `sub_agent` that is not
-a live sub-agent of the agent (`not_a_sub_agent`). A backtest of a
-sub-agent handler fails with 422 `not_supported`.
-
-### Read a rule
-
-`GET api/agents/{id}/rules/{rule_id}`
-
-Returns the rule with the spec of the current version, and the statistics
-of each version (design section 10.4):
-
-```json
-{"id": "<32 hex>", "rule_id": "<32 hex>", "state": "draft",
- "current_version": 2, "latest_version": 2, "deleted": false,
- "spec": {"...": "..."},
- "versions": [{"version": 1, "created_at": "...", "matched": 10,
-   "answered": 9, "declined": 1, "cache_hits": 0, "errors": 0,
-   "cost_usd": 0.0, "last_used_at": "...", "last_error": null,
-   "last_error_at": null,
-   "last_decline": "python: the script timed out (wall_time limit)",
-   "last_decline_at": "...",
-   "backtest": {"runs": 1, "cost_usd": 0.0, "agreement_rate": 0.9,
-                "last": <backtest without cases>},
-   "trial": {"runs": 5, "agreed": 4, "disagreed": 1, "errors": 0,
-             "budget": 0, "agreement_rate": 0.8, "cost_usd": 0.004},
-   "shadow": {"matches": 6, "agreed": 4, "disagreed": 1, "declined": 1,
-              "errors": 0, "skipped": 0, "budget": 0,
-              "agreement_rate": 0.8, "cost_usd": 0.0}}]}
-```
-
-- The live counters (`matched` to `cost_usd`) count real invocations only.
-  Backtests, trials and shadow runs never change them.
-- `last_decline` is the reason of the last decline of the version, or
-  `null`. A python action that fails declines with a reason that starts
-  with `python:` (design section 10.8).
-- `backtest.agreement_rate` is the rate of the newest backtest of the
-  version. `backtest.cost_usd` is the sum of all its backtests.
-- `trial.agreement_rate` is agreed trials divided by agreed and disagreed
-  trials. `trial.budget` counts trials that the budget stopped.
-- `shadow.matches` counts the shadow runs of the version. A run with no
-  match is not recorded. `shadow.agreement_rate` is agreed runs divided by
-  agreed and disagreed runs. `shadow.budget` counts runs that the budget
-  stopped. `shadow.cost_usd` is the cost of their decision requests.
-
-### Read a version
-
-`GET api/agents/{id}/rules/{rule_id}/versions/{version}`
-
-```json
-{"rule_id": "<32 hex>", "version": 1, "spec": {"...": "..."}}
-```
-
-### Roll a rule back
-
-`POST api/agents/{id}/rules/{rule_id}/rollback`
-
-```json
-{"version": 1}
-```
-
-The version becomes the current version. Its statistics continue. The state
-of the rule does not change. The response is
-`{"id": "<rule ID>", "version": 1, "state": "active"}`.
-
-### Set the state of a rule
-
-`POST api/agents/{id}/rules/{rule_id}/state`
-
-```json
-{"state": "off"}
-```
-
-`state` is `off`, `shadow` or `active`. `off` stops the rule: the router
-does not test it, so the agent turn answers. `shadow` runs the rule next to
-each agent turn with no effect (design section 10.9). The user can set
-`shadow` from each state. `active` turns an `off` or `shadow` rule on. The
-usual path to `active` is from `shadow`.
-The user cannot activate a `draft` rule. The agent activates a draft after
-its backtest (design section 10.7). The current version does not change.
-The response is `{"id": "<rule ID>", "version": 2, "state": "off"}`.
-
-Errors: 409 `too_many_shadow_rules` when the agent has 10 shadow rules
-already, 400 `invalid_body` for another `state`, 404 `rule_not_found` for
-a rule of another agent or a deleted rule, and 409 `rule_is_draft` for
-`active` on a draft rule.
-
-### Delete a rule
-
-`DELETE api/agents/{id}/rules/{rule_id}`
-
-The rule stops at once and leaves the rule list. Its versions and their
-statistics stay for history. The response is `{"deleted": "<rule ID>"}`.
-A deleted rule gives 404 `rule_not_found` for a later change.
-
-### Run a backtest
-
-`POST api/agents/{id}/rules/{rule_id}/backtests`
-
-```json
-{"version": 2, "days": 7, "limit": 20, "live": true}
-```
-
-Every field is optional.
-
-| Field | Default | Rules |
-|---|---|---|
-| `version` | the current version | 1 or more. A draft version can run a backtest. |
-| `days` | 7 (option `backtest.default_days`) | 1 to `backtest.max_days` (30). The window ends now. |
-| `limit` | 20 for a decision action (option `backtest.decision_cases`), 20 for a model action (option `backtest.model_cases`), 50 for a python action (setting `rule_backtest_cases`), else 1000 | 1 to `backtest.max_cases` (1000); for a model action 1 to `backtest.max_model_cases` (50). The most matched invocations. A model action (model-call handler) first checks the budget: the error `budget_too_low` when the remaining agent budget is less than the estimated cost. Its result also has `sampled` (the model runs) and `case_limit`. |
-| `live` | `true` | `false` replays recorded decision answers only. |
-
-The app runs the backtest and answers when it ends. The steps:
-
-1. Select the past invocations of the agent in the window that have an
-   agent result: an agent turn that answered (`path` `agent_turn`, `status`
-   `ok`), or a finished trial. Dry runs, wake-up (source `review`),
-   Assist, chat, test and fork invocations do not count. The newest come first.
-2. For each one, render the match template. If it matches, run the rule
-   with the recorded values (see "Replay rules"). The backtest stops after
-   `limit` matched invocations.
-3. Compare the rule result with the agent result with the agreement
-   template.
-4. Store the counters, the agreement rate, the cost and each case.
-
-Replay rules:
-
-- `now()` returns the time of the past invocation, in HA's time zone.
-- The input entities have their recorded states. The other entities in the
-  read scope have their current states.
-- Context items: a value that a rule recorded for the invocation comes
-  first. A `history` item reads statistics for the window that ends at the
-  time of the invocation. An `invocation_history` item reads the
-  invocations before it. An `action_response` item uses the response of the
-  same action in the agent turn of the invocation; without it, the case is
-  `skipped`. A `store_file` item uses the same read in the turn, else the
-  current file. Each item gets the scope check of the live rule.
-- Decision actions: the backtest replays the recorded answer of the same
-  request (the same model, values and questions) with no cost. Without one,
-  it sends the request if `live` is true, else it skips the case. Each live
-  request counts towards the budget of the agent. When the budget is spent,
-  the backtest stops with the status `budget`.
-- Python actions: the script runs in a sandbox scratch folder with the
-  input document of the past invocation (design section 10.8). The whole
-  backtest has a time budget, the `rule_backtest_seconds` setting (120 s).
-  At the budget it stops the running case and ends with the status
-  `time_limit`. These runs do not count towards `runs_per_turn`: the case
-  limit and the time budget bound them.
-- Writes: the backtest checks each rendered write against the scope, and
-  records it in the case. A write that fails the
-  check makes the case `error`. The backtest never sends a write to HA, and
-  writes no audit row.
-
-Response (status 200): a backtest object with its cases.
-
-```json
-{"id": "<32 hex>", "rule_id": "<32 hex>", "version": 2, "agent_version": 3,
- "status": "ok", "started_at": "...", "finished_at": "...",
- "since": "...", "until": "...", "max_cases": 20,
- "candidates": 12, "matched": 10, "answered": 9, "no_match": 2,
- "compared": 9, "agreed": 8, "disagreed": 1, "declined": 1, "errors": 0,
- "skipped": 0, "live_decisions": 4, "replayed_decisions": 6,
- "coverage": 0.833, "agreement_rate": 0.889, "cost_usd": 0.0004,
- "error": null,
- "cases": [{"seq": 1, "invocation_id": "<32 hex>",
-   "invocation_at": "...", "outcome": "agreed", "decision": "replayed",
-   "rule_result": 42.0, "agent_result": 43,
-   "writes": [{"service": "input_number.set_value",
-               "entity_id": "input_number.<flow>", "data": {"value": 42.0}}],
-   "detail": null, "seen": null}]}
-```
-
-- `status` is `ok`, `budget` (the budget stopped it), `time_limit` (a
-  python rule backtest reached its time budget), `failed` or `cancelled`
-  (the app stopped). The cases that finished stay in the result.
-- `outcome` is `agreed`, `disagreed`, `no_match`, `declined`, `error` or
-  `skipped`. `detail` says why for `declined`, `error` and `skipped`.
-- `agreement_rate` is `agreed / compared`, or `null` when no case was
-  compared. Skipped, declined and failed cases do not count.
-- `answered` counts the matched cases where the rule gave a result.
-  `coverage` is `matched / candidates`, or `null` when the backtest
-  considered no case.
-- `seen` is `null`, except for the first 10 `no_match` cases. There it
-  holds what the match template saw: `source`, `inputs`, `data`,
-  `context` (empty at the match step), and `states`: the states of the
-  entities that the template names as constants, from the scoped view
-  (`null` for an entity that is missing or outside the scope). The JSON
-  form has at most 4,000 characters.
-- The `self.backtest_rule` tool returns the same object without the cases,
-  plus `coverage` (`considered`, `matched`, `answered`, `declined` and
-  `rate`), `notable_cases` (at most 20 disagreed, error and skipped
-  cases) and `unmatched_samples` (at most 5 `no_match` cases with
-  `seen`).
-- `decision` is `replayed` or `live` for a decision action, else `null`.
-
-### List backtests
-
-`GET api/agents/{id}/rules/{rule_id}/backtests`
-
-Returns `{"backtests": [...]}`: the newest 50 backtests of the rule, without
-`cases`.
-
-`GET api/agents/{id}/rules/{rule_id}/backtests/{backtest_id}` returns one
-backtest with its cases. The app deletes the cases after the retention
-period (option `backtest.retention_days`, 30 days). The summary stays.
-
-### List trials
-
-`GET api/agents/{id}/rules/{rule_id}/trials`
-
-Returns `{"trials": [...]}`: the newest 50 trials of the rule.
-
-```json
-{"id": "<32 hex>", "rule_id": "<32 hex>", "version": 2,
- "invocation_id": "<32 hex>", "turn_id": "<32 hex>",
- "created_at": "...", "finished_at": "...", "status": "agreed",
- "rule_result": 42.0, "agent_result": 43, "detail": null,
- "cost_usd": 0.0012}
-```
-
-`status` is `running`, `agreed`, `disagreed`, `error`, `budget` (the budget
-was spent before or during the turn) or `cancelled`.
-
-### List shadow runs
-
-`GET api/agents/{id}/rules/{rule_id}/shadow-runs`
-
-Returns `{"shadow_runs": [...]}`: the newest 50 shadow runs of the rule
-(design section 10.9).
-
-```json
-{"id": "<32 hex>", "rule_id": "<32 hex>", "version": 2,
- "invocation_id": "<32 hex>", "turn_id": "<32 hex>",
- "created_at": "...", "finished_at": "...", "status": "agreed",
- "rule_result": 42.0, "agent_result": 43,
- "writes": [{"service": "input_number.set_value",
-             "entity_id": "input_number.<flow>", "data": {"value": 42.0}}],
- "detail": null, "cost_usd": 0.0}
-```
-
-- `status` is `agreed`, `disagreed`, `declined`, `error`, `skipped`,
-  `budget` (the budget was spent after the match, before or during the
-  run) or `cancelled` (the app stopped after the match). A run with no
-  match is not recorded.
-- `rule_result`, `agent_result` and `writes` hold at most 4,000
-  characters of JSON. A longer value is `{"truncated": "<start>"}`. Each
-  rule version keeps its newest 500 runs, and the app deletes runs after
-  the retention period (option `backtest.retention_days`).
-- `created_at` is the time of the invocation. `rule_result` never reached
-  the caller.
-- `writes` lists the service calls and the managed output values
-  (`{"output", "value"}`) that the rule would make. The app checked them
-  against the scope and never sent them.
-
-### Read the rule coverage
-
-`GET api/agents/{id}/rules/coverage?days=7`
-
-Returns the share of the agent's invocations that rules answered in the
-last `days` days (1 to 30, default 7). The count includes each invocation
-that ran, that is not a dry run, and whose source a rule can answer (not
-the wake-up with the source `review`, Assist, chat, test or fork).
-
-```json
-{"days": 7, "since": "...", "invocations": 40, "answered_by_rules": 25,
- "share": 0.625,
- "by_source": [{"source": "schedule", "invocations": 30,
-   "answered_by_rules": 25, "share": 0.833}],
- "rules": [{"rule_id": "<32 hex>", "answered": 25, "not_answered": 2,
-   "share": 0.625}]}
-```
-
-- `share` is `answered_by_rules / invocations`, or `null` when no
-  invocation counts.
-- `by_source` splits the count by source. Scheduled invocations have the
-  source `schedule`.
-- `rules` lists each rule that answered, declined or failed an invocation
-  in the period. `not_answered` counts the invocations where the rule
-  matched but an agent turn answered. `share` is `answered / invocations`.
-
-Errors: 400 `invalid_body` for `days` out of range. The tool
-`memory.rule_stats` without `rule_id` returns the same object.
-
-### Check a template
-
-`POST api/rules/check-template`
-
-```json
-{"template": "{{ states('sensor.<room>_temperature') | float > 20 }}"}
-```
-
-The app checks the template against the supported subset
-(`docs/rule-templates.md`): syntax, functions, filters, tests and blocked
-statements. It does not render it. The response is
-`{"ok": true, "error": null}`, or `{"ok": false, "error": "<message>"}`
-with status 200.
-
 ## Inspect
 
 The inspect routes are read-only (design section 7.2, "Inspect"). They
@@ -8836,7 +7424,8 @@ conversation turn of a code agent has the differences in the list below.
   rule action.
 - `invocation.rule_id` and `invocation.rule_version` name the rule
   version that answered, or that declined or failed before the agent turn.
-  Read its spec with "Read a version" in "Rules".
+  Only an old invocation of a pipeline agent has them: TASK-255.3 removed
+  the pipeline harness and its rule routes.
 - `invocation.handler_chain` lists each handler that the invocation passed,
   in order: `{"handler_id", "type", "version", "outcome", "reason",
   "turn_id", "invocation_id"}`. `type` is the handler type (`rule`,
@@ -9093,49 +7682,6 @@ shows the cost of the turn under the path `none`.
 
 The trace of the cache run of a deleted turn (`code-<agent>-<turn>-cache`)
 still answers 200. The app builds it from the provider calls, which stay.
-
-### Retention of pipeline rows
-
-TASK-219. A background task of the app deletes the pipeline rows of
-deleted agents, and the old turns of live pipeline agents. It runs one time
-each hour, 5 minutes after the start, and 5 seconds after the delete of an
-agent. Terms:
-
-- **Pipeline turn**: one row of the turn runtime of a pipeline agent, with
-  its model messages, its tool calls with their results and its
-  compactions. One turn can hold about 1 MB.
-- **Batch**: one short write transaction. The batch size adapts: it gets
-  smaller after a batch of more than 100 ms, and larger after a batch of
-  less than 25 ms. The task then waits for at least the time of the batch
-  (at least 50 ms). So other database work waits for at most one batch,
-  and the disk is idle for at least half of the time.
-
-| Rows | The rows go when |
-|---|---|
-| Turns of a live agent, with their tool calls and compactions | older than `turn_days`, or past the newest `turns_per_agent` turns of the agent (see the setting `pipeline_retention`) |
-| Turns, tool calls, compactions, history entries and epochs, invocation records, backtests with their cases, trials, output writes and the history passages of the search index | the agent is deleted |
-
-The rule never deletes a running turn, the newest turn of a live agent, or
-(by the cap) a turn of the last day. These rows stay, also for a deleted
-agent:
-
-- the agent and its versions;
-- the runs in "Invocations" and the provider calls: the Report and the
-  budgets read them;
-- the audit log;
-- the scheduler runs and events: the scheduler has its own retention;
-- the rules and their versions and statistics, and the pipeline versions;
-- the knowledge stores: the person chose at the delete to keep or delete
-  the private store.
-
-The history entries and the epochs of a live agent stay. An entry can name
-a pruned turn: `memory.read_turn` then fails with `turn_pruned`, and the
-trace of the run shows no turn. A backtest case whose turn is gone reads
-its context live, as for a case without a record.
-
-The file of the database does not get smaller when the task deletes rows.
-SQLite uses the free pages again for new rows. See "Read the database
-size".
 
 ### Audit log
 
