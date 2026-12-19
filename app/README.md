@@ -273,7 +273,8 @@ Rules:
 component:
 
 - `turns.history.index = knowledge.history_index`. `HistoryIndex`
-  implements the `HistoryIndex` protocol of `pipeline/turns/history.py`. The turn
+  implemented the `HistoryIndex` protocol of `pipeline/turns/history.py`,
+  which TASK-255.3 removed. TASK-255.5 removes the rest. The turn
   history indexes each finished turn (`index_history`) or Assist turn
   (`index_conversation`), but not dry runs. It also indexes each tool call,
   epoch summary and update entry (`index_record`, `record_type`
@@ -624,7 +625,8 @@ the invocation that starts the epoch.
 
 ### Chat retries
 
-`RetryingChatModels` is the model factory of `TurnsComponent`. It wraps
+`RetryingChatModels` is the chat model factory of the `llm` tools
+(`tools.models`, task-51.3). It wraps
 each `MeteredModel` in a `RetryingModel`. The SDK clients do not retry
 (`max_retries=0`). The router retries one model request, never a whole
 turn, because a turn can change HA before a request fails. Each attempt
@@ -636,10 +638,11 @@ are not retried.
 ### Test invocation
 
 `router.test(agent_id, definition=..., text=..., data=..., states=...)`
-runs one dry-run turn outside the queue. `POST api/agents/{id}/test` calls
-it (see `docs/api.md`). The sample states go to the turn through
-`TurnsComponent.run_turn(..., states=...)` and
-`ToolExecutor.with_states`, so the HA read tools see them too.
+runs one dry-run invocation outside the queue. `POST api/agents/{id}/test`
+calls it (see `docs/api.md`). The job of the test holds the sample states
+over the state cache (`StateOverlay`), and the harness of the agent reads
+them from the job. The pipeline turn runner (`TurnsComponent`) went with
+TASK-255.3.
 
 ### Options
 
