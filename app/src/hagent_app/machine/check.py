@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from hagent_app.config import SUPERVISOR_WS_URL, Config, ConfigError
 from hagent_app.machine.config import MachineConfig
-from hagent_app.machine.incus import probe
+from hagent_app.machine.incus import probe, property_version
 from hagent_app.machine.lifecycle import LAYOUT_IMAGE_VERSION, foreign_overlaps
 
 _LOG = logging.getLogger(__name__)
@@ -40,8 +40,6 @@ REQUIRED_EXTENSIONS = (
     "operation_wait",
 )
 POOL_DRIVERS = frozenset({"btrfs"})
-# The image property with the image version (``deploy/machine/image/build.sh``).
-IMAGE_PROPERTY = "hagent.image_version"
 
 
 def machine_config(config: Config) -> MachineConfig:
@@ -98,31 +96,32 @@ def check_incus(settings: MachineConfig) -> str | None:  # noqa: PLR0911 - one r
     found = _meta(*probe(sock, f"/1.0/images/aliases/{alias}?project={project}"))
     if found is None:
         return f"image_missing: The image {settings.image!r} is not on the server."
-    outdated = _image_outdated(sock, project, settings.image, found)
-    if outdated is not None:
-        return outdated
+    _warn_image_outdated(sock, project, settings.image, found)
     root = Path(settings.root_dir)
     if not root.is_dir() or not os.access(root, os.W_OK):
         return f"client_missing: The machine directory {root} is missing or read-only."
     return _check_idmap(settings)
 
 
-def _image_outdated(
+def _warn_image_outdated(
     sock: str, project: str, alias: str, found: dict[str, Any]
-) -> str | None:
-    """A new machine needs an image with the /hagent layout (TASK-256): the
-    image property ``IMAGE_PROPERTY`` of ``deploy/machine/image/build.sh``
-    is at least ``LAYOUT_IMAGE_VERSION``. An image before version 11 has no
-    such property."""
+) -> None:
+    """``image_outdated`` is a warning only (section 14). A new machine needs
+    an image with the /hagent layout (TASK-256): the image property
+    ``IMAGE_PROPERTY`` is at least ``LAYOUT_IMAGE_VERSION``. The machines that
+    exist keep running. Only a create refuses such an image
+    (``Machines.provision``)."""
     target = quote(str(found.get("target", "")))
     image = _meta(*probe(sock, f"/1.0/images/{target}?project={project}")) or {}
-    value = str((image.get("properties") or {}).get(IMAGE_PROPERTY, ""))
-    if value.isdigit() and int(value) >= LAYOUT_IMAGE_VERSION:
-        return None
-    shown = f"version {value}" if value else "no version"
-    return (
-        f"image_outdated: The image {alias!r} has {shown}. A new machine needs"
-        f" version {LAYOUT_IMAGE_VERSION} or later. Import the new image first."
+    version = property_version(image)
+    if version is not None and version >= LAYOUT_IMAGE_VERSION:
+        return
+    _LOG.warning(
+        "image_outdated: the image %r has %s. A new machine needs version %d"
+        " or later, so the app creates no machine. Import the new image",
+        alias,
+        "no version" if version is None else f"version {version}",
+        LAYOUT_IMAGE_VERSION,
     )
 
 

@@ -24,7 +24,7 @@ import secrets
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -384,11 +384,16 @@ def _shows(folder: Path, name: str) -> bool:
 
 
 def write_set(
-    folder: Path, files: Mapping[str, str], *, dirs: Sequence[str] = ("skills",)
+    folder: Path,
+    files: Mapping[str, str | bytes],
+    *,
+    dirs: Sequence[str] = ("skills",),
+    executable: Collection[str] = (),
 ) -> str:
-    """Write ``files`` (text by relative path) as the new set of ``folder``.
-    Return the name of the directory of the set. Each name of ``dirs`` is a
-    directory of the set, also with no file in it.
+    """Write ``files`` (text or bytes by relative path) as the new set of
+    ``folder``. Return the name of the directory of the set. Each name of
+    ``dirs`` is a directory of the set, also with no file in it. Each name of
+    ``executable`` gets mode 0755, each other file 0644.
 
     The set goes into a new ``.gen-*`` directory. An atomic rename of the
     symlink ``.data`` then makes it current. Each top-level name is a
@@ -406,8 +411,12 @@ def write_set(
         missing = [p for p in path.parents if p.is_relative_to(new) and not p.exists()]
         for parent in reversed(missing):
             _mkdir(parent)
-        path.write_text(text, encoding="utf-8", newline="")
-        os.chmod(path, 0o644)  # noqa: PTH101 - the umask can be narrower
+        if isinstance(text, bytes):
+            path.write_bytes(text)
+        else:
+            path.write_text(text, encoding="utf-8", newline="")
+        mode = 0o755 if name in executable else 0o644
+        os.chmod(path, mode)  # noqa: PTH101 - the umask can be narrower
     _link(folder, CURRENT, new.name)
     for name in sorted({n.split("/", 1)[0] for n in files} | set(dirs)):
         target = f"{CURRENT}/{name}"

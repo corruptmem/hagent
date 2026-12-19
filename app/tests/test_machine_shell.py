@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import os
+import stat
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -671,6 +672,63 @@ def test_the_env_file_holds_no_secret_and_names_the_new_socket(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["env"]
 
 
+def test_the_programs_of_the_bin_dir_are_executable(tmp_path: Path) -> None:
+    """For TASK-257: a program in /hagent/bin has mode 0755, the README keeps
+    0644. A program cannot take the name of the README."""
+    folder = tmp_path / "bin"
+    write_bin_dir(folder, {"hagent": b"\x7fELF fake"})
+    program = folder / "hagent"
+    assert program.is_symlink()
+    assert program.read_bytes() == b"\x7fELF fake"
+    assert stat.S_IMODE(program.stat().st_mode) == 0o755
+    assert stat.S_IMODE((folder / "README.md").stat().st_mode) == 0o644
+    with pytest.raises(ValueError, match="README"):
+        write_bin_dir(folder, {"README.md": b"x"})
+    # A later set with no program drops it.
+    write_bin_dir(folder)
+    assert not program.exists()
+
+
+async def test_the_check_warns_about_an_outdated_image(
+    shell: Shell, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Decision after the review of TASK-256: an image before version 11 is a
+    warning of the check, not a failure. The machines that exist keep
+    running."""
+    base = {"incus_socket": shell.fake.socket, "root_dir": shell.config.root_dir}
+    for value in ("10", "", "x", None):
+        shell.fake.image_properties.clear()
+        if value is not None:
+            shell.fake.image_properties["hagent.image_version"] = value
+        caplog.clear()
+        assert await asyncio.to_thread(check, _app_config(**base)) is None
+        assert "image_outdated" in caplog.text
+    shell.fake.image_properties["hagent.image_version"] = "12"
+    caplog.clear()
+    assert await asyncio.to_thread(check, _app_config(**base)) is None
+    assert "image_outdated" not in caplog.text
+
+
+@pytest.mark.parametrize("value", ["10", None])
+async def test_a_create_refuses_an_outdated_image(
+    shell: Shell, value: str | None
+) -> None:
+    """Decision after the review of TASK-256: only a create refuses an image
+    before version 11, with a clear error. A machine that exists still
+    starts."""
+    await shell.machines.provision("a1")
+    shell.fake.image_properties.clear()
+    if value is not None:
+        shell.fake.image_properties["hagent.image_version"] = value
+    shell.fake.requests.clear()
+    with pytest.raises(MachineError, match=r"image_outdated.*Import the new image"):
+        await shell.machines.provision("a2")
+    assert shell.fake.writes() == []
+    assert await shell.machines.get("a2") is None
+    await shell.machines.start("a1")
+    assert shell.fake.instances["hagent-a1"]["status"] == "Running"
+
+
 def test_the_bin_dir_is_one_set_with_no_program(tmp_path: Path) -> None:
     """TASK-256: no Python stub program; the README waits for TASK-257. Each
     write swaps the whole set with one rename of ``.data``."""
@@ -1024,10 +1082,6 @@ async def test_the_check_passes_on_a_good_install(shell: Shell) -> None:
     assert await asyncio.to_thread(check, config) is None
 
 
-async def check_reason_none(base: dict[str, Any]) -> bool:
-    return await asyncio.to_thread(check, _app_config(**base)) is None
-
-
 async def test_the_check_reports_each_reason(shell: Shell) -> None:
     fake = shell.fake
     base = {"incus_socket": fake.socket, "root_dir": shell.config.root_dir}
@@ -1044,15 +1098,6 @@ async def test_the_check_reports_each_reason(shell: Shell) -> None:
     assert await reason(project="other") == "incus_access"
     assert await reason(pool="other") == "pool_missing"
     assert await reason(image="other") == "image_missing"
-    # Review of TASK-256: a new machine needs an image of version 11 or later.
-    for value in ("10", "", "x"):
-        fake.image_properties["hagent.image_version"] = value
-        assert await reason() == "image_outdated"
-    fake.image_properties.clear()
-    assert await reason() == "image_outdated"
-    fake.image_properties["hagent.image_version"] = "12"
-    assert await check_reason_none(base)
-    fake.image_properties["hagent.image_version"] = "11"
     assert await reason(root_dir="/nonexistent/machines") == "client_missing"
     fake.pools["machines"]["driver"] = "zfs"
     assert await reason() == "pool_driver"

@@ -243,10 +243,11 @@ it:
   change the file. A false value harms only its own machine: the machine
   keeps the old layout, or it loses its env file.
 - A create needs an image of version 11 or later. `build.sh` sets the
-  image property `hagent.image_version`. The availability check refuses
-  an image with a lower value or with no value (`image_outdated`, section
-  14). This reason stops the whole harness, also for the machines that
-  exist.
+  image property `hagent.image_version`. The app refuses the create of a
+  machine from an image with a lower value or with no value. The error
+  starts with `image_outdated` and names the next step: import the new
+  image. The availability check only logs a warning for such an image
+  (section 14). The machines that exist keep running.
 - Images before version 11 load only `/opt/hagent/env`.
   `deploy/machine/update-agent.sh` gives them the units of the new image,
   and two extra files that load `/opt/hagent/env` while the old layout
@@ -3802,7 +3803,7 @@ before.
 | The storage pool exists and has a supported driver (decision D3). | `pool_missing`, `pool_driver` |
 | The pool is not on the root disk of the sandbox host. | `pool_on_root_disk` (warning only) |
 | The image of the machine is present or can be fetched. | `image_missing` |
-| The image has the property `hagent.image_version` of 11 or later (TASK-256, section 3.2). | `image_outdated` |
+| The image has the property `hagent.image_version` of 11 or later (TASK-256, section 3.2). | `image_outdated` (warning only) |
 | The machine directory exists and the app can write to it (the source of `/hagent/bin`, `/hagent/ipc` and `/hagent/run`). | `client_missing` |
 
 A machine agent of an unavailable harness keeps its definition and its
@@ -3820,6 +3821,10 @@ Implementation (TASK-210.3):
   app can write to it. The app writes `/hagent/bin` itself at each start
   (TASK-256).
 - `pool_on_root_disk` is a log warning for a pool with a file source.
+- `image_outdated` is a log warning for an image with no
+  `hagent.image_version` of 11 or later. The harness stays available, and
+  the machines that exist keep running. The create of a new machine fails
+  with an error that starts with `image_outdated` (section 3.2).
 - The egress proxy has no check and no reason code `egress_down`. Each machine
   has its own egress socket, and the app opens it before the machine starts, as
   the channel socket. So no part of the proxy starts before the machines.

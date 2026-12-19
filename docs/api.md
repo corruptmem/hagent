@@ -3546,7 +3546,9 @@ The list is empty when the agent can work.
   `image_outdated`, then `inbox_not_read`.
 - `image_outdated` (TASK-256): the machine has an image before version 11, so
   it keeps the layout with `/opt/hagent`. The machine still works. `message`
-  names the version and the next step.
+  names the version and the next step. The availability check does not make
+  the harness unavailable for an old image. Only the create of a new machine
+  fails, with an error that starts with `image_outdated`.
 - `inbox_not_read`: the machine runs, an item waits, and the agent did not read
   its inbox for 5 minutes. It does not come with `budget_spent`. `message` names
   the time with no read and the possible causes. It holds no next step: the UI

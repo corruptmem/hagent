@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import os
 import secrets
+from collections.abc import Mapping
 from pathlib import Path
 
 from hagent_app import __version__
@@ -101,10 +102,19 @@ def write_old_env(folder: Path) -> None:
     write_env(folder, socket=OLD_SOCKET)
 
 
-def write_bin_dir(folder: Path) -> None:
+def write_bin_dir(folder: Path, programs: Mapping[str, bytes] | None = None) -> None:
     """Write the tools of the app into ``folder`` (the host source of
-    ``/hagent/bin``) as one set. The directory itself stays: each mount
-    keeps its inode."""
+    ``/hagent/bin``) as one set. Each item of ``programs`` (file name to
+    content) is executable, for example the hagent-cli of TASK-257. The
+    directory itself stays: each mount keeps its inode."""
     folder.mkdir(mode=0o755, parents=True, exist_ok=True)
     os.chmod(folder, 0o755)  # noqa: PTH101, S103 - each machine reads it
-    write_set(folder, {"README.md": BIN_README.format(version=__version__)}, dirs=())
+    found = dict(programs or {})
+    if "README.md" in found:
+        msg = "README.md is no program"
+        raise ValueError(msg)
+    files: dict[str, str | bytes] = {
+        "README.md": BIN_README.format(version=__version__),
+        **found,
+    }
+    write_set(folder, files, dirs=(), executable=found)

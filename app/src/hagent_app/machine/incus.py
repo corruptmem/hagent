@@ -48,6 +48,8 @@ from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.sftp import SftpClient, SftpRefusedError, connect
 from hagent_app.machine.template_files import FileWrite, check_file
 
+# The image property with the image version (``deploy/machine/image/inside.sh``).
+IMAGE_PROPERTY = "hagent.image_version"
 # The files that the app reads in a machine (``read_small_file``).
 IMAGE_FILE = "/etc/hagent-image"
 READABLE_FILES = frozenset({IMAGE_FILE})
@@ -532,6 +534,14 @@ class IncusClient:
                 str(error.get("error") or "unknown Incus error"),
             )
 
+    async def image_version(self, alias: str) -> int | None:
+        """The value of ``IMAGE_PROPERTY`` of the image ``alias``, or ``None``
+        when the image has no such value (images before version 11)."""
+        found = await self._request("GET", f"/1.0/images/aliases/{quote(alias)}")
+        target = str(dict(found).get("target", ""))
+        image = await self._request("GET", f"/1.0/images/{quote(target)}")
+        return property_version(dict(image))
+
     async def read_small_file(
         self, name: str, paths: MachinePaths, path: str, limit: int = 4096
     ) -> bytes | None:
@@ -739,6 +749,13 @@ async def _drop(stream: aiohttp.ClientWebSocketResponse) -> None:
     with contextlib.suppress(aiohttp.ClientError, OSError):
         while (await stream.receive()).type is aiohttp.WSMsgType.BINARY:
             pass
+
+
+def property_version(image: Mapping[str, Any]) -> int | None:
+    """``IMAGE_PROPERTY`` of the image record ``image`` as a number, or
+    ``None``."""
+    value = str((image.get("properties") or {}).get(IMAGE_PROPERTY, ""))
+    return int(value) if value.isdigit() else None
 
 
 def probe(socket_path: str, path: str, timeout: float = 3.0) -> tuple[int, Any]:

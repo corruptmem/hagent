@@ -385,6 +385,7 @@ class Machines:
             if existing is not None:
                 return existing
             async with self._create_lock:
+                await self._check_image(paths)
                 base = await self._free_idmap_base()
                 self._channel_dir(paths, base)
                 self._meta_dir(paths)
@@ -504,6 +505,21 @@ class Machines:
             self._meta_checked.discard(paths.machine)
             _LOG.warning("machine %s moved to the /hagent layout", paths.machine)
         return moved
+
+    async def _check_image(self, paths: MachinePaths) -> None:
+        """Refuse a create from an image before version 11 (TASK-256): its
+        units load only ``/opt/hagent/env``, so a new machine of the /hagent
+        layout would have no env file and no socket."""
+        version = await self._incus.image_version(paths.image)
+        if version is None or version < LAYOUT_IMAGE_VERSION:
+            shown = "no version" if version is None else f"version {version}"
+            msg = (
+                f"image_outdated: the image {paths.image!r} has {shown}. A new"
+                f" machine needs version {LAYOUT_IMAGE_VERSION} or later. Import"
+                " the new image (deploy/machine/README.md, section 3), then try"
+                " again"
+            )
+            raise MachineError(msg)
 
     async def _may_move(self, agent_id: str, paths: MachinePaths) -> bool:
         """True when the stopped machine of the old layout may move to the

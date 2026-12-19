@@ -34,7 +34,9 @@ the reason code, and code and pipeline agents work as before.
 | The machine directory exists and the app can write to it. | `client_missing` |
 
 A pool in a file on the root disk gives the log warning
-`pool_on_root_disk`. The harness stays available.
+`pool_on_root_disk`. An image with no `hagent.image_version` of 11 or later
+gives the log warning `image_outdated`. The harness stays available in both
+cases.
 
 ## The memory of the host
 
@@ -142,7 +144,8 @@ permissions of the agent as files. The machine sees it read-only at
 `/hagent/run`. The app writes no secret into the files.
 
 The app writes `bin/` at each start. Each machine sees it read-only at
-`/hagent/bin`. Until TASK-257, it holds only a README.
+`/hagent/bin`. Until TASK-257, it holds only a README. A program there has
+mode 0755, each other file 0644.
 
 An app before TASK-256 wrote `opt/`. The machines of the old layout read
 their env file from it until their next start. The app still writes
@@ -419,9 +422,9 @@ or after the app update, and then restart it:
    `image_outdated`, delete `opt/` in the machine directory:
    `sudo rm -r /var/lib/hagent-machines/opt`.
 
-Import image 11 before the app update. The availability check refuses an
-image with no `hagent.image_version` of 11 or later (`image_outdated`).
-This reason stops the whole harness, also for the machines that exist.
+Import image 11 before the app update. With an older image, the app
+refuses to create a new machine (error `image_outdated`). The machines that
+exist keep running, and the availability check only logs a warning.
 
 What the script changes in the machine:
 
