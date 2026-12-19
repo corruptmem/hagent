@@ -186,6 +186,25 @@ COMMANDS: tuple[Command, ...] = (
         "hagent logs read --invocation-id INVOCATION_ID",
     ),
     Command(("logs", "errors"), "logs.errors", "hagent logs errors"),
+    # TASK-254.3: the reads of the radio store.
+    Command(("radio", "scanners"), "radio.list_scanners", "hagent radio scanners"),
+    Command(
+        ("radio", "devices"),
+        "radio.list_devices",
+        "hagent radio devices --area kitchen --limit 20",
+    ),
+    Command(
+        ("radio", "device"),
+        "radio.get_device",
+        "hagent radio device --address AA:BB:CC:DD:EE:FF",
+    ),
+    Command(
+        ("radio", "history"),
+        "radio.get_history",
+        "hagent radio history --device AA:BB:CC:DD:EE:FF "
+        "--since 2026-12-18T10:00:00+00:00 --resolution minute",
+    ),
+    Command(("radio", "present"), "radio.list_present", "hagent radio present"),
     Command(
         ("invoke",),
         "code.test_invoke",
@@ -214,6 +233,7 @@ GROUPS = {
     "operator": "Removed tools. Use hagent self pin to ask the operator.",
     "self": "Pin a chat message for the operator, and list or unpin your pins.",
     "logs": "Read the invocation records of the agent code.",
+    "radio": "Read the radio store: the Bluetooth scanners, devices and history.",
 }
 LIVE_RULE = (
     "Live rule: this command writes. Without --live (or HAGENT_LIVE=1) it is a "

@@ -1,0 +1,1 @@
+- The `hagent` program of a code turn has the subcommands `hagent radio scanners`, `devices`, `device`, `history` and `present` for the radio tools. The chat shows each radio tool call with a friendly name, and the definition view has help text for `tools.radio` (TASK-254.3).

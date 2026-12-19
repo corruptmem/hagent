@@ -238,6 +238,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Let the agent message peer agents",
     help: "On: the agent can list its peer agents and send them short text messages. A message starts a new invocation of the peer, with the source 'peer'. The agent does not wait for an answer: the peer answers, if it wants to, with a message of its own. Each peer pays for its own work. Off: the agent cannot send messages. It still receives the messages that it accepts. A change starts a new history epoch.",
   },
+  "tools.radio": {
+    label: "Let the agent read the radio store",
+    help: "On: the agent can read the radio store: the Bluetooth scanners of HA, the devices that they hear and the signal history of each device and scanner. Its triggers can also start on radio events, for example a new device or a device that the scanners no longer hear. Off: the agent has none of these tools, and its radio triggers do not start. The setting has no narrower form.",
+  },
   "peers.send_to": {
     label: "Peers that it may message",
     help: "The agents that this agent may send messages to. A message arrives only when the peer also accepts messages from this agent. A sub-agent is never a peer: only its parent talks to it. Turn on the peer tool group too.",
