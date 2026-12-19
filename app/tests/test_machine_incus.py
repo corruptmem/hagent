@@ -1028,8 +1028,8 @@ async def test_a_machine_with_a_full_disk_always_starts(live: Live) -> None:
         devices = set(data["devices"])
         fixed = {
             "root",
-            "hagent-opt",
-            "hagent-meta",
+            "hagent-bin",
+            "hagent-run",
             "hagent-channel",
             "hagent-egress",
         }
@@ -1542,11 +1542,13 @@ async def test_the_three_mounts_below_hagent_are_read_only(live: Live) -> None:
     assert (code, out.strip()) == (0, "root 755")
     code, out, _ = await sh(live, "ls /hagent")
     assert out.split() == ["bin", "ipc", "run"]
-    code, out, err = await sh(
-        live, "findmnt -n -o TARGET,OPTIONS /hagent/ipc /hagent/bin /hagent/run"
-    )
-    assert code == 0, err
-    rows = dict(line.split(None, 1) for line in out.splitlines())
+    rows: dict[str, str] = {}
+    for target in ("/hagent/ipc", "/hagent/bin", "/hagent/run"):
+        # findmnt takes one target: a second argument is a source.
+        code, out, err = await sh(live, f"findmnt -n -o TARGET,OPTIONS {target}")
+        assert code == 0, (target, err)
+        name, options = out.strip().split(None, 1)
+        rows[name] = options
     assert set(rows) == {"/hagent/ipc", "/hagent/bin", "/hagent/run"}
     for target, options in rows.items():
         assert options.split(",")[0] == "ro", (target, options)
@@ -1823,8 +1825,10 @@ async def test_a_symlink_below_hagent_moves_no_mount(live: Live, plant: str) -> 
         code, _, err = await sh(other, plant)
         assert code == 0, err
         await _restart(other)
-        code, _, _ = await sh(other, "mountpoint -q /tmp")
-        assert code != 0
+        # Debian mounts a tmpfs on /tmp. The bind of the channel directory
+        # would show another file system type there.
+        code, out, _ = await sh(other, "findmnt -n -o FSTYPE /tmp")
+        assert code != 0 or out.strip() == "tmpfs", out
         code, _, _ = await sh(other, "test -e /tmp/hagent.sock")
         assert code != 0
         channel = other.machine.paths.channel_dir
@@ -2354,8 +2358,10 @@ async def test_the_operator_terminal_is_a_login_shell(live: Live) -> None:
         await term.resize(120, 40)
         await term.data.send_bytes(b"echo h258-$(stty size) $(id -u)\r")
         assert b"h258-40 120 0" in await _screen_with(term.data, b"h258-40")
-        await term.data.send_bytes(b"echo h258-env=${OPENAI_BASE_URL:+set}\r")
-        assert b"h258-env=set" in await _screen_with(term.data, b"h258-env=")
+        # The output text differs from the echo of the command line, as in
+        # the checks above: the shell computes "h258-env2".
+        await term.data.send_bytes(b"echo h258-env$((1+1))=${OPENAI_BASE_URL:+set}\r")
+        assert b"h258-env2=set" in await _screen_with(term.data, b"h258-env2=")
     for _ in range(50):
         # The pattern does not match the command line of this check.
         _, out, _ = await sh(live, "pgrep -c -f '^/usr/bin/bash --login$' || true")
