@@ -59,10 +59,12 @@ class MachineConfig:
       counts the shared image data, so the root disk gets this size on top
       of the disk limit. The Incus API does not report the unpacked size.
       The default image (version 1) unpacks to 363 MiB.
-    - ``root_dir``: the host directory of the machine files: ``opt/`` (the
-      source of ``/opt/hagent``), ``channels/<machine>/`` (the host
-      endpoint of each machine) and ``meta/<machine>/`` (the source of
-      ``/hagent`` of each machine).
+    - ``root_dir``: the host directory of the machine files: ``bin/`` (the
+      source of ``/hagent/bin`` of each machine), ``channels/<machine>/``
+      (the host endpoint of each machine, at ``/hagent/ipc``) and
+      ``meta/<machine>/`` (the source of ``/hagent/run`` of each machine).
+      The folder ``opt/`` of the layout before TASK-256 is no longer
+      written.
     - ``name_prefix``: the prefix of each machine name.
     - ``idmap_base_first``: the host user ID of the first pinned idmap
       base. Each machine gets a range of 65536 from there. The default is
@@ -212,9 +214,9 @@ class MachineConfig:
         return self.idmap_base_first + self.idmap_slots * IDMAP_SIZE
 
     @property
-    def opt_dir(self) -> Path:
-        """The host source of ``/opt/hagent``."""
-        return Path(self.root_dir) / "opt"
+    def bin_dir(self) -> Path:
+        """The host source of ``/hagent/bin``: one folder for all machines."""
+        return Path(self.root_dir) / "bin"
 
     @property
     def channels_dir(self) -> Path:
@@ -227,7 +229,7 @@ class MachineConfig:
         return Path(self.root_dir) / "meta"
 
     def meta_dir(self, machine: str) -> Path:
-        """The host source of ``/hagent`` of ``machine``."""
+        """The host source of ``/hagent/run`` of ``machine``."""
         return self.metas_dir / machine
 
     def channel_dir(self, machine: str) -> Path:

@@ -256,7 +256,7 @@ describe("a command in agent text (TASK-210.22)", () => {
     const { calls } = app([
       agentMessage(
         1,
-        "Turn it on in /skills and it appears in /hagent/skills/. " +
+        "Turn it on in /skills and it appears in /hagent/run/skills/. " +
           "See `/budget`, /enable, /foo and [/pins](https://example.org).",
       ),
     ]);

@@ -1,7 +1,7 @@
-# Each login shell gets the variables of /opt/hagent/env (design-machine
+# Each login shell gets the variables of /hagent/run/env (design-machine
 # section 3.3).
-if [ -r /opt/hagent/env ]; then
+if [ -r /hagent/run/env ]; then
     set -a
-    . /opt/hagent/env
+    . /hagent/run/env
     set +a
 fi

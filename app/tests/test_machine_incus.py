@@ -32,21 +32,26 @@ It covers:
   shows in the machine.
 - TASK-210.8 and TASK-210.19: the default agent of the image takes an
   operator message from its inbox, runs a shell command, and posts the
-  answer. It keeps the chat history, sends its traces, reads ``/hagent``,
+  answer. It keeps the chat history, sends its traces, reads ``/hagent/run``,
   and adds a systemd timer that stays after a restart of the machine.
 - TASK-210.4 AC #1 with the default image: the stock OpenAI SDK, the stock
   Anthropic SDK and Pydantic AI call the fake providers from inside the
-  machine with only the base URLs of ``/opt/hagent/env``. Each call is
+  machine with only the base URLs of ``/hagent/run/env``. Each call is
   metered, and a spent budget stops a call with 402 before the provider.
 - TASK-210.7: the agent saves a version through the channel. The
   operator reverts to it with the broken version at ``/mnt/broken``: the
   agent reads its old files there with their owners, root cannot write
   or remount it, and a restart keeps it. The export of the broken
   version from its real snapshot path leaves out the backup exclusions.
-- TASK-210.21: ``/hagent`` is read-only and updates in place. A machine
+- TASK-210.21: ``/hagent/run`` is read-only and updates in place. A machine
   that runs gets the device with no restart. A file or a symlink at
-  ``/hagent`` never stops the machine: it starts, if necessary without
+  ``/hagent/run`` never stops the machine: it starts, if necessary without
   the directory.
+- TASK-256: ``/hagent`` holds three read-only mounts, ``ipc/``, ``bin/`` and
+  ``run/``, and root in the machine cannot change them. A file at ``/hagent``
+  never stops the machine. A machine of the old layout (``/opt/hagent``,
+  ``/run/hagent``) keeps its channel while it runs and moves at its next
+  start, also after a revert to a version of the old layout.
 - TASK-210.14: the operator reads the files of the machine through the SFTP
   call of Incus. Links to ``/``, to ``/proc``, to a device and to a path of
   the host stay inside the machine, also while the machine changes them. A
@@ -124,16 +129,17 @@ from hagent_app.common.egress_hosts import IPAddress, IPNetwork
 from hagent_app.machine import egress as egress_module
 from hagent_app.machine import egress_log
 from hagent_app.machine.allowlist import (
+    BIN_DEVICE,
     EGRESS_DEVICE,
-    META_DEVICE,
     RAW_SECCOMP,
+    RUN_DEVICE,
     ForbiddenConfigError,
     is_port_device,
     paths_for,
 )
 from hagent_app.machine.browse import BrowseError, Limits, MachineFiles, path_token
 from hagent_app.machine.channel import ChannelServer, ChannelServices
-from hagent_app.machine.client_dir import write_client_dir
+from hagent_app.machine.client_dir import write_bin_dir
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.egress import Egress, HostNetworks, Stream
 from hagent_app.machine.endpoint import Endpoints
@@ -532,7 +538,7 @@ async def live(host_script: None) -> AsyncIterator[Live]:
             processes=PROCESSES,
             disk_gib=DISK_GIB,
         )
-        write_client_dir(config.opt_dir)
+        write_bin_dir(config.bin_dir)
         incus = IncusClient(config)
         machines = Machines(config, incus)
 
@@ -658,7 +664,7 @@ async def test_no_network_interface_except_lo(live: Live) -> None:
 
 async def test_the_channel_round_trip(live: Live) -> None:
     for url in (
-        "--unix-socket /run/hagent/hagent.sock http://hagent/self",
+        "--unix-socket /hagent/ipc/hagent.sock http://hagent/self",
         "http://127.0.0.1:3180/self",
     ):
         code, out, err = await sh(live, f"curl -s -f {url}")
@@ -671,9 +677,9 @@ async def test_the_channel_round_trip(live: Live) -> None:
     code, out, _ = await sh(live, "curl -s -i -X POST http://127.0.0.1:3180/a2a/x")
     assert " 404 " in out.splitlines()[0]
     # Root in the machine owns the socket, and cannot replace it.
-    code, out, _ = await sh(live, "stat -c %U /run/hagent/hagent.sock")
+    code, out, _ = await sh(live, "stat -c %U /hagent/ipc/hagent.sock")
     assert out.strip() == "root"
-    code, _, _ = await sh(live, "rm /run/hagent/hagent.sock")
+    code, _, _ = await sh(live, "rm /hagent/ipc/hagent.sock")
     assert code != 0
 
 
@@ -735,15 +741,13 @@ async def test_the_image_loads_the_env_for_services_and_login_shells(
         )
         assert code == 0, err
         assert out.strip() == value
-    code, out, err = await sh(live, "hagent self")
-    assert code == 0, err
-    assert json.loads(out)["agent_id"] == AGENT
-    _, out, _ = await sh(live, "readlink /usr/bin/hagent")
-    assert out.strip() == "/opt/hagent/hagent"
+    # TASK-256: no stub program and no /opt/hagent.
+    code, _, _ = await sh(live, "test -e /usr/bin/hagent || test -e /opt/hagent")
+    assert code != 0
 
 
 # The stock SDKs and Pydantic AI, with only the base URLs and dummy keys
-# of /opt/hagent/env: no argument names a URL or a key.
+# of /hagent/run/env: no argument names a URL or a key.
 STOCK_SDKS = textwrap.dedent(
     f"""
     import json
@@ -857,7 +861,7 @@ async def test_the_default_agent_answers_and_runs_a_shell_command(live: Live) ->
     _, host, _ = await sh(live, "hostname")
     _, out, _ = await sh(live, "cat /root/from-agent")
     assert out == host
-    # The model got the instructions of the image and the brief of /hagent.
+    # The model got the instructions of the image and the brief of /hagent/run.
     body = json.loads(live.upstream[-1].content)
     system = f"{body.get('instructions')} " + " ".join(
         str(m["content"])
@@ -900,7 +904,7 @@ async def test_the_channel_library_works_for_code_of_the_agent(live: Live) -> No
     )
     assert (code, out.strip()) == (0, "final"), err
     _, out, _ = await sh(live, "readlink /root/AGENTS.md")
-    assert out.strip() == "/hagent/AGENTS.md"
+    assert out.strip() == "/hagent/run/AGENTS.md"
 
 
 # The timer that the agent adds: it writes a line at each start of the
@@ -1527,52 +1531,103 @@ async def test_the_filter_holds_for_x32(live: Live) -> None:
     assert code == 0, (out, err)
 
 
-async def test_opt_hagent_is_read_only(live: Live) -> None:
-    code, out, _ = await sh(live, "ls /opt/hagent")
-    assert out.split() == ["env", "hagent"]
-    code, _, _ = await sh(live, "touch /opt/hagent/x")
+async def test_the_three_mounts_below_hagent_are_read_only(live: Live) -> None:
+    """TASK-256 AC #1: /hagent is a plain folder of root. ipc/, bin/ and run/
+    are read-only mounts, and root in the machine cannot change them: no
+    write, no remount as writable, no change of the socket. The old paths
+    are gone (AC #4)."""
+    code, out, _ = await sh(live, "stat -c '%U %a' /hagent")
+    assert (code, out.strip()) == (0, "root 755")
+    code, out, _ = await sh(live, "ls /hagent")
+    assert out.split() == ["bin", "ipc", "run"]
+    code, out, err = await sh(
+        live, "findmnt -n -o TARGET,OPTIONS /hagent/ipc /hagent/bin /hagent/run"
+    )
+    assert code == 0, err
+    rows = dict(line.split(None, 1) for line in out.splitlines())
+    assert set(rows) == {"/hagent/ipc", "/hagent/bin", "/hagent/run"}
+    for target, options in rows.items():
+        assert options.split(",")[0] == "ro", (target, options)
+    code, _, _ = await sh(live, "mountpoint -q /hagent")
     assert code != 0
-    code, _, _ = await sh(live, "mount -o remount,rw /opt/hagent")
-    assert code != 0
+    assert (await sh(live, "test -S /hagent/ipc/hagent.sock"))[0] == 0
+    assert (await sh(live, "test -r /hagent/bin/README.md"))[0] == 0
+    assert (await sh(live, "test -r /hagent/run/env"))[0] == 0
+    for gone in ("/opt/hagent", "/run/hagent", "/usr/bin/hagent"):
+        code, _, _ = await sh(live, f"test -e {gone} || mountpoint -q {gone}")
+        assert code != 0, gone
+    for folder in ("/hagent/ipc", "/hagent/bin", "/hagent/run"):
+        for write in (
+            f"touch {folder}/x",
+            f"chmod 777 {folder}",
+            f"mount -o remount,rw {folder}",
+            f"mount -o remount,rw,bind {folder} && touch {folder}/x",
+        ):
+            code, _, _ = await sh(live, write)
+            assert code != 0, write
+    for write in (
+        "rm /hagent/ipc/hagent.sock",
+        "mv /hagent/ipc/hagent.sock /hagent/ipc/x",
+        "echo x > /hagent/run/env",
+        "rm /hagent/bin/README.md",
+    ):
+        code, _, _ = await sh(live, write)
+        assert code != 0, write
+    paths = live.machine.paths
+    for host in (paths.channel_dir, paths.bin_dir, paths.meta_dir):
+        assert not (Path(host) / "x").exists(), host
+    code, out, _ = await sh(live, "cat /hagent/run/env")
+    assert "HAGENT_SOCKET=/hagent/ipc/hagent.sock" in out
 
 
 async def test_the_metadata_directory_is_read_only_and_updates_in_place(
     live: Live,
 ) -> None:
-    """TASK-210.21: root in the machine cannot write to ``/hagent``, and a
+    """TASK-210.21: root in the machine cannot write to ``/hagent/run``, and a
     new set shows with no restart."""
     folder = live.machines.prepare_metadata(AGENT)
     files = {"brief.md": "one", "skills/notes/SKILL.md": "a skill"}
     await asyncio.to_thread(write_set, folder, files)
-    script = "cat /hagent/brief.md /hagent/skills/notes/SKILL.md"
+    script = "cat /hagent/run/brief.md /hagent/run/skills/notes/SKILL.md"
     assert await sh(live, script) == (0, "onea skill", "")
     # A user of the machine that is not root reads it too.
     code, out, _ = await sh(live, f"setpriv --reuid=65534 --clear-groups {script}")
     assert (code, out) == (0, "onea skill")
     for write in (
-        "touch /hagent/x",
-        "echo x > /hagent/brief.md",
-        "rm /hagent/brief.md",
-        "mkdir /hagent/skills/x",
-        "chmod 777 /hagent",
-        "mount -o remount,rw /hagent",
-        "mount -o remount,rw,bind /hagent && touch /hagent/x",
+        "touch /hagent/run/x",
+        "echo x > /hagent/run/brief.md",
+        "rm /hagent/run/brief.md",
+        "mkdir /hagent/run/skills/x",
+        "chmod 777 /hagent/run",
+        "mount -o remount,rw /hagent/run",
+        "mount -o remount,rw,bind /hagent/run && touch /hagent/run/x",
     ):
         code, _, _ = await sh(live, write)
         assert code != 0, write
     await asyncio.to_thread(write_set, folder, {**files, "brief.md": "two"})
-    _, out, _ = await sh(live, "cat /hagent/brief.md")
+    _, out, _ = await sh(live, "cat /hagent/run/brief.md")
     assert out == "two"
     assert not (folder / "x").exists()
 
 
+async def test_the_bin_folder_updates_in_place(live: Live) -> None:
+    """TASK-256 AC #6: the app swaps the whole set of /hagent/bin with one
+    rename. A machine that runs sees the new set with no restart."""
+    folder = live.config.bin_dir
+    await asyncio.to_thread(write_set, folder, {"README.md": "new"}, dirs=())
+    assert await sh(live, "cat /hagent/bin/README.md") == (0, "new", "")
+    await asyncio.to_thread(write_bin_dir, folder)
+    _, out, _ = await sh(live, "cat /hagent/bin/README.md")
+    assert "/hagent/bin" in out
+
+
 async def _take_metadata_away(live: Live, script: str) -> None:
-    """Remove the device, as in a machine of an earlier app version, then
+    """Remove the device of /hagent/run, as after a start without it, then
     run ``script`` as root in the machine."""
-    await live.incus.remove_device(live.machine.name, META_DEVICE, live.machine.paths)
+    await live.incus.remove_device(live.machine.name, RUN_DEVICE, live.machine.paths)
     live.machines._meta_checked.discard(live.machine.name)
     code, _, err = await sh(
-        live, f"! mountpoint -q /hagent && rm -rf /hagent && {script}"
+        live, f"! mountpoint -q /hagent/run && rm -rf /hagent/run && {script}"
     )
     assert code == 0, err
 
@@ -1588,14 +1643,14 @@ async def _restart(live: Live) -> None:
 
 
 async def _bring_metadata_back(live: Live) -> None:
-    """Make ``/hagent`` a normal mount again for the later tests."""
+    """Make ``/hagent/run`` a normal mount again for the later tests."""
     if await live.machines.state(AGENT) != "running":
         await live.machines.start(AGENT)
-    await live.incus.remove_device(live.machine.name, META_DEVICE, live.machine.paths)
-    await sh(live, "umount /hagent; rm -rf /hagent")
+    await live.incus.remove_device(live.machine.name, RUN_DEVICE, live.machine.paths)
+    await sh(live, "umount /hagent/run; rm -rf /hagent/run")
     live.machines._meta_checked.discard(live.machine.name)
     await live.machines.mount_metadata(AGENT)
-    code, _, err = await sh(live, "cat /hagent/brief.md")
+    code, _, err = await sh(live, "cat /hagent/run/brief.md")
     assert code == 0, err
 
 
@@ -1625,28 +1680,31 @@ async def _second_machine(live: Live) -> AsyncIterator[Live]:
 
 
 async def test_a_running_machine_gets_the_metadata_directory(live: Live) -> None:
-    """TASK-210.21: the hot-add for a machine of an earlier app version."""
+    """TASK-210.21: the hot-add after a start without the device."""
     await _write_brief(live)
     try:
         await _take_metadata_away(live, "cat /proc/sys/kernel/random/boot_id")
         started = await sh(live, "cut -d' ' -f22 /proc/1/stat")
         assert await live.machines.mount_metadata(AGENT)
-        assert await sh(live, "cat /hagent/brief.md") == (0, "one", "")
-        code, _, _ = await sh(live, "touch /hagent/x")
+        assert await sh(live, "cat /hagent/run/brief.md") == (0, "one", "")
+        code, _, _ = await sh(live, "touch /hagent/run/x")
         assert code != 0
         assert await sh(live, "cut -d' ' -f22 /proc/1/stat") == started
         await _restart(live)
-        assert await sh(live, "cat /hagent/brief.md") == (0, "one", "")
+        assert await sh(live, "cat /hagent/run/brief.md") == (0, "one", "")
     finally:
         await _bring_metadata_back(live)
 
 
 @pytest.mark.parametrize(
     "script",
-    ["echo mine > /hagent", "mkdir -p /root/other && ln -s /root/other /hagent"],
+    [
+        "echo mine > /hagent/run",
+        "mkdir -p /root/other && ln -s /root/other /hagent/run",
+    ],
     ids=["file", "symlink"],
 )
-async def test_a_file_at_hagent_before_the_hot_add_does_not_stop_the_machine(
+async def test_a_file_at_hagent_run_before_the_hot_add_does_not_stop_the_machine(
     live: Live, script: str
 ) -> None:
     """TASK-210.21, review S2. Incus can refuse the hot-add: the app logs
@@ -1664,42 +1722,177 @@ async def test_a_file_at_hagent_before_the_hot_add_does_not_stop_the_machine(
         await _bring_metadata_back(live)
 
 
-async def test_a_file_at_hagent_after_an_unmount_does_not_stop_the_machine(
+async def test_a_file_at_hagent_run_after_an_unmount_does_not_stop_the_machine(
     live: Live,
 ) -> None:
-    """TASK-210.21, review S2. Root in the machine unmounts ``/hagent`` and
-    puts a file there. LXC cannot mount a directory on a file, so the start
-    with the device fails. The app starts the machine without it."""
+    """TASK-210.21, review S2. Root in the machine unmounts ``/hagent/run``
+    and puts a file there. LXC cannot mount a directory on a file, so the
+    start with the device fails. The app starts the machine without the
+    devices of /hagent/bin and /hagent/run."""
     async with _second_machine(live) as other:
         name, agent_id = other.machine.name, other.machine.agent_id
-        assert await sh(other, "cat /hagent/brief.md") == (0, "one", "")
+        assert await sh(other, "cat /hagent/run/brief.md") == (0, "one", "")
         code, _, err = await sh(
-            other, "umount /hagent && rmdir /hagent && echo mine > /hagent"
+            other, "umount /hagent/run && rmdir /hagent/run && echo mine > /hagent/run"
+        )
+        assert code == 0, err
+        await _restart(other)
+        assert await sh(other, "cat /hagent/run") == (0, "mine\n", "")
+        devices = (await live.incus.instance(name))["devices"]
+        assert RUN_DEVICE not in devices
+        assert BIN_DEVICE not in devices
+        # The socket stays: it is no device.
+        code, _, err = await sh(
+            other, "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://h/self"
+        )
+        assert code == 0, err
+        # The next start works too. After root removes the file, the app
+        # adds the directories again.
+        await _restart(other)
+        code, _, err = await sh(other, "rm /hagent/run")
+        assert code == 0, err
+        assert await live.machines.mount_metadata(agent_id)
+        assert await sh(other, "cat /hagent/run/brief.md") == (0, "one", "")
+        await _restart(other)
+        assert await sh(other, "cat /hagent/run/brief.md") == (0, "one", "")
+        assert (await sh(other, "test -r /hagent/bin/README.md"))[0] == 0
+
+
+async def test_a_symlink_at_hagent_run_after_an_unmount_does_not_stop_the_machine(
+    live: Live,
+) -> None:
+    async with _second_machine(live) as other:
+        code, _, err = await sh(
+            other,
+            "umount /hagent/run && rmdir /hagent/run && ln -s /nowhere /hagent/run",
+        )
+        assert code == 0, err
+        await _restart(other)
+
+
+async def test_a_file_at_hagent_does_not_stop_the_machine(live: Live) -> None:
+    """TASK-256: root unmounts the three folders and puts a file at /hagent.
+    The ipc mount is ``optional``, and the app starts the machine without the
+    two disk devices. The TCP channel still works. After root removes the
+    file, the next start gives the three mounts again."""
+    async with _second_machine(live) as other:
+        code, _, err = await sh(
+            other,
+            "umount /hagent/ipc /hagent/bin /hagent/run && rm -r /hagent"
+            " && echo mine > /hagent",
         )
         assert code == 0, err
         await _restart(other)
         assert await sh(other, "cat /hagent") == (0, "mine\n", "")
-        assert META_DEVICE not in (await live.incus.instance(name))["devices"]
-        # The next start works too. After root removes the file, the app
-        # adds the directory again.
-        await _restart(other)
         code, _, err = await sh(other, "rm /hagent")
         assert code == 0, err
-        assert await live.machines.mount_metadata(agent_id)
-        assert await sh(other, "cat /hagent/brief.md") == (0, "one", "")
         await _restart(other)
-        assert await sh(other, "cat /hagent/brief.md") == (0, "one", "")
-
-
-async def test_a_symlink_at_hagent_after_an_unmount_does_not_stop_the_machine(
-    live: Live,
-) -> None:
-    async with _second_machine(live) as other:
+        await live.machines.mount_metadata(other.machine.agent_id)
+        await _restart(other)
         code, _, err = await sh(
-            other, "umount /hagent && rmdir /hagent && ln -s /nowhere /hagent"
+            other,
+            "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://h/self"
+            " && cat /hagent/run/brief.md && test -r /hagent/bin/README.md",
         )
         assert code == 0, err
+
+
+async def _put_old_layout(live: Live) -> None:
+    """Give the stopped machine of ``live`` the layout before TASK-256: a
+    tmpfs on /run and the channel at /run/hagent, /opt/hagent and the
+    metadata at /hagent. The allowlist refuses this layout, so the test
+    writes it past the client."""
+    paths = live.machine.paths
+    opt = Path(live.config.root_dir) / "opt"
+    opt.mkdir(mode=0o755, exist_ok=True)
+    (opt / "env").write_text("HAGENT_SOCKET=/run/hagent/hagent.sock\n")
+    path = f"/1.0/instances/{live.machine.name}"
+    etag, data = await live.incus._exchange("GET", path)
+    data = dict(data)
+    config = dict(data["config"])
+    config["raw.lxc"] = (
+        "lxc.mount.entry = tmpfs run tmpfs rw,nosuid,nodev,mode=755,create=dir 0 0\n"
+        f"lxc.mount.entry = {paths.channel_dir} run/hagent none "
+        "bind,ro,create=dir 0 0\n"
+    )
+    devices = dict(data["devices"])
+    devices.pop(BIN_DEVICE)
+    devices.pop(RUN_DEVICE)
+    devices["hagent-opt"] = {
+        "type": "disk",
+        "source": str(opt),
+        "path": "/opt/hagent",
+        "readonly": "true",
+        "shift": "true",
+    }
+    devices["hagent-meta"] = {
+        "type": "disk",
+        "source": paths.meta_dir,
+        "path": "/hagent",
+        "readonly": "true",
+        "shift": "true",
+    }
+    body = {
+        k: data[k]
+        for k in ("architecture", "description", "ephemeral", "profiles", "stateful")
+        if k in data
+    }
+    body["config"], body["devices"] = config, devices
+    await live.incus._request(
+        "PUT", path, body, headers={"If-Match": etag} if etag else None
+    )
+
+
+async def test_a_machine_of_the_old_layout_moves_at_its_next_start(
+    live: Live,
+) -> None:
+    """TASK-256 AC #5 and #6. A machine of the layout before TASK-256 keeps
+    its channel while it runs. Its next start moves it to the three mounts
+    below /hagent. A revert to a version of the old layout keeps the three
+    mounts."""
+    async with _second_machine(live) as other:
+        agent_id = other.machine.agent_id
+        await live.machines.stop(agent_id)
+        await _put_old_layout(other)
+        # Started past the app, so the machine keeps the old layout.
+        await live.incus.set_state(other.machine.name, "start", other.machine.paths)
+        await _wait_running(other)
+        code, _, err = await sh(
+            other,
+            "curl -s -f --unix-socket /run/hagent/hagent.sock http://h/self"
+            " && cat /hagent/brief.md && cat /opt/hagent/env",
+        )
+        assert code == 0, err
+        old = await live.versions.save(agent_id, "agent", "old layout")
+        # The app adds no device below the read-only /hagent of the old layout.
+        other.machines._meta_checked.discard(other.machine.name)
+        assert not await live.machines.mount_metadata(agent_id)
+
         await _restart(other)
+        devices = (await live.incus.instance(other.machine.name))["devices"]
+        assert {"hagent-opt", "hagent-meta"}.isdisjoint(devices)
+        code, out, err = await sh(
+            other,
+            "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://h/self"
+            " && cat /hagent/run/brief.md && bash -lc 'printenv HAGENT_SOCKET'",
+        )
+        assert code == 0, err
+        assert out.endswith("one/hagent/ipc/hagent.sock\n")
+        for gone in ("/opt/hagent", "/run/hagent"):
+            code, _, _ = await sh(other, f"mountpoint -q {gone}")
+            assert code != 0, gone
+
+        await live.versions.revert(agent_id, old.id, mount_broken=False)
+        await _wait_running(other)
+        devices = (await live.incus.instance(other.machine.name))["devices"]
+        assert {BIN_DEVICE, RUN_DEVICE} <= set(devices)
+        assert {"hagent-opt", "hagent-meta"}.isdisjoint(devices)
+        code, _, err = await sh(
+            other,
+            "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://h/self"
+            " && cat /hagent/run/brief.md",
+        )
+        assert code == 0, err
 
 
 def _browser(live: Live, limits: Limits | None = None) -> MachineFiles:
@@ -1889,12 +2082,12 @@ async def test_a_stop_during_a_download_ends_both(live: Live) -> None:
         assert await live.machines.state(AGENT) == "stopped"
         # After a stop that cut an SFTP session, Incus can still hold the
         # machine, and the first start fails. The app then starts it again,
-        # and not without ``/hagent``.
+        # and not without ``/hagent/bin`` and ``/hagent/run``.
         result = await live.machines.start(AGENT)
         await _wait_running(live)
         assert result.started
         devices = (await live.incus.instance(live.machine.name))["devices"]
-        assert META_DEVICE in devices
+        assert {BIN_DEVICE, RUN_DEVICE} <= set(devices)
     finally:
         live.machines.stopping = lambda _id: contextlib.nullcontext()
         await live.machines.start(AGENT)
@@ -2038,7 +2231,7 @@ async def _screen_with(data: Any, text: bytes) -> bytes:
 
 async def test_the_operator_terminal_is_a_login_shell(live: Live) -> None:
     """TASK-258: the real Incus gives a PTY of the size of the panel, a
-    resize reaches the shell, the login shell loads /opt/hagent/env
+    resize reaches the shell, the login shell loads /hagent/run/env
     (section 3.5), and the hang-up at the end leaves no shell."""
     machine = await live.machines.get(AGENT)
     assert machine is not None
@@ -2254,7 +2447,7 @@ async def test_no_app_secret_is_visible(live: Live) -> None:
     # The canary is in the environment of the outer shell (the stand-in
     # for the app). It must not reach the machine.
     script = (
-        f"grep -rs -l {CANARY} /proc/[0-9]*/environ /opt/hagent /run/hagent /hagent "
+        f"grep -rs -l {CANARY} /proc/[0-9]*/environ /hagent "
         "/etc /root /home 2>/dev/null; true"
     )
     _, out, _ = await sh(live, script)
@@ -2263,7 +2456,7 @@ async def test_no_app_secret_is_visible(live: Live) -> None:
     assert "/var/lib/hagent " not in out
     assert "/data " not in out
     assert "incus/unix.socket" not in out
-    _, out, _ = await sh(live, "cat /opt/hagent/env")
+    _, out, _ = await sh(live, "cat /hagent/run/env")
     for line in out.splitlines():
         _, value = line.split("=", 1)
         assert CANARY not in value
@@ -2327,7 +2520,7 @@ async def test_the_idmap_and_the_socket_owner_survive_a_restart(live: Live) -> N
     await _wait_running(live)
     data = await live.incus.instance(live.machine.name)
     assert data["config"]["volatile.idmap.base"] == str(live.machine.idmap_base)
-    code, out, _ = await sh(live, "stat -c %U /run/hagent/hagent.sock")
+    code, out, _ = await sh(live, "stat -c %U /hagent/ipc/hagent.sock")
     assert out.strip() == "root"
     code, out, _ = await sh(live, "curl -s -f http://127.0.0.1:3180/self")
     assert code == 0
@@ -2362,7 +2555,7 @@ async def test_a_host_user_cannot_reach_the_channel(live: Live) -> None:
     assert "PermissionError" in found.stderr
     # The machine still reaches it (the round trip test covers TCP too).
     code, _, _ = await sh(
-        live, "curl -s -f --unix-socket /run/hagent/hagent.sock http://hagent/self"
+        live, "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://hagent/self"
     )
     assert code == 0
 
@@ -2512,21 +2705,21 @@ async def test_a_host_user_cannot_reach_a_port_socket(live: Live) -> None:
 
 
 async def test_root_in_the_machine_cannot_move_a_port_socket(live: Live) -> None:
-    """The machine sees the host directory read-only at /run/hagent. Root
+    """The machine sees the host directory read-only at /hagent/ipc. Root
     there cannot delete or replace the socket of a port, and cannot connect
     to it."""
     await _serve(live)
     try:
         sock = await live.machines.forward_port(AGENT, PORT_KEY, PORT)
         await _port_answers(sock)
-        inside = f"/run/hagent/port-{PORT_KEY}.sock"
+        inside = f"/hagent/ipc/port-{PORT_KEY}.sock"
         code, _, _ = await sh(live, f"test -S {inside}")
         assert code == 0
         code, _, _ = await sh(live, f"rm -f {inside} || true; test -S {inside}")
         assert code == 0
         code, _, _ = await sh(live, f"ln -sf /etc/passwd {inside}; test -S {inside}")
         assert code == 0
-        code, _, _ = await sh(live, "touch /run/hagent/port-ui-other.sock")
+        code, _, _ = await sh(live, "touch /hagent/ipc/port-ui-other.sock")
         assert code != 0
         assert stat.S_ISSOCK(os.stat(sock).st_mode)  # noqa: PTH116
         status, _ = await _port_get(sock, "/hostname")
@@ -2661,7 +2854,7 @@ async def _web(live: Live, user: str = "root") -> str:
     """The answer of the listed host, with only the variables of the image."""
     command = "curl -s -m 30 http://a.example/"
     _, out, err = await sh(
-        live, f"runuser -u {user} -- bash -c 'set -a; . /opt/hagent/env; {command}'"
+        live, f"runuser -u {user} -- bash -c 'set -a; . /hagent/run/env; {command}'"
     )
     return out or err
 
@@ -2799,7 +2992,7 @@ async def test_the_egress_works_after_a_restart(live: Live) -> None:
     async with _egress(live):
         await _restart(live)
         assert await _web(live) == "web!"
-        code, owner, _ = await sh(live, "stat -c %U /run/hagent/egress.sock")
+        code, owner, _ = await sh(live, "stat -c %U /hagent/ipc/egress.sock")
         assert (code, owner.strip()) == (0, "root")
 
 

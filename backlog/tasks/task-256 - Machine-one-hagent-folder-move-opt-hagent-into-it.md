@@ -1,10 +1,11 @@
 ---
 id: TASK-256
 title: 'Machine: one /hagent folder with ipc/, bin/ and run/'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-19 01:15'
+updated_date: '2026-12-19 01:24'
 labels:
   - machine
 dependencies: []
@@ -38,3 +39,17 @@ Remove /opt/hagent, /run/hagent, the Python stub program (client_dir.PROGRAM) an
 - [ ] #6 The updates of /hagent/bin and /hagent/run stay atomic, and a revert or restore keeps the three mounts
 - [ ] #7 design-machine.md sections 3.1 to 3.6 and the default agent instructions describe the layout
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Host side stays: channels/<machine>/ and meta/<machine>/. New shared host folder <root_dir>/bin. The app no longer writes <root_dir>/opt; the old folder stays until all machines move (VM step).
+2. allowlist: raw.lxc has one entry, the read-only bind of channels/<machine>/ at hagent/ipc (no tmpfs on /run). Devices hagent-bin (/hagent/bin, shared bin dir) and hagent-run (/hagent/run, meta/<machine>). hagent-opt and hagent-meta become retired: refused for add, allowed for removal.
+3. client_dir.py: delete PROGRAM. The app writes /hagent/bin as a set with the .data symlink swap (write_set), first only a README. The env file goes into each run dir with an atomic rename, before each create, start and restore, so it does not depend on the metadata refresh. HAGENT_SOCKET=/hagent/ipc/hagent.sock.
+4. lifecycle: a machine of the old layout moves to the new layout at its next start (one PUT with an ETag that checks the whole result) and after a restore. A running old machine is not restarted: it keeps the old layout until its next start. mount_metadata skips a machine of the old layout. remove_device tolerates retired devices in the rest. The start fallback removes both disk devices below /hagent.
+5. machine-agent: socket default /hagent/ipc/hagent.sock (probe /run/hagent for an old layout), metadata /hagent/run (fall back to /hagent). instructions.md in STE.
+6. Image: /hagent/{ipc,bin,run} in the image; no /opt/hagent, no /usr/bin/hagent; /root/AGENTS.md -> /hagent/run/AGENTS.md; units, drop-in and profile.d load /hagent/run/env. IMAGE_VERSION 11.
+7. update-agent-inside.sh: also stage the runner unit, the env drop-in and profile.d; install transitional files that load /opt/hagent/env too, so the order of the app update and the agent update does not matter; repoint the old links only; plan and verify work on both layouts.
+8. Tests: allowlist, migration at start, restore of an old snapshot, update-agent on both layouts, machine-agent defaults; Incus tests written, not run.
+9. Docs: design-machine 3.1-3.6, deploy/machine/README.md, changes/TASK-256.md. Task notes with VM steps.
+<!-- SECTION:PLAN:END -->

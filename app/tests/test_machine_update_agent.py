@@ -1,5 +1,6 @@
 """``deploy/machine/update-agent.sh`` updates the default agent of a machine
-that exists (TASK-210.19).
+that exists (TASK-210.19), and the files that load the env file in either
+layout (TASK-256).
 
 There is no Incus here. A fake ``incus`` runs each command of ``incus exec``
 on this computer, with a temporary folder as the root of the machine. So the
@@ -25,6 +26,15 @@ IMAGE_FILES = DEPLOY / "image/rootfs"
 MACHINE = "hagent-a1b2c3"
 LIB = "usr/local/lib/hagent-agent"
 VERSION = "agent-20261210t120000z-abc123"
+# The files of the image that load the env file (TASK-256).
+ENV_FILES = (
+    "etc/systemd/system/hagent-agent.service",
+    "etc/systemd/system/hagent-runner.service",
+    "etc/systemd/system/service.d/10-hagent-env.conf",
+    "etc/profile.d/hagent.sh",
+)
+OLD_DROPIN = "etc/systemd/system/service.d/05-hagent-env-old-layout.conf"
+OLD_PROFILE = "etc/profile.d/hagent-old-layout.sh"
 OLD_SETTINGS = (
     "# The old text.\nHAGENT_AGENT_MODEL=openai/gpt-5.2\n"
     "HAGENT_AGENT_PORT=8700\nHAGENT_AGENT_MAX_TOKENS=4096\nEXTRA=a=b\n"
@@ -77,10 +87,7 @@ def _rootfs(path: Path, *, python: str = "exit 0") -> None:
         "etc/hagent-image": ("IMAGE_ALIAS=x\nIMAGE_VERSION=2\nSNAPSHOT=new\n", 0o644),
         "etc/passwd": ("must not change", 0o644),
     }
-    for name in (
-        "etc/default/hagent-agent",
-        "etc/systemd/system/hagent-agent.service",
-    ):
+    for name in ("etc/default/hagent-agent", *ENV_FILES):
         files[name] = ((IMAGE_FILES / name).read_text(), 0o644)
     with tarfile.open(path, "w:xz") as tar:
         for name, (text, mode) in files.items():
@@ -127,7 +134,9 @@ class Host:
 
 @pytest.fixture
 def host(tmp_path: Path) -> Host:
-    """A machine of image version 1 with a saved version."""
+    """A machine of image version 1 with a saved version, in the layout
+    before TASK-256: the env file is /opt/hagent/env, and /usr/bin/hagent
+    and /root/AGENTS.md are the links of that image."""
     fake = tmp_path / "fake"
     root = tmp_path / "root"
     for name, body in STUBS.items():
@@ -141,7 +150,11 @@ def host(tmp_path: Path) -> Host:
     _write(root / "etc/systemd/system/hagent-agent.service", "old unit")
     _write(root / "etc/hagent-image", "IMAGE_ALIAS=x\nIMAGE_VERSION=1\nSNAPSHOT=old\n")
     _write(root / "etc/passwd", "mine")
+    _write(root / "opt/hagent/env", "HAGENT_SOCKET=/run/hagent/hagent.sock\n")
     (root / "root").mkdir()
+    (root / "root/AGENTS.md").symlink_to("/hagent/AGENTS.md")
+    (root / "usr/bin").mkdir(parents=True)
+    (root / "usr/bin/hagent").symlink_to("/opt/hagent/hagent")
     rootfs = tmp_path / "rootfs.tar.xz"
     _rootfs(rootfs)
     return Host(fake, root, rootfs)
@@ -155,8 +168,9 @@ def _assert_updated(host: Host) -> None:
     assert host.read(f"{before}/instructions.md") == "old, with my changes"
     assert host.read(f"{before}/hagent-agent") == OLD_SETTINGS
     assert host.read(f"{before}/hagent-agent.service") == "old unit"
-    unit = "etc/systemd/system/hagent-agent.service"
-    assert host.read(unit) == (IMAGE_FILES / unit).read_text()
+    for name in ENV_FILES:
+        assert host.read(name) == (IMAGE_FILES / name).read_text(), name
+        assert "/hagent/run/env" in host.read(name), name
     lines = host.read("etc/default/hagent-agent").splitlines()
     values = [x for x in lines if x and not x.startswith("#")]
     assert values == [
@@ -167,7 +181,8 @@ def _assert_updated(host: Host) -> None:
         "EXTRA=a=b",
     ]
     link = host.root / "root/AGENTS.md"
-    assert str(link.readlink()) == "/hagent/AGENTS.md"
+    assert str(link.readlink()) == "/hagent/run/AGENTS.md"
+    assert not (host.root / "usr/bin/hagent").is_symlink()
     # The Debian packages stay, so the snapshot of the image stays too.
     image = host.read("etc/hagent-image").splitlines()
     assert image == ["IMAGE_ALIAS=x", "IMAGE_VERSION=2", "SNAPSHOT=old"]
@@ -175,6 +190,21 @@ def _assert_updated(host: Host) -> None:
     assert sorted(p.name for p in (host.root / LIB).parent.iterdir()) == [
         "hagent-agent"
     ]
+
+
+def _assert_old_layout_files(host: Host, *, present: bool) -> None:
+    for name in (OLD_DROPIN, OLD_PROFILE):
+        assert (host.root / name).exists() == present, name
+    if present:
+        assert "EnvironmentFile=-/opt/hagent/env" in host.read(OLD_DROPIN)
+        assert ". /opt/hagent/env" in host.read(OLD_PROFILE)
+
+
+def _move_to_new_layout(host: Host) -> None:
+    """What the next start by the app does: /opt/hagent is an empty folder,
+    and /hagent/run holds the env file."""
+    (host.root / "opt/hagent/env").unlink()
+    _write(host.root / "hagent/run/env", "HAGENT_SOCKET=/hagent/ipc/hagent.sock\n")
 
 
 def test_the_update_replaces_the_agent_and_keeps_the_settings(host: Host) -> None:
@@ -191,6 +221,43 @@ def test_the_update_replaces_the_agent_and_keeps_the_settings(host: Host) -> Non
     assert "has this version already" in again.stdout
     assert host.log() == ["stop", "daemon-reload", "start"]
     _assert_updated(host)
+
+
+def test_a_machine_of_the_old_layout_keeps_its_env_until_the_move(
+    host: Host,
+) -> None:
+    """The update can come before the app moves the machine: the new files
+    load /opt/hagent/env until the move, and /hagent/run/env after it. A run
+    of the update after the move removes the files of the old layout."""
+    plan = host.run("--dry-run")
+    assert "old layout" in plan.stdout
+    done = host.run()
+    assert done.returncode == 0, done.stderr
+    _assert_updated(host)
+    _assert_old_layout_files(host, present=True)
+    # systemd reads the unit, then the drop-ins in the order of their names:
+    # the old env file first, then the new one. Each one is optional.
+    assert OLD_DROPIN.rsplit("/", 1)[1] < "10-hagent-env.conf"
+
+    _move_to_new_layout(host)
+    again = host.run()
+    assert again.returncode == 0, again.stderr
+    assert "Removed the files of the old layout." in again.stdout
+    _assert_old_layout_files(host, present=False)
+    assert not (host.root / "opt/hagent").exists()
+    assert host.log() == ["stop", "daemon-reload", "start", "daemon-reload"]
+
+
+def test_a_machine_of_the_new_layout_gets_no_old_layout_files(host: Host) -> None:
+    """The app moved the machine before the update."""
+    _move_to_new_layout(host)
+    plan = host.run("--dry-run")
+    assert "has the /hagent layout" in plan.stdout
+    done = host.run()
+    assert done.returncode == 0, done.stderr
+    _assert_updated(host)
+    _assert_old_layout_files(host, present=False)
+    assert not (host.root / "opt/hagent").exists()
 
 
 def test_a_dry_run_changes_nothing(host: Host) -> None:
@@ -218,6 +285,7 @@ def test_the_update_runs_again_after_a_failure(host: Host) -> None:
 
 
 def test_the_files_of_the_operator_stay(host: Host) -> None:
+    (host.root / "root/AGENTS.md").unlink()
     _write(host.root / "root/AGENTS.md", "mine")
     done = host.run()
     assert done.returncode == 0, done.stderr

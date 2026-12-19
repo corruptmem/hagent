@@ -15,7 +15,7 @@ import contextlib
 import http.client
 import json
 import socket
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -27,12 +27,15 @@ import aiohttp
 
 from hagent_app.common.egress_hosts import IPNetwork
 from hagent_app.machine.allowlist import (
-    META_DEVICE,
+    BIN_DEVICE,
+    OLD_LAYOUT_DEVICES,
     RETIRED_DEVICES,
+    RUN_DEVICE,
     SNAPSHOT_NAME,
     TERMINAL_COMMAND,
     ForbiddenConfigError,
     MachinePaths,
+    check_config,
     check_create,
     check_devices,
     check_exec,
@@ -108,7 +111,7 @@ _EXEC_MESSAGE = 1024 * 1024
 # The time for the end of a command that the app stops.
 _EXEC_STOP_SECONDS = 2.0
 _EXEC_CLOSE_SECONDS = 0.5
-# The environment of the terminal. The login shell adds /opt/hagent/env.
+# The environment of the terminal. The login shell adds /hagent/run/env.
 _TERMINAL_ENV = {
     "TERM": "xterm-256color",
     "LANG": "C.UTF-8",
@@ -549,30 +552,74 @@ class IncusClient:
         await self._request("DELETE", f"/1.0/instances/{quote(name)}")
 
     async def remove_device(self, name: str, device: str, paths: MachinePaths) -> bool:
-        """Remove one device that a patch added (``extra_device_check``), or the
-        device of ``/hagent`` when it stops the start (section 3.6). Incus
-        removes a device only with a PUT of the whole instance, so read the
-        instance, drop the device and send it back with its ``ETag``. The
-        other devices must still pass the allowlist. False when the device
-        was not there."""
+        """Remove one device that a patch added (``extra_device_check``), a
+        device of ``/hagent`` when it stops the start (section 3.6), or a
+        device of the old layout. Incus removes a device only with a PUT of
+        the whole instance, so read the instance, drop the device and send
+        it back with its ``ETag``. The other devices must still pass the
+        allowlist; a device of the old layout stays until the move at the
+        next start (``relayout``). False when the device was not there."""
         self._target(name, paths, "device removal")
         if extra_device_check(device) is None and device not in {
             *RETIRED_DEVICES,
-            META_DEVICE,
+            *OLD_LAYOUT_DEVICES,
+            RUN_DEVICE,
+            BIN_DEVICE,
         }:
             msg = f"the device {device!r} is not one that the outer shell removes"
             raise ForbiddenConfigError(msg)
+
+        def drop(devices: dict[str, Any], _config: dict[str, Any]) -> bool:
+            if devices.pop(device, None) is None:
+                return False
+            rest = {k: v for k, v in devices.items() if k not in OLD_LAYOUT_DEVICES}
+            check_devices(rest, paths)
+            return True
+
+        return await self._replace(name, drop)
+
+    async def relayout(
+        self,
+        name: str,
+        paths: MachinePaths,
+        config: Mapping[str, str],
+        devices: Mapping[str, Mapping[str, str]],
+    ) -> bool:
+        """Move a machine to the layout of TASK-256 in one write: set the
+        keys ``config`` and the devices ``devices``, and remove the devices
+        of the old layout and of removed port modes. The allowlist checks
+        the keys and the whole result. The machine must be stopped: Incus
+        applies ``raw.lxc`` only at a start. False when nothing changed."""
+        self._target(name, paths, "layout change")
+        check_config(config, paths, self._config)
+
+        def move(found: dict[str, Any], current: dict[str, Any]) -> bool:
+            before = (dict(found), dict(current))
+            for key in (*OLD_LAYOUT_DEVICES, *RETIRED_DEVICES):
+                found.pop(key, None)
+            found.update({k: dict(v) for k, v in devices.items()})
+            current.update(config)
+            check_devices(found, paths)
+            return (found, current) != before
+
+        return await self._replace(name, move)
+
+    async def _replace(
+        self, name: str, step: Callable[[dict[str, Any], dict[str, Any]], bool]
+    ) -> bool:
+        """Read the instance, let ``step`` change its devices and its config,
+        and send it back with a PUT and its ``ETag``: a write in between
+        makes Incus refuse the PUT. No PUT when ``step`` returns false."""
         path = f"/1.0/instances/{quote(name)}"
         etag, data = await self._exchange("GET", path)
         devices = dict((data or {}).get("devices") or {})
-        if devices.pop(device, None) is None:
+        config = dict((data or {}).get("config") or {})
+        if not step(devices, config):
             return False
-        check_devices(devices, paths)
         body = {
             key: data[key]
             for key in (
                 "architecture",
-                "config",
                 "description",
                 "ephemeral",
                 "profiles",
@@ -580,6 +627,7 @@ class IncusClient:
             )
             if key in data
         }
+        body["config"] = config
         body["devices"] = devices
         await self._request(
             "PUT", path, body, headers={"If-Match": etag} if etag else None

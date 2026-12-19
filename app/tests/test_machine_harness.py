@@ -236,7 +236,11 @@ async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
     assert facts["operator_instructions"] == "Watch the heat."
     assert facts["limits"]["memory_mib"] == 1024
     # The client files are in place.
-    assert sorted(p.name for p in (env.root / "opt").iterdir()) == ["env", "hagent"]
+    # TASK-256: /hagent/bin holds one set; /opt/hagent is gone.
+    assert sorted(p.name for p in (env.root / "bin").iterdir() if p.name[0] != ".") == [
+        "README.md"
+    ]
+    assert not (env.root / "opt").exists()
 
     await env.h.agents.set_enabled(agent.id, False)
     await wait_until(lambda: _status(env, agent.id) == "Stopped")
@@ -487,7 +491,7 @@ async def test_without_prerequisites_nothing_binds(unavailable: Env) -> None:
     # No request reached Incus: the component never started the shell.
     assert env.fake is not None
     assert env.fake.requests == []
-    assert not (env.root / "opt").exists()
+    assert not (env.root / "bin").exists()
 
 
 # ------------------------------------- the disk and the pool (TASK-210.38)

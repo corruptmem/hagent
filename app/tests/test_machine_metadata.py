@@ -1,4 +1,4 @@
-"""TASK-210.21: the metadata directory ``/hagent`` of a machine agent
+"""TASK-210.21: the metadata directory ``/hagent/run`` of a machine agent
 (design-machine section 3.6).
 
 The tests read the host source of the mount. The machine gets it through a
@@ -25,12 +25,12 @@ import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.machine import component, definition_wake, metadata
 from hagent_app.machine.allowlist import (
-    META_DEVICE,
-    OPT_DEVICE,
+    CHANNEL_DEVICE,
+    RUN_DEVICE,
     ForbiddenConfigError,
     check_create,
     check_devices,
-    meta_device,
+    run_device,
 )
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.metadata import AGENTS_MD, write_set
@@ -47,6 +47,9 @@ NAMES = [
     "AGENTS.md",
     "brief.md",
     "budget.json",
+    # The env file of section 3.3 (TASK-256): a plain file of the lifecycle,
+    # not a part of the set.
+    "env",
     "outputs.json",
     "permissions.json",
     "skills",
@@ -228,8 +231,8 @@ async def test_agents_md_is_the_same_for_each_agent_and_only_points(env: Env) ->
     )
     texts = {(_folder(env, a) / "AGENTS.md").read_text() for a in (first, second)}
     assert texts == {AGENTS_MD}
-    assert "`/hagent`" in AGENTS_MD
-    assert "/hagent/brief.md" in AGENTS_MD
+    assert "`/hagent/run`" in AGENTS_MD
+    assert "/hagent/run/brief.md" in AGENTS_MD
     # It repeats no fact of another file.
     for word in ("First", "Brief one", "kitchen", "budget", "skill", "egress"):
         assert word not in AGENTS_MD
@@ -765,10 +768,10 @@ async def test_a_new_machine_has_the_read_only_device(env: Env) -> None:
     agent = await _machine(env)
     assert env.fake is not None
     devices = env.fake.instances[f"hagent-{agent.id}"]["devices"]
-    assert devices[META_DEVICE] == {
+    assert devices[RUN_DEVICE] == {
         "type": "disk",
         "source": str(_folder(env, agent)),
-        "path": "/hagent",
+        "path": "/hagent/run",
         "readonly": "true",
         "shift": "true",
     }
@@ -790,9 +793,9 @@ async def test_the_allowlist_refuses_another_metadata_device(
 ) -> None:
     machines = env.machine._machines()
     paths = machines.paths("a1")
-    check_devices({META_DEVICE: meta_device(paths)}, paths)
-    with pytest.raises(ForbiddenConfigError, match=META_DEVICE):
-        check_devices({META_DEVICE: {**meta_device(paths), **change}}, paths)
+    check_devices({RUN_DEVICE: run_device(paths)}, paths)
+    with pytest.raises(ForbiddenConfigError, match=RUN_DEVICE):
+        check_devices({RUN_DEVICE: {**run_device(paths), **change}}, paths)
     # A create without the device fails too.
     body: dict[str, Any] = {
         "name": paths.machine,
@@ -805,7 +808,7 @@ async def test_the_allowlist_refuses_another_metadata_device(
         "devices": machines._devices(paths, reserve=False),
     }
     check_create(body, paths, machines.config)
-    del body["devices"][META_DEVICE]
+    del body["devices"][RUN_DEVICE]
     with pytest.raises(ForbiddenConfigError, match="exactly"):
         check_create(body, paths, machines.config)
 
@@ -816,10 +819,10 @@ async def test_a_machine_of_an_earlier_app_gets_the_device_with_no_stop(
     agent = await _machine(env)
     assert env.fake is not None
     instance = env.fake.instances[f"hagent-{agent.id}"]
-    device = instance["devices"].pop(META_DEVICE)
+    device = instance["devices"].pop(RUN_DEVICE)
     await env.restart_machine()
-    await wait_until(lambda: META_DEVICE in instance["devices"])
-    assert instance["devices"][META_DEVICE] == device
+    await wait_until(lambda: RUN_DEVICE in instance["devices"])
+    assert instance["devices"][RUN_DEVICE] == device
     actions = [r[2]["action"] for r in _state_changes(env)]
     assert set(actions) == {"start"}
 
@@ -831,13 +834,13 @@ async def test_a_revert_to_a_version_without_the_device_sets_it_again(
     assert env.fake is not None
     name = f"hagent-{agent.id}"
     instance = env.fake.instances[name]
-    device = instance["devices"].pop(META_DEVICE)
+    device = instance["devices"].pop(RUN_DEVICE)
     versions = env.machine.versions
     assert versions is not None
     saved = await versions.save(agent.id, "agent", "old")
-    instance["devices"][META_DEVICE] = device
+    instance["devices"][RUN_DEVICE] = device
     await versions.revert(agent.id, saved.id, mount_broken=False)
-    assert env.fake.instances[name]["devices"][META_DEVICE] == device
+    assert env.fake.instances[name]["devices"][RUN_DEVICE] == device
 
 
 def _reads(env: Env, agent: Agent) -> int:
@@ -860,11 +863,11 @@ async def test_the_mount_gets_one_check_for_each_app_run_and_each_restore(
     # A version without the device: the start of the revert makes the check.
     assert env.fake is not None
     instance = env.fake.instances[f"hagent-{agent.id}"]
-    device = instance["devices"].pop(META_DEVICE)
+    device = instance["devices"].pop(RUN_DEVICE)
     saved = await versions.save(agent.id, "agent", "one")
-    instance["devices"][META_DEVICE] = device
+    instance["devices"][RUN_DEVICE] = device
     await versions.revert(agent.id, saved.id, mount_broken=False)
-    assert env.fake.instances[f"hagent-{agent.id}"]["devices"][META_DEVICE] == device
+    assert env.fake.instances[f"hagent-{agent.id}"]["devices"][RUN_DEVICE] == device
     before = _reads(env, agent)
     assert not await machines.mount_metadata(agent.id)
     assert _reads(env, agent) == before
@@ -878,16 +881,16 @@ async def test_a_blocked_hot_add_is_logged_once_and_the_machine_runs(
     await _idle(env)
     assert env.fake is not None
     instance = env.fake.instances[f"hagent-{agent.id}"]
-    device = instance["devices"].pop(META_DEVICE)
-    env.fake.blocked_devices.add(META_DEVICE)
+    device = instance["devices"].pop(RUN_DEVICE)
+    env.fake.blocked_devices.add(RUN_DEVICE)
     await env.restart_machine()
     _use_library(env)
-    text = "cannot add /hagent to the machine"
+    text = "cannot add /hagent/bin and /hagent/run to the machine"
     await wait_until(lambda: text in caplog.text)
     await _idle(env)
     await env.machine.ensure(agent.id)
     assert caplog.text.count(text) == 1
-    assert META_DEVICE not in instance["devices"]
+    assert RUN_DEVICE not in instance["devices"]
     assert _status(env, agent.id) == "Running"
     # A stop and a start work too. After the agent removed the file, the
     # next app start adds the device.
@@ -897,7 +900,7 @@ async def test_a_blocked_hot_add_is_logged_once_and_the_machine_runs(
     env.fake.blocked_devices.clear()
     await env.restart_machine()
     _use_library(env)
-    await wait_until(lambda: instance["devices"].get(META_DEVICE) == device)
+    await wait_until(lambda: instance["devices"].get(RUN_DEVICE) == device)
 
 
 async def test_a_machine_with_a_blocked_mount_starts_without_it(
@@ -910,16 +913,16 @@ async def test_a_machine_with_a_blocked_mount_starts_without_it(
     assert env.fake is not None
     instance = env.fake.instances[f"hagent-{agent.id}"]
     await env.machine.halt(agent.id)
-    env.fake.blocked_devices.add(META_DEVICE)
+    env.fake.blocked_devices.add(RUN_DEVICE)
     await env.machine.ensure(agent.id)
     assert _status(env, agent.id) == "Running"
-    assert META_DEVICE not in instance["devices"]
+    assert RUN_DEVICE not in instance["devices"]
     assert "started without /hagent" in caplog.text
     assert "forkstart" in caplog.text
     # The next invocation tries the device again.
     env.fake.blocked_devices.clear()
     await env.machine.ensure(agent.id)
-    assert META_DEVICE in instance["devices"]
+    assert RUN_DEVICE in instance["devices"]
 
 
 @pytest.mark.parametrize("false_running", [0, 1, 3])
@@ -943,7 +946,7 @@ async def test_a_start_that_fails_one_time_keeps_the_mount(
     await env.machine.ensure(agent.id)
     assert _status(env, agent.id) == "Running"
     assert env.fake.start_requests == 2 + false_running
-    assert META_DEVICE in instance["devices"]
+    assert RUN_DEVICE in instance["devices"]
     assert "started without /hagent" not in caplog.text
 
 
@@ -962,7 +965,7 @@ async def test_a_machine_that_only_seems_to_run_is_no_start(
     with pytest.raises(IncusError, match="forkstart"):
         await env.machine.ensure(agent.id)
     assert _status(env, agent.id) == "Stopped"
-    assert META_DEVICE in instance["devices"]
+    assert RUN_DEVICE in instance["devices"]
 
 
 @pytest.mark.parametrize("tries", [5, 2])
@@ -978,16 +981,16 @@ async def test_the_start_without_the_mount_waits_while_incus_is_busy(
     assert env.fake is not None
     instance = env.fake.instances[f"hagent-{agent.id}"]
     await env.machine.halt(agent.id)
-    env.fake.blocked_devices.add(META_DEVICE)
+    env.fake.blocked_devices.add(RUN_DEVICE)
     env.fake.busy_after_failed_start = 4
     if tries == 2:
         with pytest.raises(IncusError, match="forkstart"):
             await env.machine.ensure(agent.id)
-        assert META_DEVICE in instance["devices"]
+        assert RUN_DEVICE in instance["devices"]
         return
     await env.machine.ensure(agent.id)
     assert _status(env, agent.id) == "Running"
-    assert META_DEVICE not in instance["devices"]
+    assert RUN_DEVICE not in instance["devices"]
 
 
 @pytest.mark.parametrize("busy", [0, 3])
@@ -1001,15 +1004,15 @@ async def test_a_start_that_fails_for_another_reason_keeps_its_error_and_device(
     env.fake.busy_after_failed_start = busy
     instance = env.fake.instances[f"hagent-{agent.id}"]
     await env.machine.halt(agent.id)
-    env.fake.blocked_devices.add(OPT_DEVICE)
+    env.fake.blocked_devices.add(CHANNEL_DEVICE)
     with pytest.raises(IncusError, match="forkstart"):
         await env.machine.ensure(agent.id)
-    assert META_DEVICE in instance["devices"]
+    assert RUN_DEVICE in instance["devices"]
     assert _status(env, agent.id) == "Stopped"
     env.fake.blocked_devices.clear()
     await env.machine.ensure(agent.id)
     assert _status(env, agent.id) == "Running"
-    assert META_DEVICE in instance["devices"]
+    assert RUN_DEVICE in instance["devices"]
 
 
 @pytest.mark.parametrize("fails", [False, True])

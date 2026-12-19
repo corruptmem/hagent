@@ -86,6 +86,7 @@ if [ "$old" -gt "$new" ]; then
 fi
 if [ "$old" -eq "$new" ]; then
     echo "The default agent has this version already."
+    in_machine tidy </dev/null
     in_machine running </dev/null
     exit 0
 fi
