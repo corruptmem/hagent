@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-19 01:53'
+updated_date: '2026-12-19 02:17'
 labels:
   - machine
 dependencies: []
@@ -83,4 +83,16 @@ Open points for the lead:
 - The fallbacks to /run/hagent/hagent.sock (hagent_machine, hagent_runner) and to /hagent (default agent settings), and the old-layout files of update-agent.sh, stay until no machine has the old layout. A later task removes them.
 - The Incus tests are written, not run. Mainly unproven: optional on the ipc bind with a symlink or a file at /hagent (LXC behaviour), and the move of a machine of the old layout in one PUT.
 - PATH does not include /hagent/bin yet; TASK-257 decides it with hagent-cli.
+
+2026-12-19 builder, commit 09b826a1 (fixes of review-256):
+1. Image gate: a stopped machine of the old layout moves only when /etc/hagent-image shows IMAGE_VERSION 11 or later. The app reads the file with the Incus file API (GET /1.0/instances/<name>/files, also for a stopped machine; only the fixed path, at most 4 KiB). update-agent.sh writes version 11 into the file as its last step. An older machine (or no file) keeps the old layout, starts, gets opt/env (old socket path), logs a warning, and shows the problem image_outdated. The same holds in reset_after_restore. The image property hagent.image_version is set in image/inside.sh (the metadata.yaml that build.sh makes). The availability check refuses an alias without version 11 or later as image_outdated. This stops the whole harness, so import image 11 before the app deploy.
+2. update-agent.sh --dry-run no longer runs tidy (test).
+3. start() calls _relayout only for a machine of the old layout (test: no re-add on a new-layout start).
+4. The start fallback removes hagent-bin first, then hagent-run only when that start fails too (test).
+5. Design 3.2 states the LXC symlink and optional behaviour as expected until test_machine_incus.py passes.
+6. test_the_allowlist_refuses_the_old_layout also checks old_layout_device of both old devices.
+7. Follow-up TASK-256.1 (To Do) removes the fallbacks, the extra env files, the image gate and opt/.
+8, 9. Old path texts (design.md, hagent.container.d-machine.conf) and STE splits.
+Checks: ruff, ruff format, strict mypy (808 files), machine-agent mypy; touched app tests 339 passed, 1 skipped (shellcheck; run separately via uvx, clean); vitest src/harnesses/machine 267 passed. Incus tests not run: the old-layout move test there now also proves that the file API reads /etc/hagent-image of a stopped machine.
+VM order: import image 11 (README step 3) before the app deploy; then the steps above. README step 5 (rm opt/) waits until no agent shows image_outdated.
 <!-- SECTION:NOTES:END -->
