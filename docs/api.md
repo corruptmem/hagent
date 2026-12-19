@@ -4713,6 +4713,25 @@ returns lines of the journal, the oldest first:
 - One answer has at most 500 lines and 1 MiB. A line has at most 4,000
   characters, and `cut` tells that it was longer.
 
+`GET api/agents/{id}/machine/terminal?cols=<2 to 1000>&rows=<2 to 500>` opens a
+WebSocket with a login shell as root in the running machine (TASK-258,
+design-machine section 18.17). The default size is 80 columns and 24 rows.
+
+- The request must have an `Origin` header. Without it, the answer is 403
+  `origin_required`. A bad size gives 400 `invalid_query`.
+- A binary message of the browser is input of the terminal. A text message of
+  the browser is `{"type": "resize", "cols": 120, "rows": 40}`. The app ignores
+  each other text.
+- A binary message of the app is output of the terminal. A text message of the
+  app is `{"type": "exit"}` when the shell ends, or
+  `{"type": "error", "code": "machine_not_running", "message": "…"}`. The app
+  closes the WebSocket after each of them.
+- The error codes are `agent_not_found`, `harness_unavailable`,
+  `machine_not_running`, `busy` (2 terminals for each agent, 8 for all),
+  `timeout` and `open_failed`.
+- When the WebSocket closes, the app ends the shell. The audit log records each
+  terminal.
+
 `GET api/agents/{id}/machine/egress?limit=<1 to 200>&before=<id>&refused=<true or false>`
 returns the web requests of the machine (TASK-210.39, design-machine section 10),
 the newest first. It works while the machine is off.

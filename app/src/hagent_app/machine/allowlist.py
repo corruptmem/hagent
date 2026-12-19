@@ -173,6 +173,21 @@ def check_exec(command: Sequence[str]) -> None:
         raise ForbiddenConfigError(msg)
 
 
+# The one command of the terminal of the operator (TASK-258): a login shell,
+# so that it loads /opt/hagent/env. The operator types into it, the app sends
+# no command of its own.
+TERMINAL_COMMAND = ("/usr/bin/bash", "--login")
+
+
+def check_terminal(command: Sequence[str]) -> None:
+    """Refuse each command but the login shell of the terminal. The terminal
+    has its own check: ``check_exec`` still takes only the read of the
+    journal."""
+    if tuple(command) != TERMINAL_COMMAND:
+        msg = "the app opens no other terminal in a machine"
+        raise ForbiddenConfigError(msg)
+
+
 type Check = Callable[[str, MachinePaths, MachineConfig], bool]
 
 _INT = re.compile(r"^[1-9][0-9]{0,12}$")
