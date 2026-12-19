@@ -38,6 +38,7 @@ export type ToolGroup =
   | "advisor"
   | "code"
   | "manage"
+  | "radio"
   | "self"
   | "workspace"
   | "skill"
@@ -83,6 +84,7 @@ export const GROUP_PHRASES: Record<ToolGroup, [string, string]> = {
     "used the management tools 1 time",
     "used the management tools {n} times",
   ],
+  radio: ["read the radio store 1 time", "read the radio store {n} times"],
   self: [
     "changed or read its pipeline 1 time",
     "changed or read its pipeline {n} times",
@@ -161,6 +163,12 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   ha__admin_read: { label: "Read HA config", group: "ha_read" },
   ha__call_service: { label: "Call service", group: "ha_change" },
   ha__admin_change: { label: "Change HA config", group: "ha_change" },
+  // The radio store (TASK-254.3).
+  radio__list_scanners: { label: "List radio scanners", group: "radio" },
+  radio__list_devices: { label: "List radio devices", group: "radio" },
+  radio__get_device: { label: "Get radio device", group: "radio" },
+  radio__get_history: { label: "Get radio history", group: "radio" },
+  radio__list_present: { label: "List present devices", group: "radio" },
   // Knowledge, models, outputs and peers.
   knowledge__list: { label: "List knowledge", group: "knowledge" },
   knowledge__read: { label: "Read knowledge", group: "knowledge" },

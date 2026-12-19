@@ -154,6 +154,8 @@ const GROUP_KIND: Record<ToolGroup, StepKind> = {
   reload: "commit",
   ha_read: "ha_read",
   ha_change: "ha_change",
+  // The radio store holds what the HA Bluetooth scanners hear.
+  radio: "ha_read",
   output: "output",
   goal: "goal",
   plan: "plan",
