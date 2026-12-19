@@ -8,11 +8,11 @@ for these parts:
   ``typed``);
 - ``[[triggers]]``: time triggers (exactly one of ``cron``,
   ``every_seconds`` and ``at``) and event triggers (exactly one of
-  ``entities`` and ``event_type``). The old names ``[[schedules]]`` and
-  ``[[subscriptions]]`` of the versions before TASK-160 read as triggers
-  with the same IDs, as the parser of the app does. ``[wake]`` and the
-  default wake trigger of an old file deliver to the conversation, so the
-  runner does not run them.
+  ``entities``, ``event_type`` and ``radio_events``, TASK-254.4). The old
+  names ``[[schedules]]`` and ``[[subscriptions]]`` of the versions
+  before TASK-160 read as triggers with the same IDs, as the parser of
+  the app does. ``[wake]`` and the default wake trigger of an old file
+  deliver to the conversation, so the runner does not run them.
 - ``[outputs]`` and ``[devices]``: the managed outputs and devices.
 - ``[inputs]``: read only to name the gap: a machine has no inputs.
 """
@@ -32,6 +32,12 @@ DEFAULT_DEBOUNCE = 5.0
 # The fields of an output table that the app reads, not HA.
 _OUTPUT_ONLY = frozenset({"required", "stale_after_seconds"})
 _TIME = ("cron", "every_seconds", "at")
+# The radio triggers (TASK-254.4), with the rules of the app
+# (``hagent_app.scheduler.specs.EventTriggerSpec``).
+RADIO_EVENT_KINDS = ("device_new", "device_gone", "identity_seen", "identity_gone")
+RADIO_GONE_REASONS = ("silent", "cap", "restart")
+_RADIO_FILTERS = ("identity", "address", "first", "reasons")
+_MAX_REF = 128
 
 
 class SpecError(ValueError):
@@ -206,9 +212,18 @@ def _trigger(item: dict[str, Any]) -> Trigger:
     elif kind == "event":
         if "entities" in item:
             item["entity_ids"] = item.pop("entities")
-        if (item.get("entity_ids") is None) == (item.get("event_type") is None):
-            msg = f"trigger {ident}: set exactly one of entities and event_type"
+        given = [
+            k
+            for k in ("entity_ids", "event_type", "radio_events")
+            if item.get(k) is not None
+        ]
+        if len(given) != 1:
+            msg = (
+                f"trigger {ident}: set exactly one of entities, event_type and"
+                " radio_events"
+            )
             raise SpecError(msg)
+        _check_radio(ident, item)
         ids = item.get("entity_ids")
         if ids is not None and (
             not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)
@@ -222,6 +237,68 @@ def _trigger(item: dict[str, Any]) -> Trigger:
         raise SpecError(msg)
     item.setdefault("deliver", "code")
     return Trigger(ident, item)
+
+
+def _strings(value: Any, known: tuple[str, ...], most: int) -> bool:
+    return (
+        isinstance(value, list)
+        and 1 <= len(value) <= most
+        and len(set(value)) == len(value)
+        and all(v in known for v in value)
+    )
+
+
+def _ref(value: Any) -> bool:
+    return isinstance(value, str) and 0 < len(value.strip()) <= _MAX_REF
+
+
+def _check_radio(ident: str, item: dict[str, Any]) -> None:
+    """The radio fields of an event trigger. Raise ``SpecError``."""
+    kinds = item.get("radio_events")
+    if kinds is None:
+        if any(item.get(k) is not None for k in _RADIO_FILTERS):
+            msg = (
+                f"trigger {ident}: identity, address, first and reasons apply to"
+                " radio_events only"
+            )
+            raise SpecError(msg)
+        return
+    if not _strings(kinds, RADIO_EVENT_KINDS, len(RADIO_EVENT_KINDS)):
+        msg = (
+            f"trigger {ident}: radio_events takes 1 to 4 different kinds of "
+            + ", ".join(RADIO_EVENT_KINDS)
+        )
+        raise SpecError(msg)
+    if item.get("include_own_writes") is not None:
+        msg = f"trigger {ident}: include_own_writes applies to entities only"
+        raise SpecError(msg)
+    for key in ("identity", "address"):
+        value = item.get(key)
+        if value is not None and not _ref(value):
+            msg = f"trigger {ident}: {key} takes a text of 1 to {_MAX_REF} characters"
+            raise SpecError(msg)
+        if value is not None:
+            item[key] = value.strip().upper() if key == "address" else value.strip()
+    first = item.get("first")
+    if first is not None and (not isinstance(first, bool) or kinds != ["device_new"]):
+        msg = (
+            f"trigger {ident}: first is true or false, with radio_events"
+            " [device_new] only"
+        )
+        raise SpecError(msg)
+    reasons = item.get("reasons")
+    if reasons is not None:
+        if not _strings(reasons, RADIO_GONE_REASONS, len(RADIO_GONE_REASONS)):
+            msg = f"trigger {ident}: reasons takes different reasons of " + ", ".join(
+                RADIO_GONE_REASONS
+            )
+            raise SpecError(msg)
+        if not {"device_gone", "identity_gone"} & set(kinds):
+            msg = (
+                f"trigger {ident}: reasons applies to device_gone and"
+                " identity_gone only"
+            )
+            raise SpecError(msg)
 
 
 def _aware(ident: str, value: Any) -> datetime:

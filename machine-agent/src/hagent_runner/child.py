@@ -50,15 +50,18 @@ from hagent_runner import config as config_module
 from hagent_runner import spec as spec_module
 from hagent_runner.channel import ChannelError, Http, SocketHttp
 from hagent_runner.config import Config, Repo
+from hagent_runner.radio import EVENTS, RadioStream
 from hagent_runner.spec import AgentSpec, Trigger
 from hagent_runner.transport import Options, OwnContexts, Transport
 from hagent_runner.triggers import (
     MAX_CHANGES,
     Change,
     EventTriggers,
+    RadioTriggers,
     TimeTriggers,
     context_of,
     event_payload,
+    radio_kinds,
     schedule_payload,
 )
 from hagent_runner.ws import HaSocket
@@ -81,6 +84,10 @@ def _is_client(module: object | None) -> bool:
 
 RESULT_KEYS = frozenset({"outputs", "response", "attention", "log"})
 INBOX_WAIT = 60
+# The wait before the radio trigger feed starts again after an error; it
+# doubles up to the maximum.
+RADIO_RETRY = 1.0
+RADIO_MAX_RETRY = 60.0
 INBOX_LEASE = 600
 # The kind of invocation of each cause of a trigger item (section 7.1). A
 # review keeps the source schedule, as in the app.
@@ -220,6 +227,11 @@ class Child:
         self._loop = asyncio.new_event_loop()
         self._timers: TimeTriggers | None = None
         self._events: EventTriggers | None = None
+        self._radio: RadioTriggers | None = None
+        self._radio_stream: RadioStream | None = None
+        # The socket of the radio events; ``None`` is the channel socket.
+        self.radio_socket: str | None = None
+        self.radio_retry = RADIO_RETRY
 
     # ------------------------------------------------------------ start
 
@@ -233,8 +245,10 @@ class Child:
         self.agent_id = str((facts or {}).get("agent_id") or "")
         if self.repo.testing:
             self._check_testing_level()
+        # A radio trigger has no own writes.
         self.transport.options.event_triggers = any(
-            t.type == "event" for t in self.code_triggers()
+            t.type == "event" and not t.spec.get("radio_events")
+            for t in self.code_triggers()
         )
         self.zone = self._time_zone()
         self._import()
@@ -355,6 +369,57 @@ class Child:
         debounce = events.effective_debounce(trigger) if events else 0.0
         data, caller = event_payload(trigger, self._item_id(trigger), changes, debounce)
         self.put(Job("event", data, caller, merge_key=f"event:{trigger.id}"))
+
+    def fire_radio(self, trigger: Trigger, changes: list[Change], count: int) -> None:
+        """Queue one delivery of a radio trigger: ``changes`` holds the
+        newest events, ``count`` counts all of them."""
+        radio = self._radio
+        debounce = radio.effective_debounce(trigger) if radio else 0.0
+        data, caller = event_payload(
+            trigger, self._item_id(trigger), changes, debounce, count
+        )
+        self.put(Job("event", data, caller, merge_key=f"event:{trigger.id}"))
+
+    def _radio_refused(self, err: ChannelError) -> None:
+        """The channel refused the radio events (for example the operator
+        turned off ``tools.radio``): the pending events never fire."""
+        _LOG.warning("%s: radio triggers wait: %s", self.repo.name, err)
+        if self._radio is not None:
+            self._radio.drop()
+
+    def _watch_radio(self) -> None:
+        """Feed the radio triggers from ``/radio/events``. The stream
+        connects again after each failure (``RadioStream``); a refusal of
+        the scope waits and drops the pending events. ``present`` gives no
+        fire: a trigger fires on a change only. An error that leaves the
+        stream starts it again after a wait, until ``stop``: the triggers
+        must not stop for good."""
+        stream, radio = self._radio_stream, self._radio
+        if stream is None or radio is None:
+            return
+        wait = self.radio_retry
+        while not (self._stop.is_set() or stream.stop.is_set()):
+            try:
+                for event in stream.events():
+                    wait = self.radio_retry
+                    self._radio_item(radio, event)
+            except Exception:
+                _LOG.exception("%s: the radio trigger feed failed", self.repo.name)
+            if self._stop.wait(wait):
+                return
+            wait = min(wait * 2, RADIO_MAX_RETRY)
+
+    def _radio_item(self, radio: RadioTriggers, event: Mapping[str, Any]) -> None:
+        if event["event"] == "radio" and isinstance(event["data"], dict):
+            radio.feed(event["data"])
+        elif event["event"] == "dropped":
+            # The channel dropped events for a slow reader: the triggers
+            # miss them.
+            _LOG.warning(
+                "%s: the channel dropped %s radio events",
+                self.repo.name,
+                (event.get("data") or {}).get("count"),
+            )
 
     def _is_own(self, event: Mapping[str, Any]) -> bool:
         return context_of(event) in self.own
@@ -614,7 +679,10 @@ class Child:
         """Start the timers, the event triggers and the inbox reader."""
         triggers = self.code_triggers()
         times = [t for t in triggers if t.type == "time"]
-        events = [t for t in triggers if t.type == "event"]
+        radios = [t for t in triggers if t.spec.get("radio_events")]
+        events = [
+            t for t in triggers if t.type == "event" and not t.spec.get("radio_events")
+        ]
         if times:
             self._timers = TimeTriggers(times, self.zone, self.fire_time, self.clock)
             self._timers.start()
@@ -628,6 +696,18 @@ class Child:
             )
             self.own.on_idle.append(self._events.release)
             threading.Thread(target=self._watch_ws, daemon=True).start()
+        if radios:
+            self._radio = RadioTriggers(
+                radios, self.repo.debounce_seconds, self.fire_radio
+            )
+            self._radio_stream = RadioStream(
+                EVENTS,
+                {"kind": radio_kinds(radios)},
+                keep_on_refusal=True,
+                socket=self.radio_socket,
+                on_refusal=self._radio_refused,
+            )
+            threading.Thread(target=self._watch_radio, daemon=True).start()
         if self.repo.inbox:
             threading.Thread(target=self._inbox_loop, daemon=True).start()
 
@@ -645,6 +725,10 @@ class Child:
             self._timers.stop()
         if self._events is not None:
             self._events.stop()
+        if self._radio_stream is not None:
+            self._radio_stream.close()
+        if self._radio is not None:
+            self._radio.stop()
         with self._ws_lock:
             ws = self._ws
         if ws is not None:

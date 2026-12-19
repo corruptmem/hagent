@@ -52,6 +52,7 @@ from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
 from hagent_app.machine.output_routes import OutputRoutes
 from hagent_app.machine.radio_routes import RadioChannel, RadioRoutes
+from hagent_app.machine.radio_stream import RadioStreamRoutes, RadioStreams
 from hagent_app.machine.repo_routes import RepoRoutes
 from hagent_app.machine.request_routes import RequestRoutes
 from hagent_app.machine.sockets import give_socket
@@ -187,6 +188,8 @@ class ChannelServices:
     repos: MachineRepos | None = None
     # The reads of the radio store (TASK-254.3).
     radio: RadioChannel | None = None
+    # The live radio streams (TASK-254.4).
+    radio_streams: RadioStreams | None = None
 
 
 def _no_retry(response: web.StreamResponse, code: str | None) -> None:
@@ -357,6 +360,14 @@ class ChannelServer:
             RepoRoutes(services.repos, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.radio is not None:
             RadioRoutes(services.radio, channel_error, lambda r: r.app[AGENT]).add(app)
+        if services.radio_streams is not None:
+            RadioStreamRoutes(
+                services.radio_streams,
+                channel_error,
+                lambda r: r.app[AGENT],
+                agent_id,
+                lambda r: r.get(RECORD),
+            ).add(app)
         app.router.add_route("*", "/{tail:.*}", self._other)
         runner = web.AppRunner(
             app,
