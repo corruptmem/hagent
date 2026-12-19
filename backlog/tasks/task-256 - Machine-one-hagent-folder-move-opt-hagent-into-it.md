@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-19 01:47'
+updated_date: '2026-12-19 01:53'
 labels:
   - machine
 dependencies: []
@@ -76,4 +76,11 @@ VM steps for the lead (not run):
 6. sudo ./update-agent.sh hagent-<id> rootfs.tar.xz again: it removes the old-layout files and /opt/hagent. Save a new version.
 7. When no machine has the old layout: sudo rm -r /var/lib/hagent-machines/opt.
 Fallback if step 3 is skipped: the app update alone changes nothing until a restart; after a restart an old image has no env (its services find no socket) until update-agent.sh runs.
+
+2026-12-19 builder, second commit a79963dc (after a self-review): a removal of another device sends hagent-opt and hagent-meta back only in their exact old form; mount_metadata checks an old-layout machine once for each app run; new Incus test test_a_symlink_below_hagent_moves_no_mount (symlink at /hagent/ipc and at /hagent); design 3.1 and 3.2 describe the optional bind; harness/kinds.py stays as on main. Frontend vitest machineShell.test.tsx passes (40).
+Open points for the lead:
+- Import image 11 before the app deploy. A machine that the new app makes from an older image has no env file in the new layout, so its default agent finds no socket. The same holds for a revert to a version from before update-agent.sh.
+- The fallbacks to /run/hagent/hagent.sock (hagent_machine, hagent_runner) and to /hagent (default agent settings), and the old-layout files of update-agent.sh, stay until no machine has the old layout. A later task removes them.
+- The Incus tests are written, not run. Mainly unproven: optional on the ipc bind with a symlink or a file at /hagent (LXC behaviour), and the move of a machine of the old layout in one PUT.
+- PATH does not include /hagent/bin yet; TASK-257 decides it with hagent-cli.
 <!-- SECTION:NOTES:END -->
