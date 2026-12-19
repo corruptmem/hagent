@@ -841,6 +841,10 @@ async def test_a_running_machine_of_the_old_layout_keeps_it_until_its_start(
     result = await shell.machines.start("a1")
     assert not result.started
     assert not await shell.machines.mount_metadata("a1")
+    # One check for each app run (review N3): the next call reads nothing.
+    shell.fake.requests.clear()
+    assert not await shell.machines.mount_metadata("a1")
+    assert shell.fake.requests == []
     assert await shell.machines.unforward_port("a1", "mcp")
     devices = shell.fake.instances[machine.name]["devices"]
     assert set(OLD_LAYOUT_DEVICES) <= set(devices)
@@ -848,6 +852,22 @@ async def test_a_running_machine_of_the_old_layout_keeps_it_until_its_start(
     await shell.machines.stop("a1")
     await shell.machines.start("a1")
     _assert_new_layout(shell, machine.name)
+
+
+async def test_a_removal_sends_an_old_device_back_only_as_it_was(
+    shell: Shell,
+) -> None:
+    """A removal of another device sends the old devices back to Incus. The
+    allowlist checks them: only the exact device of the old layout passes."""
+    machine = await shell.machines.provision("a1")
+    _old_layout(shell, machine.name)
+    await shell.machines.forward_port("a1", "mcp", 8100)
+    devices = shell.fake.instances[machine.name]["devices"]
+    devices["hagent-opt"] = {**devices["hagent-opt"], "source": "/"}
+    shell.fake.requests.clear()
+    with pytest.raises(ForbiddenConfigError, match="hagent-opt"):
+        await shell.machines.unforward_port("a1", "mcp")
+    assert shell.fake.writes() == []
 
 
 async def test_a_restore_of_an_old_version_gets_the_new_layout(shell: Shell) -> None:

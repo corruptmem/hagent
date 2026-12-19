@@ -748,6 +748,9 @@ class Machines:
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
             if _old_layout(data, paths):
+                # One check for each app run here too: ``_relayout`` starts a
+                # new one after the move.
+                self._meta_checked.add(paths.machine)
                 return False
             found = data.get("devices") or {}
             missing = {k: v for k, v in wanted.items() if found.get(k) != v}

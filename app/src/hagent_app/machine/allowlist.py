@@ -286,6 +286,27 @@ def _run(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     return bool(paths.meta_dir) and dict(device) == run_device(paths)
 
 
+def old_layout_device(name: str, paths: MachinePaths) -> dict[str, str] | None:
+    """The exact device ``name`` of the layout before TASK-256, or ``None``.
+    A write never adds one. A removal of another device may only send it back
+    as it is."""
+    root = paths.bin_dir.rsplit("/", 1)[0]
+    found = {
+        "hagent-opt": (f"{root}/opt", "/opt/hagent"),
+        "hagent-meta": (paths.meta_dir, "/hagent"),
+    }.get(name)
+    if found is None or not paths.bin_dir or not paths.meta_dir:
+        return None
+    source, path = found
+    return {
+        "type": "disk",
+        "source": source,
+        "path": path,
+        "readonly": "true",
+        "shift": "true",
+    }
+
+
 def _channel(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     return dict(device) == {
         "type": "proxy",

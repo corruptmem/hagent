@@ -138,7 +138,7 @@ VERSION_TICK_SECONDS = 3600.0
 # The upkeep of the inbox and the messages: deadlines, failed items, idle
 # drafts and expired questions (TASK-210.16).
 UPKEEP_SECONDS = 5.0
-# The check of the sources of ``/hagent`` that change with no new definition
+# The check of the sources of ``/hagent/run`` that change with no new definition
 # version, for example a skill (design-machine section 3.6).
 METADATA_SECONDS = 60.0
 # The prune of unused and orphaned attachments.
@@ -163,7 +163,7 @@ class MachineComponent:
     serves the model paths, the model list of ``GET /self`` and the budget
     spend; ``tools`` serves the HA paths (TASK-210.4). Without them, those
     paths answer that the service does not run. ``skills`` gives the skill
-    library for ``/hagent`` (TASK-210.21)."""
+    library for ``/hagent/run`` (TASK-210.21)."""
 
     name = "machine"
 

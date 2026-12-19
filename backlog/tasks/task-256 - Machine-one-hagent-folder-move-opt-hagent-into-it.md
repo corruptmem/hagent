@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-19 01:24'
+updated_date: '2026-12-19 01:47'
 labels:
   - machine
 dependencies: []
@@ -53,3 +53,27 @@ Remove /opt/hagent, /run/hagent, the Python stub program (client_dir.PROGRAM) an
 8. Tests: allowlist, migration at start, restore of an old snapshot, update-agent on both layouts, machine-agent defaults; Incus tests written, not run.
 9. Docs: design-machine 3.1-3.6, deploy/machine/README.md, changes/TASK-256.md. Task notes with VM steps.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-19 builder (commit c6c7c637 on hagent-layout). Built:
+- allowlist: raw.lxc is one entry, '<channel_dir> hagent/ipc none bind,ro,optional,create=dir 0 0' (no tmpfs on /run). Devices hagent-bin (source <root_dir>/bin, path /hagent/bin) and hagent-run (source meta/<machine>, path /hagent/run), both readonly and shift=true. hagent-opt and hagent-meta are OLD_LAYOUT_DEVICES: refused for add, allowed for removal.
+- optional on the ipc bind: a file at /hagent or /hagent/ipc does not stop the start; the TCP channel still works. Without it, root in the machine could stop every later start until a revert.
+- client_dir.py: no PROGRAM. write_bin_dir writes /hagent/bin as one set (metadata.write_set, .data swap), only README.md until TASK-257. write_env writes meta/<machine>/env with an atomic rename from Machines._meta_dir, so before each create, start and restore, and not through the metadata refresh. HAGENT_SOCKET=/hagent/ipc/hagent.sock.
+- lifecycle: a stopped machine of the old layout moves at its start (IncusClient.relayout: one PUT with the ETag, the allowlist checks the whole result). A running machine is not restarted: it keeps the old layout until its next start; mount_metadata adds nothing to it. reset_after_restore runs relayout, so a revert to an old version gets the three mounts. remove_device ignores old devices in the rest. The start fallback removes and adds both disk devices.
+- machine-agent: socket default /hagent/ipc/hagent.sock, fallback /run/hagent/hagent.sock when only that one exists (hagent_machine and hagent_runner); metadata /hagent/run, fallback /hagent when only it has brief.md. Remove the fallbacks when no machine has the old layout. instructions.md describes /hagent.
+- Image version 11: /hagent/{ipc,bin,run}, no /opt/hagent, no /usr/bin/hagent, /root/AGENTS.md -> /hagent/run/AGENTS.md, units, drop-in and profile.d load /hagent/run/env.
+- update-agent-inside.sh: stages both units, the drop-in and profile.d; on the old layout adds service.d/05-hagent-env-old-layout.conf and profile.d/hagent-old-layout.sh (load /opt/hagent/env); a later run (phase tidy) removes them and the empty /opt/hagent after the move. Repoints only the old links. plan uses TCP, verify loads the env file of either layout.
+- Checks run: ruff check and format (app, machine-agent), strict mypy (app 808 files, machine-agent), pre-commit (with eslint, prettier, tsc), pytest: test_machine_shell, _metadata, _update_agent (shellcheck via uvx: clean), _deploy, _harness, _versions, _ports, _egress_shell, _fields, _traces, _terminal, test_changelog (all pass), machine-agent full suite 376 pass. Not run: test_machine_incus.py (needs the VM).
+
+VM steps for the lead (not run):
+1. Build image 11: deploy/machine/image/build.sh build/machine-image; import with no alias, compare the fingerprint, move the alias hagent-default (deploy/machine/README.md section 3).
+2. Incus tests, as root, with no live agent busy: HAGENT_INCUS_TEST=1 uv run pytest -n 0 app/tests/test_machine_incus.py. New: test_the_three_mounts_below_hagent_are_read_only (AC 1, 4), test_a_host_user_cannot_reach_the_channel on the new path (AC 2), test_the_image_loads_the_env_for_services_and_login_shells (AC 3), test_a_machine_of_the_old_layout_moves_at_its_next_start (AC 5, 6), test_the_bin_folder_updates_in_place (AC 6), test_a_file_at_hagent_does_not_stop_the_machine.
+3. Climate and Occupancy: save a version in the UI. Copy update-agent.sh, update-agent-inside.sh and rootfs.tar.xz to the VM. sudo ./update-agent.sh --dry-run hagent-<id> rootfs.tar.xz, then without --dry-run. This works with the old app too, so it can come before the app update.
+4. Deploy the app. The machines keep the old layout and their env while they run.
+5. Restart each machine in the UI (outside the review windows). Check: incus exec hagent-<id> -- sh -c 'findmnt /hagent/ipc /hagent/bin /hagent/run; bash -lc "printenv HAGENT_SOCKET"; systemctl --failed'. Send a chat message. If a code agent runs under hagent-runner, check its next run.
+6. sudo ./update-agent.sh hagent-<id> rootfs.tar.xz again: it removes the old-layout files and /opt/hagent. Save a new version.
+7. When no machine has the old layout: sudo rm -r /var/lib/hagent-machines/opt.
+Fallback if step 3 is skipped: the app update alone changes nothing until a restart; after a restart an old image has no env (its services find no socket) until update-agent.sh runs.
+<!-- SECTION:NOTES:END -->

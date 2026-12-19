@@ -1797,6 +1797,52 @@ async def test_a_file_at_hagent_does_not_stop_the_machine(live: Live) -> None:
         assert code == 0, err
 
 
+def _host_mounts() -> str:
+    return Path("/proc/self/mountinfo").read_text()
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "umount /hagent/ipc && rmdir /hagent/ipc && ln -s /tmp /hagent/ipc",
+        "umount /hagent/ipc /hagent/bin /hagent/run && rm -r /hagent"
+        " && ln -s /tmp /hagent",
+    ],
+    ids=["ipc", "hagent"],
+)
+async def test_a_symlink_below_hagent_moves_no_mount(live: Live, plant: str) -> None:
+    """TASK-256: /hagent/ipc is on the root disk of the machine, which root
+    writes. A planted symlink must not move the bind of the channel
+    directory to another place: LXC refuses a mount target with a symlink,
+    and ``optional`` then skips the mount. The machine runs, with the TCP
+    channel."""
+    async with _second_machine(live) as other:
+        before = _host_mounts()
+        code, _, err = await sh(other, plant)
+        assert code == 0, err
+        await _restart(other)
+        code, _, _ = await sh(other, "mountpoint -q /tmp")
+        assert code != 0
+        code, _, _ = await sh(other, "test -e /tmp/hagent.sock")
+        assert code != 0
+        channel = other.machine.paths.channel_dir
+        assert _host_mounts().count(channel) == before.count(channel)
+        # After root removes the symlink, the next start gives the mounts.
+        code, _, err = await sh(
+            other, "rm /hagent/ipc 2>/dev/null || rm /hagent; mkdir -p /hagent"
+        )
+        assert code == 0, err
+        await _restart(other)
+        await live.machines.mount_metadata(other.machine.agent_id)
+        await _restart(other)
+        code, _, err = await sh(
+            other,
+            "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://h/self"
+            " && cat /hagent/run/brief.md && test -r /hagent/bin/README.md",
+        )
+        assert code == 0, err
+
+
 async def _put_old_layout(live: Live) -> None:
     """Give the stopped machine of ``live`` the layout before TASK-256: a
     tmpfs on /run and the channel at /run/hagent, /opt/hagent and the

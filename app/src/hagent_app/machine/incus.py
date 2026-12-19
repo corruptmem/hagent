@@ -42,6 +42,7 @@ from hagent_app.machine.allowlist import (
     check_patch,
     check_terminal,
     extra_device_check,
+    old_layout_device,
 )
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.sftp import SftpClient, SftpRefusedError, connect
@@ -553,7 +554,7 @@ class IncusClient:
 
     async def remove_device(self, name: str, device: str, paths: MachinePaths) -> bool:
         """Remove one device that a patch added (``extra_device_check``), a
-        device of ``/hagent`` when it stops the start (section 3.6), or a
+        device below ``/hagent`` when it stops the start (section 3.6), or a
         device of the old layout. Incus removes a device only with a PUT of
         the whole instance, so read the instance, drop the device and send
         it back with its ``ETag``. The other devices must still pass the
@@ -572,6 +573,12 @@ class IncusClient:
         def drop(devices: dict[str, Any], _config: dict[str, Any]) -> bool:
             if devices.pop(device, None) is None:
                 return False
+            # A device of the old layout goes back only as the outer shell
+            # made it.
+            for old in OLD_LAYOUT_DEVICES:
+                if old in devices and devices[old] != old_layout_device(old, paths):
+                    msg = f"device {old!r} is not allowed"
+                    raise ForbiddenConfigError(msg)
             rest = {k: v for k, v in devices.items() if k not in OLD_LAYOUT_DEVICES}
             check_devices(rest, paths)
             return True

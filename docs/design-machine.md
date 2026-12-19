@@ -39,7 +39,7 @@ Sources:
 | Machine | The sandbox of one machine agent: an unprivileged Incus system container with its own root file system and systemd as process 1. |
 | Machine agent | An agent of the kind `machine`. |
 | Incus | A manager for system containers and virtual machines, with one REST API for both. Debian 13 ships version 6.0 (long-term support). |
-| Metadata directory | The read-only directory `/hagent` in the machine. The app writes the facts of the agent into it as files (section 3.6). |
+| Metadata directory | The read-only directory `/hagent/run` in the machine. The app writes the facts of the agent into it as files (section 3.6). |
 | Outer shell | The app side of the machine harness. It starts and stops machines, serves the channel and applies the limits. |
 | Channel | The HTTP server of the app that one machine reaches. It serves the paths of section 5. |
 | Host endpoint | The socket on the host that the channel of one machine listens on. Only that machine can reach it. |
@@ -136,7 +136,9 @@ Sources:
   - `channels/<machine>/` has mode 0700. Its owner is the pinned
     `security.idmap.base` of the machine. LXC mounts the directory with
     that user ID. A directory of host root with mode 0700 fails the start
-    ("Permission denied", tested).
+    ("Permission denied", tested). Since TASK-256, the bind is `optional`
+    (section 3.2): the machine then starts without `/hagent/ipc`, and the
+    TCP channel still works. The app sets the owner before each start.
   - The proxy device runs as host root. TASK-210.3 tested that the host
     user `nobody` cannot connect and the machine can.
 - The outer shell pins `security.idmap.base` for each machine, so the
@@ -197,6 +199,11 @@ with the stock `debian/13` image (`app/tests/test_machine_incus.py`).
   starts without the socket. The TCP channel still works. Without the
   option, the machine never starts again until a revert. A start that
   fails for the two disk devices runs again without them (section 3.6).
+- `/hagent/ipc` is on the root disk of the machine, which root writes.
+  Before TASK-256, the bind went to a new tmpfs at each start. A symlink
+  at `/hagent` or at `/hagent/ipc` does not move the bind to another place:
+  LXC refuses a mount target with a symlink in its path, and `optional`
+  then skips the mount. `test_machine_incus.py` tests both cases on the VM.
 - The tmpfs on `/run` of the first layout goes. systemd mounts its own
   `/run`.
 
@@ -214,7 +221,11 @@ layout at its next start, and after each restore:
   start, the machine keeps the old layout and a working channel. The app
   adds no device below the read-only `/hagent` of the old layout.
 - The allowlist refuses each add of `hagent-opt` and `hagent-meta`, and
-  each other `raw.lxc`. The outer shell only removes the two devices.
+  each other `raw.lxc`. The outer shell only removes the two devices. A
+  removal of another device before the move sends them back to Incus; the
+  allowlist then takes only their exact form of the old layout.
+- The app checks the mounts of a machine of the old layout once for each
+  app run, as for each other machine (review N3 of TASK-210.21).
 - Images before version 11 load only `/opt/hagent/env`.
   `deploy/machine/update-agent.sh` gives them the units of the new image,
   and two extra files that load `/opt/hagent/env` while the old layout
@@ -563,7 +574,7 @@ skills and the trigger data are text that the agent gets in any case.
 - Root in the machine can put a file or a symlink at `/hagent/run` or
   `/hagent/bin`. This does not stop the machine:
   - When Incus refuses to add the device to a machine that runs, the app
-    logs the error. The machine runs on without `/hagent`.
+    logs the error. The machine runs on without `/hagent/run`.
   - When a start with the device fails, the app waits 1 s and starts the
     machine again. A stop that cuts a file read leaves the machine busy in
     Incus for a moment. The next start then fails, and it works after this
@@ -2787,7 +2798,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Files | 25 MiB each, 10 on one message, 1 GiB for each agent, 10 GiB for the install, 120 agent uploads in one hour | file store | `too_large`, `bad_request`, `rate_limited` |
 | Stored spans | 256 MiB for each agent, 2 GiB for the install (spans and message stores together), 7 days | trace service | the oldest traces go first, then the model messages that no kept span refers to |
 | A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
-| Attached skills in `/hagent` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
+| Attached skills in `/hagent/run` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
 | Radio streams (section 5.13) | 4 open for each agent, `/radio/stream` and `/radio/events` together | channel server | `rate_limited` |
 | Radio stream buffer (section 5.13) | 5000 records or events for each stream, 10,000 for all streams of one agent | channel server | the oldest go first; the stream sends `dropped` with the count |
@@ -5882,7 +5893,7 @@ option for each one:
 port device with owner `uid=0`, `gid=0` and mode `644`. Incus makes it as root
 of the host. Root in the machine is an unprivileged user of the host. So the
 machine cannot connect to the socket, also through its read-only view at
-`/run/hagent`: the machine cannot use the host side of its own port. Another
+`/hagent/ipc` (`/run/hagent` before TASK-256): the machine cannot use the host side of its own port. Another
 user of the host cannot connect either: the host directory of the machine has
 mode `700`. Only root of the host can connect.
 
@@ -6659,7 +6670,8 @@ one machine with two `[[repo]]` tables.
 7. **One run.** Run each trigger one time:
    `<venv>/bin/python -m hagent_runner.child --repo <name> --once <trigger>`
    with `PYTHONPATH=/usr/local/lib/hagent-agent/src` and the variables of
-   `/opt/hagent/env`. Read the result and the outputs.
+   `/hagent/run/env` (`/opt/hagent/env` before TASK-256). Read the result
+   and the outputs.
 8. **Start.** `systemctl enable --now hagent-runner.service`. With
    `inbox = true`, the supervisor stops the default agent (section 20.4).
 9. **Sync.** `git pull` in the working tree, then

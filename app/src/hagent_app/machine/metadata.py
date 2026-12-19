@@ -341,7 +341,7 @@ class Metadata:
             if used + size > MAX_SKILLS_BYTES:
                 entry["state"] = "too_large"
                 _LOG.warning(
-                    "skill %s does not fit into /hagent (%d bytes)", ref.name, size
+                    "skill %s does not fit into /hagent/run (%d bytes)", ref.name, size
                 )
                 continue
             used += size
