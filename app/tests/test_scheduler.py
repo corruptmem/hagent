@@ -31,6 +31,9 @@ from hagent_app.scheduler import SchedulerComponent, contains_secret, redact
 from hagent_app.scheduler import store as sched_store
 from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
+from hagent_app.tools.scope import ScopeDeniedError
+from hagent_app.tools.store_tools import SPEC_CHECKS
+from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.home import populate
@@ -128,8 +131,18 @@ class Env:
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("name", f"Agent {uuid.uuid4().hex[:6]}")
+        # A code agent reads its scheduling limits from its runtime settings
+        # (TASK-82.2). The agents of these tests were pipeline agents, with
+        # the limits in the definition, until TASK-255.3.
+        limits = {
+            key.replace("__", "."): changes.pop(key)
+            for key in [k for k in changes if k.startswith("scheduling__")]
+        }
         data = definition(**changes)
-        return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
+        agent = await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
+        if limits:
+            agent = await seed_runtime(self.ctx.db, agent, limits)
+        return agent
 
     async def update(self, agent: Agent, **changes: Any) -> Agent:
         """Save the current definition with changes (``__`` names a nested key)."""
@@ -148,18 +161,43 @@ class Env:
     async def call(
         self, agent: Agent, tool: str, args: Mapping[str, Any]
     ) -> ToolResult:
+        if tool in {"self.create", "self.list"}:
+            return await self._state_call(agent, tool, args)
         current = await self.agents.get(agent.id)
         ctx = ToolContext(current, invocation_id="inv-1")
         return await self.tools.executor().execute(ctx, tool, args)
 
+    async def _state_call(
+        self, agent: Agent, tool: str, args: Mapping[str, Any]
+    ) -> ToolResult:
+        """The scheduler state store, in the form of a tool result.
+
+        TASK-255.3 removed the self tools of the pipeline harness. The
+        declarations of a code agent reach the same store after the same
+        spec check (``code/declarations.py``), so these tests run the check,
+        call the store and keep the old form of the result."""
+        state = self.scheduler.state_store
+        try:
+            if tool == "self.create":
+                current = await self.agents.get(agent.id)
+                env = self.tools.executor().env
+                spec = SPEC_CHECKS["trigger"](ToolContext(current), env, args["spec"])
+                data: Any = await state.create(agent.id, args["kind"], spec)
+            else:
+                data = await state.list_items(agent.id, args["kind"])
+        except (StoreError, ScopeDeniedError) as err:
+            return ToolResult(ok=False, error_code=err.code, error=err.message)
+        return ToolResult(ok=True, data=data)
+
     async def create(self, agent: Agent, kind: str, spec: Mapping[str, Any]) -> str:
         """Create a trigger. ``kind`` ``schedule`` or ``subscription`` takes
         a spec in the form before TASK-160 and converts it (``_trigger``)."""
-        result = await self.call(
-            agent, "self.create", {"kind": "trigger", "spec": _trigger(kind, spec)}
+        # TASK-255.3 removed the tool self.create: the declarations of a code
+        # agent create its triggers through the scheduler component.
+        item = await self.scheduler.create_item(
+            agent.id, "trigger", _trigger(kind, spec)
         )
-        assert result.ok, result.error
-        return str(result.data["item_id"])
+        return str(item["item_id"])
 
     async def runs(self, agent: Agent) -> list[dict[str, Any]]:
         return await self.ctx.db.run(lambda c: sched_store.list_runs(c, agent.id))
@@ -311,26 +349,6 @@ async def test_a_timer_fires_through_apscheduler(home: FakeHA, tmp_path: Path) -
         assert listed.data == []
         runs = await env.runs(agent)
         assert [r["status"] for r in runs] == ["submitted"]
-
-
-async def test_a_conversation_timer_fires_a_review_turn(
-    home: FakeHA, tmp_path: Path
-) -> None:
-    """TASK-160: a one-off time trigger that delivers to the conversation
-    fires through APScheduler as a review turn, then goes."""
-    async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(scheduling__min_interval_seconds=1, **READ_HALL)
-        timer = await env.create(
-            agent,
-            "schedule",
-            {"type": "timer", "delay_seconds": 1, "deliver": "conversation"},
-        )
-        await wait_until(lambda: len(env.router.requests) == 1)
-        request = env.router.requests[0]
-        assert request.source == "review"
-        assert request.data["review"]["reason"] == "trigger"
-        assert request.data["review"]["trigger"]["id"] == timer
-        await wait_until(lambda: env.job(f"item:{timer}") is None)
 
 
 async def test_a_review_mark_keeps_the_schedule_source_and_data_review(
@@ -1152,14 +1170,14 @@ async def test_a_bad_schedule_item_never_stops_the_others(
         assert "its trigger fails" in caplog.text
 
 
-async def test_a_conversation_trigger_of_a_pipeline_agent_is_a_review(
+async def test_a_conversation_trigger_of_a_machine_agent_is_a_review(
     home: FakeHA, tmp_path: Path
 ) -> None:
-    """TASK-160: a conversation delivery to a pipeline agent is a turn of
-    the fallback (the source ``review`` skips the handlers). The request
+    """TASK-160: a conversation delivery to an agent with no conversation (a
+    machine agent; a pipeline agent before TASK-255.3) is a ``review``. The request
     text is the instructions of the trigger."""
     async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(**READ_HALL)
+        agent = await env.agent(kind="machine", **READ_HALL)
         item = await env.create(
             agent,
             "trigger",
@@ -1226,61 +1244,6 @@ async def test_a_conversation_trigger_of_a_code_agent_wakes_it(
         assert [(r["source"], r["status"]) for r in runs] == [("review", "submitted")]
 
 
-async def test_a_conversation_event_trigger_waits_for_the_minimum_interval(
-    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """TASK-160: the minimum interval applies to a conversation delivery of
-    an event trigger. A fire that comes too soon is held (one ``deferred``
-    run); later events join it, and one turn gets them all when the slot
-    is free. Each delivered fire records a run."""
-    async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(
-            scheduling__debounce_seconds=0,
-            scheduling__min_interval_seconds=600,
-            **READ_HALL,
-        )
-        item = await env.create(
-            agent,
-            "trigger",
-            {
-                "type": "event",
-                "entity_ids": ["light.hall"],
-                "deliver": "conversation",
-                "data": {"room": "hall"},
-            },
-        )
-        await home.set_state("light.hall", "on")
-        await wait_until(lambda: len(env.router.of("review")) == 1)
-        first = env.router.of("review")[0].data["review"]["trigger"]
-        assert first["entity_ids"] == ["light.hall"]
-        assert first["debounce_seconds"] == 0
-        assert first["data"] == {"room": "hall"}
-        await home.set_state("light.hall", "off")
-        await home.set_state("light.hall", "on")
-        for _ in polls():
-            if any(r["status"] == "deferred" for r in await env.runs(agent)):
-                break
-            await asyncio.sleep(0.05)
-        await wait_until(lambda: len(env.scheduler._subs[item].pending) == 2)
-        assert len(env.router.of("review")) == 1
-        # The interval ends on the clock of the scheduler and of the loop.
-        env.clock.offset += timedelta(seconds=600)
-        with jump_clock(monkeypatch):
-            await asyncio.sleep(700)
-        await wait_until(lambda: len(env.router.of("review")) == 2)
-        second = env.router.of("review")[1].data["review"]["trigger"]
-        assert second["count"] == 2
-        assert [c["new_state"]["state"] for c in second["changes"]] == ["off", "on"]
-        runs = await env.runs(agent)
-        assert [(r["status"], r["item_id"]) for r in runs] == [
-            ("submitted", item),
-            ("deferred", item),
-            ("submitted", item),
-        ]
-        rows = await env.events(agent)
-        assert [r["outcome"] for r in rows] == ["delivered"] * 3
-
-
 async def test_a_failed_conversation_wake_records_its_real_status(
     home: FakeHA, tmp_path: Path
 ) -> None:
@@ -1321,7 +1284,7 @@ async def test_a_conversation_trigger_of_a_turned_off_agent_is_skipped(
 ) -> None:
     """TASK-78 applies to both deliveries: no submit, one skipped run."""
     async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(**READ_HALL)
+        agent = await env.agent(kind="machine", **READ_HALL)
         item = await env.create(
             agent,
             "trigger",
@@ -1359,7 +1322,7 @@ async def test_an_overdue_conversation_trigger_fires_once_late(
     (The minimum wake-up before TASK-160 always fired when overdue.)"""
     clock = Clock()
     async with scheduler_env(home, tmp_path, clock=clock) as env:
-        agent = await env.agent(**READ_HALL)
+        agent = await env.agent(kind="machine", **READ_HALL)
         item = await env.create(
             agent,
             "trigger",
@@ -1671,22 +1634,6 @@ def test_min_gap_finds_the_smallest_gap() -> None:
     now = datetime(2026, 11, 15, tzinfo=UTC)
     assert min_gap_seconds(cron_trigger("0,1 * * * *", UTC), now) == 60
     assert min_gap_seconds(cron_trigger("0 4 * * *", UTC), now) == 86400
-
-
-async def test_rule_calls_without_a_rule_store_never_fail_the_check(
-    home: FakeHA, tmp_path: Path
-) -> None:
-    async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(**READ_HALL)
-        calls: list[tuple[str, dict[str, Any]]] = [
-            ("self.set_enabled", {"kind": "rule", "item_id": "r1", "enabled": False}),
-            ("self.delete", {"kind": "rule", "item_id": "r1"}),
-        ]
-        for tool, args in calls:
-            result = await env.call(agent, tool, args)
-            assert result.error_code == "not_owner"
-        listed = await env.call(agent, "self.list", {"kind": "rule"})
-        assert listed.error_code == "not_supported"
 
 
 async def test_the_prompt_view_of_an_item_holds_no_changing_time(
