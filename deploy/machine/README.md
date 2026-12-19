@@ -145,8 +145,9 @@ The app writes `bin/` at each start. Each machine sees it read-only at
 `/hagent/bin`. Until TASK-257, it holds only a README.
 
 An app before TASK-256 wrote `opt/`. The machines of the old layout read
-their env file from it until their next start. When no machine has the old
-layout, delete it (section 9).
+their env file from it until their next start. The app still writes
+`opt/env` for a machine of an image before version 11. When no machine has
+the old layout, delete it (section 9).
 
 Warning: never put a secret in a brief. A host user who knows the ID of an
 agent can read the brief of that agent. The mode 0711 of `meta/` stops only
@@ -400,8 +401,10 @@ made has the old layout: `/opt/hagent` with the env file, the channel at
 `/run/hagent` and the metadata at `/hagent`. The app moves the machine to
 the three mounts below `/hagent` at its next start, and after a revert. It
 does not restart a machine for the move. The images before version 11 load
-only `/opt/hagent/env`, so update the machine with this script before or
-after the app update, and then restart it:
+only `/opt/hagent/env`. So the app moves a machine only when its
+`/etc/hagent-image` shows version 11 or later. Until then, the agent shows
+the problem `image_outdated`. Update the machine with this script before
+or after the app update, and then restart it:
 
 1. Run the script on the machine (steps 4 and 5). The new files load
    `/hagent/run/env`. Two extra files load `/opt/hagent/env` while the
@@ -412,8 +415,13 @@ after the app update, and then restart it:
 4. Save a new version. A revert to a version from before step 1 gives the
    old units: they find no env file in the new layout. Run steps 1 to 3
    again after such a revert.
-5. When each machine has the new layout, delete `opt/` in the machine
-   directory: `sudo rm -r /var/lib/hagent-machines/opt`.
+5. When each machine has the new layout and no agent shows
+   `image_outdated`, delete `opt/` in the machine directory:
+   `sudo rm -r /var/lib/hagent-machines/opt`.
+
+Import image 11 before the app update. The availability check refuses an
+image with no `hagent.image_version` of 11 or later (`image_outdated`).
+This reason stops the whole harness, also for the machines that exist.
 
 What the script changes in the machine:
 

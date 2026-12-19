@@ -19,6 +19,7 @@ const TITLES: Record<string, string> = {
   disk_full: "The disk of the machine is full",
   disk_start_failed: "The disk of the machine is full",
   inbox_not_read: "The agent does not read its messages",
+  image_outdated: "The machine needs an update",
 };
 const NO_MODEL = "The agent cannot call its model";
 

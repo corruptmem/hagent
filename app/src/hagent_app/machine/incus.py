@@ -48,6 +48,9 @@ from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.sftp import SftpClient, SftpRefusedError, connect
 from hagent_app.machine.template_files import FileWrite, check_file
 
+# The files that the app reads in a machine (``read_small_file``).
+IMAGE_FILE = "/etc/hagent-image"
+READABLE_FILES = frozenset({IMAGE_FILE})
 # The error texts of a full root disk.
 _DISK_FULL = (
     "disk quota exceeded",
@@ -528,6 +531,33 @@ class IncusClient:
                 int(error.get("error_code") or response.status),
                 str(error.get("error") or "unknown Incus error"),
             )
+
+    async def read_small_file(
+        self, name: str, paths: MachinePaths, path: str, limit: int = 4096
+    ) -> bytes | None:
+        """The first ``limit`` bytes of the plain file ``path`` of the machine,
+        through the file API of Incus. Incus also reads the file system of a
+        stopped machine. ``None`` when the path is no plain file. The machine
+        controls the content: use it only as a hint about the machine itself.
+        Only the fixed paths of ``READABLE_FILES``."""
+        self._target(name, paths, "file read")
+        if path not in READABLE_FILES:
+            msg = f"the app does not read {path!r} in a machine"
+            raise ForbiddenConfigError(msg)
+        url = self._url(f"/1.0/instances/{quote(name)}/files", {"path": path})
+        async with self._http().get(url) as response:
+            if response.status == HTTPStatus.NOT_FOUND:
+                return None
+            if response.status != HTTPStatus.OK:
+                data = await response.json(content_type=None)
+                error = data if isinstance(data, dict) else {}
+                raise IncusError(
+                    int(error.get("error_code") or response.status),
+                    str(error.get("error") or "unknown Incus error"),
+                )
+            if response.headers.get("X-Incus-type") != "file":
+                return None
+            return await response.content.read(limit)
 
     async def set_state(
         self,

@@ -49,6 +49,9 @@ ENV: tuple[tuple[str, str], ...] = (
     ("OTEL_LOGS_EXPORTER", "none"),
 )
 ENV_FILE = "env"
+SOCKET = dict(ENV)["HAGENT_SOCKET"]
+# The socket of the layout before TASK-256.
+OLD_SOCKET = "/run/hagent/hagent.sock"
 
 # The README of ``/hagent/bin`` until TASK-257 adds hagent-cli.
 BIN_README = """# /hagent/bin
@@ -61,16 +64,19 @@ the socket /hagent/ipc/hagent.sock.
 """
 
 
-def env_text() -> str:
-    """The text of ``/hagent/run/env``."""
-    return "".join(f"{name}={value}\n" for name, value in ENV)
+def env_text(socket: str = SOCKET) -> str:
+    """The text of ``/hagent/run/env``, with the channel socket ``socket``."""
+    return "".join(
+        f"{name}={socket if name == 'HAGENT_SOCKET' else value}\n"
+        for name, value in ENV
+    )
 
 
-def write_env(folder: Path) -> None:
+def write_env(folder: Path, socket: str = SOCKET) -> None:
     """Write ``env`` into ``folder`` (the host source of ``/hagent/run``)
     with an atomic rename. No write when the file is current."""
     path = folder / ENV_FILE
-    text = env_text()
+    text = env_text(socket)
     with contextlib.suppress(OSError):
         if not path.is_symlink() and path.read_text() == text:
             return
@@ -83,6 +89,16 @@ def write_env(folder: Path) -> None:
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def write_old_env(folder: Path) -> None:
+    """Write ``env`` of the layout before TASK-256 into ``folder`` (the host
+    source of ``/opt/hagent``), for a machine of an image before version 11
+    that keeps that layout. The socket is ``/run/hagent/hagent.sock`` there.
+    Remove this with the old layout (TASK-256 follow-up)."""
+    folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+    os.chmod(folder, 0o755)  # noqa: PTH101, S103 - each machine reads it
+    write_env(folder, socket=OLD_SOCKET)
 
 
 def write_bin_dir(folder: Path) -> None:

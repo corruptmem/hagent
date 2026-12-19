@@ -48,6 +48,7 @@ properties:
   architecture: amd64
   variant: $IMAGE_ALIAS
   serial: "$IMAGE_VERSION-$SNAPSHOT"
+  hagent.image_version: "$IMAGE_VERSION"
   description: hagent default machine image $IMAGE_VERSION (Debian $SUITE, snapshot $SNAPSHOT)
 templates:
   /etc/hostname:

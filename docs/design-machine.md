@@ -194,16 +194,22 @@ with the stock `debian/13` image (`app/tests/test_machine_incus.py`).
 - Root in the machine cannot change a mount: each one is read-only, and a
   remount as writable fails. Root in the machine can unmount a folder. It
   then sees the folder of its own root disk, never the host source.
-- `optional` on the bind: root in the machine can put a file at `/hagent`
-  or at `/hagent/ipc`. LXC then cannot mount the directory, and the machine
-  starts without the socket. The TCP channel still works. Without the
-  option, the machine never starts again until a revert. A start that
-  fails for the two disk devices runs again without them (section 3.6).
-- `/hagent/ipc` is on the root disk of the machine, which root writes.
-  Before TASK-256, the bind went to a new tmpfs at each start. A symlink
-  at `/hagent` or at `/hagent/ipc` does not move the bind to another place:
-  LXC refuses a mount target with a symlink in its path, and `optional`
-  then skips the mount. `test_machine_incus.py` tests both cases on the VM.
+- The bind has the option `optional`. Root in the machine can put a file at
+  `/hagent` or at `/hagent/ipc`. We expect that LXC then skips the mount,
+  and the machine starts without the socket. The TCP channel still works.
+  Without the option, the machine does not start again until a revert.
+- A start that fails for the two disk devices runs again without
+  `/hagent/bin`. When that start also fails, it runs without `/hagent/run`
+  too (section 3.6). `/hagent/run` holds the env file, so it goes last.
+- `/hagent/ipc` is on the root disk of the machine. Root in the machine
+  can write there. Before TASK-256, the bind went to a new tmpfs at each
+  start.
+- Root in the machine can put a symlink at `/hagent` or at `/hagent/ipc`.
+  We expect that LXC refuses a mount target with a symlink in its path.
+  `optional` then skips the mount, so the bind does not go to another
+  place. This is not proven yet. `test_machine_incus.py` tests both cases
+  on the VM. Change this text when the test passes.
+- The app gives no signal when LXC skips the bind.
 - The tmpfs on `/run` of the first layout goes. systemd mounts its own
   `/run`.
 
@@ -211,7 +217,8 @@ with the stock `debian/13` image (`app/tests/test_machine_incus.py`).
 `/opt/hagent` (disk device `hagent-opt`, with the env file and a stub
 program), the channel at `/run/hagent` on a tmpfs, and the metadata at
 `/hagent` (disk device `hagent-meta`). The app moves the machine to the new
-layout at its next start, and after each restore:
+layout at its next start, and after each restore, when its image allows
+it:
 
 - The move is one PUT of the instance with its ETag: the new `raw.lxc`, no
   `hagent-opt` and no `hagent-meta`, and the devices `hagent-bin` and
@@ -221,11 +228,25 @@ layout at its next start, and after each restore:
   start, the machine keeps the old layout and a working channel. The app
   adds no device below the read-only `/hagent` of the old layout.
 - The allowlist refuses each add of `hagent-opt` and `hagent-meta`, and
-  each other `raw.lxc`. The outer shell only removes the two devices. A
-  removal of another device before the move sends them back to Incus; the
-  allowlist then takes only their exact form of the old layout.
+  each other `raw.lxc`. The outer shell only removes the two devices.
+- A removal of another device before the move sends the two devices back
+  to Incus. The allowlist then accepts only their exact form of the old
+  layout.
 - The app checks the mounts of a machine of the old layout once for each
   app run, as for each other machine (review N3 of TASK-210.21).
+- **The image gate.** Images before version 11 load only
+  `/opt/hagent/env`. So before the move, the app reads `IMAGE_VERSION` in
+  `/etc/hagent-image` of the stopped machine, through the file API of
+  Incus. A machine with a version before 11, or with no version, keeps the
+  old layout. The app logs a warning, writes `opt/env` for it, and shows
+  the problem `image_outdated` (section 18.8). Root in the machine can
+  change the file. A false value harms only its own machine: the machine
+  keeps the old layout, or it loses its env file.
+- A create needs an image of version 11 or later. `build.sh` sets the
+  image property `hagent.image_version`. The availability check refuses
+  an image with a lower value or with no value (`image_outdated`, section
+  14). This reason stops the whole harness, also for the machines that
+  exist.
 - Images before version 11 load only `/opt/hagent/env`.
   `deploy/machine/update-agent.sh` gives them the units of the new image,
   and two extra files that load `/opt/hagent/env` while the old layout
@@ -233,8 +254,9 @@ layout at its next start, and after each restore:
   runner use `/run/hagent/hagent.sock` when only that socket exists, and the
   default agent reads `/hagent` when only that folder holds the brief.
   These fallbacks go when no machine has the old layout.
-- The app no longer writes the host folder `opt/`. The operator deletes it
-  when no machine has the old layout.
+- The app writes the host folder `opt/` only for a machine of an old
+  image. The operator deletes it when no machine has the old layout and no
+  machine shows `image_outdated`.
 
 A machine has no Incus profile. The outer shell creates it with exactly
 five devices: the root disk on the machine pool, `/hagent/bin`,
@@ -3780,6 +3802,7 @@ before.
 | The storage pool exists and has a supported driver (decision D3). | `pool_missing`, `pool_driver` |
 | The pool is not on the root disk of the sandbox host. | `pool_on_root_disk` (warning only) |
 | The image of the machine is present or can be fetched. | `image_missing` |
+| The image has the property `hagent.image_version` of 11 or later (TASK-256, section 3.2). | `image_outdated` |
 | The machine directory exists and the app can write to it (the source of `/hagent/bin`, `/hagent/ipc` and `/hagent/run`). | `client_missing` |
 
 A machine agent of an unavailable harness keeps its definition and its
@@ -5105,6 +5128,7 @@ the machine screen. It shows each cause and the number of the items that wait.
 |---|---|---|
 | `disk_start_failed` | The last start failed, because the disk is full and Incus cannot write there. The host switch is then off (section "A full disk"). The message names the host service to start. | the error of Incus |
 | `disk_full` | The machine runs or is stopped, and less than 4 MiB of its disk are free. The message says to remove files or to revert. | the qgroup of the machine in sysfs |
+| `image_outdated` | The machine has an image before version 11, so it keeps the layout before TASK-256 (section 3.2). The machine still works. The message names the version and the next step: run `update-agent.sh`, then restart the machine. | `/etc/hagent-image` of the machine, through the file API of Incus |
 | `inbox_not_read` | The machine runs, an item waits, and the agent did not read its inbox for 5 minutes (below). `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `model_not_callable` | The agent cannot call its chat model: no key, not allowed, not known, or no price. | the checks of the relay, as `chat_model.problem` of `GET /self`, and the price table |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |

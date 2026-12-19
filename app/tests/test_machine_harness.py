@@ -546,6 +546,23 @@ async def test_the_operator_sees_a_full_disk(env: Env) -> None:
     assert await codes() == []
 
 
+async def test_the_operator_sees_an_outdated_image(env: Env) -> None:
+    """Review of TASK-256: a machine of an image before version 11 shows
+    ``image_outdated``, after the disk problems."""
+    agent = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    machines = env.machine._machines()
+    machines.old_image[agent.id] = 10
+    found = await env.machine.problems(agent, waiting=False)
+    outdated = [p for p in found if p.code == "image_outdated"]
+    assert len(outdated) == 1
+    assert "version 10" in outdated[0].message
+    assert "update-agent.sh" in outdated[0].message
+    machines.old_image.clear()
+    found = await env.machine.problems(agent, waiting=False)
+    assert all(p.code != "image_outdated" for p in found)
+
+
 async def test_the_pool_faults_of_the_health_page(env: Env) -> None:
     pool = _Pool()
     env.machine._machines().pool = cast("Any", pool)

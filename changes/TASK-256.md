@@ -9,3 +9,7 @@
   restart it. Image version 11. Run `deploy/machine/update-agent.sh` on each
   machine of an older image, then restart the machine: the old image loads
   only `/opt/hagent/env`.
+- Machine agents: the app moves a machine only when its image is version 11
+  or later. An older machine keeps the old layout and shows the problem
+  `image_outdated`. The availability check refuses an image alias with no
+  `hagent.image_version` of 11 or later.

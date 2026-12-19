@@ -60,7 +60,12 @@ from hagent_app.machine.hooks import HookParts, Hooks
 from hagent_app.machine.inbox import Inbox, InboxError, leased, unread_since
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
-from hagent_app.machine.lifecycle import Machine, MachineError, Machines
+from hagent_app.machine.lifecycle import (
+    LAYOUT_IMAGE_VERSION,
+    Machine,
+    MachineError,
+    Machines,
+)
 from hagent_app.machine.limits import LimitCheck, effective
 from hagent_app.machine.limits import Limits as MachineLimits
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
@@ -79,6 +84,7 @@ from hagent_app.machine.problems import (
     Problem,
     budget_problems,
     disk_problem,
+    image_problem,
     inbox_problem,
     refused_call,
 )
@@ -1566,7 +1572,12 @@ class MachineComponent:
             full=use is not None and use.full,
             disk_gib=self.machines.limits_of(agent.id).disk_gib,
         )
-        return [*([disk] if disk else []), *found]
+        image = (
+            [image_problem(self.machines.old_image[agent.id], LAYOUT_IMAGE_VERSION)]
+            if agent.id in self.machines.old_image
+            else []
+        )
+        return [*([disk] if disk else []), *image, *found]
 
     def _saw_budget(self, agent_id: str, *, spent: bool) -> None:
         """Note the budget of the agent. An agent can stop its reads while it is

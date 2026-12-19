@@ -248,6 +248,22 @@ def test_a_machine_of_the_old_layout_keeps_its_env_until_the_move(
     assert host.log() == ["stop", "daemon-reload", "start", "daemon-reload"]
 
 
+def test_a_dry_run_after_the_move_changes_nothing(host: Host) -> None:
+    """Review of TASK-256: at the same image version, a dry run keeps the
+    files of the old layout. Only a real run removes them."""
+    done = host.run()
+    assert done.returncode == 0, done.stderr
+    _move_to_new_layout(host)
+    (host.fake / "log").write_text("")
+    before = host.files()
+    dry = host.run("--dry-run")
+    assert dry.returncode == 0, dry.stderr
+    assert host.files() == before
+    _assert_old_layout_files(host, present=True)
+    assert (host.root / "opt/hagent").is_dir()
+    assert "daemon-reload" not in host.log()
+
+
 def test_a_machine_of_the_new_layout_gets_no_old_layout_files(host: Host) -> None:
     """The app moved the machine before the update."""
     _move_to_new_layout(host)

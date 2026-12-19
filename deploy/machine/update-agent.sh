@@ -86,7 +86,10 @@ if [ "$old" -gt "$new" ]; then
 fi
 if [ "$old" -eq "$new" ]; then
     echo "The default agent has this version already."
-    in_machine tidy </dev/null
+    # A dry run changes nothing, also not the files of the old layout.
+    if [ -z "$dry_run" ]; then
+        in_machine tidy </dev/null
+    fi
     in_machine running </dev/null
     exit 0
 fi

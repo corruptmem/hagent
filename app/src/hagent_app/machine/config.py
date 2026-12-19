@@ -63,8 +63,8 @@ class MachineConfig:
       source of ``/hagent/bin`` of each machine), ``channels/<machine>/``
       (the host endpoint of each machine, at ``/hagent/ipc``) and
       ``meta/<machine>/`` (the source of ``/hagent/run`` of each machine).
-      The folder ``opt/`` of the layout before TASK-256 is no longer
-      written.
+      The app writes the folder ``opt/`` of the layout before TASK-256 only
+      for a machine of an image before version 11 (``old_opt_dir``).
     - ``name_prefix``: the prefix of each machine name.
     - ``idmap_base_first``: the host user ID of the first pinned idmap
       base. Each machine gets a range of 65536 from there. The default is
@@ -217,6 +217,12 @@ class MachineConfig:
     def bin_dir(self) -> Path:
         """The host source of ``/hagent/bin``: one folder for all machines."""
         return Path(self.root_dir) / "bin"
+
+    @property
+    def old_opt_dir(self) -> Path:
+        """The host source of ``/opt/hagent`` of the layout before TASK-256.
+        The app writes only its env file, for a machine of an old image."""
+        return Path(self.root_dir) / "opt"
 
     @property
     def channels_dir(self) -> Path:
