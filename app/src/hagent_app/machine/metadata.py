@@ -1,5 +1,5 @@
-"""The metadata directory ``/hagent`` of a machine (design-machine section
-3.6, TASK-210.21).
+"""The metadata directory ``/hagent/run`` of a machine (design-machine
+section 3.6, TASK-210.21, TASK-256).
 
 The app gives a machine agent its facts as files: the brief, the attached
 skills, the permissions, the subscriptions, the outputs and the budget. The
@@ -24,7 +24,7 @@ import secrets
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -62,9 +62,9 @@ SELF_URL = "http://127.0.0.1:3180/self"
 # A fixed text: no fact of the agent (AC #4).
 AGENTS_MD = """# Your hagent files
 
-hagent runs this agent. The read-only directory `/hagent` describes the
-agent and its limits. Read `/hagent/brief.md` first. Read the other files in
-`/hagent` when you need them.
+hagent runs this agent. The read-only directory `/hagent/run` describes the
+agent and its limits. Read `/hagent/run/brief.md` first. Read the other
+files in `/hagent/run` when you need them.
 
 The app replaces the files when a fact changes. Read a file again before
 you rely on it.
@@ -341,7 +341,7 @@ class Metadata:
             if used + size > MAX_SKILLS_BYTES:
                 entry["state"] = "too_large"
                 _LOG.warning(
-                    "skill %s does not fit into /hagent (%d bytes)", ref.name, size
+                    "skill %s does not fit into /hagent/run (%d bytes)", ref.name, size
                 )
                 continue
             used += size
@@ -383,9 +383,17 @@ def _shows(folder: Path, name: str) -> bool:
     return current == name and (folder / name).is_dir()
 
 
-def write_set(folder: Path, files: Mapping[str, str]) -> str:
-    """Write ``files`` (text by relative path) as the new set of ``folder``.
-    Return the name of the directory of the set.
+def write_set(
+    folder: Path,
+    files: Mapping[str, str | bytes],
+    *,
+    dirs: Sequence[str] = ("skills",),
+    executable: Collection[str] = (),
+) -> str:
+    """Write ``files`` (text or bytes by relative path) as the new set of
+    ``folder``. Return the name of the directory of the set. Each name of
+    ``dirs`` is a directory of the set, also with no file in it. Each name of
+    ``executable`` gets mode 0755, each other file 0644.
 
     The set goes into a new ``.gen-*`` directory. An atomic rename of the
     symlink ``.data`` then makes it current. Each top-level name is a
@@ -396,16 +404,21 @@ def write_set(folder: Path, files: Mapping[str, str]) -> str:
     new = folder / f".gen-{token}"
     _mkdir(new)
     # ``skills`` exists also with no skill.
-    _mkdir(new / "skills")
+    for name in dirs:
+        _mkdir(new / name)
     for name, text in files.items():
         path = new / name
         missing = [p for p in path.parents if p.is_relative_to(new) and not p.exists()]
         for parent in reversed(missing):
             _mkdir(parent)
-        path.write_text(text, encoding="utf-8", newline="")
-        os.chmod(path, 0o644)  # noqa: PTH101 - the umask can be narrower
+        if isinstance(text, bytes):
+            path.write_bytes(text)
+        else:
+            path.write_text(text, encoding="utf-8", newline="")
+        mode = 0o755 if name in executable else 0o644
+        os.chmod(path, mode)  # noqa: PTH101 - the umask can be narrower
     _link(folder, CURRENT, new.name)
-    for name in sorted({n.split("/", 1)[0] for n in files} | {"skills"}):
+    for name in sorted({n.split("/", 1)[0] for n in files} | set(dirs)):
         target = f"{CURRENT}/{name}"
         path = folder / name
         if not path.is_symlink() or os.readlink(path) != target:  # noqa: PTH115

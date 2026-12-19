@@ -3540,9 +3540,15 @@ The list is empty when the agent can work.
  "waiting": 10, "last_read": "2026-12-10T10:05:00+00:00"}
 ```
 
-- `code` is `disk_start_failed`, `disk_full`, `inbox_not_read`,
-  `model_not_callable`, `budget_spent` or `model_call_refused`. A problem of the
-  disk comes first, then `inbox_not_read`.
+- `code` is `disk_start_failed`, `disk_full`, `image_outdated`,
+  `inbox_not_read`, `model_not_callable`, `budget_spent` or
+  `model_call_refused`. A problem of the disk comes first, then
+  `image_outdated`, then `inbox_not_read`.
+- `image_outdated` (TASK-256): the machine has an image before version 11, so
+  it keeps the layout with `/opt/hagent`. The machine still works. `message`
+  names the version and the next step. The availability check does not make
+  the harness unavailable for an old image. Only the create of a new machine
+  fails, with an error that starts with `image_outdated`.
 - `inbox_not_read`: the machine runs, an item waits, and the agent did not read
   its inbox for 5 minutes. It does not come with `budget_spent`. `message` names
   the time with no read and the possible causes. It holds no next step: the UI

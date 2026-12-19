@@ -236,7 +236,11 @@ async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
     assert facts["operator_instructions"] == "Watch the heat."
     assert facts["limits"]["memory_mib"] == 1024
     # The client files are in place.
-    assert sorted(p.name for p in (env.root / "opt").iterdir()) == ["env", "hagent"]
+    # TASK-256: /hagent/bin holds one set; /opt/hagent is gone.
+    assert sorted(p.name for p in (env.root / "bin").iterdir() if p.name[0] != ".") == [
+        "README.md"
+    ]
+    assert not (env.root / "opt").exists()
 
     await env.h.agents.set_enabled(agent.id, False)
     await wait_until(lambda: _status(env, agent.id) == "Stopped")
@@ -487,7 +491,7 @@ async def test_without_prerequisites_nothing_binds(unavailable: Env) -> None:
     # No request reached Incus: the component never started the shell.
     assert env.fake is not None
     assert env.fake.requests == []
-    assert not (env.root / "opt").exists()
+    assert not (env.root / "bin").exists()
 
 
 # ------------------------------------- the disk and the pool (TASK-210.38)
@@ -540,6 +544,23 @@ async def test_the_operator_sees_a_full_disk(env: Env) -> None:
     pool.disk = None
     await env.machine.ensure(agent.id)
     assert await codes() == []
+
+
+async def test_the_operator_sees_an_outdated_image(env: Env) -> None:
+    """Review of TASK-256: a machine of an image before version 11 shows
+    ``image_outdated``, after the disk problems."""
+    agent = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    machines = env.machine._machines()
+    machines.old_image[agent.id] = 10
+    found = await env.machine.problems(agent, waiting=False)
+    outdated = [p for p in found if p.code == "image_outdated"]
+    assert len(outdated) == 1
+    assert "version 10" in outdated[0].message
+    assert "update-agent.sh" in outdated[0].message
+    machines.old_image.clear()
+    found = await env.machine.problems(agent, waiting=False)
+    assert all(p.code != "image_outdated" for p in found)
 
 
 async def test_the_pool_faults_of_the_health_page(env: Env) -> None:

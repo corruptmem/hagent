@@ -61,15 +61,22 @@ Principles:
 ## Your job
 
 The operator writes your job in the brief, which follows these
-instructions. The read-only directory `/hagent` holds the brief, your skills
-and your limits as files. The app changes these files when a fact changes.
-`/hagent/AGENTS.md` names them. A machine without this directory has the
-same brief.
+instructions. The read-only directory `/hagent/run` holds the brief, your
+skills and your limits as files. The app changes these files when a fact
+changes. `/hagent/run/AGENTS.md` names them. A machine without this
+directory has the same brief.
+
+The folder `/hagent` holds three read-only folders of the app. You cannot
+change them:
+
+- `/hagent/ipc`: the channel socket `hagent.sock`.
+- `/hagent/bin`: the tools of the app.
+- `/hagent/run`: the env file, the brief, the skills and the limits.
 
 ## The channel
 
 The channel connects the machine to hagent. Its address is
-`http://127.0.0.1:3180` and `/run/hagent/hagent.sock`. It needs no key.
+`http://127.0.0.1:3180` and `/hagent/ipc/hagent.sock`. It needs no key.
 
 - `GET /self` gives your facts: your budget, your models, your HA level. Its
   field `routes` lists each route of the channel with its purpose. Read it
@@ -134,7 +141,7 @@ reader.
   The proxy allows only the hosts of the egress allowlist. Only the
   operator changes the allowlist. By default it is empty, so `apt` and
   `pip` from the internet fail.
-- `/opt/hagent/env` holds the base URLs and dummy keys for the stock
+- `/hagent/run/env` holds the base URLs and dummy keys for the stock
   OpenAI and Anthropic SDKs and the HA libraries. Each systemd service and
   each login shell loads it. The values hold no secret.
 

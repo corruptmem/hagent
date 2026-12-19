@@ -16,7 +16,10 @@ import httpx2
 
 from hagent_machine.trace import traceparent
 
-SOCKET = "/run/hagent/hagent.sock"
+SOCKET = "/hagent/ipc/hagent.sock"
+# The socket of the layout before TASK-256. A machine of an older image uses
+# it until its next start. Remove it when no machine has the old layout.
+OLD_SOCKET = "/run/hagent/hagent.sock"
 # The limits of sections 5.7.1 and 5.7.3.
 MAX_TITLE = 120
 MAX_STEP = 200
@@ -149,6 +152,17 @@ def _parts(names: Sequence[str]) -> dict[str, list[str]]:
     return {"entities": entities, "domains": domains}
 
 
+def default_socket() -> str:
+    """The channel socket: ``HAGENT_SOCKET``, else ``SOCKET``, or
+    ``OLD_SOCKET`` in a machine of the old layout."""
+    found = os.environ.get("HAGENT_SOCKET")
+    if found:
+        return found
+    if not os.path.exists(SOCKET) and os.path.exists(OLD_SOCKET):  # noqa: PTH110
+        return OLD_SOCKET
+    return SOCKET
+
+
 class Channel:
     """The channel of this machine. ``http`` is the client under it: use it
     for each route that has no method here. It sends the trace context."""
@@ -159,7 +173,7 @@ class Channel:
         *,
         transport: httpx2.BaseTransport | None = None,
     ) -> None:
-        path = socket or os.environ.get("HAGENT_SOCKET") or SOCKET
+        path = socket or default_socket()
         self.http = httpx2.Client(
             transport=transport or httpx2.HTTPTransport(uds=path),
             base_url="http://hagent",

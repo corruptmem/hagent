@@ -108,6 +108,20 @@ def disk_problem(*, start_failed: bool, full: bool, disk_gib: int) -> Problem | 
     return None
 
 
+def image_problem(version: int | None, needed: int) -> Problem:
+    """The problem of a machine that keeps the layout before TASK-256,
+    because its image is older than ``needed`` (``version``; ``None``: the
+    machine shows no version). The machine still works with that layout."""
+    shown = "an unknown version" if version is None else f"version {version}"
+    return Problem(
+        "image_outdated",
+        f"The machine has image {shown}. The /hagent layout needs version"
+        f" {needed}, so the machine keeps the old layout with /opt/hagent. Next"
+        " step: run deploy/machine/update-agent.sh on the host for this machine,"
+        " then restart the machine",
+    )
+
+
 def inbox_problem(
     waits: datetime | None,
     ready: Sequence[datetime],

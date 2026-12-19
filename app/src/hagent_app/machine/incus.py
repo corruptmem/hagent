@@ -15,7 +15,7 @@ import contextlib
 import http.client
 import json
 import socket
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -27,23 +27,32 @@ import aiohttp
 
 from hagent_app.common.egress_hosts import IPNetwork
 from hagent_app.machine.allowlist import (
-    META_DEVICE,
+    BIN_DEVICE,
+    OLD_LAYOUT_DEVICES,
     RETIRED_DEVICES,
+    RUN_DEVICE,
     SNAPSHOT_NAME,
     TERMINAL_COMMAND,
     ForbiddenConfigError,
     MachinePaths,
+    check_config,
     check_create,
     check_devices,
     check_exec,
     check_patch,
     check_terminal,
     extra_device_check,
+    old_layout_device,
 )
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.sftp import SftpClient, SftpRefusedError, connect
 from hagent_app.machine.template_files import FileWrite, check_file
 
+# The image property with the image version (``deploy/machine/image/inside.sh``).
+IMAGE_PROPERTY = "hagent.image_version"
+# The files that the app reads in a machine (``read_small_file``).
+IMAGE_FILE = "/etc/hagent-image"
+READABLE_FILES = frozenset({IMAGE_FILE})
 # The error texts of a full root disk.
 _DISK_FULL = (
     "disk quota exceeded",
@@ -108,7 +117,7 @@ _EXEC_MESSAGE = 1024 * 1024
 # The time for the end of a command that the app stops.
 _EXEC_STOP_SECONDS = 2.0
 _EXEC_CLOSE_SECONDS = 0.5
-# The environment of the terminal. The login shell adds /opt/hagent/env.
+# The environment of the terminal. The login shell adds /hagent/run/env.
 _TERMINAL_ENV = {
     "TERM": "xterm-256color",
     "LANG": "C.UTF-8",
@@ -525,6 +534,41 @@ class IncusClient:
                 str(error.get("error") or "unknown Incus error"),
             )
 
+    async def image_version(self, alias: str) -> int | None:
+        """The value of ``IMAGE_PROPERTY`` of the image ``alias``, or ``None``
+        when the image has no such value (images before version 11)."""
+        found = await self._request("GET", f"/1.0/images/aliases/{quote(alias)}")
+        target = str(dict(found).get("target", ""))
+        image = await self._request("GET", f"/1.0/images/{quote(target)}")
+        return property_version(dict(image))
+
+    async def read_small_file(
+        self, name: str, paths: MachinePaths, path: str, limit: int = 4096
+    ) -> bytes | None:
+        """The first ``limit`` bytes of the plain file ``path`` of the machine,
+        through the file API of Incus. Incus also reads the file system of a
+        stopped machine. ``None`` when the path is no plain file. The machine
+        controls the content: use it only as a hint about the machine itself.
+        Only the fixed paths of ``READABLE_FILES``."""
+        self._target(name, paths, "file read")
+        if path not in READABLE_FILES:
+            msg = f"the app does not read {path!r} in a machine"
+            raise ForbiddenConfigError(msg)
+        url = self._url(f"/1.0/instances/{quote(name)}/files", {"path": path})
+        async with self._http().get(url) as response:
+            if response.status == HTTPStatus.NOT_FOUND:
+                return None
+            if response.status != HTTPStatus.OK:
+                data = await response.json(content_type=None)
+                error = data if isinstance(data, dict) else {}
+                raise IncusError(
+                    int(error.get("error_code") or response.status),
+                    str(error.get("error") or "unknown Incus error"),
+                )
+            if response.headers.get("X-Incus-type") != "file":
+                return None
+            return await response.content.read(limit)
+
     async def set_state(
         self,
         name: str,
@@ -549,30 +593,80 @@ class IncusClient:
         await self._request("DELETE", f"/1.0/instances/{quote(name)}")
 
     async def remove_device(self, name: str, device: str, paths: MachinePaths) -> bool:
-        """Remove one device that a patch added (``extra_device_check``), or the
-        device of ``/hagent`` when it stops the start (section 3.6). Incus
-        removes a device only with a PUT of the whole instance, so read the
-        instance, drop the device and send it back with its ``ETag``. The
-        other devices must still pass the allowlist. False when the device
-        was not there."""
+        """Remove one device that a patch added (``extra_device_check``), a
+        device below ``/hagent`` when it stops the start (section 3.6), or a
+        device of the old layout. Incus removes a device only with a PUT of
+        the whole instance, so read the instance, drop the device and send
+        it back with its ``ETag``. The other devices must still pass the
+        allowlist; a device of the old layout stays until the move at the
+        next start (``relayout``). False when the device was not there."""
         self._target(name, paths, "device removal")
         if extra_device_check(device) is None and device not in {
             *RETIRED_DEVICES,
-            META_DEVICE,
+            *OLD_LAYOUT_DEVICES,
+            RUN_DEVICE,
+            BIN_DEVICE,
         }:
             msg = f"the device {device!r} is not one that the outer shell removes"
             raise ForbiddenConfigError(msg)
+
+        def drop(devices: dict[str, Any], _config: dict[str, Any]) -> bool:
+            if devices.pop(device, None) is None:
+                return False
+            # A device of the old layout goes back only as the outer shell
+            # made it.
+            for old in OLD_LAYOUT_DEVICES:
+                if old in devices and devices[old] != old_layout_device(old, paths):
+                    msg = f"device {old!r} is not allowed"
+                    raise ForbiddenConfigError(msg)
+            rest = {k: v for k, v in devices.items() if k not in OLD_LAYOUT_DEVICES}
+            check_devices(rest, paths)
+            return True
+
+        return await self._replace(name, drop)
+
+    async def relayout(
+        self,
+        name: str,
+        paths: MachinePaths,
+        config: Mapping[str, str],
+        devices: Mapping[str, Mapping[str, str]],
+    ) -> bool:
+        """Move a machine to the layout of TASK-256 in one write: set the
+        keys ``config`` and the devices ``devices``, and remove the devices
+        of the old layout and of removed port modes. The allowlist checks
+        the keys and the whole result. The machine must be stopped: Incus
+        applies ``raw.lxc`` only at a start. False when nothing changed."""
+        self._target(name, paths, "layout change")
+        check_config(config, paths, self._config)
+
+        def move(found: dict[str, Any], current: dict[str, Any]) -> bool:
+            before = (dict(found), dict(current))
+            for key in (*OLD_LAYOUT_DEVICES, *RETIRED_DEVICES):
+                found.pop(key, None)
+            found.update({k: dict(v) for k, v in devices.items()})
+            current.update(config)
+            check_devices(found, paths)
+            return (found, current) != before
+
+        return await self._replace(name, move)
+
+    async def _replace(
+        self, name: str, step: Callable[[dict[str, Any], dict[str, Any]], bool]
+    ) -> bool:
+        """Read the instance, let ``step`` change its devices and its config,
+        and send it back with a PUT and its ``ETag``: a write in between
+        makes Incus refuse the PUT. No PUT when ``step`` returns false."""
         path = f"/1.0/instances/{quote(name)}"
         etag, data = await self._exchange("GET", path)
         devices = dict((data or {}).get("devices") or {})
-        if devices.pop(device, None) is None:
+        config = dict((data or {}).get("config") or {})
+        if not step(devices, config):
             return False
-        check_devices(devices, paths)
         body = {
             key: data[key]
             for key in (
                 "architecture",
-                "config",
                 "description",
                 "ephemeral",
                 "profiles",
@@ -580,6 +674,7 @@ class IncusClient:
             )
             if key in data
         }
+        body["config"] = config
         body["devices"] = devices
         await self._request(
             "PUT", path, body, headers={"If-Match": etag} if etag else None
@@ -654,6 +749,13 @@ async def _drop(stream: aiohttp.ClientWebSocketResponse) -> None:
     with contextlib.suppress(aiohttp.ClientError, OSError):
         while (await stream.receive()).type is aiohttp.WSMsgType.BINARY:
             pass
+
+
+def property_version(image: Mapping[str, Any]) -> int | None:
+    """``IMAGE_PROPERTY`` of the image record ``image`` as a number, or
+    ``None``."""
+    value = str((image.get("properties") or {}).get(IMAGE_PROPERTY, ""))
+    return int(value) if value.isdigit() else None
 
 
 def probe(socket_path: str, path: str, timeout: float = 3.0) -> tuple[int, Any]:

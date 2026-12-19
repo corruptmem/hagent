@@ -382,7 +382,7 @@ async def _output_changes(env: Env) -> Pair:
 
 
 async def _skills(env: Env) -> Pair:
-    """The skills that ``/hagent/skills.json`` lists (TASK-210.21)."""
+    """The skills that ``/hagent/run/skills.json`` lists (TASK-210.21)."""
     library = SkillLibrary(env.h.db)
     assert env.machine._metadata is not None
     env.machine._metadata._skills = lambda: library

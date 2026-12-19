@@ -4,7 +4,7 @@
 At start, the component reads the result of the availability check. When
 the check failed, it binds nothing: the router then refuses each machine
 agent with ``harness_unavailable`` and the reason of the check. When the
-check passed, it writes ``/opt/hagent``, opens the channel of each
+check passed, it writes ``/hagent/bin``, opens the channel of each
 machine of the install, binds ``MachineHarness`` to the router and starts
 the log of the pool faults (``pool.py``).
 
@@ -48,7 +48,7 @@ from hagent_app.machine.browse import BrowseError, MachineFiles
 from hagent_app.machine.browse_api import BrowseApi
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
-from hagent_app.machine.client_dir import write_client_dir
+from hagent_app.machine.client_dir import write_bin_dir
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.definition_wake import put_wake
 from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
@@ -60,7 +60,12 @@ from hagent_app.machine.hooks import HookParts, Hooks
 from hagent_app.machine.inbox import Inbox, InboxError, leased, unread_since
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
-from hagent_app.machine.lifecycle import Machine, MachineError, Machines
+from hagent_app.machine.lifecycle import (
+    LAYOUT_IMAGE_VERSION,
+    Machine,
+    MachineError,
+    Machines,
+)
 from hagent_app.machine.limits import LimitCheck, effective
 from hagent_app.machine.limits import Limits as MachineLimits
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
@@ -79,6 +84,7 @@ from hagent_app.machine.problems import (
     Problem,
     budget_problems,
     disk_problem,
+    image_problem,
     inbox_problem,
     refused_call,
 )
@@ -138,7 +144,7 @@ VERSION_TICK_SECONDS = 3600.0
 # The upkeep of the inbox and the messages: deadlines, failed items, idle
 # drafts and expired questions (TASK-210.16).
 UPKEEP_SECONDS = 5.0
-# The check of the sources of ``/hagent`` that change with no new definition
+# The check of the sources of ``/hagent/run`` that change with no new definition
 # version, for example a skill (design-machine section 3.6).
 METADATA_SECONDS = 60.0
 # The prune of unused and orphaned attachments.
@@ -163,7 +169,7 @@ class MachineComponent:
     serves the model paths, the model list of ``GET /self`` and the budget
     spend; ``tools`` serves the HA paths (TASK-210.4). Without them, those
     paths answer that the service does not run. ``skills`` gives the skill
-    library for ``/hagent`` (TASK-210.21)."""
+    library for ``/hagent/run`` (TASK-210.21)."""
 
     name = "machine"
 
@@ -435,7 +441,7 @@ class MachineComponent:
             total,
         )
         try:
-            await asyncio.to_thread(write_client_dir, config.opt_dir)
+            await asyncio.to_thread(write_bin_dir, config.bin_dir)
             managed = await self.machines.managed()
         except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
             # An Incus fault after the check must not stop the app: the
@@ -1306,7 +1312,7 @@ class MachineComponent:
         return daily
 
     async def _refresh_metadata(self, agent_id: str) -> None:
-        """Make the files of ``/hagent`` match the agent (section 3.6). The
+        """Make the files of ``/hagent/run`` match the agent (section 3.6). The
         caller holds the lock of the agent. An error keeps the old files,
         and the next check tries again: the machine runs in any case."""
         if self._metadata is None or self._reader is None:
@@ -1323,9 +1329,15 @@ class MachineComponent:
     async def _mount_metadata(self, agent_id: str) -> None:
         try:
             if await self._machines().mount_metadata(agent_id):
-                _LOG.info("added /hagent to the machine of agent %s", agent_id)
+                _LOG.info(
+                    "added /hagent/bin and /hagent/run to the machine of agent %s",
+                    agent_id,
+                )
         except Exception:
-            _LOG.exception("cannot add /hagent to the machine of agent %s", agent_id)
+            _LOG.exception(
+                "cannot add /hagent/bin and /hagent/run to the machine of agent %s",
+                agent_id,
+            )
 
     async def _add_egress(self, agent_id: str) -> None:
         """A fault here does not stop the machine: it only has no web."""
@@ -1560,7 +1572,12 @@ class MachineComponent:
             full=use is not None and use.full,
             disk_gib=self.machines.limits_of(agent.id).disk_gib,
         )
-        return [*([disk] if disk else []), *found]
+        image = (
+            [image_problem(self.machines.old_image[agent.id], LAYOUT_IMAGE_VERSION)]
+            if agent.id in self.machines.old_image
+            else []
+        )
+        return [*([disk] if disk else []), *image, *found]
 
     def _saw_budget(self, agent_id: str, *, spent: bool) -> None:
         """Note the budget of the agent. An agent can stop its reads while it is
