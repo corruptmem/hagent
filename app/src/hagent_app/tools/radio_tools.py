@@ -89,6 +89,13 @@ Address = Annotated[
         strip_whitespace=True, to_upper=True, min_length=1, max_length=64
     ),
 ]
+# A scanner source. The store keeps each source in upper case (M-5).
+ScannerRef = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, to_upper=True, min_length=1, max_length=128
+    ),
+]
 
 
 def _access(env: ToolEnv) -> RadioAccess:
@@ -192,7 +199,7 @@ class DevicesArgs(Args):
     identity: Ref | None = None
     resolved: bool | None = None
     manufacturer: Annotated[int, Field(ge=0, le=MAX_MANUFACTURER)] | None = None
-    scanner: Ref | None = None
+    scanner: ScannerRef | None = None
     area: Ref | None = None
     limit: Annotated[int, Field(ge=1, le=MAX_DEVICES)] = DEFAULT_DEVICES
 
@@ -279,6 +286,13 @@ class GetDevice(Tool):
         return fit({"found": True, **found})
 
 
+# The message of a cut history without ``next_since`` (M-1).
+PAIRS_OVER_LIMIT = (
+    "more scanner and device pairs than limit in one bucket: the rest of this "
+    "bucket cannot be read; give a device as well"
+)
+
+
 # The bucket sizes of a minute read without ``bucket_minutes``.
 AUTO_BUCKETS = (1, 5, 15, 30, 60, 180, 360, 720, 1440)
 
@@ -287,10 +301,17 @@ def auto_bucket(seconds: float, pairs: int, limit: int) -> int:
     """The smallest bucket in ``AUTO_BUCKETS`` that gives at most ``limit``
     rows for ``pairs`` scanner and device pairs over ``seconds``. The
     buckets start at a multiple of their size, so a range can touch one
-    bucket more than its length gives."""
+    bucket more than its length gives.
+
+    When no bucket fits (more pairs than ``limit``), the smallest bucket
+    that covers the range in one or two buckets (M-1). A larger bucket
+    only moves the row times further from the range."""
     minutes = seconds / 60
     for bucket in AUTO_BUCKETS:
         if max(1, pairs) * (math.ceil(minutes / bucket) + 1) <= limit:
+            return bucket
+    for bucket in AUTO_BUCKETS:
+        if bucket >= minutes:
             return bucket
     return AUTO_BUCKETS[-1]
 
@@ -316,7 +337,7 @@ class HistoryArgs(Args):
     since: datetime
     until: datetime | None = None
     device: Address | None = None
-    scanner: Ref | None = None
+    scanner: ScannerRef | None = None
     resolution: Literal["raw", "minute"] = "minute"
     bucket_minutes: Annotated[int, Field(ge=1, le=MAX_BUCKET_MINUTES)] | None = None
     limit: Annotated[int, Field(ge=1, le=MAX_RAW_ROWS)] | None = None
@@ -369,7 +390,11 @@ class GetHistory(Tool):
         "raw (the default). until after now counts as now. gaps lists the "
         "times when the store did not run or lost records, with a reason. A "
         "cut result has truncated: true and next_since: read the rest with "
-        "since set to next_since (and the same bucket_minutes)."
+        "since set to next_since (and the same bucket_minutes). A scanner "
+        "can hear more devices than limit (phones change their address "
+        "often): then one bucket has more rows than limit, the result is cut "
+        "with no next_since and a message, and the rest of that bucket "
+        "cannot be read. Give a device as well to read one pair."
     )
     args_model = HistoryArgs
 
@@ -425,13 +450,16 @@ class GetHistory(Tool):
             data["rows"], next_since = page(data["rows"])
             if next_since is not None:
                 data["next_since"] = next_since
+            else:
+                data["message"] = PAIRS_OVER_LIMIT
         return data
 
 
 async def _pairs(store: RadioAccess, request: Mapping[str, Any]) -> int:
     """The number of scanner and device pairs of a history read, at most:
     one for a pair, the scanners that ever heard a device, or the devices
-    that a scanner heard since ``since``. It picks the auto bucket."""
+    that a scanner heard from ``since`` up to ``until`` (a count read that
+    stops after ``limit``, M-2). It picks the auto bucket."""
     device = request.get("device")
     scanner = request.get("scanner")
     if device is not None and scanner is not None:
@@ -439,11 +467,15 @@ async def _pairs(store: RadioAccess, request: Mapping[str, Any]) -> int:
     if device is not None:
         found: dict[str, Any] | None = await _read(store.device(device))
         return 1 if found is None else max(1, len(found.get("scanners") or ()))
-    limit = int(request["limit"])
-    heard: list[dict[str, Any]] = await _read(
-        store.devices(scanner=scanner, since=request["since"], limit=limit + 1)
+    count: int = await _read(
+        store.pair_count(
+            scanner=scanner,
+            since=request["since"],
+            until=request["until"],
+            cap=int(request["limit"]) + 1,
+        )
     )
-    return max(1, len(heard))
+    return max(1, count)
 
 
 def _round(row: dict[str, Any]) -> dict[str, Any]:

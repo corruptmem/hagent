@@ -490,6 +490,10 @@ class RadioAccess(Protocol):
         """The RSSI history of a device, a scanner or a pair."""
         ...
 
+    async def pair_count(self, **kwargs: Any) -> int:
+        """The devices that a scanner heard in a range, up to a cap."""
+        ...
+
     async def present(self) -> dict[str, list[dict[str, Any]]]:
         """The present devices and identities."""
         ...

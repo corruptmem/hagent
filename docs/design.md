@@ -242,6 +242,10 @@ Writes and caps:
 - While the link to HA is down, the store does not send devices gone for
   silence: no record can come. When the link comes back, each present
   device gets one `gone_after_seconds` from that time first (TASK-254.3).
+  The same hold runs from the start of the store until the first link-up
+  or the first records.
+- The store writes each address and each scanner source in upper case.
+  Its reads compare in upper case.
 - The memory cap does not count the results of the reads. One `history`
   call returns at most 50 000 rows (default 10 000), and a raw history
   covers at most one hour. Longer ranges use the minute rows in buckets.
@@ -1375,8 +1379,11 @@ off by default. It has no narrower form: the operator decided on
   no device index. A read gives at most 500 minute rows or 800 raw rows.
   Without a bucket size, the tool counts the scanner and device pairs of
   the read and picks the smallest bucket that gives all their rows inside
-  the limit. A cut history gives `next_since`, the start of the first time
-  that it left out.
+  the limit. When no bucket does, it picks the smallest bucket that
+  covers the range in one or two buckets. A cut history gives
+  `next_since`, the start of the first time that it left out. When one
+  bucket has more rows than the limit, the cut gives a `message` and no
+  `next_since`.
 - `radio.list_present`: the devices and identities that are present now.
 
 The executor refuses each tool with `tool_off` for a definition without
@@ -2741,7 +2748,8 @@ advert:
 - While the link to HA is down, the store sends no `device_gone` or
   `identity_gone` events. When the link comes back, each present device
   gets one `gone_after_seconds` from that time first. So an HA restart
-  does not fire a gone trigger. A restart of the store sends its gone
+  does not fire a gone trigger. The store holds the sweep in the same way
+  from its start until the first link-up or records. A restart of the store sends its gone
   events with the reason `restart`: a trigger with `reasons: ["silent"]`
   drops them. The delivery has `subscription.event_type` `hagent.radio` and
 `events` with the fields of each event in `data` (`kind`, `at`, `address`,

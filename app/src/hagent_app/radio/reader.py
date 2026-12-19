@@ -150,7 +150,7 @@ def devices(  # noqa: PLR0913 - each filter is a keyword
             "d.id IN (SELECT m.device FROM minutes m WHERE m.scanner ="
             " (SELECT id FROM scanners WHERE source = ?) AND m.minute >= ?)"
         )
-        args += [scanner, first_minute]
+        args += [scanner.upper(), first_minute]
     if area is not None:
         where.append(
             "d.id IN (SELECT m.device FROM minutes m WHERE m.scanner IN"
@@ -199,11 +199,12 @@ def devices(  # noqa: PLR0913 - each filter is a keyword
 
 def device(conn: sqlite3.Connection, address: str) -> dict[str, Any] | None:
     """One device in full: its times, its identity, the scanners that
-    heard it with the last RSSI of each, and its last payload."""
+    heard it with the last RSSI of each, and its last payload. The store
+    keeps each address in upper case; the read compares in upper case."""
     row = conn.execute(
         "SELECT id, address, kind, first_seen, last_seen, identity_id, identity_name,"
         " name, manufacturers FROM devices WHERE address = ?",
-        (address,),
+        (address.upper(),),
     ).fetchone()
     if row is None:
         return None
@@ -351,8 +352,12 @@ def history(  # noqa: PLR0913 - each filter is a keyword
             " use resolution='minute' for a longer range"
         )
         raise ValueError(msg)
-    device_id = None if device is None else _id(conn, "devices", "address", device)
-    scanner_id = None if scanner is None else _id(conn, "scanners", "source", scanner)
+    device_id = (
+        None if device is None else _id(conn, "devices", "address", device.upper())
+    )
+    scanner_id = (
+        None if scanner is None else _id(conn, "scanners", "source", scanner.upper())
+    )
     gap_list = gaps(conn, since=since, until=until)
     if (device is not None and device_id is None) or (
         scanner is not None and scanner_id is None
@@ -373,6 +378,32 @@ def history(  # noqa: PLR0913 - each filter is a keyword
         )
     truncated = len(rows) > limit
     return {"rows": rows[:limit], "truncated": truncated, "gaps": gap_list}
+
+
+def pair_count(
+    conn: sqlite3.Connection,
+    *,
+    scanner: str,
+    since: float,
+    until: float,
+    cap: int,
+) -> int:
+    """The devices that ``scanner`` heard from ``since`` up to ``until``
+    (each minute row that overlaps the range), at most ``cap``. The count
+    stops at ``cap``, so a busy scanner costs at most ``cap`` distinct
+    devices of the ``minutes_scanner`` index. It is the number of scanner
+    and device pairs of a scanner history read."""
+    scanner_id = _id(conn, "scanners", "source", scanner.upper())
+    if scanner_id is None:
+        return 0
+    first = int(since // 60)
+    last = int(-(-until // 60))
+    row = conn.execute(
+        "SELECT count(*) FROM (SELECT DISTINCT m.device FROM minutes m"
+        " WHERE m.scanner = ? AND m.minute >= ? AND m.minute < ? LIMIT ?)",
+        (scanner_id, first, last, max(0, int(cap))),
+    ).fetchone()
+    return int(row[0])
 
 
 def _raw_history(  # noqa: PLR0913, PLR0917 - internal

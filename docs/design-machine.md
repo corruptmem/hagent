@@ -2376,15 +2376,22 @@ Rules:
 - **Pages.** A cut history leaves out each row of its last time and gives
   `next_since`, that time. Read the rest with `since` set to `next_since`
   and the same `bucket_minutes`. A bucket starts at a multiple of its
-  size, so the first bucket can start before `since`.
+  size, so the first bucket can start before `since`. One bucket of a
+  scanner read can hold more rows than `limit`: phones and watches change
+  their random address about each 15 minutes, so one scanner can hear
+  more than 500 addresses in an hour. Then the cut gives no `next_since`
+  and gives a `message`. Read one pair (`device` and `scanner`) instead.
 - **Raw reads.** `resolution=raw` covers at most 60 minutes: the raw table
   has no device index, so a raw read scans the whole time range. A longer
   range is `bad_request`. Use the minute rows for it.
 - **Minute buckets.** Without `bucket_minutes`, the tool counts the pairs
   (scanner and device) of the read: one for a pair, the scanners that ever
-  heard a device, or the devices that a scanner heard since `since`. Then
-  it picks the smallest bucket that gives all the rows of these pairs
-  inside `limit`. The answer gives the bucket that it used.
+  heard a device, or the devices that a scanner heard from `since` up to
+  `until`. The store counts the devices of a scanner with one query that
+  stops after `limit` + 1. Then the tool picks the smallest bucket that
+  gives all the rows of these pairs inside `limit`. When no bucket does,
+  it picks the smallest bucket that covers the range in one or two
+  buckets. The answer gives the bucket that it used.
 - **Trail.** The store writes the minute rows and the device times once a
   minute. So the device filters `since`, `scanner` and `area`, and the
   minute rows, trail the live data by up to 60 s. `GET
@@ -2394,8 +2401,9 @@ Rules:
   run or lost records, each with its reason.
 - **Errors.** A bad query, an unknown query key or a repeated query key is
   `bad_request`. A store that does not run is `radio_unavailable` (503).
-- **Addresses.** The store keeps each address in upper case. The tools
-  and the trigger filter change an address to upper case.
+- **Addresses.** The store writes each address and each scanner source
+  in upper case, and its reads compare in upper case. The tools and the
+  trigger filter change an address and a scanner to upper case.
 
 The runner gives a repository the same reads through the client library:
 `hagent.radio.list_scanners`, `list_devices`, `get_device`, `get_history`
@@ -2425,8 +2433,11 @@ The rule is the same for the app index and for the runner:
 - While the link to HA is down, the store holds its gone sweep. When the
   link comes back, each present device gets one `gone_after_seconds` from
   that time before it can go. So an HA restart gives no `device_gone` or
-  `identity_gone` events. A restart of the store gives gone events with
-  the reason `restart`.
+  `identity_gone` events. The store also holds the sweep from its start
+  until the first link-up or the first records. So an app restart with a
+  slow reconnect gives no gone events for the devices that the store kept
+  present. A restart of the store gives gone events with the reason
+  `restart` for the devices that went before the start.
 
 ## 6. Limits
 

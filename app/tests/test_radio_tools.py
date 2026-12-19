@@ -32,6 +32,7 @@ from hagent_app.tools.radio_tools import (
     MAX_MINUTE_ROWS,
     MAX_RAW_MINUTES,
     MAX_RAW_ROWS,
+    PAIRS_OVER_LIMIT,
     RADIO_TOOLS,
     RESULT_CHARS,
     auto_bucket,
@@ -41,7 +42,8 @@ from hagent_app.tools.radio_tools import (
 from helpers.agents import definition
 
 ADDRESS = "AA:BB:CC:00:00:01"
-SCANNER = "scanner-kitchen"
+# The store keeps each scanner source in upper case (M-5).
+SCANNER = "AA:BB:CC:00:00:0F"
 
 # One valid call of each tool.
 CALLS: list[tuple[str, dict[str, Any]]] = [
@@ -78,6 +80,8 @@ class FakeStore:
     devices_rows: list[dict[str, Any]] = field(default_factory=list)
     history_rows: list[dict[str, Any]] = field(default_factory=list)
     history_error: Exception | None = None
+    # The devices that the scanner heard, for ``pair_count``.
+    pairs: int = 1
     closed: bool = False
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
@@ -108,6 +112,10 @@ class FakeStore:
         limit = kwargs["limit"]
         rows = self.history_rows
         return {"rows": rows[:limit], "truncated": len(rows) > limit, "gaps": []}
+
+    async def pair_count(self, **kwargs: Any) -> int:
+        self._check("pair_count", kwargs)
+        return min(self.pairs, int(kwargs["cap"]))
 
     async def present(self) -> dict[str, list[dict[str, Any]]]:
         self._check("present", {})
@@ -289,6 +297,12 @@ def test_auto_bucket() -> None:
     assert auto_bucket(24 * 3600, 1, 500) == 5
     assert auto_bucket(10 * 86400, 8, 500) == 360
     assert auto_bucket(400 * 86400, 1, 500) == 1440
+    # M-1: more pairs than the limit: the smallest bucket that covers the
+    # range in one or two buckets, not one day.
+    assert auto_bucket(3600, 501, 500) == 60
+    assert auto_bucket(90 * 60, 501, 500) == 180
+    assert auto_bucket(30 * 60, 501, 500) == 30
+    assert auto_bucket(10 * 86400, 501, 500) == 1440
 
 
 async def test_three_pairs_over_six_hours_with_the_defaults(tmp_path: Path) -> None:
@@ -397,6 +411,70 @@ async def test_an_address_is_upper_case(tmp_path: Path) -> None:
         result = await env.call(agent, "radio.get_device", {"address": ADDRESS.lower()})
         assert result.ok
         assert store.calls == [("device", {"address": ADDRESS})]
+
+
+async def test_a_scanner_is_upper_case(tmp_path: Path) -> None:
+    store = FakeStore()
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(
+            agent, "radio.list_devices", {"scanner": SCANNER.lower()}
+        )
+        assert result.ok
+        assert store.calls[0][1]["scanner"] == SCANNER
+
+
+async def test_a_scanner_read_counts_its_pairs(tmp_path: Path) -> None:
+    """M-2: a scanner read without bucket_minutes counts the devices of the
+    scanner inside since and until, with a cap one over the limit; it does
+    not read a device list."""
+    store = FakeStore(pairs=7)
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        # Whole seconds: the tool parses the times to microseconds.
+        until = float(int(time.time()) - 60)
+        result = await env.call(
+            agent,
+            "radio.get_history",
+            {"scanner": SCANNER, "since": until - 6 * 3600, "until": until},
+        )
+        assert result.ok, result.error
+        assert [name for name, _ in store.calls] == ["pair_count", "history"]
+        assert store.calls[0][1] == {
+            "scanner": SCANNER,
+            "since": until - 6 * 3600,
+            "until": until,
+            "cap": MAX_MINUTE_ROWS + 1,
+        }
+        # 7 pairs x 25 buckets of 15 minutes fit in 500 rows.
+        assert result.data["bucket_minutes"] == 15
+
+
+async def test_more_pairs_than_the_limit_says_so(tmp_path: Path) -> None:
+    """M-1: a scanner that heard more devices than the limit in one hour
+    gets a one-hour bucket, not one day. The rows of one bucket cannot be
+    paged, so the result has a message and no next_since."""
+    until = time.time() - 60
+    bucket = int((until - 1800) // 3600) * 3600
+    rows = [
+        {"time": bucket, "scanner": SCANNER, "address": f"02:00:00:00:{i:05X}"}
+        for i in range(MAX_MINUTE_ROWS + 1)
+    ]
+    store = FakeStore(history_rows=rows, pairs=10_000)
+    async with radio_env(tmp_path, store) as env:
+        agent = await env.agent(radio=True)
+        result = await env.call(
+            agent,
+            "radio.get_history",
+            {"scanner": SCANNER, "since": until - 1800, "until": until},
+        )
+        assert result.ok, result.error
+        data = result.data
+        assert data["bucket_minutes"] == 30
+        assert data["truncated"] is True
+        assert "next_since" not in data
+        assert data["message"] == PAIRS_OVER_LIMIT
+        assert len(data["rows"]) == MAX_MINUTE_ROWS
 
 
 def test_page_drops_the_last_time() -> None:

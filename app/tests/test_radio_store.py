@@ -1009,3 +1009,112 @@ async def test_link_down_holds_the_gone_sweep(tmp_path: Path) -> None:
     ]
     assert events[1].at >= up + 0.4
     await store.stop()
+
+
+async def test_open_holds_the_gone_sweep_until_the_link(tmp_path: Path) -> None:
+    """TASK-254.3 M-3: after an app restart, ``seed`` keeps the present
+    devices. The sweep waits until the link comes back, so a slow reconnect
+    gives no gone event. At link-up each device gets one
+    ``gone_after_seconds``."""
+    path = tmp_path / "radio.sqlite"
+    config = RadioConfig(flush_seconds=0.02, gone_after_seconds=1.0)
+    store = RadioStore(config, path)
+    await store.open()
+    events: list[RadioEvent] = []
+    store.subscribe_events(events.extend)
+    # The first records end the hold of the open.
+    store.add(batch((HALL, rec("02:00:00:00:00:01", time.time()))))
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        if events:
+            break
+    assert [e.kind for e in events] == ["device_new"]
+    await store.stop()
+
+    restarted = RadioStore(config, path)
+    later: list[RadioEvent] = []
+    restarted.subscribe_events(later.extend)
+    await restarted.open()
+    assert (await restarted.present())["devices"]
+    # Past the gone time of the last record, with no link: no event.
+    await asyncio.sleep(1.5)
+    assert later == []
+    assert (await restarted.present())["devices"]
+    up = time.time()
+    restarted.link_state(True)
+    for _ in range(150):
+        await asyncio.sleep(0.02)
+        if later:
+            break
+    assert [(e.kind, e.reason) for e in later] == [("device_gone", "silent")]
+    assert later[0].at >= up + 1.0
+    await restarted.stop()
+
+
+def test_addresses_and_sources_are_upper_case(writer: Writer) -> None:
+    """TASK-254.3 M-5: the store keeps each address and scanner source in
+    upper case. A read finds them in either case."""
+    lower = Scanner("aa:bb:cc:00:00:0a", "Lower proxy", "dev-low", "hall", True)
+    address = "02:ab:cd:00:00:01"
+    _, events = writer.write(
+        [
+            batch(
+                (lower, rec(address, T0)),
+                (HALL, rec(address.upper(), T0 + 1)),
+            )
+        ],
+        T0 + 1,
+    )
+    assert [(e.kind, e.address) for e in events] == [("device_new", address.upper())]
+    writer.write_aggregates(T0 + 61)
+    conn = read(writer)
+    assert [r[0] for r in conn.execute("SELECT address FROM devices")] == [
+        address.upper()
+    ]
+    assert sorted(r[0] for r in conn.execute("SELECT source FROM scanners")) == [
+        HALL.source,
+        lower.source.upper(),
+    ]
+    for given in (address, address.upper()):
+        found = queries.device(conn, given)
+        assert found is not None
+        assert found["address"] == address.upper()
+    rows = queries.history(
+        conn, device=address, scanner=lower.source, since=T0, until=T0 + 120
+    )["rows"]
+    assert [r["scanner"] for r in rows] == [lower.source.upper()]
+    heard = queries.devices(conn, scanner=lower.source, since=T0)
+    assert [d["address"] for d in heard] == [address.upper()]
+    assert (
+        queries.pair_count(conn, scanner=lower.source, since=T0, until=T0 + 120, cap=10)
+        == 1
+    )
+    conn.close()
+
+
+def test_pair_count_is_bounded(writer: Writer) -> None:
+    """TASK-254.3 M-2: the count reads the minute rows of one scanner inside
+    the range and stops at the cap."""
+    writer.write(
+        [batch(*[(HALL, rec(f"02:00:00:00:01:{i:02X}", T0 + i)) for i in range(5)])],
+        T0 + 5,
+    )
+    writer.write(
+        [batch(*[(HALL, rec(f"02:00:00:00:02:{i:02X}", T0 + 600)) for i in range(3)])],
+        T0 + 600,
+    )
+    writer.write_aggregates(T0 + 700)
+    conn = read(writer)
+
+    def count(scanner: str, since: float, until: float, cap: int = 100) -> int:
+        return queries.pair_count(
+            conn, scanner=scanner, since=since, until=until, cap=cap
+        )
+
+    assert count(HALL.source, T0, T0 + 60) == 5
+    assert count(HALL.source, T0, T0 + 900) == 8
+    assert count(HALL.source, T0 + 300, T0 + 900) == 3
+    assert count(HALL.source, T0, T0 + 900, cap=4) == 4
+    assert count(DEN.source, T0, T0 + 900) == 0
+    assert count("no-such-scanner", T0, T0 + 900) == 0
+    conn.close()

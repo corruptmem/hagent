@@ -54,7 +54,10 @@ def get_history(  # noqa: PLR0913 - the arguments of the tool
     the most rows, 500 for minute (the default) and 800 for raw (the default). until
     after now counts as now. gaps lists the times when the store did not run or lost
     records, with a reason. A cut result has truncated: true and next_since: read the
-    rest with since set to next_since (and the same bucket_minutes).
+    rest with since set to next_since (and the same bucket_minutes). A scanner can hear
+    more devices than limit (phones change their address often): then one bucket has
+    more rows than limit, the result is cut with no next_since and a message, and the
+    rest of that bucket cannot be read. Give a device as well to read one pair.
     """
     return call("radio.get_history", _models.RadioGetHistory, locals())
 

@@ -84,7 +84,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -299,6 +299,31 @@ class _Seen:
         self.name = other.name or self.name
         self.manufacturers = other.manufacturers or self.manufacturers
         self.identity = other.identity or self.identity
+
+
+def _upper(
+    records: list[tuple[str, Scanner, dict[str, Any]]],
+) -> list[tuple[str, Scanner, dict[str, Any]]]:
+    """The records with the scanner source and the address in upper case
+    (TASK-254.3 M-5). HA gives upper-case MAC addresses; a source that gives
+    lower case gets the same device and scanner rows. The reads compare in
+    upper case too."""
+    scanners: dict[str, Scanner] = {}
+    out: list[tuple[str, Scanner, dict[str, Any]]] = []
+    for kind, scanner, record in records:
+        known = scanners.get(scanner.source)
+        if known is None:
+            source = scanner.source.upper()
+            known = (
+                scanner if source == scanner.source else replace(scanner, source=source)
+            )
+            scanners[scanner.source] = known
+        address = record["address"]
+        upper = address.upper()
+        if upper != address:
+            record = {**record, "address": upper}  # noqa: PLW2901 - a copy
+        out.append((kind, known, record))
+    return out
 
 
 def _seen_by_address(
@@ -696,11 +721,13 @@ class Writer:
                 self.write_gaps()
             except sqlite3.Error:
                 _LOG.exception("the radio store could not write its gap rows")
-        records = [
-            (batch.source, scanner, record)
-            for batch in batches
-            for scanner, record in batch.records
-        ]
+        records = _upper(
+            [
+                (batch.source, scanner, record)
+                for batch in batches
+                for scanner, record in batch.records
+            ]
+        )
         if not records:
             if now - self.aggregated_at >= AGGREGATE_SECONDS and self.pending_minutes:
                 self.write_aggregates(now)
@@ -1468,11 +1495,14 @@ class RadioStore:
         self._gap_notes: list[tuple[str, str, float, float | None]] = []
         self._drop_from: float | None = None
         self._link_down = False
-        # The gone sweep waits while the link is down (TASK-254.3 M-1).
+        # The gone sweep waits while the link is down (TASK-254.3 M-1), and
+        # from ``open`` until the first link-up or the first records (M-3).
         # ``_link_up_at``: the link came back; the writer gives each present
-        # device one ``gone_after_seconds`` from that time.
+        # device one ``gone_after_seconds`` from that time. ``_link_up``:
+        # the link is up now.
         self._sweep_held = False
         self._link_up_at: float | None = None
+        self._link_up = False
         self._startup_events: list[RadioEvent] = []
         self._opened_at = 0.0
         self._retention_at = float("-inf")
@@ -1514,6 +1544,12 @@ class RadioStore:
         self._loop = asyncio.get_running_loop()
         self._stop.clear()
         self._ready.clear()
+        with self._lock:
+            # No record can come before the link is up: hold the sweep, so
+            # that a slow reconnect after an app restart gives no gone
+            # events for the devices that ``seed`` kept present.
+            if not self._link_up:
+                self._sweep_held = True
         self._thread = threading.Thread(
             target=self._run, name="radio-writer", daemon=True
         )
@@ -1619,8 +1655,11 @@ class RadioStore:
         come. When the link comes back (or records come), each present
         device gets one ``gone_after_seconds`` from that time before the
         sweep can report it gone. So an HA restart gives no ``device_gone``
-        or ``identity_gone`` events."""
+        or ``identity_gone`` events. The sweep also waits from ``open``
+        until the first link-up or the first records, so an app restart
+        with a slow reconnect gives none either."""
         with self._lock:
+            self._link_up = up
             if up:
                 self._release_sweep(time.time())
             else:
@@ -1748,6 +1787,11 @@ class RadioStore:
     async def history(self, **kwargs: Any) -> dict[str, Any]:
         """The RSSI history (``reader.history``)."""
         return await self._read(queries.history, **kwargs)
+
+    async def pair_count(self, **kwargs: Any) -> int:
+        """The devices that a scanner heard in a range, up to a cap
+        (``reader.pair_count``)."""
+        return await self._read(queries.pair_count, **kwargs)
 
     async def records_after(self, **kwargs: Any) -> dict[str, Any]:
         """The raw records after a seq or a time (``reader.records_after``)."""

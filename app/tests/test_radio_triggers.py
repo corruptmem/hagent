@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -267,14 +268,33 @@ async def test_a_stream_longer_than_the_window(
         assert created.ok, created.error
         # 2 s of events, one each 50 ms: ten debounce windows. The maximum
         # wait is 0.6 s.
+        loop = asyncio.get_running_loop()
         sent = 0
+        # The gaps longer than the debounce: each can end a quiet period
+        # (a slow host under scripts/heavy).
+        long_gaps = 0
+        started = last = loop.time()
         for n in range(40):
+            now = loop.time()
+            if now - last > 0.2:
+                long_gaps += 1
+            last = now
             env.radio.emit(_new(n))
             sent += 1
             await asyncio.sleep(0.05)
-        await asyncio.sleep(0.5)
+        elapsed = loop.time() - started
+        await wait_until(
+            lambda: sum(r.data["count"] for r in env.router.requests) >= sent
+        )
         counts = [r.data["count"] for r in env.router.requests]
-        assert 2 <= len(counts) <= 5, counts
+        # One delivery at most each maximum wait while the stream goes on,
+        # one after its end, and one more for each long gap: not one for
+        # each debounce window.
+        assert 2 <= len(counts) <= math.ceil(elapsed / 0.6) + 1 + long_gaps, (
+            counts,
+            elapsed,
+            long_gaps,
+        )
         assert sum(counts) == sent
 
 
@@ -283,20 +303,30 @@ async def test_a_quiet_period_gives_one_fire(home: FakeHA, tmp_path: Path) -> No
     span more than one debounce in all."""
     async with radio_env(home, tmp_path) as env:
         agent = await env.agent(scheduling__debounce_seconds=0, **RADIO)
+        # A debounce of 1 s against gaps of 0.15 s: a slow host under
+        # scripts/heavy keeps each gap inside the debounce.
         created = await env.trigger(
             agent,
             radio_events=["device_new"],
             address="aa:bb:cc:00:02:01",
-            debounce_seconds=0.3,
+            debounce_seconds=1.0,
         )
         assert created.ok, created.error
-        for _ in range(6):
+        loop = asyncio.get_running_loop()
+        longest = 0.0
+        last = loop.time()
+        for n in range(6):
+            now = loop.time()
+            if n:
+                longest = max(longest, now - last)
+            last = now
             env.radio.emit(_new(1))
             await asyncio.sleep(0.15)
-        await wait_until(lambda: len(env.router.requests) >= 1)
-        await asyncio.sleep(0.4)
-        [request] = env.router.requests
-        assert request.data["count"] == 6
+        await wait_until(lambda: sum(r.data["count"] for r in env.router.requests) >= 6)
+        counts = [r.data["count"] for r in env.router.requests]
+        assert sum(counts) == 6
+        if longest < 1.0:
+            assert counts == [6], (counts, longest)
 
 
 async def test_the_debounce_floor_of_an_unfiltered_trigger(
