@@ -26,6 +26,7 @@ environment of a repository.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import logging
 import threading
@@ -159,6 +160,10 @@ class RadioStream:
         try:
             conn.request("GET", target, headers=headers)
             response = conn.getresponse()
+            if self.stop.is_set():
+                # ``close`` came before the socket existed, so it could not
+                # shut the socket down: end here, not after ``quiet``.
+                return
             if response.status >= _CLIENT_ERROR:
                 raw = response.read()
                 text = raw.decode("utf-8", "replace")
@@ -200,8 +205,15 @@ class RadioStream:
                     wait = self.max_wait
                     if self.on_refusal is not None:
                         self.on_refusal(err)
-            except (OSError, TimeoutError, ValueError) as err:
-                # A failed or quiet connection, or a broken event.
+            except (
+                OSError,
+                TimeoutError,
+                ValueError,
+                http.client.HTTPException,
+            ) as err:
+                # A failed or quiet connection, or a broken event. A cut
+                # chunked answer (the app restarts or cancels the handler)
+                # raises ``IncompleteRead``, an ``HTTPException``.
                 _LOG.info("radio stream %s ended: %s", self.path, err)
             if self.stop.is_set() or self._wait(wait):
                 return

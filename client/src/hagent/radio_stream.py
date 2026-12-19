@@ -20,8 +20,13 @@ is a dict with ``event`` and ``data``:
   ``identity_id``, ``identity_name``, ``first``, ``reason``, ``last_seen``).
 
 The runner connects again after a failure, with the last seq, so a record
-stream has no hole. A refusal (for example ``scope_denied``) raises
-``ToolError``. Stop the loop to end the stream::
+stream has no hole and no repeat. A resume by ``since`` can repeat the
+records of up to a few seconds before that time: drop them by ``seq``, not
+by ``time`` (the advert time does not follow the seq order). A refusal (for
+example ``scope_denied``) raises ``ToolError``. A stream works only in the
+invocation that opened it: at its next item in a later invocation it
+raises ``ToolError`` with ``no_invocation``. Stop the loop to end the
+stream::
 
     from hagent import radio_stream
 
@@ -76,10 +81,11 @@ def records(  # noqa: PLR0913 - the filters of the stream
 ) -> Generator[dict[str, Any]]:
     """The new raw records of the radio store. Each filter takes one value
     or a list; a record passes when it matches one value of each filter that
-    is set. ``min_interval`` (seconds, at most 3600) sends at most one
-    record of each scanner and device in that time. ``after`` (a seq) or
-    ``since`` (ISO 8601) reads the stored records first, inside the raw
-    window."""
+    is set. ``address`` and ``scanner`` take any case. ``min_interval``
+    (seconds, at most 3600) sends at most one record of each scanner and
+    device in that time. ``after`` (a seq) or ``since`` (ISO 8601) reads
+    the stored records first, inside the raw window. A resume by
+    ``since`` can repeat records: drop them by ``seq``."""
     filters = {
         "address": address,
         "identity": identity,
@@ -102,8 +108,9 @@ def events(
     """The derived events of the radio store: ``kind`` is ``device_new``,
     ``device_gone``, ``identity_seen`` or ``identity_gone``. ``first`` keeps
     the ``device_new`` events of addresses that the store never had (true)
-    or of known addresses (false). ``reason`` filters the gone events:
-    ``silent``, ``cap`` or ``restart``. No resume: the stream sends
+    or of known addresses (false); the other kinds pass. ``reason``
+    filters the gone events only: ``silent``, ``cap`` or ``restart``. No
+    resume: the stream sends
     ``present`` after each connect."""
     filters = {
         "kind": kind,

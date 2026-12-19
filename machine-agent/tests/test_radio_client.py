@@ -234,3 +234,53 @@ def test_a_since_stream_reconnects_with_the_last_seq() -> None:
         assert [next(events)["seq"], next(events)["seq"]] == [4, 5]
     assert "since=2026-12-18T10%3A00%3A00%2B00%3A00" in heads[1]
     assert "Last-Event-ID: 4" in heads[1]
+
+
+def cut(body: bytes) -> bytes:
+    """A chunked answer that the server cuts inside its second chunk (the
+    app restarts, or it cancels the handler)."""
+    return (
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+        b"Transfer-Encoding: chunked\r\n\r\n"
+        + f"{len(body):x}\r\n".encode()
+        + body
+        + b"\r\n40\r\npartial"
+    )
+
+
+def test_a_cut_chunked_stream_connects_again() -> None:
+    """B-3: ``IncompleteRead`` is a failed connection, not an end."""
+    answers = [
+        cut(sse(("record", {"seq": 4}, 4))),
+        ok(sse(("record", {"seq": 5}, 5))),
+    ]
+    with fake_channel(answers) as (path, heads):
+        reader = RadioStream(RECORDS, {}, socket=path, sleep=lambda _s: False)
+        events = reader.events()
+        assert [next(events)["seq"], next(events)["seq"]] == [4, 5]
+    assert reader.connects == 2
+    assert "Last-Event-ID: 4" in heads[1]
+
+
+def test_a_stream_ends_with_its_invocation() -> None:
+    """M-5: a stream that outlives its invocation raises at the next item."""
+    answers = [ok(sse(("record", {"seq": 4}, 4), ("record", {"seq": 5}, 5)))]
+    transport = Transport(FakeHttp({}))
+    transport.invocation_id = "inv-1"
+    with fake_channel(answers) as (path, _heads):
+        transport.stream_socket = path
+        items = transport.stream(RECORDS, {})
+        assert next(items)["seq"] == 4
+        transport.invocation_id = "inv-2"
+        with pytest.raises(ToolError) as caught:
+            next(items)
+    assert caught.value.code == "no_invocation"
+
+
+def test_the_transport_checks_the_invocation_at_the_call() -> None:
+    """M-5: the check runs when the code calls ``stream``, not at the first
+    item."""
+    transport = Transport(FakeHttp({}))
+    with pytest.raises(ToolError) as caught:
+        transport.stream(RECORDS, {})
+    assert caught.value.code == "no_invocation"

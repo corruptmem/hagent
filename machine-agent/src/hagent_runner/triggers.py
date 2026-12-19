@@ -140,9 +140,15 @@ class Change:
 
 
 def event_payload(
-    trigger: Trigger, item_id: str, changes: list[Change], debounce: float
+    trigger: Trigger,
+    item_id: str,
+    changes: list[Change],
+    debounce: float,
+    count: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The data and the caller of one delivery of an event trigger."""
+    """The data and the caller of one delivery of an event trigger.
+    ``count`` is the number of events of the delivery when ``changes``
+    holds only the newest of them (default: ``len(changes)``)."""
     event_type = (
         RADIO_EVENT_TYPE
         if trigger.spec.get("radio_events")
@@ -170,7 +176,7 @@ def event_payload(
             "item_id": item_id,
         },
         "trigger": spec_block(trigger, item_id, debounce),
-        "count": len(changes),
+        "count": len(changes) if count is None else max(count, len(changes)),
         "changes" if event_type == "state_changed" else "events": items,
     }
     return payload, {"subscription_id": item_id, "trigger_id": item_id}
@@ -451,25 +457,49 @@ def radio_kinds(triggers: list[Trigger]) -> list[str]:
 
 
 @dataclass(slots=True)
+class _Pending:
+    """The pending events of one radio trigger."""
+
+    changes: list[Change] = field(default_factory=list)
+    # All the events since the last delivery; ``changes`` keeps the newest
+    # ``MAX_CHANGES`` of them.
+    count: int = 0
+    first: float = 0.0
+    due: float = 0.0
+    # The timer and its generation: a timer of an older generation does
+    # nothing when it fires.
+    timer: threading.Timer | None = None
+    armed: float = 0.0
+    generation: int = 0
+
+
+@dataclass(slots=True)
 class RadioTriggers:
     """The debounce of the radio triggers of one repository (design-machine
     20.3, the rule of the app scheduler).
 
-    The debounce is a quiet period: each matching event moves the timer to
-    one debounce after it. A steady stream still delivers once
+    The debounce is a quiet period: each matching event moves the due time
+    to one debounce after it. A steady stream still delivers once
     ``radio_max_wait`` passed after the first pending event. The debounce
     is the spec value, at least ``debounce`` of the configuration and at
     least ``radio_debounce_floor``. A debounce of 0 delivers each event at
-    once. ``drop`` forgets the pending events (the scope went)."""
+    once. ``drop`` forgets the pending events (the scope went).
+
+    Bounds: a trigger keeps the newest ``MAX_CHANGES`` events and counts the
+    others, and it has one timer. When the timer fires before the due time
+    (the due time moved), it waits again for the rest. ``deliver`` gets the
+    trigger, the kept events and the count of all the events."""
 
     triggers: list[Trigger]
     debounce: float
-    deliver: Callable[[Trigger, list[Change]], None]
+    deliver: Callable[[Trigger, list[Change], int], None]
     clock: Callable[[], float] = time.monotonic
-    _pending: dict[str, list[Change]] = field(default_factory=dict)
-    _first: dict[str, float] = field(default_factory=dict)
-    _timers: dict[str, threading.Timer] = field(default_factory=dict)
+    _pending: dict[str, _Pending] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    # The number of the last ``drop``: a flush of an older epoch delivers
+    # nothing.
+    _epoch: int = 0
+    _generation: int = 0
 
     def effective_debounce(self, trigger: Trigger) -> float:
         value = trigger.spec.get("debounce_seconds")
@@ -484,39 +514,92 @@ class RadioTriggers:
             debounce = self.effective_debounce(trigger)
             change = Change(radio_event(data), own=False)
             if debounce <= 0:
-                self.deliver(trigger, [change])
+                self.deliver(trigger, [change], 1)
                 continue
-            now = self.clock()
-            with self._lock:
-                self._pending.setdefault(trigger.id, []).append(change)
-                first = self._first.setdefault(trigger.id, now)
-                old = self._timers.pop(trigger.id, None)
-                wait = min(debounce, max(0.0, first + radio_max_wait(debounce) - now))
-                timer = threading.Timer(wait, self.flush, (trigger,))
-                timer.daemon = True
-                self._timers[trigger.id] = timer
-            if old is not None:
-                old.cancel()
-            timer.start()
+            self._add(trigger, change, debounce)
 
-    def flush(self, trigger: Trigger) -> None:
-        """Deliver the pending events of ``trigger``."""
+    def _add(self, trigger: Trigger, change: Change, debounce: float) -> None:
+        now = self.clock()
+        old: threading.Timer | None = None
         with self._lock:
-            self._timers.pop(trigger.id, None)
-            self._first.pop(trigger.id, None)
-            changes = self._pending.pop(trigger.id, [])
-        if changes:
-            self.deliver(trigger, changes)
+            entry = self._pending.get(trigger.id)
+            if entry is None:
+                entry = self._pending[trigger.id] = _Pending(first=now)
+            entry.changes.append(change)
+            del entry.changes[:-MAX_CHANGES]
+            entry.count += 1
+            entry.due = min(now + debounce, entry.first + radio_max_wait(debounce))
+            if entry.due <= now:
+                # The maximum wait passed: deliver now.
+                self._deliver_locked(trigger, entry)
+                return
+            if entry.timer is not None and entry.armed <= entry.due:
+                # The timer fires first and waits again for the rest.
+                return
+            old = entry.timer
+            self._arm(trigger, entry, entry.due - now)
+        if old is not None:
+            old.cancel()
+
+    def _arm(self, trigger: Trigger, entry: _Pending, wait: float) -> None:
+        """Start the one timer of ``trigger`` (under the lock)."""
+        self._generation += 1
+        entry.generation = self._generation
+        entry.armed = self.clock() + wait
+        timer = threading.Timer(
+            wait, self.flush, (trigger, entry.generation, self._epoch)
+        )
+        timer.daemon = True
+        entry.timer = timer
+        timer.start()
+
+    def flush(
+        self, trigger: Trigger, generation: int | None = None, epoch: int | None = None
+    ) -> None:
+        """The timer of ``trigger`` fired: deliver its pending events when
+        the due time came, else wait again. A stale timer (an older
+        generation, or a timer from before a ``drop``) does nothing. With
+        no generation, deliver now."""
+        with self._lock:
+            entry = self._pending.get(trigger.id)
+            if entry is None:
+                return
+            if epoch is not None and epoch != self._epoch:
+                return
+            if generation is not None:
+                if generation != entry.generation:
+                    return
+                rest = entry.due - self.clock()
+                if rest > 0:
+                    self._arm(trigger, entry, rest)
+                    return
+            self._deliver_locked(trigger, entry)
+
+    def _deliver_locked(self, trigger: Trigger, entry: _Pending) -> None:
+        """Deliver under the lock, so that a ``drop`` that runs later
+        cannot meet a delivery in progress, and a ``drop`` that ran before
+        leaves nothing to deliver."""
+        del self._pending[trigger.id]
+        if entry.timer is not None:
+            entry.timer.cancel()
+        self.deliver(trigger, entry.changes, entry.count)
+
+    def pending(self, trigger_id: str) -> tuple[int, int]:
+        """The kept events and the count of all the pending events of a
+        trigger (for the tests and the logs)."""
+        with self._lock:
+            entry = self._pending.get(trigger_id)
+            return (0, 0) if entry is None else (len(entry.changes), entry.count)
 
     def drop(self) -> None:
         """Forget each pending event: no delivery."""
         with self._lock:
-            timers = list(self._timers.values())
-            self._timers.clear()
-            self._first.clear()
+            self._epoch += 1
+            entries = list(self._pending.values())
             self._pending.clear()
-        for timer in timers:
-            timer.cancel()
+        for entry in entries:
+            if entry.timer is not None:
+                entry.timer.cancel()
 
     def stop(self) -> None:
         self.drop()

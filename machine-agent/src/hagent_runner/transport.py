@@ -373,19 +373,34 @@ class Transport:
     ) -> Iterator[dict[str, Any]]:
         """A live radio stream of the client library (``hagent.radio_stream``,
         design-machine 5.13): ``/radio/stream`` or ``/radio/events``. It
-        works only while an invocation runs, as ``call``. Raise
+        works only while the invocation that opened it runs, as ``call``.
+        The checks run at the call; the stream checks the invocation again
+        at each item and ends with ``no_invocation`` when it changed. Raise
         ``ToolError``."""
-        if self.invocation_id is None:
+        invocation = self.invocation_id
+        if invocation is None:
             msg = "no invocation runs: a stream must come from the entry function"
             raise ToolError("no_invocation", msg)
         if path not in {radio.RECORDS, radio.EVENTS}:
             raise ToolError("invalid_arguments", f"no radio stream at {path}")
+        return self._stream(path, filters, after, invocation)
+
+    def _stream(
+        self, path: str, filters: dict[str, Any], after: int | None, invocation: str
+    ) -> Iterator[dict[str, Any]]:
+        source = radio.stream(path, filters, after=after, socket=self.stream_socket)
         try:
-            yield from radio.stream(
-                path, filters, after=after, socket=self.stream_socket
-            )
+            for item in source:
+                if self.invocation_id != invocation:
+                    msg = "the invocation of the stream ended: open a new one"
+                    raise ToolError("no_invocation", msg)
+                yield item
         except ChannelError as err:
             raise ToolError(err.code, err.message) from None
+        finally:
+            close = getattr(source, "close", None)
+            if close is not None:
+                close()
 
     def _radio_scanners(self, _args: dict[str, Any]) -> Any:
         return self.http.request("GET", "/radio/scanners")

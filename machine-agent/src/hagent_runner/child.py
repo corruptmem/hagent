@@ -84,6 +84,10 @@ def _is_client(module: object | None) -> bool:
 
 RESULT_KEYS = frozenset({"outputs", "response", "attention", "log"})
 INBOX_WAIT = 60
+# The wait before the radio trigger feed starts again after an error; it
+# doubles up to the maximum.
+RADIO_RETRY = 1.0
+RADIO_MAX_RETRY = 60.0
 INBOX_LEASE = 600
 # The kind of invocation of each cause of a trigger item (section 7.1). A
 # review keeps the source schedule, as in the app.
@@ -227,6 +231,7 @@ class Child:
         self._radio_stream: RadioStream | None = None
         # The socket of the radio events; ``None`` is the channel socket.
         self.radio_socket: str | None = None
+        self.radio_retry = RADIO_RETRY
 
     # ------------------------------------------------------------ start
 
@@ -365,10 +370,14 @@ class Child:
         data, caller = event_payload(trigger, self._item_id(trigger), changes, debounce)
         self.put(Job("event", data, caller, merge_key=f"event:{trigger.id}"))
 
-    def fire_radio(self, trigger: Trigger, changes: list[Change]) -> None:
+    def fire_radio(self, trigger: Trigger, changes: list[Change], count: int) -> None:
+        """Queue one delivery of a radio trigger: ``changes`` holds the
+        newest events, ``count`` counts all of them."""
         radio = self._radio
         debounce = radio.effective_debounce(trigger) if radio else 0.0
-        data, caller = event_payload(trigger, self._item_id(trigger), changes, debounce)
+        data, caller = event_payload(
+            trigger, self._item_id(trigger), changes, debounce, count
+        )
         self.put(Job("event", data, caller, merge_key=f"event:{trigger.id}"))
 
     def _radio_refused(self, err: ChannelError) -> None:
@@ -382,24 +391,35 @@ class Child:
         """Feed the radio triggers from ``/radio/events``. The stream
         connects again after each failure (``RadioStream``); a refusal of
         the scope waits and drops the pending events. ``present`` gives no
-        fire: a trigger fires on a change only."""
+        fire: a trigger fires on a change only. An error that leaves the
+        stream starts it again after a wait, until ``stop``: the triggers
+        must not stop for good."""
         stream, radio = self._radio_stream, self._radio
         if stream is None or radio is None:
             return
-        try:
-            for event in stream.events():
-                if event["event"] == "radio" and isinstance(event["data"], dict):
-                    radio.feed(event["data"])
-                elif event["event"] == "dropped":
-                    # The channel dropped events for a slow reader: the
-                    # triggers miss them.
-                    _LOG.warning(
-                        "%s: the channel dropped %s radio events",
-                        self.repo.name,
-                        (event.get("data") or {}).get("count"),
-                    )
-        except Exception:
-            _LOG.exception("%s: the radio trigger feed failed", self.repo.name)
+        wait = self.radio_retry
+        while not (self._stop.is_set() or stream.stop.is_set()):
+            try:
+                for event in stream.events():
+                    wait = self.radio_retry
+                    self._radio_item(radio, event)
+            except Exception:
+                _LOG.exception("%s: the radio trigger feed failed", self.repo.name)
+            if self._stop.wait(wait):
+                return
+            wait = min(wait * 2, RADIO_MAX_RETRY)
+
+    def _radio_item(self, radio: RadioTriggers, event: Mapping[str, Any]) -> None:
+        if event["event"] == "radio" and isinstance(event["data"], dict):
+            radio.feed(event["data"])
+        elif event["event"] == "dropped":
+            # The channel dropped events for a slow reader: the triggers
+            # miss them.
+            _LOG.warning(
+                "%s: the channel dropped %s radio events",
+                self.repo.name,
+                (event.get("data") or {}).get("count"),
+            )
 
     def _is_own(self, event: Mapping[str, Any]) -> bool:
         return context_of(event) in self.own

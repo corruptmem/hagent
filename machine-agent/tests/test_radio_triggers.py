@@ -91,32 +91,41 @@ def test_radio_passes_the_filters() -> None:
 class Fired:
     def __init__(self) -> None:
         self.calls: list[tuple[str, list[Change]]] = []
+        self.counts: list[int] = []
         self.event = threading.Event()
 
-    def __call__(self, trigger: Trigger, changes: list[Change]) -> None:
-        self.calls.append((trigger.id, changes))
+    def __call__(
+        self, trigger: Trigger, changes: list[Change], count: int | None = None
+    ) -> None:
+        self.calls.append((trigger.id, list(changes)))
+        self.counts.append(len(changes) if count is None else count)
         self.event.set()
 
 
 def test_a_burst_gives_one_fire() -> None:
     (trigger,) = parse(
         f'id = "t"\ntype = "event"\nradio_events = ["device_new"]\naddress = "{PHONE}"'
-        "\ndebounce_seconds = 0.2\n"
+        "\ndebounce_seconds = 1\n"
     )
     fired = Fired()
     radio = RadioTriggers([trigger], 0.0, fired)
-    # Six events 0.1 s apart: each moves the timer, so one delivery.
+    # Six events 0.05 s apart: each moves the due time, so one delivery.
+    started = time.monotonic()
     for i in range(6):
         radio.feed(new(PHONE, float(i)))
-        time.sleep(0.1)
-    assert fired.event.wait(2)
-    time.sleep(0.4)
+        time.sleep(0.05)
+    burst = time.monotonic() - started
+    assert fired.event.wait(5)
+    time.sleep(1.2)
     radio.stop()
-    assert len(fired.calls) == 1
-    assert len(fired.calls[0][1]) == 6
-    data, _caller = event_payload(trigger, "r/t", fired.calls[0][1], 0.2)
+    if burst < 1.0:
+        # A loaded host can stretch the burst past the debounce; then two
+        # deliveries are correct.
+        assert len(fired.calls) == 1
+        assert len(fired.calls[0][1]) == 6
+    data, _caller = event_payload(trigger, "r/t", fired.calls[0][1], 1.0)
     assert data["subscription"]["event_type"] == RADIO_EVENT_TYPE
-    assert data["count"] == 6
+    assert data["count"] == len(fired.calls[0][1])
     assert data["events"][0]["data"]["address"] == PHONE
     assert data["trigger"]["radio_events"] == ["device_new"]
 
@@ -230,3 +239,124 @@ def test_a_refusal_drops_the_pending_events(tmp_path: Path) -> None:
     time.sleep(0.5)
     assert fired.calls == []
     assert jobs == []
+
+
+class CountedTimer(threading.Timer):
+    made = 0
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        CountedTimer.made += 1
+        super().__init__(*args, **kwargs)
+
+
+def test_a_long_debounce_keeps_ten_events_and_one_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I-2: the pending list keeps the newest ``MAX_CHANGES`` events and
+    counts the others; one timer for each trigger, not one for each
+    event."""
+    (trigger,) = parse(
+        'id = "t"\ntype = "event"\nradio_events = ["identity_seen"]\n'
+        "debounce_seconds = 3600\n"
+    )
+    CountedTimer.made = 0
+    monkeypatch.setattr(threading, "Timer", CountedTimer)
+    child, jobs = child_with(tmp_path, TRIGGERS, "/nonexistent.sock")
+    radio = RadioTriggers([trigger], 0.0, child.fire_radio)
+    child._radio = radio
+    for i in range(50):
+        radio.feed({"kind": "identity_seen", "at": float(i), "identity_id": "irk-1"})
+    assert CountedTimer.made == 1
+    assert radio.pending(trigger.id) == (10, 50)
+    radio.flush(trigger)
+    radio.stop()
+    assert len(jobs) == 1
+    assert jobs[0].data["count"] == 50
+    events = jobs[0].data["events"]
+    assert [e["data"]["at"] for e in events] == [float(i) for i in range(40, 50)]
+
+
+def test_a_feed_after_the_maximum_wait_delivers_at_once() -> None:
+    (trigger,) = parse(
+        f'id = "t"\ntype = "event"\nradio_events = ["device_new"]\naddress = "{PHONE}"'
+        "\ndebounce_seconds = 5\n"
+    )
+    fired = Fired()
+    now = [100.0]
+    radio = RadioTriggers([trigger], 0.0, fired, clock=lambda: now[0])
+    radio.feed(new(PHONE, 1.0))
+    now[0] = 160.5
+    radio.feed(new(PHONE, 2.0))
+    # No wait for a timer: the feed itself delivers.
+    assert len(fired.calls) == 1
+    assert fired.counts == [2]
+    radio.stop()
+
+
+def test_a_stale_timer_delivers_nothing() -> None:
+    """M-3: a timer of an older generation, or from before a ``drop``, does
+    nothing; a timer that fires before the due time waits again."""
+    (trigger,) = parse(
+        f'id = "t"\ntype = "event"\nradio_events = ["device_new"]\naddress = "{PHONE}"'
+        "\ndebounce_seconds = 30\n"
+    )
+    fired = Fired()
+    now = [100.0]
+    radio = RadioTriggers([trigger], 0.0, fired, clock=lambda: now[0])
+    radio.feed(new(PHONE, 1.0))
+    generation = radio._pending[trigger.id].generation
+    # The timer fires early (the due time moved): no delivery.
+    radio.flush(trigger, generation, 0)
+    assert fired.calls == []
+    radio.flush(trigger, generation, 0)  # an older generation now
+    assert fired.calls == []
+    current = radio._pending[trigger.id].generation
+    radio.drop()
+    radio.feed(new(PHONE, 2.0))
+    now[0] = 200.0
+    # A timer from before the drop: nothing.
+    radio.flush(trigger, current, 0)
+    assert fired.calls == []
+    radio.flush(trigger, radio._pending[trigger.id].generation, 1)
+    assert fired.counts == [1]
+    radio.stop()
+
+
+class FlakyStream:
+    """A stream whose first ``events`` call fails; the second yields one
+    radio event, then waits for ``stop``."""
+
+    def __init__(self) -> None:
+        self.stop = threading.Event()
+        self.calls = 0
+
+    def events(self) -> Any:
+        self.calls += 1
+        if self.calls == 1:
+            msg = "the feed broke"
+            raise RuntimeError(msg)
+        yield {"event": "radio", "id": None, "data": new(PHONE, 1.0)}
+        self.stop.wait(5)
+
+    def close(self) -> None:
+        self.stop.set()
+
+
+def test_the_radio_feed_starts_again_after_an_error(tmp_path: Path) -> None:
+    """B-3: an error that leaves the stream does not end the triggers."""
+    child, _jobs = child_with(tmp_path, TRIGGERS, "/nonexistent.sock")
+    (trigger,) = child.code_triggers()
+    fired = Fired()
+    child._radio = RadioTriggers([trigger], 0.0, fired)
+    stream = FlakyStream()
+    child._radio_stream = stream  # type: ignore[assignment]
+    child.radio_retry = 0.01
+    watcher = threading.Thread(target=child._watch_radio, daemon=True)
+    watcher.start()
+    try:
+        assert fired.event.wait(5)
+    finally:
+        child.stop()
+        watcher.join(5)
+    assert stream.calls == 2
+    assert not watcher.is_alive()
