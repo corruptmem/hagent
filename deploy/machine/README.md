@@ -415,11 +415,12 @@ or after the app update, and then restart it:
 2. Restart the machine in the UI. Its next start moves it to the new layout.
 3. Run the script again. It removes the two extra files and the empty
    `/opt/hagent` folder.
-4. Save a new version. A revert to a version from before step 1 gives the
-   old units: they find no env file in the new layout. Run steps 1 to 3
+4. Save a new version. A revert to a version from before step 1 keeps the
+   old layout, and the agent shows `image_outdated` again. Run steps 1 to 3
    again after such a revert.
-5. When each machine has the new layout and no agent shows
-   `image_outdated`, delete `opt/` in the machine directory:
+5. When each machine has the new layout, each machine restarted after
+   step 1, and no agent shows `image_outdated`, delete `opt/` in the
+   machine directory. Until its restart, a machine still reads `opt/env`:
    `sudo rm -r /var/lib/hagent-machines/opt`.
 
 Import image 11 before the app update. With an older image, the app

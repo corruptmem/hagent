@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import pytest
 from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.machine import states
@@ -1005,6 +1006,29 @@ async def test_a_machine_of_an_old_image_keeps_the_old_layout_at_its_start(
     await shell.machines.start("a1")
     _assert_new_layout(shell, machine.name)
     assert shell.machines.old_image == {}
+
+
+@pytest.mark.parametrize("fault", ["hang", "connection"])
+async def test_a_failed_image_read_keeps_the_old_layout(
+    shell: Shell, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """Review 2 of TASK-256: root in the machine controls /etc/hagent-image,
+    for example with a named pipe. A read that hangs or fails ends within
+    its time limit, and the machine keeps the old layout and starts."""
+    machine = await shell.machines.provision("a1")
+    _old_layout(shell, machine.name)
+
+    async def read(*_args: object, **_kwargs: object) -> bytes | None:
+        if fault == "hang":
+            await asyncio.sleep(3600)
+        raise aiohttp.ClientConnectionError("closed")
+
+    monkeypatch.setattr("hagent_app.machine.lifecycle.IMAGE_READ_SECONDS", 0.05)
+    monkeypatch.setattr(shell.machines._incus, "read_small_file", read)
+    await shell.machines.start("a1")
+    assert shell.fake.instances[machine.name]["status"] == "Running"
+    _assert_old_layout(shell, machine.name)
+    assert shell.machines.old_image == {"a1": None}
 
 
 async def test_a_restore_of_an_old_image_keeps_the_old_layout(shell: Shell) -> None:

@@ -44,6 +44,8 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal
 
+import aiohttp
+
 from hagent_app.machine.allowlist import (
     AGENT_KEY,
     BIN_DEVICE,
@@ -81,6 +83,10 @@ _LOG = logging.getLogger(__name__)
 # The first image version with the /hagent layout (TASK-256). A machine of an
 # older image keeps the old layout.
 LAYOUT_IMAGE_VERSION = 11
+# The time limit of the read of /etc/hagent-image. Root in the machine controls
+# that path, for example with a named pipe, so the read must not hold the
+# machine lock for the Incus time limit.
+IMAGE_READ_SECONDS = 5.0
 _IMAGE_VERSION = re.compile(r"^IMAGE_VERSION=([0-9]{1,6})\s*$", re.MULTILINE)
 _DEVICE_PATHS = {BIN_DEVICE: "/hagent/bin", RUN_DEVICE: "/hagent/run"}
 # The tries of a restore that Incus refuses with "In use". On the VM, three
@@ -553,8 +559,11 @@ class Machines:
         """``IMAGE_VERSION`` of ``/etc/hagent-image`` of the machine, or
         ``None``."""
         try:
-            data = await self._incus.read_small_file(paths.machine, paths, IMAGE_FILE)
-        except IncusError as err:
+            async with asyncio.timeout(IMAGE_READ_SECONDS):
+                data = await self._incus.read_small_file(
+                    paths.machine, paths, IMAGE_FILE
+                )
+        except (IncusError, aiohttp.ClientError, OSError, TimeoutError) as err:
             _LOG.warning("cannot read the image version of %s: %s", paths.machine, err)
             return None
         found = _IMAGE_VERSION.search((data or b"").decode("utf-8", "replace"))
