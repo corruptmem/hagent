@@ -8,7 +8,7 @@ server, with a real git command. They prove the acceptance criteria:
   uncommitted changes.
 - AC3: an absolute path, a ``..`` part, a ``.git`` path, a symlink out of
   the tree and a hard link are refused. No read goes through a symlink.
-- AC4: a pipeline agent gives ``not_code_agent``. With ``code_agents`` off,
+- AC4: a machine agent gives ``not_code_agent``. With ``code_agents`` off,
   each route gives ``code_agents_off`` and runs no git.
 """
 
@@ -137,11 +137,11 @@ def _count_git(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
 # ---------------------------------------------------------- AC4: the flag
 
 
-async def test_pipeline_agent_is_refused_and_gets_no_repository(
+async def test_a_machine_agent_is_refused_and_gets_no_repository(
     api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await api.flag(True)
-    pipeline = await api.create()
+    pipeline = await api.create(kind="machine")
     calls = _count_git(monkeypatch)
     for route in ROUTES:
         status, data = await api.code(pipeline, route)

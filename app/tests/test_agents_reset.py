@@ -23,7 +23,7 @@ async def _shared_store(api: Api) -> None:
         conn.execute(
             "INSERT INTO knowledge_stores (id, name, description, private, "
             "agent_kind, created_at) "
-            "VALUES (?, 'shared', '', 0, 'pipeline', '2026-01-01')",
+            "VALUES (?, 'shared', '', 0, 'code', '2026-01-01')",
             (SHARED_STORE,),
         )
         conn.commit()
@@ -34,13 +34,9 @@ async def _shared_store(api: Api) -> None:
 async def _changed_agent(api: Api) -> dict[str, Any]:
     await _shared_store(api)
     agent = await api.create(
-        retrieval={"mode": "all", "result_count": 9, "token_limit": 1000},
-        concurrency={"mode": "parallel", "queue_size": 5},
+        budget__daily_usd=2, tools__ha__control={"entities": ["climate.x"]}
     )
-    knowledge = [
-        *agent["definition"]["knowledge"],
-        {"store_id": SHARED_STORE, "access": "read", "inject_main": False},
-    ]
+    knowledge = [{"store_id": SHARED_STORE, "access": "read", "inject_main": False}]
     status, agent = await api.put(agent, knowledge=knowledge)
     assert status == 200, agent
     return agent  # type: ignore[no-any-return]
@@ -66,11 +62,7 @@ async def test_preview_lists_changes_and_saves_nothing(api: Api) -> None:
     )
     assert status == 200, data
     paths = {c["path"] for c in data["changes"]}
-    assert {
-        "retrieval.mode",
-        "retrieval.result_count",
-        "concurrency.mode",
-    } <= paths
+    assert {"budget.daily_usd", "tools.ha.control.entities"} <= paths
     assert "name" not in paths
     assert "knowledge" not in paths
     _, now = await api.call("GET", f"/api/agents/{agent['id']}")
@@ -88,11 +80,9 @@ async def test_reset_keeps_name_store_and_attachments(api: Api) -> None:
     assert data["version"] == agent["version"] + 1
     d = data["definition"]
     assert d["name"] == "Heating"
-    assert d["retrieval"]["mode"] == "off"
-    assert d["concurrency"]["mode"] == "queued"
+    assert d["tools"]["ha"]["control"]["entities"] == []
     assert d["budget"]["daily_usd"] is None
     assert d["knowledge"] == agent["definition"]["knowledge"]
-    assert data["private_store"] == agent["private_store"]
     _, versions = await api.call("GET", f"/api/agents/{agent['id']}/versions")
     assert versions["versions"][0]["change"] == "edit"
     assert api.events[-1].action == "updated"
@@ -110,14 +100,9 @@ async def test_reset_without_keep_drops_name_and_shared_attachments(
     assert status == 200, data
     d = data["definition"]
     assert d["name"] == "New agent"
-    # The private store always stays attached, with the default settings.
-    assert d["knowledge"] == [
-        {
-            "store_id": agent["private_store"]["id"],
-            "access": "read_write",
-            "inject_main": True,
-        }
-    ]
+    # A code agent has no private store (TASK-255.3 removed the pipeline
+    # agents, which had one), so no attachment stays.
+    assert d["knowledge"] == []
 
 
 async def test_undo_reset_through_version_restore(api: Api) -> None:
@@ -156,7 +141,7 @@ async def test_reset_refuses_a_store_of_another_type(api: Api) -> None:
     agent = await _changed_agent(api)
     await api.ctx.db.run(
         lambda c: c.execute(
-            "UPDATE knowledge_stores SET agent_kind = 'code' WHERE id = ?",
+            "UPDATE knowledge_stores SET agent_kind = 'pipeline' WHERE id = ?",
             (SHARED_STORE,),
         )
     )

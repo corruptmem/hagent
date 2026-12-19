@@ -362,7 +362,7 @@ def test_the_definition_refuses_a_wrong_list() -> None:
             _machine(egress)
 
 
-@pytest.mark.parametrize("kind", ["code", "pipeline"])
+@pytest.mark.parametrize("kind", ["code"])
 def test_another_kind_has_no_list(kind: str) -> None:
     """The data of the other kinds does not change: the ``[core]`` table of each
     code agent comes from it."""

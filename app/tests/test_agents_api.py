@@ -11,8 +11,7 @@ from typing import Any
 import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from hagent_app.agents import AgentDefinition, AgentsComponent, store
-from hagent_app.agents.models import DefinitionInvalidError
+from hagent_app.agents import AgentsComponent
 from hagent_app.app import App, AppContext
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
@@ -107,23 +106,6 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
 # ------------------------------------------------------------- create
 
 
-async def test_create_gets_private_store_and_version_1(api: Api) -> None:
-    agent = await api.create()
-    assert agent["version"] == 1
-    assert agent["enabled"] is True
-    store = agent["private_store"]
-    assert store["name"] == "heating_private"
-    assert agent["definition"]["knowledge"] == [
-        {"store_id": store["id"], "access": "read_write", "inject_main": True}
-    ]
-    rows = await api.stores()
-    assert rows[0]["owner_agent_id"] == agent["id"]
-    assert rows[0]["private"] == 1
-    assert rows[0]["description"]
-    assert api.events[-1].action == "created"
-    assert api.events[-1].id == agent["id"]
-
-
 async def test_create_rejects_invalid_definition(api: Api) -> None:
     status, data = await api.call(
         "POST",
@@ -154,11 +136,6 @@ async def test_a_save_refuses_a_model_that_the_app_does_not_know(api: Api) -> No
         }
     ]
     assert TYPO in data["error"]["details"][0]["msg"]
-    agent = await api.create()
-    status, data = await api.put(agent, models__summary=typo)
-    assert status == 422
-    assert data["error"]["details"][0]["type"] == "model_unknown"
-    assert data["error"]["details"][0]["loc"] == ["models", "summary"]
 
 
 async def test_create_rejects_unknown_store(api: Api) -> None:
@@ -205,7 +182,7 @@ async def test_list_schema_and_defaults(api: Api) -> None:
     assert status == 200
     assert [a["name"] for a in data["agents"]] == ["a agent", "B agent"]
     assert "definition" not in data["agents"][0]
-    assert data["agents"][0]["kind"] == "pipeline"
+    assert data["agents"][0]["kind"] == "code"
     assert data["agents"][0]["mode"] == "live"
     status, schema = await api.call("GET", "/api/agents/schema")
     assert status == 200
@@ -264,10 +241,7 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
     """Task-40 AC6: a stored definition without the field loads, and a save
     of the same definition adds no version."""
     agent = await api.create(
-        models={
-            "chat": {"provider": "openai", "model": "gpt-5-mini"},
-            "summary": {"provider": "openrouter", "model": "x/r"},
-        }
+        models={"chat": {"provider": "openai", "model": "gpt-5-mini"}}
     )
     old = _drop_effort(agent["definition"])
     assert "reasoning_effort" not in json.dumps(old)
@@ -282,7 +256,6 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
     status, loaded = await api.call("GET", f"/api/agents/{agent['id']}")
     assert status == 200
     assert loaded["definition"]["models"]["chat"]["reasoning_effort"] is None
-    assert loaded["definition"]["models"]["summary"]["reasoning_effort"] is None
     # An old client sends no field; a new client sends null. Neither is a change.
     for body in (old, loaded["definition"]):
         status, same = await api.call(
@@ -292,10 +265,10 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
         )
         assert status == 200, same
         assert same["version"] == 1
-    status, changed = await api.put(loaded, models__summary__reasoning_effort="high")
+    status, changed = await api.put(loaded, models__chat__reasoning_effort="high")
     assert status == 200
     assert changed["version"] == 2
-    assert changed["definition"]["models"]["summary"]["reasoning_effort"] == "high"
+    assert changed["definition"]["models"]["chat"]["reasoning_effort"] == "high"
 
 
 async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
@@ -362,17 +335,10 @@ async def test_edit_checks_base_version(api: Api) -> None:
 
 async def test_edit_validates(api: Api) -> None:
     agent = await api.create()
-    status, data = await api.put(agent, tools__ha={"level": "read"})
+    status, _ = await api.put(agent, tools__ha={"level": "root"})
     assert status == 422
-    status, data = await api.put(agent, knowledge=[])
-    assert status == 422
-    assert data["error"]["details"][0]["type"] == "private_store_missing"
-    attachment = dict(agent["definition"]["knowledge"][0], access="read")
-    status, data = await api.put(agent, knowledge=[attachment])
-    assert status == 422
-    assert data["error"]["details"][0]["type"] == "private_store_access"
     other = await api.create(name="Other")
-    status, data = await api.put(agent, name="other")
+    status, _ = await api.put(agent, name="other")
     assert status == 409
     assert other["version"] == 1
 
@@ -416,56 +382,7 @@ async def test_diff_and_restore(api: Api) -> None:
     assert status == 409
 
 
-async def test_restore_revalidates_stores(api: Api) -> None:
-    shared = await api.create(name="Shared")
-    shared_store = shared["private_store"]["id"]
-    agent = await api.create()
-    attachments = [*agent["definition"]["knowledge"], {"store_id": shared_store}]
-    _, v2 = await api.put(agent, knowledge=attachments)
-    _, v3 = await api.put(v2, knowledge=agent["definition"]["knowledge"])
-    status, _ = await api.call(
-        "DELETE", f"/api/agents/{shared['id']}", private_store="delete"
-    )
-    assert status == 200
-    status, data = await api.call(
-        "POST", f"/api/agents/{agent['id']}/versions/2/restore"
-    )
-    assert status == 422
-    assert data["error"]["details"][0]["type"] == "store_not_found"
-    assert v3["version"] == 3
-
-
 # ------------------------------------------------- copy, enable, delete
-
-
-async def test_copy_gets_its_own_private_store(api: Api) -> None:
-    shared = await api.create(name="Shared")
-    agent = await api.create()
-    attachments = [
-        *agent["definition"]["knowledge"],
-        {"store_id": shared["private_store"]["id"], "access": "read"},
-    ]
-    _, agent = await api.put(agent, knowledge=attachments)
-    status, copy = await api.call("POST", f"/api/agents/{agent['id']}/copy")
-    assert status == 201
-    assert copy["name"] == "Heating (copy)"
-    assert copy["version"] == 1
-    assert copy["private_store"]["id"] != agent["private_store"]["id"]
-    stores = [k["store_id"] for k in copy["definition"]["knowledge"]]
-    assert stores == [copy["private_store"]["id"], shared["private_store"]["id"]]
-    _, versions = await api.call("GET", f"/api/agents/{copy['id']}/versions")
-    first = versions["versions"][0]
-    assert first["change"] == "copy"
-    assert first["source_agent_id"] == agent["id"]
-    assert first["source_version"] == agent["version"]
-
-    status, named = await api.call(
-        "POST", f"/api/agents/{agent['id']}/copy", {"name": "Hot water"}
-    )
-    assert status == 201
-    assert named["name"] == "Hot water"
-    status, again = await api.call("POST", f"/api/agents/{agent['id']}/copy")
-    assert again["name"] == "Heating (copy) 2"
 
 
 async def test_turn_off_adds_no_version(api: Api) -> None:
@@ -483,44 +400,6 @@ async def test_turn_off_adds_no_version(api: Api) -> None:
     assert status == 400
 
 
-async def test_delete_asks_about_private_store(api: Api) -> None:
-    agent = await api.create()
-    status, data = await api.call("DELETE", f"/api/agents/{agent['id']}")
-    assert status == 400
-    assert data["error"]["code"] == "private_store_choice_required"
-    assert data["error"]["details"] == {"choices": ["keep", "delete"]}
-    status, data = await api.call(
-        "DELETE", f"/api/agents/{agent['id']}", private_store="maybe"
-    )
-    assert status == 400
-    assert (await api.call("GET", f"/api/agents/{agent['id']}"))[0] == 200
-
-
-async def test_delete_and_keep_store(api: Api) -> None:
-    agent = await api.create()
-    status, data = await api.call(
-        "DELETE", f"/api/agents/{agent['id']}", private_store="keep"
-    )
-    assert status == 200
-    assert data == {"deleted": True, "private_store": "keep"}
-    assert (await api.call("GET", f"/api/agents/{agent['id']}"))[0] == 404
-    [store] = await api.stores()
-    assert store["id"] == agent["private_store"]["id"]
-    assert store["private"] == 0
-    assert store["owner_agent_id"] is None
-    assert api.events[-1].action == "deleted"
-    # The name is free again, and the new agent gets a new store name.
-    again = await api.create()
-    assert again["private_store"]["name"] == "heating_private_2"
-    # History can still read the versions of the deleted agent.
-    old = await api.ctx.db.run(
-        lambda c: c.execute(
-            "SELECT count(*) FROM agent_versions WHERE agent_id = ?", (agent["id"],)
-        ).fetchone()[0]
-    )
-    assert old == 1
-
-
 async def test_delete_and_delete_store(api: Api) -> None:
     agent = await api.create()
     status, _ = await api.call(
@@ -528,28 +407,6 @@ async def test_delete_and_delete_store(api: Api) -> None:
     )
     assert status == 200
     assert await api.stores() == []
-
-
-async def test_delete_store_that_others_attach(api: Api) -> None:
-    owner = await api.create(name="Owner")
-    user = await api.create(name="User")
-    attachments = [
-        *user["definition"]["knowledge"],
-        {"store_id": owner["private_store"]["id"]},
-    ]
-    status, _ = await api.put(user, knowledge=attachments)
-    assert status == 200
-    status, data = await api.call(
-        "DELETE", f"/api/agents/{owner['id']}", private_store="delete"
-    )
-    assert status == 409
-    assert data["error"]["code"] == "private_store_in_use"
-    assert data["error"]["details"] == {"agent_ids": [user["id"]]}
-    assert (await api.call("GET", f"/api/agents/{owner['id']}"))[0] == 200
-    status, _ = await api.call(
-        "DELETE", f"/api/agents/{owner['id']}", private_store="keep"
-    )
-    assert status == 200
 
 
 # --------------------------------------------------------- WebSocket
@@ -616,14 +473,6 @@ async def test_api_returns_503_before_start() -> None:
 # ----------------------------------------------------- cache lifetime
 
 
-def _lifetime_issue(data: dict[str, Any]) -> dict[str, Any]:
-    assert data["error"]["code"] == "definition_invalid"
-    [issue] = data["error"]["details"]
-    assert issue["loc"] == ["models", "cache_lifetime"]
-    assert issue["type"] == "cache_lifetime_unsupported"
-    return issue  # type: ignore[no-any-return]
-
-
 async def test_cache_lifetime_table_route(api: Api) -> None:
     status, data = await api.call("GET", "/api/agents/cache-lifetimes")
     assert status == 200
@@ -644,69 +493,6 @@ async def test_cache_lifetime_table_route(api: Api) -> None:
     ]
 
 
-async def test_supported_cache_lifetime_saves(api: Api) -> None:
-    agent = await api.create(models__cache_lifetime="24h")
-    assert agent["definition"]["models"]["cache_lifetime"] == "24h"
-    status, data = await api.put(agent, models__cache_lifetime=None)
-    assert status == 200, data
-    assert data["definition"]["models"]["cache_lifetime"] is None
-
-
-async def test_unsupported_cache_lifetime_is_refused_at_create(api: Api) -> None:
-    status, data = await api.call(
-        "POST",
-        "/api/agents",
-        {"definition": definition(models__cache_lifetime="12h")},
-    )
-    assert status == 422
-    issue = _lifetime_issue(data)
-    assert (
-        "openai:gpt-5-mini does not support the cache lifetime 12 hours"
-        in (issue["msg"])
-    )
-    # A value outside the vocabulary fails the definition schema.
-    status, data = await api.call(
-        "POST",
-        "/api/agents",
-        {"definition": definition(models__cache_lifetime="2h")},
-    )
-    assert status == 422
-    assert data["error"]["code"] == "definition_invalid"
-
-
-async def test_model_change_that_drops_the_lifetime_is_refused(api: Api) -> None:
-    agent = await api.create(models__cache_lifetime="24h")
-    status, data = await api.put(
-        agent, models__chat={"provider": "openai", "model": "gpt-6-luna"}
-    )
-    assert status == 422
-    assert "Choose one of: 30 minutes, 12 hours" in _lifetime_issue(data)["msg"]
-    status, data = await api.put(
-        agent,
-        models__chat={"provider": "openai", "model": "gpt-6-luna"},
-        models__cache_lifetime="12h",
-    )
-    assert status == 200, data
-    assert data["version"] == 2
-
-
-async def test_restore_rechecks_the_cache_lifetime(api: Api) -> None:
-    agent = await api.create(models__cache_lifetime="24h")
-    status, v2 = await api.put(agent, models__cache_lifetime=None)
-    assert status == 200
-    # A table change removes the 24h choice of the model.
-    CACHE_TABLE.set_overrides(
-        {"openai:gpt-5-mini": {"form": "openai_retention", "lifetimes": {}}}
-    )
-    status, data = await api.call(
-        "POST",
-        f"/api/agents/{agent['id']}/versions/1/restore",
-        {"base_version": v2["version"]},
-    )
-    assert status == 422
-    assert "has no cache lifetime choice" in _lifetime_issue(data)["msg"]
-
-
 # ------------------------------------------------- the egress (TASK-210.39)
 
 
@@ -724,28 +510,10 @@ async def test_the_egress_hosts_of_a_machine_agent(api: Api) -> None:
 
 
 async def test_another_kind_has_no_egress_hosts(api: Api) -> None:
-    for kind in ("code", "pipeline"):
+    for kind in ("code",):
         agent = await api.create(kind=kind, name=f"A {kind} agent")
         status, error = await api.put(agent, machine={"egress": ["example.com:443"]})
         assert (status, error["error"]["code"]) == (422, "definition_invalid")
-
-
-async def test_no_agent_makes_a_machine_as_its_sub_agent(api: Api) -> None:
-    """The sub-agent tools write definitions too, with no person."""
-    parent = await api.create(
-        kind="pipeline", guardrails__sub_agent_depth=1, budget__daily_usd=1
-    )
-    child = AgentDefinition.from_json(
-        json.dumps(
-            definition(
-                name="Child", kind="machine", machine__egress=["example.com:443"]
-            )
-        )
-    )
-    with pytest.raises(DefinitionInvalidError, match="a sub-agent cannot be"):
-        await api.ctx.db.run(
-            lambda c: store.create_agent(c, child, parent_agent_id=parent["id"])
-        )
 
 
 OLD_HA = {

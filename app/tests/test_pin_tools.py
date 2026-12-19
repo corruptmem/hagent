@@ -149,15 +149,6 @@ async def test_an_agent_cannot_touch_pins_of_another_agent(tmp_path: Path) -> No
         assert after == before
 
 
-async def test_only_code_agents_have_the_tools(tmp_path: Path) -> None:
-    async with _harness(tmp_path) as h:
-        agent = await h.agent()
-        result = await h.call(agent, "self.pin", {"text": "Q?", "title": "Q"})
-        assert not result.ok
-        assert result.error_code == "tool_off"
-        assert await _rows(h, "code_chat_posts") == []
-
-
 async def test_the_limit_of_open_pins(tmp_path: Path) -> None:
     async with _harness(tmp_path) as h:
         agent = await h.agent(kind="code")

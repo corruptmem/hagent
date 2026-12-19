@@ -172,26 +172,17 @@ async def _files(git: Git) -> set[str]:
 # ------------------------------------------------------------- the flag
 
 
-async def test_flag_on_pipeline_agents_still_get_no_repository(api: Api) -> None:
+async def test_flag_on_machine_agents_still_get_no_repository(api: Api) -> None:
     await api.flag(True)
-    agent = await api.create()
+    agent = await api.create(kind="machine")
     await api.put(agent, instructions="Other text.")
     assert not api.root.exists()
-
-
-async def test_operator_instructions_are_only_for_code_agents(api: Api) -> None:
-    status, data = await api.call(
-        "POST",
-        "/api/agents",
-        {"definition": definition(operator_instructions="Never open the door.")},
-    )
-    assert status == 422, data
 
 
 async def test_kind_cannot_change(api: Api) -> None:
     await api.flag(True)
     agent = await api.create(kind="code")
-    new = dict(agent["definition"], kind="pipeline")
+    new = dict(agent["definition"], kind="machine")
     status, data = await api.call(
         "PUT", f"/api/agents/{agent['id']}", {"definition": new}
     )

@@ -252,9 +252,10 @@ async def test_with_the_flag_off_nothing_merges_and_no_turn_starts(env: Env) -> 
     assert (await env.pending(agent)).empty()
 
 
-async def test_a_pipeline_snapshot_gets_no_blocked_field(env: Env) -> None:
-    """AC1: the link snapshot of a pipeline agent does not change."""
-    agent = await env.agent(kind="pipeline")
+async def test_a_machine_snapshot_gets_no_blocked_field(env: Env) -> None:
+    """AC1: the link snapshot of a machine agent (a pipeline agent before
+    TASK-255.3) has no blocked field."""
+    agent = await env.agent(kind="machine")
     snapshot = agent_snapshot(
         agent, status="idle", running=0, cost_today_usd=None, last_result=None
     )
@@ -1284,7 +1285,7 @@ async def test_the_wake_routes(env: Env) -> None:
     from hagent_app.http import HttpServer  # noqa: PLC0415
 
     agent = await env.agent()
-    pipeline = await env.agent(kind="pipeline", name="Pipeline")
+    pipeline = await env.agent(kind="machine", name="Pipeline")
     await _fail_attempts(env, agent, "limit:wall:event", 3)
     await env.fail(agent, "exception:E:agent/a.py:f")
     ready: dict[str, Any] = {"db": None}
@@ -2901,7 +2902,7 @@ async def test_the_new_conversation_route(env: Env) -> None:
     from hagent_app.http import HttpServer  # noqa: PLC0415
 
     agent = await env.agent()
-    pipeline = await env.agent(kind="pipeline", name="Pipeline")
+    pipeline = await env.agent(kind="machine", name="Pipeline")
     env.starter.gate = asyncio.Event()
     await env.waker.trigger(agent.id, {"id": "r1"})
     await env.waker.tick()

@@ -32,7 +32,9 @@ def test_defaults_match_the_design() -> None:
     assert d.assist.enabled is False
     # None: the default agent budget of the settings (task-20).
     assert d.budget.daily_usd is None
-    assert d.budget.max_tool_calls == 10_000
+    # No harness takes the turn limits since TASK-255.3 removed the pipeline
+    # harness, so the definition drops them.
+    assert d.budget.max_tool_calls is None
     assert d.concurrency.mode == "queued"
     assert d.concurrency.queue_size == 10
     assert d.on_failure.mode == "last_result"
@@ -77,10 +79,6 @@ def test_default_data_round_trips() -> None:
 
 
 VALID: list[tuple[str, dict[str, Any]]] = [
-    (
-        "summary model",
-        definition(models__summary={"provider": "openrouter", "model": "x/y"}),
-    ),
     (
         "allowlist",
         definition(
@@ -444,7 +442,7 @@ def test_the_trajectory_judge_switch_is_for_code_agents_only() -> None:
     )
     assert not off.trajectory_judge.enabled
     assert AgentDefinition.from_json(off.to_json()) == off
-    for kind in ("pipeline", "machine"):
+    for kind in ("machine",):
         other = AgentDefinition.model_validate(definition(kind=kind))
         assert "trajectory_judge" not in other.to_data()
         with pytest.raises(ValidationError, match=r"trajectory_judge\.enabled"):

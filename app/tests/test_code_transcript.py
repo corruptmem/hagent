@@ -889,7 +889,7 @@ async def test_secrets_never_show(api: Api) -> None:
 async def test_the_routes_refuse_other_agents_and_the_flag_off(api: Api) -> None:
     agent = await api.rig.agent()
     turn_id = await api.turn(agent)
-    pipeline = await api.rig.h.agent(name="Pipeline")
+    pipeline = await api.rig.h.agent(name="Machine", kind="machine")
     other = await api.rig.agent(name="Other")
     data = await api.get(_path(pipeline), 409)
     assert data["error"]["code"] == "not_code_agent"
@@ -1096,8 +1096,8 @@ async def test_the_plan_route_works_with_the_goal_off(api: Api) -> None:
     assert (data["enabled"], data["steps"]) == (False, [])
 
 
-async def test_the_plan_route_refuses_a_pipeline_agent(api: Api) -> None:
-    pipeline = await api.rig.h.agent(name="Pipeline")
+async def test_the_plan_route_refuses_a_machine_agent(api: Api) -> None:
+    pipeline = await api.rig.h.agent(name="Machine", kind="machine")
     data = await api.get(_path(pipeline, "/plan"), 409)
     assert data["error"]["code"] == "not_code_agent"
     await api.get(f"/api/agents/{'0' * 32}/conversation/plan", 404)
