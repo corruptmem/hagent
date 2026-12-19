@@ -4717,8 +4717,11 @@ returns lines of the journal, the oldest first:
 WebSocket with a login shell as root in the running machine (TASK-258,
 design-machine section 18.17). The default size is 80 columns and 24 rows.
 
-- The request must have an `Origin` header. Without it, the answer is 403
-  `origin_required`. A bad size gives 400 `invalid_query`.
+- The request must have an `Origin` header with the host of the request.
+  Without it, the answer is 403 `origin_required`. Another origin gives 403
+  `foreign_origin`. A bad size gives 400 `invalid_query`.
+- The panel sends input in parts of at most 32 KiB. The app refuses a message
+  over 64 KiB and closes the WebSocket.
 - A binary message of the browser is input of the terminal. A text message of
   the browser is `{"type": "resize", "cols": 120, "rows": 40}`. The app ignores
   each other text.

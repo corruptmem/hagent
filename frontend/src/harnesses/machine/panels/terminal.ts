@@ -1,6 +1,9 @@
 /** The parts of the terminal panel (TASK-258) that are not React. */
 import { wsUrl } from "../../../base";
 
+/** The largest part of the input in one message. The app takes 64 KiB. */
+export const INPUT_PART = 32 * 1024;
+
 /** The texts of the error codes of the app. */
 const ERRORS: Partial<Record<string, string>> = {
   machine_not_running: "The machine is off. Start it to open a terminal.",

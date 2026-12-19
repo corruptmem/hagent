@@ -15,7 +15,7 @@ import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
-import { errorText, KEYS, terminalUrl } from "./terminal";
+import { errorText, INPUT_PART, KEYS, terminalUrl } from "./terminal";
 import type { PanelProps } from "./registry";
 
 type Status =
@@ -67,8 +67,11 @@ export default function TerminalPanel({ agentId }: PanelProps) {
       setStatus(next);
     };
 
+    // The app takes messages of at most 64 KiB: a long paste goes in parts.
     const sendBytes = (bytes: Uint8Array<ArrayBuffer>) => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(bytes);
+      if (socket.readyState !== WebSocket.OPEN) return;
+      for (let at = 0; at < bytes.length; at += INPUT_PART)
+        socket.send(bytes.subarray(at, at + INPUT_PART));
     };
     send.current = (data) => {
       sendBytes(encoder.encode(data));
@@ -76,6 +79,10 @@ export default function TerminalPanel({ agentId }: PanelProps) {
     };
 
     socket.onopen = () => {
+      // The box can get its size after the URL took the first size.
+      socket.send(
+        JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }),
+      );
       setStatus({ kind: "open" });
       term.focus();
     };

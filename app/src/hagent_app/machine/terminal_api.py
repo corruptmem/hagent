@@ -15,8 +15,9 @@ directions:
 
 Only the management API has this route: the channel of the agent has none.
 The WebSocket must come from a page of the UI: the route refuses a request
-without an ``Origin`` header (cross-site WebSocket hijacking). The Origin
-guard checks that the header names the host of the request. The audit log
+without an ``Origin`` header, or with an ``Origin`` that is not the host
+of the request (cross-site WebSocket hijacking). The route checks this
+itself, also where the Origin guard skips a request. The audit log
 records each terminal. No log of the app keeps a byte of the terminal.
 """
 
@@ -30,6 +31,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from aiohttp import ClientError, WSMsgType, web
 
@@ -127,8 +129,18 @@ class TerminalApi:
     async def _terminal(self, request: web.Request) -> web.StreamResponse:
         # A browser always sends Origin with a WebSocket. A page of another
         # site sends its own origin, and the Origin guard refuses it.
-        if request.headers.get("Origin") is None:
+        origin = request.headers.get("Origin")
+        if origin is None:
             raise ApiError(403, "origin_required", "a terminal needs an Origin header")
+        # The guard skips some requests (the Supervisor of an app install).
+        # The terminal gives root, so it checks the origin itself too.
+        parts = urlsplit(origin)
+        if parts.scheme not in {"http", "https"} or (
+            parts.netloc.lower() != request.headers.get("Host", "").lower()
+        ):
+            raise ApiError(
+                403, "foreign_origin", "the request comes from another origin"
+            )
         columns = _size(request, "cols", DEFAULT_COLUMNS, TERMINAL_COLUMNS)
         rows = _size(request, "rows", DEFAULT_ROWS, TERMINAL_ROWS)
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_INPUT)

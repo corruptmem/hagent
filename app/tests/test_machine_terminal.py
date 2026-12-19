@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from hagent_app.tools.audit import AuditCall
 
 AGENT = "a1"
-ORIGIN = {"Origin": "http://hagent.test"}
+ORIGIN: dict[str, str] = {}  # set by the fixture: the address of the server
 HANGUP = json.dumps({"command": "signal", "signal": 1})
 KILL = json.dumps({"command": "signal", "signal": 9})
 
@@ -129,6 +129,7 @@ async def env() -> AsyncIterator[Env]:
         http = HttpServer(host="127.0.0.1", port=0)
         http.add_routes(terminals.routes())
         await http.start(cast("AppContext", None))
+        ORIGIN["Origin"] = f"http://127.0.0.1:{http.port}"
         try:
             async with ClientSession(f"http://127.0.0.1:{http.port}") as api:
                 yield Env(fake, incus, machines, reader, audit, terminals, api)
@@ -280,6 +281,17 @@ async def test_a_request_without_origin_is_refused(env: Env) -> None:
 
 
 @pytest.mark.parametrize(
+    "origin", ["http://evil.test", "null", "http://127.0.0.1:1", "file://x"]
+)
+async def test_a_foreign_origin_is_refused(env: Env, origin: str) -> None:
+    with pytest.raises(aiohttp.WSServerHandshakeError) as err:
+        async with env.open(headers={"Origin": origin}):
+            pass
+    assert err.value.status == 403
+    assert env.fake.execs == []
+
+
+@pytest.mark.parametrize(
     "query", [{"cols": "0"}, {"rows": "9999"}, {"cols": "8a"}, {"rows": "-3"}]
 )
 async def test_a_bad_size_is_refused(env: Env, query: dict[str, str]) -> None:
@@ -361,6 +373,7 @@ async def test_a_terminal_without_the_harness_is_refused() -> None:
     http = HttpServer(host="127.0.0.1", port=0)
     http.add_routes(TerminalApi(lambda: None).routes())
     await http.start(cast("AppContext", None))
+    ORIGIN["Origin"] = f"http://127.0.0.1:{http.port}"
     try:
         async with (
             ClientSession(f"http://127.0.0.1:{http.port}") as api,
@@ -410,6 +423,7 @@ async def test_a_stop_of_the_app_ends_an_open_terminal() -> None:
         http = HttpServer(host="127.0.0.1", port=0)
         http.add_routes(terminals.routes())
         await http.start(cast("AppContext", None))
+        ORIGIN["Origin"] = f"http://127.0.0.1:{http.port}"
         try:
             async with (
                 ClientSession(f"http://127.0.0.1:{http.port}") as api,

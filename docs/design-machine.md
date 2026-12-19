@@ -5908,14 +5908,16 @@ device that makes a program act as if a person types at a real terminal.
   the management API. The channel of the agent has no such route, and a test
   checks that no other module of the harness opens a terminal.
 - **Origin.** A browser always sends an `Origin` header with a WebSocket. The
-  route refuses a request without it, and the Origin guard refuses an origin
-  that is not the host of the request. So a page of another site cannot open
+  route refuses a request without it, and an origin that is not the host of
+  the request. The route makes this check itself, because the Origin guard
+  skips some requests. So a page of another site cannot open
   a shell (cross-site WebSocket hijacking).
 - **The end of a shell.** When the panel closes, the app sends `SIGHUP` to
   the shell. After 2 seconds it sends `SIGKILL`. So no shell stays after its
   panel. When the shell ends, the panel tells so and offers a new shell.
 - **Limits.** 2 open terminals for each agent and 8 for all agents. An input
-  message has at most 64 KiB. The machine must run: the route does not start
+  message has at most 64 KiB, so the panel sends a long paste in parts of
+  32 KiB. The machine must run: the route does not start
   a machine that is off.
 - **Records.** The audit log records each terminal (tool `terminal`) with its
   start, its end and its status. No log of the app keeps a byte of the

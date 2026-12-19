@@ -51,6 +51,10 @@ function open(): Socket {
     s.readyState = 1;
     s.onopen?.();
   });
+  // The first message is the size of the window.
+  expect(s.sent.shift()).toBe(
+    JSON.stringify({ type: "resize", cols: 80, rows: 24 }),
+  );
   return s;
 }
 
@@ -90,6 +94,17 @@ describe("the terminal panel", () => {
     expect(term.written).toEqual(["root@m:~# "]);
     term.type("ls\r");
     expect(s.sent.map(decode)).toEqual(["ls\r"]);
+  });
+
+  it("sends a long paste in parts", () => {
+    render(<TerminalPanel agentId="a1" />);
+    const s = open();
+    terminal().type("x".repeat(70 * 1024));
+    expect(s.sent.map((d) => (d as Uint8Array).length)).toEqual([
+      32 * 1024,
+      32 * 1024,
+      6 * 1024,
+    ]);
   });
 
   it("sends a new size of the window", () => {
