@@ -94,7 +94,7 @@ def test_default_paths_are_inside_a_mount() -> None:
         config.incus_socket,
         config.pool_dir,
         config.snapshots_dir("hagent-x"),
-        str(config.opt_dir),
+        str(config.bin_dir),
         str(config.channel_dir("hagent-x")),
     ):
         assert _mount_of(path, volumes) is not None, path

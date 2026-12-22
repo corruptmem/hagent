@@ -133,6 +133,10 @@ class FakeIncus:
     # the data (TASK-210.30). ``running_writes`` counts writes to a machine
     # that runs.
     files: dict[str, dict[str, tuple[str, str, bytes]]] = field(default_factory=dict)
+    # The properties of the image "fp" (TASK-256: the image version).
+    image_properties: dict[str, str] = field(
+        default_factory=lambda: {"hagent.image_version": "11"}
+    )
     running_writes: int = 0
 
     async def lifecycle(self, name: str, action: str, *, asked: bool = False) -> None:
@@ -307,6 +311,22 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         if request.match_info["name"] not in fake.aliases:
             return _error(404, "Image alias not found")
         return _sync({"name": request.match_info["name"], "target": "fp"})
+
+    async def image(request: web.Request) -> web.Response:
+        if request.match_info["fingerprint"] != "fp":
+            return _error(404, "Image not found")
+        return _sync({"fingerprint": "fp", "properties": dict(fake.image_properties)})
+
+    async def read_file(request: web.Request) -> web.Response:
+        if find(request) is None:
+            return _error(404, "Instance not found")
+        found = fake.files.get(request.match_info["name"], {}).get(
+            request.query["path"]
+        )
+        if found is None:
+            return _error(404, "Not found")
+        kind, _mode, data = found
+        return web.Response(body=data, headers={"X-Incus-type": kind})
 
     async def list_instances(_: web.Request) -> web.Response:
         if fake.list_error:
@@ -633,6 +653,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
 
     app = web.Application(middlewares=[record])
     app.router.add_post("/1.0/instances/{name}/files", write_file)
+    app.router.add_get("/1.0/instances/{name}/files", read_file)
+    app.router.add_get("/1.0/images/{fingerprint}", image)
     app.router.add_get("/1.0/events", events)
     app.router.add_get("/1.0/metrics", metrics)
     app.router.add_post("/1.0/instances/{name}/exec", execute)

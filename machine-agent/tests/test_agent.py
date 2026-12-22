@@ -9,6 +9,7 @@ import os
 import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -2396,6 +2397,25 @@ async def test_each_run_reads_the_brief_and_the_skills(settings: Settings) -> No
     instructions = model.info[0].instructions or ""
     assert "warm" not in instructions
     assert "Be brief." not in instructions
+
+
+async def test_a_move_of_the_metadata_folder_keeps_the_chat(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """TASK-256 moved the metadata from /hagent to /hagent/run. The history
+    names the workspace of the old folder; the next turn must still run."""
+    _metadata(settings.metadata, trusted=True)
+    fake = FakeChannel()
+    first = fake.put("message", {"text": "Hi."})
+    await _do(settings, fake, lambda *_: "Hello.", first)
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    _metadata(moved, trusted=True)
+    second = fake.put("message", {"text": "Still there?"})
+    model = await _do(
+        replace(settings, metadata=moved), fake, lambda *_: "Yes.", second
+    )
+    assert "Keep the house warm." in (model.info[0].instructions or "")
 
 
 @pytest.mark.parametrize("broken", [False, True])

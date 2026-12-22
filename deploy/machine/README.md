@@ -14,7 +14,7 @@ the design. An HA app install cannot run machines.
 | Pool | The Incus storage pool of the machines. It is btrfs on a second virtual disk (decision D3). |
 | Admin socket | The UNIX socket of the Incus API, `/var/lib/incus/unix.socket`. Access to it is root on the host. |
 | Outer shell | The part of the app that makes, starts, stops and removes machines. |
-| Machine directory | `/var/lib/hagent-machines` on the host: `opt/` (the source of `/opt/hagent` in each machine), `channels/<machine>/` (the channel socket of each machine) and `meta/<machine>/` (the source of `/hagent` in each machine). |
+| Machine directory | `/var/lib/hagent-machines` on the host: `bin/` (the source of `/hagent/bin` in each machine), `channels/<machine>/` (the channel socket of each machine, at `/hagent/ipc`) and `meta/<machine>/` (the source of `/hagent/run` in each machine). |
 | qgroup | A btrfs quota group. The disk limit of a machine is a qgroup limit. |
 
 ## What the app checks at start
@@ -34,7 +34,9 @@ the reason code, and code and pipeline agents work as before.
 | The machine directory exists and the app can write to it. | `client_missing` |
 
 A pool in a file on the root disk gives the log warning
-`pool_on_root_disk`. The harness stays available.
+`pool_on_root_disk`. An image with no `hagent.image_version` of 11 or later
+gives the log warning `image_outdated`. The harness stays available in both
+cases.
 
 ## The memory of the host
 
@@ -137,9 +139,18 @@ root and the machine may reach a channel socket: a host user who reaches
 a socket counts as the agent of that machine.
 
 The app also makes `meta/` in it with mode 0711, and one directory for
-each machine. It holds the brief, the skills and the permissions of the
-agent as files. The machine sees it read-only at `/hagent`. The app writes
-no secret into the files.
+each machine. It holds the env file and the brief, the skills and the
+permissions of the agent as files. The machine sees it read-only at
+`/hagent/run`. The app writes no secret into the files.
+
+The app writes `bin/` at each start. Each machine sees it read-only at
+`/hagent/bin`. Until TASK-257, it holds only a README. A program there has
+mode 0755, each other file 0644.
+
+An app before TASK-256 wrote `opt/`. The machines of the old layout read
+their env file from it until their next start. The app still writes
+`opt/env` for a machine of an image before version 11. When no machine has
+the old layout, delete it (section 9).
 
 Warning: never put a secret in a brief. A host user who knows the ID of an
 agent can read the brief of that agent. The mode 0711 of `meta/` stops only
@@ -370,7 +381,8 @@ image build to one folder on the host.
 1. Back up the app database. A migration of the app update has no way back.
 2. Save a version of each machine in the UI. The script refuses a machine
    with no saved version.
-3. Update the app.
+3. Update the app. Image version 11 and later also work with an app from
+   before TASK-256, so the script can also run before the app update.
 4. Check each machine with no change:
 
    ```sh
@@ -387,6 +399,34 @@ image build to one folder on the host.
 7. Save a new version of the machine. A revert to an older version brings the
    old agent back. Run the script again after such a revert.
 
+**The /hagent layout (TASK-256).** A machine that an app before TASK-256
+made has the old layout: `/opt/hagent` with the env file, the channel at
+`/run/hagent` and the metadata at `/hagent`. The app moves the machine to
+the three mounts below `/hagent` at its next start, and after a revert. It
+does not restart a machine for the move. The images before version 11 load
+only `/opt/hagent/env`. So the app moves a machine only when its
+`/etc/hagent-image` shows version 11 or later. Until then, the agent shows
+the problem `image_outdated`. Update the machine with this script before
+or after the app update, and then restart it:
+
+1. Run the script on the machine (steps 4 and 5). The new files load
+   `/hagent/run/env`. Two extra files load `/opt/hagent/env` while the
+   machine has the old layout (see the table).
+2. Restart the machine in the UI. Its next start moves it to the new layout.
+3. Run the script again. It removes the two extra files and the empty
+   `/opt/hagent` folder.
+4. Save a new version. A revert to a version from before step 1 keeps the
+   old layout, and the agent shows `image_outdated` again. Run steps 1 to 3
+   again after such a revert.
+5. When each machine has the new layout, each machine restarted after
+   step 1, and no agent shows `image_outdated`, delete `opt/` in the
+   machine directory. Until its restart, a machine still reads `opt/env`:
+   `sudo rm -r /var/lib/hagent-machines/opt`.
+
+Import image 11 before the app update. With an older image, the app
+refuses to create a new machine (error `image_outdated`). The machines that
+exist keep running, and the availability check only logs a warning.
+
 What the script changes in the machine:
 
 | Path | Change |
@@ -394,11 +434,14 @@ What the script changes in the machine:
 | `/usr/local/lib/hagent-agent` | The tree of the new image replaces it. |
 | `/etc/hagent-agent/instructions.md` | The new file replaces it. |
 | `/etc/default/hagent-agent` | The new file, with the values of the machine (for example `HAGENT_AGENT_MODEL`). `HAGENT_AGENT_PORT` goes. |
-| `/etc/systemd/system/hagent-agent.service` | The new file replaces it. |
-| `/root/AGENTS.md` | A link to `/hagent/AGENTS.md`, when the path is free. |
+| `/etc/systemd/system/hagent-agent.service`, `/etc/systemd/system/hagent-runner.service`, `/etc/systemd/system/service.d/10-hagent-env.conf`, `/etc/profile.d/hagent.sh` | The new files replace them. They load `/hagent/run/env`. |
+| `/etc/systemd/system/service.d/05-hagent-env-old-layout.conf`, `/etc/profile.d/hagent-old-layout.sh` | Only while the machine has the old layout: they load `/opt/hagent/env`. A run of the script after the move removes them. |
+| `/root/AGENTS.md` | A link to `/hagent/run/AGENTS.md`, when the path is free or holds the old link to `/hagent/AGENTS.md`. |
+| `/usr/bin/hagent` | The old link to `/opt/hagent/hagent` goes. |
+| `/opt/hagent` | The empty folder goes after the move. |
 | `/etc/hagent-image` | `IMAGE_VERSION` gets the new version, as the last step. |
 
-- The old instructions, settings and unit stay in
+- The old instructions, settings, units and env files stay in
   `/etc/hagent-agent/before-image-<version>/`. The agent can have changed
   them. Move a change that you want to keep into the brief of the agent.
 - The new agent starts with an empty chat history. The old history files stay

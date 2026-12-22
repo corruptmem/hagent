@@ -484,7 +484,8 @@ kind:
   refusal, the run, the stop and the resume of code agents.
 - `hagent_app/machine/`: the machine harness (TASK-210.3): the Incus
   client and its allowlist, the machine lifecycle, the channel server, the
-  `/opt/hagent` files, the availability check and `MachineComponent`.
+  `/hagent/bin` and `/hagent/run` files, the availability check and
+  `MachineComponent`.
 - `hagent_app/pipeline/`: the pipeline harness. `pipeline/harness.py` runs
   the handler stage and then the fallback turn. The subpackages
   `pipeline/turns/` (the agent turn and the history in epochs),

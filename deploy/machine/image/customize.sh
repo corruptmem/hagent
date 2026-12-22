@@ -20,14 +20,14 @@ find . -type f | sort | while read -r file; do
 done
 cd /
 
-# /opt/hagent is a disk device of the outer shell (read-only).
-mkdir -p "$root/opt/hagent"
-ln -sf /opt/hagent/hagent "$root/usr/bin/hagent"
-
-# /hagent is a read-only disk device that the app fills (design-machine
-# section 3.6). It holds AGENTS.md for an agent program that starts in /root.
-mkdir -p "$root/hagent"
-ln -sf /hagent/AGENTS.md "$root/root/AGENTS.md"
+# /hagent is a plain folder that root owns (design-machine section 3.2,
+# TASK-256). The outer shell mounts three read-only folders in it: ipc/ (the
+# channel socket), bin/ (the tools of the app) and run/ (the env file and the
+# metadata of section 3.6). run/ holds AGENTS.md for an agent program that
+# starts in /root.
+install -d -m 0755 -o root -g root "$root/hagent" "$root/hagent/ipc" \
+    "$root/hagent/bin" "$root/hagent/run"
+ln -sf /hagent/run/AGENTS.md "$root/root/AGENTS.md"
 
 # The default agent: its source, the library hagent_machine, its venv and
 # its starter instructions.

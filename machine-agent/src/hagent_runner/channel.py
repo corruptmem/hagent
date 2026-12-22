@@ -15,7 +15,10 @@ from typing import Any, Protocol
 from urllib.parse import urlencode
 
 SOCKET_ENV = "HAGENT_SOCKET"
-DEFAULT_SOCKET = "/run/hagent/hagent.sock"
+DEFAULT_SOCKET = "/hagent/ipc/hagent.sock"
+# The socket of the layout before TASK-256. A machine of an older image uses
+# it until its next start. Remove it when no machine has the old layout.
+OLD_SOCKET = "/run/hagent/hagent.sock"
 TIMEOUT = 75.0
 
 
@@ -45,8 +48,14 @@ class Http(Protocol):
 
 
 def socket_path() -> str:
-    """The path of the channel socket."""
-    return os.environ.get(SOCKET_ENV) or DEFAULT_SOCKET
+    """The path of the channel socket: ``HAGENT_SOCKET``, else
+    ``DEFAULT_SOCKET``, or ``OLD_SOCKET`` in a machine of the old layout."""
+    found = os.environ.get(SOCKET_ENV)
+    if found:
+        return found
+    if not os.path.exists(DEFAULT_SOCKET) and os.path.exists(OLD_SOCKET):  # noqa: PTH110
+        return OLD_SOCKET
+    return DEFAULT_SOCKET
 
 
 class _Connection(http.client.HTTPConnection):

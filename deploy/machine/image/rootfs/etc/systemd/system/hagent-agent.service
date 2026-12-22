@@ -4,7 +4,7 @@ Documentation=file:///etc/hagent-agent/instructions.md
 
 [Service]
 Type=simple
-EnvironmentFile=-/opt/hagent/env
+EnvironmentFile=-/hagent/run/env
 EnvironmentFile=-/etc/default/hagent-agent
 ExecStart=/usr/local/lib/hagent-agent/venv/bin/python -m hagent_agent
 Restart=always

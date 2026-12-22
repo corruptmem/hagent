@@ -13,6 +13,16 @@ settings=$root/etc/default/hagent-agent
 unit=$root/etc/systemd/system/hagent-agent.service
 image=$root/etc/hagent-image
 link=$root/root/AGENTS.md
+# The env file of a machine: /hagent/run/env (TASK-256), or /opt/hagent/env in
+# a machine of the old layout. The old layout stays until the next start of
+# the machine by the app.
+new_env=$root/hagent/run/env
+old_env=$root/opt/hagent/env
+# The files of the image that load the env file, and the files that load the
+# old one too while the machine has the old layout.
+image_files="etc/systemd/system/hagent-agent.service etc/systemd/system/hagent-runner.service etc/systemd/system/service.d/10-hagent-env.conf etc/profile.d/hagent.sh"
+old_dropin=$root/etc/systemd/system/service.d/05-hagent-env-old-layout.conf
+old_profile=$root/etc/profile.d/hagent-old-layout.sh
 
 fail() {
     echo "update-agent: $*" >&2
@@ -72,19 +82,70 @@ phase_version() {
     sed -n 's/^IMAGE_VERSION=//p' "$image"
 }
 
+# True when the machine has the layout of TASK-256.
+new_layout() {
+    [ -e "$new_env" ]
+}
+
+# Load the env file of the machine into this shell.
+load_env() {
+    for file in "$new_env" "$old_env"; do
+        if [ -r "$file" ]; then
+            set -a
+            # shellcheck disable=SC1090
+            . "$file"
+            set +a
+            return 0
+        fi
+    done
+}
+
+# Write the files that load /opt/hagent/env while the machine has the old
+# layout. The image has no such file.
+write_old_layout_files() {
+    mkdir -p "$(dirname "$old_dropin")" "$(dirname "$old_profile")"
+    cat > "$old_dropin.tmp" <<'DROPIN'
+# The env file of the layout before TASK-256 (update-agent.sh). It loads only
+# while the machine has that layout. update-agent.sh removes this file after
+# the move to /hagent/run/env.
+[Service]
+EnvironmentFile=-/opt/hagent/env
+DROPIN
+    mv -f "$old_dropin.tmp" "$old_dropin"
+    cat > "$old_profile.tmp" <<'PROFILE'
+# The env file of the layout before TASK-256 (update-agent.sh). update-agent.sh
+# removes this file after the move to /hagent/run/env.
+if [ ! -r /hagent/run/env ] && [ -r /opt/hagent/env ]; then
+    set -a
+    . /opt/hagent/env
+    set +a
+fi
+PROFILE
+    mv -f "$old_profile.tmp" "$old_profile"
+}
+
 # Checks with no change.
 phase_plan() {
     [ -d "$lib" ] || [ -d "$previous" ] || fail "no default agent in $lib"
-    # The new agent works only with an app that has the inbox.
-    curl -sf --max-time 10 --unix-socket /run/hagent/hagent.sock http://hagent/self |
+    # The new agent works only with an app that has the inbox. The TCP
+    # channel is the same in each layout.
+    curl -sf --max-time 10 --noproxy '*' http://127.0.0.1:3180/self |
         grep -q '"/inbox"' ||
         fail "the app does not list the route /inbox: update the app first"
     echo "These settings stay:"
     old_settings | tr -cd '[:print:]\n' | sed 's/^/  /'
-    if [ -e "$link" ] || [ -L "$link" ]; then
+    if [ "$(readlink "$link" 2>/dev/null)" = /hagent/AGENTS.md ]; then
+        echo "/root/AGENTS.md becomes a link to /hagent/run/AGENTS.md."
+    elif [ -e "$link" ] || [ -L "$link" ]; then
         echo "/root/AGENTS.md exists and stays."
     else
-        echo "/root/AGENTS.md becomes a link to /hagent/AGENTS.md."
+        echo "/root/AGENTS.md becomes a link to /hagent/run/AGENTS.md."
+    fi
+    if new_layout; then
+        echo "The machine has the /hagent layout."
+    else
+        echo "The machine has the old layout (/opt/hagent). It moves to /hagent at"
+        echo "its next start by the app. Until then, the env file stays /opt/hagent/env."
     fi
 }
 
@@ -92,14 +153,21 @@ phase_plan() {
 phase_stage() {
     rm -rf "$root/usr/local/lib/hagent-agent.new"
     mkdir -p "$stage"
+    set --
+    for file in $image_files; do
+        set -- "$@" "./$file"
+    done
     tar -x -C "$stage" ./usr/local/lib/hagent-agent ./etc/hagent-agent/instructions.md \
-        ./etc/default/hagent-agent ./etc/systemd/system/hagent-agent.service
+        ./etc/default/hagent-agent "$@"
 }
 
 # Run the new agent code once, before the old agent stops.
 phase_verify() {
     tree=$stage/usr/local/lib/hagent-agent
     cd /
+    # incus exec starts no login shell: load the env file of the machine, so
+    # the check finds the socket of either layout.
+    load_env
     PYTHONPATH=$tree/src "$tree/venv/bin/python" -B -c '
 import hagent_agent.__main__
 from hagent_machine import Channel
@@ -110,7 +178,8 @@ Channel().facts()
 
 phase_apply() {
     before=$etc/before-image-$1
-    mkdir -p "$before" "$(dirname "$settings")" "$(dirname "$unit")"
+    mkdir -p "$before" "$(dirname "$settings")" "$(dirname "$unit")" \
+        "$root/etc/systemd/system/service.d" "$root/etc/profile.d"
     merged_settings "$stage/etc/default/hagent-agent" > "$stage/settings.new"
     systemctl stop hagent-agent.service
     # After a failure, $previous holds the first agent: keep it.
@@ -126,11 +195,23 @@ phase_apply() {
     put "$new" "$etc/instructions.md"
     keep "$settings" "$stage/settings.new" "$before"
     put "$stage/settings.new" "$settings"
-    new=$stage/etc/systemd/system/hagent-agent.service
-    keep "$unit" "$new" "$before"
-    put "$new" "$unit"
-    if [ ! -e "$link" ] && [ ! -L "$link" ]; then
-        ln -s /hagent/AGENTS.md "$link"
+    for file in $image_files; do
+        keep "$root/$file" "$stage/$file" "$before"
+        put "$stage/$file" "$root/$file"
+    done
+    if new_layout; then
+        phase_tidy
+    else
+        write_old_layout_files
+    fi
+    # Only the links of the image change. A file of the operator stays.
+    if [ "$(readlink "$link" 2>/dev/null)" = /hagent/AGENTS.md ]; then
+        ln -sfn /hagent/run/AGENTS.md "$link"
+    elif [ ! -e "$link" ] && [ ! -L "$link" ]; then
+        ln -s /hagent/run/AGENTS.md "$link"
+    fi
+    if [ "$(readlink "$root/usr/bin/hagent" 2>/dev/null)" = /opt/hagent/hagent ]; then
+        rm -f "$root/usr/bin/hagent"
     fi
     systemctl daemon-reload
     systemctl start hagent-agent.service
@@ -149,6 +230,19 @@ phase_running() {
     echo "hagent-agent.service runs."
 }
 
+# After the move to /hagent: remove the files of the old layout. Nothing
+# happens while the machine has the old layout.
+phase_tidy() {
+    new_layout || return 0
+    if [ -e "$old_dropin" ] || [ -e "$old_profile" ]; then
+        rm -f "$old_dropin" "$old_profile"
+        systemctl daemon-reload
+        echo "Removed the files of the old layout."
+    fi
+    # The empty mount point of /opt/hagent. A folder with files stays.
+    rmdir "$root/opt/hagent" 2>/dev/null || true
+}
+
 phase_finish() {
     sed "s/^IMAGE_VERSION=.*/IMAGE_VERSION=$1/" "$image" > "$stage/image"
     put "$stage/image" "$image"
@@ -159,6 +253,6 @@ phase_finish() {
 phase=$1
 shift
 case $phase in
-    version | plan | stage | verify | apply | running | finish) "phase_$phase" "$@" ;;
+    version | plan | stage | verify | apply | running | tidy | finish) "phase_$phase" "$@" ;;
     *) fail "no phase $phase" ;;
 esac

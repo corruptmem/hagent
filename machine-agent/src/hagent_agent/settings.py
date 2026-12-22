@@ -9,6 +9,18 @@ from typing import Literal, cast, get_args
 
 # How long Anthropic keeps the prompt cache of a chat, or no cache at all.
 CacheLifetime = Literal["5m", "1h", "off"]
+# The metadata directory, and the one of the layout before TASK-256. A
+# machine of an older image uses the old one until its next start. Remove
+# it when no machine has the old layout.
+METADATA = Path("/hagent/run")
+OLD_METADATA = Path("/hagent")
+
+
+def metadata_dir(new: Path = METADATA, old: Path = OLD_METADATA) -> Path:
+    """``new``, or ``old`` when only ``old`` holds the brief."""
+    if not new.is_dir() and (old / "brief.md").exists():
+        return old
+    return new
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,7 +32,9 @@ class Settings:
     - ``instructions``: the file of the starter instructions. The agent
       can change it. Without the file, the packaged text applies.
     - ``state``: the folder of the chat history and of the ended items.
-    - ``metadata``: the directory that the app fills (section 3.6).
+    - ``metadata``: the directory that the app fills (section 3.6):
+      ``/hagent/run``, or ``/hagent`` in a machine of the layout before
+      TASK-256 (``HAGENT_AGENT_METADATA``).
     - ``max_tokens``: the output limit of an Anthropic call
       (``HAGENT_AGENT_MAX_TOKENS``). Without it, Pydantic AI asks for the
       full output limit of the model, and the channel reserves its cost
@@ -37,7 +51,7 @@ class Settings:
     model: str = ""
     instructions: Path = Path("/etc/hagent-agent/instructions.md")
     state: Path = Path("/var/lib/hagent-agent")
-    metadata: Path = Path("/hagent")
+    metadata: Path = METADATA
     openai_base_url: str = "http://127.0.0.1:3180/llm/openai/v1"
     anthropic_base_url: str = "http://127.0.0.1:3180/llm/anthropic"
     max_tokens: int = 4096
@@ -55,7 +69,7 @@ class Settings:
             model=env.get("HAGENT_AGENT_MODEL", "").strip(),
             instructions=Path(env.get("HAGENT_AGENT_INSTRUCTIONS", base.instructions)),
             state=Path(env.get("HAGENT_AGENT_STATE", base.state)),
-            metadata=Path(env.get("HAGENT_AGENT_METADATA", base.metadata)),
+            metadata=Path(env.get("HAGENT_AGENT_METADATA") or metadata_dir()),
             openai_base_url=env.get("OPENAI_BASE_URL", base.openai_base_url),
             anthropic_base_url=env.get("ANTHROPIC_BASE_URL", base.anthropic_base_url),
             max_tokens=int(env.get("HAGENT_AGENT_MAX_TOKENS", base.max_tokens)),

@@ -1,27 +1,34 @@
-"""The ``/opt/hagent`` folder of each machine (design-machine section 3).
+"""The files of the app below ``/hagent`` of each machine (design-machine
+sections 3.2 and 3.3, TASK-256).
 
-The app writes the files into the host source folder with an atomic
-rename. Each machine mounts the folder read-only, so an update reaches
-each machine without a restart (spike section 3).
+- ``/hagent/bin/``: the tools of the app. All machines share one host
+  folder. The app writes it at each start as one set with the ``.data``
+  symlink swap of ``metadata.write_set``, so a machine never sees half of
+  an update. Until TASK-257 it holds only a README.
+- ``/hagent/run/env``: the variables of section 3.3. They hold no secret.
+  The app writes the file into the host folder of ``/hagent/run`` of each
+  machine with an atomic rename, before each create, start and restore.
 
-- ``env``: the variables of section 3.3. They hold no secret.
-- ``hagent``: a minimal program. It reads ``GET /self`` on the channel
-  socket. The default image adds Python (TASK-210.8). TASK-210.8 and later
-  tasks extend the program.
+Each machine mounts both folders read-only, so an update reaches each
+machine without a restart.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
+import secrets
+from collections.abc import Mapping
 from pathlib import Path
 
 from hagent_app import __version__
+from hagent_app.machine.metadata import write_set
 
 # Section 3.3. The key and token values are dummy values: the channel
 # ignores them, and the identity comes from the socket.
 ENV: tuple[tuple[str, str], ...] = (
     ("HAGENT_URL", "http://127.0.0.1:3180"),
-    ("HAGENT_SOCKET", "/run/hagent/hagent.sock"),
+    ("HAGENT_SOCKET", "/hagent/ipc/hagent.sock"),
     ("OPENAI_BASE_URL", "http://127.0.0.1:3180/llm/openai/v1"),
     ("OPENAI_API_KEY", "hagent"),
     ("ANTHROPIC_BASE_URL", "http://127.0.0.1:3180/llm/anthropic"),
@@ -42,56 +49,72 @@ ENV: tuple[tuple[str, str], ...] = (
     ("OTEL_METRICS_EXPORTER", "none"),
     ("OTEL_LOGS_EXPORTER", "none"),
 )
+ENV_FILE = "env"
+SOCKET = dict(ENV)["HAGENT_SOCKET"]
+# The socket of the layout before TASK-256.
+OLD_SOCKET = "/run/hagent/hagent.sock"
 
-PROGRAM = '''#!/usr/bin/env python3
-"""hagent: the program of a machine (app version {version}).
+# The README of ``/hagent/bin`` until TASK-257 adds hagent-cli.
+BIN_README = """# /hagent/bin
 
-Usage: hagent self   print the facts of this agent (GET /self)
+hagent puts its tools for this machine here (app version {version}). The
+folder is read-only. The app replaces it when the app starts.
+
+The folder holds no tool yet. Use the channel at http://127.0.0.1:3180 or
+the socket /hagent/ipc/hagent.sock.
 """
 
-import http.client
-import socket
-import sys
 
-SOCKET = "/run/hagent/hagent.sock"
-
-
-class _Conn(http.client.HTTPConnection):
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(SOCKET)
+def env_text(socket: str = SOCKET) -> str:
+    """The text of ``/hagent/run/env``, with the channel socket ``socket``."""
+    return "".join(
+        f"{name}={socket if name == 'HAGENT_SOCKET' else value}\n"
+        for name, value in ENV
+    )
 
 
-def main(argv):
-    if argv[1:] != ["self"]:
-        print(__doc__.strip(), file=sys.stderr)
-        return 2
-    conn = _Conn("hagent")
-    conn.request("GET", "/self")
-    response = conn.getresponse()
-    sys.stdout.write(response.read().decode() + "\\n")
-    return 0 if response.status == 200 else 1
+def write_env(folder: Path, socket: str = SOCKET) -> None:
+    """Write ``env`` into ``folder`` (the host source of ``/hagent/run``)
+    with an atomic rename. No write when the file is current."""
+    path = folder / ENV_FILE
+    text = env_text(socket)
+    with contextlib.suppress(OSError):
+        if not path.is_symlink() and path.read_text() == text:
+            return
+    # The name differs from the temporary names of ``metadata.write_set``:
+    # its clean-up removes those.
+    tmp = folder / f".env-{secrets.token_hex(8)}"
+    try:
+        tmp.write_text(text)
+        os.chmod(tmp, 0o644)  # noqa: PTH101 - the umask can be narrower
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))
-'''
-
-
-def env_text() -> str:
-    """The text of ``/opt/hagent/env``."""
-    return "".join(f"{name}={value}\n" for name, value in ENV)
-
-
-def write_client_dir(folder: Path) -> None:
-    """Write ``env`` and ``hagent`` into ``folder`` with an atomic rename."""
+def write_old_env(folder: Path) -> None:
+    """Write ``env`` of the layout before TASK-256 into ``folder`` (the host
+    source of ``/opt/hagent``), for a machine of an image before version 11
+    that keeps that layout. The socket is ``/run/hagent/hagent.sock`` there.
+    Remove this with the old layout (TASK-256 follow-up)."""
     folder.mkdir(mode=0o755, parents=True, exist_ok=True)
-    _write(folder / "env", env_text(), 0o644)
-    _write(folder / "hagent", PROGRAM.format(version=__version__), 0o755)
+    os.chmod(folder, 0o755)  # noqa: PTH101, S103 - each machine reads it
+    write_env(folder, socket=OLD_SOCKET)
 
 
-def _write(path: Path, text: str, mode: int) -> None:
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(text)
-    os.chmod(tmp, mode)  # noqa: PTH101
-    tmp.replace(path)
+def write_bin_dir(folder: Path, programs: Mapping[str, bytes] | None = None) -> None:
+    """Write the tools of the app into ``folder`` (the host source of
+    ``/hagent/bin``) as one set. Each item of ``programs`` (file name to
+    content) is executable, for example the hagent-cli of TASK-257. The
+    directory itself stays: each mount keeps its inode."""
+    folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+    os.chmod(folder, 0o755)  # noqa: PTH101, S103 - each machine reads it
+    found = dict(programs or {})
+    if "README.md" in found:
+        msg = "README.md is no program"
+        raise ValueError(msg)
+    files: dict[str, str | bytes] = {
+        "README.md": BIN_README.format(version=__version__),
+        **found,
+    }
+    write_set(folder, files, dirs=(), executable=found)

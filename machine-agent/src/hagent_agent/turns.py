@@ -318,6 +318,11 @@ class Turns:
                 deps=turn,
                 instructions=extra,
                 capabilities=skills,
+                # The skills workspace is read-only and new at each turn. A
+                # history from another folder (for example /hagent before
+                # TASK-256) must not stop the turn, so the run never
+                # continues the workspace of the history.
+                workspace="new" if skills else None,
                 usage_limits=UsageLimits(request_limit=self._settings.max_requests),
                 event_stream_handler=None if answer is None else stream,
             )

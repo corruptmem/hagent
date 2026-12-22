@@ -9,14 +9,19 @@ A machine is an unprivileged Incus system container:
 - limits from outside: ``limits.memory``, ``limits.cpu.allowance``,
   ``limits.processes`` and the root disk size. The root disk size adds the
   image size, because the btrfs quota counts the shared image data;
-- the channel: a ``raw.lxc`` tmpfs on ``/run`` and the host endpoint
-  directory at ``/run/hagent``, and a proxy device from
-  ``127.0.0.1:3180`` in the machine to the host socket;
+- the channel: a ``raw.lxc`` read-only bind of the host endpoint directory
+  at ``/hagent/ipc``, and a proxy device from ``127.0.0.1:3180`` in the
+  machine to the host socket;
 - the egress: a proxy device from ``127.0.0.1:3128`` in the machine to the
   egress socket in the same host directory (``egress.py``);
-- ``/opt/hagent``: a read-only directory device;
-- ``/hagent``: a read-only directory device with the metadata of the agent
-  (``metadata.py``).
+- ``/hagent/bin``: a read-only directory device with the tools of the app,
+  the same for each machine;
+- ``/hagent/run``: a read-only directory device with the env file and the
+  metadata of the agent (``metadata.py``).
+
+A machine of the layout before TASK-256 (``/opt/hagent``, ``/run/hagent``
+and the metadata at ``/hagent``) moves to this layout at its next start and
+after a restore (``relayout``).
 
 Each value comes from the machine settings and the machine name, never
 from agent input. The allowlist checks each write (``allowlist.py``).
@@ -26,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -38,37 +44,51 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal
 
+import aiohttp
+
 from hagent_app.machine.allowlist import (
     AGENT_KEY,
+    BIN_DEVICE,
     BROKEN_DEVICE,
     CHANNEL_DEVICE,
     CHANNEL_TCP,
     EGRESS_DEVICE,
     MANAGED_KEY,
-    META_DEVICE,
-    OPT_DEVICE,
+    OLD_LAYOUT_DEVICES,
     PORT_DEVICE_PREFIX,
     RAW_SECCOMP,
     RETIRED_DEVICES,
     RETIRED_PORT_MODES,
     ROOT_DEVICE,
+    RUN_DEVICE,
     MachinePaths,
+    bin_device,
     broken_device,
     broken_snapshot,
     egress_device,
     is_port_device,
-    meta_device,
     paths_for,
+    run_device,
 )
 from hagent_app.machine.allowlist import port_device_name as port_device
 from hagent_app.machine.allowlist import port_socket_name as port_socket
+from hagent_app.machine.client_dir import write_env, write_old_env
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
-from hagent_app.machine.incus import IncusClient, IncusError
+from hagent_app.machine.incus import IMAGE_FILE, IncusClient, IncusError
 from hagent_app.machine.limits import Limits, effective
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.states import Change, StateRecords, caused
 
 _LOG = logging.getLogger(__name__)
+# The first image version with the /hagent layout (TASK-256). A machine of an
+# older image keeps the old layout.
+LAYOUT_IMAGE_VERSION = 11
+# The time limit of the read of /etc/hagent-image. Root in the machine controls
+# that path, for example with a named pipe, so the read must not hold the
+# machine lock for the Incus time limit.
+IMAGE_READ_SECONDS = 5.0
+_IMAGE_VERSION = re.compile(r"^IMAGE_VERSION=([0-9]{1,6})\s*$", re.MULTILINE)
+_DEVICE_PATHS = {BIN_DEVICE: "/hagent/bin", RUN_DEVICE: "/hagent/run"}
 # The tries of a restore that Incus refuses with "In use". On the VM, three
 # reverts in a row got it at once after the stop (TASK-210.7), then the
 # error did not come back; the cause is not known.
@@ -246,7 +266,11 @@ class Machines:
         self.start_disk_full: set[str] = set()
         # Writes a record of each start and stop (TASK-210.9).
         self.records: StateRecords | None = None
-        # The machines whose device of ``/hagent`` this app run checked.
+        # The machines that keep the old layout because their image is older
+        # than ``LAYOUT_IMAGE_VERSION``: the version that the machine shows,
+        # or ``None`` when it shows none. By agent ID (TASK-256).
+        self.old_image: dict[str, int | None] = {}
+        # The machines whose devices below ``/hagent`` this app run checked.
         self._meta_checked: set[str] = set()
         # The same for the device of the egress proxy.
         self._egress_checked: set[str] = set()
@@ -367,6 +391,7 @@ class Machines:
             if existing is not None:
                 return existing
             async with self._create_lock:
+                await self._check_image(paths)
                 base = await self._free_idmap_base()
                 self._channel_dir(paths, base)
                 self._meta_dir(paths)
@@ -419,12 +444,23 @@ class Machines:
         A start that fails for another reason runs once more when Incus is
         idle: after a stop that cut an SFTP session, Incus still holds the
         machine and the first start fails (seen on the VM). When it fails again,
-        it runs without ``/hagent``: root in the machine can put a file there
-        that the mount cannot use."""
+        it runs without ``/hagent/bin`` and ``/hagent/run``: root in the machine
+        can put a file there that the mount cannot use.
+
+        A stopped machine of the old layout moves to the new layout first
+        (``_relayout``), when its image is version 11 or later
+        (``_may_move``). A machine that runs keeps its layout until its next
+        start."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             # A disk device with no source stops the start.
             self._meta_dir(paths)
+            if not await self._runs(paths.machine):
+                data = await self._incus.instance(paths.machine)
+                if not _old_layout(data, paths):
+                    self.old_image.pop(agent_id, None)
+                elif await self._may_move(agent_id, paths):
+                    await self._relayout(paths)
             # No start without the filter: an Incus error here ends the start.
             # Incus loads the filter only at a start, so a machine that runs
             # without it restarts.
@@ -436,8 +472,8 @@ class Machines:
             except IncusError as err:
                 if err.disk_full:
                     self.start_disk_full.add(agent_id)
-                # After a timeout, Incus goes on with the start. ``/hagent``
-                # never causes a full disk.
+                # After a timeout, Incus goes on with the start. The devices
+                # below ``/hagent`` never cause a full disk.
                 timeout = err.status == HTTPStatus.GATEWAY_TIMEOUT
                 if err.not_found or err.disk_full or timeout:
                     raise
@@ -458,6 +494,80 @@ class Machines:
                 if result is None:
                     raise
                 return result
+
+    async def _relayout(self, paths: MachinePaths) -> bool:
+        """Move a stopped machine of the old layout to the layout of TASK-256
+        in one write (``IncusClient.relayout``): the new ``raw.lxc``, the
+        devices of ``/hagent/bin`` and ``/hagent/run``, and no ``/opt/hagent``
+        or metadata at ``/hagent``. ``_add_filter`` sets ``raw.seccomp``.
+        Return true when the machine changed. The caller holds the lock."""
+        moved = await self._incus.relayout(
+            paths.machine,
+            paths,
+            {"raw.lxc": paths.raw_lxc()},
+            {BIN_DEVICE: bin_device(paths), RUN_DEVICE: run_device(paths)},
+        )
+        if moved:
+            self._meta_checked.discard(paths.machine)
+            _LOG.warning("machine %s moved to the /hagent layout", paths.machine)
+        return moved
+
+    async def _check_image(self, paths: MachinePaths) -> None:
+        """Refuse a create from an image before version 11 (TASK-256): its
+        units load only ``/opt/hagent/env``, so a new machine of the /hagent
+        layout would have no env file and no socket."""
+        version = await self._incus.image_version(paths.image)
+        if version is None or version < LAYOUT_IMAGE_VERSION:
+            shown = "no version" if version is None else f"version {version}"
+            msg = (
+                f"image_outdated: the image {paths.image!r} has {shown}. A new"
+                f" machine needs version {LAYOUT_IMAGE_VERSION} or later. Import"
+                " the new image (deploy/machine/README.md, section 3), then try"
+                " again"
+            )
+            raise MachineError(msg)
+
+    async def _may_move(self, agent_id: str, paths: MachinePaths) -> bool:
+        """True when the stopped machine of the old layout may move to the
+        new layout: its image is version ``LAYOUT_IMAGE_VERSION`` or later.
+        An older image loads only ``/opt/hagent/env``, so after the move its
+        services would have no env file and no socket. Such a machine keeps
+        the old layout, gets the env file of that layout, and shows the
+        problem ``image_outdated`` until ``update-agent.sh`` updates it.
+
+        The version comes from ``/etc/hagent-image`` of the machine, which
+        root in the machine can change. A false value harms only this
+        machine: it keeps the old layout, or it loses its env file."""
+        version = await self._image_version(paths)
+        if version is not None and version >= LAYOUT_IMAGE_VERSION:
+            self.old_image.pop(agent_id, None)
+            return True
+        if self.old_image.get(agent_id, -1) != version:
+            _LOG.warning(
+                "machine %s keeps the old layout: its image version is %s, the"
+                " new layout needs %d. Run deploy/machine/update-agent.sh on it,"
+                " then restart it",
+                paths.machine,
+                "unknown" if version is None else version,
+                LAYOUT_IMAGE_VERSION,
+            )
+        self.old_image[agent_id] = version
+        await asyncio.to_thread(write_old_env, self._config.old_opt_dir)
+        return False
+
+    async def _image_version(self, paths: MachinePaths) -> int | None:
+        """``IMAGE_VERSION`` of ``/etc/hagent-image`` of the machine, or
+        ``None``."""
+        try:
+            async with asyncio.timeout(IMAGE_READ_SECONDS):
+                data = await self._incus.read_small_file(
+                    paths.machine, paths, IMAGE_FILE
+                )
+        except (IncusError, aiohttp.ClientError, OSError, TimeoutError) as err:
+            _LOG.warning("cannot read the image version of %s: %s", paths.machine, err)
+            return None
+        found = _IMAGE_VERSION.search((data or b"").decode("utf-8", "replace"))
+        return int(found.group(1)) if found else None
 
     async def _add_filter(self, paths: MachinePaths) -> bool:
         """Give the machine the seccomp filter when it lacks it (TASK-210.43):
@@ -533,47 +643,63 @@ class Machines:
     async def _start_without_metadata(
         self, agent_id: str, paths: MachinePaths, first: IncusError
     ) -> StartResult | None:
-        """Take the device of ``/hagent`` away and start again after the
-        error ``first``. The next ``mount_metadata`` tries to add it again.
-        ``None`` when this start fails too: then the device comes back at
-        once, so that no version lacks it.
+        """Start again without the device of ``/hagent/bin`` after the error
+        ``first``, then also without the device of ``/hagent/run`` when that
+        start fails too. ``/hagent/run`` holds the env file, so it goes only
+        when it must. The next ``mount_metadata`` tries to add them again.
+        ``None`` when the last start fails too: then the devices come back at
+        once, so that no version lacks them.
 
         Incus is busy with its own clean-up after a failed start, so each
         write waits for it."""
+        devices = {BIN_DEVICE: bin_device(paths), RUN_DEVICE: run_device(paths)}
+        removed: list[str] = []
+        error: IncusError = first
         try:
-            if not await _when_idle(
-                lambda: self._incus.remove_device(paths.machine, META_DEVICE, paths)
-            ):
-                return None
-            self._meta_checked.discard(paths.machine)
-            result = await _when_idle(lambda: self._start(agent_id, paths))
+            for name in devices:
+                if not await _when_idle(
+                    functools.partial(
+                        self._incus.remove_device, paths.machine, name, paths
+                    )
+                ):
+                    continue
+                removed.append(name)
+                self._meta_checked.discard(paths.machine)
+                try:
+                    result = await _when_idle(lambda: self._start(agent_id, paths))
+                except IncusError as err:
+                    error = err
+                    continue
+                _LOG.error(
+                    "machine %s started without %s, because the start with it"
+                    " failed: %s. Make sure that /hagent, /hagent/bin and"
+                    " /hagent/run in the machine are directories or do not exist,"
+                    " then restart the app",
+                    paths.machine,
+                    " and ".join(_DEVICE_PATHS[n] for n in removed),
+                    first,
+                )
+                return result
         except IncusError as err:
-            _LOG.warning(
-                "machine %s does not start without /hagent either: %s",
-                paths.machine,
-                err,
-            )
+            error = err
+        _LOG.warning(
+            "machine %s does not start without /hagent/bin and /hagent/run either: %s",
+            paths.machine,
+            error,
+        )
+        if removed:
+            back = {name: devices[name] for name in removed}
             try:
                 await _when_idle(
-                    lambda: self._incus.patch(
-                        paths.machine,
-                        {"devices": {META_DEVICE: meta_device(paths)}},
-                        paths,
-                    )
+                    lambda: self._incus.patch(paths.machine, {"devices": back}, paths)
                 )
             except IncusError as again:
                 _LOG.warning(
-                    "cannot add /hagent to machine %s again: %s", paths.machine, again
+                    "cannot add /hagent/bin and /hagent/run to machine %s again: %s",
+                    paths.machine,
+                    again,
                 )
-            return None
-        _LOG.error(
-            "machine %s started without /hagent, because the start with it"
-            " failed: %s. Make sure that /hagent in the machine is a directory"
-            " or does not exist, then restart the app",
-            paths.machine,
-            first,
-        )
-        return result
+        return None
 
     async def stop(self, agent_id: str, *, force: bool = False) -> None:
         """Stop the machine and write its record. See ``_stop_machine``."""
@@ -634,6 +760,7 @@ class Machines:
         await asyncio.to_thread(self._remove_meta_dir, paths)
         self.reserve_used.discard(agent_id)
         self.start_disk_full.discard(agent_id)
+        self.old_image.pop(agent_id, None)
         _LOG.info("machine %s removed", paths.machine)
         return True
 
@@ -672,14 +799,8 @@ class Machines:
         disk limit of the settings."""
         return {
             ROOT_DEVICE: self._root(paths, reserve=reserve, agent_id=agent_id),
-            OPT_DEVICE: {
-                "type": "disk",
-                "source": paths.opt_dir,
-                "path": "/opt/hagent",
-                "readonly": "true",
-                "shift": "true",
-            },
-            META_DEVICE: meta_device(paths),
+            BIN_DEVICE: bin_device(paths),
+            RUN_DEVICE: run_device(paths),
             CHANNEL_DEVICE: {
                 "type": "proxy",
                 "bind": "instance",
@@ -690,33 +811,44 @@ class Machines:
         }
 
     def prepare_metadata(self, agent_id: str) -> Path:
-        """Make the host source of ``/hagent`` and return it. It can exist
-        before the machine."""
+        """Make the host source of ``/hagent/run`` and return it. It can
+        exist before the machine."""
         return self._meta_dir(self.paths(agent_id))
 
     async def mount_metadata(self, agent_id: str) -> bool:
-        """Give the machine the device of ``/hagent`` when it has none: an
-        earlier app version made it. Incus adds the device to a machine
-        that runs. Return true when it was added.
+        """Give the machine the devices of ``/hagent/bin`` and ``/hagent/run``
+        when it lacks them: after a start without them. Incus adds them to a
+        machine that runs. Return true when one was added.
+
+        A machine of the old layout gets nothing here: its ``/hagent`` is
+        the read-only mount of the old metadata device, so no mount point
+        can go below it. It moves at its next start (``_relayout``).
 
         Incus gets one check for each app run and one after each restore
-        and after each start without the device, not one for each
+        and after each start without the devices, not one for each
         invocation. An Incus error ends the check too: root in the machine
         can cause it, and it must not return at each invocation."""
         paths = self.paths(agent_id)
         if paths.machine in self._meta_checked:
             return False
-        device = meta_device(paths)
+        wanted = {BIN_DEVICE: bin_device(paths), RUN_DEVICE: run_device(paths)}
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
-            if (data.get("devices") or {}).get(META_DEVICE) == device:
+            if _old_layout(data, paths):
+                # One check for each app run here too: ``_relayout`` starts a
+                # new one after the move. An old image shows its problem also
+                # while the machine runs.
+                self._meta_checked.add(paths.machine)
+                await self._may_move(agent_id, paths)
+                return False
+            found = data.get("devices") or {}
+            missing = {k: v for k, v in wanted.items() if found.get(k) != v}
+            if not missing:
                 self._meta_checked.add(paths.machine)
                 return False
             self._meta_dir(paths)
             try:
-                await self._incus.patch(
-                    paths.machine, {"devices": {META_DEVICE: device}}, paths
-                )
+                await self._incus.patch(paths.machine, {"devices": missing}, paths)
             except IncusError:
                 self._meta_checked.add(paths.machine)
                 raise
@@ -863,23 +995,31 @@ class Machines:
     async def reset_after_restore(self, agent_id: str) -> None:
         """Set the values of the outer shell again after a restore. The
         restore brings back the config and the devices of the snapshot: so
-        the limits and the root disk of the settings, the devices of
-        ``/hagent`` and of the egress proxy (an old version can lack them), no
-        ``/mnt/broken`` (its source can be gone), and no reserve."""
+        the layout of TASK-256 (a version from before it has the old one),
+        the limits and the root disk of the settings, the device of the
+        egress proxy (an old version can lack it), no ``/mnt/broken`` (its
+        source can be gone), and no reserve."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
             base = int((data.get("config") or {})["security.idmap.base"])
             self._meta_dir(paths)
+            config = self._instance_config(agent_id, base, paths)
+            # A version of the old layout with an image before version 11
+            # keeps the old layout (``_may_move``). Its ``raw.lxc`` stays.
+            if _old_layout(data, paths) and not await self._may_move(agent_id, paths):
+                config.pop("raw.lxc")
+            else:
+                # A version can also lack a device of the new layout.
+                await self._relayout(paths)
             await self._incus.patch(
                 paths.machine,
                 {
-                    "config": self._instance_config(agent_id, base, paths),
+                    "config": config,
                     "devices": {
                         ROOT_DEVICE: self._root(
                             paths, reserve=False, agent_id=agent_id
                         ),
-                        META_DEVICE: meta_device(paths),
                         EGRESS_DEVICE: egress_device(paths),
                     },
                 },
@@ -1039,22 +1179,26 @@ class Machines:
             )
 
     def _meta_dir(self, paths: MachinePaths) -> Path:
-        """Make the host source of ``/hagent``. Never replace it: the mount
-        keeps the inode of the directory.
+        """Make the host source of ``/hagent/run`` with its env file. Never
+        replace the directory: the mount keeps its inode.
 
         ``meta/`` has mode 0711, so no host user can list the agents. The
         directory of the machine has mode 0755: each user of the machine
-        reads it. It holds no secret."""
+        reads it. It holds no secret.
+
+        The env file comes from here and not from the metadata refresh, so a
+        failed refresh never starts a machine without it."""
         metas = self._config.metas_dir
         metas.mkdir(mode=0o711, parents=True, exist_ok=True)
         os.chmod(metas, 0o711)  # noqa: PTH101, S103 - traverse only
         folder = Path(paths.meta_dir)
         folder.mkdir(mode=0o755, exist_ok=True)
         os.chmod(folder, 0o755)  # noqa: PTH101, S103 - the machine reads it
+        write_env(folder)
         return folder
 
     def _remove_meta_dir(self, paths: MachinePaths) -> None:
-        """Remove the host source of ``/hagent``, and only a directory of a
+        """Remove the host source of ``/hagent/run``, and only a directory of a
         machine of this install directly below ``meta/``."""
         folder = Path(paths.meta_dir)
         if (
@@ -1100,3 +1244,14 @@ class Machines:
             pass
         except OSError as err:
             _LOG.warning("channel directory %s stays: %s", paths.channel_dir, err)
+
+
+def _old_layout(data: Mapping[str, Any], paths: MachinePaths) -> bool:
+    """True for an instance of the layout before TASK-256: it has a device
+    of ``/opt/hagent`` or of the metadata at ``/hagent``, or another
+    ``raw.lxc``."""
+    devices = data.get("devices") or {}
+    config = data.get("config") or {}
+    return config.get("raw.lxc") != paths.raw_lxc() or any(
+        name in devices for name in OLD_LAYOUT_DEVICES
+    )

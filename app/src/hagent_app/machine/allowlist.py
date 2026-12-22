@@ -20,9 +20,17 @@ from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 CHANNEL_SOCKET = "hagent.sock"
 CHANNEL_TCP = "tcp:127.0.0.1:3180"
 ROOT_DEVICE = "root"
-OPT_DEVICE = "hagent-opt"
-META_DEVICE = "hagent-meta"
-META_PATH = "/hagent"
+# The three mounts below /hagent (design-machine section 3.2, TASK-256). They
+# are siblings, so no mount covers another.
+HAGENT_PATH = "/hagent"
+IPC_PATH = "/hagent/ipc"
+BIN_DEVICE = "hagent-bin"
+BIN_PATH = "/hagent/bin"
+RUN_DEVICE = "hagent-run"
+RUN_PATH = "/hagent/run"
+# The devices of the layout before TASK-256: ``/opt/hagent`` and the
+# metadata at ``/hagent``. The outer shell removes them and never adds them.
+OLD_LAYOUT_DEVICES = ("hagent-opt", "hagent-meta")
 CHANNEL_DEVICE = "hagent-channel"
 # The way to the egress proxy (TASK-210.39).
 EGRESS_SOCKET = "egress.sock"
@@ -117,12 +125,13 @@ class MachinePaths:
 
     machine: str
     channel_dir: str
-    opt_dir: str
+    # The host source of ``/hagent/bin``: one folder for all machines.
+    bin_dir: str
     pool: str
     image: str
     # The host directory of the snapshots of the machine (TASK-210.7).
     snapshots_dir: str = ""
-    # The host source of ``/hagent`` (TASK-210.21).
+    # The host source of ``/hagent/run`` (TASK-210.21, TASK-256).
     meta_dir: str = ""
 
     @property
@@ -134,15 +143,18 @@ class MachinePaths:
         return f"{self.channel_dir}/{EGRESS_SOCKET}"
 
     def raw_lxc(self) -> str:
-        """The ``raw.lxc`` text: a tmpfs on ``/run`` before boot, then the
-        channel directory at ``/run/hagent`` (spike section 2). systemd does
-        not mount ``/run`` again when it is a mount point. The bind is
-        read-only: a socket on a read-only mount still accepts connections."""
+        """The ``raw.lxc`` text: the channel directory at ``/hagent/ipc``
+        (decision D1, TASK-256). The bind is read-only: a socket on a
+        read-only mount still accepts connections. The machine cannot
+        replace the socket.
+
+        ``optional``: root in the machine can put a file at ``/hagent`` or
+        ``/hagent/ipc``. LXC then cannot mount the directory, and the machine
+        starts without it. The TCP channel still works. Without the option,
+        the machine never starts again until a revert."""
         return (
-            "lxc.mount.entry = tmpfs run tmpfs "
-            "rw,nosuid,nodev,mode=755,create=dir 0 0\n"
-            f"lxc.mount.entry = {self.channel_dir} run/hagent none "
-            "bind,ro,create=dir 0 0\n"
+            f"lxc.mount.entry = {self.channel_dir} hagent/ipc none "
+            "bind,ro,optional,create=dir 0 0\n"
         )
 
 
@@ -151,7 +163,7 @@ def paths_for(config: MachineConfig, machine: str) -> MachinePaths:
     return MachinePaths(
         machine=machine,
         channel_dir=str(config.channel_dir(machine)),
-        opt_dir=str(config.opt_dir),
+        bin_dir=str(config.bin_dir),
         pool=config.pool,
         image=config.image,
         snapshots_dir=config.snapshots_dir(machine),
@@ -174,7 +186,7 @@ def check_exec(command: Sequence[str]) -> None:
 
 
 # The one command of the terminal of the operator (TASK-258): a login shell,
-# so that it loads /opt/hagent/env. The operator types into it, the app sends
+# so that it loads /hagent/run/env. The operator types into it, the app sends
 # no command of its own.
 TERMINAL_COMMAND = ("/usr/bin/bash", "--login")
 
@@ -240,31 +252,59 @@ def _root(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     )
 
 
-def _opt(device: Mapping[str, Any], paths: MachinePaths) -> bool:
-    return dict(device) == {
+def bin_device(paths: MachinePaths) -> dict[str, str]:
+    """The read-only disk device of the tools of the app at ``/hagent/bin``.
+    Each machine has the same source."""
+    return {
         "type": "disk",
-        "source": paths.opt_dir,
-        "path": "/opt/hagent",
+        "source": paths.bin_dir,
+        "path": BIN_PATH,
         "readonly": "true",
         "shift": "true",
     }
 
 
-def meta_device(paths: MachinePaths) -> dict[str, str]:
-    """The read-only disk device of the metadata directory of this machine
-    at ``/hagent`` (design-machine section 3.6)."""
+def _bin(device: Mapping[str, Any], paths: MachinePaths) -> bool:
+    return bool(paths.bin_dir) and dict(device) == bin_device(paths)
+
+
+def run_device(paths: MachinePaths) -> dict[str, str]:
+    """The read-only disk device of the runtime files of this machine at
+    ``/hagent/run``: the metadata of design-machine section 3.6 and the env
+    file."""
     return {
         "type": "disk",
         "source": paths.meta_dir,
-        "path": META_PATH,
+        "path": RUN_PATH,
         "readonly": "true",
         "shift": "true",
     }
 
 
-def _meta(device: Mapping[str, Any], paths: MachinePaths) -> bool:
-    """Only the directory of this machine, read-only, at ``/hagent``."""
-    return bool(paths.meta_dir) and dict(device) == meta_device(paths)
+def _run(device: Mapping[str, Any], paths: MachinePaths) -> bool:
+    """Only the directory of this machine, read-only, at ``/hagent/run``."""
+    return bool(paths.meta_dir) and dict(device) == run_device(paths)
+
+
+def old_layout_device(name: str, paths: MachinePaths) -> dict[str, str] | None:
+    """The exact device ``name`` of the layout before TASK-256, or ``None``.
+    A write never adds one. A removal of another device may only send it back
+    as it is."""
+    root = paths.bin_dir.rsplit("/", 1)[0]
+    found = {
+        "hagent-opt": (f"{root}/opt", "/opt/hagent"),
+        "hagent-meta": (paths.meta_dir, "/hagent"),
+    }.get(name)
+    if found is None or not paths.bin_dir or not paths.meta_dir:
+        return None
+    source, path = found
+    return {
+        "type": "disk",
+        "source": source,
+        "path": path,
+        "readonly": "true",
+        "shift": "true",
+    }
 
 
 def _channel(device: Mapping[str, Any], paths: MachinePaths) -> bool:
@@ -408,8 +448,8 @@ def _broken(device: Mapping[str, Any], paths: MachinePaths) -> bool:
 # infiniband, tpm and other disks or proxies) fails.
 DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
     ROOT_DEVICE: _root,
-    OPT_DEVICE: _opt,
-    META_DEVICE: _meta,
+    BIN_DEVICE: _bin,
+    RUN_DEVICE: _run,
     CHANNEL_DEVICE: _channel,
     EGRESS_DEVICE: _egress,
 }

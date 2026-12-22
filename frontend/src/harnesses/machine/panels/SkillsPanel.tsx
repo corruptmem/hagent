@@ -1,7 +1,7 @@
 /**
  * The skills of a machine agent (TASK-210.29): the finder, then one row for
  * each skill of the definition with its switch and its bin. A skill that is
- * off stays in the list, but it is not in `/hagent/skills`. The bin takes the
+ * off stays in the list, but it is not in `/hagent/run/skills`. The bin takes the
  * skill from this agent only. `agentSkills.ts` makes the changes.
  */
 import { useQuery } from "@tanstack/react-query";

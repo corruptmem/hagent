@@ -48,7 +48,7 @@ async def run(
     env: Mapping[str, str] | None = None,
 ) -> str:
     """Run ``command`` with ``bash -lc`` (a login shell, so it gets
-    ``/opt/hagent/env``). ``env`` adds variables. Return the exit code, stdout
+    ``/hagent/run/env``). ``env`` adds variables. Return the exit code, stdout
     and stderr as text.
 
     The command runs in a process group of its own. At the time limit, and
