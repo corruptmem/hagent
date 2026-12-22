@@ -10,5 +10,5 @@ from the tool registry of the app. Do not edit them. After a change of a
 code tool, run:
 
 ```
-uv run python -m hagent_app.code.library
+uv run python -m hagent_app.client_library.generate
 ```

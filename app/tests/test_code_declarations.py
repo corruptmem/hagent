@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from apscheduler.triggers.interval import IntervalTrigger
 from hagent_app.agents import Agent
+from hagent_app.client_library.generate import render
 from hagent_app.code import records
 from hagent_app.code.agent_toml import GOAL_NOTE, MAX_LOC_CHARS, Declarations
 from hagent_app.code.declarations import (
@@ -34,7 +35,6 @@ from hagent_app.code.declarations import (
     Plan,
 )
 from hagent_app.code.harness import CodeHarness
-from hagent_app.code.library import render
 from hagent_app.code.runtree import RunTree
 from hagent_app.harness.interface import HarnessRuntimes
 from hagent_app.http.events import ChangeEvent, ChangeEvents

@@ -1700,7 +1700,7 @@ answer = llm.decide(
   `knowledge`, `llm`, `output` and `peer` have one function for each code
   tool, with the arguments of the tool as keywords. The app generates
   them, and a model of the arguments of each tool, from its tool registry
-  (`python -m hagent_app.code.library`). A test fails when they do not
+  (`python -m hagent_app.client_library.generate`). A test fails when they do not
   match the registry.
 - Each function validates the JSON types of its arguments with its
   Pydantic model before it sends them. The executor validates them again

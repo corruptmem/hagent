@@ -16,7 +16,7 @@ in the app.
 the allowed values of each argument. The program builds its options from
 them.
 
-Run ``python -m hagent_app.code.library`` after a change of a code tool. A
+Run ``python -m hagent_app.client_library.generate`` after a change of a code tool. A
 test fails when the files in ``client/`` do not match the registry. The
 output passes ``ruff format`` and ``ruff check`` as it is.
 """

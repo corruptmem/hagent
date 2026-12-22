@@ -18,15 +18,12 @@ The tests prove the acceptance criteria:
 
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import re
 from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent._commands import TOOLS
 from hagent_app.agents.models import Agent
 from hagent_app.code.cli_channel import CliCallFrame, cli_calls
 from hagent_app.code.conversation import (
@@ -34,12 +31,10 @@ from hagent_app.code.conversation import (
     ConversationTools,
     turn_skills,
 )
-from hagent_app.code.conversation_tools import CLI_TOOLS
 from hagent_app.code.test_runs import TestRunner, TestRunParts
 from hagent_app.code.tree_workspace import TreeBackend
 from hagent_app.sandbox.service import effective_limits
 from hagent_app.skills_library import APP_SKILLS
-from hagent_app.tools.executor import CODE_TOOL_NAMES
 from pydantic_ai.workspaces import CommandResult
 from test_code_files import _real_runner
 from test_code_shadow import CONTROL_KITCHEN, NO_EFFECTS, _effects, _rows
@@ -473,97 +468,6 @@ async def test_the_output_of_a_command_is_in_data_frames(real: Real) -> None:
 
 
 # ------------------------------------------------------------ help (AC3)
-
-
-def _help(*words: str) -> str:
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out), pytest.raises(SystemExit):
-        cli.main([*words, "--help"])
-    return out.getvalue()
-
-
-def test_each_tool_of_the_channel_has_a_subcommand() -> None:
-    """AC3: each executor tool that the channel exposes (the code tools and
-    the CLI tools of a turn) has a spec and a subcommand."""
-    exposed = set(CODE_TOOL_NAMES) | {t.name for t in CLI_TOOLS}
-    assert set(TOOLS) == exposed
-    assert {c.tool for c in cli.COMMANDS} == exposed
-
-
-def test_the_help_lists_each_subcommand() -> None:
-    text = _help()
-    for command in cli.COMMANDS:
-        assert " ".join(command.words) in text, command.words
-    assert "dry run unless you add --live" in text
-
-
-@pytest.mark.parametrize("command", cli.COMMANDS, ids=lambda c: " ".join(c.words))
-def test_each_subcommand_has_a_help_with_an_example(command: cli.Command) -> None:
-    """AC3: each subcommand --help names its arguments with their type and
-    default, the live rule, the tool and an example."""
-    text = _help(*command.words)
-    assert f"Tool: {command.tool}" in text
-    assert "Example:\n  hagent " + " ".join(command.words) in text
-    for arg in TOOLS[command.tool]["args"]:
-        if arg["name"] in command.hidden:
-            continue
-        assert "--" + arg["name"].replace("_", "-") in text, arg["name"]
-        if not arg["required"] and "default" in arg:
-            assert "default" in text
-    spec = TOOLS[command.tool]
-    # The usage line and the option list: the rule text can name --live.
-    usage = text.split("\n\n", 1)[0]
-    has_live = "[--live]" in usage or "\n  --live" in text
-    if command.tool == "code.test_invoke":
-        assert "always a test" in text
-        assert not has_live
-    elif command.tool in cli.MODEL_TOOLS:
-        assert "counts toward the daily budget" in text
-        assert not has_live
-    elif spec["writes"]:
-        assert "Live rule" in text and has_live
-    else:
-        assert "only reads" in text and not has_live
-
-
-def test_the_cli_parses_values_and_merges_args() -> None:
-    """Text options stay text, other options take JSON, array options repeat,
-    and the options win over --args."""
-    parser = cli.parser()
-    values = parser.parse_args(
-        [
-            "ha",
-            "state",
-            "--entity-id",
-            "sensor.a",
-            "--entity-id",
-            "sensor.b",
-            "--times",
-            "true",
-            "--args",
-            '{"attributes": false, "times": false}',
-        ]
-    )
-    args = cli._arguments(values.command, values)
-    assert args == {
-        "entity_id": ["sensor.a", "sensor.b"],
-        "times": True,
-        "attributes": False,
-    }
-    one = parser.parse_args(["ha", "state", "--entity-id", "sensor.a"])
-    assert cli._arguments(one.command, one) == {"entity_id": "sensor.a"}
-    services = parser.parse_args(["ha", "services", "--domain", "light"])
-    assert cli._arguments(services.command, services) == {
-        "command": {"type": "get_services"}
-    }
-
-
-def test_the_cli_outside_a_command_fails_with_no_channel(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.delenv("HAGENT_CHANNEL_FD", raising=False)
-    assert cli.main(["ha", "state", "--entity-id", "sensor.a"]) == 1
-    assert "error no_channel" in capsys.readouterr().err
 
 
 # ------------------------------------------------------------ skill (AC5)

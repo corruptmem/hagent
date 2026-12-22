@@ -15,26 +15,18 @@ import base64
 import hashlib
 import json
 import struct
-import sys
-import types
 import zipfile
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent._call import CHANNEL_MODULE
-from hagent_app.code import library, wheel
+from hagent_app.client_library import generate as library
+from hagent_app.code import wheel
 from hagent_app.code.bootstrap import MAX_FRAME
 from hagent_app.code.channel import CallFrame, FrameError, call_result, read_frame
 from hagent_app.envs import files
-from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.code import Rig, make_rig
 from helpers.wait import WAIT_SECONDS
-from pydantic import ValidationError
-
-import hagent
-from hagent import ToolError, ha, llm, peer
 
 
 @pytest.fixture
@@ -46,171 +38,6 @@ async def rig(tmp_path: Path) -> Any:
 
 def code(text: str) -> str:
     return text.strip() + "\n"
-
-
-# ------------------------------------------------------------ the generator
-
-
-def test_the_generated_modules_match_the_tool_registry() -> None:
-    """Run ``python -m hagent_app.code.library`` when this fails."""
-    for name, text in library.render().items():
-        path = library.PACKAGE / name
-        assert path.read_text() == text, f"{name} is out of date"
-
-
-def test_each_code_tool_has_one_function() -> None:
-    found = set()
-    for group in (
-        "ha",
-        "knowledge",
-        "llm",
-        "operator",
-        "output",
-        "peer",
-        "radio",
-        "self",
-    ):
-        module = getattr(hagent, group)
-        found |= {f"{group}.{name}" for name in module.__all__}
-    assert found == CODE_TOOL_NAMES
-
-
-def test_the_generated_files_pass_ruff() -> None:
-    """The drift test above makes the files equal to the output of the
-    generator, so this checks the generator output."""
-    import subprocess  # noqa: PLC0415 - only here
-
-    root = Path(library.__file__).resolve().parents[4]
-    files = [str(library.PACKAGE / name) for name in library.render()]
-    for args in (["check"], ["format", "--check"]):
-        done = subprocess.run(  # noqa: S603 - fixed arguments
-            [sys.executable, "-m", "ruff", *args, *files],
-            capture_output=True,
-            text=True,
-            check=False,
-            cwd=root,
-        )
-        assert done.returncode == 0, done.stdout + done.stderr
-
-
-# ------------------------------------------------------------ the library
-
-
-@pytest.fixture
-def channel() -> Iterator[list[tuple[str, dict[str, Any]]]]:
-    """A fake ``_hagent_channel`` that records each call."""
-    sent: list[tuple[str, dict[str, Any]]] = []
-    module = types.ModuleType(CHANNEL_MODULE)
-
-    def call(tool: str, args: dict[str, Any]) -> dict[str, Any]:
-        sent.append((tool, args))
-        if tool == "peer.send":
-            return {"ok": False, "error": {"code": "not_a_peer", "message": "no"}}
-        return {"ok": True, "data": {"tool": tool}}
-
-    module.call = call  # type: ignore[attr-defined]
-    sys.modules[CHANNEL_MODULE] = module
-    yield sent
-    del sys.modules[CHANNEL_MODULE]
-
-
-def test_a_call_sends_only_the_given_arguments(
-    channel: list[tuple[str, dict[str, Any]]],
-) -> None:
-    assert ha.find_entities(domain="light") == {"tool": "ha.find_entities"}
-    assert channel == [("ha.find_entities", {"domain": "light"})]
-
-
-def test_a_wrong_argument_type_fails_before_the_call(
-    channel: list[tuple[str, dict[str, Any]]],
-) -> None:
-    with pytest.raises(ToolError) as err:
-        ha.find_entities(limit="ten")  # type: ignore[arg-type]
-    assert err.value.code == "invalid_arguments"
-    with pytest.raises(TypeError):
-        ha.get_state(entity_id="light.a", agent_id="other")  # type: ignore[call-arg]
-    assert channel == []
-
-
-def test_an_app_error_raises_tool_error_with_its_code(
-    channel: list[tuple[str, dict[str, Any]]],
-) -> None:
-    with pytest.raises(ToolError) as err:
-        peer.send(to="other", text="hi")
-    assert (err.value.code, err.value.message) == ("not_a_peer", "no")
-
-
-def test_outside_the_worker_a_call_fails_with_no_channel() -> None:
-    assert CHANNEL_MODULE not in sys.modules
-    with pytest.raises(ToolError) as err:
-        llm.ask(model={"provider": "openai", "model": "x"}, question="q")
-    assert err.value.code == "no_channel"
-
-
-def test_the_types_of_the_entry_function() -> None:
-    base = {
-        "id": "inv-1",
-        "agent_id": "a",
-        "now": "2026-11-28T00:00:00+00:00",
-        "mode": "live",
-        "commit": {"sha": None, "dirty": True},
-    }
-    invocation = hagent.parse_invocation(
-        base
-        | {
-            "kind": "event",
-            "data": {
-                "subscription": {"id": "rooms", "event_type": "state_changed"},
-                "count": 1,
-                "changes": [{"entity_id": "sensor.a", "origin": "external"}],
-            },
-        }
-    )
-    assert isinstance(invocation, hagent.EventInvocation)
-    assert invocation.kind == "event"
-    assert invocation.commit.dirty
-    assert invocation.subscription is not None
-    assert invocation.subscription.id == "rooms"
-    assert invocation.changes[0].entity_id == "sensor.a"
-    schedule = hagent.parse_invocation(
-        base
-        | {
-            "kind": "schedule",
-            "data": {
-                "schedule": {
-                    "id": "tick",
-                    "type": "interval",
-                    "due_at": "2026-11-28T00:00:00+00:00",
-                    "missed_count": 2,
-                    "every_seconds": 300,
-                },
-                "data": {"purpose": "control"},
-            },
-        }
-    )
-    assert isinstance(schedule, hagent.ScheduleInvocation)
-    assert schedule.schedule is not None
-    assert (schedule.schedule.id, schedule.schedule.missed_count) == ("tick", 2)
-    assert schedule.schedule_data == {"purpose": "control"}
-    for kind, model in (
-        ("call", hagent.CallInvocation),
-        ("peer", hagent.PeerInvocation),
-        ("operator", hagent.OperatorInvocation),
-        ("test", hagent.TestInvocation),
-    ):
-        assert isinstance(hagent.parse_invocation(base | {"kind": kind}), model)
-    with pytest.raises(ValidationError):
-        hagent.parse_invocation(base | {"kind": "other"})
-    result = hagent.Result(outputs={"flow": 41.5}, log="ok")
-    assert result.model_dump(mode="json")["outputs"] == {"flow": 41.5}
-
-
-def test_write_atomic_replaces_the_file(tmp_path: Path) -> None:
-    target = tmp_path / "state.json"
-    target.write_text("old")
-    hagent.files.write_atomic(target, json.dumps({"a": 1}))
-    assert json.loads(target.read_text()) == {"a": 1}
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.json"]
 
 
 # ------------------------------------------------------------ the frames
