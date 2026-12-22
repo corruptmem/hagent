@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 if TYPE_CHECKING:
     from hagent_app.providers.catalogue import CatalogueSort
     from hagent_app.providers.usage import UsageWindow
-    from hagent_app.tools.base import ShadowEntry, ToolContext
 
 type StateKind = Literal[
     "rule", "trigger", "output", "device", "schedule", "subscription"
@@ -240,16 +239,8 @@ class ModelCaller(Protocol):
         the order ``sort`` (TASK-226)."""
         ...
 
-    def model_known(
-        self,
-        provider: str,
-        model: str,
-        *,
-        decision: bool = False,
-        kind: str | None = None,
-    ) -> bool:
-        """True when the app knows the model (TASK-157). ``kind`` names the
-        harness of the caller for a decision model (TASK-208.4)."""
+    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
+        """True when the app knows the model (TASK-157)."""
         ...
 
 
@@ -353,26 +344,6 @@ class OutputAccess(Protocol):
         """Store the values. Raise ``StoreError`` for a key or a bad value.
         ``invocation_id`` goes to the write history (TASK-111).
         ``attributes`` holds the attributes of each value (TASK-152)."""
-        ...
-
-
-class ShadowRecorder(Protocol):
-    """The would-be writes of code agents in shadow mode (task-66.7):
-    ``code.shadow.ShadowLog``.
-
-    The executor calls it for each write of a shadow invocation that it does
-    not carry out. Each entry becomes one row with the time, the invocation
-    ID and the arguments.
-    """
-
-    async def record(
-        self,
-        ctx: ToolContext,
-        tool: str,
-        entries: Sequence[ShadowEntry],
-        audit_id: int | None,
-    ) -> None:
-        """Store the entries. Raise on a failure: the call then fails."""
         ...
 
 

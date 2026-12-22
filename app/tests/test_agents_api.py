@@ -86,8 +86,6 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     agents = AgentsComponent(
         http.events,
         default_budget=lambda _kind: 0.75,
-        cache_table=CACHE_TABLE,
-        default_cache_lifetime=lambda _kind: "12h",
         # The app knows each model but this typing error (TASK-157).
         model_known=lambda _provider, model: model != TYPO,
     )
@@ -138,14 +136,14 @@ async def test_a_save_refuses_a_model_that_the_app_does_not_know(api: Api) -> No
     assert TYPO in data["error"]["details"][0]["msg"]
 
 
-async def test_create_rejects_unknown_store(api: Api) -> None:
+async def test_create_rejects_a_store(api: Api) -> None:
     status, data = await api.call(
         "POST",
         "/api/agents",
         {"definition": definition(knowledge=[{"store_id": "b" * 32}])},
     )
     assert status == 422
-    assert data["error"]["details"][0]["type"] == "store_not_found"
+    assert data["error"]["details"][0]["type"] == "stores_not_supported"
     assert await api.stores() == []
 
 
@@ -182,8 +180,7 @@ async def test_list_schema_and_defaults(api: Api) -> None:
     assert status == 200
     assert [a["name"] for a in data["agents"]] == ["a agent", "B agent"]
     assert "definition" not in data["agents"][0]
-    assert data["agents"][0]["kind"] == "code"
-    assert data["agents"][0]["mode"] == "live"
+    assert data["agents"][0]["kind"] == "machine"
     status, schema = await api.call("GET", "/api/agents/schema")
     assert status == 200
     assert "budget" in schema["properties"]
@@ -299,7 +296,6 @@ async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
     assert status == 200, again
     assert "models" not in again["definition"]["guardrails"]
     assert "wake_up" not in d
-    assert agent["prompts"]["review_prompt"]["level"] == "default"
     status, bad = await api.put(agent, review={"enabled": True})
     assert status == 422, bad
 
@@ -473,26 +469,6 @@ async def test_api_returns_503_before_start() -> None:
 # ----------------------------------------------------- cache lifetime
 
 
-async def test_cache_lifetime_table_route(api: Api) -> None:
-    status, data = await api.call("GET", "/api/agents/cache-lifetimes")
-    assert status == 200
-    assert data["default_cache_lifetime"] == "12h"
-    assert [x["id"] for x in data["lifetimes"]] == [
-        "in_memory",
-        "5m",
-        "30m",
-        "1h",
-        "12h",
-        "24h",
-    ]
-    luna = data["models"]["openai:gpt-6-luna"]
-    assert luna["form"] == "openai_ttl"
-    assert [x["effect"] for x in luna["lifetimes"]] == [
-        "30 minutes: cache writes cost 1.25x input",
-        "12 hours: cache writes cost 2.5x input",
-    ]
-
-
 # ------------------------------------------------- the egress (TASK-210.39)
 
 
@@ -507,13 +483,6 @@ async def test_the_egress_hosts_of_a_machine_agent(api: Api) -> None:
     for bad in ("example.com", "*:443", "http://example.com:80", "0x7f.1:80"):
         status, error = await api.put(data, machine__egress=[bad])
         assert (status, error["error"]["code"]) == (422, "definition_invalid"), bad
-
-
-async def test_another_kind_has_no_egress_hosts(api: Api) -> None:
-    for kind in ("code",):
-        agent = await api.create(kind=kind, name=f"A {kind} agent")
-        status, error = await api.put(agent, machine={"egress": ["example.com:443"]})
-        assert (status, error["error"]["code"]) == (422, "definition_invalid")
 
 
 OLD_HA = {

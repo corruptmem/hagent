@@ -4,10 +4,7 @@ A **reasoning effort** tells a reasoning model how much to think before it
 answers. More effort gives more reasoning tokens, and the provider bills
 them as output tokens. The agent definition names the effort in
 provider-neutral values (``ReasoningEffort``). ``None`` sends nothing, so
-the provider default applies. This holds for the model factory and so for
-the pipeline agents. The conversation turns of a code agent are different:
-with the ``thinking`` capability on, ``None`` sends ``medium``
-(``code/capabilities.py``, ``thinking_effort``), and the meter records it.
+the provider default applies.
 
 hagent sends the effort as the Pydantic AI ``thinking`` model setting.
 Pydantic AI writes it in the form of each provider:
@@ -67,7 +64,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Any, Literal, cast, get_args
+from typing import Any, Literal, cast
 
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse
@@ -80,7 +77,6 @@ from pydantic_ai.tools import RunContext
 _LOG = logging.getLogger(__name__)
 
 ReasoningEffort = Literal["minimal", "low", "medium", "high"]
-EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 
 
 def reasoning_settings(effort: str | None) -> dict[str, Any]:

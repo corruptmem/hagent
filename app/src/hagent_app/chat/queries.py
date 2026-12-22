@@ -33,10 +33,6 @@ CHAT_CONVERSATION = "chat"
 # The key of the pin reference of a reply of the operator in the caller data
 # of a chat message and in the chat message of a wake (TASK-158).
 REPLY_TO = "reply_to"
-# The caller key of the model choice of a chat message (TASK-161,
-# ``chat/model_choice.py``). The harness of the agent reads it.
-MODEL_KEY = "model"
-
 # An invocation that the router refused at once (agent off, busy, queue
 # full) never reached the history. The timeline leaves it out, except for
 # a chat message and a peer message: the receiver sees each refused peer
@@ -49,8 +45,7 @@ _SHOWN = (
     " OR status != 'error')"
     # A coalesced invocation shows through the invocation that answered it.
     " AND status != 'coalesced'"
-    # The rows of the conversation turns of code agents (TASK-71): the chat
-    # shows the chat invocation that the turn answered.
+    # The turn rows of the removed code harness (``harness/turns.py``).
     " AND source NOT LIKE ?"
 )
 

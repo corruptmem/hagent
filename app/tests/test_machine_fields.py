@@ -19,7 +19,8 @@ from typing import Any, cast
 
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
-from hagent_app.harness.kinds import CODE, MACHINE
+from hagent_app.harness.descriptor import DESCRIPTORS, HarnessDescriptor
+from hagent_app.harness.kinds import MACHINE
 from hagent_app.machine.harness import MACHINE_ASSIST_UNSUPPORTED
 from hagent_app.outputs.component import OutputsComponent
 from hagent_app.outputs.spec import OutputSpec
@@ -144,6 +145,10 @@ def _pair(
     return probe
 
 
+# A second harness, with no machine field. The router binds no runtime for it.
+OTHER = HarnessDescriptor(kind="other", title="Other")
+
+
 async def _harness_of(env: Env, agent: Agent) -> str:
     found = env.router.harnesses.find(agent)
     return type(found).__name__
@@ -151,8 +156,12 @@ async def _harness_of(env: Env, agent: Agent) -> str:
 
 async def _kind(env: Env) -> Pair:
     machine = await _machine(env)
-    other = await env.h.agent(kind=CODE.kind)
-    return await _harness_of(env, machine), await _harness_of(env, other)
+    DESCRIPTORS.register(OTHER)
+    try:
+        other = await env.h.agent(kind=OTHER.kind)
+        return await _harness_of(env, machine), await _harness_of(env, other)
+    finally:
+        DESCRIPTORS.unregister(OTHER.kind)
 
 
 def _request(agent: Agent) -> InvocationRequest:
@@ -257,7 +266,7 @@ def _peer_limit(field: str, value: int) -> Probe:
     async def probe(env: Env) -> Pair:
         assert env.h.peers is not None
         env.h.peers.service.use_router(cast("Any", _Rows(env)))
-        sender = await env.h.agent(kind=CODE.kind, tools__peer=True)
+        sender = await env.h.agent(kind=MACHINE.kind, tools__peer=True)
         first = await env.h.agent(kind="machine", peers__accept_from=[sender.id])
         second = await env.h.agent(
             kind="machine",
@@ -278,7 +287,7 @@ def _peer_limit(field: str, value: int) -> Probe:
 
 
 async def _accept_from(env: Env) -> Pair:
-    other = await env.h.agent(kind=CODE.kind, tools__peer=True)
+    other = await env.h.agent(kind=MACHINE.kind, tools__peer=True)
     first = await _machine(env)
     second = await _machine(env, peers={"accept_from": [other.id]})
     read = _facts("peers", "accept_from")
@@ -438,10 +447,6 @@ def test_each_shown_field_has_a_probe() -> None:
     assert sorted(PROBES) == sorted(MACHINE.shown_fields)
 
 
-def test_the_other_harnesses_have_no_whitelist() -> None:
-    assert CODE.shown_fields is None
-
-
 @pytest.mark.parametrize("path", sorted(PROBES))
 async def test_the_machine_path_reads_each_shown_field(env: Env, path: str) -> None:
     first, second = await PROBES[path](env)
@@ -470,14 +475,13 @@ def test_a_field_that_the_machine_does_not_read_is_not_shown(path: str) -> None:
     assert path not in MACHINE.shown_fields
 
 
-@pytest.mark.parametrize("kind", [MACHINE.kind, CODE.kind])
-def test_a_machine_definition_loads_with_assist_off(kind: str) -> None:
+def test_a_machine_definition_loads_with_assist_off() -> None:
     """A stored ``assist.enabled: true`` loads as false for a machine agent,
-    so HA makes no conversation entity for it. Other kinds keep it."""
-    data = definition(kind=kind, assist__enabled=True)
+    so HA makes no conversation entity for it."""
+    data = definition(kind=MACHINE.kind, assist__enabled=True)
     loaded = AgentDefinition.from_json(json.dumps(data))
-    assert loaded.assist.enabled is (kind != MACHINE.kind)
-    assert loaded.to_data()["assist"]["enabled"] is (kind != MACHINE.kind)
+    assert loaded.assist.enabled is False
+    assert loaded.to_data()["assist"]["enabled"] is False
 
 
 async def test_the_machine_harness_refuses_assist(env: Env) -> None:
@@ -485,7 +489,7 @@ async def test_the_machine_harness_refuses_assist(env: Env) -> None:
     harness = env.router.harnesses.find(agent)
     assert harness is not None
     assist = InvocationRequest(agent.id, "assist", text="hi", conversation_id="c1")
-    refusal = harness.refusal(agent, assist, dry_run=False)
+    refusal = harness.refusal(agent, assist)
     assert refusal is not None
     assert refusal[0] == MACHINE_ASSIST_UNSUPPORTED
-    assert harness.refusal(agent, _request(agent), dry_run=False) is None
+    assert harness.refusal(agent, _request(agent)) is None

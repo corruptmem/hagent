@@ -10,12 +10,10 @@ audit log writes and reads the origin ``machine``. A reader of
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import store
 from hagent_app.inspection.queries import _audit
 from hagent_app.storage import Database, connect, migrate
 from hagent_app.storage.migrate import default_source
@@ -71,7 +69,7 @@ def _rootpage(conn: sqlite3.Connection) -> int:
 async def test_the_migration_adds_only_a_flag_column(tmp_path: Path) -> None:
     path = tmp_path / "db.sqlite"
     conn = _db_before(path)
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, DEFINITION)
     _row(conn, agent.id, "code")
     _row(conn, agent.id, None)
     before_rows = conn.execute("SELECT * FROM tool_audit ORDER BY id").fetchall()

@@ -352,7 +352,7 @@ async def test_a_delete_during_a_slow_create_leaves_no_machine(env: Env) -> None
     await wait_until(lambda: fake.creating == 1)
     await env.h.agents.delete(agent.id, "delete")
     fake.create_gate.set()
-    await wait_until(lambda: not env.router._follow_ups)
+    await wait_until(lambda: not env.router._changes)
     assert _status(env, agent.id) is None
     assert not _channel_dir(env, agent.id).exists()
     assert not env.machine.channel or not env.machine.channel.is_open(agent.id)
@@ -366,7 +366,7 @@ async def test_off_during_a_slow_create_leaves_the_machine_stopped(env: Env) -> 
     await wait_until(lambda: fake.creating == 1)
     await env.h.agents.set_enabled(agent.id, False)
     fake.create_gate.set()
-    await wait_until(lambda: not env.router._follow_ups)
+    await wait_until(lambda: not env.router._changes)
     assert _status(env, agent.id) == "Stopped"
 
 

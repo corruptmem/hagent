@@ -8,14 +8,7 @@ arguments. The arguments name keys only, and ``authorize`` looks them up
 among the outputs of the invocation agent. A key of another agent is
 therefore an unknown key: no call can reach the output of another agent.
 Each value passes the check of its spec in ``authorize``, before ``run``.
-A dry run (a test invocation, a backtest or a shadow run) stops after
-``authorize``, so it never stores a value or reaches the link.
-
-Shadow mode (TASK-150): the outputs of an agent are its own entities, not
-external entities. A code agent in shadow mode sets them for real, as in
-live mode: the value reaches HA. Only the default call of a command of the
-conversation (``ToolContext.record_own``, a dry run) records each checked
-value as a would-be write, one for each key.
+A dry run stops after ``authorize``, so it never stores a value or reaches the link.
 
 Output attributes (TASK-152): ``attributes`` maps an output key of
 ``values`` to an object. Each attribute value is a JSON value (TASK-253).
@@ -32,7 +25,6 @@ section 12).
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from pydantic import Field, StringConstraints
@@ -43,14 +35,11 @@ from hagent_app.outputs.spec import (
     OutputValueError,
     check_attributes,
     check_value,
-    same_write,
 )
 from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.base import (
     Args,
     Prepared,
-    ShadowAction,
-    ShadowEntry,
     Tool,
     ToolContext,
     ToolEnv,
@@ -128,22 +117,6 @@ def check_attributes_of(
     return checked
 
 
-def output_entries(
-    values: dict[str, Any], attributes: Mapping[str, Any] | None = None
-) -> list[ShadowEntry]:
-    """One would-be write for each checked output value."""
-    entries: list[ShadowEntry] = []
-    for key, v in values.items():
-        arguments: dict[str, Any] = {"key": key, "value": v}
-        attrs = (attributes or {}).get(key)
-        if attrs:
-            arguments["attributes"] = dict(attrs)
-        entries.append(
-            ShadowEntry(kind="output", target=key, arguments=arguments, value=v)
-        )
-    return entries
-
-
 class OutputSet(Tool):
     """Set the values of one or more of the agent's managed outputs."""
 
@@ -189,39 +162,6 @@ class OutputSet(Tool):
         if attributes:
             request["attributes"] = attributes
         return Prepared(request, {"values": checked, "attributes": attributes})
-
-    async def shadow_action(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> ShadowAction:
-        # The outputs are the agent's own entities (TASK-150): a shadow call
-        # sets them as a live call does. The default call of a command of
-        # the conversation changes no data, so it records.
-        return "record" if ctx.record_own else "run"
-
-    def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
-        payload: dict[str, Any] = prepared.payload
-        return output_entries(payload["values"], payload["attributes"])
-
-    async def recorded_result(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> Any:
-        """The result of a live write (TASK-146), for a recorded call
-        (``record_own``). A key whose value equals its newest would-be value
-        is a confirmation, as in live mode. The executor makes the result
-        before it records the write."""
-        values: dict[str, Any] = prepared.payload["values"]
-        attributes: dict[str, Any] = prepared.payload["attributes"]
-        now = datetime.now(UTC)
-        before: Mapping[str, tuple[Any, Mapping[str, Any]]] = {}
-        if env.shadow_overlay is not None:
-            before = await env.shadow_overlay.last_outputs(ctx.agent.id, values, now)
-        changed = [
-            k
-            for k, v in values.items()
-            if k not in before or not same_write(v, attributes.get(k, {}), *before[k])
-        ]
-        confirmed = [k for k in values if k not in changed]
-        return {"changed": changed, "confirmed": confirmed, "at": now.isoformat()}
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         values: dict[str, Any] = prepared.payload["values"]

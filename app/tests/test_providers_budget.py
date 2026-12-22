@@ -388,12 +388,13 @@ async def _refuse(meter: Meter, usage: TokenUsage) -> None:
             pass
 
 
-async def test_a_refusal_holds_a_budget_until_a_budget_check(
+async def test_a_refusal_holds_a_budget_for_the_hold_interval(
     providers_env: StartEnv,
 ) -> None:
     """TASK-164: a refusal that needed more than the rest holds the budget
-    until a budget check deletes it. Time alone does not end it. The hold
-    is due for a check ``HOLD_CHECK_INTERVAL`` after the refusal."""
+    for ``HOLD_CHECK_INTERVAL``. After that, the rest of the budget counts
+    again, so one large refused call does not stop the agent for the rest
+    of the day."""
     clock = Clock()
     env = await providers_env(clock=clock, agent_daily_budget_usd=0.20)
     meter = env.component.meter
@@ -401,110 +402,20 @@ async def test_a_refusal_holds_a_budget_until_a_budget_check(
         call.complete(MILLION_INPUT)  # USD 0.15, the rest is USD 0.05
     await _refuse(meter, MILLION_INPUT)
     clock.now += HOLD_CHECK_INTERVAL - timedelta(seconds=1)
-    assert await meter.due_holds() == []
+    [spent] = await meter.spent_budgets("a1")
+    assert spent.needed_usd == Decimal("0.15")
     clock.now += timedelta(seconds=1)
-    assert [h.payer for h in await meter.due_holds()] == ["a1"]
-    clock.now += timedelta(hours=3)
+    assert await meter.spent_budgets("a1") == []
+    # The large call still does not fit, and its refusal holds again.
+    await _refuse(meter, MILLION_INPUT)
     [spent] = await meter.spent_budgets("a1")
     assert spent.needed_usd == Decimal("0.15")
 
 
-async def test_a_budget_check_clears_a_hold_when_the_estimate_fits(
+async def test_a_budget_with_no_rest_stays_spent_after_the_hold(
     providers_env: StartEnv,
 ) -> None:
-    """TASK-164: the next call needs less than the rest: the check deletes
-    the hold, and the call fits."""
-    clock = Clock()
-    env = await providers_env(clock=clock, agent_daily_budget_usd=0.20)
-    meter = env.component.meter
-    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
-        call.complete(MILLION_INPUT)
-    await _refuse(meter, MILLION_INPUT)
-    small = TokenUsage(input_tokens=100_000)
-    amount, _ = meter.estimate(_spec("a1"), small)
-    clock.now += HOLD_CHECK_INTERVAL
-    [hold] = await meter.due_holds()
-    assert await meter.settle_hold(hold, amount)
-    assert await meter.spent_budgets("a1") == []
-    assert await meter.due_holds() == []
-    async with meter.call(_spec("a1"), small) as call:
-        call.complete(small)
-
-
-async def test_a_budget_check_keeps_a_hold_with_the_new_estimate(
-    providers_env: StartEnv,
-) -> None:
-    """TASK-164: the next call still does not fit: the hold stays with the
-    new estimate and the time of the check, so the next check is due one
-    interval later."""
-    clock = Clock()
-    env = await providers_env(clock=clock, agent_daily_budget_usd=0.20)
-    meter = env.component.meter
-    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
-        call.complete(MILLION_INPUT)
-    await _refuse(meter, TokenUsage(input_tokens=2_000_000))
-    clock.now += HOLD_CHECK_INTERVAL
-    amount, _ = meter.estimate(_spec("a1"), MILLION_INPUT)
-    [hold] = await meter.due_holds()
-    assert await meter.settle_hold(hold, amount) is False
-    [spent] = await meter.spent_budgets("a1")
-    assert spent.needed_usd == Decimal("0.15")
-
-    def held_at(conn: sqlite3.Connection) -> str:
-        return str(conn.execute("SELECT held_at FROM budget_holds").fetchone()[0])
-
-    assert await env.db.run(held_at) == clock.now.isoformat()
-    assert await meter.due_holds() == []
-    clock.now += HOLD_CHECK_INTERVAL
-    assert [h.payer for h in await meter.due_holds()] == ["a1"]
-    # The old read of the hold no longer matches: the check changes nothing.
-    assert await meter.settle_hold(hold, None) is None
-    assert len(await meter.spent_budgets("a1")) == 1
-
-
-async def test_a_budget_check_with_no_estimate_ends_the_hold(
-    providers_env: StartEnv,
-) -> None:
-    """TASK-164: a hold that the app cannot estimate ends at its check."""
-    clock = Clock()
-    env = await providers_env(clock=clock, agent_daily_budget_usd=0.20)
-    meter = env.component.meter
-    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
-        call.complete(MILLION_INPUT)
-    await _refuse(meter, MILLION_INPUT)
-    clock.now += HOLD_CHECK_INTERVAL
-    [hold] = await meter.due_holds()
-    assert await meter.settle_hold(hold, None)
-    assert await meter.spent_budgets("a1") == []
-
-
-async def test_a_budget_check_does_not_overwrite_a_newer_refusal(
-    providers_env: StartEnv,
-) -> None:
-    """Review N1: a refusal between the read of the due holds and the
-    check sets a newer hold. The check (compare and set on ``held_at``)
-    changes nothing, in both outcomes."""
-    clock = Clock()
-    env = await providers_env(clock=clock, agent_daily_budget_usd=0.20)
-    meter = env.component.meter
-    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
-        call.complete(MILLION_INPUT)
-    await _refuse(meter, MILLION_INPUT)
-    clock.now += HOLD_CHECK_INTERVAL
-    [hold] = await meter.due_holds()
-    clock.now += timedelta(seconds=1)
-    await _refuse(meter, TokenUsage(input_tokens=2_000_000))
-    assert await meter.settle_hold(hold, 1) is None
-    assert await meter.settle_hold(hold, 10**15) is None
-    [spent] = await meter.spent_budgets("a1")
-    assert spent.needed_usd == Decimal("0.30")
-
-
-async def test_a_budget_with_no_rest_gets_no_budget_check(
-    providers_env: StartEnv,
-) -> None:
-    """TASK-164: a budget with no rest stays spent: nothing fits, so its
-    hold is never due."""
+    """TASK-164: a budget with no rest stays spent, also after the hold."""
     clock = Clock()
     env = await providers_env(clock=clock, agent_daily_budget_usd=0.15)
     meter = env.component.meter
@@ -512,9 +423,8 @@ async def test_a_budget_with_no_rest_gets_no_budget_check(
         call.complete(MILLION_INPUT)
     await _refuse(meter, MILLION_INPUT)
     clock.now += HOLD_CHECK_INTERVAL * 4
-    assert await meter.due_holds() == []
     [spent] = await meter.spent_budgets("a1")
-    assert spent.needed_usd == Decimal("0.15")
+    assert spent.needed_usd is None
 
 
 def test_resets_at_uses_the_zone_offset_across_a_clock_change() -> None:
@@ -951,7 +861,7 @@ async def test_the_budgets_of_all_agents_agree_with_the_budget_check(
         "reserved_usd": 0.1,
         "budget_usd": 5.0,
     }
-    assert data["harnesses"]["code"]["spent_usd"] == 0.0
+    assert set(data["harnesses"]) == {"machine"}
     assert "no_agent" not in data
     assert held.amount_pusd == 100_000_000_000
 
@@ -1010,8 +920,7 @@ async def test_a_call_of_no_agent_pays_from_the_budget_of_its_type(
 async def test_a_refused_call_of_no_agent_does_not_hold_the_budget_of_its_type(
     providers_env: StartEnv,
 ) -> None:
-    """A large upload that does not fit must not stop the agents of the type.
-    A spent type does not stop the other type."""
+    """A large upload that does not fit must not stop the agents of the type."""
     env = await providers_env(
         agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.05
     )
@@ -1026,10 +935,10 @@ async def test_a_refused_call_of_no_agent_does_not_hold_the_budget_of_its_type(
     # "a1" has no agents row, so it counts as a machine agent.
     assert await meter.spent_budgets("a1") == []
     assert await meter.installation_spent() == []
-    async with meter.call(_type_spec("code"), MILLION_INPUT) as call:
+    async with meter.call(_type_spec("machine"), MILLION_INPUT) as call:
         call.complete(TokenUsage(input_tokens=3_000_000))
-    # The list names the spent type, also with no code agent (TASK-231.6).
-    assert [b.harness for b in await meter.installation_spent()] == ["code"]
+    # The list names the spent type, also with no agent (TASK-231.6).
+    assert [b.harness for b in await meter.installation_spent()] == ["machine"]
 
 
 async def _refused_text(env: ProvidersEnv, purpose: str = "embedding") -> None:
@@ -1064,27 +973,6 @@ async def test_a_refused_text_of_the_queue_holds_no_budget(
     assert await meter.spent_budgets("a1") != []
 
 
-async def test_the_tries_of_the_queue_do_not_delay_the_check_of_a_hold(
-    providers_env: StartEnv,
-) -> None:
-    """TASK-235: the queue tries a refused text again each minute. The check of
-    a hold still comes after ``HOLD_CHECK_INTERVAL``."""
-    clock = Clock()
-    env = await providers_env(
-        agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.05, clock=clock
-    )
-    meter = env.component.meter
-    with pytest.raises(BudgetExceededError):
-        await meter.reserve(_spec("a2"), 60_000_000_000, priced=True)
-    for _ in range(int(HOLD_CHECK_INTERVAL.total_seconds() // 60)):
-        clock.now += timedelta(minutes=1)
-        await _refused_text(env)
-    [hold] = await meter.due_holds()
-    assert hold.payer == "harness:machine"
-    assert await meter.settle_hold(hold, None)
-    assert await meter.spent_budgets("a2") == []
-
-
 async def test_a_call_of_an_agent_records_no_type(providers_env: StartEnv) -> None:
     """The type of an agent follows from the agent, so a wrong argument
     cannot move its cost to another type."""
@@ -1096,7 +984,7 @@ async def test_a_call_of_an_agent_records_no_type(providers_env: StartEnv) -> No
         "embedding",
         "text-embedding-3-small",
         "openai",
-        harness="code",
+        harness="machine",
     )
     async with meter.call(spec, MILLION_INPUT) as call:
         call.complete(MILLION_INPUT)
@@ -1137,3 +1025,21 @@ async def test_a_refusal_says_if_open_reservations_cause_it(
         await meter.reserve(_spec("a1"), 150_000_000_000, priced=True)
     assert not info.value.reserved
     assert await env.component.agent_budget_left("a1") == Decimal("0.05")
+
+
+async def test_the_tries_of_the_queue_do_not_make_a_hold_longer(
+    providers_env: StartEnv,
+) -> None:
+    """TASK-235: the queue tries a refused text again each minute. The hold
+    of an agent still ends after ``HOLD_CHECK_INTERVAL``."""
+    clock = Clock()
+    env = await providers_env(
+        agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.05, clock=clock
+    )
+    meter = env.component.meter
+    with pytest.raises(BudgetExceededError):
+        await meter.reserve(_spec("a2"), 60_000_000_000, priced=True)
+    for _ in range(int(HOLD_CHECK_INTERVAL.total_seconds() // 60)):
+        clock.now += timedelta(minutes=1)
+        await _refused_text(env)
+    assert await meter.spent_budgets("a2") == []

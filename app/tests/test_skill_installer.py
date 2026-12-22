@@ -18,8 +18,6 @@ import hagent_app
 import pytest
 from hagent_app.agents import AgentsComponent
 from hagent_app.app import App, default_components
-from hagent_app.code.conversation import turn_skills
-from hagent_app.code.tree_workspace import TreeBackend
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.machine.channel import ChannelServer
@@ -28,19 +26,13 @@ from hagent_app.skills.component import SkillsComponent
 from hagent_app.skills.fetch import GitTree
 from hagent_app.skills.github import LOAD_SECONDS
 from hagent_app.skills.service import SkillLibrary
-from hagent_app.skills.workspace import ROOT, SharedSkill, SkillsBackend
 from helpers.agents import definition
 from helpers.fake_github import SCRIPT, FakeGitHub, Repo, fake_github, skill_text
 from helpers.fake_ha import FakeHA
 from helpers.fake_incus import short_dir
 from helpers.jump_clock import jump_clock
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
-from pydantic_ai.models.function import AgentInfo
-from pydantic_ai.workspaces import WorkspaceReadOnlyError
-from test_code_conversation import _text, rig
+from helpers.skills import own_skill
 from test_machine_channel import _call as channel_call
-
-__all__ = ["rig"]
 
 REPO = "example/demo-skills"
 URL = f"https://github.com/{REPO}"
@@ -101,12 +93,8 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
         )
         http = HttpServer(host="127.0.0.1", port=0)
         settings = SettingsComponent(http.events)
-        agents = AgentsComponent(
-            http.events,
-            library_default=lambda k: settings.harness(k).library_skills_default(),
-        )
+        agents = AgentsComponent(http.events)
         skills = SkillsComponent(http.events, github=github.client())
-        agents.use_shared_skills(skills.shared_names, skills.selectable)
         settings.shared_skills = skills.shared_names
         for component in (settings, agents, skills):
             http.add_routes(component.routes())
@@ -128,14 +116,12 @@ def forget_commits(api: Api) -> None:
 # -------------------------------------------------------------------- find
 
 
-async def test_find_gives_library_installed_and_github_skills(api: Api) -> None:
-    """AC #1: one search gives the skills of the library and of GitHub."""
+async def test_find_gives_installed_and_github_skills(api: Api) -> None:
+    """AC #1: one search gives the installed skills and the skills of GitHub."""
     data = await api.find("plans")
     assert data["notice"] is None
     rows = {(r["source"], r["name"]): r for r in data["results"]}
-    assert rows["library", "writing-plans"]["state"] == "installed"
-    # The app has a skill with this name, so GitHub cannot give another.
-    assert rows["github", "writing-plans"]["state"] == "name_taken"
+    assert rows["github", "writing-plans"]["state"] == "available"
     data = await api.find("charts")
     assert [(r["name"], r["state"], r["url"], r["path"]) for r in data["results"]] == [
         ("charts", "available", URL, "skills/charts")
@@ -163,7 +149,7 @@ async def test_find_takes_a_pasted_url(api: Api) -> None:
     assert states == {
         "again": "name_taken",
         "skills/charts": "installed",
-        "skills/writing-plans": "name_taken",
+        "skills/writing-plans": "available",
     }
 
 
@@ -241,10 +227,11 @@ async def test_a_name_that_is_no_text_gives_an_answer(api: Api) -> None:
 
 
 async def test_a_problem_of_github_is_a_notice(api: Api) -> None:
-    """No error page: the answer is 200 with the library skills."""
+    """No error page: the answer is 200 with the installed skills."""
+    await api.install("skills/writing-plans")
     api.github.refuse["search"] = (403, {"x-ratelimit-remaining": "0"})
     data = await api.find("plans")
-    assert [r["source"] for r in data["results"]] == ["library"]
+    assert [r["source"] for r in data["results"]] == ["installed"]
     assert data["notice"]["code"] == "rate_limited"
     assert data["notice"]["retry_at"].endswith("+00:00")
     data = await api.find("https://example.org/a/b")
@@ -321,9 +308,10 @@ async def test_an_install_runs_and_writes_nothing(
     monkeypatch.setattr(asyncio, "create_subprocess_shell", refuse)
     monkeypatch.setattr(subprocess, "Popen", refuse)
     await api.install("skills/charts")
-    [shared] = await api.skills.shared_files(["charts"])
-    assert sorted(shared.files) == ["SKILL.md", "run.sh"]
-    assert shared.trusted is False
+    [skill] = await api.skills.library().list_skills("shared")
+    version = await api.skills.library().read_version(skill.id, None)
+    assert version is not None
+    assert sorted(version.files) == ["run.sh"]
     names = {p.name for p in api.folder.rglob("*")}
     assert not names & {"run.sh", "SKILL.md", "charts"}
 
@@ -379,26 +367,27 @@ async def test_a_slow_skill_ends_the_preview(
         assert LOAD_SECONDS <= time.monotonic() - start < LOAD_SECONDS + 5
 
 
-async def test_a_promoted_skill_cannot_take_a_name_of_the_app(api: Api) -> None:
+async def test_a_promoted_skill_cannot_take_an_installed_name(api: Api) -> None:
+    await api.install("skills/writing-plans")
     data = definition(name="Pipe")
     agent = await api.ok("POST", "/api/agents", {"definition": data})
     library = api.skills.library()
-    skill, _ = await library.agent_write(agent["id"], "writing-plans", "Mine.", "x")
+    skill = await own_skill(library, agent["id"], "writing-plans", "Mine.", "x")
     path = f"/api/skills/{skill.id}/promote"
     await api.refused(409, "name_taken", "POST", path)
-    skill, _ = await library.agent_write(agent["id"], "other-plans", "Mine.", "x")
+    skill = await own_skill(library, agent["id"], "other-plans", "Mine.", "x")
     await api.ok("POST", f"/api/skills/{skill.id}/promote")
 
 
 async def test_one_name_is_one_skill(api: Api) -> None:
-    """A second install of a name, and the name of a skill of the app."""
+    """A second install of a name, and a new text with the name."""
     await api.install("skills/charts")
-    for path in ("skills/charts", "again", "skills/writing-plans"):
+    for path in ("skills/charts", "again"):
         body: dict[str, Any] = {"kind": "github", "url": URL, "path": path}
         seen = await api.ok("POST", "/api/skills/import", {**body, "dry_run": True})
         body |= {"commit": seen["source"]["pin"], "sha256": seen["sha256"]}
         await api.refused(409, "name_taken", "POST", "/api/skills/import", body)
-    text = skill_text("writing-plans")
+    text = skill_text("charts")
     await api.refused(409, "name_taken", "POST", "/api/skills", {"text": text})
     listed = await api.ok("GET", "/api/skills")
     assert [s["name"] for s in listed["skills"]] == ["charts"]
@@ -485,30 +474,17 @@ async def test_an_update_with_the_same_content_saves_the_ref(api: Api) -> None:
 async def test_a_skill_in_use_stays(api: Api) -> None:
     skill = await api.install("skills/charts")
     path = f"/api/skills/{skill['id']}"
-    setting = "code.library_skills_default"
-    await api.ok("PATCH", "/api/settings", {setting: ["charts"]})
-    # A new code agent gets it; an agent that exists does not change.
-    data = definition(kind="code", name="Plot", operator_instructions="Rule.")
+    setting = "machine.library_skills_default"
+    data = definition(name="Plot", skills=[{"name": "charts"}])
     agent = await api.ok("POST", "/api/agents", {"definition": data})
-    assert agent["definition"]["library_skills"] == ["charts"]
-    await api.ok("PATCH", "/api/settings", {setting: []})
-    stored = await api.ok("GET", f"/api/agents/{agent['id']}")
-    assert stored["definition"]["library_skills"] == ["charts"]
-    # A pipeline agent names it in its definition.
-    pipe = definition(name="Pipe", skills=[{"name": "charts"}])
-    pipe_agent = await api.ok("POST", "/api/agents", {"definition": pipe})
     await api.ok("PATCH", "/api/settings", {setting: ["charts"]})
     error = await api.refused(409, "skill_in_use", "DELETE", path)
     assert error["details"] == {
-        "agents": [
-            {"id": pipe_agent["id"], "name": "Pipe"},
-            {"id": agent["id"], "name": "Plot"},
-        ],
-        "new_agents_of": ["code"],
+        "agents": [{"id": agent["id"], "name": "Plot"}],
+        "new_agents_of": ["machine"],
     }
-    # Each of the three gives the skill free.
+    # Both give the skill free.
     await api.ok("PATCH", "/api/settings", {setting: []})
-    await api.ok("DELETE", f"/api/agents/{pipe_agent['id']}?private_store=delete")
     await api.refused(409, "skill_in_use", "DELETE", path)
     await api.ok("DELETE", f"/api/agents/{agent['id']}?private_store=delete")
     await api.ok("DELETE", path)
@@ -544,16 +520,6 @@ async def test_a_machine_agent_holds_its_skill_also_when_it_is_off(api: Api) -> 
     assert (await api.ok("PUT", where, body([off], 3)))["version"] == 3
     await api.ok("PUT", where, body([], 3))
     await api.ok("DELETE", path)
-
-
-async def test_the_selectable_list_has_the_installed_skills(api: Api) -> None:
-    skill = await api.install("skills/charts")
-    data = await api.ok("GET", "/api/agents/library-skills")
-    rows = {s["name"]: s for s in data["skills"]}
-    assert rows["writing-plans"]["source"] is None
-    assert rows["charts"]["id"] == skill["id"]
-    assert rows["charts"]["source"]["url"] == URL
-    assert list(rows) == sorted(rows)
 
 
 # ------------------------------------------------------------ operator only
@@ -601,12 +567,9 @@ async def test_a_page_of_a_machine_cannot_install(
     await app.start()
     try:
         http = next(c for c in components if isinstance(c, HttpServer))
-        # The wiring: the settings, the agents and the turns read the names
-        # and the files of the shared skills.
+        # The wiring: the settings read the names of the shared skills.
         parts = {c.name: c for c in components}
         assert parts["settings"].shared_skills() == frozenset()  # type: ignore[attr-defined]
-        assert parts["agents"].definition_check.shared_skills() == frozenset()  # type: ignore[attr-defined]
-        assert await parts["code"].shared_skills(["charts"]) == []  # type: ignore[attr-defined]
         base = f"http://127.0.0.1:{http.port}"
         async with aiohttp.ClientSession() as session:
             for origin in ("http://127.0.0.1:1", "https://example.org", "null"):
@@ -645,109 +608,3 @@ def test_only_the_routes_change_the_shared_library() -> None:
                         file.relative_to(source).as_posix()
                     )
     assert found == {name: {"skills/component.py"} for name in writers}
-    access = {n for n in dir(SkillsComponent().access) if not n.startswith("_")}
-    assert access == {"visible", "resolve", "read_version", "agent_write"}
-
-
-# --------------------------------------------------------- a code agent turn
-
-
-def _tool(tool: str, **args: Any) -> ModelResponse:
-    return ModelResponse(parts=[ToolCallPart(tool, args)])
-
-
-CHARTS = SharedSkill(
-    "charts",
-    {"SKILL.md": skill_text("charts", MARK, "BODY_MARK"), "ref/a.md": "FILE_MARK"},
-    trusted=False,
-)
-
-
-async def test_an_installed_skill_is_no_operator_text(
-    rig: Any,
-) -> None:
-    """The catalogue in the instructions does not hold the text of an
-    installed skill. The model reads it as the output of a tool."""
-    asked: list[list[str]] = []
-
-    async def shared(names: Any) -> list[SharedSkill]:
-        asked.append(list(names))
-        own = SharedSkill(
-            "house", {"SKILL.md": skill_text("house", "OWN_MARK")}, trusted=True
-        )
-        return [CHARTS, own]
-
-    rig.runner.parts.shared_skills = shared
-    replies = iter(
-        [
-            _tool("list_skills"),
-            _tool("load_skill", name="charts"),
-            _tool("read_skill_file", skill="charts", path="ref/a.md"),
-            _tool("read_skill_file", skill="charts", path="../../etc/x"),
-        ]
-    )
-    texts: list[str] = []
-
-    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        texts.append(str(info.instructions))
-        parts = [p for p in messages[-1].parts if p.part_kind == "tool-return"]
-        texts.extend(f"TOOL {p.tool_name}: {p.content}" for p in parts)
-        return next(replies, _text("done"))
-
-    rig.script.reply = reply
-    agent = await rig.agent(library_skills=["charts", "agent-notes"])
-    outcome = await rig.turn(agent)
-    assert outcome.ok, outcome.error
-    assert asked == [["charts", "agent-notes"]]
-    instructions = [t for t in texts if not t.startswith("TOOL ")]
-    output = "\n".join(t for t in texts if t.startswith("TOOL "))
-    for mark in (MARK, "BODY_MARK", "FILE_MARK"):
-        assert not any(mark in t for t in instructions), mark
-        assert mark in output, mark
-    # A skill that the operator wrote stays in the catalogue.
-    assert "OWN_MARK" in instructions[0]
-
-
-async def test_a_failed_read_of_the_skills_does_not_stop_a_turn(
-    rig: Any,
-) -> None:
-    async def shared(_names: Any) -> list[SharedSkill]:
-        raise OSError
-
-    rig.runner.parts.shared_skills = shared
-    agent = await rig.agent(library_skills=["charts"])
-    outcome = await rig.turn(agent)
-    assert outcome.ok, outcome.error
-
-
-async def test_a_shipped_and_a_private_skill_win_a_name(tmp_path: Path) -> None:
-    other = SharedSkill(
-        "agent-notes", {"SKILL.md": skill_text("agent-notes", MARK)}, trusted=False
-    )
-    own = tmp_path / ".agents/skills/charts/SKILL.md"
-    own.parent.mkdir(parents=True)
-    own.write_text(skill_text("charts", "Private."))
-    skills = turn_skills(library=("agent-notes",), shared=[CHARTS, other])
-    catalog = await skills.load(TreeBackend(tmp_path, "agent-a"))
-    found = {s.name: s.description for s in catalog.skills}
-    assert found["charts"] == "Private."
-    assert MARK not in found["agent-notes"]
-    assert all(s.path.startswith(f"{ROOT}/") for s in catalog.skipped)
-
-
-async def test_the_memory_workspace_is_read_only() -> None:
-    backend = SkillsBackend({"charts": CHARTS.files})
-    assert [e.name for e in await backend.list_dir(".")] == ["charts"]
-    assert [e.name for e in await backend.list_dir("charts")] == ["SKILL.md", "ref"]
-    assert await backend.read_bytes("charts/ref/a.md") == b"FILE_MARK"
-    for path in ("/etc/passwd", "../etc/passwd", "charts/none"):
-        with pytest.raises(FileNotFoundError):
-            await backend.read_bytes(path)
-        assert not await backend.exists(path)
-    for call in (
-        backend.write_bytes("charts/x", b""),
-        backend.make_dir("x"),
-        backend.remove("charts"),
-    ):
-        with pytest.raises(WorkspaceReadOnlyError):
-            await call

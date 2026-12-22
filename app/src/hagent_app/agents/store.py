@@ -40,28 +40,26 @@ from hagent_app.agents.models import (
     VersionConflictError,
     VersionNotFoundError,
 )
-from hagent_app.agents.runtime import RUNTIME_KEY, AgentRuntime
 from hagent_app.harness.descriptor import DESCRIPTORS, Feature, has
 from hagent_app.json_schema import SchemaRefusedError, safe_validator
 from hagent_app.storage import transaction
 
 _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
-       a.parent_agent_id, a.code_commit_at, a.code_commit_sha,
-       v.definition, s.id AS store_id, s.name AS store_name,
-       d.data AS declarations
+       a.parent_agent_id,
+       v.definition, s.id AS store_id, s.name AS store_name
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
 LEFT JOIN knowledge_stores s ON s.owner_agent_id = a.id AND s.private = 1
-LEFT JOIN code_declarations d ON d.agent_id = a.id
 """
 
 
 def _kind_filter() -> tuple[str, list[str]]:
     """The SQL condition and its arguments that keep the agents of a
-    registered harness (TASK-255.3). A stored agent of a removed kind (the
-    pipeline) stays in the database, but no read returns it, so it cannot
-    stop the app start or the agent list. ``unsupported_agents`` lists it."""
+    registered harness (TASK-255.3). A stored agent of a removed kind
+    (``pipeline`` or ``code``) stays in the database, but no read returns
+    it, so it cannot stop the app start or the agent list.
+    ``unsupported_agents`` lists it."""
     kinds = list(DESCRIPTORS.kinds())
     return f"a.kind IN ({', '.join('?' * len(kinds))})", kinds
 
@@ -101,19 +99,6 @@ def parse_definition(text: str | bytes) -> AgentDefinition:
 # ----------------------------------------------------------------- reads
 
 
-def _runtime(definition: AgentDefinition, data: str | None) -> AgentRuntime | None:
-    """The runtime settings of the last valid ``agent.toml`` (TASK-82.2),
-    for an agent with declarations. ``None`` for another agent."""
-    if not has(definition, Feature.DECLARATIONS):
-        return None
-    try:
-        stored = json.loads(data) if data is not None else {}
-    except ValueError:
-        stored = {}
-    found = stored.get(RUNTIME_KEY) if isinstance(stored, dict) else None
-    return AgentRuntime.from_data(found)
-
-
 def _agent(row: sqlite3.Row) -> Agent:
     definition = AgentDefinition.from_json(row["definition"])
     store = (
@@ -131,9 +116,6 @@ def _agent(row: sqlite3.Row) -> Agent:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         parent_agent_id=row["parent_agent_id"],
-        code_commit_at=row["code_commit_at"],
-        code_commit_sha=row["code_commit_sha"],
-        runtime=_runtime(definition, row["declarations"]),
     )
 
 
@@ -355,9 +337,8 @@ def _check_stores(
 ) -> None:
     """Check the knowledge attachments against the store table.
 
-    ``private_store_id`` is ``None`` for an agent with no private store (a
-    code agent, design-code-first section 18): the private-store rules
-    then do not apply.
+    ``private_store_id`` is ``None`` for an agent with no private store:
+    the private-store rules then do not apply.
     """
     errors: list[dict[str, Any]] = []
     if definition.knowledge and not has(definition, Feature.KNOWLEDGE_STORES):
@@ -476,39 +457,12 @@ def _check_peers(
 
 
 def _check_kind(current: Agent, definition: AgentDefinition) -> None:
-    """Raise ``DefinitionInvalidError`` if ``definition`` changes the kind.
-
-    A conversion is not in the first version (design-code-first section 17).
-    """
+    """Raise ``DefinitionInvalidError`` if ``definition`` changes the kind."""
     if definition.kind != current.definition.kind:
         msg = "the kind of an agent cannot change"
         raise DefinitionInvalidError(
             msg, [{"loc": ["kind"], "msg": msg, "type": "kind_fixed"}]
         )
-
-
-def check_draft(
-    conn: sqlite3.Connection, agent_id: str, definition: AgentDefinition
-) -> Agent:
-    """Check a draft definition of a live agent as an edit would, without
-    a write. Return the agent. Raise ``AgentNotFoundError`` or
-    ``DefinitionInvalidError``."""
-    current = get_agent(conn, agent_id)
-    # A test invocation of a draft must not run a code agent as a pipeline
-    # agent (task-66.2).
-    _check_kind(current, definition)
-    _check_stores(
-        conn, definition, current.private_store.id if current.private_store else None
-    )
-    _check_peers(conn, agent_id, definition)
-    if current.parent_agent_id is not None:
-        _check_bounds(
-            conn,
-            current.parent_agent_id,
-            definition,
-            current.private_store.id if current.private_store else None,
-        )
-    return current
 
 
 def _with_private_store(
@@ -609,10 +563,9 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     ID of the new agent: the template of a machine agent (TASK-210.30). Its
     error rolls the create back.
 
-    A code agent gets no private store: ``knowledge/`` in its tree replaces
-    it (design-code-first section 18). ``replace_store`` (the private store
-    of a copied agent) then goes from its attachments, so that the copy does
-    not attach the private store of the source.
+    ``replace_store`` (the private store of a copied agent) goes from its
+    attachments when the new agent has no private store, so that the copy
+    does not attach the private store of the source.
 
     ``parent_agent_id`` makes a sub-agent of that live agent (task-51.5).
     The core must stay inside the core of each ancestor
@@ -622,8 +575,7 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     store_id: str | None = _new_id() if has(definition, Feature.PRIVATE_STORE) else None
     _check_result_schema(definition)
     if parent_agent_id is not None and not has(definition, Feature.SUB_AGENT):
-        # Design-code-first section 18: no sub-agents for code agents.
-        msg = "a sub-agent cannot be a code agent"
+        msg = f"a {definition.kind} agent cannot be a sub-agent"
         raise DefinitionInvalidError(
             msg, [{"loc": ["kind"], "msg": msg, "type": "kind_not_allowed"}]
         )
@@ -794,7 +746,7 @@ def reset_target(
     """
     agent = get_agent(conn, agent_id)
     data = json.loads(json.dumps(defaults))
-    # The kind is fixed (design-code-first section 17).
+    # The kind is fixed.
     data["kind"] = agent.definition.kind
     if keep.name:
         data["name"] = agent.name
@@ -843,11 +795,9 @@ def copy_agent(
 ) -> Agent:
     """Create a new agent from the current definition of another agent.
 
-    The copy of a pipeline agent gets its own private store. The copy of a
-    code agent gets none. Shared attachments stay. The copy has no remote
-    (TASK-66.11.1): one remote holds the repository of one agent, and two
-    agents that push ``main`` to one remote refuse each other. The copy of a
-    machine agent has no ``machine.repos`` for the same reason (TASK-241.7). With
+    Shared attachments stay. The copy has no ``machine.repos`` (TASK-241.7):
+    one remote holds the repositories of one agent, and two agents that push
+    to one remote refuse each other. With
     ``base_version``, the source must be at that version: the copy then
     holds exactly that definition. The copy of a sub-agent is a sub-agent
     of the same parent, so it stays under the same guardrails.
@@ -856,8 +806,7 @@ def copy_agent(
     _check_base(source, base_version)
     data = source.definition.to_data()
     data["name"] = name if name is not None else _copy_name(conn, source.name)
-    data.pop("remote", None)
-    # The same for the remotes of the mirrors of a machine (TASK-241.7).
+    # The remotes of the mirrors of a machine (TASK-241.7).
     machine = data.get("machine")
     if isinstance(machine, dict):
         machine.pop("repos", None)
@@ -900,22 +849,6 @@ def set_enabled(
             (int(enabled), _now(), agent_id),
         )
     return get_agent(conn, agent_id)
-
-
-def record_code_commit(
-    conn: sqlite3.Connection, agent_id: str, sha: str, at: str | None = None
-) -> None:
-    """Record a commit by the agent to its repository (TASK-85).
-
-    Only ``agent_git.commit`` calls it. A commit of the app or of the
-    operator does not. This adds no definition version and does not move
-    ``updated_at``.
-    """
-    with transaction(conn):
-        conn.execute(
-            "UPDATE agents SET code_commit_at = ?, code_commit_sha = ? WHERE id = ?",
-            (at or _now(), sha, agent_id),
-        )
 
 
 def mark_store_deleted(conn: sqlite3.Connection, store_id: str, now: str) -> None:
@@ -1004,13 +937,6 @@ def _delete_one(
     # Their write history (TASK-111) goes with them, in the background prune
     # of the rows of deleted agents (TASK-219, agents/retention.py): one
     # agent can have many writes.
-    # The values of declared inputs (TASK-83) go with the agent too.
-    conn.execute("DELETE FROM code_input_values WHERE agent_id = ?", (agent.id,))
-    # The pending wake and the fix attempts of a code agent (TASK-66.16): the
-    # waker must not see the agent again. The background prune deletes the
-    # larger tables of the agent (code/retention.py).
-    conn.execute("DELETE FROM code_wakes WHERE agent_id = ?", (agent.id,))
-    conn.execute("DELETE FROM code_fingerprints WHERE agent_id = ?", (agent.id,))
     # The ports and the sandbox origin of a machine agent (TASK-210.5): the
     # machine goes with the agent. The agent retention deletes its runs
     # (agents/retention.py).

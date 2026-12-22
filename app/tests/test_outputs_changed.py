@@ -3,8 +3,8 @@
 - The list groups the change rows of one agent by target: an entity ID
   (string or list), ``all``, an area of the admin path, the data
   ``entity_id``, and a call without a target.
-- Reads, ``output.set``, denied calls and test dry runs do not count. A
-  shadow write counts as would change. A pending call shows as pending.
+- Reads, ``output.set``, denied calls and test dry runs do not count.
+  A pending call shows as pending.
 - The window and the paging bounds of the list and of the history.
 - The parser of the record writes of the testing switch (design-machine
   20.6): a full value, a cut value and an unknown shape (skipped, counted).
@@ -31,8 +31,6 @@ from hagent_app.http import HttpServer
 from hagent_app.inspection.api import HA_ACTION_TOOLS
 from hagent_app.outputs import changed, history
 from hagent_app.tools.audit import AuditCall, AuditLog
-from hagent_app.tools.base import ShadowEntry
-from hagent_app.tools.shadow import insert as shadow_insert
 from helpers.outputs_env import Env
 from helpers.outputs_env import outputs_env as _start
 from yarl import URL
@@ -231,7 +229,6 @@ async def test_the_list_groups_the_changes_by_target(
     assert light_a["last_status"] == "error"
     assert light_a["kind"] == "entity"
     assert light_a["entity_id"] == "light.a"
-    assert light_a["would_change"] is False
     assert by_target["climate.x"]["last_status"] == "pending"
     assert by_target["area:kitchen"]["kind"] == "area"
     assert by_target["area:kitchen"]["entity_id"] is None
@@ -240,30 +237,6 @@ async def test_the_list_groups_the_changes_by_target(
     assert body["skipped"] == 0
     # Newest first.
     assert [i["target"] for i in body["items"]][-1] == "light.b"
-
-
-async def test_a_shadow_write_would_change(env: Env, api: TestClient[Any, Any]) -> None:
-    agent = await env.agent()
-    request = _service("switch", "turn_on", {"entity_id": "switch.pump"})
-    row_id = await _row(env, agent, request, status="dry_run", invocation="inv-s")
-    entry = ShadowEntry(kind="ha_write", target="switch.turn_on", arguments=request)
-    await env.h.db.run(
-        lambda c: shadow_insert(
-            c,
-            agent_id=agent.id,
-            invocation_id="inv-s",
-            tool="ha.call_service",
-            entries=[entry],
-            audit_id=row_id,
-        )
-    )
-    body = await _list(api, agent)
-    [item] = body["items"]
-    assert item["target"] == "switch.pump"
-    assert item["would_change"] is True
-    assert item["would_change_count"] == 1
-    page = await _history(api, agent, "switch.pump")
-    assert page["items"][0]["would_change"] is True
 
 
 async def test_the_window_bounds_the_list(env: Env, api: TestClient[Any, Any]) -> None:
@@ -381,6 +354,10 @@ async def test_another_agents_calls_never_appear(
 # ---------------------------------------------------------- record writes
 
 
+# The list shows the changes of the last days only.
+YESTERDAY = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
+
+
 def _entry(
     domain: str, service: str, entities: list[str], seq: int, **data: Any
 ) -> tuple[str, dict[str, Any]]:
@@ -392,7 +369,7 @@ def _entry(
         "data": json.dumps(data),
         "invocation_id": "a" * 32,
         "seq": seq,
-        "at": f"2026-12-13T10:00:{seq:02d}+00:00",
+        "at": f"{YESTERDAY}T10:00:{seq:02d}+00:00",
     }
 
 
@@ -425,13 +402,12 @@ async def _record(
 def test_the_parser_of_a_record_write() -> None:
     state, attrs = _entry("light", "turn_on", ["light.a", "light.b"], 3, brightness=40)
     write = history.Write(
-        7, "x", "k", None, "2026-12-13T11:00:00+00:00", state, False, True, attrs
+        7, "x", "k", None, f"{YESTERDAY}T11:00:00+00:00", state, False, True, attrs
     )
     call = changed.parse_record(write)
     assert call is not None
     assert call.targets == ("light.a", "light.b")
-    assert call.at == "2026-12-13T10:00:03+00:00"
-    assert call.would_change is True
+    assert call.at == f"{YESTERDAY}T10:00:03+00:00"
     assert call.truncated is False
     assert call.public()["summary"] == "brightness 40"
 
@@ -441,7 +417,7 @@ def test_the_parser_of_a_record_write() -> None:
     )
     state = "light.turn_on light.a,light.b,light.c…"
     write = history.Write(
-        8, "x", "k", None, "2026-12-13T11:00:00+00:00", state, False, True, cut
+        8, "x", "k", None, f"{YESTERDAY}T11:00:00+00:00", state, False, True, cut
     )
     call = changed.parse_record(write)
     assert call is not None
@@ -478,13 +454,11 @@ async def test_record_writes_would_change(env: Env, api: TestClient[Any, Any]) -
     [item] = body["items"]
     assert item["target"] == "climate.x"
     assert item["source"] == "testing"
-    assert item["would_change"] is True
     assert item["count"] == 2
     assert item["last_status"] == "recorded"
     assert body["skipped"] == 1
     page = await _history(api, agent, "climate.x", source="testing", limit="1")
     assert [w["summary"] for w in page["items"]] == ["temperature 21"]
-    assert page["items"][0]["would_change"] is True
     page = await _history(
         api,
         agent,

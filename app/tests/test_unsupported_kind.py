@@ -1,8 +1,9 @@
-"""A stored agent of a removed kind (TASK-255.3).
+"""A stored agent of a removed kind.
 
-The app removed the pipeline harness. A database can still hold agents of
-the kind ``pipeline``: a definition with ``"kind": "pipeline"``, or an old
-definition with no kind. Such an agent must not stop the app start or the
+The app removed the pipeline harness (TASK-255.3) and the code harness
+(TASK-255.4). A database can still hold their agents: a definition with
+``"kind": "pipeline"`` or ``"kind": "code"``, or an old definition with no
+kind. Such an agent must not stop the app start or the
 agent list. The app does not load it, and the list reports it as
 unsupported.
 """
@@ -34,6 +35,16 @@ _BASE = {
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
 }
+# Fields of the code harness, which no definition has now.
+_CODE = {
+    **_BASE,
+    "name": "Climate",
+    "kind": "code",
+    "mode": "live",
+    "library_skills": ["charts"],
+    "remote": {"url": "https://example.org/a.git", "auto_push": True},
+    "trajectory_judge": {"enabled": True},
+}
 
 
 def _insert(
@@ -53,15 +64,33 @@ def _insert(
     )
 
 
-def _seed(conn: sqlite3.Connection, *, code: bool = False) -> None:
+def _seed(conn: sqlite3.Connection) -> None:
     with conn:
         _insert(conn, PIPELINE_ID, {**_BASE, "name": "Heating", "kind": "pipeline"})
         _insert(conn, NO_KIND_ID, {**_BASE, "name": "Lights"})
-        if code:
-            data = AgentDefinition.model_validate(
-                {**_BASE, "name": "Climate", "kind": "code"}
-            ).to_data()
-            _insert(conn, CODE_ID, data)
+        _insert(conn, CODE_ID, _CODE)
+        # What the app kept for a code agent: a trigger, a pin and a post.
+        conn.execute(
+            "INSERT INTO scheduler_items (id, agent_id, kind, spec, created_at,"
+            " updated_at) VALUES (?, ?, 'trigger', ?, ?, ?)",
+            (
+                "e" * 32,
+                CODE_ID,
+                json.dumps({"type": "time", "cron": "* * * * *", "deliver": "code"}),
+                NOW,
+                NOW,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO code_chat_posts (id, agent_id, origin, text, created_at)"
+            " VALUES (?, ?, 'code', 'Warm.', ?)",
+            ("f" * 32, CODE_ID, NOW),
+        )
+        conn.execute(
+            "INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at)"
+            " VALUES (?, ?, ?, 'Warm', ?)",
+            ("9" * 32, CODE_ID, "post-" + "f" * 32, NOW),
+        )
 
 
 async def test_the_store_reads_skip_an_agent_of_a_removed_kind(
@@ -69,13 +98,15 @@ async def test_the_store_reads_skip_an_agent_of_a_removed_kind(
 ) -> None:
     db = await Database.open(tmp_path / "hagent.db")
     try:
-        await db.run(lambda c: _seed(c, code=True))
+        await db.run(_seed)
         listed = await db.run(store.list_agents)
-        assert [a.id for a in listed] == [CODE_ID]
+        assert listed == []
         assert await db.run(lambda c: store.find_agent(c, PIPELINE_ID)) is None
         assert await db.run(lambda c: store.find_agent(c, NO_KIND_ID)) is None
+        assert await db.run(lambda c: store.find_agent(c, CODE_ID)) is None
         unsupported = await db.run(store.unsupported_agents)
         assert unsupported == [
+            {"id": CODE_ID, "name": "Climate", "kind": "code"},
             {"id": PIPELINE_ID, "name": "Heating", "kind": "pipeline"},
             {"id": NO_KIND_ID, "name": "Lights", "kind": "pipeline"},
         ]
@@ -84,8 +115,9 @@ async def test_the_store_reads_skip_an_agent_of_a_removed_kind(
 
 
 def test_a_definition_of_a_removed_kind_is_not_valid() -> None:
-    for data in ({**_BASE, "name": "x", "kind": "pipeline"}, {**_BASE, "name": "x"}):
-        with pytest.raises(ValueError, match="'code' or 'machine'"):
+    old = {**_BASE, "name": "x"}
+    for data in ({**old, "kind": "pipeline"}, {**old, "kind": "code"}, old):
+        with pytest.raises(ValueError, match="should be 'machine'"):
             AgentDefinition.model_validate(data)
 
 
@@ -156,7 +188,7 @@ async def test_the_app_starts_and_lists_an_agent_of_a_removed_kind(
 ) -> None:
     # The start logs the agents that it does not load, once.
     warnings = [r.getMessage() for r in caplog.get_records("setup")]
-    assert any("2 stored agents have a kind that no harness" in w for w in warnings)
+    assert any("3 stored agents have a kind that no harness" in w for w in warnings)
     async with aiohttp.ClientSession() as session:
         async with session.get(f"{api.url}/agents") as resp:
             assert resp.status == 200
@@ -168,7 +200,11 @@ async def test_the_app_starts_and_lists_an_agent_of_a_removed_kind(
             assert resp.status == 200, await resp.text()
             stores = await resp.json()
     assert body["agents"] == []
-    assert [a["id"] for a in body["unsupported"]] == [PIPELINE_ID, NO_KIND_ID]
+    assert [a["id"] for a in body["unsupported"]] == [
+        CODE_ID,
+        PIPELINE_ID,
+        NO_KIND_ID,
+    ]
     assert STORE_ID in json.dumps(stores)
 
 

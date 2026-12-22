@@ -12,14 +12,13 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.app import AppContext
-from hagent_app.common.reviews import FollowUp
 from hagent_app.common.triggers import MAX_TRIGGER_CHANGES
 from hagent_app.config import Config
 from hagent_app.providers import (
@@ -38,7 +37,7 @@ from hagent_app.router import store as router_store
 from hagent_app.tools import StateView
 from helpers.tools import Harness, harness
 from helpers.turns_harness import TurnInput, TurnResult, turns_router
-from helpers.wait import polls, wait_until
+from helpers.wait import wait_until
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -313,135 +312,6 @@ async def test_restart_cancels_the_running_invocation(env: Env) -> None:
     assert (await env.row(old.invocation_id))["status"] == "cancelled"
 
 
-def with_follow_up(source: str = "review") -> Behaviour:
-    """The first turn asks for one follow-up, as after an instruction change."""
-
-    async def behaviour(agent: Agent, turn: TurnInput) -> TurnResult:
-        result = await ok_text(agent, turn)
-        if turn.source != "invoke":
-            return result
-        follow_up = FollowUp(
-            source,
-            {"review": {"reason": "instructions_changed"}},
-            {"review": "instructions_changed"},
-        )
-        return replace(result, follow_ups=(follow_up,))
-
-    return behaviour
-
-
-@pytest.mark.parametrize("mode", ["restart", "single", "queued"])
-async def test_a_follow_up_runs_after_the_turn_that_asked_for_it(
-    env: Env, mode: str
-) -> None:
-    """Task-24 AC9, AC10: the review neither cancels nor waits for its turn."""
-    agent = await env.agent(concurrency={"mode": mode})
-    env.turns.behaviour = with_follow_up()
-    first = await env.router.invoke(req(agent, "trigger"))
-    assert first.status == "ok" and first.result == "trigger"
-    await started(env.turns, 2)
-    review = env.turns.calls[1].turn
-    assert review.source == "review"
-    assert review.data["review"] == {"reason": "instructions_changed"}
-    assert not env.turns.calls[0].cancelled
-    assert (await env.row(first.invocation_id))["status"] == "ok"
-
-    def rows(conn: sqlite3.Connection) -> list[Any]:
-        return conn.execute(
-            "SELECT status, source, request FROM invocations WHERE agent_id = ?"
-            " ORDER BY created_at",
-            (agent.id,),
-        ).fetchall()
-
-    await wait_until(lambda: env.turns.running == 0)
-    await wait_until(lambda: env.router.running_count(agent.id) == 0)
-    found = await env.h.db.run(rows)
-    assert [(r["status"], r["source"]) for r in found] == [
-        ("ok", "invoke"),
-        ("ok", "review"),
-    ]
-    caller = json.loads(found[1]["request"])["caller"]
-    assert caller == {
-        "review": "instructions_changed",
-        "after_invocation": first.invocation_id,
-    }
-
-
-REVIEW = FollowUp(
-    "review",
-    {"review": {"reason": "instructions_changed", "epoch": 2}},
-    {"review": "instructions_changed"},
-)
-
-
-@pytest.mark.parametrize("mode", ["restart", "single"])
-async def test_a_review_follow_up_waits_and_is_never_cancelled(
-    env: Env, mode: str
-) -> None:
-    """Review 2, M2: queued semantics for a follow-up in every mode."""
-    agent = await env.agent(concurrency={"mode": mode})
-    env.turns.gated = True
-    user = await env.router.submit(req(agent, "user work"))
-    await started(env.turns, 1)
-    review = await env.router.submit_follow_up(agent.id, REVIEW, after="x")
-    # The same follow-up again: the router keeps one.
-    again = await env.router.submit_follow_up(agent.id, REVIEW, after="y")
-    assert again.invocation_id == review.invocation_id
-    assert not review.done()
-    # The user work is not cancelled, and the review was not refused.
-    assert not env.turns.calls[0].cancelled
-    env.turns.calls[0].release.set()
-    assert (await user.result()).status == "ok"
-    await started(env.turns, 2)
-    assert env.turns.calls[1].turn.source == "review"
-    if mode == "restart":
-        # A new trigger in restart mode does not cancel the running review.
-        trigger = await env.router.submit(req(agent, "trigger"))
-        await asyncio.sleep(0.05)
-        assert not env.turns.calls[1].cancelled
-        env.turns.calls[1].release.set()
-        assert (await review.result()).status == "ok"
-        await started(env.turns, 3)
-        env.turns.calls[2].release.set()
-        assert (await trigger.result()).status == "ok"
-    else:
-        env.turns.calls[1].release.set()
-        assert (await review.result()).status == "ok"
-
-
-async def test_a_failed_follow_up_is_logged_and_recorded(
-    env: Env, caplog: pytest.LogCaptureFixture
-) -> None:
-    agent = await env.agent()
-    env.turns.behaviour = with_follow_up()
-
-    async def broken(agent_id: str, follow_up: FollowUp, **_: Any) -> Any:
-        msg = "the queue table is locked"
-        raise RuntimeError(msg)
-
-    env.router.submit_follow_up = broken  # type: ignore[method-assign]
-    first = await env.router.invoke(req(agent, "trigger"))
-    assert first.status == "ok"
-
-    def failed(conn: sqlite3.Connection) -> list[Any]:
-        return conn.execute(
-            "SELECT error_code FROM invocations WHERE agent_id = ?"
-            " AND error_code = 'follow_up_failed'",
-            (agent.id,),
-        ).fetchall()
-
-    async def recorded() -> bool:
-        return bool(await env.h.db.run(failed))
-
-    for _ in polls():
-        if await recorded():
-            break
-        await asyncio.sleep(0.01)
-    assert await recorded()
-    assert "cannot submit a follow-up" in caplog.text
-    assert len(env.turns.calls) == 1
-
-
 async def test_cancel_stops_a_queued_or_running_invocation(env: Env) -> None:
     agent = await env.agent()
     env.turns.gated = True
@@ -539,7 +409,7 @@ async def test_a_job_that_ends_during_submit_keeps_the_lane(env: Env) -> None:
 
 
 async def test_assist_conversations_have_their_own_queues(env: Env) -> None:
-    agent = await env.agent(kind="code", assist={"enabled": True})
+    agent = await env.agent(kind="machine", assist={"enabled": True})
     env.turns.gated = True
     background = await env.router.submit(req(agent, "bg"))
     await started(env.turns, 1)
@@ -805,17 +675,3 @@ def test_request_validation_and_json() -> None:
         caller={"task_name": "n"},
     )
     assert InvocationRequest.from_json(request.to_json()) == request
-    assert request.turn_data == {"k": 1, "text": "t"}
-
-
-# ------------------------------------------ task-26: the review prompt
-
-
-SCHEDULED_REVIEW = {
-    "review": {
-        "schedule": "definition",
-        "cron": "0 4 * * *",
-        "due_at": "2026-01-01T04:00:00+00:00",
-        "missed_count": 1,
-    }
-}

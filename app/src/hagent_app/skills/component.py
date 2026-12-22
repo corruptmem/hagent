@@ -10,7 +10,7 @@ running library. Before the start, the ``skill`` tools return
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,10 +20,8 @@ from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills.fetch import GitFetcher, HttpFetcher, remove_stale_folders
 from hagent_app.skills.github import GitHubClient
-from hagent_app.skills.service import Expected, Lineage, SkillLibrary, VisibleSkill
-from hagent_app.skills.store import Skill, SkillError, SkillInUseError, SkillVersion
-from hagent_app.skills.workspace import SharedSkill
-from hagent_app.tools.base import ToolUnavailableError
+from hagent_app.skills.service import Expected, Lineage, SkillLibrary
+from hagent_app.skills.store import Skill, SkillError, SkillInUseError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -55,7 +53,6 @@ class SkillsComponent:
         self._github = github
         self.lineage = lineage
         self._library: SkillLibrary | None = None
-        self.access = _Access(self)
 
     def library(self) -> SkillLibrary:
         """The running library. Raise ``ApiError`` 503 before start."""
@@ -70,14 +67,6 @@ class SkillsComponent:
     def shared_names(self) -> frozenset[str] | None:
         """The names of the shared skills, or ``None`` before the start."""
         return None if self._library is None else self._library.shared_names()
-
-    async def selectable(self) -> list[dict[str, Any]]:
-        """The shared skills that a code agent can select (TASK-230)."""
-        return [] if self._library is None else await self._library.selectable()
-
-    async def shared_files(self, names: Sequence[str]) -> Sequence[SharedSkill]:
-        """The files of the named shared skills, for a turn."""
-        return () if self._library is None else await self._library.shared_files(names)
 
     async def start(self, ctx: AppContext) -> None:
         """Create the library."""
@@ -248,49 +237,3 @@ def _files(body: Mapping[str, Any]) -> dict[str, str] | None:
     ):
         raise ApiError(400, "invalid_body", "files must map paths to text")
     return files
-
-
-class _Access:
-    """The ``SkillAccess`` of the tools: forwards to the running library."""
-
-    def __init__(self, component: SkillsComponent) -> None:
-        self._component = component
-
-    def _library(self) -> SkillLibrary:
-        library = self._component.running()
-        if library is None:
-            msg = "the skill library is not running"
-            raise ToolUnavailableError(msg)
-        return library
-
-    async def visible(self, agent_id: str) -> Sequence[VisibleSkill]:
-        return await self._library().visible(agent_id)
-
-    async def resolve(self, agent_id: str, name: str) -> VisibleSkill | None:
-        return await self._library().resolve(agent_id, name)
-
-    async def read_version(
-        self, skill_id: str, version: int | None
-    ) -> SkillVersion | None:
-        return await self._library().read_version(skill_id, version)
-
-    async def agent_write(  # noqa: PLR0913
-        self,
-        agent_id: str,
-        name: str,
-        description: str,
-        body: str,
-        files: Mapping[str, str] | None = None,
-        *,
-        note: str = "",
-        base_version: int | None = None,
-    ) -> tuple[Skill, bool]:
-        return await self._library().agent_write(
-            agent_id,
-            name,
-            description,
-            body,
-            files,
-            note=note,
-            base_version=base_version,
-        )

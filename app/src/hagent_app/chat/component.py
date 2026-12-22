@@ -7,14 +7,13 @@ Terms:
   conversation ID ``chat``. The router runs the messages of an agent one at
   a time in one chat queue, outside the concurrency mode of the agent
   (design section 9.6).
-A chat message goes to the harness of the agent: the conversation of a
-code agent, or the inbox of a machine agent.
+
+A chat message goes to the harness of the agent: the inbox of a machine
+agent.
 """
 
 from __future__ import annotations
 
-import asyncio
-import logging
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -23,10 +22,8 @@ from aiohttp import web
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
-from hagent_app.chat.model_choice import Choice, ModelChoiceCheck
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
-from hagent_app.providers.meter import BudgetWait
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import AGENT_OFF, InvocationRequest
 
@@ -34,12 +31,6 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.router import RouterComponent
     from hagent_app.storage import Database
-
-_LOG = logging.getLogger(__name__)
-# How long a chat message of a code agent waits for the state of its turn
-# before the response (TASK-68).
-CODE_WAIT_SECONDS = 2.0
-CODE_POLL_SECONDS = 0.05
 
 # Router error codes of a refused chat message -> HTTP status.
 _REFUSALS = {
@@ -95,20 +86,6 @@ class ChatComponent:
         self._secrets = secrets
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
-        # The state of a chat message of a code agent that waits for its
-        # conversation turn (TASK-68, ``CodeComponent.chat_state``).
-        self.code_state: Callable[[str], dict[str, Any] | None] | None = None
-        # The operator flag of a waiting chat message of a code agent
-        # (``CodeComponent.chat_operator``) and the spent budget that blocks
-        # it (``budget_wait``, TASK-199). The app binds them. The flag
-        # comes from the in-memory ticket of the waker, not from the stored
-        # wake that the transcript reads. Both agree, because a message
-        # with no ticket is never ``pending`` here.
-        self.code_operator: Callable[[str], bool] = lambda _ident: False
-        self.budget_wait: BudgetWait | None = None
-        self.code_wait_seconds = CODE_WAIT_SECONDS
-        # The checks of the model choice of a message (TASK-161).
-        self.model_check = ModelChoiceCheck()
         # The inbox path of machine agents (TASK-210.16). The app binds it.
         self.machine: MachineChatHooks | None = None
 
@@ -164,42 +141,24 @@ class ChatComponent:
         text: str,
         *,
         reply_to: dict[str, Any] | None = None,
-        choice: Choice | None = None,
         machine: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Submit one chat message. Return the invocation ID at once, and
-        for a code agent the state of its turn (``turn``).
+        """Submit one chat message. Return the invocation ID at once.
 
-        ``reply_to`` marks a reply of the operator to a pin of a code agent
-        (TASK-158, ``pins/component.py``): the pin, its title and the quoted
-        message. The caller data keeps it, so the turn input names the pin.
-
-        ``choice`` is the model choice of the operator for the message
-        (TASK-161, ``model_choice.py``). ``model_check`` checks it; the
-        caller data keeps it as ``model``.
+        ``reply_to`` marks a reply of the operator to a pin (TASK-158,
+        ``pins/component.py``): the pin, its title and the quoted message.
 
         ``machine`` holds the fields of a message to a machine agent
         (TASK-210.16): ``in_reply_to``, ``options``, ``attachments``,
-        ``user_id`` and ``answer``. A machine agent takes no model choice:
-        its message options replace it. The response then holds the ID of
+        ``user_id`` and ``answer``. The response then holds the ID of
         the inbox item.
         """
         agent = await self.enabled_agent(agent_id)
         if has(agent.definition, Feature.INBOX):
-            return await self._send_machine(agent, text, reply_to, choice, machine)
+            return await self._send_machine(agent, text, reply_to, machine)
         caller: dict[str, Any] = {"chat": True}
         if reply_to is not None:
             caller[queries.REPLY_TO] = reply_to
-        if choice is not None:
-            chat = agent.effective.models.chat
-            stored = self.model_check(
-                choice,
-                (chat.provider, chat.model),
-                code=has(agent.definition, Feature.CONVERSATION),
-                kind=agent.definition.kind,
-            )
-            if stored is not None:
-                caller[queries.MODEL_KEY] = stored
         request = InvocationRequest(
             agent_id,
             queries.CHAT_SOURCE,
@@ -212,30 +171,18 @@ class ChatComponent:
         )
         handle = await self._submit(lambda: self._router.submit(request))
         await self._raise_refusal(handle)
-        body: dict[str, Any] = {"invocation_id": str(handle.invocation_id)}
-        if has(agent.definition, Feature.CONVERSATION):
-            body["turn"] = await self._code_turn(handle)
-        return body
+        return {"invocation_id": str(handle.invocation_id)}
 
     async def _send_machine(
         self,
         agent: Agent,
         text: str,
         reply_to: dict[str, Any] | None,
-        choice: Choice | None,
         fields: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
         """One message to a machine agent: an inbox item (section 7.1)."""
         if self.machine is None:
             raise ApiError(503, "not_ready", "the machine harness does not run")
-        # The routes parse a choice from each body; an empty one chose
-        # nothing (``model_choice.parse``).
-        if choice is not None and not choice.empty:
-            raise ApiError(
-                400,
-                "bad_request",
-                "a machine agent takes no model or reasoning_effort: use options",
-            )
         fields = fields or {}
         caller: dict[str, Any] = {"chat": True}
         caller.update(
@@ -269,58 +216,6 @@ class ChatComponent:
             "item_id": item,
             "options": caller.get("options", {}),
         }
-
-    async def _code_turn(self, handle: Any) -> dict[str, Any]:
-        """The state of the turn of a chat message of a code agent: the
-        router hands the message to the conversation in a moment. Until
-        then the message is ``queued`` (an earlier message of the chat
-        runs). The ticket of a waiting message exists a moment before its
-        reason, so a ticket with no reason gets a new look too."""
-        ident = str(handle.invocation_id)
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.code_wait_seconds
-        while True:
-            found = None if self.code_state is None else self.code_state(ident)
-            late = loop.time() >= deadline
-            if found is not None and (
-                late or found["reason"] or found["state"] != "pending"
-            ):
-                return found
-            if handle.done():
-                # A refusal of the code runtime (for example code_agents
-                # off) shows in the timeline, as for each chat message.
-                return {"state": "ended", "reason": None, "turn_id": None}
-            if late:
-                return {
-                    "state": "queued",
-                    "reason": "an earlier message of the chat runs",
-                    "turn_id": None,
-                }
-            await asyncio.sleep(CODE_POLL_SECONDS)
-
-    def pending(self, invocation_id: str) -> dict[str, Any] | None:
-        """The turn state of a chat message of a code agent, or ``None``."""
-        return None if self.code_state is None else self.code_state(invocation_id)
-
-    async def blocking_budget(
-        self,
-        agent_id: str,
-        invocation_id: str,
-        cache: dict[bool, dict[str, Any] | None] | None = None,
-    ) -> dict[str, Any] | None:
-        """The spent budget that blocks a waiting chat message of a code
-        agent, or ``None`` (TASK-199). The answer depends only on the agent
-        and the operator flag of the message. ``cache`` keeps the answer of
-        each flag for one agent, so that one read of a timeline reads the
-        budgets at most once for each flag."""
-        if self.budget_wait is None:
-            return None
-        operator = self.code_operator(invocation_id)
-        if cache is None:
-            return await self.budget_wait(agent_id, operator)
-        if operator not in cache:
-            cache[operator] = await self.budget_wait(agent_id, operator)
-        return cache[operator]
 
     async def _submit(self, call: Callable[[], Any]) -> Any:
         try:

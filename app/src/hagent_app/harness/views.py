@@ -2,12 +2,8 @@
 
 The inspect routes (``inspection/``) and the manage tools (``manage/``)
 show the invocations, the traces and the cost of every agent. Some rows
-and some traces belong to one harness only:
-
-- the code harness writes turn rows (``harness/turns.py``) and runs a
-  cache compaction with no invocation row (TASK-71, TASK-99, TASK-101);
-- the machine harness keeps an inbox item for each invocation of a machine
-  agent (TASK-210.16).
+belong to one harness only: the machine harness keeps an inbox item for each
+invocation of a machine agent (TASK-210.16).
 
 The surface does not import a harness module. So each harness gives one
 ``TraceView``, and the app binds the views to the inspect component and to

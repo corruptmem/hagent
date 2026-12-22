@@ -2,7 +2,7 @@
 
 ``self.ask_model`` and ``self.decide`` let the fallback use other models:
 one question to a chat model, or one decision request. ``llm.ask`` and
-``llm.decide`` are the same calls for code agents. The providers
+``llm.decide`` are the same calls for the client library. The providers
 component checks the model before any request (TASK-157): the app must
 know it, and the setting ``allowed_models`` must allow it. These tools
 spend budget, so they count as writes: a dry run stops them.
@@ -42,7 +42,6 @@ from hagent_app.providers.usage import DEFAULT_WINDOW, MIN_SAMPLES
 from hagent_app.tools.base import (
     Args,
     Prepared,
-    ShadowAction,
     Tool,
     ToolContext,
     ToolEnv,
@@ -84,14 +83,6 @@ class SelfAskModel(Tool):
     )
     args_model = AskModelArgs
     writes = True
-
-    async def shadow_action(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> ShadowAction:
-        # A model call changes nothing outside the app. A dry run skips it
-        # for its cost; shadow mode runs it, under the budget
-        # (design-code-first 16).
-        return "run"
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: AskModelArgs
@@ -166,14 +157,6 @@ class SelfDecide(Tool):
     args_model = DecideArgs
     writes = True
 
-    async def shadow_action(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> ShadowAction:
-        # A model call changes nothing outside the app. A dry run skips it
-        # for its cost; shadow mode runs it, under the budget
-        # (design-code-first 16).
-        return "run"
-
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: DecideArgs
     ) -> Prepared:
@@ -216,12 +199,11 @@ class SelfDecide(Tool):
 
 
 class LlmAsk(SelfAskModel):
-    """``llm.ask``: ``self.ask_model`` for the code of a code agent.
+    """``llm.ask``: ``self.ask_model`` for the client library.
 
     The client library calls it as ``hagent.llm.ask`` (design-code-first
     10.3). The scope check, the guard and the budget are the same as for
     ``self.ask_model``.
-    It is on for each code agent.
     """
 
     name = "llm.ask"
@@ -240,7 +222,7 @@ class LlmAsk(SelfAskModel):
 
 
 class LlmDecide(SelfDecide):
-    """``llm.decide``: ``self.decide`` for the code of a code agent.
+    """``llm.decide``: ``self.decide`` for the client library.
 
     The same rules as ``LlmAsk``.
     """

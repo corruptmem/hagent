@@ -159,9 +159,7 @@ def finish(conn: sqlite3.Connection, result: InvocationResult) -> None:
         "UPDATE invocations SET status = ?, finished_at = ?, path = ?,"
         " machine_path = ?,"
         " fallback_reason = ?, error_code = ?, error = ?, result = ?,"
-        " agent_version = COALESCE(?, agent_version), rule_id = ?,"
-        " rule_version = ?, rule_detail = ?, turn_id = ?, cost_pusd = ?,"
-        " pipeline_version = COALESCE(?, pipeline_version), handler_chain = ?"
+        " agent_version = COALESCE(?, agent_version), cost_pusd = ?"
         " WHERE id = ?",
         (
             result.status,
@@ -173,19 +171,7 @@ def finish(conn: sqlite3.Connection, result: InvocationResult) -> None:
             result.error,
             None if result.result is None else _dump(result.result),
             result.agent_version,
-            result.rule_id,
-            result.rule_version,
-            None if result.rule_detail is None else result.rule_detail[:2000],
-            result.turn_id,
             _pusd(result),
-            result.pipeline_version,
-            (
-                None
-                if not result.handler_chain
-                else json_text.dumps(
-                    [dict(s) for s in result.handler_chain], default=str
-                )
-            ),
             result.invocation_id,
         ),
     )
@@ -240,9 +226,8 @@ def last_result(
 
 
 def pending(conn: sqlite3.Connection) -> list[PendingRow]:
-    """Every queued or running invocation, oldest first. The rows of the
-    conversation turns of code agents (TASK-71) do not count: the wake
-    service owns them."""
+    """Every queued or running invocation, oldest first. The turn
+    rows of the removed code harness do not count (``harness/turns.py``)."""
     rows = conn.execute(
         "SELECT id, request, status, agent_version, dry_run FROM invocations"
         " WHERE status IN ('queued', 'running') AND source NOT LIKE ?"

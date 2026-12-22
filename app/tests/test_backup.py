@@ -35,12 +35,9 @@ from hagent_app.backup.snapshot import (
     token_path,
 )
 from hagent_app.config import Config
-from hagent_app.repos.git import Git, Identity
 from helpers.fake_ha import FakeHA
 from helpers.jump_clock import jump_clock
 from helpers.wait import WAIT_SECONDS
-
-AUTHOR = Identity("agent", "agent@hagent.invalid")
 
 
 @pytest.fixture
@@ -107,30 +104,22 @@ async def test_a_pause_that_waits_too_long_fails_and_opens_the_gate() -> None:
     await task
 
 
-async def test_git_writes_wait_for_the_pause_and_reads_do_not(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    (tmp_path / "tree").mkdir()
-    git = Git(tmp_path / "git", tmp_path / "tree", home)
-    await git.init()
-    (tmp_path / "tree" / "a.txt").write_text("a\n")
-    await git.run("add", "a.txt")
-    first = await git.commit(AUTHOR, "first")
+async def test_a_git_write_waits_for_the_pause() -> None:
+    ran: list[str] = []
+
+    async def write() -> None:
+        async with GIT_WRITES.write():
+            ran.append("write")
+
     await GIT_WRITES.pause(5)
     try:
-        commit = asyncio.create_task(
-            git.commit_files(AUTHOR, "second", {"a.txt": b"b\n"})
-        )
-        await asyncio.sleep(0.3)
-        assert not commit.done()
-        # A read runs during the pause.
-        assert await git.head() == first
-        assert await git.text("log", "--format=%s") == "first\n"
+        task = asyncio.create_task(write())
+        await asyncio.sleep(0.05)
+        assert ran == []
     finally:
         GIT_WRITES.resume()
-    second = await asyncio.wait_for(commit, WAIT_SECONDS)
-    assert second is not None
-    assert await git.head() == second
+    await asyncio.wait_for(task, WAIT_SECONDS)
+    assert ran == ["write"]
 
 
 # ------------------------------------------------------------- snapshots

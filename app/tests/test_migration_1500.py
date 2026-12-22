@@ -8,12 +8,10 @@ that the index stays.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import store
 from hagent_app.scheduler import store as sched_store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
@@ -53,7 +51,7 @@ def _run(conn: sqlite3.Connection, agent_id: str, status: str) -> int:
 
 def test_the_runs_stay_and_the_new_status_inserts(tmp_path: Path) -> None:
     conn = _db_at_1490(tmp_path)
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, DEFINITION)
     with pytest.raises(sqlite3.IntegrityError):
         _run(conn, agent.id, "skipped_agent_off")
     first = _run(conn, agent.id, "submitted")

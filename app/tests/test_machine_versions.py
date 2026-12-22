@@ -62,6 +62,7 @@ from hagent_app.machine.versions import (
 )
 from hagent_app.storage import Database
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.other_kind import other_kind
 from helpers.router import make_router
 from helpers.tools import harness
 from helpers.wait import WAIT_SECONDS, polls, wait_until
@@ -819,10 +820,11 @@ async def test_the_export_route_streams_the_version_without_exclusions(
 async def test_the_version_routes_refuse_an_agent_of_another_harness(
     env: Env,
 ) -> None:
-    agent = await env.h.agent()
-    assert not MACHINE.owns(agent.definition)
-    response = await env.api.get(f"/api/agents/{agent.id}/machine/versions")
-    assert response.status == 404
+    with other_kind() as kind:
+        agent = await env.h.agent(kind=kind)
+        assert not MACHINE.owns(agent.definition)
+        response = await env.api.get(f"/api/agents/{agent.id}/machine/versions")
+        assert response.status == 404
 
 
 # ------------------------------------------------------- review fixes

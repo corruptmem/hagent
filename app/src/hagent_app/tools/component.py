@@ -12,12 +12,10 @@ from hagent_app.tools.base import (
     ServiceCallObserver,
     Tool,
     ToolEnv,
-    WorkspaceSource,
 )
 from hagent_app.tools.executor import ToolExecutor, tools_with
 from hagent_app.tools.monitor import ScopeMonitor
 from hagent_app.tools.registry import HARegistry, RegistryHandle
-from hagent_app.tools.shadow import ShadowLog
 from hagent_app.tools.stores import (
     EntitySearch,
     KnowledgeStores,
@@ -54,7 +52,6 @@ class ToolsComponent:
         self.knowledge: KnowledgeStores | None = None
         self.entities: EntitySearch | None = None
         self.calls: ServiceCallObserver | None = None
-        self.workspaces: WorkspaceSource | None = None
         # The model calls of the llm tools (task-51.3).
         self.models: ModelCaller | None = None
         # The messages to peer agents (task-55).
@@ -97,7 +94,6 @@ class ToolsComponent:
             known_entities=_StateIds(ctx),
         )
         self.registry.add_reload_listener(self.monitor.on_reload)
-        shadow_log = ShadowLog(ctx.db)
         env = ToolEnv(
             ha=ctx.ha,
             states=ctx.states,
@@ -105,13 +101,10 @@ class ToolsComponent:
             knowledge=self.knowledge,
             entities=self.entities,
             calls=self.calls,
-            workspaces=self.workspaces,
             models=self.models,
             peers=self.peers,
             pins=self.pins,
             outputs=self.outputs,
-            shadow=shadow_log,
-            shadow_overlay=shadow_log,
             radio=self.radio,
         )
         self._executor = ToolExecutor(

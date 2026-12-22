@@ -25,26 +25,16 @@ from hagent_app.agents.definition import KnowledgeAttachment
 from hagent_app.tools.base import (
     Args,
     Prepared,
-    ShadowAction,
     Tool,
     ToolContext,
     ToolEnv,
     ToolUnavailableError,
 )
 from hagent_app.tools.ha_tools import OutputFile
+from hagent_app.tools.output_file import refuse_output_file
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import (
     KnowledgeStore,
-)
-from hagent_app.workspace.output import (
-    Encoded,
-    Format,
-    check_output,
-    describe_text,
-    encode_rows,
-    output_format,
-    records,
-    write_output,
 )
 
 StoreIdArg = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
@@ -67,27 +57,6 @@ PathArg = Annotated[str, AfterValidator(_safe_path)]
 ItemId = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 Text = Annotated[str, StringConstraints(max_length=200_000)]
 Query = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
-
-
-async def _output(
-    ctx: ToolContext, env: ToolEnv, output_file: str | None, formats: tuple[Format, ...]
-) -> None:
-    """Check the output file in ``authorize``, after the scope check."""
-    await check_output(ctx, env, output_file, formats)
-
-
-async def _rows_output(  # noqa: PLR0913
-    ctx: ToolContext,
-    env: ToolEnv,
-    output_file: str,
-    rows: list[dict[str, Any]],
-    *,
-    first: tuple[str, ...] = (),
-    time_keys: tuple[str, ...] = (),
-) -> dict[str, Any]:
-    fmt = output_format(output_file, ("csv", "json"))
-    encoded = encode_rows(rows, fmt, first=first, time_keys=time_keys)
-    return await write_output(ctx, env, output_file, encoded)
 
 
 def knowledge_of(ctx: ToolContext, env: ToolEnv) -> KnowledgeStore:
@@ -114,23 +83,6 @@ def _attachment(
     raise ScopeDeniedError("store_not_attached", "the store is not attached")
 
 
-async def _shadow_store_action(
-    ctx: ToolContext, env: ToolEnv, store_id: str
-) -> ShadowAction:
-    """A shadow write runs on a private store of the agent itself only.
-
-    Design-code-first 16: the agent keeps its own model in shadow mode. A
-    shared store with write access is read-only, so that a shadow agent
-    cannot change what other agents read.
-    """
-    owner = await knowledge_of(ctx, env).private_owner(store_id)
-    if owner != ctx.agent.id:
-        return "refuse"
-    # The default call of a command of the conversation (a dry run) records
-    # its own writes too.
-    return "record" if ctx.record_own else "run"
-
-
 class KnowledgeListArgs(Args):
     """Arguments of ``knowledge.list``."""
 
@@ -155,16 +107,14 @@ class KnowledgeList(Tool):
     ) -> Prepared:
         if args.store_id is not None:
             _attachment(ctx, args.store_id)
-            await _output(ctx, env, args.output_file, ("csv", "json"))
-            return Prepared(
-                args.model_dump(), ("items", args.store_id, args.output_file)
-            )
-        await _output(ctx, env, args.output_file, ("csv", "json"))
+            refuse_output_file(args.output_file)
+            return Prepared(args.model_dump(), ("items", args.store_id))
+        refuse_output_file(args.output_file)
         ids = tuple(a.store_id for a in ctx.definition.knowledge)
-        return Prepared(args.model_dump(), ("stores", ids, args.output_file))
+        return Prepared(args.model_dump(), ("stores", ids))
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        kind, value, output_file = prepared.payload
+        kind, value = prepared.payload
         store = knowledge_of(ctx, env)
         if kind == "items":
             result = await store.list_items(value)
@@ -176,11 +126,7 @@ class KnowledgeList(Tool):
                 for s in stores
                 if s.get("id") in access
             ]
-        if output_file is None:
-            return result
-        return await _rows_output(
-            ctx, env, output_file, records(result), first=("path", "id", "name")
-        )
+        return result
 
 
 class KnowledgeReadArgs(Args):
@@ -212,33 +158,12 @@ class KnowledgeRead(Tool):
         self, ctx: ToolContext, env: ToolEnv, args: KnowledgeReadArgs
     ) -> Prepared:
         _attachment(ctx, args.store_id)
-        await _output(ctx, env, args.output_file, ())
-        if args.output_file is not None and args.section is not None:
-            raise ScopeDeniedError(
-                "invalid_arguments", "output_file copies the whole item; omit section"
-            )
+        refuse_output_file(args.output_file)
         return Prepared(args.model_dump(), args)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: KnowledgeReadArgs = prepared.payload
-        if args.output_file is None:
-            return await knowledge_of(ctx, env).read(
-                args.store_id, args.path, args.section
-            )
-        item = await knowledge_of(ctx, env).read(
-            args.store_id, args.path, None, full=True
-        )
-        text = str(item.get("content") or "")
-        summary = describe_text(args.output_file, text)
-        result = await write_output(
-            ctx, env, args.output_file, Encoded(text.encode(), summary)
-        )
-        result["source"] = {
-            "store_id": args.store_id,
-            "path": args.path,
-            "version": item.get("version"),
-        }
-        return result
+        return await knowledge_of(ctx, env).read(args.store_id, args.path, args.section)
 
 
 class KnowledgeSearchArgs(Args):
@@ -311,12 +236,6 @@ class KnowledgeWrite(Tool):
         request["content_length"] = len(args.content)
         return Prepared(request, args)
 
-    async def shadow_action(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> ShadowAction:
-        args: KnowledgeWriteArgs = prepared.payload
-        return await _shadow_store_action(ctx, env, args.store_id)
-
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: KnowledgeWriteArgs = prepared.payload
         return await knowledge_of(ctx, env).write(
@@ -352,12 +271,6 @@ class KnowledgeDelete(Tool):
     ) -> Prepared:
         _attachment(ctx, args.store_id, write=True)
         return Prepared(args.model_dump(), args)
-
-    async def shadow_action(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> ShadowAction:
-        args: KnowledgeDeleteArgs = prepared.payload
-        return await _shadow_store_action(ctx, env, args.store_id)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: KnowledgeDeleteArgs = prepared.payload

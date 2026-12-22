@@ -8,11 +8,9 @@ import json
 import re
 from pathlib import Path
 
-from hagent_app.agents import store
-from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS, library_names
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from helpers.agents import definition
+from helpers.agents import definition, old_agent
 
 MIGRATION = "20261202120832_library_skills.sql"
 REVERT = (
@@ -30,69 +28,42 @@ def _selection(conn: object, agent_id: str) -> object:
     return None if row[0] is None else json.loads(row[0])
 
 
-def test_the_migration_list_is_the_built_in_default_set() -> None:
-    """The SQL list and DEFAULT_LIBRARY_SKILLS cannot drift, and each name
-    is a skill of the library."""
+def _default_set() -> list[str]:
+    """The skill names in the SQL list of the migration."""
     text = (default_source() / MIGRATION).read_text()
     names = re.findall(r"^\s+'([a-z0-9-]+)',?$", text, flags=re.MULTILINE)
-    assert tuple(names) == DEFAULT_LIBRARY_SKILLS
-    assert set(DEFAULT_LIBRARY_SKILLS) <= library_names()
+    assert "agent-notes" in names
+    return names
 
 
 def test_live_code_agents_get_the_default_set(tmp_path: Path) -> None:
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, default_source())
-    code = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(kind="code")))
-    )
-    chosen = store.create_agent(
-        conn,
-        store.parse_definition(
-            json.dumps(
-                definition(kind="code", name="Chosen", library_skills=["agent-notes"])
-            )
-        ),
-    )
-    none = store.create_agent(
-        conn,
-        store.parse_definition(
-            json.dumps(definition(kind="code", name="None", library_skills=[]))
-        ),
-    )
-    pipeline = store.create_agent(
-        conn,
-        store.parse_definition(json.dumps(definition(kind="machine", name="Pipe"))),
-    )
+    code = old_agent(conn, definition(kind="code")).id
+    chosen = old_agent(
+        conn, definition(kind="code", name="Chosen", library_skills=["agent-notes"])
+    ).id
+    none = old_agent(conn, definition(kind="code", name="None", library_skills=[])).id
+    pipeline = old_agent(conn, definition(kind="machine", name="Pipe")).id
     conn.executescript((default_source() / MIGRATION).read_text())
-    assert _selection(conn, code.id) == list(DEFAULT_LIBRARY_SKILLS)
+    assert _selection(conn, code) == _default_set()
     # A selection that exists stays, also an empty one.
-    assert _selection(conn, chosen.id) == ["agent-notes"]
-    assert _selection(conn, none.id) == []
-    assert _selection(conn, pipeline.id) is None
-    # The changed definition is valid.
-    got = store.get_agent(conn, code.id).definition
-    assert got.library_skills == DEFAULT_LIBRARY_SKILLS
+    assert _selection(conn, chosen) == ["agent-notes"]
+    assert _selection(conn, none) == []
+    assert _selection(conn, pipeline) is None
 
 
 def test_the_revert_file_removes_the_field_and_the_setting(tmp_path: Path) -> None:
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, default_source())
-    code = store.create_agent(
-        conn,
-        store.parse_definition(
-            json.dumps(definition(kind="code", library_skills=["agent-notes"]))
-        ),
-    )
-    pipe = store.create_agent(
-        conn,
-        store.parse_definition(json.dumps(definition(kind="machine", name="Pipe"))),
-    )
+    code = old_agent(conn, definition(kind="code", library_skills=["agent-notes"])).id
+    pipe = old_agent(conn, definition(kind="machine", name="Pipe")).id
     conn.execute(
         "INSERT INTO app_settings (key, value, updated_at) VALUES "
         "('library_skills_default', '[\"agent-notes\"]', 't')"
     )
     conn.executescript(REVERT.read_text())
-    for agent_id in (code.id, pipe.id):
+    for agent_id in (code, pipe):
         row = conn.execute(
             "SELECT json_type(definition, '$.library_skills') FROM agent_versions "
             "WHERE agent_id = ?",

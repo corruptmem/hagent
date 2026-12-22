@@ -26,6 +26,7 @@ from hagent_app.inspection.queries import (
     summary_statements,
 )
 from hagent_app.link.secret import load_or_create_secret
+from hagent_app.machine.inspect_view import MachineTraceView
 from hagent_app.providers import CallSpec, ConfigKeySource, Meter, PriceTable
 from hagent_app.providers import ProvidersConfig as PConfig
 from hagent_app.providers.cache import CacheUse
@@ -37,7 +38,6 @@ from hagent_app.tools import ToolContext, ToolsComponent
 from hagent_app.tools.audit import AuditCall
 from helpers.tools import Harness, harness
 from helpers.turns_harness import TurnResult, turns_router
-from helpers.views import TRACE_VIEWS
 from helpers.wait import wait_until
 
 PUSD = 10**12
@@ -146,7 +146,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             tools=tools,
             secrets=lambda: [API_KEY, link_secret, "short"],
             time_zone=lambda: UTC,
-            views=TRACE_VIEWS,
+            views=(MachineTraceView(),),
         )
         await tools.start(ctx)
         await inspect.start(ctx)
@@ -549,14 +549,13 @@ STREAM_STATS = {
 }
 
 
-async def test_the_trace_route_takes_a_conversation_turn_id(
+async def test_the_trace_route_shows_the_provider_calls(
     env: Env, api: TestClient[Any, Any]
 ) -> None:
-    """TASK-101: the trace of a conversation turn (``code-<agent>-<turn>``)
-    has its provider calls, its tool calls with their arguments and
-    results, and its cost."""
+    """TASK-101: the trace of an invocation has its provider calls and its
+    cost."""
     agent = await env.h.agent()
-    ident = f"code-{agent.id}-7"
+    ident = _hex("7")
     await env.invocation(
         agent, ident, path="conversation", source="wake:chat", result="done"
     )
@@ -574,26 +573,9 @@ async def test_the_trace_route_takes_a_conversation_turn_id(
         ident,
         json.dumps(STREAM_STATS),
     )
-    await env.sql(
-        "INSERT INTO code_turn_tool_calls (invocation_id, seq, created_at,"
-        " tool_call_id, tool, arguments, ok, error_code, result, result_chars,"
-        " cut) VALUES (?, 1, ?, 'c1', 'run_code', ?, 1, NULL, ?, 2, 0)",
-        ident,
-        datetime.now(UTC).isoformat(),
-        json.dumps({"code": "print(1)"}),
-        "1",
-    )
-
     status, body = await _get(api, f"/api/inspect/invocations/{ident}")
     assert status == 200, body
     assert body["invocation"]["id"] == ident
-    [turn] = body["turns"]
-    [call] = turn["tool_calls"]
-    assert (call["tool"], call["arguments"], call["result"]) == (
-        "run_code",
-        {"code": "print(1)"},
-        "1",
-    )
     ok, failed = body["provider_calls"]
     assert ok["status"] == "ok"
     assert (failed["status"], failed["purpose"], failed["error"]) == (
@@ -612,72 +594,6 @@ async def test_the_trace_route_takes_a_conversation_turn_id(
     assert failed["upstream"] == "Anthropic"
     assert ok["upstream"] is None
     assert body["cost"]["total_usd"] == pytest.approx(0.02)
-
-
-async def test_the_trace_route_takes_a_cache_compaction_run_id(
-    env: Env, api: TestClient[Any, Any]
-) -> None:
-    """TASK-101: a cache compaction run (``code-<agent>-<turn>-cache``) has
-    no invocation row. Its trace holds its provider calls, its event and
-    the turn that it compacted."""
-    agent = await env.h.agent()
-    other = await env.h.agent(name="Other")
-    ident = f"code-{agent.id}-7-cache"
-    await env.provider_call(agent.id, ident, usd=0.03)
-    await env.sql(
-        "INSERT INTO code_repo_events (agent_id, kind, path, detail, created_at)"
-        " VALUES (?, 'cache_compaction', '.hagent/history', ?, ?)",
-        agent.id,
-        json.dumps({"turn_id": 7, "action": "compacted", "cost_usd": 0.03}),
-        datetime.now(UTC).isoformat(),
-    )
-
-    status, body = await _get(api, f"/api/inspect/invocations/{ident}")
-    assert status == 200, body
-    inv = body["invocation"]
-    assert (inv["id"], inv["agent_id"], inv["source"], inv["status"]) == (
-        ident,
-        agent.id,
-        "cache_compaction",
-        "ok",
-    )
-    assert inv["compacted_turn"] == {
-        "invocation_id": f"code-{agent.id}-7",
-        "turn_id": 7,
-    }
-    assert inv["result"]["action"] == "compacted"
-    assert inv["cost_usd"] == pytest.approx(0.03)
-    [call] = body["provider_calls"]
-    assert call["model"] == "m"
-    assert body["turns"] == []
-    assert body["cost"]["total_usd"] == pytest.approx(0.03)
-
-    # A compaction that failed after ok calls is an error.
-    failed = f"code-{agent.id}-9-cache"
-    await env.provider_call(agent.id, failed)
-    await env.sql(
-        "INSERT INTO code_repo_events (agent_id, kind, path, detail, created_at)"
-        " VALUES (?, 'cache_compaction', '.hagent/history', ?, ?)",
-        agent.id,
-        json.dumps({"turn_id": 9, "action": "failed", "error": "no snapshot"}),
-        datetime.now(UTC).isoformat(),
-    )
-    status, body = await _get(api, f"/api/inspect/invocations/{failed}")
-    assert status == 200, body
-    assert (body["invocation"]["status"], body["invocation"]["error"]) == (
-        "error",
-        "no snapshot",
-    )
-
-    # A well-formed ID with no data, or with the calls of another agent.
-    await env.provider_call(agent.id, f"code-{other.id}-3-cache")
-    for missing in (
-        f"code-{agent.id}-8-cache",
-        f"code-{agent.id}-8",
-        f"code-{other.id}-3-cache",
-    ):
-        status, body = await _get(api, f"/api/inspect/invocations/{missing}")
-        assert (status, body["error"]["code"]) == (404, "invocation_not_found")
 
 
 @pytest.mark.parametrize(
@@ -968,7 +884,7 @@ async def test_cost_by_agent_day_and_path(env: Env, api: TestClient[Any, Any]) -
     assert by_agent == pytest.approx({None: 0.125, one.id: 0.5, two.id: 0.25})
     # A call of no agent from before TASK-231.6 names no type.
     by_kind = {a["kind"]: a["cost_usd"] for a in body["by_kind"]}
-    assert by_kind == pytest.approx({None: 0.125, "code": 0.75})
+    assert by_kind == pytest.approx({None: 0.125, "machine": 0.75})
     assert [d["day"] for d in body["by_day"]] == [today.isoformat()]
 
     _, body = await _get(api, "/api/inspect/cost?days=60")
@@ -1297,7 +1213,7 @@ async def test_the_real_router_publishes_invocation_events(env: Env) -> None:
     events = ChangeEvents()
     seen: list[ChangeEvent] = []
     events.subscribe(seen.append)
-    router = turns_router(Turns(), tools=env.tools)
+    router = turns_router(Turns())
     InspectComponent(events, router=router)
     config = Config(ha_url=env.h.ha.url, ha_token=env.h.ha.token, data_dir=env.data_dir)
     await router.start(AppContext(config, env.h.db, env.h.client, env.h.states, "i"))

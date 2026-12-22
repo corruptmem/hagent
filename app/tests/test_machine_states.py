@@ -29,6 +29,7 @@ from hagent_app.machine.states import (
     status_of,
 )
 from hagent_app.storage.database import transaction
+from helpers.other_kind import other_kind
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from test_machine_harness import Env, _env
@@ -901,8 +902,8 @@ async def test_the_sensor_status_follows_the_machine(env: Env) -> None:
     # The next work starts it.
     await env.machine.ensure(agent.id)
     assert await status(agent) == "running"
-    pipeline = await env.h.agent()
-    assert await status(pipeline) is None
+    with other_kind() as kind:
+        assert await status(await env.h.agent(kind=kind)) is None
 
 
 async def test_a_machine_agent_is_unavailable_without_the_harness(

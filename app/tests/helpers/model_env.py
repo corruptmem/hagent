@@ -51,7 +51,6 @@ from pydantic_ai.usage import RequestUsage
 
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
-from helpers.fixed import apply_fixed, pop_fixed
 from helpers.home import populate
 
 FALLBACK = {"provider": "openai", "model": "gpt-5-mini"}
@@ -145,11 +144,8 @@ class Env:
     allowed: list[str] = field(default_factory=list)
 
     async def agent(self, **changes: Any) -> Agent:
-        fixed = pop_fixed(changes)
         data = definition(**changes)
-        agent = await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
-        apply_fixed(agent.id, fixed)
-        return agent
+        return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
 
     async def call(
         self, agent: Agent, tool: str, args: dict[str, Any], *, inv: str = "inv-1"
@@ -188,13 +184,6 @@ class _AllowedModels:
     def harness(self, _kind: str) -> _AllowedModels:
         return self
 
-    # The harness of each agent: the decision models of the real settings
-    # of the code harness.
-    kind = "code"
-
-    def decision_models(self, base: Any = None) -> list[Any]:
-        return list(self._settings.harness("code").decision_models(base))
-
     def __getattr__(self, name: str) -> Any:
         return getattr(self._settings, name)
 
@@ -213,9 +202,7 @@ async def app_env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
     }
     holder: dict[str, Any] = {}
 
-    def model_for(
-        ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
-    ) -> Any:
+    def model_for(ref: Any, agent_id: str, /) -> Any:
         # As ProvidersComponent.chat_model: the model check comes first.
         holder["providers"].check_allowed(ref.provider, ref.model, agent_id)
         script = scripts.setdefault(ref.model, Script())
@@ -244,7 +231,7 @@ async def app_env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
     providers._prices.set_overrides(KNOWN_PRICES)
     holder["providers"] = providers
     assert providers._settings is not None
-    allowed = list(providers._settings.harness("code").allowed_models())
+    allowed = list(providers._settings.harness("machine").allowed_models())
     providers._settings = _AllowedModels(providers._settings, allowed)  # type: ignore[assignment]
     try:
         yield Env(

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from helpers.migrations import DROP_PIPELINE, before
+from helpers.migrations import DROP_CODE_HARNESS, DROP_PIPELINE, before
 
 REVERT = (
     Path(__file__).resolve().parents[1]
@@ -83,7 +83,8 @@ def _old(tmp_path: Path) -> sqlite3.Connection:
 def test_the_migration_drops_the_pipeline_tables(tmp_path: Path) -> None:
     conn = _old(tmp_path)
     assert _tables(conn) >= DROPPED
-    assert migrate(conn) == [DROP_PIPELINE]
+    # The next drop (TASK-255.4) takes the settings of the code harness.
+    assert migrate(conn, before(tmp_path, DROP_CODE_HARNESS)) == [DROP_PIPELINE]
     tables = _tables(conn)
     assert tables & DROPPED == set()
     assert "pipeline_prune" in tables
@@ -99,7 +100,8 @@ def test_the_revert_gives_the_old_schema_back(tmp_path: Path) -> None:
     conn = _old(tmp_path)
     old_schema = _schema(conn)
     old_settings = _settings(conn)
-    migrate(conn)
+    source = before(tmp_path, DROP_CODE_HARNESS)
+    migrate(conn, source)
     conn.executescript(REVERT.read_text())
     assert _schema(conn) == old_schema
     assert _settings(conn) == old_settings
@@ -107,7 +109,7 @@ def test_the_revert_gives_the_old_schema_back(tmp_path: Path) -> None:
     # The rows of the dropped tables do not come back.
     assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0
     # The migration runs again after the revert.
-    assert migrate(conn) == [DROP_PIPELINE]
+    assert migrate(conn, source) == [DROP_PIPELINE]
 
 
 def test_a_new_database_has_no_pipeline_table(tmp_path: Path) -> None:

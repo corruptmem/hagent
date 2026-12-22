@@ -1,4 +1,4 @@
-"""The chat model factory that the harnesses share."""
+"""The chat model factory that the tools use."""
 
 from __future__ import annotations
 
@@ -10,13 +10,7 @@ from hagent_app.agents.definition import ModelRef
 
 
 class ModelFactory(Protocol):
-    """Builds the chat model for a model reference and an agent ID.
+    """Builds the chat model for a model reference and an agent ID. The
+    factory sends the ``reasoning_effort`` of ``ref``."""
 
-    ``cache_lifetime`` is the prompt cache lifetime of the agent definition
-    (``models.cache_lifetime``). The factory sends it only to a model that
-    supports it. The factory sends the ``reasoning_effort`` of ``ref``.
-    """
-
-    def __call__(
-        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
-    ) -> Model: ...
+    def __call__(self, ref: ModelRef, agent_id: str, /) -> Model: ...

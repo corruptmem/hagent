@@ -38,7 +38,6 @@ from hagent_app.skills.format import (
     SKILL_FILE,
     SkillDoc,
     SkillFormatError,
-    compose_skill,
     parse_skill,
 )
 from hagent_app.skills.github import (
@@ -56,8 +55,7 @@ from hagent_app.skills.github import (
 from hagent_app.skills.importer import ImportedSkill, skill_from_download
 from hagent_app.skills.importer import skill_from_files as _from_files
 from hagent_app.skills.store import Skill, SkillError, SkillSource, SkillVersion
-from hagent_app.skills.workspace import SharedSkill, load_problem
-from hagent_app.skills_library import is_reserved, library_skills
+from hagent_app.skills.workspace import load_problem
 from hagent_app.storage import Database
 
 _LOG = logging.getLogger(__name__)
@@ -198,7 +196,7 @@ class SkillLibrary:
         return self._shared
 
     async def selectable(self) -> list[dict[str, Any]]:
-        """The shared skills that a code agent can select, for the UI."""
+        """The shared skills that an agent can select, for the UI."""
         return [
             {
                 "name": s.name,
@@ -209,19 +207,6 @@ class SkillLibrary:
             }
             for s in await self.list_skills("shared")
         ]
-
-    async def shared_files(self, names: Sequence[str]) -> list[SharedSkill]:
-        """The current files of the named shared skills (TASK-230)."""
-        out: list[SharedSkill] = []
-        for skill in await self.list_skills("shared"):
-            if skill.name not in names:
-                continue
-            version = await self.read_version(skill.id, None)
-            if version is not None:
-                files = {SKILL_FILE: version.text, **version.files}
-                trusted = skill.source.kind == "operator"
-                out.append(SharedSkill(skill.name, files, trusted))
-        return out
 
     # ------------------------------------------------------------ visibility
 
@@ -300,64 +285,6 @@ class SkillLibrary:
 
     # ---------------------------------------------------------- agent write
 
-    async def agent_write(  # noqa: PLR0913
-        self,
-        agent_id: str,
-        name: str,
-        description: str,
-        body: str,
-        files: Mapping[str, str] | None = None,
-        *,
-        note: str = "",
-        base_version: int | None = None,
-    ) -> tuple[Skill, bool]:
-        """Create or change a skill of the agent. Return it and the change.
-
-        The agent writes only in its own name space. A name that a shared
-        skill or a skill of an ancestor uses fails with ``name_taken``.
-        """
-        try:
-            doc = compose_skill(name, description, body, files)
-        except SkillFormatError as err:
-            raise _format_error(err) from err
-        found = await self.resolve(agent_id, doc.name)
-        if found is not None and found.relation != "own":
-            msg = (
-                f"a {found.relation} skill is named {doc.name!r}. It is read-only "
-                "for this agent. Choose another name"
-            )
-            raise SkillError("name_taken", msg, status=409)
-        if found is None:
-            if base_version not in {None, 0}:
-                msg = f"the agent has no skill named {doc.name!r}"
-                raise SkillError("version_conflict", msg, status=409)
-            skill = await self._db.run(
-                lambda c: store.create_skill(
-                    c,
-                    doc,
-                    owner_agent_id=agent_id,
-                    source=SkillSource("agent"),
-                    author=agent_id,
-                    note=note,
-                )
-            )
-            self._publish("created", skill.id)
-            return skill, True
-        skill_id = found.skill.id
-        skill, changed = await self._db.run(
-            lambda c: store.add_version(
-                c,
-                skill_id,
-                doc,
-                author=agent_id,
-                note=note,
-                base_version=base_version,
-            )
-        )
-        if changed:
-            self._publish("updated", skill.id)
-        return skill, changed
-
     # ------------------------------------------------------------- operator
 
     async def list_skills(self, owner: str | None = None) -> list[Skill]:
@@ -394,7 +321,6 @@ class SkillLibrary:
     ) -> Skill:
         """Create a shared skill from ``SKILL.md`` text that the operator wrote."""
         doc = _parse(text, files)
-        _check_free(doc.name)
         skill = await self._db.run(
             lambda c: store.create_skill(
                 c,
@@ -538,7 +464,6 @@ class SkillLibrary:
         """Import a skill into the shared library. ``expected`` is the
         content of the preview. An import from GitHub needs it."""
         imported, source = await self._fetch_expected(kind, url, ref, path, expected)
-        _check_free(imported.doc.name)
         skill = await self._db.run(
             lambda c: store.create_skill(
                 c,
@@ -627,7 +552,6 @@ class SkillLibrary:
 
     async def promote(self, skill_id: str) -> Skill:
         """Move an agent skill to the shared library."""
-        _check_free((await self.get(skill_id)).name)
         skill = await self._db.run(lambda c: store.promote_skill(c, skill_id))
         await self.refresh_shared()
         self._publish("updated", skill_id)
@@ -644,7 +568,7 @@ class SkillLibrary:
 
     async def find(self, query: str) -> dict[str, Any]:
         """The skills for a search or for a pasted GitHub URL (TASK-230):
-        the library of the app, the installed skills and GitHub. A problem
+        the installed skills and GitHub. A problem
         of GitHub is a ``notice`` next to the skills that the app found."""
         query = query.strip()
         if len(query) > MAX_QUERY:
@@ -679,12 +603,8 @@ class SkillLibrary:
 async def _local_results(
     words: Sequence[str], shared: Mapping[str, Skill]
 ) -> list[dict[str, Any]]:
-    """The library skills and the shared skills that match the words."""
+    """The installed skills that match the words."""
     rows = [
-        _row(s.name, s.description, "library", "installed")
-        for s in await library_skills()
-    ]
-    rows += [
         _row(
             s.name,
             s.description,
@@ -729,9 +649,7 @@ def _found_row(skill: FoundSkill, shared: Mapping[str, Skill]) -> dict[str, Any]
     place, ``name_taken`` for another skill with the name."""
     other = shared.get(skill.name)
     state = "available"
-    if is_reserved(skill.name):
-        state = "name_taken"
-    elif other is not None:
+    if other is not None:
         same = _same_place(skill, other.source.url, other.source.path)
         state = "installed" if same else "name_taken"
     return _row(
@@ -783,13 +701,6 @@ def _warnings(doc: SkillDoc) -> list[dict[str, Any]]:
     texts = {SKILL_FILE: doc.text, **doc.files}
     found = ((path, _SCANNER.scan(text).threats) for path, text in texts.items())
     return [{"file": path, "threats": list(t)} for path, t in found if t]
-
-
-def _check_free(name: str) -> None:
-    """Refuse a shared skill with the name of a skill of the app."""
-    if is_reserved(name):
-        msg = f"the app has a skill named {name!r}"
-        raise SkillError("name_taken", msg, status=409)
 
 
 def _relation(skill: Skill, agent_id: str) -> str:

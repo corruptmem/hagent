@@ -445,35 +445,3 @@ async def test_change_events(k: KnowledgeEnv) -> None:
     actions = [(e.topic, e.action) for e in k.events]
     assert ("knowledge", "created") in actions
     assert ("knowledge", "file_changed") in actions
-
-
-async def test_a_shadow_code_agent_writes_no_store(k: KnowledgeEnv) -> None:
-    """Task-66.7, TASK-98: the real store gives the owner of a private
-    store only. A code agent owns no store, so in shadow mode a write to a
-    store with write access fails with read_only, and the store does not
-    change. A read runs."""
-    from hagent_app.code.calls import CodeCalls  # noqa: PLC0415 - one test
-    from hagent_app.tools.base import ToolContext  # noqa: PLC0415 - one test
-
-    shared = await _create_store(k, "shared", agent_kind="code")
-    await k.service.put_file(shared["id"], "model.md", "x", None)
-    agent = await k.agent(
-        "Shadow",
-        [{"store_id": shared["id"], "access": "read_write"}],
-        kind="code",
-        mode="shadow",
-    )
-    assert agent.private_store is None
-    service = k.service
-    assert await service.private_owner(shared["id"]) is None
-    calls = CodeCalls(k.executor.for_code(), agent, "inv-k", "event", shadow=True)
-    write = {"path": "new.md", "mode": "create", "content": "y"}
-    refused = await calls.run("knowledge.write", {**write, "store_id": shared["id"]})
-    assert refused.error_code == "read_only"
-    items = await service.list_items(shared["id"])
-    assert [i["path"] for i in items] == ["model.md"]
-    ctx = ToolContext(agent, invocation_id="inv-k")
-    read = await k.executor.execute(
-        ctx, "knowledge.read", {"store_id": shared["id"], "path": "model.md"}
-    )
-    assert read.ok and read.data["content"] == "x"

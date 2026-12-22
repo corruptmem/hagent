@@ -190,7 +190,7 @@ def manifest(name: str, address: str) -> str:
     data = {
         "name": name,
         "url": address,
-        "description": "Pushes the repositories of hagent code agents.",
+        "description": "Pushes the repositories of hagent agents.",
         # The docs name hook_attributes.url as required; the hook is off.
         "hook_attributes": {"url": address, "active": False},
         "redirect_url": address,

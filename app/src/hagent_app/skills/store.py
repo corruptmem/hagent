@@ -449,16 +449,14 @@ _DEFAULT_SETTING = ".library_skills_default"
 
 def skill_users(conn: sqlite3.Connection, name: str) -> SkillUsers:
     """Who names the shared skill ``name``: the definition of a live agent
-    (``skills`` and ``library_skills``), and the setting
+    (``skills``), and the setting
     ``library_skills_default`` of an agent type."""
     agents = conn.execute(
         "SELECT a.id, json_extract(v.definition, '$.name') AS name FROM agents a "
         "JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version "
-        "WHERE a.deleted_at IS NULL AND ("
-        "EXISTS (SELECT 1 FROM json_each(v.definition, '$.library_skills') j "
-        "WHERE j.value = :name) "
-        "OR EXISTS (SELECT 1 FROM json_each(v.definition, '$.skills') j "
-        "WHERE json_extract(j.value, '$.name') = :name)) "
+        "WHERE a.deleted_at IS NULL AND "
+        "EXISTS (SELECT 1 FROM json_each(v.definition, '$.skills') j "
+        "WHERE json_extract(j.value, '$.name') = :name) "
         "ORDER BY name, a.id",
         {"name": name},
     ).fetchall()

@@ -1,20 +1,20 @@
-"""The SQL of the pins of code agents (TASK-158).
+"""The SQL of the pins (TASK-158).
 
 Terms:
 
-- **Chat message of the agent**: a message that a code agent wrote in its
-  chat. There are two kinds. A **post** is a message that the agent posted
-  with ``self.pin`` (a row of ``code_chat_posts``). A **turn reply** is the
-  final text of a conversation turn that ended ok (``code_turns.reply``).
-- **Message ID**: the ID of a chat message of the agent. ``post-<32 hex>``
-  names a post. ``turn-<turn ID>`` names a turn reply.
+- **Chat message of the agent**: a message that an agent posted in its chat
+  (a row of ``code_chat_posts``; the table keeps the name of the removed
+  code harness, as ``code_pins`` and ``code_pin_replies`` do).
+- **Message ID**: ``post-<32 hex>``, the ID of a chat message. An old pin
+  can hold ``turn-<number>``: a reply of the removed code harness. Its
+  text is gone, so the pin shows no message.
 - **Pin**: a mark on one chat message of the agent. It says that the
   message needs a response from the operator. A pin is **open** until the
   operator or the agent unpins it. A message has at most one open pin.
 - **Reply**: a chat message of the operator that answers a pin.
 
 Each function takes the agent ID, and each statement filters by it. So a
-pin, a post or a turn of another agent is ``not_found``, as a missing ID
+pin or a post of another agent is ``not_found``, as a missing ID
 is.
 """
 
@@ -27,14 +27,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-# The most open pins of one agent. It only stops a runaway agent. The
-# stall pin of the app does not count against it (TASK-159 review N3).
+# The most open pins of one agent. It only stops a runaway agent.
 MAX_OPEN_PINS = 20
-# The title of the stall pin: the pin that the app posts when a goal stops
-# with no progress (``code/goal.py``). Only the app uses this title. The
-# agent cannot unpin such a pin: the operator unpins it, replies to it or
-# resumes the goal.
-STALL_TITLE = "Goal paused: the agent needs the operator"
 MAX_TITLE_CHARS = 120
 MAX_POST_CHARS = 8000
 # The most replies of one pin in a list. The newest replies stay.
@@ -42,10 +36,8 @@ MAX_LIST_REPLIES = 20
 # The most characters of a quoted message in a list or a wake reason.
 QUOTE_CHARS = 2000
 POST_PREFIX = "post-"
-TURN_PREFIX = "turn-"
 AGENT_UNPIN = "agent"
 _POST_ID = re.compile(r"post-[0-9a-f]{32}")
-_TURN_ID = re.compile(r"turn-[0-9]{1,18}")
 PIN_ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -88,7 +80,7 @@ def clean_title(title: str) -> str:
 
 def valid_message_id(message_id: str) -> bool:
     """True when ``message_id`` has the form of a message ID."""
-    return bool(_POST_ID.fullmatch(message_id) or _TURN_ID.fullmatch(message_id))
+    return _POST_ID.fullmatch(message_id) is not None
 
 
 def add_post(  # noqa: PLR0913 - one column each
@@ -113,26 +105,14 @@ def add_post(  # noqa: PLR0913 - one column each
 
 def message(conn: sqlite3.Connection, agent_id: str, message_id: str) -> Message | None:
     """One chat message of the agent, or ``None``."""
-    if _POST_ID.fullmatch(message_id):
-        row = conn.execute(
-            "SELECT text, created_at, turn_id FROM code_chat_posts "
-            "WHERE id = ? AND agent_id = ?",
-            (message_id.removeprefix(POST_PREFIX), agent_id),
-        ).fetchone()
-        if row is None:
-            return None
-        return Message(message_id, row[0], row[1], row[2])
-    if _TURN_ID.fullmatch(message_id):
-        turn = int(message_id.removeprefix(TURN_PREFIX))
-        row = conn.execute(
-            "SELECT reply, ended_at FROM code_turns "
-            "WHERE id = ? AND agent_id = ? AND status = 'ok'",
-            (turn, agent_id),
-        ).fetchone()
-        if row is None or not row[0]:
-            return None
-        return Message(message_id, row[0], row[1], turn)
-    return None
+    if not valid_message_id(message_id):
+        return None
+    row = conn.execute(
+        "SELECT text, created_at, turn_id FROM code_chat_posts "
+        "WHERE id = ? AND agent_id = ?",
+        (message_id.removeprefix(POST_PREFIX), agent_id),
+    ).fetchone()
+    return None if row is None else Message(message_id, row[0], row[1], row[2])
 
 
 def open_count(conn: sqlite3.Connection, agent_id: str) -> int:
@@ -293,56 +273,6 @@ def open_titles(conn: sqlite3.Connection, agent_id: str) -> list[str]:
             "ORDER BY pinned_at, id",
             (agent_id,),
         )
-    ]
-
-
-def posts_of_turns(
-    conn: sqlite3.Connection, agent_id: str, turn_ids: list[int]
-) -> dict[int, list[dict[str, Any]]]:
-    """The posts of the agent in each turn of ``turn_ids``, oldest first."""
-    if not turn_ids:
-        return {}
-    marks = ",".join("?" * len(turn_ids))
-    rows = conn.execute(
-        "SELECT id, turn_id, text, created_at FROM code_chat_posts "  # noqa: S608
-        f"WHERE agent_id = ? AND turn_id IN ({marks}) ORDER BY created_at, id",
-        (agent_id, *turn_ids),
-    ).fetchall()
-    found: dict[int, list[dict[str, Any]]] = {}
-    for row in rows:
-        found.setdefault(int(row["turn_id"]), []).append(
-            {
-                "message_id": POST_PREFIX + row["id"],
-                "text": row["text"],
-                "at": row["created_at"],
-            }
-        )
-    return found
-
-
-def posts_without_turn(
-    conn: sqlite3.Connection,
-    agent_id: str,
-    after: str | None,
-    until: str | None,
-) -> list[dict[str, Any]]:
-    """The posts of the agent with no turn (handler code, migration), oldest
-    first: each one at or after ``after`` and before ``until``. ``None``
-    gives no bound."""
-    rows = conn.execute(
-        "SELECT id, text, created_at FROM code_chat_posts "
-        "WHERE agent_id = ? AND turn_id IS NULL "
-        "AND (? IS NULL OR created_at >= ?) AND (? IS NULL OR created_at < ?) "
-        "ORDER BY created_at, id",
-        (agent_id, after, after, until, until),
-    ).fetchall()
-    return [
-        {
-            "message_id": POST_PREFIX + row["id"],
-            "text": row["text"],
-            "at": row["created_at"],
-        }
-        for row in rows
     ]
 
 

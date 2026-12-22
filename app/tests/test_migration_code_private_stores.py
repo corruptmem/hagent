@@ -16,7 +16,6 @@ import json
 import sqlite3
 from pathlib import Path
 
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import OldAgent, definition, old_agent
@@ -62,7 +61,7 @@ def _agent(conn: sqlite3.Connection, name: str, kind: str = "pipeline") -> OldAg
     pipeline agent is a code definition with the kind removed with SQL, as
     the old release stored it, and the kind column set to match."""
     data = definition(name=name, kind="code")
-    agent = old_agent(conn, store.parse_definition(json.dumps(data)))
+    agent = old_agent(conn, data)
     if kind == "pipeline":
         conn.execute(
             "UPDATE agent_versions SET definition = json_remove(definition, "
@@ -170,13 +169,10 @@ def test_the_migration_removes_only_private_stores_of_code_agents(
     snapshot = (_store_ids(conn), _knowledge(conn, code.id))
     conn.executescript((default_source() / MIGRATION).read_text())
     assert (_store_ids(conn), _knowledge(conn, code.id)) == snapshot
-    # With the later migrations, the code agent loads, and a save with its
-    # current definition passes the store checks. The pipeline agents stay
-    # as agents of a removed kind (TASK-255.3).
+    # The later migrations run on the result. Both kinds are gone
+    # (TASK-255.3, TASK-255.4), so the app loads none of these agents.
     _mark_applied(conn)
     migrate(conn)
-    assert store.get_agent(conn, code.id).private_store is None
-    store.update_agent(conn, code.id, store.get_agent(conn, code.id).definition)
 
 
 def test_the_migration_changes_nothing_with_no_such_store(tmp_path: Path) -> None:

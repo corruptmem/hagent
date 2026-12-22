@@ -27,9 +27,7 @@ backup (``hagent_app.backup.snapshot``, ``hagent_app.backup.control``):
    copy of ``hagent.db`` loses the provider API keys (``api_key.*`` rows of
    ``app_settings``). ``secure_delete`` and ``VACUUM`` remove their bytes.
 4. It adds the copies and the other entries of the data folder to the
-   export file. The git directories do not change during the pause. The
-   tree of a code agent can change during a turn: a file holds the bytes
-   that the export read, as in a hot backup.
+   export file. The git directories do not change during the pause.
 5. It ends the pause. When the marker of an HA backup appeared during the
    export, the export fails and does not end the pause: ``backup_post``
    of that backup ends it.
@@ -40,10 +38,9 @@ member only if the ``data`` filter of ``tarfile`` accepts it: no absolute
 path, no path or link outside the data folder, no link to an absolute
 path, no device file, no member in its staging folder. It leaves out a
 refused member and logs it. A failed restore leaves the data folder empty.
-It keeps
-the numeric owner of each file (the sandbox UID of an agent tree) when it
-runs as root. It keeps the installation ID and the link secret, so the
-entry of the HA integration works with the new host. ``new_identity``
+It keeps the numeric owner of each file when it runs as root. It keeps the
+installation ID and the link secret, so the entry of the HA integration
+works with the new host. ``new_identity``
 drops both: the app makes new ones at the first start, and the operator
 adds the integration again.
 """
@@ -109,12 +106,10 @@ _SPOOL_BYTES = 8 * 1024 * 1024
 # reason. The first six are also in ``backup_exclude`` of
 # ``hagent/config.yaml`` (a test keeps them the same).
 LEFT_OUT: Mapping[str, str] = {
-    "workspaces": "derived data files of the agents; a file to keep goes "
-    "to a knowledge store",
-    "tool-output": "the spill stores of the code turns; they live for one turn",
-    "envs": "the Python environments of the code agents; the app builds "
-    "them again from the approved environment files",
-    "uv-cache": "the download cache of uv",
+    "workspaces": "the data files of agents of the removed code harness",
+    "tool-output": "the spill stores of the removed code harness",
+    "envs": "the Python environments of the removed code harness",
+    "uv-cache": "the download cache of uv, of the removed code harness",
     "radio": "the radio store (TASK-254.2): a cache of the radio tap; the "
     "tap collects the data again",
     TOKEN_FILE: "the instance token of the hot backup",
@@ -128,8 +123,8 @@ LEFT_OUT: Mapping[str, str] = {
     "machine agents (TASK-210.30); it can hold a deploy key during a fetch",
     "machine-repos": "the mirrors of the git repositories of machines "
     "(TASK-241.7); the app copies them again from the machines",
-    "sandbox-probe": "a work folder of the sandbox check",
-    "sandbox-rules": "a work folder of the sandbox",
+    "sandbox-probe": "a work folder of the removed code harness",
+    "sandbox-rules": "a work folder of the removed code harness",
     # The name is text here, as TEMPLATE_KEYS: github/store.py GITHUB_FILE.
     "github-app.json": "the private key of the GitHub App (TASK-66.11.1); "
     "connect GitHub again after a restore on another host",

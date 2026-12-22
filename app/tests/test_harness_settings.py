@@ -34,19 +34,16 @@ from hagent_app.harness.descriptor import (
     HarnessDescriptor,
 )
 from hagent_app.providers import BudgetExceededError, CallSpec, ProvidersComponent
-from hagent_app.providers.allowed_models import ModelUnknownError
+from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
 from hagent_app.providers.meter import harness_payer
 from hagent_app.providers.prices import TokenUsage
 from hagent_app.settings import SettingsComponent
 from hagent_app.settings.api import setting_scopes
 from hagent_app.settings.model import (
     GENERAL_SETTINGS,
-    LEGACY_SETTINGS,
     Actor,
     HarnessPatch,
     SettingsPatchError,
-    legacy_names,
-    legacy_values,
     parse_patch,
     setting_names,
 )
@@ -91,6 +88,8 @@ OLD_VALUES: dict[str, Any] = {
     "pin_notify": {"users": [], "services": ["mobile_app_phone"]},
     "code_retention": {"turn_days": 100},
 }
+# The old names that the migration copied into the harnesses or removed.
+OLD_SCOPED = OLD_VALUES.keys() - {"low_credit_threshold_usd", "pin_notify"}
 # An API key row (``settings/service.py``): no migration touches it.
 API_KEY_ROW = ("api_key.openai", json.dumps("sk-test-208"))
 
@@ -150,8 +149,6 @@ def test_only_provider_and_ux_settings_are_general() -> None:
         "pin_notify",
         # TASK-219: the database size warning applies to the installation.
         "database_warning_mb",
-        # TASK-189: the host memory guard: the host is one for all harnesses.
-        "sandbox_memory_guard",
         # TASK-231.1: the stall threshold of the app.
         "stall_threshold_ms",
         # TASK-223: the operator label of a model applies to all agents.
@@ -170,76 +167,76 @@ def test_a_descriptor_cannot_name_an_unknown_or_budget_setting() -> None:
     with pytest.raises(ValueError, match="harness setting"):
         HarnessDescriptor(kind="x", title="X", settings=("daily_budget_usd",))
     with pytest.raises(ValueError, match="harness setting"):
-        HarnessDescriptor(kind="x", title="X", settings=("job_models", "job_models"))
+        HarnessDescriptor(
+            kind="x", title="X", settings=("trace_limits", "trace_limits")
+        )
 
 
 def test_a_patch_takes_scoped_names_of_the_harness_only() -> None:
     patch = parse_patch(
         {
-            "code.job_models": {"advisor": "chat"},
             "machine.allowed_models": ["openai/*"],
             "low_credit_threshold_usd": 2,
-            "code.daily_budget_usd": None,
+            "machine.daily_budget_usd": None,
         }
     )
     assert patch.changes() == {
-        "code.job_models": {"advisor": "chat"},
         "machine.allowed_models": ["openai/*"],
         "low_credit_threshold_usd": 2.0,
-        "code.daily_budget_usd": None,
+        "machine.daily_budget_usd": None,
     }
-    with pytest.raises(SettingsPatchError) as info:
+    with _other_harness(), pytest.raises(SettingsPatchError) as info:
         parse_patch(
             {
-                # The code harness has no trace limits.
-                "code.trace_limits": {},
-                # No harness has this kind.
+                # This harness has no trace limits.
+                f"{OTHER}.trace_limits": {},
+                # No harness has this kind. TASK-255.4 removed "code".
                 "robot.daily_budget_usd": 1,
+                "code.daily_budget_usd": 1,
                 # A harness setting needs its kind.
-                "job_models": {},
-                "machine.workspace_quota_mb": 0,
+                "allowed_models": [],
+                "machine.trace_limits": {"no_such_limit": 1},
             }
         )
     locs = [d["loc"] for d in info.value.details]
-    assert ["code.trace_limits"] in locs
+    assert [f"{OTHER}.trace_limits"] in locs
     assert ["robot.daily_budget_usd"] in locs
-    assert ["job_models"] in locs
-    assert ["machine.workspace_quota_mb"] in locs
+    assert ["code.daily_budget_usd"] in locs
+    assert ["allowed_models"] in locs
+    assert any(loc[0] == "machine.trace_limits" for loc in locs)
+
+
+# The kind of a second harness. The app has one built-in harness, but the
+# settings and the budgets of two harnesses must stay apart.
+OTHER = "other208"
 
 
 @contextmanager
-def _fake_harness() -> Iterator[HarnessDescriptor]:
-    fake = HarnessDescriptor(
-        kind="fake208", title="Fake", settings=("workspace_quota_mb",)
-    )
-    DESCRIPTORS.register(fake)
+def _other_harness() -> Iterator[HarnessDescriptor]:
+    other = HarnessDescriptor(kind=OTHER, title="Other", settings=("allowed_models",))
+    DESCRIPTORS.register(other)
     try:
-        yield fake
+        yield other
     finally:
-        DESCRIPTORS.unregister(fake.kind)
+        DESCRIPTORS.unregister(other.kind)
 
 
 async def test_each_harness_reads_only_its_own_settings(tmp_path: Path) -> None:
     async with _started(tmp_path) as settings:
-        service = settings.service()
-        await service.update(
+        await settings.service().update(
             {
-                "code.workspace_quota_mb": 300,
-                "code.daily_budget_usd": 2.0,
+                "machine.allowed_models": ["openai/*"],
+                "machine.daily_budget_usd": 2.0,
             }
         )
-        code, machine = settings.harness("code"), settings.harness("machine")
-        assert code.workspace_quota_mb() == 300
-        assert machine.workspace_quota_mb() is None
-        assert code.daily_budget_usd() == 2.0
-        assert machine.daily_budget_usd() == 5.0  # the option default
-        # A harness with no job_models setting uses the chat model.
-        with _fake_harness():
-            fake = settings.harness("fake208")
-            assert fake.job_model("advisor") is None
-            assert fake.daily_budget_usd() == 5.0
-            assert "fake208.daily_budget_usd" in setting_names()
-            assert "fake208.workspace_quota_mb" in setting_names()
+        with _other_harness():
+            machine, other = settings.harness("machine"), settings.harness(OTHER)
+            assert machine.allowed_models() == ("openai/*",)
+            assert other.allowed_models() == DEFAULT_ALLOWED_MODELS
+            assert machine.daily_budget_usd() == 2.0
+            assert other.daily_budget_usd() == 5.0  # the option default
+            assert f"{OTHER}.daily_budget_usd" in setting_names()
+            assert f"{OTHER}.allowed_models" in setting_names()
 
 
 async def test_an_agent_cannot_change_a_backstop_of_any_harness(
@@ -249,49 +246,40 @@ async def test_an_agent_cannot_change_a_backstop_of_any_harness(
         service = settings.service()
         agent = Actor("agent", "a" * 32)
         for name, value in (
-            ("code.daily_budget_usd", 100.0),
             ("machine.daily_budget_usd", 100.0),
-            ("code.sandbox_limits", {"cpu_seconds": 600}),
             ("machine.allowed_models", ["openai/*"]),
-            ("code.library_skills_default", []),
+            ("machine.library_skills_default", []),
+            ("machine.record_retention", {"chat_days": 100}),
         ):
             with pytest.raises(SettingsPersonOnlyError, match=name):
                 await service.update({name: value}, agent)
             assert service.stored(name) is None
-        await service.update({"code.workspace_quota_mb": 10}, agent)
-        await service.update({"code.daily_budget_usd": 1.0}, Actor("person", "b" * 32))
-        assert service.stored("code.daily_budget_usd") == 1.0
+        person = Actor("person", "b" * 32)
+        await service.update({"machine.daily_budget_usd": 1.0}, person)
+        assert service.stored("machine.daily_budget_usd") == 1.0
 
 
 # --------------------------------------------------------------- migration
 
 
-def _old_database(path: Path) -> tuple[sqlite3.Connection, str, str, str]:
+def _old_database(path: Path) -> tuple[sqlite3.Connection, str, str]:
     """A database in the state before the migration: one code agent, one
-    pipeline agent, one code agent with its own commit reminder and every
-    old setting row."""
+    pipeline agent and every old setting row. The app no longer writes such
+    agents, so plain SQL writes them."""
     conn = connect(path)
     migrate(conn, default_source())
-    code = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(kind="code")))
-    )
-    own = definition(kind="code", name="Own reminder")
-    own.setdefault("turns", {})["commit_reminder_hours"] = 12
-    reminder = store.create_agent(conn, store.parse_definition(json.dumps(own)))
-    # A pipeline agent, as an older release stored it (TASK-255.3 removed
-    # the pipeline harness, so the store no longer writes one).
-    pipeline_id = uuid.uuid4().hex
-    conn.execute(
-        "INSERT INTO agents (id, name, enabled, current_version, created_at,"
-        " updated_at) VALUES (?, 'Pipe', 1, 1, 't', 't')",
-        (pipeline_id,),
-    )
-    data = {**definition(name="Pipe"), "kind": "pipeline"}
-    conn.execute(
-        "INSERT INTO agent_versions (agent_id, version, definition, change,"
-        " created_at) VALUES (?, 1, ?, 'create', 't')",
-        (pipeline_id, json.dumps(data)),
-    )
+    ids = {kind: uuid.uuid4().hex for kind in ("code", "pipeline")}
+    for kind, agent_id in ids.items():
+        conn.execute(
+            "INSERT INTO agents (id, name, enabled, current_version, created_at,"
+            " updated_at) VALUES (?, ?, 1, 1, 't', 't')",
+            (agent_id, kind),
+        )
+        conn.execute(
+            "INSERT INTO agent_versions (agent_id, version, definition, change,"
+            " created_at) VALUES (?, 1, ?, 'create', 't')",
+            (agent_id, json.dumps({**definition(name=kind), "kind": kind})),
+        )
     # Back to the old schema: the revert file drops agents.kind.
     conn.executescript(REVERT.read_text())
     conn.execute("DELETE FROM app_settings")
@@ -300,46 +288,35 @@ def _old_database(path: Path) -> tuple[sqlite3.Connection, str, str, str]:
             "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, 't')",
             (name, json.dumps(value)),
         )
-    return conn, code.id, pipeline_id, reminder.id
+    return conn, ids["code"], ids["pipeline"]
 
 
 def test_the_migration_copies_each_value_into_each_harness(tmp_path: Path) -> None:
-    conn, code_id, pipeline_id, reminder_id = _old_database(tmp_path / "db.sqlite")
+    conn, code_id, pipeline_id = _old_database(tmp_path / "db.sqlite")
     conn.executescript((default_source() / MIGRATION).read_text())
     rows = {
         k: json.loads(v)
         for k, v in conn.execute("SELECT key, value FROM app_settings").fetchall()
     }
-    # TASK-255.3 removed the pipeline harness: LEGACY_SETTINGS no longer
-    # names the pipeline targets of this old migration, and a later
-    # migration deletes them.
-    rows = {k: v for k, v in rows.items() if not k.startswith("pipeline.")}
-    expected: dict[str, Any] = {}
-    for name, value in OLD_VALUES.items():
-        for target in LEGACY_SETTINGS.get(name, (name,)):
-            expected[target] = value
-    # TASK-231.6 removes this copy again, in its own migration.
-    copied = "no_agent_daily_budget_usd"
-    expected[copied] = OLD_VALUES["installation_daily_budget_usd"]
-    assert rows == expected
+    # A setting that both harnesses read went to both, and a setting of one
+    # harness to that harness.
+    for scope in ("code", "pipeline"):
+        assert rows[f"{scope}.daily_budget_usd"] == 7.5
+        assert rows[f"{scope}.allowed_models"] == ["openai/*"]
+        assert rows[f"{scope}.workspace_quota_mb"] == 250
+    assert rows["code.job_models"] == {"advisor": "chat"}
+    assert rows["code.code_retention"] == {"turn_days": 100}
+    assert rows["pipeline.review_prompt"] == "Review the day."
+    assert not any(name.startswith("machine.") for name in rows)
     # No old name stays, and the removed settings are gone.
-    assert set(rows) & set(LEGACY_SETTINGS) == {copied}
-    assert "code_agents" not in rows
-    assert "max_workers" not in rows
-    # Each scoped name is a setting of this release.
-    assert set(rows) - {copied} <= set(setting_names())
+    assert not set(rows) & set(OLD_SCOPED)
+    assert rows["low_credit_threshold_usd"] == 3.0
     kinds = dict(conn.execute("SELECT id, kind FROM agents").fetchall())
-    assert kinds == {code_id: "code", pipeline_id: "pipeline", reminder_id: "code"}
+    assert kinds == {code_id: "code", pipeline_id: "pipeline"}
     backup = dict(conn.execute("SELECT key, value FROM harness_settings_backup"))
     assert {k: json.loads(v) for k, v in backup.items()} == {
-        k: v for k, v in OLD_VALUES.items() if k in LEGACY_SETTINGS
+        k: v for k, v in OLD_VALUES.items() if k in OLD_SCOPED
     }
-    # TASK-82.1: an agent with its own commit reminder keeps it. The old
-    # default reads as "use the setting", whose default is the same.
-    assert (
-        store.get_agent(conn, reminder_id).definition.turns.commit_reminder_hours == 12
-    )
-    assert store.get_agent(conn, code_id).definition.turns.commit_reminder_hours is None
     conn.close()
 
 
@@ -348,15 +325,11 @@ def test_a_new_agent_gets_the_kind_of_its_first_version(tmp_path: Path) -> None:
     # agent does not name the column (older schemas in tests keep working).
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, default_source())
-    code = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(kind="code")))
-    )
     machine = store.create_agent(
-        conn,
-        store.parse_definition(json.dumps(definition(kind="machine", name="Box"))),
+        conn, store.parse_definition(json.dumps(definition(name="Box")))
     )
     conn.commit()
-    assert store.agent_kinds(conn) == {code.id: "code", machine.id: "machine"}
+    assert store.agent_kinds(conn) == {machine.id: "machine"}
 
 
 def _settings_rows(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -374,7 +347,7 @@ def _add_api_key(conn: sqlite3.Connection) -> None:
 
 
 def test_the_revert_file_puts_the_old_rows_back(tmp_path: Path) -> None:
-    conn, _code, _pipeline, _reminder = _old_database(tmp_path / "db.sqlite")
+    conn, _code, _pipeline = _old_database(tmp_path / "db.sqlite")
     _add_api_key(conn)
     conn.executescript((default_source() / MIGRATION).read_text())
     assert _settings_rows(conn)["api_key.openai"] == "sk-test-208"
@@ -394,7 +367,7 @@ def test_the_revert_file_puts_the_old_rows_back(tmp_path: Path) -> None:
 def test_a_second_upgrade_backs_up_the_rows_of_its_time(tmp_path: Path) -> None:
     """Upgrade, revert, change a setting on the old release, upgrade and
     revert again: the second revert gives the later value."""
-    conn, _code, _pipeline, _reminder = _old_database(tmp_path / "db.sqlite")
+    conn, _code, _pipeline = _old_database(tmp_path / "db.sqlite")
     migration = (default_source() / MIGRATION).read_text()
     conn.executescript(migration)
     conn.executescript(REVERT.read_text())
@@ -415,57 +388,18 @@ def test_a_second_upgrade_backs_up_the_rows_of_its_time(tmp_path: Path) -> None:
     conn.close()
 
 
-async def test_the_effective_settings_of_each_harness_stay(tmp_path: Path) -> None:
-    """The effective values of code agents after the upgrade are the
-    effective values before it. TASK-255.3 removed the pipeline harness and
-    the checks of its values."""
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    conn, code_id, pipeline_id, _reminder = _old_database(data_dir / "hagent.db")
-    conn.close()
-    async with _started(data_dir) as settings:  # runs the migration
-        code = settings.harness("code")
-        for harness in (code,):
-            assert harness.daily_budget_usd() == 7.5
-            assert harness.agent_daily_budget_usd() == 0.75
-            assert harness.default_cache_lifetime() == "1h"
-            assert harness.workspace_quota_mb() == 250
-            assert harness.workspace_max_entries() == 2000
-            assert harness.sandbox_limits() == {"cpu_seconds": 40}
-            assert harness.sandbox_min_free_disk_mb() == 2048
-            assert harness.allowed_models() == ("openai/*",)
-            assert harness.job_model("advisor") is None
-            assert harness.prompt_text("summary_instructions") == "Keep it short."
-            assert harness.decision_models() == [
-                {"provider": "openai", "model": "gpt-6-decide"}
-            ]
-        # TASK-231.6 removed the budget of the calls of no agent.
-        assert settings.stored("no_agent_daily_budget_usd") is None
-        assert settings.low_credit_threshold_usd() == 3.0
-        assert code.repo_git_warning_mb() == 900
-        assert code.code_retention()["turn_days"] == 100
-        assert code.refusal_fallback_model() is None
-        assert code.library_skills_default() == ()
-        assert settings.pin_targets().services == ("mobile_app_phone",)
-        # The extra decision model still reaches the decision client.
-        providers: ProvidersComponent = settings.providers  # type: ignore[attr-defined]
-        assert any(m.model == "gpt-6-decide" for m in providers.decision_models)
-        assert settings.kind_of is not None
-        meter = providers.meter
-        assert await meter.kind_of(code_id) == "code"
-        assert await meter.kind_of(pipeline_id) == "pipeline"
-
-
-async def test_an_old_history_entry_restores_into_each_harness(
+async def test_an_old_history_entry_restores_only_the_known_names(
     tmp_path: Path,
 ) -> None:
+    """An entry from before TASK-208.4 holds names of removed settings. The
+    entry still reads, and a restore changes only the settings that the app
+    knows."""
     async with _started(tmp_path) as settings:
         service = settings.service()
         db = service._db
-        # An old entry holds every old setting name (a full snapshot).
         before: dict[str, Any] = dict.fromkeys(OLD_VALUES)
-        after = {**before, "workspace_quota_mb": 400, "review_prompt": "Old prompt."}
-        names = ["workspace_quota_mb", "review_prompt"]
+        after = {**before, "workspace_quota_mb": 400, "low_credit_threshold_usd": 4.0}
+        names = ["workspace_quota_mb", "low_credit_threshold_usd"]
 
         def write(conn: sqlite3.Connection) -> int:
             cur = conn.execute(
@@ -485,18 +419,12 @@ async def test_an_old_history_entry_restores_into_each_harness(
         entry_id = await db.run(write)
         entry = await service.history_entry(entry_id)
         assert entry is not None
-        # TASK-255.3: the old names map to the code harness only; the
-        # review prompt belonged to the pipeline harness alone.
-        assert entry.names == ("code.workspace_quota_mb",)
-        await service.update({"code.repo_git_warning_mb": 100})
+        assert entry.names == tuple(names)
         changed = await service.restore(
             entry_id, to="after", actor=Actor("person", None)
         )
-        # The restore returns the whole snapshot of the entry: the old name
-        # repo_git_warning_mb (not set then) resets its scoped name.
-        assert changed == {"code.workspace_quota_mb", "code.repo_git_warning_mb"}
-        assert service.stored("code.workspace_quota_mb") == 400
-        assert service.stored("code.repo_git_warning_mb") is None
+        assert changed == {"low_credit_threshold_usd"}
+        assert service.stored("low_credit_threshold_usd") == 4.0
 
 
 # ------------------------------------------------------------------ budgets
@@ -507,80 +435,90 @@ def _spec(agent_id: str | None) -> CallSpec:
 
 
 async def _agents(settings: SettingsComponent) -> tuple[str, str]:
-    """A code agent and a machine agent in the agents table."""
+    """A machine agent and an agent of the second harness."""
     service = settings.service()
     db = service._db
 
     def run(conn: sqlite3.Connection) -> tuple[str, str]:
-        code = store.create_agent(
-            conn, store.parse_definition(json.dumps(definition(kind="code")))
-        )
-        box = definition(kind="machine", name="Box")
-        pipeline = store.create_agent(conn, store.parse_definition(json.dumps(box)))
-        return code.id, pipeline.id
+        made = [
+            store.create_agent(
+                conn,
+                store.parse_definition(json.dumps(definition(kind=kind, name=kind))),
+            )
+            for kind in ("machine", OTHER)
+        ]
+        return made[0].id, made[1].id
 
     return await db.run(run)
 
 
+@pytest.fixture
+def _second_harness() -> Iterator[None]:
+    with _other_harness():
+        yield
+
+
+@pytest.mark.usefixtures("_second_harness")
 async def test_a_harness_budget_stops_only_the_agents_of_its_harness(
     tmp_path: Path,
 ) -> None:
     async with _started(tmp_path, agent_daily_budget_usd=10.0) as settings:
-        code_id, pipeline_id = await _agents(settings)
+        machine_id, other_id = await _agents(settings)
         providers: ProvidersComponent = settings.providers  # type: ignore[attr-defined]
         meter = providers.meter
         # gpt-4o-mini: USD 0.15 per million input tokens.
         await settings.service().update(
-            {"machine.daily_budget_usd": 0.20, "code.daily_budget_usd": 0.20}
+            {"machine.daily_budget_usd": 0.20, f"{OTHER}.daily_budget_usd": 0.20}
         )
-        async with meter.call(_spec(pipeline_id), MILLION_INPUT) as call:
+        async with meter.call(_spec(machine_id), MILLION_INPUT) as call:
             call.complete(MILLION_INPUT)
-        # The pipeline harness budget has 0.05 left: the next pipeline call
+        # The machine harness budget has 0.05 left: the next machine call
         # does not fit.
         with pytest.raises(BudgetExceededError) as info:
-            async with meter.call(_spec(pipeline_id), MILLION_INPUT):
+            async with meter.call(_spec(machine_id), MILLION_INPUT):
                 pass
         assert (info.value.scope, info.value.payer) == (
             "installation",
             harness_payer("machine"),
         )
-        [spent] = await meter.spent_budgets(pipeline_id)
+        [spent] = await meter.spent_budgets(machine_id)
         assert (spent.scope, spent.harness, spent.agent_id) == (
             "installation",
             "machine",
             None,
         )
         assert spent.to_data()["harness"] == "machine"
-        # The code agent is not stopped by the pipeline budget.
-        assert await meter.spent_budgets(code_id) == []
-        async with meter.call(_spec(code_id), MILLION_INPUT) as call:
+        # The other agent is not stopped by the machine budget.
+        assert await meter.spent_budgets(other_id) == []
+        async with meter.call(_spec(other_id), MILLION_INPUT) as call:
             call.complete(MILLION_INPUT)
         # It is stopped by its own harness budget.
         with pytest.raises(BudgetExceededError) as info:
-            async with meter.call(_spec(code_id), MILLION_INPUT):
+            async with meter.call(_spec(other_id), MILLION_INPUT):
                 pass
-        assert info.value.payer == harness_payer("code")
-        state = await meter.harness_state(code_id)
+        assert info.value.payer == harness_payer(OTHER)
+        state = await meter.harness_state(other_id)
         assert state.spent_usd == Decimal("0.15")
         assert state.budget_usd == Decimal("0.2")
 
 
+@pytest.mark.usefixtures("_second_harness")
 async def test_calls_of_no_agent_pay_from_the_budget_of_their_harness(
     tmp_path: Path,
 ) -> None:
     async with _started(tmp_path) as settings:
-        code_id, pipeline_id = await _agents(settings)
+        machine_id, other_id = await _agents(settings)
         providers: ProvidersComponent = settings.providers  # type: ignore[attr-defined]
         meter = providers.meter
-        await settings.service().update({"code.daily_budget_usd": 0.20})
-        spec = replace(_spec(None), harness="code")
+        await settings.service().update({f"{OTHER}.daily_budget_usd": 0.20})
+        spec = replace(_spec(None), harness=OTHER)
         async with meter.call(spec, MILLION_INPUT) as call:
             call.complete(MILLION_INPUT)
         with pytest.raises(BudgetExceededError) as info:
-            async with meter.call(_spec(code_id), MILLION_INPUT):
+            async with meter.call(_spec(other_id), MILLION_INPUT):
                 pass
-        assert info.value.payer == harness_payer("code")
-        assert (await meter.harness_state(pipeline_id)).spent_usd == 0
+        assert info.value.payer == harness_payer(OTHER)
+        assert (await meter.harness_state(machine_id)).spent_usd == 0
 
 
 async def test_an_old_history_entry_of_the_removed_budget_names_no_setting(
@@ -591,63 +529,22 @@ async def test_an_old_history_entry_of_the_removed_budget_names_no_setting(
         service = settings.service()
         with pytest.raises(ValueError, match="unknown settings"):
             await service.update({"no_agent_daily_budget_usd": 5.0})
-    assert legacy_names(["no_agent_daily_budget_usd", "pin_notify"]) == ("pin_notify",)
-    assert legacy_values({"no_agent_daily_budget_usd": 5.0, "pin_notify": None}) == {
-        "pin_notify": None
-    }
 
 
+@pytest.mark.usefixtures("_second_harness")
 async def test_the_default_agent_budget_is_the_one_of_its_harness(
     tmp_path: Path,
 ) -> None:
     async with _started(tmp_path) as settings:
-        code_id, pipeline_id = await _agents(settings)
+        machine_id, other_id = await _agents(settings)
         providers: ProvidersComponent = settings.providers  # type: ignore[attr-defined]
         meter = providers.meter
         meter.budget_lookup = None
         await settings.service().update(
             {
-                "code.agent_daily_budget_usd": 1.25,
+                f"{OTHER}.agent_daily_budget_usd": 1.25,
                 "machine.agent_daily_budget_usd": 0.3,
             }
         )
-        assert await meter.agent_budget_usd(code_id) == Decimal("1.25")
-        assert await meter.agent_budget_usd(pipeline_id) == Decimal("0.3")
-
-
-# ------------------------------------------------------------ cross-harness
-
-
-async def test_a_decision_model_is_known_only_in_its_own_harness(
-    tmp_path: Path,
-) -> None:
-    """A code agent's ``llm.decide`` checks the decision models of the code
-    harness. The machine harness has no decision models setting: only the
-    built-in decision models count for it."""
-    async with _started(tmp_path) as settings:
-        code_id, machine_id = await _agents(settings)
-        # The app takes the kind from the agents component (app.py).
-        kinds = {code_id: "code", machine_id: "machine"}
-        settings.kind_of = kinds.__getitem__
-        await settings.service().update(
-            {
-                "code.decision_models": [
-                    {"provider": "openai", "model": "decide-code-x1"}
-                ],
-            }
-        )
-        providers: ProvidersComponent = settings.providers  # type: ignore[attr-defined]
-
-        def known(model: str, kind: str | None) -> bool:
-            return providers.model_known("openai", model, decision=True, kind=kind)
-
-        assert known("decide-code-x1", "code")
-        assert not known("decide-code-x1", "machine")
-        # The built-in decision models stay in each harness.
-        assert known("gpt-6-luna", "code")
-        assert known("gpt-6-luna", "machine")
-        # With no harness, the extra models of each harness count.
-        assert known("decide-code-x1", None)
-        providers.check_decision_allowed("openai", "decide-code-x1", code_id)
-        with pytest.raises(ModelUnknownError):
-            providers.check_decision_allowed("openai", "decide-code-x1", machine_id)
+        assert await meter.agent_budget_usd(other_id) == Decimal("1.25")
+        assert await meter.agent_budget_usd(machine_id) == Decimal("0.3")

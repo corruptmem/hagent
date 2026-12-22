@@ -59,7 +59,6 @@ async def _settings(data_dir: Path) -> AsyncIterator[SettingsComponent]:
 
 def test_the_setting_is_a_machine_setting_of_the_operator() -> None:
     assert "egress_refused_networks" in DESCRIPTORS.get("machine").setting_names()
-    assert "egress_refused_networks" not in DESCRIPTORS.get("code").setting_names()
     assert operator_only(REFUSED_NETWORKS)
 
 
@@ -98,8 +97,6 @@ async def test_only_the_operator_changes_the_setting(tmp_path: Path) -> None:
             await service.update({REFUSED_NETWORKS: []}, Actor("agent", "a" * 32))
         await service.update({REFUSED_NETWORKS: ["203.0.113.0/24"]}, PERSON)
         assert machine.egress_refused_networks() == (ip_network("203.0.113.0/24"),)
-        # Another harness has no such setting.
-        assert settings.harness("code").stored("egress_refused_networks") is None
 
 
 async def test_a_change_between_two_lists_is_read(tmp_path: Path) -> None:

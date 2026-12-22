@@ -1,7 +1,7 @@
 """TASK-208.2: no harness package imports another harness package.
 
 A harness package is the package of one built-in harness: its name is the
-kind of the harness (``hagent_app/code``, ``hagent_app/machine``). Each
+kind of the harness (``hagent_app/machine``). Each
 harness may import the surface and ``hagent_app.common``, but not another
 harness. The check reads every import: top-level imports, imports inside a
 function and imports under ``TYPE_CHECKING``.
@@ -14,11 +14,11 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import hagent_app
-from hagent_app.harness.kinds import CODE, MACHINE
+from hagent_app.harness.kinds import MACHINE
 
 ROOT = Path(hagent_app.__file__).parent
 PACKAGE = "hagent_app"
-HARNESS_PACKAGES = tuple(d.kind for d in (CODE, MACHINE))
+HARNESS_PACKAGES = (MACHINE.kind,)
 
 
 def _imported(tree: ast.AST, module: str) -> Iterable[tuple[int, str]]:

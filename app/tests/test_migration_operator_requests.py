@@ -8,12 +8,10 @@ new status and decision are valid, and that the foreign keys hold.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
@@ -42,7 +40,7 @@ def _db_before(path: Path) -> sqlite3.Connection:
 
 def test_rows_stay_and_new_values_are_valid(tmp_path: Path) -> None:
     conn = _db_before(tmp_path / "db.sqlite")
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, DEFINITION)
     conn.execute(
         "INSERT INTO approval_requests (id, created_at, expires_at, agent_id, "
         "agent_version, tool, summary, request, approvers, status, diff) "
@@ -90,7 +88,7 @@ def test_rows_stay_and_new_values_are_valid(tmp_path: Path) -> None:
 def test_one_pending_row_per_key(tmp_path: Path) -> None:
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, before(tmp_path, REMOVE_APPROVALS))
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, DEFINITION)
     sql = (
         "INSERT INTO approval_requests (id, created_at, expires_at, agent_id, "
         "agent_version, tool, summary, request, approvers, status, mode, "

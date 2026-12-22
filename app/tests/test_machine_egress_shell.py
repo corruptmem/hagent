@@ -27,6 +27,7 @@ from hagent_app.agents.models import Amendment, ResetKeep
 from hagent_app.http.server import HttpServer
 from hagent_app.machine.allowlist import EGRESS_DEVICE
 from helpers.agents import definition
+from helpers.other_kind import other_kind
 from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_harness import Env, _get, _self, _status, env
 
@@ -444,9 +445,10 @@ async def test_the_operator_sees_the_requests(env: Env) -> None:
         for query in ({"refused": "1"}, {"limit": "0"}, {"before": "x"}):
             async with api.get(path, params=query) as got:
                 assert got.status == 400
-        code = await env.h.agent(kind="code")
-        async with api.get(f"/api/agents/{code.id}/machine/egress") as got:
-            assert got.status == 404
+        with other_kind() as kind:
+            other = await env.h.agent(kind=kind)
+            async with api.get(f"/api/agents/{other.id}/machine/egress") as got:
+                assert got.status == 404
         # The channel has no such route: an agent does not read its records.
         sock = _folder(env, agent) / "hagent.sock"
         assert (await _get(sock, "/machine/egress"))[0] == 404

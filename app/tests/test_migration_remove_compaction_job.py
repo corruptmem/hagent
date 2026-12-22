@@ -6,10 +6,9 @@ import json
 import sqlite3
 from pathlib import Path
 
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from helpers.agents import definition
+from helpers.agents import definition, old_agent
 
 MIGRATION = "20261209031621_remove_compaction_job.sql"
 NANO = {"provider": "openai", "model": "gpt-5-nano"}
@@ -45,23 +44,18 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, str]:
     a job_models setting that names it."""
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, default_source())
-    agent = store.create_agent(
-        conn,
-        store.parse_definition(
-            json.dumps(
-                definition(name="Old", kind="code", models__jobs={"advisor": NANO})
-            )
-        ),
-    )
+    agent_id = old_agent(
+        conn, definition(name="Old", kind="code", models__jobs={"advisor": NANO})
+    ).id
     conn.execute(
         "UPDATE agent_versions SET definition = json_set(definition,"
         " '$.models.jobs.compaction', json(?)) WHERE agent_id = ?",
-        (json.dumps(NANO), agent.id),
+        (json.dumps(NANO), agent_id),
     )
     conn.execute(
         "UPDATE agents SET builtin_definition = (SELECT definition FROM"
         " agent_versions WHERE agent_id = agents.id) WHERE id = ?",
-        (agent.id,),
+        (agent_id,),
     )
     conn.execute(
         "INSERT OR REPLACE INTO app_settings (key, value, updated_at)"
@@ -69,10 +63,10 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, str]:
         (json.dumps({"compaction": LUNA, "advisor": "chat"}),),
     )
     conn.commit()
-    return conn, agent.id
+    return conn, agent_id
 
 
-def test_migration_removes_the_job_and_old_rows_load(tmp_path: Path) -> None:
+def test_migration_removes_the_job(tmp_path: Path) -> None:
     conn, agent_id = _old_rows(tmp_path)
     assert "compaction" in _version_jobs(conn, agent_id)  # type: ignore[operator]
     conn.executescript((default_source() / MIGRATION).read_text())
@@ -84,19 +78,7 @@ def test_migration_removes_the_job_and_old_rows_load(tmp_path: Path) -> None:
         "SELECT value FROM app_settings WHERE key = 'job_models'"
     ).fetchone()
     assert json.loads(row[0]) == {"advisor": "chat"}
-    agent = store.find_agent(conn, agent_id)
-    assert agent is not None
-    assert [job for job, _ in agent.definition.models.jobs.items()] == ["advisor"]
     # A second run changes nothing.
     before = _version_jobs(conn, agent_id)
     conn.executescript((default_source() / MIGRATION).read_text())
     assert _version_jobs(conn, agent_id) == before
-
-
-def test_an_old_row_loads_before_the_migration(tmp_path: Path) -> None:
-    """The definition model drops the key, so a row that the migration has
-    not changed yet still loads."""
-    conn, agent_id = _old_rows(tmp_path)
-    agent = store.find_agent(conn, agent_id)
-    assert agent is not None
-    assert "compaction" not in agent.definition.to_data()["models"]["jobs"]

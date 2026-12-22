@@ -23,6 +23,7 @@ from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.chat import queries as chat_queries
+from hagent_app.machine.harness import item_spec
 from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from helpers.router import make_router
@@ -172,8 +173,6 @@ async def test_a_message_reaches_the_receiver_with_the_sender(
         "invocation_id": "inv-1",
     }
     assert request.caller == {"peer": block}
-    # The turn and the handlers see the sender in data.peer.
-    assert request.turn_data == {"text": "hello", "peer": block}
     # Nothing waits: the sender gets the invocation at once.
     assert result.data["status"] == "queued"
     assert result.data["to"] == {"id": receiver.id, "name": "Receiver"}
@@ -200,20 +199,14 @@ async def test_the_receiver_can_be_named_by_id(h: Harness, router: DbRouter) -> 
 
 
 async def test_a_caller_cannot_forge_the_sender() -> None:
+    """The inbox item takes the sender from ``caller``, which only the app
+    writes, never from ``data``."""
     request = InvocationRequest(
         "r", "peer", text="x", data={"peer": {"agent_id": "forged"}}, caller={}
     )
-    assert request.turn_data["peer"] == {}
-    # Every other source drops a caller-supplied data.peer.
-    for source in ("invoke", "event", "schedule", "chat"):
-        other = InvocationRequest(
-            "r",
-            source,
-            data={"a": 1, "peer": {"agent_id": "forged"}},
-            caller={"peer": {"x": 1}},
-            conversation_id="c" if source == "chat" else None,
-        )
-        assert other.turn_data == {"a": 1}
+    item = item_spec(request, "text")
+    assert item is not None
+    assert item.data == {"sender": {"agent_id": None, "name": None}, "text": "x"}
 
 
 async def test_a_refusal_at_once_returns_the_router_code(

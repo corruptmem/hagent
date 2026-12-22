@@ -34,9 +34,8 @@ _ID = "{agent_id:[a-f0-9]{32}}"
 
 def invocation_pattern(views: Sequence[TraceView]) -> str:
     """The route pattern of an invocation ID: 32 hex characters, or an ID
-    of a view of a harness (``TraceView.id_pattern``), for example a
-    conversation turn of a code agent (``code-<agent ID>-<turn ID>``,
-    TASK-71) or a cache expiry compaction run (TASK-99). aiohttp puts the
+    of a view of a harness (``TraceView.id_pattern``), for example an
+    inbox item of a machine agent. aiohttp puts the
     pattern in a named group, so the alternation applies to the whole ID."""
     patterns = ["[a-f0-9]{32}", *(v.id_pattern for v in views if v.id_pattern)]
     return "{invocation_id:" + "|".join(patterns) + "}"

@@ -1,9 +1,8 @@
 """The retention of the rows of deleted agents and of the machine inbox
 (TASK-219; moved from ``pipeline/retention.py`` in TASK-255.3).
 
-The background prune of this module deletes rows in small batches, as the
-code retention does for code agents (``code/retention.py``,
-design-code-first 10.2). TASK-255.3 removed the parts of the pipeline
+The background prune of this module deletes rows in small batches, as
+``record_retention.py`` does. TASK-255.3 removed the parts of the pipeline
 harness: the turns, the history and the rule records, and the setting
 ``pipeline_retention``. A migration dropped those tables.
 
@@ -26,7 +25,7 @@ Terms:
 - the machine tables (``MACHINE_TABLES``): the inbox, the messages, the
   harness requests and the other records of a machine agent (TASK-210.16,
   TASK-210.17, TASK-210.34). The pin store keeps the text of a message
-  (``code_chat_posts``): the code retention deletes it.
+  (``code_chat_posts``): ``record_retention.py`` deletes it.
 - the tables of ``TRACE_TABLES``: the spans of a machine agent and their
   message store (TASK-210.18). ``machine/traces.py`` deletes the old spans
   of a live agent.
@@ -38,21 +37,22 @@ These rows of a deleted agent stay:
 - ``invocations`` and ``provider_calls``: the Report tab and the cost
   report read the path and the cost of each run, and the budgets read the
   cost of each day.
-- ``tool_audit``: the audit trail of HA changes. The code retention
-  deletes only the permitted reads of code agents.
+- ``tool_audit``: the audit trail of HA changes. ``record_retention.py``
+  deletes only the permitted reads.
 - ``scheduler_runs`` and ``scheduler_events``: the scheduler deletes them
   after its own retention (``scheduler.retention_days``).
 - ``knowledge_stores`` and their items: the person chose at the delete to
   keep or delete the private store. The prune of ``knowledge/prune.py``
   removes a deleted store (TASK-221).
-- the ``code_*`` tables: the code retention deletes them.
+- the posts and the pins (``code_chat_posts``, ``code_pins``,
+  ``code_pin_replies``): ``record_retention.py`` deletes them.
 
 **Machine inbox (TASK-210.16).** An inbox item that ended (``acked``,
 ``expired`` or ``failed``) goes ``INBOX_DAYS`` after its end. An operator
 ``message`` or ``answer`` item is the operator side of the chat: it follows
-the rule of the agent posts in the code retention (``code/retention.py``),
-not this rule. A drop count goes after 24 hours. The machine fields of a
-message whose post the code retention deleted go too. A harness request
+the rule of the agent posts in ``record_retention.py``, not this rule. A
+drop count goes after 24 hours. The machine fields of a message whose post
+``record_retention.py`` deleted go too. A harness request
 goes with the post of its card (TASK-210.17). The pin of an open request
 keeps the post, and a request expires after 7 days.
 

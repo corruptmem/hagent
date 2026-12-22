@@ -37,25 +37,8 @@ class Feature(StrEnum):
     # An agent attaches knowledge stores. The stores belong to its type,
     # and the type has its own embedding model (TASK-231.6).
     KNOWLEDGE_STORES = "knowledge_stores"
-    # The surface makes no agent of the harness while the setting
-    # ``code_agents`` is off.
-    OPT_IN = "opt_in"
-    # The agent has a git repository in the app (``repos/``) and the
-    # repository tools.
-    REPOSITORY = "repository"
-    # The agent code runs on a worker in a built Python environment
-    # (``envs/``).
-    WORKER = "worker"
-    # The agent has one persistent conversation: a chat message goes into
-    # it, a trigger can wake it, and a held chat message survives an app
-    # restart. The conversation tools, the per-message model choice and the
-    # conversation turn durations follow from it.
-    CONVERSATION = "conversation"
     # The agent code calls the ``llm.*`` tools through the client library.
     CLIENT_LIBRARY = "client_library"
-    # The agent declares its outputs, inputs and triggers in its own files,
-    # not through the store tools.
-    DECLARATIONS = "declarations"
     # The agent can pin facts (``pins/``).
     PINS = "pins"
     # A chat message goes into the inbox of the agent as one item, and the
@@ -66,11 +49,6 @@ class Feature(StrEnum):
     PRIVATE_STORE = "private_store"
     # The agent can be a sub-agent (task-51.5).
     SUB_AGENT = "sub_agent"
-    # The agent has an analysis workspace with output files.
-    ANALYSIS_WORKSPACE = "analysis_workspace"
-    # The definition takes the mode ``shadow``. It is a value of the field
-    # ``mode``, so it is a feature and not a definition field.
-    SHADOW_MODE = "shadow_mode"
     # The definition takes the concurrency mode ``parallel``.
     PARALLEL = "parallel"
 
@@ -84,7 +62,7 @@ class HarnessDescriptor:
     of the kind.
 
     ``definition_fields`` holds the paths of the harness fields that the
-    kind takes, for example ``models.jobs``. A **harness field** is a
+    kind takes, for example ``machine.egress``. A **harness field** is a
     definition field that only some harnesses take: the path of a field
     in ``HARNESS_FIELDS``. A definition of the kind cannot set a harness
     field that the kind does not take.
@@ -173,41 +151,17 @@ class HarnessDescriptor:
         return item.kind == self.kind
 
 
-# The definition fields that a code agent sets in agent.toml (TASK-82.2).
-# A kind that does not take one gets its default, and no dump holds it.
-RUNTIME_FIELDS = (
-    "models.cache_lifetime",
-    "concurrency",
-    "on_failure",
-    "scheduling",
-    "tool_results",
-)
-
 # The harness fields: the definition fields that only some harnesses take.
 # ``HarnessDescriptor.definition_fields`` names the ones of a harness.
 HARNESS_FIELDS = frozenset(
     {
         "operator_instructions",
-        "library_skills",
-        "models.jobs",
-        "models.summary",
-        # TASK-82.1: the turn limits of the budget.
-        "budget.max_tool_calls",
-        "budget.max_tokens",
-        # TASK-82.2: the runtime settings. A code agent sets them in the
-        # [runtime] table of its agent.toml, not in the definition.
-        *RUNTIME_FIELDS,
         # TASK-210.16: the critical notices of a machine agent.
         "machine.notify_critical",
         # TASK-210.39: the egress allowlist of a machine agent.
         "machine.egress",
         # TASK-210.30: the limits of the machine of a machine agent.
         "machine.limits",
-        # TASK-242: the operator switch of the trajectory judge of a code
-        # agent.
-        "trajectory_judge.enabled",
-        # TASK-66.11.1: the remote of a code agent.
-        "remote",
         # TASK-241.7: the remotes of the repositories of a machine agent.
         "machine.repos",
     }
@@ -224,20 +178,9 @@ BUDGET_SETTINGS = ("daily_budget_usd", "agent_daily_budget_usd")
 HARNESS_SETTINGS = frozenset(
     {
         "allowed_models",
-        "job_models",
-        "decision_models",
-        "refusal_fallback_model",
-        "default_cache_lifetime",
-        "summary_instructions",
-        "workspace_quota_mb",
-        "workspace_max_entries",
-        "sandbox_limits",
-        "sandbox_min_free_disk_mb",
-        "repo_git_warning_mb",
-        "commit_reminder_hours",
         "library_skills_default",
-        # TASK-66.16: the retention of the audit and trace rows.
-        "code_retention",
+        # TASK-66.16: the retention of the audit rows and the chat rows.
+        "record_retention",
         # TASK-210.18: the limits of the spans of machine agents.
         "trace_limits",
         # TASK-210.40: the networks that the egress proxy also refuses.

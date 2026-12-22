@@ -39,9 +39,9 @@ registry loaded after the last connect too. HA can still report entities
 as ``unavailable`` for some time after it starts again, so
 ``OUTAGE_GRACE`` after the end of an outage counts too. The time before
 the first load has no grace time: the app started, not HA.
-``outage_overlaps`` tells the code runtime and the router if a time
-interval touches an outage or its grace time. ``wait_current`` waits for
-the end of an outage. The cache keeps the last ``MAX_OUTAGES`` outages.
+``outage_overlaps`` tells if a time interval touches an outage or its
+grace time. ``wait_current`` waits for the end of an outage. The cache
+keeps the last ``MAX_OUTAGES`` outages.
 
 A load that fails while the client is connected starts a retry with a
 backoff (``RETRY_FIRST_SECONDS`` to ``RETRY_MAX_SECONDS``). One lock
@@ -57,10 +57,7 @@ covers the outage at app start. The normal load after a connect is not a
 failure. A single long disconnect (an HA update or restore)
 does not expire: every failure in it has the outage as its cause. The cache
 then logs one WARNING, and ``masking`` is False until the episode
-ends: ``outage_overlaps`` returns False, and the router does not wait for
-HA. So a stuck load or a flapping connection cannot hide handler failures
-for longer than ``OUTAGE_BOUND``. After that, the failures count as agent
-errors again and wake the agent by the usual path.
+ends: ``outage_overlaps`` returns False, and ``wait_current`` returns.
 """
 
 from __future__ import annotations

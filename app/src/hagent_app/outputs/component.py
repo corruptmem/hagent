@@ -24,7 +24,7 @@ update with the same spec also publishes no event.
 Write-rate bound (review L4): each agent can change at most
 ``guardrails.max_output_changes`` values (TASK-241.5, default 120) in
 ``RATE_WINDOW_SECONDS``. Each write path (the ``self`` tools,
-``output.set``, rule writes, the code library and the machine ``/outputs``
+``output.set``, and the machine ``/outputs``
 routes) passes ``set_values``, so each uses the bound of the agent. A write
 past the bound fails with ``rate_limited`` and stores nothing. A
 confirmation does not count. Each changed value is one database transaction, one audit
@@ -182,7 +182,7 @@ def _check_agent(conn: sqlite3.Connection, agent_id: str) -> Any:
             "sub_agent",
             "a sub-agent has no HA entities, so it has no managed outputs",
         )
-    if agent.effective.concurrency.mode == "parallel":
+    if agent.definition.concurrency.mode == "parallel":
         raise StoreError(
             "parallel_agent",
             "concurrency 'parallel' is only for agents with no outputs",
@@ -752,7 +752,6 @@ class OutputsComponent:
                 agent_id,
                 rows,
                 required=required,
-                shadow=agent.definition.mode == "shadow",
                 link=link,
                 now=datetime.now(UTC),
             )

@@ -10,7 +10,6 @@ from hagent_app.router.component import (
     RetryingChatModels,
     RouterComponent,
     RouterNotRunningError,
-    TestOutcome,
     fallback_result,
 )
 from hagent_app.router.config import RouterConfig
@@ -26,7 +25,6 @@ __all__ = [
     "RouterComponent",
     "RouterConfig",
     "RouterNotRunningError",
-    "TestOutcome",
     "fallback_result",
     "retryable",
 ]

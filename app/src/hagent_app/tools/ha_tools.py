@@ -8,28 +8,29 @@ tools need ``admin``.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, JsonValue, StringConstraints
 
-from hagent_app.agents.definition import READ_ALLOWLIST, AgentDefinition
+from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha import paging
 from hagent_app.ha.client import HAClient
-from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.admin import CHANGE_COMMANDS, READ_COMMANDS
 from hagent_app.tools.base import (
     Args,
     Prepared,
-    ShadowAction,
-    ShadowEntry,
     Tool,
     ToolContext,
     ToolEnv,
+)
+from hagent_app.tools.output_file import (
+    OUTPUT_FILE_HELP,
+    WorkspacePath,
+    refuse_output_file,
 )
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
@@ -40,18 +41,6 @@ from hagent_app.tools.scope import (
     agent_scope,
     check_read,
     check_service_call,
-)
-from hagent_app.tools.shadow_overlay import EMPTY, Overlay, overlay_for
-from hagent_app.workspace.output import (
-    OUTPUT_FILE_HELP,
-    Encoded,
-    WorkspacePath,
-    check_output,
-    encode_rows,
-    history_rows,
-    output_format,
-    statistics_rows,
-    write_output,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -201,30 +190,14 @@ class GetState(_ReadTool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         query: _StateQuery = prepared.payload
-        overlay = await shadow_overlay(ctx, env, query.entity_ids)
-        states = [_one_state(env, e, query, overlay) for e in query.entity_ids]
+        states = [_one_state(env, e, query) for e in query.entity_ids]
         return states[0] if query.single else {"states": states}
 
 
-async def shadow_overlay(
-    ctx: ToolContext, env: ToolEnv, entity_ids: tuple[str, ...]
-) -> Overlay:
-    """The shadow overlay of the invocation agent (TASK-79). Empty for a
-    live call, a test call and another agent's would-be writes."""
-    return await overlay_for(
-        ctx, env.shadow_overlay, env.states, entity_ids, datetime.now(UTC)
-    )
-
-
-def _one_state(
-    env: ToolEnv, entity_id: str, query: _StateQuery, overlay: Overlay = EMPTY
-) -> dict[str, Any]:
+def _one_state(env: ToolEnv, entity_id: str, query: _StateQuery) -> dict[str, Any]:
     data = _state_data(env, entity_id)
     if data is None:
         return {"entity_id": entity_id, "state": None}
-    # The overlay comes before the projection, so that a list of attribute
-    # keys also shows an overlay attribute.
-    overlay.apply(entity_id, data)
     if query.attributes is False:
         del data["attributes"]
     elif query.attributes is not True:
@@ -321,7 +294,6 @@ class FindEntities(_ReadTool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         results = []
-        overlay = await shadow_overlay(ctx, env, prepared.payload)
         for entity_id in prepared.payload:
             state = env.states.get(entity_id)
             entry: dict[str, Any] = {
@@ -330,12 +302,6 @@ class FindEntities(_ReadTool):
                 "state": state.state if state else None,
                 "last_reported": state.last_reported.isoformat() if state else None,
             }
-            if state is not None:
-                shown = overlay.apply(
-                    entity_id,
-                    {"state": state.state, "attributes": dict(state.attributes)},
-                )
-                entry["state"] = shown["state"]
             results.append(entry)
         return results
 
@@ -352,31 +318,12 @@ def _filter_keys(result: Any, allowed: set[str]) -> Any:
 
 
 OutputFile = Annotated[WorkspacePath | None, Field(description=OUTPUT_FILE_HELP)]
-
-
-def _output_request(command: dict[str, Any], output_file: str | None) -> dict[str, Any]:
-    """The audit form of a read command with its output file."""
-    if output_file is None:
-        return command
-    return {**command, "output_file": output_file}
-
-
-async def _check_output(
-    ctx: ToolContext, env: ToolEnv, output_file: str | None
-) -> None:
-    """Check the output file before any HA read. The scope check runs first."""
-    await check_output(ctx, env, output_file, ("csv", "json"))
-
-
-def _read_limit(output_file: str | None) -> dict[str, Any]:
-    """The limit of a paged read: an answer in the tool result is useful only
-    up to a few MiB (``paging.INLINE_TOTAL``)."""
-    if output_file is not None:
-        return {"limit": paging.MAX_TOTAL}
-    return {
-        "limit": paging.INLINE_TOTAL,
-        "hint": "give output_file, or ask for a shorter period or fewer entities",
-    }
+# The limit of a paged read: an answer in the tool result is useful only up
+# to a few MiB (``paging.INLINE_TOTAL``).
+_INLINE_LIMIT: dict[str, Any] = {
+    "limit": paging.INLINE_TOTAL,
+    "hint": "ask for a shorter period or fewer entities",
+}
 
 
 class HistoryArgs(Args):
@@ -408,7 +355,7 @@ class GetHistory(_ReadTool):
             snapshot_or_none(env),
             ctx.definition.tools.ha.targets,
         )
-        await _check_output(ctx, env, args.output_file)
+        refuse_output_file(args.output_file)
         command = {
             "type": "history/history_during_period",
             "start_time": _iso(args.start),
@@ -421,34 +368,15 @@ class GetHistory(_ReadTool):
         if args.end is None:
             del command["end_time"]
         return Prepared(
-            _output_request(command, args.output_file),
-            (command, args.output_file),
+            command,
+            command,
             entities=frozenset(args.entity_ids),
         )
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        command, output_file = prepared.payload
         # In pages, so that no HA frame is large (TASK-188).
-        result = await paging.history(env.ha, command, **_read_limit(output_file))
-        # Filter before the write: the file holds permitted entities only.
-        allowed = _filter_keys(result, set(prepared.entities))
-        if output_file is None:
-            return allowed
-        fmt = output_format(output_file, ("csv", "json"))
-
-        def encode() -> Encoded:
-            return encode_rows(
-                history_rows(allowed),
-                fmt,
-                first=("entity_id", "state", "last_changed", "last_updated"),
-                time_keys=("last_changed",),
-            )
-
-        # Up to a million rows: the thread lets the event loop run (TASK-188).
-        encoded = await asyncio.to_thread(encode)
-        summary = await write_output(ctx, env, output_file, encoded)
-        summary["entities"] = sorted(allowed)
-        return summary
+        result = await paging.history(env.ha, prepared.payload, **_INLINE_LIMIT)
+        return _filter_keys(result, set(prepared.entities))
 
 
 class StatisticsArgs(Args):
@@ -483,7 +411,7 @@ class GetStatistics(_ReadTool):
             snapshot_or_none(env),
             ctx.definition.tools.ha.targets,
         )
-        await _check_output(ctx, env, args.output_file)
+        refuse_output_file(args.output_file)
         command = {
             "type": "recorder/statistics_during_period",
             "start_time": _iso(args.start),
@@ -494,31 +422,14 @@ class GetStatistics(_ReadTool):
         if args.end is None:
             del command["end_time"]
         return Prepared(
-            _output_request(command, args.output_file),
-            (command, args.output_file),
+            command,
+            command,
             entities=frozenset(args.statistic_ids),
         )
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        command, output_file = prepared.payload
-        result = await paging.statistics(env.ha, command, **_read_limit(output_file))
-        allowed = _filter_keys(result, set(prepared.entities))
-        if output_file is None:
-            return allowed
-        fmt = output_format(output_file, ("csv", "json"))
-
-        def encode() -> Encoded:
-            return encode_rows(
-                statistics_rows(allowed),
-                fmt,
-                first=("statistic_id", "start", "end"),
-                time_keys=("start",),
-            )
-
-        encoded = await asyncio.to_thread(encode)
-        summary = await write_output(ctx, env, output_file, encoded)
-        summary["statistics"] = sorted(allowed)
-        return summary
+        result = await paging.statistics(env.ha, prepared.payload, **_INLINE_LIMIT)
+        return _filter_keys(result, set(prepared.entities))
 
 
 # ---------------------------------------------------------- service calls
@@ -616,36 +527,6 @@ class CallService(Tool):
             read_only=call.path == "read",
             audit_level=call.path,
         )
-
-    async def shadow_action(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> ShadowAction:
-        """Run only a data-only read; record every other call.
-
-        A call runs for real in shadow mode only when the service is in
-        ``READ_ALLOWLIST``, HA declares it response-only, and the call sets
-        ``return_response``. This holds on the read path and on the control
-        path (a forecast of a weather entity in the control scope). A
-        response-only service that only ``tools.ha.services`` permits
-        records: response-only does not mean free of side effects.
-        """
-        call: PreparedCall = prepared.payload
-        if call.path not in {"read", "control"} or not call.return_response:
-            return "record"
-        if call.service_name not in READ_ALLOWLIST:
-            return "record"
-        reg = snapshot_or_none(env)
-        info = None if reg is None else reg.info(call.domain, call.service)
-        if info is None or not info.response_only:
-            return "record"
-        return "run"
-
-    async def recorded_result(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> Any:
-        """The result of a live call (TASK-146): a new context ID and no
-        response. A recorded call has no HA response to give."""
-        return {"context_id": new_context_id(), "response": None}
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         call: PreparedCall = prepared.payload
@@ -751,18 +632,6 @@ class AdminChange(_AdminTool):
             previous=previous.value,
             previous_note=previous.note,
         )
-
-    def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
-        command = dict(prepared.request)
-        return [
-            ShadowEntry(kind="ha_write", target=str(command["type"]), arguments=command)
-        ]
-
-    async def recorded_result(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> Any:
-        """The result of a live command with no result data (TASK-146)."""
-        return {"result": None}
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         ha: HAClient = env.ha

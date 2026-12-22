@@ -24,7 +24,6 @@ from hagent_app.router.models import InvocationRequest
 from hagent_app.skills.format import extra_json, parse_skill
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.tools import ToolContext
-from hagent_app.tools.executor import ToolExecutor
 from helpers.source import trees_with
 from helpers.tools import Harness, harness
 
@@ -62,13 +61,6 @@ def test_has_non_finite_finds_each_number_at_any_depth() -> None:
 # ------------------------------------------------ AC 1, AC 2: the executor
 
 
-def _executor_for(h: Harness, origin: str) -> ToolExecutor:
-    """The executor of each origin, as the app wires it."""
-    if origin == "code":
-        return h.executor.for_code()
-    return h.executor
-
-
 @pytest.mark.parametrize("number", NON_FINITE, ids=["nan", "inf", "-inf"])
 @pytest.mark.parametrize("origin", ["turn", "code"])
 async def test_the_executor_refuses_a_non_finite_ha_call(
@@ -79,7 +71,7 @@ async def test_the_executor_refuses_a_non_finite_ha_call(
     ctx = ToolContext(
         agent, invocation_id="inv-1", origin="code" if origin == "code" else None
     )
-    result = await _executor_for(h, origin).execute(
+    result = await h.executor.execute(
         ctx,
         "ha.call_service",
         {
@@ -100,24 +92,6 @@ async def test_the_executor_refuses_a_non_finite_ha_call(
     assert entry.reason_code == "invalid_arguments"
     assert entry.request is not None
     assert entry.request["data"] == {"brightness_pct": None}
-
-
-async def test_the_code_executor_refuses_a_non_finite_knowledge_write(
-    h: Harness,
-) -> None:
-    agent = await h.agent()
-    h.reset()
-    ctx = ToolContext(agent, invocation_id="inv-1", origin="code")
-    result = await h.executor.for_code().execute(
-        ctx,
-        "knowledge.write",
-        {"store_id": "x", "path": "a.md", "mode": "create", "content": math.nan},
-    )
-    assert result.error_code == "invalid_arguments"
-    assert "not finite" in (result.error or "")
-    assert h.store_calls() == []
-    [entry] = await h.audit.entries(agent.id)
-    assert entry.decision == "denied"
 
 
 # ----------------------------------------------------- AC 3: the stores

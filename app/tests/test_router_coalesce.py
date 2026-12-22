@@ -18,7 +18,6 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import Concurrency
-from hagent_app.common.reviews import FollowUp
 from hagent_app.inspection import queries as inspect_queries
 from hagent_app.router import InvocationRequest, InvocationResult
 from hagent_app.router import store as router_store
@@ -316,13 +315,11 @@ async def test_non_mergeable_sources_keep_their_order(env: Env) -> None:
     ]
 
 
-async def test_follow_ups_and_peer_messages_never_merge(env: Env) -> None:
+async def test_peer_messages_never_merge(env: Env) -> None:
     agent = await env.agent(concurrency={"mode": "queued", "queue_size": 5})
     env.turns.gated = True
-    first = await env.router.submit(req(agent, "busy"))
+    await env.router.submit(req(agent, "busy"))
     await started(env.turns, 1)
-    up = FollowUp(source="review", data={"reason": "instructions"})
-    follow = await env.router.submit_follow_up(agent.id, up, after=first.invocation_id)
     peers = [
         await env.router.submit(
             InvocationRequest(
@@ -335,10 +332,7 @@ async def test_follow_ups_and_peer_messages_never_merge(env: Env) -> None:
         for n in range(2)
     ]
     lane = env.router._lanes[agent.id]
-    assert [j.id for j in lane.waiting] == [
-        follow.invocation_id,
-        *(p.invocation_id for p in peers),
-    ]
+    assert [j.id for j in lane.waiting] == [p.invocation_id for p in peers]
     assert all(not j.parts for j in lane.waiting)
     await env.router.stop()
 

@@ -18,10 +18,10 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
+from helpers.migrations import DROP_CODE_HARNESS, before
 
 NOW = "2026-11-29T00:00:00+00:00"
 DEFINITION = {
@@ -111,7 +111,7 @@ def test_the_turns_get_rows_and_the_chat_gets_the_conversation_path(
     tmp_path: Path,
 ) -> None:
     conn = _db_at_1470(tmp_path)
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, DEFINITION)
     a = agent.id
     _invocation(conn, a, "chat-1", "chat")
     _invocation(conn, a, "test-1", "test")
@@ -123,14 +123,16 @@ def test_the_turns_get_rows_and_the_chat_gets_the_conversation_path(
     _turn(conn, "gone", 4, "ok", reasons=["schedule"])
     _call(conn, a, f"code-{a}-1", 0.003)
     _call(conn, a, f"code-{a}-1", 0.002)
-    before = conn.execute(
+    rows_before = conn.execute(
         "SELECT rowid, id, source, status FROM invocations ORDER BY rowid"
     ).fetchall()
-    migrate(conn, default_source())
+    migrate(conn, before(tmp_path, DROP_CODE_HARNESS))
     after = conn.execute(
         "SELECT rowid, id, source, status FROM invocations ORDER BY rowid"
     ).fetchall()
-    assert [tuple(r) for r in after[: len(before)]] == [tuple(r) for r in before]
+    assert [tuple(r) for r in after[: len(rows_before)]] == [
+        tuple(r) for r in rows_before
+    ]
     paths = dict(conn.execute("SELECT id, path FROM invocations").fetchall())
     assert paths["chat-1"] == "conversation"
     assert paths["test-1"] == "code"

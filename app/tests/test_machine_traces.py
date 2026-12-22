@@ -42,7 +42,7 @@ from google.rpc.status_pb2 import Status
 from hagent_app import json_text
 from hagent_app.agents.retention import prune_machine_batch
 from hagent_app.common.traces import current_trace
-from hagent_app.harness.kinds import CODE, MACHINE
+from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError
 from hagent_app.http.server import HttpServer
 from hagent_app.machine import bodies, otlp, trace_api, trace_routes, trace_view, traces
@@ -281,7 +281,7 @@ class _Chat:
 
     def __init__(self, db: Any) -> None:
         self._db = db
-        self.kinds = {A: MACHINE.kind, B: MACHINE.kind, "c" * 32: CODE.kind}
+        self.kinds = {A: MACHINE.kind, B: MACHINE.kind, "c" * 32: "fake"}
 
     def db(self) -> Any:
         return self._db
@@ -1532,7 +1532,7 @@ def test_only_the_trace_modules_read_the_span_tables() -> None:
     assert readers == {
         "machine/traces.py",
         "machine/trace_view.py",
-        "pipeline/retention.py",
+        "agents/retention.py",
     }
 
 

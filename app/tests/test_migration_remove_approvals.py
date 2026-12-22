@@ -21,8 +21,6 @@ import json
 import sqlite3
 from pathlib import Path
 
-from hagent_app.agents import store
-from hagent_app.code.goal import STALL_QUESTION
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import definition, old_agent
@@ -31,6 +29,11 @@ from helpers.migrations import REMOVE_APPROVALS, before
 REVERT = (
     Path(__file__).resolve().parents[1]
     / "src/hagent_app/storage/revert/20261205123517_remove_approvals.sql"
+)
+# The question of a goal stall, as the code harness wrote it.
+STALL_QUESTION = (
+    "The agent paused its goal: {reason}. Goal: {goal} What should the agent "
+    "do now? Your reply to this pin resumes the goal."
 )
 STALL_ID = "5" * 32
 USER = "a" * 32
@@ -85,7 +88,7 @@ def _db(tmp_path: Path) -> tuple[sqlite3.Connection, tuple[str, int]]:
     migrate(conn, before(tmp_path, REMOVE_APPROVALS))
     # The store reads the agents.kind column of a later schema
     # (TASK-255.3), so the test writes the agent with plain SQL.
-    agent = old_agent(conn, store.parse_definition(json.dumps(definition(kind="code"))))
+    agent = old_agent(conn, definition(kind="code"))
     key = (agent.id, 1)
     # The approval rules of a definition of an older release.
     conn.execute(
@@ -192,12 +195,11 @@ def test_the_migration_backs_up_records_and_drops(tmp_path: Path) -> None:
     backed = {r[0] for r in conn.execute("SELECT key FROM settings_backup_task159")}
     assert backed == {"approvals", "guard_judge_model"}
 
-    # The approval rules are gone, with a backup, and the definition loads.
+    # The approval rules are gone, with a backup.
     row = conn.execute(
         "SELECT definition FROM agent_versions WHERE agent_id = ?", (agent[0],)
     ).fetchone()
     assert "approval" not in json.loads(row[0])
-    store.parse_definition(row[0])
     [rules] = conn.execute("SELECT approval FROM approval_rules_backup").fetchall()
     assert json.loads(rules[0]) == RULES
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

@@ -7,12 +7,10 @@ removed mode ``agui``. Other ports stay.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
@@ -38,7 +36,7 @@ def _tables(conn: sqlite3.Connection) -> set[str]:
 def test_the_migration_drops_agui_and_adds_the_inbox(tmp_path: Path) -> None:
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, before(tmp_path, VERSION))
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, DEFINITION)
     conn.executemany(
         "INSERT INTO machine_ports (agent_id, name, mode, port, created_at,"
         " updated_at) VALUES (?, ?, ?, ?, ?, ?)",

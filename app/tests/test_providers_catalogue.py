@@ -17,7 +17,6 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import make_mocked_request
 from genai_prices.data_snapshot import get_snapshot
-from hagent_app.code.context import FALLBACK_CONTEXT_WINDOW, context_window
 from hagent_app.http.errors import ApiError
 from hagent_app.providers import PriceTable, PriceUnknownError, TokenUsage
 from hagent_app.providers.api import CatalogueApi
@@ -181,37 +180,7 @@ def test_twin_price_is_only_for_openai_chat() -> None:
         prices.cost("openai-decisions", "gpt-9-test", TokenUsage(input_tokens=1000))
 
 
-def test_twin_price_tier_start() -> None:
-    tiered = {
-        **PRICED,
-        "overrides": [
-            {"min_prompt_tokens": 272000, "prompt": "0.000004", "completion": "0.00002"}
-        ],
-    }
-    prices = PriceTable(
-        openrouter={"openai/gpt-9-test": tiered}, openrouter_version="v"
-    )
-    assert prices.tier_start("openai", "gpt-9-test") == 272000
-
-
 # --------------------------------------------------------- context window
-
-
-async def test_context_window_falls_back_to_the_catalogue(
-    providers_env: StartEnv,
-) -> None:
-    env = await providers_env()
-    component = env.component
-    model = component.chat_model("openai", "gpt-9-test", agent_id=None)
-    assert context_window(model) == (FALLBACK_CONTEXT_WINDOW, False)
-    component.catalogue.set_openrouter({"openai/gpt-9-test": ListFacts(333_000)})
-    model = component.chat_model("openai", "gpt-9-test", agent_id=None)
-    assert context_window(model) == (333_000, True)
-    # The profile (genai-prices) wins for a model that it knows.
-    known = component.chat_model("openai", "gpt-6.2-sol", agent_id=None)
-    window, resolved = context_window(known)
-    assert resolved
-    assert window != 333_000
 
 
 # ----------------------------------------------------------------- refresh

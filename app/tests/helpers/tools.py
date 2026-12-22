@@ -22,7 +22,6 @@ from hagent_app.storage import Database
 from hagent_app.tools import AuditLog, HARegistry, ToolContext, ToolExecutor, ToolResult
 from hagent_app.tools.base import ToolEnv
 from hagent_app.tools.executor import tools_with
-from hagent_app.tools.shadow import ShadowLog
 from hagent_app.tools.stores import StateKind
 
 if TYPE_CHECKING:
@@ -30,7 +29,6 @@ if TYPE_CHECKING:
 
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
-from helpers.fixed import apply_fixed, pop_fixed
 from helpers.home import populate
 from helpers.wait import wait_until
 
@@ -241,7 +239,6 @@ class FakeSubRouter:
             "request": json.loads(request.to_json()),
             "created_at": "2026-01-01T00:00:00+00:00",
             "finished_at": "2026-01-01T00:00:01+00:00",
-            "handler_chain": [],
             "cost_pusd": 0,
         }
         return _DoneHandle(result)
@@ -330,14 +327,7 @@ class FakeModels:
     # pipeline write refuses them (model_unknown).
     unknown: set[str] = field(default_factory=set)
 
-    def model_known(
-        self,
-        provider: str,
-        model: str,
-        *,
-        decision: bool = False,
-        kind: str | None = None,
-    ) -> bool:
+    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
         return f"{provider}:{model}" not in self.unknown
 
     async def list_models(  # noqa: PLR0913 - keyword-only filters
@@ -434,11 +424,8 @@ class Harness:
     async def agent(self, **changes: Any) -> Agent:
         """Create an agent with a definition from ``helpers.agents``."""
         changes.setdefault("name", f"Agent {len(await self.agents.list_agents())}")
-        fixed = pop_fixed(changes)
         data = definition(**changes)
-        agent = await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
-        apply_fixed(agent.id, fixed)
-        return agent
+        return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
 
     async def call(
         self,
@@ -516,8 +503,6 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 peers=peers,
                 outputs=outputs,
                 pins=pins,
-                shadow=ShadowLog(db),
-                shadow_overlay=ShadowLog(db),
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)

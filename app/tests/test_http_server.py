@@ -216,14 +216,9 @@ async def test_default_components_serve_the_api(
         "ingress_guard",
         "origin_guard",
         "agents",
-        "repos",
         "pins",
         "outputs",
-        "inputs",
-        "sandbox",
-        "envs",
-        "code",
-        "code_retention",
+        "record_retention",
         "agent_retention",
         "tools",
         "knowledge",
@@ -294,16 +289,12 @@ async def test_new_agent_defaults_follow_the_settings_budget(
                 body = await resp.json()
                 assert body["definition"]["budget"]["daily_usd"] == 0.5
             async with session.patch(
-                f"{base}/settings", json={"code.agent_daily_budget_usd": 0.3}
+                f"{base}/settings", json={"machine.agent_daily_budget_usd": 0.3}
             ) as resp:
                 assert resp.status == 200
-            # TASK-208.4: each harness has its own default.
-            async with session.get(f"{base}/agents/defaults?kind=code") as resp:
-                body = await resp.json()
-                assert body["definition"]["budget"]["daily_usd"] == 0.3
             async with session.get(f"{base}/agents/defaults") as resp:
                 body = await resp.json()
-                assert body["definition"]["budget"]["daily_usd"] == 0.5
+                assert body["definition"]["budget"]["daily_usd"] == 0.3
     finally:
         await app.stop()
 

@@ -9,9 +9,8 @@ HTTP server::
     http.add_routes(inspect.routes())
 
 ``views`` are the inspect views of the harnesses (``harness/views.py``):
-the conversation turns of code agents and the inbox items of machine
-agents, for example. Bind them before ``routes``: the trace route accepts
-the trace IDs of each view.
+the inbox items of machine agents, for example. Bind them before
+``routes``: the trace route accepts the trace IDs of each view.
 
 The component reads the tables of other areas, but it never writes.
 ``secrets`` returns the current API keys and the link secret. Each response

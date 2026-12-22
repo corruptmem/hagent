@@ -115,7 +115,7 @@ async def test_no_knowledge_tool_reaches_a_store_of_another_type(
     attachment check passes, and the store view refuses the call. The type
     ``pipeline`` is the type of the stores of the removed pipeline harness
     (TASK-255.3): a database can still hold them."""
-    made = await k.service.create_store("shared", "", None, kind="code")
+    made = await k.service.create_store("shared", "", None, kind="machine")
     sid = made["id"]
     await k.service.put_file(sid, "MAIN.md", "secret", None)
     agent = await k.agent(

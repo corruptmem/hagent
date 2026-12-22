@@ -68,7 +68,7 @@ async def test_a_restart_makes_no_call(tmp_path: Path) -> None:
 async def test_the_catalogue_waits_for_an_agent_of_the_type(k: KnowledgeEnv) -> None:
     await k.idle()
     assert k.embeddings.calls == []
-    await k.agent("One", kind="code")
+    await k.agent("One", kind="machine")
     await k.idle()
     assert any(t.startswith("light.hall") for t in k.embeddings.embedded_texts())
     assert set(k.embeddings.harnesses) == {"code"}
@@ -81,7 +81,7 @@ async def test_a_history_search_uses_the_model_of_the_read_agent(
     agent that searches pays."""
     await k.set_model(OTHER, "code")
     reader = await k.agent("Reader")
-    coder = await k.agent("Coder", kind="code")
+    coder = await k.agent("Coder", kind="machine")
     history = k.component.history
     assert history is not None
     await history.index_record(
@@ -114,7 +114,7 @@ async def test_an_agent_with_no_budget_does_not_stop_the_change(
     assert k.embedder().search_model == OTHER
     await k.service.put_file(sid, "b.md", "The furnace is green.", None)
     await k.idle()
-    result = await k.service.search_stores([sid], "boiler", 5, kind="code")
+    result = await k.service.search_stores([sid], "boiler", 5, kind="machine")
     assert [(h.text, h.matched) for h in result.hits] == [
         ("The furnace is green.", ("vector",))
     ]
@@ -153,7 +153,7 @@ async def test_an_error_of_the_new_model_does_not_change_the_search_mode(
     await _put(k, "code", embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
     await k.idle()
     _, body = await k.request("GET", "/api/knowledge/status?kind=code")
-    result = await k.service.search_stores([sid], "boiler", 5, kind="code")
+    result = await k.service.search_stores([sid], "boiler", 5, kind="machine")
     assert (body["search_mode"], body["fallback_reason"]) == ("hybrid", None)
     assert body["search_mode"] == result.mode
     assert body["last_error"] == "the new model is down"
@@ -198,7 +198,7 @@ async def test_only_a_try_that_cost_money_makes_the_next_wait_longer(
             embedder.wake()
             await wait_until(lambda: len(waits) > count)
 
-        store = await k.service.create_store("notes", "", None, kind="code")
+        store = await k.service.create_store("notes", "", None, kind="machine")
         k.embeddings.errors = {None: free[0]}
         await k.service.put_file(store["id"], "a.md", "The pump is green.", None)
         await wait_until(lambda: len(waits) == 1)
@@ -242,7 +242,7 @@ async def test_an_event_ends_the_wait(tmp_path: Path, end: str) -> None:
         if end == "settings":
             k.hub.publish("settings", "updated", "settings")
         else:
-            await k.service.search_stores([sid], "pump", 5, kind="code")
+            await k.service.search_stores([sid], "pump", 5, kind="machine")
             assert k.embedder().search_error is None
         await k.idle()
         assert k.embedder().last_error is None
@@ -270,7 +270,7 @@ async def test_only_the_first_query_starts_a_try_that_costs_money(
         await k.idle()
         assert len(tries) == 1
         for query in ("one", "two", "three"):
-            await k.service.search_stores([sid], query, 5, kind="code")
+            await k.service.search_stores([sid], query, 5, kind="machine")
             await k.idle()
         assert len(tries) == 2
         assert k.embedder().last_error is not None
@@ -279,7 +279,7 @@ async def test_only_the_first_query_starts_a_try_that_costs_money(
 async def _modes(k: KnowledgeEnv, sid: str, *, search: bool) -> str:
     """The mode of the status, after a search or with no search."""
     if search:
-        result = await k.service.search_stores([sid], "boiler", 5, kind="code")
+        result = await k.service.search_stores([sid], "boiler", 5, kind="machine")
     _, body = await k.request("GET", "/api/knowledge/status?kind=code")
     assert (body["fallback_reason"] is None) == (body["search_mode"] == "hybrid")
     if search:
@@ -332,16 +332,16 @@ async def test_the_status_follows_the_last_query(k: KnowledgeEnv) -> None:
     assert await _modes(k, sid, search=True) == "hybrid"
     await k.idle()
     k.embeddings.errors = {None: ProviderHTTPError("down")}
-    with_error = await k.service.search_stores([sid], "new", 5, kind="code")
+    with_error = await k.service.search_stores([sid], "new", 5, kind="machine")
     assert with_error.mode == "keyword"
     assert await _modes(k, sid, search=False) == "keyword"
     # The spent budget of one agent does not change the mode of the type.
     k.embeddings.errors = {}
-    await k.service.search_stores([sid], "again", 5, kind="code")
+    await k.service.search_stores([sid], "again", 5, kind="machine")
     agent = await k.agent("Spent")
     k.embeddings.over_budget = {agent.id}
     result = await k.service.search_stores(
-        [sid], "more", 5, kind="code", agent_id=agent.id
+        [sid], "more", 5, kind="machine", agent_id=agent.id
     )
     assert result.mode == "keyword"
     assert await _modes(k, sid, search=False) == "hybrid"

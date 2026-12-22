@@ -45,6 +45,7 @@ from hagent_app.machine.allowlist import (
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.origins import admission
+from helpers.other_kind import other_kind
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from yarl import URL
@@ -882,26 +883,27 @@ async def test_a_webhook_of_another_kind_of_agent_is_not_found(
 ) -> None:
     """Only a machine has port rows. A row of another agent (a bad restore,
     for example) still reaches nothing."""
-    other = await env.h.agent()
-    await env.h.db.run(
-        lambda c: c.execute(
-            "INSERT INTO machine_ports (agent_id, name, mode, port, path, methods,"
-            " created_at, updated_at) VALUES (?, 'hook', 'webhook', ?, '/in',"
-            " '[\"POST\"]', '2026-12-12', '2026-12-12')",
-            (other.id, upstream.port),
+    with other_kind() as kind:
+        other = await env.h.agent(kind=kind)
+        await env.h.db.run(
+            lambda c: c.execute(
+                "INSERT INTO machine_ports (agent_id, name, mode, port, path, methods,"
+                " created_at, updated_at) VALUES (?, 'hook', 'webhook', ?, '/in',"
+                " '[\"POST\"]', '2026-12-12', '2026-12-12')",
+                (other.id, upstream.port),
+            )
         )
-    )
-    await env.h.db.run(
-        lambda c: c.execute(
-            "INSERT INTO machine_port_optins (agent_id, name, port, methods, path,"
-            " open, decided_at) VALUES (?, 'hook', ?, '[\"POST\"]', '/in', 1,"
-            " '2026-12-12')",
-            (other.id, upstream.port),
+        await env.h.db.run(
+            lambda c: c.execute(
+                "INSERT INTO machine_port_optins (agent_id, name, port, methods, path,"
+                " open, decided_at) VALUES (?, 'hook', ?, '[\"POST\"]', '/in', 1,"
+                " '2026-12-12')",
+                (other.id, upstream.port),
+            )
         )
-    )
-    response = await main.post(f"/hooks/{other.id}/hook/in", data=b"{}")
-    assert response.status == 404
-    assert upstream.requests == []
+        response = await main.post(f"/hooks/{other.id}/hook/in", data=b"{}")
+        assert response.status == 404
+        assert upstream.requests == []
 
 
 async def test_a_webhook_of_an_agent_that_is_off_is_refused(

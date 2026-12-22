@@ -36,13 +36,18 @@ from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
-from helpers.runtime import seed_runtime
+from helpers.scheduling import keep_limits, set_limits
 from helpers.wait import wait_until
 from test_scheduler import FakeRouter
 
 IDENTITY = "phone_a"
 RADIO = {"tools__radio": True}
 SPECS = "hagent_app.scheduler.specs"
+
+
+@pytest.fixture(autouse=True)
+def limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    keep_limits(monkeypatch)
 
 
 @pytest.fixture
@@ -82,18 +87,9 @@ class Env:
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("name", f"Agent {uuid.uuid4().hex[:6]}")
-        # A code agent reads its scheduling limits from its runtime settings
-        # (TASK-82.2). The agents of these tests were pipeline agents, with
-        # the limits in the definition, until TASK-255.3.
-        limits = {
-            key.replace("__", "."): changes.pop(key)
-            for key in [k for k in changes if k.startswith("scheduling__")]
-        }
+        set_limits(changes)
         data = definition(**changes)
-        agent = await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
-        if limits:
-            agent = await seed_runtime(self.db, agent, limits)
-        return agent
+        return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
 
     async def trigger(self, agent: Agent, **spec: Any) -> ToolResult:
         """Create an event trigger, as the declarations of a code agent do.

@@ -1,6 +1,6 @@
-"""The pin tools of code agents (TASK-158).
+"""The pin tools (TASK-158).
 
-A code agent pins a chat message that needs a response from the operator.
+An agent pins a chat message that needs a response from the operator.
 The operator replies to the pinned message in the chat and unpins it.
 Nothing waits: the agent goes on with its work, and the reply arrives as a
 chat message that names the pin.
@@ -16,11 +16,8 @@ The tools:
 
 Scope: the agent is the invocation agent (``ToolContext.agent``), never a
 model argument. Each query of ``PinAccess`` filters by it, so a message ID
-or a pin ID of another agent is ``not_found``. Only code agents have the
-tools. The handler code can call them through the client library too: a
-handler can find a matter that needs the operator. A dry run (a test
-invocation) pins nothing. A shadow agent pins for real: a pin is an
-interaction with the operator, not a change of HA (design-code-first 16).
+or a pin ID of another agent is ``not_found``. A dry run (a test invocation)
+pins nothing.
 """
 
 from __future__ import annotations
@@ -36,7 +33,6 @@ from hagent_app.pins.store import MAX_POST_CHARS, MAX_TITLE_CHARS
 from hagent_app.tools.base import (
     Args,
     Prepared,
-    ShadowAction,
     Tool,
     ToolContext,
     ToolEnv,
@@ -69,12 +65,6 @@ class _PinTool(Tool):
 
     def available(self, definition: AgentDefinition) -> bool:
         return has(definition, Feature.PINS)
-
-    async def shadow_action(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> ShadowAction:
-        # A pin reaches the operator, not HA or a store of another agent.
-        return "run"
 
 
 class PinArgs(Args):

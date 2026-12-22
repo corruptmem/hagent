@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app import json_text
-from hagent_app.chat import model_choice, queries
-from hagent_app.harness.descriptor import Feature, has
+from hagent_app.chat import queries
+from hagent_app.chat.model_choice import refuse_model_choice
 from hagent_app.http.errors import ApiError, json_response, read_json
 
 if TYPE_CHECKING:
@@ -71,8 +71,6 @@ class ChatApi:
             page = await self._component.db().run(run)
         except queries.CursorError as err:
             raise ApiError(400, "invalid_query", str(err)) from err
-        if has(agent.definition, Feature.CONVERSATION):
-            await self._code_states(agent_id, page["entries"])
         return self._json(
             {"agent_id": agent_id, "agent_enabled": agent.enabled, **page}
         )
@@ -87,7 +85,7 @@ class ChatApi:
             raise ApiError(
                 400, "invalid_body", f"text has more than {MAX_TEXT} characters"
             )
-        choice = model_choice.parse(body) if isinstance(body, dict) else None
+        refuse_model_choice(body)
         # The fields of a message to a machine agent (TASK-210.16). Another
         # kind ignores them.
         machine = {
@@ -96,29 +94,6 @@ class ChatApi:
             if isinstance(body, dict) and body.get(k) is not None
         }
         sent = await self._component.send(
-            request.match_info["agent_id"], text, choice=choice, machine=machine
+            request.match_info["agent_id"], text, machine=machine
         )
         return self._json(sent, status=202)
-
-    async def _code_states(self, agent_id: str, entries: list[dict[str, Any]]) -> None:
-        """Mark each running chat message of a code agent that waits for
-        its conversation turn as ``pending``, with the reason (TASK-68).
-        While a spent daily budget blocks it, ``code_turn.budget`` names
-        that budget (TASK-199)."""
-        budgets: dict[bool, dict[str, Any] | None] = {}
-        for entry in entries:
-            if entry.get("source") != queries.CHAT_SOURCE:
-                continue
-            if entry.get("status") != "running":
-                continue
-            found = self._component.pending(entry["invocation_id"])
-            if found is None:
-                continue
-            entry["code_turn"] = found
-            if found.get("state") == "pending":
-                entry["status"] = "pending"
-                budget = await self._component.blocking_budget(
-                    agent_id, entry["invocation_id"], budgets
-                )
-                if budget is not None:
-                    entry["code_turn"] = {**found, "budget": budget}

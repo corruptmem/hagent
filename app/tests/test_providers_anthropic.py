@@ -13,7 +13,6 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from hagent_app.code.capabilities import supports_native_compaction
 from hagent_app.knowledge.embedder import parse_provider
 from hagent_app.providers.anthropic_model import AnthropicChatModel
 from hagent_app.providers.breakpoints import collapse_unverified
@@ -307,20 +306,6 @@ def _zero() -> Any:
 
 
 # ------------------------------------------------------------ compaction
-
-
-async def test_claude_on_anthropic_compacts_and_on_openrouter_resets(
-    providers_env: Any,
-) -> None:
-    env = await _env(providers_env)
-    direct = env.component.chat_model("anthropic", MODEL, agent_id=None)
-    assert supports_native_compaction(direct)
-    routed = env.component.chat_model(
-        "openrouter", "anthropic/claude-opus-5.5", agent_id=None
-    )
-    assert not supports_native_compaction(routed)
-    old = env.component.chat_model("anthropic", "claude-3-haiku", agent_id=None)
-    assert not supports_native_compaction(old)
 
 
 async def test_a_compaction_goes_through_the_meter_with_its_beta(

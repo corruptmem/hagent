@@ -2,8 +2,7 @@
 
 A code agent definition no longer holds ``capabilities``, ``worker``,
 ``budget.max_tool_calls`` or ``budget.max_tokens``. An old definition that
-holds them still loads, and the next save leaves them out. A pipeline agent
-keeps its turn limits.
+holds them still loads, and the next save leaves them out.
 """
 
 from __future__ import annotations
@@ -29,19 +28,15 @@ def _old(kind: str) -> dict[str, object]:
 
 
 def test_an_old_code_definition_loads_without_the_removed_fields() -> None:
-    loaded = AgentDefinition.model_validate(_old("code"))
+    loaded = AgentDefinition.model_validate(_old("machine"))
     data = loaded.to_data()
     assert "capabilities" not in data
     assert "worker" not in data
     assert data["budget"] == {"daily_usd": 2.0}
-    assert loaded.budget.max_tool_calls is None
-    # The pipeline turn limits are not for code agents: the defaults stand
-    # in for a reader that asks.
-    assert loaded.budget.tool_calls_limit == 10_000
 
 
 def test_a_new_code_definition_has_no_removed_field() -> None:
-    data = AgentDefinition.model_validate(definition(kind="code")).to_data()
+    data = AgentDefinition.model_validate(definition(kind="machine")).to_data()
     assert not {"capabilities", "worker"} & data.keys()
     assert not {"max_tool_calls", "max_tokens"} & data["budget"].keys()
     # The dump loads again.
@@ -54,7 +49,7 @@ def test_the_next_save_drops_the_removed_fields(tmp_path: Path) -> None:
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, default_source())
     agent = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(kind="code")))
+        conn, store.parse_definition(json.dumps(definition(kind="machine")))
     )
     # An old row: written before TASK-82.1.
     conn.execute(

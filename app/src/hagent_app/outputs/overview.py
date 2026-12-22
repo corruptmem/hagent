@@ -2,24 +2,18 @@
 
 Terms:
 
-- **Mode**: ``live`` or ``shadow`` (design-code-first 16), the mode of the
-  agent. An agent that is not a code agent is always live. The outputs are
-  the agent's own entities: a code agent sets them for real in both modes
-  (TASK-150), so the state of an output does not depend on the mode.
 - **Required output** and **staleness duration**: see ``staleness``
   (TASK-126). ``required`` maps each required key to its duration in
-  seconds. An agent that is not a code agent has no required outputs.
+  seconds.
 - **Current write**: the newest write of the output, the value in HA. A
-  **shadow write** is a would-be write from before TASK-150: no value
-  reached HA. The history keeps these rows (``last_shadow``), but they are
-  never the current write. The newest shadow write still counts as a write
-  for the staleness count, so an agent that was in shadow mode at the
-  upgrade gets no stale output at once.
+  **shadow write** is a row of the removed shadow mode: no value reached
+  HA. The history keeps these rows (``last_shadow``), but they are never
+  the current write.
 - **Empty value**: ``null`` (HA shows unknown) or the empty text ``""``.
   ``0`` and ``false`` are values.
 - **Freshness**: one of these states, in this order of check:
 
-  1. ``missing``: the output has no write in the current mode.
+  1. ``missing``: the output has no write.
   2. ``unavailable``: HA does not show a value. The current value is
      empty, the integration link is down, or the link leaves out the
      outputs of the agent for their size.
@@ -83,15 +77,13 @@ def overview(  # noqa: PLR0913 - the parts of one state
     rows: Sequence[OutputRow],
     *,
     required: Mapping[str, int],
-    shadow: bool,
     link: LinkState,
     now: datetime,
 ) -> list[dict[str, Any]]:
     """The state of each output: the latest live and shadow write, the
-    current write, the time of its value and the freshness. ``shadow`` is
-    the mode of the agent; it only sets ``mode``. Each output costs at most
-    two indexed reads, so the cost does not grow past the bound of the
-    history."""
+    current write, the time of its value and the freshness. Each output
+    costs at most two indexed reads, so the cost does not grow past the
+    bound of the history."""
     items: list[dict[str, Any]] = []
     for row in rows:
         live = history.latest(conn, agent_id, row.key, shadow=False)
@@ -120,7 +112,6 @@ def overview(  # noqa: PLR0913 - the parts of one state
                 "stale_after_seconds": stale_after,
                 "last_live": None if live is None else live.public(),
                 "last_shadow": None if would is None else would.public(),
-                "mode": "shadow" if shadow else "live",
                 "last": None if last is None else last.public(),
                 "changed_at": changed_at,
                 "freshness": freshness(

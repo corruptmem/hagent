@@ -1,14 +1,7 @@
-"""Only one deliberate path leads from a tool to a definition writer.
+"""No path leads from a tool to a definition writer (task-7 AC #4).
 
-Task-7 AC #4 kept every tool away from a definition writer. TASK-109 adds
-the one deliberate path: ``AcceptedDefinitionWriter``
-(``code/definition_writer.py``), which the guard of a code agent uses after
-the judge accepts a change of ``[core]`` or of the operator section. It
-takes only an agent id and a change kind, reads the bytes itself from the
-accepted snapshot, and writes one version through ``AgentService.update``.
-TASK-255.3 removed the two paths of the pipeline harness: the manage writer
-of the manage change tools and the sub-agent service. The checks below
-cover the rest.
+TASK-255.3 and TASK-255.4 removed the paths of the pipeline harness and of
+the code harness.
 
 The approval of a harness request (TASK-210.17, ``machine/decisions.py``)
 is no path of a tool: only the management API holds ``RequestDecisions``.
@@ -18,10 +11,8 @@ an object walk alone proves little. These tests prove two things:
 
 - the tools package does not import ``AgentService``, the SQL module of the
   agents area, or the management API;
-- no file in the tools package except ``manage_change.py`` names
-  ``manage_writer``;
 - no ``AgentService`` instance is reachable from the executor of the test
-  harness (which has no manage writer) or from an unwired tools component.
+  harness or from an unwired tools component.
   The walk stops at the shared core services (``HAClient``, ``Database``,
   ``ChangeEvents``), because every component registers callbacks there.
 """
@@ -191,20 +182,13 @@ async def test_walk_finds_a_planted_writer(h: Harness) -> None:
     assert _path_to(types.SimpleNamespace(fn=h.agents.update), AgentService) != []
 
 
-async def test_wired_tools_reach_a_writer_only_through_the_accepted_writer(
-    fake_ha: FakeHA, tmp_path: Path
-) -> None:
+async def test_wired_tools_reach_no_writer(fake_ha: FakeHA, tmp_path: Path) -> None:
     """The walk covers the tools component that the app wires (review N1).
 
-    Each field of the wired tool env, and the scope monitor, reaches no
-    ``AgentService`` unless the path passes ``AcceptedDefinitionWriter``: the
-    one allowed path, which only the guard of a code agent uses.
+    No field of the wired tool env, and not the scope monitor, reaches an
+    ``AgentService``.
     """
     from hagent_app.app import default_components  # noqa: PLC0415
-    from hagent_app.code.component import CodeComponent  # noqa: PLC0415
-    from hagent_app.code.definition_writer import (  # noqa: PLC0415
-        AcceptedDefinitionWriter,
-    )
     from hagent_app.machine.component import MachineComponent  # noqa: PLC0415
     from hagent_app.machine.decisions import RequestDecisions  # noqa: PLC0415
 
@@ -217,21 +201,15 @@ async def test_wired_tools_reach_a_writer_only_through_the_accepted_writer(
     try:
         tools = next(c for c in components if isinstance(c, ToolsComponent))
         env = tools.executor().env
-        allowed = (AcceptedDefinitionWriter,)
         for item in dataclasses.fields(env):
             value = getattr(env, item.name)
-            path = _path_to(value, AgentService, allowed)
+            path = _path_to(value, AgentService)
             assert path == [], (item.name, " > ".join(path))
         assert tools.monitor is not None
-        assert _path_to(tools.monitor, AgentService, allowed) == []
-        assert _path_to(tools.executor(), AgentService, allowed) == []
-        # A control: the allowed path exists, through the code component.
-        code = next(c for c in components if isinstance(c, CodeComponent))
-        assert isinstance(code.definitions, AcceptedDefinitionWriter)
-        path = _path_to(code.definitions, AgentService)
-        assert path[0] == "AcceptedDefinitionWriter"
-        assert path[-1] == "AgentService"
-        assert _path_to(code, AgentService, allowed) == []
+        assert _path_to(tools.monitor, AgentService) == []
+        assert _path_to(tools.executor(), AgentService) == []
+        # A control: the app holds a writer, through the agents component.
+        assert _path_to(app, AgentService) != []
         # TASK-210.17: only the management API holds the decisions of the
         # harness requests. No tool and no machine channel reaches them.
         machine = next(c for c in components if isinstance(c, MachineComponent))
@@ -241,24 +219,3 @@ async def test_wired_tools_reach_a_writer_only_through_the_accepted_writer(
         assert _path_to(app, RequestDecisions) != []
     finally:
         await app.stop()
-
-
-def test_the_accepted_definition_writer_takes_no_definition_data() -> None:
-    """TASK-109: the third path is narrow. Its one public method takes an
-    agent id and a change kind, never definition data."""
-    import inspect  # noqa: PLC0415
-
-    from hagent_app.code.definition_writer import (  # noqa: PLC0415
-        AcceptedDefinitionWriter,
-    )
-
-    public = {
-        name: value
-        for name, value in vars(AcceptedDefinitionWriter).items()
-        if not name.startswith("_") and callable(value)
-    }
-    assert set(public) == {"apply"}
-    params = list(inspect.signature(public["apply"]).parameters)
-    assert params == ["self", "agent_id", "kind"]
-    fields = [f.name for f in dataclasses.fields(AcceptedDefinitionWriter)]
-    assert all(name.startswith("_") for name in fields)

@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any, Literal
 
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.agents.runtime import AgentRuntime
 
 type Change = Literal["create", "edit", "copy", "restore"]
 type StoreChoice = Literal["keep", "delete"]
@@ -28,23 +26,8 @@ class Agent:
     ``version`` is the number of the current definition version. A consumer
     that runs an invocation keeps this snapshot for the whole invocation, so
     that a change takes effect only between invocations (design section 9.6).
-    Exception (TASK-203): a narrower definition of a code agent takes
-    effect at the next tool call. A wider one takes effect at the next
-    invocation (``code/calls.py``, ``call_agent``).
-
     ``definition`` is the user-owned core. ``parent_agent_id`` names the
     parent of a sub-agent (task-51.5), or is ``None``.
-
-    ``code_commit_at`` and ``code_commit_sha`` give the time and the SHA of
-    the last commit by a code agent to its repository (TASK-85), or are
-    ``None``. Commits of the app and of the operator do not set them.
-
-    ``runtime`` holds the runtime settings that the agent set in its last
-    valid ``agent.toml`` (TASK-82.2), or is ``None`` for an agent with no
-    declarations. Read the moved settings (the chat model, the cache
-    lifetime, the concurrency, the on-failure result, the scheduling limits
-    and the tool-result threshold) from ``effective``, not from
-    ``definition``.
     """
 
     id: str
@@ -56,28 +39,6 @@ class Agent:
     created_at: str
     updated_at: str
     parent_agent_id: str | None = None
-    code_commit_at: str | None = None
-    code_commit_sha: str | None = None
-    runtime: AgentRuntime | None = None
-
-    @property
-    def effective(self) -> AgentDefinition:
-        """The definition with the runtime settings of the agent in place
-        (TASK-82.2). Without them, the definition."""
-        if self.runtime is None:
-            return self.definition
-        return self.runtime.apply(self.definition)
-
-    @property
-    def changed_at(self) -> str:
-        """The later of ``updated_at`` and ``code_commit_at``."""
-        if self.code_commit_at is None:
-            return self.updated_at
-        return max(
-            self.updated_at,
-            self.code_commit_at,
-            key=datetime.fromisoformat,
-        )
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,10 +7,9 @@ it writes the row with status ``pending`` before the call, and it sets the
 final status after the call. If the first write fails, the call does not
 run.
 
-``origin`` is ``code`` for each call from the code of a code agent
-(design-code-first 10.2), and ``machine`` for each HA call from the
-channel of a machine (design-machine 5.2). Each such call has a row, also
-a read. Other rows have no origin.
+``origin`` is ``machine`` for each HA call from the channel of a machine
+(design-machine 5.2). Each such call has a row, also a read. Old rows can
+hold ``code``: a call from the code of the removed code harness.
 
 The table stores the origin ``machine`` as the flag column ``machine``
 with the column ``origin`` NULL (migration 20261209072337). The CHECK of

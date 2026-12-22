@@ -28,8 +28,6 @@ from hagent_app.settings.model import (
     Actor,
     HistoryAction,
     HistoryEntry,
-    legacy_names,
-    legacy_values,
     operator_only,
     setting_names,
 )
@@ -63,18 +61,16 @@ class _Record:
 
 
 def _entry(row: Any) -> HistoryEntry:
-    """A history entry. An entry from before TASK-208.4 holds the old
-    setting names: it reads with the scoped names that took their values
-    (``LEGACY_SETTINGS``), so that a restore of it changes the same
-    settings as the migration."""
+    """A history entry. It can name a setting that the app removed. A restore
+    ignores such a name."""
     return HistoryEntry(
         id=row[0],
         changed_at=row[1],
         actor=Actor(row[2], row[3]),
         action=row[4],
-        names=legacy_names(json.loads(row[5])),
-        before=legacy_values(json.loads(row[6])),
-        after=legacy_values(json.loads(row[7])),
+        names=tuple(json.loads(row[5])),
+        before=json.loads(row[6]),
+        after=json.loads(row[7]),
         keys_before=json.loads(row[8]),
         keys_after=json.loads(row[9]),
         restored_from=row[10],

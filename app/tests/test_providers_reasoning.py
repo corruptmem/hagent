@@ -14,15 +14,15 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.definition import ModelRef
-from hagent_app.code.transcript import build_parts
 from hagent_app.providers.chat_factory import provider_chat_model
-from hagent_app.providers.reasoning import EFFORTS, reasoning_settings, refused_summary
+from hagent_app.providers.reasoning import reasoning_settings, refused_summary
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import Thinking
 from pydantic_ai.exceptions import ModelHTTPError
 
+EFFORTS = ("minimal", "low", "medium", "high")
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 
 
@@ -86,7 +86,6 @@ def _without_effort(provider: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_settings_use_the_unified_thinking_field() -> None:
-    assert EFFORTS == ("minimal", "low", "medium", "high")
     assert reasoning_settings(None) == {}
     assert reasoning_settings("low") == {"thinking": "low"}
 
@@ -187,22 +186,20 @@ class _RecordingProviders:
 def test_the_app_factory_sends_the_effort_of_the_reference() -> None:
     providers = _RecordingProviders()
     ref = ModelRef(provider="openrouter", model="x/y", reasoning_effort="medium")
-    provider_chat_model(providers, ref, "a1", "1h")  # type: ignore[arg-type]
+    provider_chat_model(providers, ref, "a1")  # type: ignore[arg-type]
     plain = ModelRef(provider="openai", model="gpt-5-mini")
-    provider_chat_model(providers, plain, "a1", None)  # type: ignore[arg-type]
+    provider_chat_model(providers, plain, "a1")  # type: ignore[arg-type]
     assert providers.calls == [
         {
             "provider": "openrouter",
             "model": "x/y",
             "agent_id": "a1",
-            "cache_lifetime": "1h",
             "reasoning_effort": "medium",
         },
         {
             "provider": "openai",
             "model": "gpt-5-mini",
             "agent_id": "a1",
-            "cache_lifetime": None,
             "reasoning_effort": None,
         },
     ]
@@ -470,26 +467,6 @@ def test_refused_summary_reads_the_error_body() -> None:
     assert not refused_summary(err(400, "reasoning summary refused"))
     assert not refused_summary(err(403, _REFUSAL))
     assert not refused_summary(ValueError("summary"))
-
-
-@pytest.mark.parametrize("summary", ["I think of colours.", None])
-async def test_the_transcript_shows_the_summary(
-    providers_env: StartEnv, summary: str | None
-) -> None:
-    """The summary comes back as a ThinkingPart with text, and the
-    transcript shows it as a Thinking step. Without a summary, the step is
-    hidden."""
-    env = await providers_env(unknown_price_reserve_usd=0.01)
-    env.fake.reply(
-        route("openai", "/responses"), Reply(json_body=_reasoning_body(summary))
-    )
-    run = await _run(env, "gpt-5.4")
-    [thinking] = [p for p in build_parts(run.all_messages()) if p["kind"] == "thinking"]
-    if summary is None:
-        assert thinking["hidden"] is True
-    else:
-        assert thinking["hidden"] is False
-        assert thinking["text"] == summary
 
 
 async def test_metering_is_the_same_with_and_without_a_summary(

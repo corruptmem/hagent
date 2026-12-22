@@ -205,7 +205,7 @@ def _help(*words: str) -> str:
 
 def test_each_tool_of_the_channel_has_a_subcommand() -> None:
     """Each tool of the program has a spec and a subcommand."""
-    exposed = {t.name for t in generate.cli_tools()}
+    exposed = {t.name for t in generate.code_tools()}
     assert set(TOOLS) == exposed
     assert {c.tool for c in cli.COMMANDS} == exposed
 
@@ -234,10 +234,7 @@ def test_each_subcommand_has_a_help_with_an_example(command: cli.Command) -> Non
     # The usage line and the option list: the rule text can name --live.
     usage = text.split("\n\n", 1)[0]
     has_live = "[--live]" in usage or "\n  --live" in text
-    if command.tool == "code.test_invoke":
-        assert "always a test" in text
-        assert not has_live
-    elif command.tool in cli.MODEL_TOOLS:
+    if command.tool in cli.MODEL_TOOLS:
         assert "counts toward the daily budget" in text
         assert not has_live
     elif spec["writes"]:

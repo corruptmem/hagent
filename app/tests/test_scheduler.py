@@ -38,7 +38,7 @@ from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.home import populate
 from helpers.jump_clock import jump_clock
-from helpers.runtime import seed_runtime
+from helpers.scheduling import keep_limits, set_limits
 from helpers.wait import WAIT_SECONDS, polls, wait_until
 
 HEX = "0123456789abcdef" * 2
@@ -50,6 +50,12 @@ CONTROL_HALL = {
     "tools__self": True,
     "tools__ha": {"level": "control", "scope": {"entities": ["light.hall"]}},
 }
+
+
+@pytest.fixture(autouse=True)
+def limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    keep_limits(monkeypatch)
+
 
 # ------------------------------------------------------------------ fakes
 
@@ -131,18 +137,9 @@ class Env:
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("name", f"Agent {uuid.uuid4().hex[:6]}")
-        # A code agent reads its scheduling limits from its runtime settings
-        # (TASK-82.2). The agents of these tests were pipeline agents, with
-        # the limits in the definition, until TASK-255.3.
-        limits = {
-            key.replace("__", "."): changes.pop(key)
-            for key in [k for k in changes if k.startswith("scheduling__")]
-        }
+        set_limits(changes)
         data = definition(**changes)
-        agent = await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
-        if limits:
-            agent = await seed_runtime(self.ctx.db, agent, limits)
-        return agent
+        return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
 
     async def update(self, agent: Agent, **changes: Any) -> Agent:
         """Save the current definition with changes (``__`` names a nested key)."""
@@ -1207,80 +1204,6 @@ async def test_a_conversation_trigger_of_a_machine_agent_is_a_review(
         assert request.data["data"] == {"a": 1}
         runs = await env.runs(agent)
         assert [(r["source"], r["item_id"]) for r in runs] == [("review", item)]
-
-
-async def test_a_conversation_trigger_of_a_code_agent_wakes_it(
-    home: FakeHA, tmp_path: Path
-) -> None:
-    """TASK-160: a conversation delivery to a code agent goes to the
-    conversation sink (the waker), not to the router."""
-    woken: list[tuple[str, dict[str, Any]]] = []
-
-    async def sink(agent: Agent, block: dict[str, Any]) -> None:
-        woken.append((agent.id, block))
-
-    async with scheduler_env(home, tmp_path) as env:
-        env.scheduler.conversation = sink
-        agent = await env.agent(kind="code", **READ_HALL)
-        # A code agent declares its triggers in agent.toml: the sync makes
-        # them with a declared ID.
-        made = await env.scheduler.create_item(
-            agent.id,
-            "trigger",
-            {
-                "type": "time",
-                "every_seconds": 86400,
-                "deliver": "conversation",
-                "instructions": "Review your code.",
-            },
-            declared_id="wake",
-        )
-        item = str(made["item_id"])
-        await env.scheduler.fire(f"item:{item}")
-        assert env.router.requests == []
-        [(agent_id, block)] = woken
-        assert agent_id == agent.id
-        # The block names the trigger by its ID in agent.toml.
-        assert block["id"] == "wake"
-        assert block["item_id"] == item
-        assert block["instructions"] == "Review your code."
-        runs = await env.runs(agent)
-        assert [(r["source"], r["status"]) for r in runs] == [("review", "submitted")]
-
-
-async def test_a_failed_conversation_wake_records_its_real_status(
-    home: FakeHA, tmp_path: Path
-) -> None:
-    """TASK-160: an event trigger whose wake fails is ``dropped`` with the
-    error code, not ``delivered``."""
-
-    async def sink(agent: Agent, block: dict[str, Any]) -> None:
-        raise RuntimeError
-
-    async with scheduler_env(home, tmp_path) as env:
-        env.scheduler.conversation = sink
-        agent = await env.agent(kind="code", **READ_HALL)
-        # TASK-82.2: a code agent sets its debounce floor in [runtime].
-        agent = await seed_runtime(
-            env.ctx.db, agent, {"scheduling.debounce_seconds": 0.0}
-        )
-        await env.scheduler.create_item(
-            agent.id,
-            "trigger",
-            {"type": "event", "entity_ids": ["light.hall"], "deliver": "conversation"},
-            declared_id="hall",
-        )
-        await home.set_state("light.hall", "on")
-        for _ in polls():
-            if await env.events(agent):
-                break
-            await asyncio.sleep(0.1)
-        [row] = await env.events(agent)
-        assert (row["outcome"], row["detail"]) == ("dropped", "RuntimeError")
-        runs = await env.runs(agent)
-        assert [(r["status"], r["result_code"]) for r in runs] == [
-            ("skipped_unavailable", "RuntimeError")
-        ]
 
 
 async def test_a_conversation_trigger_of_a_turned_off_agent_is_skipped(

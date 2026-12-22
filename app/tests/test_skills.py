@@ -30,6 +30,7 @@ from hagent_app.skills.importer import (
 )
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.skills.store import SkillError
+from helpers.skills import own_skill
 from helpers.tools import Harness, harness
 from pydantic import ValidationError
 
@@ -138,23 +139,19 @@ def test_compose_round_trips() -> None:
 
 async def test_versions_history_and_no_op_write(h: Harness) -> None:
     library = _library(h)
-    agent = await h.agent()
-    skill, changed = await library.agent_write(agent.id, "notes", "Notes.", "One.")
-    assert (skill.current_version, changed) == (1, True)
-    same, changed = await library.agent_write(agent.id, "notes", "Notes.", "One.")
+    skill = await library.create(_skill("notes", "One."), note="first")
+    same, changed = await library.edit(skill.id, _skill("notes", "One."))
     assert (same.current_version, changed) == (1, False)
-    newer, changed = await library.agent_write(
-        agent.id, "notes", "Notes.", "Two.", note="better", base_version=1
+    newer, changed = await library.edit(
+        skill.id, _skill("notes", "Two."), note="better", base_version=1
     )
     assert (newer.current_version, changed) == (2, True)
     versions = await library.versions(skill.id)
-    assert [v.version for v in versions] == [2, 1]
-    assert versions[0].note == "better"
-    assert versions[0].author_agent_id == agent.id
+    assert [(v.version, v.note) for v in versions] == [(2, "better"), (1, "first")]
     old = await library.version(skill.id, 1)
     assert "One." in old.text
     with pytest.raises(SkillError) as err:
-        await library.agent_write(agent.id, "notes", "N.", "Three.", base_version=1)
+        await library.edit(skill.id, _skill("notes", "Three."), base_version=1)
     assert err.value.code == "version_conflict"
 
 
@@ -162,13 +159,13 @@ async def test_an_agent_never_sees_another_agents_skills(h: Harness) -> None:
     library = _library(h)
     one = await h.agent(name="One")
     two = await h.agent(name="Two")
-    await library.agent_write(one.id, "secret", "One only.", "Secret text.")
+    await own_skill(library, one.id, "secret", "One only.", "Secret text.")
     assert [v.skill.name for v in await library.visible(one.id)] == ["secret"]
     assert await library.visible(two.id) == []
     assert await library.resolve(two.id, "secret") is None
     assert await library.load(two.id, "secret") is None
     # Two can use the same name in its own name space.
-    own, _ = await library.agent_write(two.id, "secret", "Two only.", "Other.")
+    own = await own_skill(library, two.id, "secret", "Two only.", "Other.")
     loaded = await library.load(two.id, "secret")
     assert loaded is not None
     assert loaded.skill.id == own.id
@@ -185,48 +182,37 @@ async def test_sub_agents_inherit_the_skills_of_their_ancestors(h: Harness) -> N
         return lineage.get(agent_id, [])
 
     library.lineage = ancestors
-    await library.agent_write(parent.id, "plan", "Parent plan.", "P.")
-    await library.agent_write(child.id, "child-notes", "Child.", "C.")
+    await own_skill(library, parent.id, "plan", "Parent plan.", "P.")
+    await own_skill(library, child.id, "child-notes", "Child.", "C.")
     view = {v.skill.name: v.relation for v in await library.visible(grandchild.id)}
     assert view == {"plan": "parent", "child-notes": "parent"}
     # The parent does not see the skills of its sub-agents.
     assert [v.skill.name for v in await library.visible(parent.id)] == ["plan"]
-    # A sub-agent cannot replace a skill of its parent.
-    with pytest.raises(SkillError) as err:
-        await library.agent_write(child.id, "plan", "Mine.", "Override.")
-    assert err.value.code == "name_taken"
 
 
-async def test_shared_skill_wins_and_agents_cannot_replace_it(h: Harness) -> None:
+async def test_a_shared_skill_wins(h: Harness) -> None:
     library = _library(h)
     agent = await h.agent()
-    await library.agent_write(agent.id, "guide", "Mine.", "Agent text.")
+    await own_skill(library, agent.id, "guide", "Mine.", "Agent text.")
     shared = await library.create(_skill("guide", "Operator text."))
     found = await library.resolve(agent.id, "guide")
     assert found is not None
     assert found.skill.id == shared.id
     assert found.relation == "shared"
-    with pytest.raises(SkillError) as err:
-        await library.agent_write(agent.id, "guide", "Mine.", "New.")
-    assert err.value.code == "name_taken"
 
 
 async def test_promote_moves_a_skill_and_keeps_history(h: Harness) -> None:
     library = _library(h)
     one = await h.agent(name="One")
     two = await h.agent(name="Two")
-    skill, _ = await library.agent_write(one.id, "tips", "Tips.", "V1.")
-    await library.agent_write(one.id, "tips", "Tips.", "V2.")
+    skill = await own_skill(library, one.id, "tips", "Tips.", "V1.")
+    await own_skill(library, one.id, "tips", "Tips.", "V2.")
     promoted = await library.promote(skill.id)
     assert promoted.shared
     assert promoted.promoted_from == one.id
     assert promoted.current_version == 2
     assert [v.version for v in await library.versions(skill.id)] == [2, 1]
     assert (await library.resolve(two.id, "tips")) is not None
-    # Now read-only for its author too.
-    with pytest.raises(SkillError) as err:
-        await library.agent_write(one.id, "tips", "Tips.", "V3.")
-    assert err.value.code == "name_taken"
     with pytest.raises(SkillError) as err:
         await library.promote(skill.id)
     assert err.value.code == "already_shared"
@@ -235,7 +221,7 @@ async def test_promote_moves_a_skill_and_keeps_history(h: Harness) -> None:
 async def test_promote_refuses_a_shared_name(h: Harness) -> None:
     library = _library(h)
     agent = await h.agent()
-    skill, _ = await library.agent_write(agent.id, "tips", "Tips.", "Mine.")
+    skill = await own_skill(library, agent.id, "tips", "Tips.", "Mine.")
     await library.create(_skill("tips"))
     with pytest.raises(SkillError) as err:
         await library.promote(skill.id)
@@ -266,7 +252,7 @@ async def test_operator_edit_and_delete(h: Harness) -> None:
 async def test_operator_cannot_edit_an_agent_or_imported_skill(h: Harness) -> None:
     library = _library(h)
     agent = await h.agent()
-    skill, _ = await library.agent_write(agent.id, "tips", "Tips.", "Mine.")
+    skill = await own_skill(library, agent.id, "tips", "Tips.", "Mine.")
     with pytest.raises(SkillError) as err:
         await library.edit(skill.id, _skill("tips"))
     assert err.value.code == "read_only"
@@ -478,7 +464,7 @@ def test_files_without_skill_md_fail() -> None:
 
 def test_definition_skill_refs() -> None:
     base: dict[str, Any] = {
-        "kind": "code",
+        "kind": "machine",
         "name": "A",
         "instructions": "x",
         "models": {"chat": {"provider": "openai", "model": "m"}},
@@ -487,7 +473,6 @@ def test_definition_skill_refs() -> None:
         json.dumps({**base, "skills": [{"name": "guide", "version": 2}, {"name": "b"}]})
     )
     assert definition.skills == (SkillRef(name="guide", version=2), SkillRef(name="b"))
-    assert definition.tools.skill is False
     # TASK-210.29: the data from before the switch stays the same.
     assert definition.to_data()["skills"] == [
         {"name": "guide", "version": 2},

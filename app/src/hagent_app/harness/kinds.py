@@ -1,14 +1,13 @@
-"""The descriptors of the built-in harnesses: ``code`` and ``machine``.
+"""The descriptor of the built-in harness: ``machine``.
 
-The descriptors stay in this leaf module, so that the agent definition can
-read them with no import of the harness packages (``code/`` and
-``machine/``), which hold the harness code.
+The descriptor stays in this leaf module, so that the agent definition can
+read it with no import of the package ``machine/``, which holds the harness
+code.
 
-``new_agent_order`` puts machine first, then code.
-
-TASK-255.3 removed the pipeline harness. A stored agent of the kind
-``pipeline`` (``LEGACY_KIND``) stays in the database, but no harness takes
-it: the agent reads skip it (``agents/store.py``).
+TASK-255.3 removed the pipeline harness and TASK-255.4 the code harness. A
+stored agent of the kind ``pipeline`` (``LEGACY_KIND``) or ``code`` stays in
+the database, but no harness takes it: the agent reads skip it
+(``agents/store.py``).
 """
 
 from __future__ import annotations
@@ -20,81 +19,6 @@ from hagent_app.harness.descriptor import (
     Feature,
     HarnessDescriptor,
 )
-
-# The code harness (ADR 2026-11-28): a Python entry function in a git
-# repository, a warm sandbox worker, and a conversation that writes and
-# fixes the code.
-CODE = HarnessDescriptor(
-    kind="code",
-    title="Code",
-    features=frozenset(
-        {
-            Feature.KNOWLEDGE_STORES,
-            Feature.OPT_IN,
-            Feature.REPOSITORY,
-            Feature.WORKER,
-            Feature.CONVERSATION,
-            Feature.CLIENT_LIBRARY,
-            Feature.DECLARATIONS,
-            Feature.PINS,
-            Feature.SHADOW_MODE,
-        }
-    ),
-    definition_fields=frozenset(
-        {
-            "operator_instructions",
-            "library_skills",
-            "models.jobs",
-            "trajectory_judge.enabled",
-            # TASK-66.11.1: the remote of the agent repository.
-            "remote",
-        }
-    ),
-    # The common fields that the code runtime does not read
-    # (design-code-first section 18): pipeline parts, sub-agents, the
-    # private memory, the analysis workspace and retrieval into the prompt.
-    # ``sandbox.runs_per_turn`` stays: each test run of a code turn counts.
-    hidden_fields=(
-        "guardrails.max_pipeline_changes_per_day",
-        "guardrails.sub_agent_depth",
-        "guardrails.rollback",
-        "tools.memory",
-        "tools.manage",
-        "tools.skill",
-        "tools.workspace",
-        "tools.sandbox",
-        "workspace.eviction",
-        "tool_results",
-        "history",
-        "skills",
-        "retrieval",
-        "knowledge.inject_main",
-        "summary",
-    ),
-    tabs=("repository",),
-    commands=("goal", "plan", "shadow", "live"),
-    new_agent_order=1,
-    # The harness settings of code agents (TASK-208.4), in display order.
-    # The budget settings come first for each harness. The retention
-    # settings of the code harness (TASK-66.16) go at the end of this list.
-    settings=(
-        "allowed_models",
-        "job_models",
-        "decision_models",
-        "refusal_fallback_model",
-        "default_cache_lifetime",
-        "library_skills_default",
-        "summary_instructions",
-        "workspace_quota_mb",
-        "workspace_max_entries",
-        "sandbox_limits",
-        "sandbox_min_free_disk_mb",
-        "repo_git_warning_mb",
-        "commit_reminder_hours",
-        "code_retention",
-    ),
-)
-
 
 # The rows of the definition view of a machine agent (TASK-210.13): the
 # definition fields that the machine path reads, and who reads each one.
@@ -161,26 +85,16 @@ def _machine_prerequisite(config: Any) -> str | None:
 
 # The machine harness (ADR 2026-12-08 "Add a sandbox harness with a minimal
 # outer shell", design-machine): an Incus system container that runs its
-# own agent. The app is the outer shell. It sets no ``conversation``
-# feature: the chat goes through the inbox (feature ``inbox``, TASK-210.16,
-# TASK-210.10). The agent posts
-# messages and pins them with the pin store of code agents, so it has the
-# feature ``pins``: the pin routes, the notices and the HA sensor.
+# own agent. The app is the outer shell. The chat goes through the inbox
+# (feature ``inbox``, TASK-210.16). The agent posts messages and pins them
+# (feature ``pins``): the pin routes, the notices and the HA sensor.
 MACHINE = HarnessDescriptor(
     kind="machine",
     title="Machine",
     features=frozenset({Feature.PINS, Feature.INBOX}),
-    # The machine has no agent.toml (TASK-82.2). It keeps the runtime
-    # settings that the surface applies to it in its definition: the
-    # router reads ``concurrency`` and ``on_failure`` for each agent. The
-    # machine creates no schedules, makes no model call through the app
-    # models and has no tool results, so it does not take ``scheduling``,
-    # ``models.cache_lifetime`` or ``tool_results`` (TASK-210.13).
     definition_fields=frozenset(
         {
             "operator_instructions",
-            "concurrency",
-            "on_failure",
             "machine.egress",
             "machine.notify_critical",
             "machine.limits",
@@ -196,21 +110,21 @@ MACHINE = HarnessDescriptor(
     new_agent_order=0,
     prerequisite=_machine_prerequisite,
     # The harness settings of machine agents (TASK-208.4): the budgets, the
-    # models that the channel model API allows, and the limits of the stored
-    # spans (TASK-210.18). The other machine limits stay in the ``machine``
-    # options section (TASK-210.3).
-    # TASK-210.30: the skills of a new machine agent. A machine agent loads
-    # only installed skills (``machine/metadata.py``), so the default set of
-    # the library skills of code agents does not apply: the default is none.
+    # models that the channel model API allows, the limits of the stored
+    # spans (TASK-210.18) and the retention of the audit and chat rows
+    # (TASK-66.16). The other machine limits stay in the ``machine`` options
+    # section (TASK-210.3).
+    # TASK-210.30: the skills of a new machine agent. The default is none.
     # TASK-210.40: the networks of the home that the egress proxy refuses.
     settings=(
         "allowed_models",
         "library_skills_default",
         "trace_limits",
+        "record_retention",
         "egress_refused_networks",
     ),
     setting_defaults={"library_skills_default": ()},
-    # The Code tab of a machine agent shows its machine: the versions,
+    # The Code tab shows the machine of the agent: the versions,
     # the revert and /mnt/broken (TASK-210.7).
     tabs=("machine",),
 )
@@ -224,6 +138,5 @@ LEGACY_KIND = "pipeline"
 # TASK-255.3 it was the pipeline harness.
 UNKNOWN_AGENT_KIND = MACHINE.kind
 
-for _descriptor in (CODE, MACHINE):
-    if _descriptor.kind not in DESCRIPTORS:
-        DESCRIPTORS.register(_descriptor)
+if MACHINE.kind not in DESCRIPTORS:
+    DESCRIPTORS.register(MACHINE)

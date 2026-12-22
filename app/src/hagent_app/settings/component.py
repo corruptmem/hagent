@@ -24,13 +24,11 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.agents.definition import DefaultJob, ModelRef
-from hagent_app.agents.prompts import PromptName
 from hagent_app.common.egress_hosts import HostError, IPNetwork, parse_network
 from hagent_app.harness.descriptor import (
     BUDGET_SETTINGS,
@@ -39,26 +37,20 @@ from hagent_app.harness.descriptor import (
 )
 from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
 from hagent_app.pins.notify import PinTargets
-from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, model_allowed
+from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
-    DEFAULT_CODE_RETENTION,
-    DEFAULT_COMMIT_REMINDER_HOURS,
     DEFAULT_DATABASE_WARNING_MB,
-    DEFAULT_JOB_MODELS,
-    DEFAULT_REFUSAL_FALLBACK_MODEL,
-    DEFAULT_REPO_GIT_WARNING_MB,
-    DEFAULT_SANDBOX_MEMORY_GUARD,
+    DEFAULT_RECORD_RETENTION,
     DEFAULT_STALL_THRESHOLD_MS,
     DEFAULT_TRACE_LIMITS,
-    REFUSAL_FALLBACK_OFF,
     scoped,
 )
 from hagent_app.settings.service import Listener, SettingsService
-from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS, SharedNames
+from hagent_app.skills_library import SharedNames
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -98,9 +90,6 @@ class SettingsComponent:
         # The kind of an agent (the agents component, TASK-208.4). Unknown
         # agents read as ``UNKNOWN_AGENT_KIND``.
         self.kind_of: Callable[[str], str] = lambda _agent_id: UNKNOWN_AGENT_KIND
-        # Whether the app knows a model (the providers component, TASK-157).
-        # A save of a model setting refuses a model that it does not know.
-        self.model_known: Callable[[str, str], bool] | None = None
         # The names of the shared skills (the skills component, TASK-230).
         self.shared_skills: SharedNames | None = None
 
@@ -208,17 +197,6 @@ class SettingsComponent:
         value = _int(self.stored("stall_threshold_ms"))
         return DEFAULT_STALL_THRESHOLD_MS if value is None else value
 
-    def sandbox_memory_guard(self) -> dict[str, int]:
-        """The ``sandbox_memory_guard`` setting (TASK-189): each field of
-        the stored object, else its built-in default (also before start)."""
-        values = dict(DEFAULT_SANDBOX_MEMORY_GUARD)
-        stored = self.stored("sandbox_memory_guard")
-        if isinstance(stored, dict):
-            for name, value in stored.items():
-                if name in values and isinstance(value, int):
-                    values[name] = value
-        return values
-
     def model_labels(self) -> dict[str, dict[str, str]]:
         """The ``model_labels`` setting (TASK-223): the operator tier and
         note of each model, by ``<provider>:<model>``. Empty when it is not
@@ -250,13 +228,8 @@ class SettingsComponent:
 
     def providers_config(self, base: ProvidersConfig | None = None) -> ProvidersConfig:
         """``base`` (the option section) with the general provider settings
-        applied. The budgets, the decision models and the default cache
-        lifetime are harness settings: the providers read them through
-        ``harness`` and ``for_agent``. ``decision_models`` holds the extra
-        decision models of each harness that has the setting, so that the
-        decision client knows each of them. The check of a call of an agent
-        reads only the decision models of its own harness
-        (``ProvidersComponent.harness_decision_models``)."""
+        applied. The budgets are harness settings: the providers read them
+        through ``harness`` and ``for_agent``."""
         base = base or self.base
         service = self.service()
         changes: dict[str, Any] = {}
@@ -271,14 +244,6 @@ class SettingsComponent:
             value = service.stored(name)
             if value is not None:
                 changes[name] = value
-        models: list[Mapping[str, Any]] = []
-        for descriptor in DESCRIPTORS:
-            if "decision_models" not in descriptor.setting_names():
-                continue
-            for entry in self.harness(descriptor.kind).decision_models(base):
-                if entry not in models:
-                    models.append(entry)
-        changes["decision_models"] = models
         return dataclasses.replace(base, **changes)
 
     def base_or_default(self) -> ProvidersConfig:
@@ -346,63 +311,11 @@ class HarnessSettings:
             return value
         return self._component.base_or_default().agent_daily_budget_usd
 
-    def default_cache_lifetime(self) -> str | None:
-        """The prompt cache lifetime of a definition that names none: the
-        stored value, else the option ``default_cache_lifetime``."""
-        value = self.stored("default_cache_lifetime")
-        if isinstance(value, str):
-            return value
-        return self._component.base_or_default().default_cache_lifetime
-
-    def decision_models(
-        self, base: ProvidersConfig | None = None
-    ) -> list[Mapping[str, Any]]:
-        """The extra decision models: the stored list, else the option."""
-        value = self.stored("decision_models")
-        if isinstance(value, list):
-            return [dict(v) for v in value if isinstance(v, Mapping)]
-        base = base or self._component.base_or_default()
-        return [dict(m) for m in base.decision_models]
-
-    def prompt_text(self, name: PromptName) -> str | None:
-        """The stored text of a prompt (``agents/prompts.py``), or ``None``:
-        the built-in default applies."""
-        value = self.stored(name)
-        return value if isinstance(value, str) else None
-
-    def workspace_quota_mb(self) -> int | None:
-        """The stored ``workspace_quota_mb``, or ``None``."""
-        return _int(self.stored("workspace_quota_mb"))
-
-    def workspace_max_entries(self) -> int | None:
-        """The stored ``workspace_max_entries``, or ``None``."""
-        return _int(self.stored("workspace_max_entries"))
-
-    def sandbox_limits(self) -> dict[str, Any]:
-        """The stored ``sandbox_limits``, or an empty object."""
-        value = self.stored("sandbox_limits")
-        return dict(value) if isinstance(value, dict) else {}
-
-    def sandbox_min_free_disk_mb(self) -> int | None:
-        """The stored ``sandbox_min_free_disk_mb``, or ``None``."""
-        return _int(self.stored("sandbox_min_free_disk_mb"))
-
-    def repo_git_warning_mb(self) -> int:
-        """The ``repo_git_warning_mb`` setting, else the default."""
-        value = _int(self.stored("repo_git_warning_mb"))
-        return DEFAULT_REPO_GIT_WARNING_MB if value is None else value
-
-    def commit_reminder_hours(self) -> int:
-        """The ``commit_reminder_hours`` setting (TASK-82.1), else the
-        default."""
-        value = _int(self.stored("commit_reminder_hours"))
-        return DEFAULT_COMMIT_REMINDER_HOURS if value is None else value
-
-    def code_retention(self) -> dict[str, int]:
-        """The ``code_retention`` setting (TASK-66.16): each field of the
+    def record_retention(self) -> dict[str, int]:
+        """The ``record_retention`` setting (TASK-66.16): each field of the
         stored object, else its built-in default (also before start)."""
-        values = dict(DEFAULT_CODE_RETENTION)
-        stored = self.stored("code_retention")
+        values = dict(DEFAULT_RECORD_RETENTION)
+        stored = self.stored("record_retention")
         if isinstance(stored, dict):
             for name, value in stored.items():
                 if name in values and isinstance(value, int):
@@ -460,51 +373,9 @@ class HarnessSettings:
             return tuple(str(v) for v in value)
         return DEFAULT_ALLOWED_MODELS
 
-    def refusal_fallback_model(self) -> ModelRef | None:
-        """The ``refusal_fallback_model`` setting (TASK-90): the stored
-        model, else the default. ``None`` when the harness has no such
-        setting, when the setting is ``off``, or when ``allowed_models``
-        does not allow the model."""
-        if "refusal_fallback_model" not in self._names():
-            return None
-        value = self.stored("refusal_fallback_model")
-        if value == REFUSAL_FALLBACK_OFF:
-            return None
-        data = value if isinstance(value, dict) else DEFAULT_REFUSAL_FALLBACK_MODEL
-        if not model_allowed(self.allowed_models(), data["provider"], data["model"]):
-            # TASK-109: a fallback model out of the allowed models is off, so
-            # a narrowed list does not stop each turn.
-            return None
-        return ModelRef.model_validate(
-            {"provider": data["provider"], "model": data["model"]}
-        )
-
-    def job_model(self, job: DefaultJob) -> ModelRef | None:
-        """The ``job_models`` entry of ``job`` (TASK-168): the stored entry,
-        else the built-in default. ``None`` when the entry is ``"chat"``, or
-        when the harness has no ``job_models`` setting: the job then uses
-        the chat model. ``agents/job_models.py`` checks that the app can use
-        the model."""
-        if "job_models" not in self._names():
-            return None
-        stored = self.stored("job_models")
-        value = stored.get(job) if isinstance(stored, dict) else None
-        if value is None:
-            value = DEFAULT_JOB_MODELS.get(job)
-        if not isinstance(value, dict):
-            return None
-        return ModelRef.model_validate(
-            {
-                "provider": value["provider"],
-                "model": value["model"],
-                "reasoning_effort": value.get("reasoning_effort"),
-            }
-        )
-
     def library_skills_default(self) -> tuple[str, ...]:
-        """The ``library_skills_default`` setting (TASK-115): the stored
-        names, else ``DEFAULT_LIBRARY_SKILLS``. An empty stored list gives
-        no library skill."""
+        """The ``library_skills_default`` setting (TASK-210.30): the stored
+        names, else the default of the harness."""
         value = self.stored("library_skills_default")
         if isinstance(value, list):
             return tuple(str(v) for v in value)
@@ -512,5 +383,4 @@ class HarnessSettings:
             own = DESCRIPTORS.get(self.kind).setting_defaults
         except UnknownKindError:
             own = {}
-        found = own.get("library_skills_default")
-        return tuple(found) if found is not None else DEFAULT_LIBRARY_SKILLS
+        return tuple(own.get("library_skills_default") or ())

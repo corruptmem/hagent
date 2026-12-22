@@ -22,7 +22,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
-from hagent_app.agents.job_models import JobDefaults
+from hagent_app.agents.record_retention import RecordRetentionComponent
 from hagent_app.agents.retention import AgentRetentionComponent
 from hagent_app.backup import BackupComponent
 from hagent_app.backup.snapshot import (
@@ -30,28 +30,17 @@ from hagent_app.backup.snapshot import (
     prepare_start,
     refresh_snapshots,
 )
-from hagent_app.code import CodeComponent
-from hagent_app.code.capabilities import (
-    MENU_USAGE_DAYS,
-    MENU_USAGE_WINDOW,
-    PURPOSE_SUB_AGENT,
-    menu_fact,
-)
-from hagent_app.code.definition_writer import AcceptedDefinitionWriter
-from hagent_app.code.retention import CodeRetentionComponent
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
-from hagent_app.envs import EnvsComponent
 from hagent_app.github import GitHubComponent
 from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.harness.descriptor import DESCRIPTORS
-from hagent_app.harness.kinds import CODE, MACHINE
+from hagent_app.harness.kinds import MACHINE
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
 from hagent_app.radio.store import RadioStore
-from hagent_app.repos.component import ReposComponent
 from hagent_app.storage import Database, transaction
 from hagent_app.storage.modes import secure_data_folder
 from hagent_app.tools import ToolsComponent
@@ -59,8 +48,6 @@ from hagent_app.tools import ToolsComponent
 if TYPE_CHECKING:
     from aiohttp import web
 
-    from hagent_app.providers.meter import DueHold, SpentBudget
-    from hagent_app.providers.service import ProvidersComponent
     from hagent_app.settings import SettingsComponent
 
 _LOG = logging.getLogger(__name__)
@@ -99,26 +86,6 @@ class Component(Protocol):
         """Stop the component and release its resources."""
 
 
-class _LazyHolds:
-    """The budget holds of the meter for the waker (TASK-164). The meter
-    exists only after the providers start, so each call reads it then."""
-
-    def __init__(self, providers: ProvidersComponent) -> None:
-        self._providers = providers
-
-    async def due_holds(self) -> list[DueHold]:
-        return await self._providers.meter.due_holds()
-
-    async def payers(self, agent_id: str) -> list[str]:
-        return await self._providers.meter.payers(agent_id)
-
-    async def spent_budgets(self, agent_id: str) -> Sequence[SpentBudget]:
-        return await self._providers.meter.spent_budgets(agent_id)
-
-    async def settle_hold(self, hold: DueHold, needed_pusd: int | None) -> bool | None:
-        return await self._providers.meter.settle_hold(hold, needed_pusd)
-
-
 def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     """The components that a normal app start runs, in start order.
 
@@ -133,10 +100,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     """
     from hagent_app.builtin import BuiltinComponent  # noqa: PLC0415 - import cycle
     from hagent_app.chat import ChatComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.chat.model_choice import ModelChoiceCheck  # noqa: PLC0415
-    from hagent_app.code.harness import CodeHarness  # noqa: PLC0415 - import cycle
-    from hagent_app.code.inspect_view import CodeTraceView  # noqa: PLC0415
-    from hagent_app.inputs import InputsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
@@ -172,19 +135,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.providers.chat_factory import (  # noqa: PLC0415 - import cycle
         provider_chat_model,
     )
-    from hagent_app.providers.meter import (  # noqa: PLC0415 - import cycle
-        blocking_budget,
-    )
     from hagent_app.router import (  # noqa: PLC0415 - import cycle
         RetryingChatModels,
         RouterComponent,
     )
-    from hagent_app.sandbox import SandboxComponent  # noqa: PLC0415 - import cycle
     from hagent_app.scheduler import SchedulerComponent  # noqa: PLC0415 - import cycle
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.settings.component import (  # noqa: PLC0415 - import cycle
-        HarnessSettings,
-    )
     from hagent_app.skills.component import (  # noqa: PLC0415 - import cycle
         SkillsComponent,
     )
@@ -203,142 +159,32 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_middleware(origin.middleware)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
-    # TASK-208.4: each harness reads only its own harness settings.
-    code_settings = settings.harness(CODE.kind)
     providers = ProvidersComponent(settings=settings)
-    settings.model_known = providers.model_known
     http.add_routes(providers.routes())
     # A new agent takes its daily budget from the settings of its harness
-    # (task-20, TASK-208.4). A save checks the cache lifetime against the
-    # lifetime table (task-29).
+    # (task-20, TASK-208.4).
     agents = AgentsComponent(
         http.events,
         default_budget=lambda kind: settings.harness(kind).agent_daily_budget_usd(),
-        cache_table=providers.cache_table,
-        default_cache_lifetime=lambda kind: settings.harness(
-            kind
-        ).default_cache_lifetime(),
-        prompt_settings=lambda kind: settings.harness(kind).prompt_text,
         allowed_models=lambda kind: settings.harness(kind).allowed_models(),
-        library_default=lambda kind: settings.harness(kind).library_skills_default(),
         model_known=providers.model_known,
     )
     # The settings read the harness of an agent from its kind.
     settings.kind_of = agents.kinds
     http.add_routes(agents.routes())
-    # The agent repositories of code agents (task-66.2). It does nothing
-    # while no code agent exists.
-    repos = ReposComponent(
-        http.events, git_warning_mb=code_settings.repo_git_warning_mb
-    )
-    http.add_routes(repos.routes())
     # TASK-66.11.1: the GitHub App of the installation. It gives the push
-    # secret of each code agent with a remote: an installation token.
+    # secret of a machine repository with a remote: an installation token.
     github = GitHubComponent()
     # Bound to the events only: ``inspect_secrets`` reaches this component,
     # and no tool may reach the HTTP server (tests/test_tools_no_writer.py).
     github.on_change = partial(http.events.publish, "github", "updated", "github")
     http.add_routes(github.routes())
-    repos.push_secret = github.push_secret
-    # The token of a push covers only the repository of the remote (L4).
-    github.remote = repos.remote
     tools = ToolsComponent(http.events)
     # Managed outputs (task-64): the kind output of the self tools, the
     # values of output.set and rule writes, and the user routes.
     outputs = OutputsComponent(http.events)
     tools.outputs = outputs
     http.add_routes(outputs.routes())
-    # The declared inputs of code agents (TASK-83): their values, for the
-    # link and the invocation data.
-    inputs = InputsComponent(http.events)
-    # The code sandbox (task-36). It runs the probe at start. Code agents
-    # pass their own limits to their runs.
-    sandbox = SandboxComponent(
-        settings_limits=code_settings.sandbox_limits,
-        min_free_disk_mb=code_settings.sandbox_min_free_disk_mb,
-        memory_guard=settings.sandbox_memory_guard,
-    )
-    http.add_routes(sandbox.routes())
-    # The Python environment of each code agent (task-66.3). With the
-    # setting code_agents off, it does nothing.
-    envs = EnvsComponent(http.events, sandbox=sandbox.handle)
-
-    async def env_sync(agent_id: str) -> object:
-        # Render env/ as operator after a new client wheel (TASK-93).
-        service = repos.service
-        return None if service is None else await service.sync(agent_id)
-
-    envs.sync = env_sync
-    # The warm workers of code agents (task-66.4). With the setting
-    # code_agents off, it starts no worker. It starts after the sandbox, the
-    # repositories, the environments and the outputs, and before the router,
-    # so the router stops its jobs before the workers stop.
-    code = CodeComponent(
-        http.events,
-        sandbox_limits=code_settings.sandbox_limits,
-        sandbox_min_free_disk_mb=code_settings.sandbox_min_free_disk_mb,
-        workspace_quota_mb=code_settings.workspace_quota_mb,
-        workspace_max_entries=code_settings.workspace_max_entries,
-        refusal_fallback=code_settings.refusal_fallback_model,
-        commit_reminder_hours=code_settings.commit_reminder_hours,
-        sandbox=sandbox.handle,
-        repos=repos,
-        envs=envs,
-        outputs=outputs,
-        tools=tools,
-        inputs=inputs,
-    )
-    code.definition_check = agents.definition_check
-
-    async def menu_facts() -> Callable[[str, str], str | None]:
-        # TASK-222: the operator tier (TASK-223) and the sub-agent cost of
-        # each model for the delegate_task menu. The cost is as of the first
-        # read of the day (prompt cache); a tier change applies at once.
-        usage = await providers.model_usage_daily(MENU_USAGE_WINDOW)
-
-        def fact(provider: str, model: str) -> str | None:
-            row = (
-                None
-                if usage is None
-                else usage.purpose(provider, model, PURPOSE_SUB_AGENT)
-            )
-            tier = providers.model_label(provider, model)["tier"]
-            return menu_fact(tier, row, MENU_USAGE_DAYS)
-
-        return fact
-
-    code.menu_facts = menu_facts
-    code.model_usable = lambda provider, model: (
-        providers.model_known(provider, model)
-        and providers.model_allowed(provider, model, CODE.kind)
-    )
-
-    def job_defaults_of(harness: HarnessSettings) -> JobDefaults:
-        # TASK-168: the default of each job model of the harness. A default
-        # that the app does not know, that allowed_models of the harness
-        # refuses or whose provider has no API key falls back to the chat
-        # model.
-        return JobDefaults(
-            harness.job_model,
-            lambda provider, model: (
-                providers.model_known(provider, model)
-                and providers.model_allowed(provider, model, harness.kind)
-                and providers.has_key(provider)
-            ),
-        )
-
-    code_job_defaults = job_defaults_of(code_settings)
-    code.job_default = code_job_defaults
-    code.model_efforts = lambda provider, model: (
-        ()
-        if (entry := providers.catalogue.get(provider, model)) is None
-        else entry.reasoning_efforts
-    )
-    code.definitions = AcceptedDefinitionWriter(agents.service, lambda: repos.service)
-    http.add_routes(code.routes())
-    # The background prune of the audit and trace rows of code agents
-    # (TASK-66.16).
-    code_retention = CodeRetentionComponent(code_settings.code_retention)
     # The background prune of the rows of deleted agents and of the machine
     # inbox (TASK-219; TASK-255.3 moved it out of the pipeline harness).
     agent_retention = AgentRetentionComponent(events=http.events)
@@ -350,11 +196,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(knowledge.routes())
     # The skill library (task-51.2).
     skills = SkillsComponent(http.events)
-    # TASK-230: a code agent selects a shared skill by name, as a skill of
-    # the shipped library.
-    agents.use_shared_skills(skills.shared_names, skills.selectable)
     settings.shared_skills = skills.shared_names
-    code.shared_skills = skills.shared_files
     http.add_routes(skills.routes())
     # Messages between peer agents (task-55): the peer tools.
     peers = PeersComponent(agents)
@@ -364,9 +206,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     builtin = BuiltinComponent(knowledge)
     # Chat models retry a failed request with backoff (design section 18).
     models = RetryingChatModels(
-        lambda ref, agent_id, cache_lifetime: provider_chat_model(
-            providers, ref, agent_id, cache_lifetime
-        )
+        lambda ref, agent_id: provider_chat_model(providers, ref, agent_id)
     )
     # The model calls of the llm tools (task-51.3): metered chat models
     # with retries, the decision client and the model catalogue (TASK-157).
@@ -376,21 +216,17 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         partial(catalogue_listing, providers),
         known=providers.model_known,
     )
-    router = RouterComponent(tools=tools, models=models)
-    # The app binds the code harness (TASK-208.5), as it binds the code
-    # runtime.
-    router.harnesses.bind(CodeHarness(lambda: router.code))
+    router = RouterComponent(models=models)
     # The output overview reads the required outputs through the harness of
     # each agent (TASK-220).
     outputs.harnesses = router.harnesses
     # "Check again" of a harness asks whether its runtime is bound
     # (TASK-210.10).
     agents.bind_harness_runs(lambda kind: kind in router.harnesses.kinds())
-    router.code = code
     router.agent_events = http.events
     # The machine harness (TASK-210.3). It binds its runtime to the router
     # only when its availability check passed at start.
-    machine_settings = settings.harness("machine")
+    machine_settings = settings.harness(MACHINE.kind)
     machine = MachineComponent(
         router.harnesses,
         default_budget=machine_settings.agent_daily_budget_usd,
@@ -401,6 +237,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         events=http.events,
         skills=skills.running,
     )
+    # The background prune of the audit rows and of the chat rows
+    # (TASK-66.16).
+    record_retention = RecordRetentionComponent(machine_settings.record_retention)
     # The MCP Apps views of a machine agent (TASK-210.5).
     http.add_routes(machine.routes())
     # The New machine agent page (TASK-210.30): the create route, the limits of
@@ -424,17 +263,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     machine.submit = router.submit
     # The managed outputs of the channel path /outputs (TASK-241.4).
     machine.outputs = outputs
-    # The checker holds only the cache table, not the agents component.
-    router.definition_check = agents.definition_check
-    http.add_routes(router.routes())
     # The scheduler holds the agent state of the self tools and sees each
     # agent service call, to find own writes (design section 12).
     scheduler = SchedulerComponent(router, tools, http.events)
     scheduler.state_store.outputs = outputs
-    # The declared triggers of code agents (task-66.6), and the conversation
-    # delivery of a trigger to a code agent (TASK-160).
-    code.scheduler = scheduler
-    scheduler.conversation = code.wake_trigger
     tools.calls = scheduler.calls
     # The /subscriptions panel of a machine agent (TASK-210.28): its
     # triggers, and the switch that pauses one.
@@ -448,53 +280,14 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         state = await providers.meter.budget_state(agent_id)
         return state.spent_usd, state.remaining_usd
 
-    async def agent_spent(agent_id: str) -> Decimal | None:
-        return (await agent_cost(agent_id))[0]
-
-    # The conversation turns of code agents (TASK-66.8.2): the metered chat
-    # models with retries, and the cost of today for the turn state.
-    code.models = models
-    code.cost = agent_spent
-
-    async def agent_left(agent_id: str) -> Decimal | None:
-        # 0 while a budget that the agent pays from is spent: its own, an
-        # ancestor's or the installation's (TASK-131). A refusal of today
-        # counts, so a turn does not start only to fail at its first call.
-        # It counts until the budget check of the waker deletes it (TASK-164).
-        if await providers.meter.spent_budgets(agent_id):
-            return Decimal(0)
-        return (await agent_cost(agent_id))[1]
-
     async def spent_budgets(agent_id: str) -> list[dict[str, Any]]:
         return [b.to_data() for b in await providers.meter.spent_budgets(agent_id)]
-
-    async def operator_left(agent_id: str) -> Decimal | None:
-        # An operator turn skips the budgets of the agent and of its
-        # ancestors (TASK-142): only the budget of its harness holds it.
-        spent = await providers.meter.spent_budgets(agent_id)
-        if any(b.scope == "installation" for b in spent):
-            return Decimal(0)
-        return (await providers.meter.harness_state(agent_id)).remaining_usd
-
-    async def budget_wait(agent_id: str, operator: bool) -> dict[str, Any] | None:
-        # The budget that a waiting chat message shows (TASK-199).
-        spent = await providers.meter.spent_budgets(agent_id)
-        found = blocking_budget(spent, operator=operator)
-        return None if found is None else found.wait_data()
-
-    code.budget_left = agent_left
-    code.budget_wait = budget_wait
-    code.operator_left = operator_left
-    code.holds = _LazyHolds(providers)
-    code.cache_table = providers.cache_table
 
     link = LinkComponent(
         http.events,
         router,
         cost=agent_cost,
         outputs=outputs,
-        blocked=code.blocked,
-        inputs=inputs,
         budgets=spent_budgets,
     )
     http.add_routes(link.routes())
@@ -522,12 +315,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         return [b.to_data() for b in await providers.meter.installation_spent()]
 
     link.installation_budgets = installation_budgets
-    # TASK-66.21: the git size warning of a code agent goes to HA as a
-    # repair issue.
-    link.repo_size = repos.size_warning
     # TASK-210.9: the state of the machine goes to the status sensor.
     link.status = machine.sensor_status
-    repos.on_size_change = link.repo_size_changed
 
     def output_entity(unique_id: str) -> str | None:
         # The HA entity of a managed output, from the last registry snapshot
@@ -548,10 +337,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         # TASK-66.11.1: the private key of the GitHub App and its tokens.
         return [link.secret, *settings.secret_values(), *github.secret_values()]
 
-    # The inspect views of the harnesses (TASK-243): the conversation turns
-    # of code agents and the inbox items of machine agents. The inspect area
-    # and the manage tools show the same data.
-    trace_views = (CodeTraceView(), MachineTraceView())
+    # The inspect views of the harnesses (TASK-243): the inbox items of
+    # machine agents.
+    trace_views = (MachineTraceView(),)
     # The inspect area reads the tables of other areas and publishes the
     # invocations change events from the router listeners. Its responses
     # never hold an API key or the link secret.
@@ -566,25 +354,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(inspect_area.routes())
     # The chat screen: real chat turns through the router (task-23).
     chat = ChatComponent(router, secrets=inspect_secrets)
-    # The conversation transcript of code agents redacts the same values.
-    code.secrets = inspect_secrets
-    chat.code_state = code.chat_state
-    chat.code_operator = code.chat_operator
-    chat.budget_wait = budget_wait
-    # The checks of the model choice of a chat message (TASK-161).
-    chat.model_check = ModelChoiceCheck(
-        known=providers.model_known,
-        allowed=providers.model_allowed,
-        efforts=code.model_efforts,
-    )
     http.add_routes(chat.routes())
-    # The pins of chat messages of code agents (TASK-158): the self pin
-    # tools, the reply routes, the notice of a new pin and the HA sensor.
+    # The pins of chat messages (TASK-158): the pin tools, the reply routes,
+    # the notice of a new pin and the HA sensor.
     pins = PinsComponent(chat, http.events)
     tools.pins = pins
     link.pins = pins.link_pins
     pins.targets = settings.pin_targets
-    code.pins = pins
     http.add_routes(pins.routes())
     # The machine chat (TASK-210.16): the messages and the inbox. A message
     # of a machine agent uses the pin notices; a chat message becomes an
@@ -609,14 +385,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(catalog.routes())
     ui = UiComponent()
     http.add_routes(ui.routes())
-    # The backup control socket (TASK-135). It stops late: its stop ends a
-    # backup pause of the git writes.
+    # The backup control socket (TASK-135). It stops late.
     backup = BackupComponent()
     # The stall watch and the memory report (TASK-180). It starts first and
     # stops last, so that the watch sees the start and the stop of the
     # other components.
     diagnostics = DiagnosticsComponent(
-        runtime=lambda: code.runtime,
         database_warning_mb=settings.database_warning_mb,
         stall_threshold_ms=settings.stall_threshold_ms,
         save_stall_threshold_ms=partial(_save_stall_threshold, settings),
@@ -647,14 +421,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         guard,
         origin,
         agents,
-        repos,
         pins,
         outputs,
-        inputs,
-        sandbox,
-        envs,
-        code,
-        code_retention,
+        record_retention,
         agent_retention,
         tools,
         knowledge,
@@ -717,8 +486,7 @@ class App:
         component that starts now: the stop then has its full budget.
         """
         self.config.data_dir.mkdir(parents=True, exist_ok=True)
-        # The sandbox users must pass through the data folder, and nothing
-        # more (review-36 M2).
+        # The data folder and its files are private (``storage/modes.py``).
         secure_data_folder(self.config.data_dir)
         # After a restore of a hot backup, the snapshots replace the live
         # files (TASK-135). This goes before the first open.

@@ -37,7 +37,7 @@ The override uses private parts of Pydantic AI: the ``OpenRouterModel``
 methods ``_map_messages``, ``_add_cache_control_to_message`` and
 ``_limit_cache_points``, and ``LOOKBACK_SAFE_BLOCKS``.
 ``app/pyproject.toml`` pins the Pydantic AI minor version, and
-``tests/test_collapse_wire.py`` checks the request body.
+``tests/test_providers_cache.py`` checks the request body.
 """
 
 from __future__ import annotations

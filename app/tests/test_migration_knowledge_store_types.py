@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.agents import store
 from hagent_app.knowledge.embedder import EmbeddingModel
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import MigrationError, default_source
@@ -84,23 +83,9 @@ class Old:
 
     def agent(self, name: str, *stores: str, kind: str = "pipeline") -> str:
         data = definition(name=name, kind=kind)
-        if kind == "pipeline":
-            # TASK-255.3 removed the pipeline harness, so the definition of a
-            # pipeline agent is not valid now: write the JSON of a valid
-            # definition with the kind of the older release.
-            valid = store.parse_definition(json.dumps({**data, "kind": "machine"}))
-            found = old_agent(self.conn, valid)
-            raw = {**json.loads(valid.to_json()), "kind": "pipeline"}
-            self.conn.execute(
-                "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
-                (json.dumps(raw), found.id),
-            )
-            # The trigger set the kind at the insert (migration 20261209).
-            self.conn.execute(
-                "UPDATE agents SET kind = 'pipeline' WHERE id = ?", (found.id,)
-            )
-        else:
-            found = old_agent(self.conn, store.parse_definition(json.dumps(data)))
+        # TASK-255.3 and TASK-255.4 removed these kinds. The trigger sets
+        # agents.kind at the insert (migration 20261209).
+        found = old_agent(self.conn, data)
         if stores:
             self.attach(found.id, *stores)
         return found.id

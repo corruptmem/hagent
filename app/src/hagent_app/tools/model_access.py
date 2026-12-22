@@ -93,7 +93,6 @@ class ModelKnown(Protocol):
         model: str,
         *,
         decision: bool = False,
-        kind: str | None = None,
     ) -> bool: ...
 
 
@@ -118,21 +117,12 @@ class ModelAccess:
         self.catalogue = catalogue
         self.known = known
 
-    def model_known(
-        self,
-        provider: str,
-        model: str,
-        *,
-        decision: bool = False,
-        kind: str | None = None,
-    ) -> bool:
+    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
         """True when the app knows the model (TASK-157), or when no check
-        is set.
-        ``kind`` names the harness of the caller for a decision model
-        (TASK-208.4)."""
+        is set."""
         if self.known is None:
             return True
-        return self.known(provider, model, decision=decision, kind=kind)
+        return self.known(provider, model, decision=decision)
 
     def _factory(self) -> ModelFactory:
         if self.model_for is None:
@@ -146,9 +136,7 @@ class ModelAccess:
         (TASK-157)."""
         factory = self._factory()
         try:
-            return factory(
-                ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime
-            )
+            return factory(ref, agent.id)
         except (ModelUnknownError, ModelNotAllowedError) as err:
             raise _call_error(err) from err
 

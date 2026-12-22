@@ -12,6 +12,7 @@ from pathlib import Path
 
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
+from helpers.migrations import DROP_CODE_HARNESS, before
 
 NOW = "2026-12-01T00:00:00+00:00"
 
@@ -43,7 +44,7 @@ def test_the_request_id_columns_are_added(tmp_path: Path) -> None:
     )
     for table in ("provider_calls", "code_turns", "invocations"):
         assert "request_id" not in _columns(conn, table)
-    migrate(conn, default_source())
+    migrate(conn, before(tmp_path, DROP_CODE_HARNESS))
     for table in ("provider_calls", "code_turns", "invocations"):
         assert "request_id" in _columns(conn, table)
     [row] = conn.execute("SELECT error, request_id FROM provider_calls").fetchall()

@@ -24,8 +24,8 @@ from pathlib import Path
 import hagent_app
 
 # Modules that a build step imports alone (the image build runs
-# ``python -m hagent_app.code.wheel``).
-_ENTRY_MODULES = ("hagent_app.code.wheel", "hagent_app.__main__")
+# ``python -m hagent_app.client_library.generate``).
+_ENTRY_MODULES = ("hagent_app.client_library.generate", "hagent_app.__main__")
 
 # The child processes that run at the same time.
 _PARALLEL = 4
@@ -144,7 +144,8 @@ def test_module_list_covers_packages() -> None:
     assert "hagent_app.pins" in _MODULES
     # TASK-159 removed the approvals package.
     assert "hagent_app.approvals" not in _MODULES
-    assert "hagent_app.code" in _MODULES
+    # TASK-255.4 removed the code harness.
+    assert "hagent_app.client_library" in _MODULES
 
 
 def test_each_module_imports_alone() -> None:

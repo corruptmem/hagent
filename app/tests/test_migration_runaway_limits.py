@@ -11,10 +11,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from helpers.agents import definition
+from helpers.agents import definition, old_agent
 
 MIGRATION = "20261202074107_raise_runaway_limits.sql"
 OLD = {
@@ -28,13 +27,8 @@ OLD = {
 def test_old_defaults_are_lifted_and_other_values_stay(tmp_path: Path) -> None:
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, default_source())
-    old = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(kind="code")))
-    )
-    kept = store.create_agent(
-        conn,
-        store.parse_definition(json.dumps(definition(kind="code", name="Other"))),
-    )
+    old = old_agent(conn, definition(kind="code"))
+    kept = old_agent(conn, definition(kind="code", name="Other"))
     for path, (value, _new) in OLD.items():
         conn.execute(
             "UPDATE agent_versions SET definition = json_set(definition, ?, ?) "
@@ -69,9 +63,6 @@ def test_old_defaults_are_lifted_and_other_values_stay(tmp_path: Path) -> None:
         ).fetchone()[0]
     )
     assert limits == {"runs_per_turn": 1000, "cpu_seconds": 30}
-    # The lifted definitions are valid (TASK-82.1 drops the worker limits
-    # on load).
-    assert store.get_agent(conn, old.id) is not None
 
 
 REVERT = (
@@ -88,13 +79,8 @@ def test_the_revert_file_restores_the_old_json(tmp_path: Path) -> None:
     migrate(conn, default_source())
     conn.execute("DELETE FROM schema_migrations WHERE version = 20261202074107")
     conn.execute("DROP TABLE runaway_limits_backup")
-    same = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(kind="code")))
-    )
-    edited = store.create_agent(
-        conn,
-        store.parse_definition(json.dumps(definition(kind="code", name="Other"))),
-    )
+    same = old_agent(conn, definition(kind="code"))
+    edited = old_agent(conn, definition(kind="code", name="Other"))
     for path, (value, _new) in OLD.items():
         conn.execute(
             "UPDATE agent_versions SET definition = json_set(definition, ?, ?)",
@@ -170,9 +156,7 @@ def test_the_revert_lowers_a_row_written_after_the_upgrade(tmp_path: Path) -> No
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, default_source())
     # A new agent after the upgrade: to_json writes the new defaults.
-    agent = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(kind="code")))
-    )
+    agent = old_agent(conn, definition(kind="code"))
     conn.execute(
         "UPDATE agent_versions SET definition = "
         "json_set(definition, '$.sandbox.runs_per_turn', 500) WHERE agent_id = ?",
@@ -217,7 +201,7 @@ def test_the_revert_lowers_a_row_written_after_the_upgrade(tmp_path: Path) -> No
             section, key = path[2:].split(".")
             if path == "$.turns.fix_attempts":
                 # TASK-82.4 removed the field: a new row has none.
-                assert key not in data[section]
+                assert key not in data.get(section, {})
                 continue
             assert data[section][key] == default, (table, path)
             assert data[section][key] <= bound

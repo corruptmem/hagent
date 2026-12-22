@@ -103,7 +103,7 @@ _UPSTREAM = frozenset({"ha_error", "audit_failed", "tool_error"})
 # The keys of a ``recorder/statistics_during_period`` command that the
 # channel takes (design-machine 5.2). HA also takes ``types`` and ``units``;
 # the channel refuses them, so that the answer has the form of
-# ``ha.get_statistics`` of the code harness.
+# the tool ``ha.get_statistics``.
 # The total time of one paged statistics read. It stays under the wait of
 # the runner (``STATISTICS_TIMEOUT`` in ``hagent_runner/transport.py``, 75 s):
 # so the machine gets the error of the channel, not a timeout of its own, and
@@ -116,7 +116,7 @@ STATISTICS_KEYS = frozenset(
 
 class StatisticsQuery(BaseModel):
     """The arguments of a statistics read, with the rules of
-    ``ha.get_statistics`` of the code harness (``tools/ha_tools.py``): 1 to
+    the tool ``ha.get_statistics`` (``tools/ha_tools.py``): 1 to
     50 entity IDs (an external statistic ID has a colon and fails), a start,
     an optional end and a period."""
 
@@ -560,7 +560,7 @@ class HAGateway:
         answer of ``recorder/statistics_during_period``, one list of rows
         for each statistic ID.
 
-        As ``ha.get_statistics`` of the code harness, one ID outside the
+        As the tool ``ha.get_statistics``, one ID outside the
         read scope refuses the whole call before HA gets a command.
         """
         extra = sorted(str(k) for k in message if k not in STATISTICS_KEYS)

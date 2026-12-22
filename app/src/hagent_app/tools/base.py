@@ -15,7 +15,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -25,7 +25,6 @@ if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.ha import HAClient, State
     from hagent_app.tools.registry import HARegistry
-    from hagent_app.tools.shadow_overlay import OverlaySource
     from hagent_app.tools.stores import (
         EntitySearch,
         KnowledgeStores,
@@ -34,9 +33,7 @@ if TYPE_CHECKING:
         PeerAccess,
         PinAccess,
         RadioAccess,
-        ShadowRecorder,
     )
-    from hagent_app.workspace.files import AgentWorkspace
 
 
 class Args(BaseModel):
@@ -45,40 +42,18 @@ class Args(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-# The source of each call of a code turn, also of a command of the turn
-# (``code/conversation.py`` ``SOURCE``, TASK-86).
-TURN_SOURCE = "code_turn"
-
-
 @dataclass(frozen=True, slots=True)
 class ToolContext:
     """One tool call's view of its invocation.
 
     ``agent`` is the definition snapshot that the invocation keeps from
-    start to end (design section 9.6). A call of a code agent gets the
-    current agent instead when its definition is not wider (TASK-203,
-    ``code/calls.py``), so a narrower definition applies at the next call.
-    The executor takes the agent ID from here, never from the model
-    arguments. With ``dry_run``, the executor
-    checks and records a change but does not make it (a test invocation,
-    design section 7.2). ``source`` is the invocation source of the turn
-    (design section 9.1), from ``TurnInput.source`` only. ``origin`` is
-    ``code`` for a call from the code of a code agent through the client
-    library (design-code-first 10.2), else ``None``. The executor then
-    records each call in the audit log. ``shadow`` marks a call of a code
-    agent in shadow mode (design-code-first 16): the executor runs the
-    scope check, and then acts on each call of a write tool as ``Tool.shadow_action``
-    says. ``shadow`` comes from the definition of the snapshot, so each
-    context of a shadow agent is a shadow context, also one that a caller
-    makes without the flag (fail closed). ``force_shadow`` makes a shadow
-    context for an agent whose snapshot says ``live``: the code runtime sets
-    it when the current definition says ``shadow`` (a switch during an
-    invocation). ``record_own`` makes a shadow call record a write to the
-    agent's own private store too, instead of running it: the default call
-    of a command of the conversation (design-code-first 10.4) changes no
-    data. ``live`` is the choice of such a call (``hagent --live`` or
-    ``HAGENT_LIVE=1``), or ``None`` for every other call. The audit request
-    of the call keeps it. ``tool_call_id`` is the call ID of the model.
+    start to end (design section 9.6). The executor takes the agent ID from
+    here, never from the model arguments. With ``dry_run``, the executor
+    checks and records a change but does not make it. ``source`` is the
+    invocation source of the call (design section 9.1). ``origin`` is
+    ``machine`` for a call from the channel of a machine (design-machine
+    section 5.2), else ``None``. The executor then records each call in the
+    audit log. ``tool_call_id`` is the call ID of the model.
     """
 
     agent: Agent
@@ -86,20 +61,12 @@ class ToolContext:
     dry_run: bool = False
     source: str | None = None
     origin: str | None = None
-    force_shadow: bool = False
-    record_own: bool = False
-    live: bool | None = None
     tool_call_id: str | None = None
 
     @property
     def definition(self) -> AgentDefinition:
         """The agent definition of the snapshot."""
         return self.agent.definition
-
-    @property
-    def shadow(self) -> bool:
-        """True for a call in shadow mode (design-code-first 16)."""
-        return self.force_shadow or self.agent.definition.mode == "shadow"
 
 
 class StateView(Protocol):
@@ -142,31 +109,16 @@ class ServiceCallObserver(Protocol):
         ...
 
 
-class WorkspaceSource(Protocol):
-    """Gives the analysis workspace of an agent (design section 13.5)."""
-
-    def for_agent(self, agent: Agent) -> AgentWorkspace:
-        """The workspace of the agent snapshot, with its quota."""
-        ...
-
-
 @dataclass(frozen=True, slots=True)
 class ToolEnv:
     """The services that tools can use.
 
     Each tool gets the same env. No handle in it changes an agent
-    definition. ``workspaces`` gives the analysis workspace of the
-    invocation agent (design section 13.5); TASK-255.3 removed the app
-    part that set it. ``models`` sends the model calls of the ``llm``
+    definition. ``models`` sends the model calls of the ``llm``
     tools (ADR 2026-11-22). ``peers`` serves the peer tools (task-55):
     only ``tools/peer_tools.py`` uses it (a test checks the source), and it
     sends only the messages that both cores allow. ``outputs`` stores the
     values of ``output.set`` (task-64), always for the invocation agent.
-    ``shadow`` stores the would-be writes of code agents in shadow mode
-    (task-66.7). ``shadow_overlay`` gives the read
-    tools of a shadow agent its own would-be writes (TASK-79,
-    ``tools/shadow_overlay.py``). It is not ``shadow``: a conversation copy
-    of the executor replaces ``shadow`` and keeps the overlay.
     """
 
     ha: HAClient
@@ -175,14 +127,11 @@ class ToolEnv:
     knowledge: KnowledgeStores | None = None
     entities: EntitySearch | None = None
     calls: ServiceCallObserver | None = None
-    workspaces: WorkspaceSource | None = None
     models: ModelCaller | None = None
     peers: PeerAccess | None = None
-    # The pins of chat messages of code agents (TASK-158).
+    # The pins of chat messages (TASK-158).
     pins: PinAccess | None = None
     outputs: OutputAccess | None = None
-    shadow: ShadowRecorder | None = None
-    shadow_overlay: OverlaySource | None = None
     # The reads of the radio store (TASK-254.3): only the radio tools use it.
     radio: RadioAccess | None = None
 
@@ -228,50 +177,15 @@ def call_changes_ha(tool: Tool, prepared: Prepared) -> bool:
     return tool.changes_ha and not prepared.read_only
 
 
-# What the executor does with a write in shadow mode (design-code-first 16):
-# ``record`` stores it as a would-be write and does not run it, ``run`` runs
-# it for real (a write that stays in the agent's own data), ``refuse`` fails
-# it with ``read_only``, as a store with read access only does.
-type ShadowAction = Literal["record", "run", "refuse"]
-# The kinds of a would-be write.
-type ShadowKind = Literal["ha_write", "output", "peer_message", "write"]
-
-
-@dataclass(frozen=True, slots=True)
-class ShadowEntry:
-    """One would-be write of a shadow call, for one target.
-
-    ``target`` names what the write acts on: the service, the admin command,
-    the output key or the peer agent ID. ``arguments`` is the JSON form of
-    the call, in the form of the audit request. ``value`` is the value of an
-    output. ``entities`` are the HA entities that the call names.
-    """
-
-    kind: ShadowKind
-    target: str | None
-    arguments: Mapping[str, Any]
-    value: Any = None
-    entities: frozenset[str] = frozenset()
-
-
 @dataclass(frozen=True, slots=True)
 class ToolResult:
-    """The result of one tool call, for the model.
-
-    ``recorded`` is the audit request of a write of a shadow call that the
-    executor recorded and did not run (design-code-first 16), else
-    ``None``. It is for the app only: the JSON form (``to_data``) never has
-    it, so the agent sees the same result in shadow mode and in live mode
-    (TASK-146). The channel of a command uses it for the reply of a dry run
-    (``code/cli_channel.py``).
-    """
+    """The result of one tool call, for the model."""
 
     ok: bool
     data: Any = None
     error_code: str | None = None
     error: str | None = None
     audit_id: int | None = None
-    recorded: Mapping[str, Any] | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form of the result."""
@@ -290,7 +204,7 @@ class Tool(ABC):
     name: ClassVar[str]
     group: ClassVar[str]
     description: ClassVar[str]
-    # The text of the client library of code agents, when it differs from
+    # The text of the client library, when it differs from
     # ``description`` (design-code-first 6: agent.toml owns some items).
     code_description: ClassVar[str | None] = None
     args_model: ClassVar[type[Args]]
@@ -318,40 +232,6 @@ class Tool(ABC):
         if self.group == "ha":
             return definition.tools.ha.access_level
         return self.group
-
-    async def shadow_action(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> ShadowAction:
-        """What a shadow call of this write does (design-code-first 16).
-
-        The default records the call and never runs it: a new write tool
-        never reaches HA in shadow mode unless it says otherwise.
-        """
-        return "record"
-
-    async def recorded_result(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> Any:
-        """The result of a recorded shadow call (TASK-146).
-
-        Shadow mode is invisible to the agent: the result must have the
-        shape and the values of the result of ``run``, as far as the app can
-        know them without the write. A write tool that records overrides
-        it. The default is the result of a write with no data.
-        """
-        return None
-
-    def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
-        """The would-be writes of one recorded shadow call."""
-        services = sorted(prepared.services)
-        return [
-            ShadowEntry(
-                kind="ha_write" if self.changes_ha else "write",
-                target=services[0] if len(services) == 1 else None,
-                arguments=dict(prepared.request),
-                entities=prepared.entities,
-            )
-        ]
 
     @abstractmethod
     async def authorize(self, ctx: ToolContext, env: ToolEnv, args: Any) -> Prepared:

@@ -105,7 +105,6 @@ async def chat_env(tmp_path: Path, **options: Any) -> AsyncIterator[Env]:
         router = make_router()
         chat = ChatComponent(router, secrets=lambda: [SECRET])
         http = HttpServer(host="127.0.0.1", port=0)
-        http.add_routes(router.routes())
         http.add_routes(chat.routes())
         async with TestClient(TestServer(http.make_app())) as client:
             # Before start, the routes answer 503 not_ready.

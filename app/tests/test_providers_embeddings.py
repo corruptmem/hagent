@@ -71,7 +71,7 @@ async def test_vector_count_mismatch_is_an_error(providers_env: StartEnv) -> Non
     env.fake.reply(route("openai", "/embeddings"), Reply(json_body=body))
     with pytest.raises(ProviderResponseError, match="2 vectors"):
         await env.component.embeddings.embed(
-            "openai", "text-embedding-3-small", TEXTS, agent_id=None, harness="code"
+            "openai", "text-embedding-3-small", TEXTS, agent_id=None, harness="machine"
         )
     [row] = await env.calls()
     assert row["status"] == "error"
@@ -88,7 +88,7 @@ async def test_a_paid_response_of_a_wrong_shape_is_a_response_error(
     env.fake.reply(route("openai", "/embeddings"), Reply(json_body=body))
     with pytest.raises(ProviderResponseError) as err:
         await env.component.embeddings.embed(
-            "openai", "text-embedding-3-small", TEXTS, agent_id=None, harness="code"
+            "openai", "text-embedding-3-small", TEXTS, agent_id=None, harness="machine"
         )
     assert billed_unknown(err.value)
 

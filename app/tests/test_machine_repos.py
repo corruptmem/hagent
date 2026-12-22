@@ -317,14 +317,12 @@ async def test_the_remote_comes_from_the_definition_only(env: Env) -> None:
     assert view["remote"] is None
 
 
-def test_the_definition_field_is_for_machine_agents_only() -> None:
+def test_the_definition_field_takes_github_remotes_only() -> None:
     repos = {"climate-agent": {"remote": {"url": GITHUB}}}
     agent = AgentDefinition.from_json(
         json.dumps(definition(kind="machine", machine={"repos": repos}))
     )
     assert agent.machine.repos["climate-agent"].remote is not None
-    with pytest.raises(ValueError, match=r"machine\.repos"):
-        AgentDefinition.from_json(json.dumps(definition(machine={"repos": repos})))
     bad = {"climate-agent": {"remote": {"url": "https://example.com/x"}}}
     with pytest.raises(ValueError, match="GitHub"):
         AgentDefinition.from_json(
@@ -399,7 +397,7 @@ async def test_the_maintenance_pass_checks_each_remote(env: Env) -> None:
     async def counted(key: str) -> None:
         calls.append(key)
 
-    env.repos.pusher.maintain = counted  # type: ignore[method-assign, assignment]
+    env.repos.pusher.maintain = counted  # type: ignore[method-assign]
     await env.repos.maintain()
     assert calls == [key_of(env.agent_id, "climate-agent")]
 
@@ -501,7 +499,7 @@ async def test_a_slow_machine_delays_no_other_sync_and_no_maintenance(
     async def counted(key: str) -> None:
         calls.append(key)
 
-    env.repos.pusher.maintain = counted  # type: ignore[method-assign, assignment]
+    env.repos.pusher.maintain = counted  # type: ignore[method-assign]
     env.repos._poll_seconds = 0.02
     env.repos._maintain_seconds = 0.02
     first = commit(env.repo)

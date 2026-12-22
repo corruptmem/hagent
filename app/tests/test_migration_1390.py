@@ -14,10 +14,10 @@ import json
 import sqlite3
 from pathlib import Path
 
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
+from helpers.migrations import DROP_CODE_HARNESS, before
 
 NOW = "2026-11-28T00:00:00+00:00"
 OLD_DEFINITION = {
@@ -40,9 +40,7 @@ def _db_at_1380(tmp_path: Path) -> sqlite3.Connection:
 
 def test_old_agents_stay_pipeline_agents_and_events_work(tmp_path: Path) -> None:
     conn = _db_at_1380(tmp_path)
-    created = old_agent(
-        conn, store.parse_definition(json.dumps({**OLD_DEFINITION, "kind": "code"}))
-    )
+    created = old_agent(conn, {**OLD_DEFINITION, "kind": "code"})
     # An old version row holds no kind and no operator instructions.
     conn.execute(
         "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
@@ -51,7 +49,7 @@ def test_old_agents_stay_pipeline_agents_and_events_work(tmp_path: Path) -> None
     assert not conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name = 'code_repo_events'"
     ).fetchone()
-    migrate(conn, default_source())
+    migrate(conn, before(tmp_path, DROP_CODE_HARNESS))
     [kind] = conn.execute(
         "SELECT kind FROM agents WHERE id = ?", (created.id,)
     ).fetchone()

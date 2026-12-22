@@ -18,7 +18,7 @@ MODEL_2 = EmbeddingModel("openrouter", "openai/text-embedding-3-large", 32)
 
 
 async def _store(k: KnowledgeEnv, name: str, description: str = "") -> str:
-    created = await k.service.create_store(name, description, None, kind="code")
+    created = await k.service.create_store(name, description, None, kind="machine")
     return str(created["id"])
 
 
@@ -50,7 +50,7 @@ async def test_knowledge_search_is_hybrid_and_limited_to_attached_stores(
         furnace = next(r for r in result.data if r["path"] == "service.md")
         assert furnace["matched"] == ["vector"]
         assert "search_mode" not in furnace
-        direct = await k.service.search_stores([mine], "boiler", 5, kind="code")
+        direct = await k.service.search_stores([mine], "boiler", 5, kind="machine")
         assert direct.mode == "hybrid"
 
         # A search query embedding is a recall; document passages are not.
@@ -126,7 +126,9 @@ async def test_find_entities_ranks_only_entities_in_scope(tmp_path: Path) -> Non
         assert bulb == {"light.kitchen", "light.hall"}
 
         # The ranker gets only the scope-filtered candidates.
-        ranked = await catalog.rank_entities("kitchen", ["light.hall"], 10, kind="code")
+        ranked = await catalog.rank_entities(
+            "kitchen", ["light.hall"], 10, kind="machine"
+        )
         assert set(ranked) <= {"light.hall"}
 
 
@@ -157,7 +159,7 @@ async def test_keyword_only_without_a_model(tmp_path: Path) -> None:
         await k.service.put_file(
             sid, "a.md", "The furnace is old.\n\nThe boiler is new.", None
         )
-        result = await k.service.search_stores([sid], "boiler", 5, kind="code")
+        result = await k.service.search_stores([sid], "boiler", 5, kind="machine")
         assert result.mode == "keyword"
         assert result.fallback_reason == "no embedding model is set"
         assert [h.matched for h in result.hits] == [("keyword",)]
@@ -177,7 +179,7 @@ async def test_keyword_only_when_sqlite_vec_is_off(tmp_path: Path) -> None:
     async with knowledge_env(tmp_path, options=options, model=MODEL) as k:
         sid = await _store(k, "plain")
         await k.service.put_file(sid, "a.md", "The boiler is new.", None)
-        result = await k.service.search_stores([sid], "boiler", 5, kind="code")
+        result = await k.service.search_stores([sid], "boiler", 5, kind="machine")
         assert result.mode == "keyword"
         assert "sqlite-vec" in (result.fallback_reason or "")
         assert len(result.hits) == 1
@@ -192,7 +194,7 @@ async def test_keyword_only_when_the_provider_fails(tmp_path: Path) -> None:
         sid = await _store(k, "plain")
         await k.service.put_file(sid, "a.md", "The boiler is new.", None)
         await k.idle()
-        result = await k.service.search_stores([sid], "boiler", 5, kind="code")
+        result = await k.service.search_stores([sid], "boiler", 5, kind="machine")
         assert result.mode == "keyword"
         assert "provider failed" in (result.fallback_reason or "")
         assert len(result.hits) == 1
@@ -210,7 +212,7 @@ async def test_keyword_only_when_the_provider_fails(tmp_path: Path) -> None:
         assert await embedder.pending() == 0
         stored = await k.rows("SELECT COUNT(*) FROM search_embeddings")
         assert stored[0][0] == waiting
-        result = await k.service.search_stores([sid], "boiler", 5, kind="code")
+        result = await k.service.search_stores([sid], "boiler", 5, kind="machine")
         assert result.mode == "hybrid"
         assert result.hits[0].matched == ("keyword", "vector")
 
@@ -245,7 +247,7 @@ async def test_query_syntax_never_breaks_search(tmp_path: Path, bad: str) -> Non
         index = k.component.index
         assert index is not None
         result = await index.search(
-            Scope(("knowledge",), store_ids=(sid,)), bad, 5, kind="code"
+            Scope(("knowledge",), store_ids=(sid,)), bad, 5, kind="machine"
         )
         assert result.mode == "keyword"
 

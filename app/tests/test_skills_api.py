@@ -18,6 +18,7 @@ from hagent_app.skills.component import SkillsComponent
 from hagent_app.skills.fetch import Download, FetchError, GitTree
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
+from helpers.skills import own_skill
 
 SKILL = "---\nname: demo\ndescription: Demo skill.\n---\nSteps.\n"
 
@@ -191,7 +192,7 @@ async def test_promote_and_owner_filter(api: Api) -> None:
         AgentDefinition.model_validate(definition(), by_alias=True)
     )
     library = api.skills.library()
-    skill, _ = await library.agent_write(agent.id, "tips", "Tips.", "Do it.")
+    skill = await own_skill(library, agent.id, "tips", "Tips.", "Do it.")
     status, owned = await api.call("GET", f"/api/skills?owner={agent.id}")
     assert [s["name"] for s in owned["skills"]] == ["tips"]
     status, shared = await api.call("GET", "/api/skills?owner=shared")

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,9 +18,11 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.harness.descriptor import Feature
 from hagent_app.tools.radio_tools import RADIO_TOOLS
 from helpers.fake_ha import FakeHA
 from helpers.home import DEV_BEDROOM, DEV_THERMO
+from helpers.other_kind import other_kind
 from helpers.tools import ALL_TOOLS, Harness, harness
 from helpers.wait import wait_until
 
@@ -309,14 +311,13 @@ PEER_CASES = [
     ),
 ]
 
-# The operator tools (TASK-86): only code agents have them.
-# test_code_calls.py runs their scope cases from code.
+# The operator tools (TASK-86): no built-in harness has them.
 OPERATOR_CASES = [
-    Case("operator.ask", {"question": "Which room?"}, "tool_removed"),
+    Case("operator.ask", {"question": "Which room?"}, "tool_off"),
     Case(
         "operator.request_call",
         {"tool": "ha.get_state", "arguments": {"entity_id": "light.hall"}},
-        "tool_removed",
+        "tool_off",
     ),
 ]
 
@@ -1344,12 +1345,32 @@ async def test_peer_list_uses_the_invocation_agent(h: Harness) -> None:
     assert h.store_calls() == []
 
 
+@pytest.fixture
+def library_kind() -> Iterator[str]:
+    """A harness kind that calls the tools of the client library."""
+    with other_kind(Feature.CLIENT_LIBRARY) as kind:
+        yield kind
+
+
+async def test_the_operator_tools_answer_that_they_are_gone(
+    h: Harness, library_kind: str
+) -> None:
+    """TASK-158, TASK-159: a kind with the client library gets
+    ``tool_removed`` from the old operator tools."""
+    agent = await h.agent(kind=library_kind)
+    h.reset()
+    for case in OPERATOR_CASES:
+        result = await h.call(agent, case.tool, case.args)
+        assert result.error_code == "tool_removed"
+    assert h.ha.ha_commands() == []
+
+
 async def test_llm_list_models_reads_the_catalogue_with_no_model_call(
-    h: Harness,
+    h: Harness, library_kind: str
 ) -> None:
     """TASK-157: the model list is read only. It passes the filters to the
     catalogue and makes no model call."""
-    agent = await h.agent()
+    agent = await h.agent(kind=library_kind)
     h.reset()
     result = await h.call(
         agent,

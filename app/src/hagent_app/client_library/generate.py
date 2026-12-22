@@ -11,9 +11,8 @@ arguments again with the model of the tool, and the scope check runs only
 in the app.
 
 ``_commands.py`` holds the specs of the tools of the ``hagent`` program
-(TASK-84): the code tools and the CLI tools of a turn
-(``conversation_tools.CLI_TOOLS``), with the JSON types, the defaults and
-the allowed values of each argument. The program builds its options from
+(TASK-84): the code tools, with the JSON types, the defaults and the
+allowed values of each argument. The program builds its options from
 them.
 
 Run ``python -m hagent_app.client_library.generate`` after a change of a code tool. A
@@ -52,14 +51,6 @@ def code_tools() -> list[Tool]:
     return sorted(
         (t for t in SURFACE_TOOLS if t.name in CODE_TOOL_NAMES), key=lambda t: t.name
     )
-
-
-def cli_tools() -> list[Tool]:
-    """The tools of the ``hagent`` program: the code tools and the CLI
-    tools of a turn."""
-    from hagent_app.code.conversation_tools import CLI_TOOLS  # noqa: PLC0415 - cycle
-
-    return [*code_tools(), *sorted(CLI_TOOLS, key=lambda t: t.name)]
 
 
 def _json_types(schema: dict[str, Any]) -> list[str]:
@@ -116,7 +107,7 @@ def _spec(tool: Tool) -> dict[str, Any]:
 
 
 def _commands() -> str:
-    specs = {tool.name: _spec(tool) for tool in cli_tools()}
+    specs = {tool.name: _spec(tool) for tool in code_tools()}
     data = json.dumps(specs, indent=1, ensure_ascii=False, sort_keys=True)
     data = data.replace('"""', "\\u0022\\u0022\\u0022")
     lines = [

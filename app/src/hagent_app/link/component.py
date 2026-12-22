@@ -14,9 +14,9 @@ Terms:
 - **Delivered result**: a result that the app returned to a waiting
   ``invoke`` command. The integration fires ``hagent_result`` only for
   results that it did not receive as response data.
-- **Declared input** (TASK-83): an HA entity that a code agent declares in
-  ``agent.toml``. The command ``input`` stores its new value and starts an
-  invocation of the agent code with the source ``input``.
+- **Declared input** (TASK-83): an HA entity that an agent of the removed code
+  harness declared. No agent declares inputs now: the command ``input``
+  answers ``unknown_input``.
 - **Run mark** (TASK-153): the start or the end of an invocation of an
   agent. A run mark sends the snapshot of the agent at once, with the new
   ``status``, ``running`` and ``last_result``.
@@ -26,7 +26,7 @@ Terms:
   ``radio`` section of the options, off by default). ``radio_sink``
   receives the records: the radio store (TASK-254.2).
 - **Duration cache** (TASK-153): the duration fields of the snapshot
-  (``last_invocation``, ``last_turn``) of each agent, with the loop time
+  (``last_invocation``) of each agent, with the loop time
   of the read. A snapshot reads the durations again only when the cache is
   older than ``agent_update_seconds``. A run mark inside the interval
   schedules one deferred mark at the end of the interval, so the last
@@ -68,7 +68,6 @@ from hagent_app.link.protocol import (
     INSTALLATION_BUDGETS,
     INVALID_MESSAGE,
     LAST_INVOCATION,
-    LAST_TURN,
     LINK_PATH,
     MAX_MESSAGE_BYTES,
     MAX_OUTPUTS_BYTES,
@@ -105,14 +104,11 @@ from hagent_app.radio import (
 )
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import (
-    INPUT_KEY,
-    INPUT_SOURCE,
     NOT_RUNNING,
-    InvocationRequest,
+    REMOVED_SOURCES,
     InvocationResult,
 )
 from hagent_app.router.store import path_sql
-from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -127,20 +123,12 @@ DISCOVERY_SERVICE = "hagent"
 SEND_QUEUE_SIZE = 1024
 
 type CostSource = Callable[[str], Awaitable[tuple[Decimal, Decimal]]]
-# The blocked fingerprints of a code agent (TASK-66.8.1).
-type BlockedSource = Callable[[str], Awaitable[tuple[str, ...]]]
 # The spent daily budgets of an agent as JSON objects (TASK-131).
 type BudgetSource = Callable[[str], Awaitable[list[dict[str, Any]]]]
-# The open pins of a code agent (TASK-158): ``{"open", "titles"}``.
+# The open pins of an agent (TASK-158): ``{"open", "titles"}``.
 type PinSource = Callable[[str], Awaitable[dict[str, Any]]]
 # The spent budgets of the harnesses as JSON objects (TASK-208.6).
 type InstallationBudgetSource = Callable[[], Awaitable[list[dict[str, Any]]]]
-# The git size warning of a code agent (TASK-66.21): ``{"git_mb",
-# "warning_mb"}`` above the limit, ``None`` at or below it, or the text
-# ``unknown`` before the first measure.
-type RepoSizeSource = Callable[[str], dict[str, Any] | Literal["unknown"] | None]
-
-
 # The status of an agent that is on, from its harness (TASK-210.9), or
 # ``None`` for a harness with no status of its own.
 type StatusSource = Callable[[Agent], Awaitable[str | None]]
@@ -159,26 +147,6 @@ class OutputSource(Protocol):
 
     async def link_devices(self, agent_id: str) -> list[dict[str, Any]]:
         """The managed devices (TASK-137), in the link form."""
-        ...
-
-
-class InputSource(Protocol):
-    """The declared inputs of a code agent (TASK-83): ``InputsComponent``."""
-
-    async def link_inputs(self, agent_id: str) -> list[dict[str, Any]]:
-        """The inputs with their values, in the link form."""
-        ...
-
-    async def set_value(
-        self,
-        agent_id: str,
-        key: str,
-        value: Any,
-        *,
-        user_id: str | None,
-        context_id: str | None,
-    ) -> Any:
-        """Check and store a value. Raise ``StoreError``."""
         ...
 
 
@@ -216,19 +184,19 @@ class LinkComponent:
     name = "link"
     exempt_paths = (LINK_PATH,)
 
-    def __init__(  # noqa: PLR0913 - one argument for each part of the app
+    def __init__(
         self,
         events: ChangeEvents,
         router: RouterComponent,
         *,
         cost: CostSource | None = None,
         outputs: OutputSource | None = None,
-        blocked: BlockedSource | None = None,
-        inputs: InputSource | None = None,
         budgets: BudgetSource | None = None,
     ) -> None:
         self._events = events
-        # The open pins of code agents (TASK-158): ``PinsComponent``.
+        # The status of a machine agent (TASK-210.9).
+        self.status: StatusSource | None = None
+        # The open pins of the agents (TASK-158): ``PinsComponent``.
         self.pins: PinSource | None = None
         # The OpenRouter credit balance (TASK-186): ``CreditWatcher.status``.
         self.credit: Callable[[], dict[str, Any] | None] | None = None
@@ -242,13 +210,6 @@ class LinkComponent:
         self.installation_budgets: InstallationBudgetSource | None = None
         self._installation_sent: list[dict[str, Any]] | None = None
         self._installation_due = False
-        # The git size warning of each code agent (TASK-66.21).
-        self.repo_size: RepoSizeSource | None = None
-        # The status of a machine agent (TASK-210.9).
-        self.status: StatusSource | None = None
-        # The declared inputs of code agents (TASK-83): ``InputsComponent``.
-        self._inputs = inputs
-        self._blocked = blocked
         self._router = router
         self._cost = cost
         # The managed outputs of each agent (task-64): ``OutputsComponent``.
@@ -550,55 +511,13 @@ class LinkComponent:
         return result.to_data()
 
     async def _input(self, msg: dict[str, Any]) -> dict[str, Any]:
-        """Store the change of a declared input and start one invocation.
-
-        The app checks the key and the value against the last valid
-        declarations of the agent: it never trusts the integration. It
-        stores the value first, so the value stays also when the router
-        refuses the invocation (for example ``agent_off``). It answers at
-        once and does not wait for the invocation.
-        """
+        """Refuse the change of a declared input. No agent declares inputs
+        since TASK-255.4. An integration can still hold an old entity."""
         command = parse_input(msg)
         await self._refuse_sub_agent(command.agent_id)
-        agent = await self._agents().get(command.agent_id)
-        if agent is None:
+        if await self._agents().get(command.agent_id) is None:
             raise LinkError("agent_not_found", "no agent has this ID")
-        if self._inputs is None or not has(agent.definition, Feature.DECLARATIONS):
-            raise LinkError("unknown_input", "the agent has no declared inputs")
-        try:
-            change = await self._inputs.set_value(
-                agent.id,
-                command.key,
-                command.value,
-                user_id=command.user_id,
-                context_id=command.context_id,
-            )
-        except StoreError as err:
-            raise LinkError(err.code, err.message) from err
-        block = {
-            "id": change.key,
-            "platform": change.platform,
-            "value": change.value,
-            "user_id": command.user_id,
-            "context_id": command.context_id,
-            "at": change.value_at,
-        }
-        request = InvocationRequest(
-            agent.id,
-            INPUT_SOURCE,
-            caller={
-                INPUT_KEY: block,
-                "user_id": command.user_id,
-                "context_id": command.context_id,
-            },
-        )
-        try:
-            handle = await self._router.submit(request)
-        except RouterNotRunningError as err:
-            raise LinkError(NOT_RUNNING, str(err)) from err
-        if handle.done():
-            return (await handle.result()).to_data()
-        return {"invocation_id": handle.invocation_id, "status": "queued"}
+        raise LinkError("unknown_input", "the agent has no declared inputs")
 
     async def _default_on_timeout(self, agent_id: str) -> str:
         """``cancel`` for agents with control entities (the old outputs,
@@ -711,9 +630,7 @@ class LinkComponent:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
         """The outputs and the devices (TASK-137) of the snapshot. ``None``
         leaves both fields out, so the integration keeps the output entities
-        and the devices (review M1). A code agent in shadow mode has its
-        outputs and devices in HA as in live mode (revision 8, TASK-150):
-        they are its own entities, not external entities."""
+        and the devices (review M1)."""
         if self._outputs is None:
             return None
         try:
@@ -723,21 +640,6 @@ class LinkComponent:
             _LOG.warning("no output data for agent %s", agent.id, exc_info=True)
             return None
         return outputs, devices
-
-    async def _link_inputs(self, agent: Agent) -> list[dict[str, Any]] | None:
-        """The declared inputs of the snapshot (TASK-83). An agent that is
-        not a code agent has none. ``None`` leaves the field out, so the
-        integration keeps the input entities. A shadow agent keeps its
-        inputs: they are the input of a person, not a write of the agent."""
-        if self._inputs is None:
-            return None
-        if not has(agent.definition, Feature.DECLARATIONS):
-            return []
-        try:
-            return await self._inputs.link_inputs(agent.id)
-        except Exception:
-            _LOG.warning("no input data for agent %s", agent.id, exc_info=True)
-            return None
 
     async def _snapshot(
         self, agent: Agent, owned: dict[str, str | None] | None = None
@@ -756,7 +658,6 @@ class LinkComponent:
                 cost, remaining = await self._cost(agent.id)
             except Exception:
                 _LOG.debug("no cost data for agent %s", agent.id, exc_info=True)
-        blocked = await self._blocked_of(agent)
         budgets = await self._budgets_of(agent)
         own = await self._own_status(agent)
         (owned if owned is not None else {})[agent.id] = own
@@ -773,7 +674,7 @@ class LinkComponent:
             status = STATUS_RUNNING
         elif budgets or (remaining is not None and remaining <= 0):
             status = STATUS_BUDGET
-        elif blocked or (last is not None and last.get("status") == "error"):
+        elif last is not None and last.get("status") == "error":
             status = STATUS_ERROR
         else:
             status = STATUS_IDLE
@@ -787,13 +688,11 @@ class LinkComponent:
             cost_today_usd=None if cost is None else float(cost),
             last_result=last,
             outputs=outputs,
-            blocked=blocked,
-            inputs=await self._link_inputs(agent),
+            inputs=[],
             budgets=budgets,
             devices=devices,
             durations=durations,
             pins=await self._pins_of(agent),
-            repo_size=self._repo_size_of(agent),
         )
         if outputs is not None:
             self._fit_outputs(snapshot, outputs)
@@ -821,17 +720,12 @@ class LinkComponent:
         cached = self._durations.get(agent.id)
         if cached is not None and now - cached[0] < self._config.agent_update_seconds:
             return dict(cached[1])
-        code = has(agent.definition, Feature.CONVERSATION)
         readers: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
             (
                 LAST_INVOCATION,
-                partial(duration_rows.last_invocation, agent_id=agent.id, code=code),
+                partial(duration_rows.last_invocation, agent_id=agent.id),
             )
         ]
-        if code:
-            readers.append(
-                (LAST_TURN, partial(duration_rows.last_turn, agent_id=agent.id))
-            )
         found: dict[str, dict[str, Any] | None] = {}
         for key, reader in readers:
             try:
@@ -844,7 +738,7 @@ class LinkComponent:
         return found
 
     async def _pins_of(self, agent: Agent) -> dict[str, Any] | None:
-        """The open pins of a code agent (revision 11, TASK-158), or
+        """The open pins of the agent (revision 11, TASK-158), or
         ``None``: the field then stays out of the snapshot."""
         if self.pins is None or not has(agent.definition, Feature.PINS):
             return None
@@ -853,15 +747,6 @@ class LinkComponent:
         except Exception:
             _LOG.warning("no pin data for agent %s", agent.id, exc_info=True)
             return None
-
-    async def _blocked_of(self, agent: Agent) -> tuple[str, ...]:
-        if self._blocked is None or not has(agent.definition, Feature.CONVERSATION):
-            return ()
-        try:
-            return await self._blocked(agent.id)
-        except Exception:
-            _LOG.warning("no block data for agent %s", agent.id, exc_info=True)
-            return ()
 
     async def _budgets_of(self, agent: Agent) -> list[dict[str, Any]] | None:
         """The spent budgets of the snapshot (TASK-131). ``None`` leaves the
@@ -873,16 +758,6 @@ class LinkComponent:
         except Exception:
             _LOG.warning("no budget data for agent %s", agent.id, exc_info=True)
             return None
-
-    def _repo_size_of(self, agent: Agent) -> dict[str, Any] | Literal["unknown"] | None:
-        """The git size warning of the snapshot (TASK-66.21)."""
-        if self.repo_size is None or not has(agent.definition, Feature.REPOSITORY):
-            return "unknown"
-        return self.repo_size(agent.id)
-
-    def repo_size_changed(self, agent_id: str) -> None:
-        """Send the snapshot of the agent: its git size warning changed."""
-        self._mark(agent_id)
 
     async def _installation_budgets(self) -> list[dict[str, Any]] | None:
         """The spent budgets of the harnesses (TASK-208.6). ``None``
@@ -1006,19 +881,14 @@ class LinkComponent:
 
     def _on_change(self, event: ChangeEvent) -> None:
         # ``outputs`` (task-64): a managed output of the agent changed.
-        # ``code_wakes`` (TASK-66.8.1): a fingerprint of a code agent was
-        # blocked or cleared.
-        # ``inputs`` (TASK-83): a declared input or its value changed.
-        # ``pins`` (TASK-158): a pin of a code agent opened or closed.
+        # ``pins`` (TASK-158): a pin of an agent opened or closed.
         if event.topic in {
             "agents",
             "outputs",
-            "code_wakes",
-            "inputs",
             "pins",
         }:
             if event.topic == "agents":
-                # A new kind can add or drop ``last_turn``.
+                # The next snapshot reads the durations again.
                 self._durations.pop(event.id, None)
             self._mark(event.id)
         elif event.topic == "machine_chat":
@@ -1038,11 +908,11 @@ class LinkComponent:
     def _on_result(self, result: InvocationResult) -> None:
         if result.parent_agent_id is not None:
             self._sub_agents.add(result.agent_id)
-        if result.dry_run or result.agent_id in self._sub_agents:
-            return
-        if result.source == "fork":
-            # A fork (task-58) is internal work of the agent: no result
-            # event, and the last result stays the one of the main thread.
+        if (
+            result.dry_run
+            or result.source in REMOVED_SOURCES
+            or result.agent_id in self._sub_agents
+        ):
             return
         finished = datetime.now(UTC).isoformat()
         self._last[result.agent_id] = last_result_data(result, finished)
@@ -1248,7 +1118,7 @@ def _last_row(conn: sqlite3.Connection, agent_id: str) -> tuple[Any, ...] | None
         f"SELECT id, status, {path_sql()}, result, error_code, error, finished_at"  # noqa: S608 - fixed clause
         " FROM invocations WHERE agent_id = ? AND dry_run = 0"
         " AND finished_at IS NOT NULL AND status != 'coalesced'"
-        # The rows of the conversation turns of code agents (TASK-71) are
+        # The turn rows of the removed code harness (``harness/turns.py``) are
         # not results of an invocation.
         " AND source NOT LIKE ? ORDER BY finished_at DESC LIMIT 1",
         (agent_id, TURN_SOURCE_LIKE),

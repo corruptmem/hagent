@@ -1,10 +1,6 @@
 """Tests of the HA outage handling (TASK-136).
 
-An HA outage is a time when the state cache is not current. A handler
-failure in an outage or in its grace time is not an agent error: it does
-not wake a code agent, it does not count toward a repair issue or a
-rollback rate, and it starts no paid fallback turn. Code agent invocations
-of events, schedules and inputs wait for HA (bounded).
+An HA outage is a time when the state cache is not current.
 """
 
 from __future__ import annotations
@@ -12,29 +8,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.app import AppContext
-from hagent_app.code.records import CodeRecord
-from hagent_app.code.waker import failure_of
-from hagent_app.config import Config
 from hagent_app.ha import state_cache
 from hagent_app.ha.state_cache import OUTAGE_BOUND, OUTAGE_GRACE, StateCache
-from hagent_app.outputs.staleness import StaleOutput
-from hagent_app.router import InvocationRequest
-from hagent_app.router import outage as router_outage
-from hagent_app.storage import Database
 from hagent_app.tools import registry as registry_module
 from hagent_app.tools.registry import HARegistry
-from helpers.code import Rig, make_rig
-from helpers.router import make_router
-from helpers.runtime import seed_runtime
 from helpers.wait import WAIT_SECONDS, wait_until
-from test_code_wakes import Env, _make_env
 
 START = datetime(2026, 12, 2, 21, 30, tzinfo=UTC)
 
@@ -106,59 +89,12 @@ class Clock:
         return self.now
 
 
-class FakeOutage:
-    """An HA outage view that a test controls."""
-
-    def __init__(self, *, down: bool = False, window: bool = False) -> None:
-        self.down = down
-        self.window = window
-        self.masking = True
-        # The invocations that wait for HA now.
-        self.waiting = 0
-        self._up = asyncio.Event()
-
-    @property
-    def current(self) -> bool:
-        return not self.down
-
-    def last_recovery(self) -> datetime | None:
-        return None
-
-    async def wait_current(self) -> None:
-        self.waiting += 1
-        try:
-            while self.down:
-                self._up.clear()
-                await self._up.wait()
-        finally:
-            self.waiting -= 1
-
-    def outage_overlaps(self, start: datetime, end: datetime) -> bool:
-        return self.masking and (self.down or self.window)
-
-    def end(self) -> None:
-        self.down = False
-        self._up.set()
-
-
 async def _cache() -> tuple[StateCache, FakeClient, Clock]:
     client = FakeClient()
     clock = Clock()
     cache = StateCache(client, report_refresh_seconds=0, now=clock)  # type: ignore[arg-type]
     await cache.start()
     return cache, client, clock
-
-
-def code(text: str) -> str:
-    return text.strip() + "\n"
-
-
-FAILING = code("""
-def handle(inv):
-    if inv["data"].get("fail"):
-        raise ValueError("bad input")
-    return {"log": "ok"}
-""")
 
 
 # ------------------------------------------------------ the state cache
@@ -214,183 +150,6 @@ async def test_wait_current_returns_at_the_end_of_the_outage() -> None:
     await asyncio.wait_for(waiter, WAIT_SECONDS)
     # A current cache does not wait.
     await asyncio.wait_for(cache.wait_current(), WAIT_SECONDS)
-
-
-# ------------------------------------------------------ the code runtime
-
-
-@pytest.fixture
-async def outage_rig(tmp_path: Path) -> AsyncIterator[tuple[Rig, FakeOutage]]:
-    outage = FakeOutage()
-    built = await make_rig(tmp_path, outages=lambda: outage)
-    yield built, outage
-    await built.runtime.close()
-    await built.db.close()
-
-
-async def test_a_failure_during_an_outage_gets_the_outage_code(
-    outage_rig: tuple[Rig, FakeOutage],
-) -> None:
-    rig, outage = outage_rig
-    agent = await rig.add_agent()
-    rig.handler(agent, FAILING)
-    outage.window = True
-    outcome = await rig.invoke(agent, "a", data={"fail": True})
-    assert not outcome.ok
-    assert outcome.reason == "ha_unavailable"
-    record = outcome.record
-    assert (record.status, record.failure) == ("failed", "ha_unavailable")
-    # The record keeps the fingerprint and the error for the operator.
-    assert record.fingerprint == "exception:ValueError:agent/__init__.py:handle"
-    assert "bad input" in (record.error or "")
-    # No wake reason.
-    assert failure_of(record) is None
-    # A good invocation in the outage stays ok.
-    assert (await rig.invoke(agent, "b")).ok
-
-
-async def test_a_handler_bug_while_ha_is_up_counts_as_before(
-    outage_rig: tuple[Rig, FakeOutage],
-) -> None:
-    rig, _ = outage_rig
-    agent = await rig.add_agent()
-    rig.handler(agent, FAILING)
-    outcome = await rig.invoke(agent, "a", data={"fail": True})
-    assert outcome.reason == "code_failed"
-    assert outcome.record.failure == "exception"
-    found = failure_of(outcome.record)
-    assert found is not None and found.kind == "error"
-
-
-async def test_an_invalid_result_during_an_outage_gets_the_outage_code(
-    outage_rig: tuple[Rig, FakeOutage],
-) -> None:
-    rig, outage = outage_rig
-    agent = await rig.add_agent()
-    rig.handler(agent, code("def handle(inv):\n    return {'nope': 1}"))
-    outage.window = True
-    outcome = await rig.invoke(agent)
-    assert outcome.reason == "ha_unavailable"
-    assert (outcome.record.status, outcome.record.failure) == (
-        "failed",
-        "ha_unavailable",
-    )
-    assert failure_of(outcome.record) is None
-
-
-# --------------------------------------------------------- the router
-
-
-def _router_ctx(rig: Rig, outage: FakeOutage) -> AppContext:
-    config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=rig.base)  # noqa: S106
-    return AppContext(config, rig.db, None, outage, "test")  # type: ignore[arg-type]
-
-
-async def _count(rig: Rig) -> int:
-    row = await rig.db.run(
-        lambda c: c.execute("SELECT count(*) FROM code_invocations").fetchone()
-    )
-    return int(row[0])
-
-
-async def test_an_event_waits_for_ha_and_ends_with_the_outage_code(
-    outage_rig: tuple[Rig, FakeOutage], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rig, outage = outage_rig
-    monkeypatch.setattr(router_outage, "HA_WAIT_SECONDS", 0.2)
-    # TASK-82.2: the agent sets its on-failure result in [runtime]. HA is
-    # down, so no reload applies the file: the seed is the last valid one.
-    agent = await rig.add_agent()
-    agent = await seed_runtime(
-        rig.db, agent, {"on_failure": {"mode": "fixed", "value": "safe"}}
-    )
-    rig.handler(agent, FAILING)
-    outage.down = True
-    router = make_router()
-    router.code = rig.runtime
-    await router.start(_router_ctx(rig, outage))
-    try:
-        # HA stays down: the handler does not run.
-        result = await router.invoke(InvocationRequest(agent.id, "event"))
-        assert (result.status, result.fallback_reason) == ("fallback", "ha_unavailable")
-        assert result.result == "safe"
-        assert await _count(rig) == 0
-
-        # HA comes back during the wait: the handler runs.
-        monkeypatch.setattr(router_outage, "HA_WAIT_SECONDS", 3600.0)
-        handle = await router.submit(InvocationRequest(agent.id, "schedule"))
-        await wait_until(lambda: outage.waiting == 1)
-        outage.end()
-        done = await handle.result()
-        assert (done.status, done.path) == ("ok", "code"), done
-        assert await _count(rig) == 1
-
-        # A call does not wait: a caller waits for it.
-        outage.down = True
-        async with asyncio.timeout(WAIT_SECONDS):
-            await router.invoke(InvocationRequest(agent.id, "invoke"))
-        assert await _count(rig) == 2
-    finally:
-        await router.stop()
-
-
-# --------------------------------------------------------- the waker
-
-
-async def test_an_outage_record_adds_no_wake_reason(tmp_path: Path) -> None:
-    db = await Database.open(tmp_path / "hagent.db")
-    env: Env = _make_env(db, tmp_path)
-    await env.waker.load()
-    try:
-        agent = await env.agent()
-        base: dict[str, Any] = {
-            "agent_id": agent.id,
-            "kind": "event",
-            "mode": "live",
-            "started_at": START.isoformat(),
-            "ended_at": START.isoformat(),
-            "wall_ms": 1.0,
-            "status": "failed",
-            "fingerprint": "exception:KeyError:agent/a.py:handle",
-            "warnings": [{"kind": "warning", "text": "HA is down", "count": 1}],
-        }
-        outage = CodeRecord(invocation_id="i1", failure="ha_unavailable", **base)
-        await env.waker.record(outage)
-        assert (await env.pending(agent)).empty()
-        assert await env.turn() == []
-
-        # The same failure with HA up wakes the agent.
-        error = CodeRecord(invocation_id="i2", failure="exception", **base)
-        await env.waker.record(error)
-        wake = await env.pending(agent)
-        assert list(wake.failures) == ["exception:KeyError:agent/a.py:handle"]
-    finally:
-        await env.waker.close()
-        await db.close()
-
-
-async def test_the_stale_output_check_waits_during_an_outage(tmp_path: Path) -> None:
-    db = await Database.open(tmp_path / "hagent.db")
-    env: Env = _make_env(db, tmp_path)
-    await env.waker.load()
-    outage = FakeOutage(down=True)
-    env.waker.parts.outages = lambda: outage
-    try:
-        agent = await env.agent()
-        since = (env.clock.now - timedelta(minutes=8)).isoformat()
-
-        async def source(_agent: Any, _now: datetime) -> list[StaleOutput]:
-            return [StaleOutput("mode", since, 300)]
-
-        env.waker.parts.stale_outputs = source
-        await env.waker.check_stale_outputs()
-        assert (await env.pending(agent)).empty()
-        outage.end()
-        await env.waker.check_stale_outputs()
-        assert list((await env.pending(agent)).failures) == ["stale_outputs:mode"]
-    finally:
-        await env.waker.close()
-        await db.close()
 
 
 # ------------------------------------------- retry, bound and registry
@@ -580,50 +339,6 @@ async def test_a_failed_registry_load_retries_while_connected() -> None:
         assert not registry.synced
     finally:
         await registry.stop()
-
-
-async def test_an_expired_episode_runs_the_handler_at_once(
-    outage_rig: tuple[Rig, FakeOutage],
-) -> None:
-    """S1: after the bound the router does not wait. The failure counts as
-    an agent error again."""
-    rig, outage = outage_rig
-    agent = await rig.add_agent()
-    rig.handler(agent, FAILING)
-    outage.down = True
-    outage.masking = False
-    router = make_router()
-    router.code = rig.runtime
-    await router.start(_router_ctx(rig, outage))
-    try:
-        result = await asyncio.wait_for(
-            router.invoke(InvocationRequest(agent.id, "event", data={"fail": True})),
-            WAIT_SECONDS,
-        )
-        assert result.fallback_reason == "code_failed"
-        assert await _count(rig) == 1
-    finally:
-        await router.stop()
-
-
-async def test_an_app_stop_cancels_a_waiting_invocation_at_once(
-    outage_rig: tuple[Rig, FakeOutage],
-) -> None:
-    """TASK-135 interaction: a job that waits for HA ends at once on an
-    app stop. It does not wait for HA_WAIT_SECONDS."""
-    rig, outage = outage_rig
-    agent = await rig.add_agent()
-    rig.handler(agent, FAILING)
-    outage.down = True
-    router = make_router()
-    router.code = rig.runtime
-    await router.start(_router_ctx(rig, outage))
-    handle = await router.submit(InvocationRequest(agent.id, "event"))
-    await wait_until(lambda: outage.waiting == 1)
-    await asyncio.wait_for(router.stop(), WAIT_SECONDS)
-    result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
-    assert result.fallback_reason == "app_stopped"
-    assert await _count(rig) == 0
 
 
 async def test_a_long_disconnect_with_a_late_registry_keeps_masking() -> None:

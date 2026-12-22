@@ -8,12 +8,10 @@ starts, and must leave a schema that the migration can upgrade again.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from helpers.agents import definition, old_agent
 from helpers.migrations import REMOVE_APPROVALS, before
@@ -58,7 +56,7 @@ def _db(tmp_path: Path) -> tuple[sqlite3.Connection, tuple[str, int]]:
     migrate(conn, before(tmp_path, REMOVE_APPROVALS))
     # The store reads the agents.kind column of a later schema
     # (TASK-255.3), so the test writes the agent with plain SQL.
-    agent = old_agent(conn, store.parse_definition(json.dumps(definition(kind="code"))))
+    agent = old_agent(conn, definition(kind="code"))
     key = (agent.id, 1)
     for row in ROWS:
         _insert(conn, key, row)

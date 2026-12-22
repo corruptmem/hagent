@@ -1,6 +1,6 @@
 """The retired ``operator`` tools (TASK-86, TASK-158, TASK-159).
 
-TASK-86 gave code agents asynchronous requests to the operator: a question
+TASK-86 gave agents asynchronous requests to the operator: a question
 (``operator.ask``) and a held tool call (``operator.request_call``). Both
 are gone:
 
@@ -11,8 +11,8 @@ are gone:
 
 Each call fails with ``tool_removed`` and names what to use instead. The
 tools stay in the registry, so the client library keeps the functions and
-old handler code gets the clear error, not an unknown name. A turn does not
-get them. They never reach HA, a store or the operator.
+old handler code gets the clear error, not an unknown name. They never
+reach HA, a store or the operator.
 """
 
 from __future__ import annotations

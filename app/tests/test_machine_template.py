@@ -63,6 +63,7 @@ from hagent_app.skills.format import compose_skill
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.skills.store import SkillSource
 from helpers.agents import definition
+from helpers.other_kind import other_kind
 from helpers.wait import wait_until
 from test_machine_harness import Env, _env, _status
 
@@ -751,8 +752,8 @@ async def test_the_defaults_of_a_new_machine_agent(api: Api) -> None:
 
 
 def test_a_kind_without_machine_fields_takes_no_limits() -> None:
-    data = definition(machine={"limits": {"memory_mib": 512}})
-    with pytest.raises(ValueError, match=r"machine\.limits"):
+    with other_kind() as kind, pytest.raises(ValueError, match=r"machine\.limits"):
+        data = definition(kind=kind, machine={"limits": {"memory_mib": 512}})
         AgentDefinition.from_json(json.dumps(data))
 
 

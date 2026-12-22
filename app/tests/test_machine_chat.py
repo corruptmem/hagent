@@ -35,7 +35,6 @@ from hagent_app.agents import Agent
 from hagent_app.agents.retention import prune_machine_batch
 from hagent_app.app import AppContext
 from hagent_app.chat import ChatComponent
-from hagent_app.chat.model_choice import Choice
 from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError
@@ -58,6 +57,7 @@ from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from helpers.fake_incus import FakeIncus, fake_incus, free_range, short_dir
+from helpers.other_kind import other_kind
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, polls, wait_until
@@ -1432,15 +1432,14 @@ async def test_a_machine_agent_takes_no_model_choice(env: Env) -> None:
         json={"choice": "x"},
     )
     assert response.status == 404
-    with pytest.raises(ApiError) as refused:
-        await env.chat.send(agent.id, "x", choice=Choice("openai", "gpt-5-mini"))
-    assert (refused.value.status, refused.value.code) == (400, "bad_request")
-    with pytest.raises(ApiError) as refused:
-        await env.chat.send(agent.id, "x", choice=Choice(reasoning_effort="low"))
-    assert (refused.value.status, refused.value.code) == (400, "bad_request")
-    # The routes parse a choice from each body: an empty one chose nothing.
-    sent = await env.chat.send(agent.id, "x", choice=Choice())
-    assert sent["item_id"] is not None
+    url = f"/api/agents/{agent.id}/chat/messages"
+    for body in (
+        {"text": "x", "model": {"provider": "openai", "model": "gpt-5-mini"}},
+        {"text": "x", "reasoning_effort": "low"},
+    ):
+        response = await env.api.post(url, json=body)
+        assert response.status == 400
+        assert (await response.json())["error"]["code"] == "bad_request"
 
 
 async def test_a_pin_reply_of_a_machine_agent_becomes_an_item(env: Env) -> None:
@@ -1645,11 +1644,12 @@ async def test_an_agent_never_reaches_the_records_of_another(env: Env) -> None:
 
 
 async def test_the_management_routes_refuse_other_kinds(env: Env) -> None:
-    code = await env.h.agent()
-    for path in ("chat", "inbox", "options"):
-        response = await env.api.get(f"/api/agents/{code.id}/machine/{path}")
-        assert response.status == 404
-        assert (await response.json())["error"]["code"] == "not_found"
+    with other_kind() as kind:
+        agent = await env.h.agent(kind=kind)
+        for path in ("chat", "inbox", "options"):
+            response = await env.api.get(f"/api/agents/{agent.id}/machine/{path}")
+            assert response.status == 404
+            assert (await response.json())["error"]["code"] == "not_found"
 
 
 # ---------------------------------------------------------------- AG-UI gone

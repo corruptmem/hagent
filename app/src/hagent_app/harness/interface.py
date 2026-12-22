@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
-    from hagent_app.common.reviews import FollowUp
     from hagent_app.guardrails.runtime import InvocationGuard
     from hagent_app.harness.descriptor import HarnessDescriptor
     from hagent_app.router.models import (
@@ -29,7 +28,6 @@ if TYPE_CHECKING:
         InvocationRequest,
         InvocationResult,
     )
-    from hagent_app.tools.base import StateView
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,11 +46,7 @@ class AgentChange:
 class HarnessRun(Protocol):
     """One invocation as the surface hands it to a harness.
 
-    ``agent`` is the admitted agent. ``dry_run`` is true for a test
-    invocation. ``fork`` is true for a fork turn. ``fork_body`` is the
-    object that the harness gave with the fork when it started it
-    (``RouterComponent.submit_fork``), or ``None``; the surface does not read
-    it. ``states`` is the state view of a test invocation, or ``None``.
+    ``agent`` is the admitted agent.
     ``parent_guard`` is the guard of the ancestors of a sub-agent
     (task-51.5), or ``None``.
     """
@@ -67,38 +61,7 @@ class HarnessRun(Protocol):
     def request(self) -> InvocationRequest: ...
 
     @property
-    def dry_run(self) -> bool: ...
-
-    @property
-    def fork(self) -> bool: ...
-
-    @property
-    def fork_body(self) -> Any: ...
-
-    @property
-    def states(self) -> StateView | None: ...
-
-    @property
     def parent_guard(self) -> InvocationGuard | None: ...
-
-    async def inputs(self) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
-        """The current values of the input entities of the agent, and the
-        ``last_changed`` and ``last_reported`` of each known one (design
-        section 9.4). A test invocation reads its sample states first."""
-        ...
-
-    def record_chain(
-        self, chain: tuple[dict[str, Any], ...], pipeline_version: int | None
-    ) -> None:
-        """Keep the handler chain and the pipeline version for each result
-        of the invocation, also for a stop or a cancel."""
-        ...
-
-    def record_turn(self, turn_id: str, follow_ups: tuple[FollowUp, ...]) -> None:
-        """Keep the turn of the invocation: a cancel keeps its ID in the
-        result, and the router submits the follow-ups when the invocation
-        ends."""
-        ...
 
     async def finish(self, status: str, **fields: Any) -> InvocationResult:
         """End the invocation with ``status`` and the result fields."""
@@ -108,30 +71,15 @@ class HarnessRun(Protocol):
         self, reason: FallbackReason, *, error: str | None = None, **fields: Any
     ) -> InvocationResult:
         """End the invocation with the ``on_failure`` result of the agent.
-        ``fields`` are more result fields, for example ``turn_id``."""
+        ``fields`` are more result fields, for example ``cost_usd``."""
         ...
 
     async def refuse(self, code: str, message: str) -> InvocationResult:
         """End the invocation as refused."""
         ...
 
-    async def wait_for_ha(self) -> bool:
-        """Wait for the end of an HA outage (TASK-136). False if HA is
-        still not current after the wait."""
-        ...
-
     def release(self) -> None:
         """Free the lane while the harness holds the invocation (TASK-151)."""
-        ...
-
-    def take_lane(self) -> None:
-        """Hold the lane again (TASK-151)."""
-        ...
-
-    def keep_test(self, **parts: Any) -> None:
-        """Keep the parts of a test invocation for the test API
-        (``TestOutcome``): ``turn`` and ``record`` of an agent turn, or
-        ``code`` of a code run."""
         ...
 
 
@@ -163,7 +111,7 @@ class Harness(Protocol):
     def descriptor(self) -> HarnessDescriptor: ...
 
     def refusal(
-        self, agent: Agent, request: InvocationRequest, *, dry_run: bool
+        self, agent: Agent, request: InvocationRequest
     ) -> tuple[str, str] | None:
         """The refusal (code, message) of an invocation before it runs, or
         ``None``."""
@@ -194,13 +142,6 @@ class Harness(Protocol):
         of a deleted agent is not known."""
         ...
 
-    async def fork_ended(
-        self, request: InvocationRequest, result: InvocationResult
-    ) -> None:
-        """A fork of an agent of the harness ended with ``result``, also a
-        fork that the last app run lost. Never raises."""
-        ...
-
     def required_outputs(
         self, conn: sqlite3.Connection, agent: Agent
     ) -> Mapping[str, int]:
@@ -217,9 +158,9 @@ class BaseHarness:
     descriptor: HarnessDescriptor
 
     def refusal(
-        self, agent: Agent, request: InvocationRequest, *, dry_run: bool
+        self, agent: Agent, request: InvocationRequest
     ) -> tuple[str, str] | None:
-        del agent, request, dry_run
+        del agent, request
         return None
 
     def keeps_on_stop(self, run: HarnessRun) -> bool:
@@ -235,11 +176,6 @@ class BaseHarness:
 
     async def changed(self, change: AgentChange) -> None:
         del change
-
-    async def fork_ended(
-        self, request: InvocationRequest, result: InvocationResult
-    ) -> None:
-        del request, result
 
     def required_outputs(
         self, conn: sqlite3.Connection, agent: Agent

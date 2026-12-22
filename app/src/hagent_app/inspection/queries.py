@@ -334,8 +334,8 @@ def invocation_trace(
             (invocation_id,),
         )
     ]
-    # The parts of the harnesses: for example the conversation turns of
-    # code agents (TASK-71).
+    # The parts of the harnesses: for example the inbox items of machine
+    # agents.
     for view in views:
         view.annotate(conn, [invocation])
     for view in views:
@@ -593,16 +593,6 @@ class HaActions:
         return sql, [*tools, *services]
 
 
-# Whether a ``dry_run`` row is a would-be write of shadow mode: the shadow
-# log holds a row with its audit ID. A test invocation also gives
-# ``dry_run``, without such a row.
-_SHADOW_ROW = (
-    "EXISTS (SELECT 1 FROM code_shadow_writes AS w"
-    " WHERE w.invocation_id = tool_audit.invocation_id"
-    " AND w.audit_id = tool_audit.id) AS shadow"
-)
-
-
 @dataclass(frozen=True, slots=True)
 class AuditFilter:
     """The filters of the audit log. ``None`` means no filter."""
@@ -617,8 +607,8 @@ class AuditFilter:
     # every row. A permitted read has a row only for a call from code
     # (task-66.5), for example the read path of ``ha.call_service``.
     change_tools: frozenset[str] | None = None
-    # The "Other HA actions" view (``HaActions``). Each row also gets
-    # ``shadow``. It takes the place of ``change_tools``.
+    # The "Other HA actions" view (``HaActions``). It takes
+    # the place of ``change_tools``.
     ha_actions: HaActions | None = None
 
 
@@ -637,12 +627,10 @@ def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str,
     if filters.before is not None:
         where.append("id < ?")
         args.append(filters.before)
-    columns = "*"
     if filters.ha_actions is not None:
         clause, clause_args = filters.ha_actions.clause()
         where.append(clause)
         args.extend(clause_args)
-        columns = f"*, {_SHADOW_ROW}"
     elif filters.change_tools is not None:
         tools = sorted(filters.change_tools)
         marks = ", ".join("?" for _ in tools) or "NULL"
@@ -651,17 +639,11 @@ def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str,
         )
         args.extend(tools)
     sql = (
-        f"SELECT {columns} FROM tool_audit WHERE {' AND '.join(where)}"  # noqa: S608
+        f"SELECT * FROM tool_audit WHERE {' AND '.join(where)}"  # noqa: S608
         " ORDER BY id DESC LIMIT ?"
     )
     args.append(filters.limit)
-    rows = []
-    for r in conn.execute(sql, args):
-        entry = _audit(r)
-        if filters.ha_actions is not None:
-            entry["shadow"] = bool(r["shadow"])
-        rows.append(entry)
-    return rows
+    return [_audit(r) for r in conn.execute(sql, args)]
 
 
 # ------------------------------------------------- schedules and subscriptions

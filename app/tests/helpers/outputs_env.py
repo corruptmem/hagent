@@ -59,7 +59,7 @@ async def outputs_env(tmp_path: Path) -> AsyncIterator[Env]:
         outputs = OutputsComponent()
         outputs.bind(h.db)
         tools.outputs = outputs
-        router = make_router(tools=tools)
+        router = make_router()
         await tools.start(ctx)
         await router.start(ctx)
         await wait_until(

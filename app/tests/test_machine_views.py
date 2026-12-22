@@ -42,6 +42,7 @@ from hagent_app.machine.origins import VIEW_CSP, Tokens, proxy_page
 from hagent_app.tools.audit import AuditLog
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.fake_mcp import VIEW_HTML, FakeAgent, fake_mcp
+from helpers.other_kind import other_kind
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
@@ -299,11 +300,12 @@ async def test_a_deleted_agent_frees_its_sandbox_origin(env: Env) -> None:
 
 
 async def test_views_only_for_machine_agents(env: Env) -> None:
-    pipeline = await env.h.agent()
-    response = await env.api.get(f"/api/agents/{pipeline.id}/machine/view")
-    assert response.status == 404
-    response = await env.mcp(pipeline.id, {"method": "resources/read"})
-    assert response.status == 404
+    with other_kind() as kind:
+        other = await env.h.agent(kind=kind)
+        response = await env.api.get(f"/api/agents/{other.id}/machine/view")
+        assert response.status == 404
+        response = await env.mcp(other.id, {"method": "resources/read"})
+        assert response.status == 404
     assert env.agent.mcp_requests == []
 
 

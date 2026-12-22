@@ -63,9 +63,9 @@ type SpecCheck = Callable[[ToolContext, ToolEnv, Spec], dict[str, Any]]
 # A trigger (TASK-160) starts an invocation of its agent. Its type is
 # ``time`` (a cron expression, an interval or a one-off time) or ``event``
 # (HA state changes of named entities, or an HA event type). ``deliver``
-# says where the invocation goes: ``code`` (the handle() function of a code
-# agent) or ``conversation`` (an LLM turn
-# of the agent). ``instructions`` travels with the invocation.
+# says how the invocation reaches the agent: ``code`` (the source
+# ``schedule`` or ``event``) or ``conversation`` (the source ``review``).
+# ``instructions`` travels with the invocation.
 
 MAX_TIMER_DELAY = 366 * 86_400
 MAX_TRIGGER_DATA_CHARS = 4000
@@ -74,6 +74,13 @@ Note = Annotated[str, StringConstraints(max_length=500)]
 Instructions = Annotated[
     str, StringConstraints(min_length=1, max_length=MAX_INSTRUCTIONS_CHARS)
 ]
+# The limits of the triggers of each agent. The least time between two runs
+# of the time triggers of an agent, in seconds; the most triggers of an
+# agent; and the least debounce of an event trigger, in seconds.
+MIN_INTERVAL_SECONDS = 60
+MAX_SCHEDULES = 20
+DEBOUNCE_SECONDS = 5.0
+
 type Delivery = Literal["code", "conversation"]
 DELIVERIES: tuple[Delivery, ...] = ("code", "conversation")
 EventType = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}$")]
@@ -380,7 +387,7 @@ def _trigger_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     if isinstance(checked, EventTriggerSpec) and checked.radio_events is not None:
         _radio_scope(ctx)
     if isinstance(checked, TimeTriggerSpec) and checked.delay_seconds is not None:
-        minimum = ctx.agent.effective.scheduling.min_interval_seconds
+        minimum = MIN_INTERVAL_SECONDS
         if checked.delay_seconds < minimum:
             raise ScopeDeniedError(
                 "min_interval",

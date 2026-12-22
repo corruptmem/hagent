@@ -86,16 +86,6 @@ provider default that needs cache markers (Anthropic) counts only for a
 request with markers: the unified ``cache`` setting (the ``Caching``
 capability), a provider cache setting, or a ``CachePoint`` in the messages.
 
-Each request gives its shape (``RequestShape``: the model, its messages,
-its settings, its request parameters with the tools and the instruction
-parts, the instructions of a compaction call and the meter purpose) to the
-recorder of ``current_shapes``, before the meter reserves, so an ok and a
-refused request each give it. A code agent turn sets the recorder. The
-budget check of a held agent (TASK-164) prices the next call from the
-shape with ``RequestShape.pusd``. ``reservation`` gives the call spec and
-the token estimate of each request, so the real reservation and the check
-use the same estimate.
-
 A failed request records the provider request ID (TASK-91,
 ``errors.provider_request_id``). An HTTP error carries it in its headers.
 An error inside an open stream does not, so ``request_stream`` attaches
@@ -152,7 +142,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -175,7 +165,6 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     ModelResponseStreamEvent,
-    SystemPromptPart,
     TextPart,
     ThinkingPart,
     UserPromptPart,
@@ -208,7 +197,7 @@ from hagent_app.providers.errors import (
     attach_request_id,
     request_id_of,
 )
-from hagent_app.providers.meter import CallSpec, Meter, MeteredCall, current_purpose
+from hagent_app.providers.meter import CallSpec, Meter, MeteredCall
 from hagent_app.providers.prices import PriceTable, TokenUsage
 
 if TYPE_CHECKING:
@@ -459,58 +448,6 @@ def upstream_of(response: ModelResponse) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-@dataclass(frozen=True, slots=True)
-class RequestShape:
-    """One chat request as the meter sees it (TASK-164). ``instructions``
-    are the instructions of a compaction call (``compact_messages``), else
-    ``None``. ``purpose`` is the meter purpose of the call
-    (``current_purpose``)."""
-
-    model: MeteredModel
-    messages: Sequence[ModelMessage]
-    settings: ModelSettings | None
-    params: ModelRequestParameters
-    instructions: str | None
-    purpose: str | None
-
-    @property
-    def agent_id(self) -> str | None:
-        """The agent that the request belongs to (the payer of the model)."""
-        return self.model.agent_id
-
-    def prompt(self) -> ModelRequest | None:
-        """The newest request of the messages with a user prompt or a
-        system prompt, with those parts only, or ``None``. For the first
-        request of a turn it is the turn prompt."""
-        return _newest_prompt(self.messages)
-
-    def pusd(
-        self,
-        messages: Sequence[ModelMessage],
-        model: MeteredModel | None = None,
-        max_input_tokens: int | None = None,
-    ) -> int:
-        """The reservation in pico-USD of this request with ``messages`` in
-        place of its own messages, on ``model`` (else its own model), with
-        the same settings, tools and instructions. ``max_input_tokens``
-        caps the input estimate. Raise ``PriceUnknownError`` as
-        ``Meter.estimate`` does."""
-        model = self.model if model is None else model
-        spec, usage = model.reservation(
-            messages, self.settings, self.params, self.instructions
-        )
-        if max_input_tokens is not None and usage.input_tokens > max_input_tokens:
-            usage = replace(usage, input_tokens=max_input_tokens)
-        return model.meter.estimate(spec, usage)[0]
-
-
-# The recorder of the request shapes of the current code agent turn
-# (TASK-164), or ``None``. The conversation runner sets it for each turn.
-current_shapes: ContextVar[Callable[[RequestShape], None] | None] = ContextVar(
-    "current_shapes", default=None
-)
-
-
 class MeteredModel(WrapperModel):
     """A chat model that reserves and records the cost of each request."""
 
@@ -656,8 +593,7 @@ class MeteredModel(WrapperModel):
         instructions: str | None = None,
     ) -> tuple[CallSpec, TokenUsage]:
         """The call spec and the token estimate that the meter reserves for
-        one request. Each request and the budget check of a held agent
-        (``RequestShape``) use it, so both give the same amount."""
+        one request."""
         return (
             self._spec(messages, model_settings),
             self._estimate(messages, model_settings, params, instructions),
@@ -671,21 +607,7 @@ class MeteredModel(WrapperModel):
         params: ModelRequestParameters,
         instructions: str | None = None,
     ) -> AsyncIterator[MeteredCall]:
-        """``Meter.call`` for one request. The recorder of
-        ``current_shapes`` gets the shape of the request first, so a refused
-        request gives it too."""
-        record = current_shapes.get()
-        if record is not None:
-            record(
-                RequestShape(
-                    self,
-                    list(messages),
-                    model_settings,
-                    params,
-                    instructions,
-                    current_purpose.get(),
-                )
-            )
+        """``Meter.call`` for one request."""
         spec, estimate = self.reservation(
             messages, model_settings, params, instructions
         )
@@ -896,22 +818,6 @@ def _sent_instructions(
         if isinstance(message, ModelRequest) and message.instructions is not None:
             return [message.instructions]
     return []
-
-
-def _newest_prompt(messages: Sequence[ModelMessage]) -> ModelRequest | None:
-    """The newest request with a user prompt, with its user prompt and
-    system prompt parts only, or ``None``."""
-    for message in reversed(messages):
-        if isinstance(message, ModelRequest) and any(
-            isinstance(p, UserPromptPart) for p in message.parts
-        ):
-            parts = [
-                p
-                for p in message.parts
-                if isinstance(p, UserPromptPart | SystemPromptPart)
-            ]
-            return replace(message, parts=parts)
-    return None
 
 
 def _part_text(part: Any) -> str:

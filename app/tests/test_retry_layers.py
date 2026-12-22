@@ -6,9 +6,6 @@ gives the capability ``RetryOnModelErrors`` instead. If a site kept the
 fails would go to the provider 3 x 3 = 9 times. Each test below gives a
 model that fails 5 times and a policy of 3 attempts. The provider must get
 exactly 3 requests.
-
-The code turn has the same check in ``test_code_conversation.py``
-(``test_a_code_turn_retries_in_one_layer``).
 """
 
 from __future__ import annotations
@@ -21,12 +18,9 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.models import Agent
-from hagent_app.code.capabilities import CapabilityParts, helper_agent
-from hagent_app.code.fixed import Capabilities
 from hagent_app.common.errors import ModelCallError
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.tools.model_access import ModelAccess
-from helpers.code import PLAIN_CAPABILITIES
 from helpers.tools import Harness, harness
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
@@ -59,9 +53,7 @@ class Flaky:
             RetryPolicy(attempts=ATTEMPTS, base_delay=0),
         )
 
-    def model_for(
-        self, _ref: Any, _agent_id: str, /, *, cache_lifetime: str | None = None
-    ) -> Model:
+    def model_for(self, _ref: Any, _agent_id: str, /) -> Model:
         return self.model()
 
 
@@ -78,28 +70,17 @@ async def _ask(h: Harness, agent: Agent, flaky: Flaky) -> None:
     with pytest.raises(ModelCallError):
         await access.ask(
             agent,
-            agent.definition.models.summary_model,
+            agent.definition.models.chat,
             question="warm?",
             instructions=None,
             max_output_tokens=100,
         )
 
 
-async def _helper(h: Harness, agent: Agent, flaky: Flaky) -> None:
-    parts = CapabilityParts(
-        flags=Capabilities(**PLAIN_CAPABILITIES),
-        effort=None,
-        side_model=lambda _purpose: flaky.model(),
-    )
-    with pytest.raises(ModelHTTPError):
-        await helper_agent(parts).run("task")
-
-
 type Site = Callable[[Harness, Agent, Flaky], Awaitable[None]]
 
 SITES: dict[str, tuple[Site, Callable[[], ModelResponse]]] = {
     "self.ask_model": (_ask, _text),
-    "helper agent": (_helper, _text),
 }
 
 

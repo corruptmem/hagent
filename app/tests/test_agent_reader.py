@@ -38,13 +38,11 @@ def test_reader_exposes_only_read_methods() -> None:
     public = {
         name for name, _ in inspect.getmembers(AgentReader) if not name.startswith("_")
     }
-    # check_draft validates a draft for a test invocation. It writes nothing.
     # versions, version and diff serve the manage tools (task-31).
     # ancestors and sub_agents read the agent tree (task-51.5).
     assert public == {
         "ancestors",
         "sub_agents",
-        "check_draft",
         "diff",
         "get",
         "get_version",

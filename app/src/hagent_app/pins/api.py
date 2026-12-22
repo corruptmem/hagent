@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app import json_text
-from hagent_app.chat import model_choice
 from hagent_app.chat.api import MAX_TEXT, REDACTED
+from hagent_app.chat.model_choice import refuse_model_choice
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
 
@@ -88,6 +88,7 @@ class PinsApi:
         body = await read_json(request)
         if not isinstance(body, dict):
             raise ApiError(400, "invalid_body", "the body must be an object")
+        refuse_model_choice(body)
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             raise ApiError(400, "invalid_body", "text must be non-empty text")
@@ -104,7 +105,6 @@ class PinsApi:
             text,
             unpin=unpin,
             user=self._user(request),
-            choice=model_choice.parse(body),
         )
         return self._json(sent, status=202)
 

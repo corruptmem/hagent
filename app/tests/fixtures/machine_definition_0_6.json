@@ -1,0 +1,159 @@
+{
+    "name": "machine",
+    "kind": "machine",
+    "mode": "live",
+    "instructions": "Keep.",
+    "operator_instructions": null,
+    "models": {
+        "chat": {
+            "provider": "openai",
+            "model": "gpt-5-mini",
+            "reasoning_effort": null
+        },
+        "summary": null,
+        "refusal_fallback": null,
+        "jobs": {
+            "chat_compaction": null,
+            "advisor": null,
+            "trajectory_judge": null,
+            "smart_search": null,
+            "file_understanding": null,
+            "goal_verify": null
+        }
+    },
+    "guardrails": {
+        "max_chain_depth": 10,
+        "max_model_calls": null,
+        "max_pipeline_changes_per_day": 50,
+        "sub_agent_depth": 0,
+        "rollback": {
+            "enabled": true,
+            "window_seconds": 86400,
+            "min_invocations": 30,
+            "max_failure_rate_increase": 0.2,
+            "max_fallback_rate_increase": 0.3,
+            "max_cost_ratio": 2.0,
+            "min_cost_increase_usd": 0.001,
+            "max_new_cost_usd": 0.01
+        },
+        "max_outputs": 100,
+        "max_output_changes": 120,
+        "output_keys": [],
+        "output_platforms": []
+    },
+    "inputs": {
+        "entities": [],
+        "devices": []
+    },
+    "result": {
+        "type": "text",
+        "schema": null
+    },
+    "tools": {
+        "self": false,
+        "knowledge": true,
+        "memory": true,
+        "ha": {
+            "read": {
+                "all": false,
+                "entities": [],
+                "devices": [],
+                "areas": [],
+                "floors": [],
+                "labels": [],
+                "domains": []
+            },
+            "control": {
+                "all": false,
+                "entities": [
+                    "light.a"
+                ],
+                "devices": [],
+                "areas": [],
+                "floors": [],
+                "labels": [],
+                "domains": []
+            },
+            "services": {
+                "any": true,
+                "allow": []
+            },
+            "admin": false
+        },
+        "manage": false,
+        "workspace": false,
+        "sandbox": false,
+        "skill": false,
+        "peer": false,
+        "radio": false
+    },
+    "knowledge": [],
+    "retrieval": {
+        "mode": "off",
+        "result_count": 5,
+        "token_limit": 1000
+    },
+    "assist": {
+        "enabled": false
+    },
+    "budget": {
+        "daily_usd": null
+    },
+    "concurrency": {
+        "mode": "queued",
+        "queue_size": 10,
+        "coalesce": true,
+        "coalesce_sources": [
+            "event",
+            "schedule"
+        ],
+        "coalesce_max_changes": 100
+    },
+    "on_failure": {
+        "mode": "last_result",
+        "value": null
+    },
+    "summary": {
+        "instructions": null
+    },
+    "history": {
+        "reasoning_turn_max_chars": 20000,
+        "reasoning_epoch_max_chars": 100000
+    },
+    "workspace": {
+        "quota_mb": null,
+        "eviction": "lru"
+    },
+    "sandbox": {
+        "cpu_seconds": null,
+        "wall_seconds": null,
+        "memory_mb": null,
+        "processes": null,
+        "run_memory_mb": null,
+        "output_kb": null,
+        "runs_per_turn": null
+    },
+    "turns": {
+        "commit_reminder_hours": null,
+        "goal_stall_turns": 6
+    },
+    "skills": [],
+    "library_skills": null,
+    "peers": {
+        "send_to": [],
+        "accept_from": [],
+        "max_depth": 3,
+        "max_per_hour": 12
+    },
+    "machine": {
+        "egress": [
+            "example.org:443"
+        ],
+        "notify_critical": false,
+        "limits": {
+            "memory_mib": null,
+            "cpus": null,
+            "disk_gib": null
+        }
+    }
+}

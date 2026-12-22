@@ -334,33 +334,6 @@ class PriceTable:
         ) / MILLION
         return replace(priced, usd=priced.usd + delta, rates=rates)
 
-    def tier_start(self, price_provider: str, model: str) -> int | None:
-        """The input tokens from which a higher price tier of ``model``
-        applies (a long-context price), or ``None``: one price for each
-        input size, or no price. The layers are those of ``cost``."""
-        override = self._overrides.get(f"{price_provider}:{model}")
-        if override is None and price_provider == "openrouter":
-            override = self._openrouter.get(model)
-        if override is not None:
-            starts = [t.min_input_tokens for t in override.tiers[1:]]
-            return min(starts) if starts else None
-        for provider_id, model_ref in _genai_candidates(price_provider, model):
-            try:
-                result = calc_price(
-                    Usage(input_tokens=0), model_ref=model_ref, provider_id=provider_id
-                )
-            except LookupError:
-                continue
-            value = getattr(result.model_price, "input_mtok", None)
-            if isinstance(value, TieredPrices) and value.tiers:
-                return min(int(t.start) for t in value.tiers)
-            return None
-        twin = self._twin_price(price_provider, model)
-        if twin is not None:
-            starts = [t.min_input_tokens for t in twin.tiers[1:]]
-            return min(starts) if starts else None
-        return None
-
     def _layer_cost(
         self, price_provider: str, model: str, usage: TokenUsage
     ) -> PricedCost:
