@@ -244,7 +244,7 @@ async def test_a_refused_message_never_reaches_the_receiver(
     elif case == "receiver_off":
         await h.agents.set_enabled(receiver.id, False)
     elif case == "receiver_deleted":
-        await h.agents.delete(receiver.id, "keep")
+        await h.agents.delete(receiver.id)
         to = receiver.id
     elif case == "unknown_name":
         to = "Nobody"
@@ -278,7 +278,7 @@ async def test_the_store_checks_the_peer_lists(h: Harness) -> None:
             assert detail["loc"] == ["peers", key, 0]
     # A deleted agent passes, so that a restore of an old version works.
     agent = await _set(h, agent, send_to=[other.id])
-    await h.agents.delete(other.id, "keep")
+    await h.agents.delete(other.id)
     assert (await _set(h, agent, accept_from=[other.id])).definition.peers
     # Not an agent ID at all.
     with pytest.raises(ValueError, match="agent ID"):

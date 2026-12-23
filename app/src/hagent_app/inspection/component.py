@@ -171,10 +171,6 @@ class InspectComponent:
             "registry_stale": stale,
             "ha": ha,
             "tools": tools,
-            "knowledge": [
-                {"store_id": k.store_id, "access": k.access}
-                for k in definition.knowledge
-            ],
         }
 
     # ------------------------------------------------------------ events

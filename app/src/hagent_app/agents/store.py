@@ -1,4 +1,4 @@
-"""SQL access for agents, definition versions and private store records.
+"""SQL access for agents and definition versions.
 
 Each function takes an open connection and runs on the database worker
 thread (``Database.run``). Functions that write use one transaction, so a
@@ -8,7 +8,6 @@ failure leaves no partial change.
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import uuid
 from collections.abc import Callable, Mapping
@@ -22,7 +21,7 @@ from hagent_app.agents.bounds import (
     MAX_TREE_SUB_AGENTS,
     ancestor_errors,
 )
-from hagent_app.agents.definition import AgentDefinition, KnowledgeAttachment
+from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import (
     Agent,
     AgentNotFoundError,
@@ -32,10 +31,6 @@ from hagent_app.agents.models import (
     FieldChange,
     NameConflictError,
     ResetKeep,
-    StoreChoice,
-    StoreChoiceRequiredError,
-    StoreInUseError,
-    StoreRef,
     SubAgentLimitError,
     VersionConflictError,
     VersionNotFoundError,
@@ -47,10 +42,9 @@ from hagent_app.storage import transaction
 _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
        a.parent_agent_id,
-       v.definition, s.id AS store_id, s.name AS store_name
+       v.definition
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
-LEFT JOIN knowledge_stores s ON s.owner_agent_id = a.id AND s.private = 1
 """
 
 
@@ -101,18 +95,12 @@ def parse_definition(text: str | bytes) -> AgentDefinition:
 
 def _agent(row: sqlite3.Row) -> Agent:
     definition = AgentDefinition.from_json(row["definition"])
-    store = (
-        StoreRef(row["store_id"], row["store_name"])
-        if row["store_id"] is not None
-        else None
-    )
     return Agent(
         id=row["id"],
         name=row["name"],
         enabled=bool(row["enabled"]),
         version=row["current_version"],
         definition=definition,
-        private_store=store,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         parent_agent_id=row["parent_agent_id"],
@@ -279,134 +267,17 @@ def _check_bounds(
     conn: sqlite3.Connection,
     parent_id: str,
     definition: AgentDefinition,
-    own_store_id: str | None,
 ) -> None:
     """Raise ``DefinitionInvalidError`` if the core passes an ancestor's."""
     parent = get_agent(conn, parent_id)
     chain = [parent, *ancestors(conn, parent_id)]
-    errors = ancestor_errors(chain, definition, own_store_id)
+    errors = ancestor_errors(chain, definition)
     if errors:
         msg = "the sub-agent core passes the core of its parent"
         raise DefinitionInvalidError(msg, errors)
 
 
 # ---------------------------------------------------------------- writes
-
-
-def _slug(name: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
-    return slug[:40] or "agent"
-
-
-def _store_name(conn: sqlite3.Connection, agent_name: str, kind: str) -> str:
-    """A free store name in the agent type ``kind``."""
-    base = f"{_slug(agent_name)}_private"
-    name, n = base, 1
-    while conn.execute(
-        "SELECT 1 FROM knowledge_stores WHERE agent_kind = ? "
-        "AND name = ? COLLATE NOCASE",
-        (kind, name),
-    ).fetchone():
-        n += 1
-        name = f"{base}_{n}"
-    return name
-
-
-def _marked(row: sqlite3.Row) -> bool:
-    """Whether a store row is marked as deleted (TASK-221). The tests of
-    earlier migrations create agents on a table with no ``deleted_at``."""
-    # sqlite3.Row: "in" tests the values, keys() the column names.
-    return "deleted_at" in row.keys() and row["deleted_at"] is not None  # noqa: SIM118
-
-
-def store_fits(store_kind: str | None, agent_kind: str) -> bool:
-    """Whether an agent of the type ``agent_kind`` can use a store of the
-    type ``store_kind`` (TASK-231.6).
-
-    This is the only rule for it. ``_check_stores`` applies it at each
-    definition write, and ``knowledge/type_stores.py`` at each call of an
-    agent. A store with no type fits no agent.
-    """
-    return store_kind is not None and store_kind == agent_kind
-
-
-def _check_stores(
-    conn: sqlite3.Connection,
-    definition: AgentDefinition,
-    private_store_id: str | None,
-) -> None:
-    """Check the knowledge attachments against the store table.
-
-    ``private_store_id`` is ``None`` for an agent with no private store:
-    the private-store rules then do not apply.
-    """
-    errors: list[dict[str, Any]] = []
-    if definition.knowledge and not has(definition, Feature.KNOWLEDGE_STORES):
-        errors.append(
-            {
-                "loc": ["knowledge"],
-                "msg": f"a {definition.kind} agent has no knowledge stores",
-                "type": "stores_not_supported",
-            }
-        )
-        msg = "the agent definition is not valid"
-        raise DefinitionInvalidError(msg, errors)
-    for i, attachment in enumerate(definition.knowledge):
-        row = conn.execute(
-            "SELECT * FROM knowledge_stores WHERE id = ?", (attachment.store_id,)
-        ).fetchone()
-        if row is None or _marked(row):
-            errors.append(
-                {
-                    "loc": ["knowledge", i, "store_id"],
-                    "msg": f"no knowledge store with ID {attachment.store_id!r}",
-                    "type": "store_not_found",
-                }
-            )
-        elif not store_fits(row["agent_kind"], definition.kind):
-            errors.append(
-                {
-                    "loc": ["knowledge", i, "store_id"],
-                    "msg": (
-                        f"the store {row['name']!r} is not a store of "
-                        f"{definition.kind} agents"
-                    ),
-                    "type": "store_type",
-                }
-            )
-        elif row["builtin"] and attachment.access != "read":
-            errors.append(
-                {
-                    "loc": ["knowledge", i, "access"],
-                    "msg": "a built-in store takes read access only",
-                    "type": "builtin_store_access",
-                }
-            )
-        elif (
-            private_store_id is not None
-            and attachment.store_id == private_store_id
-            and (attachment.access != "read_write")
-        ):
-            errors.append(
-                {
-                    "loc": ["knowledge", i, "access"],
-                    "msg": "the private store needs read_write access",
-                    "type": "private_store_access",
-                }
-            )
-    if private_store_id is not None and not any(
-        a.store_id == private_store_id for a in definition.knowledge
-    ):
-        errors.append(
-            {
-                "loc": ["knowledge"],
-                "msg": f"the private store {private_store_id!r} must stay attached",
-                "type": "private_store_missing",
-            }
-        )
-    if errors:
-        msg = "the agent definition is not valid"
-        raise DefinitionInvalidError(msg, errors)
 
 
 def _check_peers(
@@ -465,39 +336,6 @@ def _check_kind(current: Agent, definition: AgentDefinition) -> None:
         )
 
 
-def _with_private_store(
-    definition: AgentDefinition, store_id: str, replace: str | None = None
-) -> AgentDefinition:
-    """Attach the private store, or move the attachment from ``replace``."""
-    attachments = list(definition.knowledge)
-    for i, attachment in enumerate(attachments):
-        if attachment.store_id in {store_id, replace}:
-            attachments[i] = attachment.model_copy(update={"store_id": store_id})
-            break
-    else:
-        attachments.insert(
-            0,
-            KnowledgeAttachment(
-                store_id=store_id, access="read_write", inject_main=True
-            ),
-        )
-    # Validate again, so that the cross-field rules see the new list.
-    data = definition.to_data()
-    data["knowledge"] = [a.model_dump(mode="json") for a in attachments]
-    return AgentDefinition.model_validate(data, strict=False, by_alias=True)
-
-
-def _without_store(definition: AgentDefinition, store_id: str) -> AgentDefinition:
-    """The definition without its attachment of ``store_id``."""
-    data = definition.to_data()
-    data["knowledge"] = [
-        a.model_dump(mode="json")
-        for a in definition.knowledge
-        if a.store_id != store_id
-    ]
-    return AgentDefinition.model_validate(data, strict=False, by_alias=True)
-
-
 def _insert_version(  # noqa: PLR0913, PLR0917 - one argument per column
     conn: sqlite3.Connection,
     agent_id: str,
@@ -553,26 +391,20 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     *,
     change: Change = "create",
     source: tuple[str, int] | None = None,
-    replace_store: str | None = None,
     parent_agent_id: str | None = None,
     also: Callable[[sqlite3.Connection, str], None] | None = None,
 ) -> Agent:
-    """Create an agent, its private store and version 1.
+    """Create an agent and version 1.
 
     ``also`` writes the rows of a caller in the same transaction, with the
     ID of the new agent: the template of a machine agent (TASK-210.30). Its
     error rolls the create back.
-
-    ``replace_store`` (the private store of a copied agent) goes from its
-    attachments when the new agent has no private store, so that the copy
-    does not attach the private store of the source.
 
     ``parent_agent_id`` makes a sub-agent of that live agent (task-51.5).
     The core must stay inside the core of each ancestor
     (``agents/bounds.py``), else ``DefinitionInvalidError``.
     """
     agent_id, now = _new_id(), _now()
-    store_id: str | None = _new_id() if has(definition, Feature.PRIVATE_STORE) else None
     _check_result_schema(definition)
     if parent_agent_id is not None and not has(definition, Feature.SUB_AGENT):
         msg = f"a {definition.kind} agent cannot be a sub-agent"
@@ -591,27 +423,9 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
             )
         except sqlite3.IntegrityError as err:
             raise _name_conflict(definition.name) from err
-        if store_id is not None:
-            conn.execute(
-                "INSERT INTO knowledge_stores (id, name, description, "
-                "owner_agent_id, private, created_at, agent_kind) "
-                "VALUES (?, ?, ?, ?, 1, ?, ?)",
-                (
-                    store_id,
-                    _store_name(conn, definition.name, definition.kind),
-                    f"Private notes of the agent {definition.name}.",
-                    agent_id,
-                    now,
-                    definition.kind,
-                ),
-            )
-            definition = _with_private_store(definition, store_id, replace_store)
-        elif replace_store is not None:
-            definition = _without_store(definition, replace_store)
-        _check_stores(conn, definition, store_id)
         _check_peers(conn, agent_id, definition)
         if parent_agent_id is not None:
-            _check_bounds(conn, parent_agent_id, definition, store_id)
+            _check_bounds(conn, parent_agent_id, definition)
         _insert_version(conn, agent_id, 1, definition, change, now, source)
         if also is not None:
             also(conn, agent_id)
@@ -663,11 +477,6 @@ def save_version(  # noqa: PLR0913
     # reset and the approval of a harness request.
     _check_kind(current, definition)
     _check_result_schema(definition)
-    _check_stores(
-        conn,
-        definition,
-        current.private_store.id if current.private_store else None,
-    )
     _check_peers(conn, agent_id, definition)
     if current.parent_agent_id is not None:
         # Every write path of a sub-agent core passes here: the API, the
@@ -676,7 +485,6 @@ def save_version(  # noqa: PLR0913
             conn,
             current.parent_agent_id,
             definition,
-            current.private_store.id if current.private_store else None,
         )
     if definition.to_json() == current.definition.to_json():
         return False
@@ -710,8 +518,8 @@ def restore_version(
 ) -> tuple[Agent, bool]:
     """Add a new version with the content of an earlier version.
 
-    The stored definition is validated again, because the rules or the
-    store table can have changed since the version was written.
+    The stored definition is validated again, because the rules can
+    have changed since the version was written.
     """
     old = conn.execute(
         "SELECT definition FROM agent_versions WHERE agent_id = ? AND version = ?",
@@ -740,9 +548,8 @@ def reset_target(
 ) -> tuple[Agent, AgentDefinition]:
     """The live agent and the definition that "Reset to default" saves.
 
-    The target is ``defaults`` (the new-agent defaults) with the name and
-    the knowledge attachments of the agent when ``keep`` says so. The
-    private store always stays attached.
+    The target is ``defaults`` (the new-agent defaults) with the name
+    of the agent when ``keep`` says so.
     """
     agent = get_agent(conn, agent_id)
     data = json.loads(json.dumps(defaults))
@@ -750,18 +557,11 @@ def reset_target(
     data["kind"] = agent.definition.kind
     if keep.name:
         data["name"] = agent.name
-    data["knowledge"] = (
-        [a.model_dump(mode="json") for a in agent.definition.knowledge]
-        if keep.knowledge
-        else []
-    )
     try:
         target = AgentDefinition.model_validate(data, strict=False, by_alias=True)
     except ValidationError as err:
         msg = "the agent definition is not valid"
         raise DefinitionInvalidError(msg, validation_details(err)) from err
-    if agent.private_store is not None:
-        target = _with_private_store(target, agent.private_store.id)
     return agent, target
 
 
@@ -795,7 +595,7 @@ def copy_agent(
 ) -> Agent:
     """Create a new agent from the current definition of another agent.
 
-    Shared attachments stay. The copy has no ``machine.repos`` (TASK-241.7):
+    The copy has no ``machine.repos`` (TASK-241.7):
     one remote holds the repositories of one agent, and two agents that push
     to one remote refuse each other. With
     ``base_version``, the source must be at that version: the copy then
@@ -820,7 +620,6 @@ def copy_agent(
         definition,
         change="copy",
         source=(source.id, source.version),
-        replace_store=source.private_store.id if source.private_store else None,
         parent_agent_id=source.parent_agent_id,
     )
 
@@ -851,39 +650,18 @@ def set_enabled(
     return get_agent(conn, agent_id)
 
 
-def mark_store_deleted(conn: sqlite3.Connection, store_id: str, now: str) -> None:
-    """Mark a knowledge store as deleted (TASK-221). The caller holds the
-    write transaction.
-
-    No reader of the app sees a marked store. The background prune
-    (``knowledge/prune.py``) removes its rows in batches. The new name
-    ``deleted:<id>`` frees the old name. A store name cannot hold ``:``, so
-    no other store has the new name. The store loses its private owner, so
-    that the private-owner index and its check stay correct."""
-    conn.execute(
-        "UPDATE knowledge_stores SET deleted_at = ?, name = 'deleted:' || id, "
-        "private = 0, owner_agent_id = NULL, updated_at = ? WHERE id = ?",
-        (now, now, store_id),
-    )
-
-
 def delete_agent(
     conn: sqlite3.Connection,
     agent_id: str,
-    private_store: StoreChoice | None,
     *,
     base_version: int | None = None,
 ) -> list[str]:
-    """Delete an agent. Keep or delete its private store, as the user chose.
+    """Delete an agent.
 
     The agent row and its versions stay for history, marked as deleted.
-    The live sub-agents below the agent go too (task-51.5), and their
-    private stores get the same choice. Return the IDs of every deleted
-    agent, the agent first.
+    The live sub-agents below the agent go too (task-51.5). Return the IDs of
+    every deleted agent, the agent first.
     """
-    if private_store not in {"keep", "delete"}:
-        msg = "say whether to keep or delete the private store: keep or delete"
-        raise StoreChoiceRequiredError(msg, {"choices": ["keep", "delete"]})
     with transaction(conn):
         agent = get_agent(conn, agent_id)
         _check_base(agent, base_version)
@@ -892,38 +670,12 @@ def delete_agent(
             for a in (find_agent(conn, d) for d in descendant_ids(conn, agent_id))
             if a is not None
         ]
-        doomed_ids = {a.id for a in doomed}
         for one in doomed:
-            _delete_one(conn, one, private_store, doomed_ids)
+            _delete_one(conn, one)
     return [a.id for a in doomed]
 
 
-def _delete_one(
-    conn: sqlite3.Connection,
-    agent: Agent,
-    private_store: StoreChoice,
-    doomed_ids: set[str],
-) -> None:
-    store = agent.private_store
-    if store is not None and private_store == "delete":
-        users = [
-            a.id
-            for a in list_agents(conn)
-            if a.id not in doomed_ids
-            and any(k.store_id == store.id for k in a.definition.knowledge)
-        ]
-        if users:
-            msg = "other agents attach the private store"
-            raise StoreInUseError(msg, {"agent_ids": users})
-        # The mark hides the store at once. The background prune removes its
-        # rows in batches (TASK-221, knowledge/prune.py).
-        mark_store_deleted(conn, store.id, _now())
-    elif store is not None:
-        conn.execute(
-            "UPDATE knowledge_stores SET private = 0, owner_agent_id = NULL "
-            "WHERE id = ?",
-            (store.id,),
-        )
+def _delete_one(conn: sqlite3.Connection, agent: Agent) -> None:
     now = _now()
     conn.execute(
         "UPDATE agents SET enabled = 0, deleted_at = ?, updated_at = ? WHERE id = ?",

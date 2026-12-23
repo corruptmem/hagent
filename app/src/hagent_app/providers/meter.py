@@ -88,10 +88,7 @@ counts as spent (``spent_budgets``). A hold counts for
 one large refused call does not stop an agent for the rest of the day. An
 app start deletes all holds.
 
-Two refusals store no hold: a refused call of no agent, and a refused call of
-the embedding queue (``hold=False``, TASK-235). The queue tries again each
-minute, so its hold would never end. Its estimate also says nothing about
-the next call of an agent.
+A refused call of no agent stores no hold.
 """
 
 from __future__ import annotations
@@ -639,12 +636,10 @@ class Meter:
         amount_pusd: int,
         priced: bool,
         needed_pusd: int | None = None,
-        *,
-        hold: bool = True,
     ) -> Reservation:
         """Reserve ``amount_pusd``. Raise ``BudgetExceededError``. The hold of a
         refusal has ``needed_pusd``, when the caller can make a cheaper call,
-        else the amount. With ``hold`` false, a refusal stores no hold.
+        else the amount.
 
         In an operator turn of ``spec.agent_id`` (``current_operator``),
         only the installation budget applies (TASK-142).
@@ -672,12 +667,8 @@ class Meter:
 
         found = await self._db.run(run)
         if isinstance(found, BudgetExceededError):
-            if not hold or spec.agent_id is None or found.payer is None:
-                # A refused call of no agent stores no refusal: one large
-                # upload must not stop the turns of the agents of the type
-                # while its budget still has money for them (TASK-231.6).
-                # The same applies to the text of an agent in the embedding
-                # queue (TASK-235).
+            if spec.agent_id is None or found.payer is None:
+                # A refused call of no agent stores no refusal.
                 raise found
             # After the transaction: a row inside it would roll back with
             # the refusal (TASK-131).
@@ -816,10 +807,9 @@ class Meter:
         estimate: TokenUsage,
         *,
         needed_pusd: int | None = None,
-        hold: bool = True,
     ) -> AsyncIterator[MeteredCall]:
         """Reserve, run the block, then record the call. See the module docstring
-        and ``reserve`` (``needed_pusd``, ``hold``).
+        and ``reserve`` (``needed_pusd``).
 
         Inside the handler stage, the guardrails of the core check the call
         first (``guardrails/runtime.py``). A refused call raises
@@ -834,7 +824,7 @@ class Meter:
             prices=self.prices,
         )
         amount, priced = self.estimate(spec, estimate)
-        reservation = await self.reserve(spec, amount, priced, needed_pusd, hold=hold)
+        reservation = await self.reserve(spec, amount, priced, needed_pusd)
         call = MeteredCall(
             spec,
             reservation,

@@ -43,10 +43,6 @@ def _model(model_id: str, **extra: Any) -> dict[str, Any]:
 
 def _reply_lists(env: ProvidersEnv, *models: dict[str, Any]) -> None:
     env.fake.reply(route("openrouter", "/models"), Reply(json_body=_chat_list(*models)))
-    env.fake.reply(
-        route("openrouter", "/embeddings/models"),
-        Reply(json_body={"data": [{"id": "vendor/embed", "pricing": PRICED}]}),
-    )
 
 
 # ------------------------------------------------------------------ rules
@@ -227,10 +223,9 @@ async def test_refresh_stores_facts_and_keeps_first_seen(
         assert a.first_seen == now.isoformat()
         assert a.context_window == 256_000
         assert catalogue.get("openrouter", "newvendor/b") is None
-    # One fetch of each list per refresh: no second fetch of the chat list.
+    # One fetch per refresh: the prices and the catalogue share it.
     assert [s.url.rsplit("/api/v1", 1)[1] for s in env.fake.seen] == [
         "/models",
-        "/embeddings/models",
     ] * 2
 
 

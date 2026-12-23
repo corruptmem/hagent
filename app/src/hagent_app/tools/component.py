@@ -17,8 +17,6 @@ from hagent_app.tools.executor import ToolExecutor, tools_with
 from hagent_app.tools.monitor import ScopeMonitor
 from hagent_app.tools.registry import HARegistry, RegistryHandle
 from hagent_app.tools.stores import (
-    EntitySearch,
-    KnowledgeStores,
     ModelCaller,
     OutputAccess,
     PeerAccess,
@@ -38,8 +36,7 @@ class ToolsComponent:
     """Owns the tool executor. Other components plug in their stores here
     before the app starts.
 
-    Task-11 sets ``knowledge`` and ``entities``, the ranked entity search
-    of ``ha.find_entities``. Task-15 sets ``calls``, which sees each agent
+    Task-15 sets ``calls``, which sees each agent
     service call (own-write detection). Task-51.3 sets ``models``, the
     model calls of the ``llm`` tools. Task-55 sets ``peers``. TASK-158 sets
     ``pins``. Task-64 sets ``outputs``.
@@ -49,8 +46,6 @@ class ToolsComponent:
 
     def __init__(self, events: ChangeEvents | None = None) -> None:
         self._events = events
-        self.knowledge: KnowledgeStores | None = None
-        self.entities: EntitySearch | None = None
         self.calls: ServiceCallObserver | None = None
         # The model calls of the llm tools (task-51.3).
         self.models: ModelCaller | None = None
@@ -98,8 +93,6 @@ class ToolsComponent:
             ha=ctx.ha,
             states=ctx.states,
             registry=self.registry,
-            knowledge=self.knowledge,
-            entities=self.entities,
             calls=self.calls,
             models=self.models,
             peers=self.peers,

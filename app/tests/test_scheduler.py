@@ -922,7 +922,7 @@ async def test_deleting_an_agent_removes_its_jobs_and_subscriptions(
             agent, "schedule", {"type": "timer", "delay_seconds": 600}
         )
         await env.create(agent, "subscription", {"entity_ids": ["light.hall"]})
-        await env.agents.delete(agent.id, "delete")
+        await env.agents.delete(agent.id)
         await wait_until(lambda: env.job(f"item:{timer}") is None)
         items = await env.ctx.db.run(
             lambda c: sched_store.list_items(c, agent_id=agent.id)

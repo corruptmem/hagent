@@ -13,7 +13,6 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from hagent_app.knowledge.embedder import parse_provider
 from hagent_app.providers.anthropic_model import AnthropicChatModel
 from hagent_app.providers.breakpoints import collapse_unverified
 from hagent_app.providers.cache import CacheTable
@@ -164,12 +163,6 @@ def test_without_a_key_no_model_is_built() -> None:
 def test_the_anthropic_request_id_header_is_read() -> None:
     assert request_id_of({"request-id": "req_011"}) == "req_011"
     assert request_id_of({"x-request-id": "a", "request-id": "b"}) == "a"
-
-
-def test_anthropic_has_no_embeddings() -> None:
-    assert parse_provider("openai") == "openai"
-    with pytest.raises(ValueError, match="anthropic"):
-        parse_provider("anthropic")
 
 
 # ------------------------------------------------------------ catalogue

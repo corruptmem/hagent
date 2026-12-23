@@ -25,7 +25,6 @@ from hagent_app.agents.models import (
     DefinitionInvalidError,
     FieldChange,
     ResetKeep,
-    StoreChoice,
 )
 from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
 from hagent_app.http.events import ChangeEvents
@@ -286,7 +285,7 @@ class AgentService:
     async def copy(
         self, agent_id: str, name: str | None = None, base_version: int | None = None
     ) -> Agent:
-        """Copy an agent. A pipeline copy gets its own private store."""
+        """Copy an agent."""
         agent = await self._db.run(
             lambda c: store.copy_agent(c, agent_id, name, base_version=base_version)
         )
@@ -312,23 +311,18 @@ class AgentService:
     async def delete(
         self,
         agent_id: str,
-        private_store: StoreChoice | None,
         base_version: int | None = None,
     ) -> list[str]:
-        """Delete an agent. ``private_store`` must be ``keep`` or ``delete``.
+        """Delete an agent.
 
         The sub-agents below it go too: each gets its own event. Return the
         IDs of every deleted agent, the agent first.
         """
         deleted = await self._db.run(
-            lambda c: store.delete_agent(
-                c, agent_id, private_store, base_version=base_version
-            )
+            lambda c: store.delete_agent(c, agent_id, base_version=base_version)
         )
         for one in deleted:
-            self._events.publish(
-                TOPIC, "deleted", one, {"private_store": private_store}
-            )
+            self._events.publish(TOPIC, "deleted", one)
         return deleted
 
     async def versions(self, agent_id: str) -> list[AgentVersion]:

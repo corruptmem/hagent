@@ -700,7 +700,7 @@ async def test_the_delete_of_an_agent_records_its_freed_port(
     first = await env.machine_agent(name="First")
     await env.call(first.id, "PUT", "/ports/app", {"port": upstream.port, "mode": "ui"})
     origin = await _origin(env, first)
-    await env.h.agents.delete(first.id, "delete")
+    await env.h.agents.delete(first.id)
     (row,) = await env.db("SELECT port FROM machine_origin_freed")
     assert f":{row['port']}" in origin
     second = await env.machine_agent(name="Second")

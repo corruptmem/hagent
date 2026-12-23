@@ -26,8 +26,6 @@ if TYPE_CHECKING:
     from hagent_app.ha import HAClient, State
     from hagent_app.tools.registry import HARegistry
     from hagent_app.tools.stores import (
-        EntitySearch,
-        KnowledgeStores,
         ModelCaller,
         OutputAccess,
         PeerAccess,
@@ -124,8 +122,6 @@ class ToolEnv:
     ha: HAClient
     states: StateView
     registry: HARegistry
-    knowledge: KnowledgeStores | None = None
-    entities: EntitySearch | None = None
     calls: ServiceCallObserver | None = None
     models: ModelCaller | None = None
     peers: PeerAccess | None = None

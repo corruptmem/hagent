@@ -30,7 +30,6 @@ NOW = "2026-12-18T00:00:00+00:00"
 PIPELINE_ID = "a" * 32
 NO_KIND_ID = "b" * 32
 CODE_ID = "c" * 32
-STORE_ID = "d" * 32
 _BASE = {
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
@@ -122,22 +121,9 @@ def test_a_definition_of_a_removed_kind_is_not_valid() -> None:
 
 
 def _seed_app(conn: sqlite3.Connection) -> None:
-    """The agents, a knowledge store of the pipeline type with one note, and
-    a model call of the pipeline agent today."""
+    """The agents and a model call of the pipeline agent today."""
     _seed(conn)
     with conn:
-        conn.execute(
-            "INSERT INTO knowledge_stores (id, name, description, private,"
-            " builtin, created_at, agent_kind) VALUES (?, 'heating', 'd', 0, 0,"
-            " ?, 'pipeline')",
-            (STORE_ID, NOW),
-        )
-        conn.execute(
-            "INSERT INTO knowledge_items (store_id, path, kind, version, content,"
-            " size, created_at, updated_at) VALUES (?, 'a.md', 'file', 1, 'x', 1,"
-            " ?, ?)",
-            (STORE_ID, NOW, NOW),
-        )
         conn.execute(
             "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
             " agent_id, provider, call_type, model, status, input_tokens,"
@@ -195,17 +181,12 @@ async def test_the_app_starts_and_lists_an_agent_of_a_removed_kind(
             body = await resp.json()
         async with session.get(f"{api.url}/agents/{PIPELINE_ID}") as resp:
             assert resp.status == 404
-        # A knowledge store of the pipeline type stays readable.
-        async with session.get(f"{api.url}/knowledge/stores") as resp:
-            assert resp.status == 200, await resp.text()
-            stores = await resp.json()
     assert body["agents"] == []
     assert [a["id"] for a in body["unsupported"]] == [
         CODE_ID,
         PIPELINE_ID,
         NO_KIND_ID,
     ]
-    assert STORE_ID in json.dumps(stores)
 
 
 async def test_the_budget_reads_take_an_agent_of_a_removed_kind(api: Api) -> None:

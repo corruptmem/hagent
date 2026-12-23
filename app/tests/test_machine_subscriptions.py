@@ -228,7 +228,7 @@ async def test_the_panel_lists_peers_that_may_send(
             box, receiver, accept_from=[able.id, mute.id, coder.id, doomed.id]
         )
         gone = doomed.id
-        await box.env.agents.delete(gone, "delete")
+        await box.env.agents.delete(gone)
         db = box.env.ctx.db
         # Two messages from the code agent (peer invocations) and one A2A send
         # of the machine peer that counts for the hourly limit. A read of a

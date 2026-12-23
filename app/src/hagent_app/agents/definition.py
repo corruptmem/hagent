@@ -7,7 +7,6 @@ collection is a tuple, so that a reader cannot change a definition in place.
 
 Validation checks formats and the rules between fields. It does not check
 that HA entities exist, because HA can be down and entities come and go.
-The service layer checks the knowledge-store IDs against the database.
 """
 
 from __future__ import annotations
@@ -47,14 +46,12 @@ _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 _SLUG = re.compile(r"^[a-z0-9_]+$")
 _SERVICE = re.compile(r"^(?P<domain>[a-z0-9_]+)\.(?P<service>[a-z0-9_]+|\*)$")
 _REGISTRY_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
-_STORE_ID = re.compile(r"^[a-f0-9]{32}$")
 _CRON_FIELD = re.compile(r"^[0-9*/,-]+$")
 _SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _AGENT_ID = re.compile(r"^[a-f0-9]{32}$")
 
 TOOL_GROUPS = (
     "self",
-    "knowledge",
     "ha",
     "peer",
     "radio",
@@ -142,7 +139,6 @@ EntityId = Annotated[str, _match(_ENTITY_ID, "entity ID")]
 Slug = Annotated[str, _match(_SLUG, "identifier")]
 RegistryId = Annotated[str, _match(_REGISTRY_ID, "registry ID")]
 ServiceName = Annotated[str, _match(_SERVICE, "service name (domain.service)")]
-StoreId = Annotated[str, _match(_STORE_ID, "knowledge store ID")]
 AgentId = Annotated[str, _match(_AGENT_ID, "agent ID")]
 Cron = Annotated[str, AfterValidator(_cron)]
 ModelName = Annotated[
@@ -536,7 +532,6 @@ class Tools(_Model):
     """
 
     self_: bool = Field(default=False, alias="self")
-    knowledge: bool = True
     ha: HATools = HATools()
     peer: bool = False
     radio: bool = False
@@ -579,14 +574,6 @@ class SkillRef(_Model):
         if isinstance(data, dict) and self.enabled:
             data.pop("enabled", None)
         return data
-
-
-class KnowledgeAttachment(_Model):
-    """One attached knowledge store (design section 13.4)."""
-
-    store_id: StoreId
-    access: Literal["read", "read_write"] = "read"
-    inject_main: bool = False
 
 
 class Assist(_Model):
@@ -923,6 +910,9 @@ class MachineFields(_Model):
 # dropped before the validation (``drop_removed_fields``), so such data
 # still loads, and the next save leaves the field out.
 REMOVED_FIELDS = (
+    # TASK-255.5: the knowledge stores.
+    "knowledge",
+    "tools.knowledge",
     # TASK-255.4: the fields of the code harness.
     "mode",
     "library_skills",
@@ -1000,7 +990,6 @@ class AgentDefinition(_Model):
     inputs: Inputs = Inputs()
     result: ResultType = ResultType()
     tools: Tools = Tools()
-    knowledge: Annotated[tuple[KnowledgeAttachment, ...], Field(max_length=100)] = ()
     assist: Assist = Assist()
     budget: Budget = Budget()
     concurrency: Concurrency = Concurrency()
@@ -1072,10 +1061,6 @@ class AgentDefinition(_Model):
                 "concurrency 'parallel' needs a harness with parallel runs: "
                 f"{_harness(self.kind)} has none"
             )
-            raise ValueError(msg)
-        store_ids = [a.store_id for a in self.knowledge]
-        if len(set(store_ids)) != len(store_ids):
-            msg = "a knowledge store is attached twice"
             raise ValueError(msg)
         if self.guardrails.sub_agent_depth >= 1 and self.budget.daily_usd is None:
             # The spend of sub-agents counts toward this budget (task-51.5):

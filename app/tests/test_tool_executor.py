@@ -43,7 +43,6 @@ class Case:
     args: dict[str, Any]
     code: str
     definition: dict[str, Any] = field(default_factory=dict)
-    # "other_store": attach the private store of another agent, read only.
     # "other_owner": the item belongs to another agent.
     setup: str = ""
 
@@ -274,16 +273,6 @@ WORKSPACE_CASES = [
         "output_file_retired",
         READ_HALL,
     ),
-    Case(
-        "knowledge.read",
-        {"store_id": OTHER_STORE, "path": "data.csv", "output_file": "d.csv"},
-        "store_not_attached",
-    ),
-    Case(
-        "knowledge.list",
-        {"store_id": OTHER_STORE, "output_file": "items.csv"},
-        "store_not_attached",
-    ),
 ]
 
 # Peer messages (task-55): both cores must allow the pair. test_peers.py
@@ -319,6 +308,16 @@ OPERATOR_CASES = [
         {"tool": "ha.get_state", "arguments": {"entity_id": "light.hall"}},
         "tool_off",
     ),
+]
+
+# The knowledge tools (TASK-255.5): no built-in harness has them.
+_NOTE = {"store_id": OTHER_STORE, "path": "MAIN.md"}
+KNOWLEDGE_CASES = [
+    Case("knowledge.list", {"store_id": OTHER_STORE}, "tool_off"),
+    Case("knowledge.read", _NOTE, "tool_off"),
+    Case("knowledge.search", {"query": "boiler"}, "tool_off"),
+    Case("knowledge.write", {**_NOTE, "mode": "create", "content": "x"}, "tool_off"),
+    Case("knowledge.delete", _NOTE, "tool_off"),
 ]
 
 # Forks (task-58): the fork runs as the invocation agent. A refused start
@@ -590,56 +589,6 @@ CASES = [
         "command_not_permitted",
         {"tools__ha": {"level": "admin"}},
     ),
-    # knowledge
-    Case("knowledge.list", {"store_id": OTHER_STORE}, "store_not_attached"),
-    Case(
-        "knowledge.read",
-        {"store_id": OTHER_STORE, "path": "MAIN.md"},
-        "store_not_attached",
-    ),
-    Case(
-        "knowledge.read",
-        {"store_id": "<own>", "path": "notes/../../other/MAIN.md"},
-        "invalid_arguments",
-    ),
-    Case(
-        "knowledge.read",
-        {"store_id": "<own>", "path": "a//b.md"},
-        "invalid_arguments",
-    ),
-    Case(
-        "knowledge.write",
-        {"store_id": "<own>", "path": "..\\x.md", "mode": "create", "content": "x"},
-        "invalid_arguments",
-    ),
-    Case(
-        "knowledge.delete",
-        {"store_id": "<own>", "path": "./MAIN.md"},
-        "invalid_arguments",
-    ),
-    Case(
-        "knowledge.search",
-        {"query": "boiler", "store_ids": [OTHER_STORE]},
-        "store_not_attached",
-    ),
-    Case(
-        "knowledge.write",
-        {"store_id": "<other>", "path": "a.md", "mode": "create", "content": "x"},
-        "read_only",
-        setup="other_store",
-    ),
-    Case(
-        "knowledge.write",
-        {"store_id": OTHER_STORE, "path": "a.md", "mode": "create", "content": "x"},
-        "store_not_attached",
-    ),
-    Case(
-        "knowledge.delete",
-        {"store_id": "<other>", "path": "a.md"},
-        "read_only",
-        setup="other_store",
-    ),
-    Case("knowledge.list", {}, "tool_off", {"tools__knowledge": False}),
     # TASK-254.3: the radio tools have the group as their whole scope.
     *(Case(tool.name, {}, "tool_off") for tool in RADIO_TOOLS),
     # Unknown tool names.
@@ -648,6 +597,7 @@ CASES = [
     *WORKSPACE_CASES,
     *PEER_CASES,
     *OPERATOR_CASES,
+    *KNOWLEDGE_CASES,
 ]
 
 
@@ -670,6 +620,8 @@ CODE_ONLY_TOOLS = {
     "llm.decide",
     "operator.ask",
     "operator.request_call",
+    # TASK-255.5: retired. test_the_retired_tools_answer_that_they_are_gone.
+    *(case.tool for case in KNOWLEDGE_CASES),
     # TASK-158: the pin tools. Their queries filter by the invocation agent;
     # test_pin_tools.py has the scope cases.
     "self.pin",
@@ -715,32 +667,9 @@ async def _peer_agent_for(h: Harness, case: Case) -> Agent:
 
 
 async def _agent_for(h: Harness, case: Case) -> Agent:
-    agent = await _case_agent(h, case)
-    if case.args.get("store_id") == "<own>":
-        # A code agent has no private store (TASK-98): attach a shared store
-        # of its type, read and write.
-        own = await h.store(agent.definition.kind, "own")
-        definition = agent.definition.to_data()
-        definition["knowledge"] = [{"store_id": own, "access": "read_write"}]
-        return await h.agents.update(
-            agent.id, AgentDefinition.from_json(json.dumps(definition))
-        )
-    return agent
-
-
-async def _case_agent(h: Harness, case: Case) -> Agent:
     if case.setup in {"peer_unlisted", "peer_one_way"}:
         return await _peer_agent_for(h, case)
     changes = dict(case.definition)
-    if case.setup == "other_store":
-        # An agent attaches only stores of its own type (TASK-231.6).
-        other = await h.store(changes.get("kind", "code"), "other")
-        own = await h.agent(name="Probe", **changes)
-        definition = own.definition.to_data()
-        definition["knowledge"] = [{"store_id": other, "access": "read"}]
-        return await h.agents.update(
-            own.id, AgentDefinition.from_json(json.dumps(definition))
-        )
     if case.setup == "group":
         # A light group in the kitchen with a member in the lounge.
         h.ha.registry["entity"].append(
@@ -787,23 +716,13 @@ async def _output_setup(h: Harness, case: Case, agent: Agent) -> None:
         await h.outputs.component.create(agent.id, "output", ROOM_OUTPUT)
 
 
-def _resolve_args(agent: Agent, args: dict[str, Any]) -> dict[str, Any]:
-    if args.get("store_id") in {"<own>", "<other>"}:
-        # The one attached store: read and write for "<own>", read only for
-        # "<other>".
-        [attached] = agent.definition.knowledge
-        return {**args, "store_id": attached.store_id}
-    return args
-
-
 @pytest.mark.parametrize("case", CASES, ids=lambda c: f"{c.tool}-{c.code}")
 async def test_out_of_scope_call_never_reaches_ha_or_a_store(
     h: Harness, case: Case
 ) -> None:
     agent = await _agent_for(h, case)
-    args = _resolve_args(agent, case.args)
     h.reset()
-    result = await h.call(agent, case.tool, args)
+    result = await h.call(agent, case.tool, case.args)
     assert not result.ok
     assert result.error_code == case.code, result.error
     assert h.ha.ha_commands() == []
@@ -1293,26 +1212,6 @@ async def test_read_tools_return_last_reported(h: Harness) -> None:
     assert h.ha.ha_commands() == []
 
 
-async def test_knowledge_search_passes_only_attached_stores(h: Harness) -> None:
-    store = await h.store("code", "notes")
-    agent = await h.agent(knowledge=[{"store_id": store, "access": "read_write"}])
-    result = await h.call(agent, "knowledge.search", {"query": "boiler"})
-    assert result.ok, result.error
-    assert h.knowledge.calls == [("search", (store,), "boiler", agent.id)]
-    result = await h.call(
-        agent,
-        "knowledge.write",
-        {
-            "store_id": store,
-            "path": "notes.md",
-            "mode": "create",
-            "content": "x",
-        },
-    )
-    assert result.ok
-    assert h.knowledge.calls[-1] == ("write", store, "notes.md", agent.id)
-
-
 async def _set_peers(
     h: Harness,
     agent: Agent,
@@ -1352,17 +1251,18 @@ def library_kind() -> Iterator[str]:
         yield kind
 
 
-async def test_the_operator_tools_answer_that_they_are_gone(
+async def test_the_retired_tools_answer_that_they_are_gone(
     h: Harness, library_kind: str
 ) -> None:
-    """TASK-158, TASK-159: a kind with the client library gets
-    ``tool_removed`` from the old operator tools."""
+    """TASK-158, TASK-159, TASK-255.5: a kind with the client library gets
+    ``tool_removed`` from the old operator and knowledge tools."""
     agent = await h.agent(kind=library_kind)
     h.reset()
-    for case in OPERATOR_CASES:
+    for case in OPERATOR_CASES + KNOWLEDGE_CASES:
         result = await h.call(agent, case.tool, case.args)
         assert result.error_code == "tool_removed"
     assert h.ha.ha_commands() == []
+    assert h.store_calls() == []
 
 
 async def test_llm_list_models_reads_the_catalogue_with_no_model_call(
@@ -1400,15 +1300,6 @@ async def test_llm_list_models_reads_the_catalogue_with_no_model_call(
     assert h.models.calls == []
     assert h.store_calls() == []
     assert h.ha.ha_commands() == []
-
-
-async def test_store_tools_report_a_missing_store(tmp_path: Path) -> None:
-    async with harness(tmp_path) as h:
-        object.__setattr__(h.executor._env, "knowledge", None)
-        agent = await h.agent()
-        result = await h.call(agent, "knowledge.list", {})
-        assert not result.ok
-        assert result.error_code == "unavailable"
 
 
 # ------------------------------------------------------------ admin

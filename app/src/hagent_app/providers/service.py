@@ -12,8 +12,6 @@ start. Other components use it for model calls:
 - ``catalogue`` is the model catalogue (``catalogue.py``), and ``routes``
   gives its management routes (``api.py``).
 - ``decisions.decide(request, agent_id=...)`` sends a decision request.
-- ``embeddings.embed(provider, model, texts, agent_id=...)`` creates
-  embeddings.
 - ``meter.budget_state(agent_id)`` gives the spend and budget of today.
 
 With a ``SettingsComponent`` (task-20), the component reads the API keys
@@ -26,7 +24,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import httpx2
@@ -60,19 +57,16 @@ from hagent_app.providers.decisions import (
     DecisionModel,
     decision_models,
 )
-from hagent_app.providers.embeddings import EmbeddingAdapter
 from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.providers.http import DEFAULT_TIMEOUT, ProviderHTTP
 from hagent_app.providers.meter import (
     BudgetLookup,
-    CallSpec,
     Clock,
     Meter,
-    harness_payer,
     local_now,
 )
 from hagent_app.providers.openrouter_prices import load_facts, load_stored
-from hagent_app.providers.prices import PriceTable, TokenUsage, from_pusd
+from hagent_app.providers.prices import PriceTable, TokenUsage
 from hagent_app.providers.reasoning import (
     SummaryFallbackModel,
     SummaryRefusals,
@@ -148,7 +142,6 @@ class ProvidersComponent:
         # The measured use of each model (TASK-222). Set at start.
         self._usage: ModelUsage | None = None
         self._decisions: DecisionAdapter | None = None
-        self._embeddings: EmbeddingAdapter | None = None
         self._keys: KeySource | None = None
         self.decision_models: list[DecisionModel] = []
         self._settings = settings
@@ -215,7 +208,6 @@ class ProvidersComponent:
         self._decisions = DecisionAdapter(
             http, self._meter, self.check_decision_allowed
         )
-        self._embeddings = EmbeddingAdapter(http, self._meter)
         if config.refresh_openrouter_prices:
             self._refresher = ModelListRefresher(
                 ctx.db,
@@ -350,12 +342,6 @@ class ProvidersComponent:
             raise NotStartedError(self.name)
         return self._decisions
 
-    @property
-    def embeddings(self) -> EmbeddingAdapter:
-        if self._embeddings is None:
-            raise NotStartedError(self.name)
-        return self._embeddings
-
     async def refresh_catalogue(self) -> bool:
         """Fetch the OpenRouter model lists now. Return false when the
         refresh is off (``refresh_openrouter_prices``) or failed; the
@@ -391,24 +377,6 @@ class ProvidersComponent:
         if keys is None or provider not in PROVIDERS:
             return False
         return keys.key(provider) is not None
-
-    def embedding_cost(self, provider: str, model: str, tokens: int) -> Decimal | None:
-        """The cost in USD of ``tokens`` embedded tokens (TASK-231.6).
-        ``None`` when the price is unknown and the option
-        ``unknown_price_reserve_usd`` permits the calls. Raise
-        ``PriceUnknownError`` when the meter would refuse them."""
-        spec = CallSpec(None, provider, "embedding", model, provider)
-        pusd, priced = self.meter.estimate(spec, TokenUsage(input_tokens=tokens))
-        return from_pusd(pusd) if priced else None
-
-    async def type_budget(self, kind: str) -> tuple[Decimal, Decimal]:
-        """The daily budget of an agent type and its rest, in USD."""
-        state = await self.meter.budget_state(harness_payer(kind))
-        return state.budget_usd, state.remaining_usd
-
-    async def agent_budget_left(self, agent_id: str) -> Decimal:
-        """What an agent can still spend today (``Meter.agent_budget_left``)."""
-        return await self.meter.agent_budget_left(agent_id)
 
     def routes(self) -> list[web.RouteDef]:
         """The model catalogue routes (``docs/api.md``, "Models") and the

@@ -81,9 +81,6 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
 async def test_the_agents_service_makes_an_agent_of_the_fake_kind(env: Env) -> None:
     agent = await env.h.agent(kind="fake")
     assert agent.definition.kind == "fake"
-    # The fake harness has no private store: the surface asks the features,
-    # not the kind.
-    assert agent.private_store is None
 
 
 async def test_a_wake_reaches_the_fake_harness(env: Env) -> None:

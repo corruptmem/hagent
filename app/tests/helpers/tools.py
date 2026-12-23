@@ -36,67 +36,6 @@ from helpers.wait import wait_until
 ALL_TOOLS = tools_with()
 
 
-class FakeKnowledge:
-    """A knowledge store that records every call."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[Any, ...]] = []
-        self.contents: dict[tuple[str, str], dict[str, Any]] = {}
-        self.written: dict[tuple[str, str], str] = {}
-        # The owner of each private store (``private_owner``).
-        self.owners: dict[str, str] = {}
-        # The agent type of each ``for_kind`` call.
-        self.kinds: list[str] = []
-
-    def for_kind(self, kind: str) -> FakeKnowledge:
-        self.kinds.append(kind)
-        return self
-
-    async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
-        self.calls.append(("describe", tuple(store_ids)))
-        return [{"id": s, "name": s[:6]} for s in store_ids]
-
-    async def private_owner(self, store_id: str) -> str | None:
-        self.calls.append(("private_owner", store_id))
-        return self.owners.get(store_id)
-
-    async def list_items(self, store_id: str) -> list[dict[str, Any]]:
-        self.calls.append(("list_items", store_id))
-        return []
-
-    async def read(
-        self, store_id: str, path: str, section: str | None, *, full: bool = False
-    ) -> dict[str, Any]:
-        self.calls.append(("read", store_id, path))
-        return dict(self.contents.get((store_id, path), {"text": ""}))
-
-    async def search(
-        self, store_ids: Sequence[str], query: str, limit: int, *, agent_id: str
-    ) -> list[dict[str, Any]]:
-        self.calls.append(("search", tuple(store_ids), query, agent_id))
-        return []
-
-    async def write(  # noqa: PLR0913
-        self,
-        store_id: str,
-        path: str,
-        mode: str,
-        content: str,
-        *,
-        old_text: str | None,
-        base_version: int | None,
-        actor_agent_id: str,
-    ) -> dict[str, Any]:
-        self.calls.append(("write", store_id, path, actor_agent_id))
-        self.written[store_id, path] = content
-        return {"version": 1}
-
-    async def delete_file(
-        self, store_id: str, path: str, *, base_version: int | None, actor_agent_id: str
-    ) -> None:
-        self.calls.append(("delete_file", store_id, path, actor_agent_id))
-
-
 class FakeAgentState:
     """A store for rules, schedules and subscriptions that records calls."""
 
@@ -400,7 +339,6 @@ class Harness:
     agents: AgentService
     audit: AuditLog
     executor: ToolExecutor
-    knowledge: FakeKnowledge = field(default_factory=FakeKnowledge)
     agent_state: FakeAgentState = field(default_factory=FakeAgentState)
     models: FakeModels = field(default_factory=FakeModels)
     sub_router: FakeSubRouter | None = None
@@ -408,18 +346,6 @@ class Harness:
     outputs: SpyOutputs | None = None
     # The real pins (TASK-158) on the database of the harness.
     pins: PinsComponent | None = None
-
-    async def store(self, kind: str, name: str = "shared") -> str:
-        """Create a shared store of the agent type ``kind``. Return its ID."""
-        store_id = uuid.uuid4().hex
-        await self.db.run(
-            lambda c: c.execute(
-                "INSERT INTO knowledge_stores (id, name, agent_kind, created_at) "
-                "VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00')",
-                (store_id, name, kind),
-            )
-        )
-        return store_id
 
     async def agent(self, **changes: Any) -> Agent:
         """Create an agent with a definition from ``helpers.agents``."""
@@ -442,8 +368,7 @@ class Harness:
     def store_calls(self) -> list[tuple[Any, ...]]:
         """Every call that reached a fake store."""
         return (
-            self.knowledge.calls
-            + self.agent_state.calls
+            self.agent_state.calls
             + self.models.calls
             + (self.peers.calls if self.peers is not None else [])
             + (self.outputs.calls if self.outputs is not None else [])
@@ -457,7 +382,6 @@ class Harness:
     def reset(self) -> None:
         """Forget the recorded commands and store calls."""
         self.ha.commands.clear()
-        self.knowledge.calls.clear()
         self.agent_state.calls.clear()
         self.models.calls.clear()
         if self.peers is not None:
@@ -483,7 +407,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
         db = await Database.open(tmp_path / "hagent.db")
         try:
             await wait_until(lambda: states.ready and not registry.stale)
-            knowledge, agent_state = FakeKnowledge(), FakeAgentState()
+            agent_state = FakeAgentState()
             models = FakeModels()
             agents = AgentService(db, ChangeEvents())
             sub_router = FakeSubRouter()
@@ -498,7 +422,6 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 ha=client,
                 states=states,
                 registry=registry,
-                knowledge=knowledge,
                 models=models,
                 peers=peers,
                 outputs=outputs,
@@ -515,7 +438,6 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 agents,
                 audit,
                 executor,
-                knowledge=knowledge,
                 agent_state=agent_state,
                 models=models,
                 sub_router=sub_router,

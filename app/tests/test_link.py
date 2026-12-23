@@ -619,7 +619,7 @@ async def test_agent_changes_reach_the_integration(env: Env) -> None:
     assert updated["agent"]["name"] == "Heating 2"
     assert updated["agent"]["version"] == 2
 
-    await env.agents.delete(agent.id, "delete")
+    await env.agents.delete(agent.id)
     removed = await receive_type(ws, "agent_removed")
     assert removed["agent_id"] == agent.id
 
@@ -630,7 +630,7 @@ async def test_reconnect_gets_a_full_snapshot(env: Env) -> None:
     await receive_type(ws, "hello")
     await ws.close()
     second = await env.agent(name="Second")
-    await env.agents.delete(first.id, "delete")
+    await env.agents.delete(first.id)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
     assert [a["id"] for a in hello["agents"]] == [second.id]
@@ -703,7 +703,7 @@ async def test_app_messages_match_the_shared_fixture(env: Env) -> None:
     )
     error = await command(ws, 2, "invoke", agent_id=agent.id, timeout=-1)
     assert set(error) == set(fixture["error_response"])
-    await env.agents.delete(agent.id, "delete")
+    await env.agents.delete(agent.id)
     removed = await receive_type(ws, "agent_removed")
     assert set(removed) == set(fixture["agent_removed"])
 

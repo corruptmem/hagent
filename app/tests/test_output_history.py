@@ -373,7 +373,7 @@ async def test_a_deleted_output_or_agent_loses_its_history(env: Env) -> None:
         return [r[0] for r in conn.execute("SELECT key FROM output_writes")]
 
     assert await env.h.db.run(keys) == ["flow"]
-    await env.h.db.run(lambda c: delete_agent(c, agent.id, "delete"))
+    await env.h.db.run(lambda c: delete_agent(c, agent.id))
     # TASK-219: the background prune of the rows of a deleted agent deletes
     # its write history, in batches (agents/retention.py since TASK-255.3).
     assert await env.h.db.run(keys) == ["flow"]

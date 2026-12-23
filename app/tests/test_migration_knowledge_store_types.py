@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import os
 import sqlite3
 import time
@@ -16,17 +15,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.knowledge.embedder import EmbeddingModel
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import MigrationError, default_source
 from helpers.agents import definition, old_agent
-from helpers.knowledge import knowledge_env
-from helpers.migrations import DROP_PIPELINE
 
 VERSION = 20261210211643
 NAME = f"{VERSION}_knowledge_store_types.sql"
 REVERT = Path(__file__).resolve().parents[1] / "src/hagent_app/storage/revert" / NAME
-DROP_REVERT = REVERT.with_name("20261218224337_drop_pipeline.sql")
 NOW = "2026-12-01T00:00:00+00:00"
 REFERENCE = "00000000000000000000000000000a01"
 REFERENCE_PIPELINE = "00000000000000000000000000000a02"
@@ -237,13 +232,6 @@ class Old:
         assert migrate(self.conn, only) == [VERSION]
 
     def revert(self) -> None:
-        # After the app ran, the drop of the pipeline tables (TASK-255.3) is
-        # applied. Its revert runs first: this revert reads those tables.
-        dropped = self.conn.execute(
-            "SELECT 1 FROM schema_migrations WHERE version = ?", (DROP_PIPELINE,)
-        ).fetchone()
-        if dropped:
-            self.conn.executescript(DROP_REVERT.read_text())
         self.conn.executescript(REVERT.read_text())
 
     # ------------------------------------------------------------- reads
@@ -444,31 +432,6 @@ def test_each_type_gets_the_current_model(old: Old, chosen: Any) -> None:
             assert json.loads(rows[f"{kind}.embedding_model"]) == chosen
 
 
-async def test_the_first_start_makes_no_embedding_call(tmp_path: Path) -> None:
-    """Both types use the vectors that the older release made, also for the
-    copy of a store. The entity catalogue of the test home is new, and the
-    reference stores are of this release. Each other text is a fault."""
-    old = Old(tmp_path, "hagent.db")
-    old.store(sid("1"), "heating")
-    texts = ["boiler pressure", "boiler valve"]
-    old.document(sid("1"), "boiler.txt", texts)
-    old.model(MODEL)
-    old.agent("C", sid("1"), kind="code")
-    old.agent("P", sid("1"))
-    old.conn.close()
-    async with knowledge_env(tmp_path) as k:
-        await k.idle()
-        assert len(await k.service.stores()) == 2
-        # TASK-255.3: only the code harness has stores now.
-        for kind in ("code",):
-            model = k.embedder(kind).search_model
-            assert model is not None and model.key == KEY
-        rows = await k.rows("SELECT text FROM search_passages WHERE store_id IS NULL")
-        catalogue = {r[0] for r in rows}
-        assert catalogue
-        assert set(k.embeddings.embedded_texts()) <= catalogue
-
-
 @pytest.mark.parametrize("stored", [MODEL, None, "no row"])
 @pytest.mark.parametrize("value", ["7.5", "0", "0.0", "null"])
 def test_the_budget_of_no_agent_goes_to_the_backup(
@@ -504,113 +467,6 @@ def test_the_revert_sees_a_model_that_the_operator_chose_after_a_budget_of_0(
     )
     old.revert()
     assert old.settings() == {"embedding_model": "null"}
-
-
-@pytest.mark.parametrize(("value", "off"), [("0", True), ("2.5", False)])
-async def test_the_app_logs_the_removed_budget_one_time(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str, off: bool
-) -> None:
-    old = Old(tmp_path, "hagent.db")
-    old.store(sid("1"), "heating")
-    old.document(sid("1"), "boiler.txt", ["boiler pressure"])
-    # A text that the old limit refused.
-    old.conn.execute("DELETE FROM search_embeddings")
-    old.document(sid("1"), "valve.txt", ["boiler valve"])
-    old.model(MODEL)
-    old.budget(value)
-    old.agent("C", sid("1"), kind="code")
-    old.conn.close()
-    caplog.set_level(logging.WARNING, "hagent_app.knowledge.type_models")
-    async with knowledge_env(tmp_path) as k:
-        await k.idle()
-        assert f"no_agent_daily_budget_usd (value {value})" in caplog.text
-        assert ("turned vector search off for: code" in caplog.text) is off
-        assert (k.embeddings.calls == []) is off
-        assert (k.embedder("code").model is None) is off
-        rows = await k.rows(
-            "SELECT COUNT(*) FROM search_embeddings WHERE model = ?", KEY
-        )
-        assert rows[0][0] >= 1
-    caplog.clear()
-    async with knowledge_env(tmp_path) as k:
-        await k.idle()
-        assert "no_agent_daily_budget_usd" not in caplog.text
-    # The revert still has the old value after the app ran.
-    old.conn = connect(old.path)
-    old.revert()
-    row = old.conn.execute("SELECT key, value, updated_at FROM app_settings").fetchone()
-    assert tuple(row) == ("no_agent_daily_budget_usd", value, NOW)
-    assert json.loads(old.settings()["embedding_model"]) == MODEL
-
-
-@pytest.mark.parametrize("stored", ["null", None])
-@pytest.mark.parametrize(("option", "off"), [(0, True), (2.5, False)])
-async def test_the_option_was_the_limit_with_no_stored_number(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    option: float,
-    off: bool,
-    stored: str | None,
-) -> None:
-    """The first start treats the option as the migration treats a stored
-    value. A later start does nothing (F7)."""
-    providers = {"installation_daily_budget_usd": option}
-    old = Old(tmp_path, "hagent.db")
-    old.store(sid("1"), "heating")
-    old.document(sid("1"), "boiler.txt", ["boiler pressure"])
-    old.model(MODEL)
-    if stored is not None:
-        old.budget(stored)
-    old.agent("C", sid("1"), kind="code")
-    old.conn.close()
-    caplog.set_level(logging.WARNING, "hagent_app.knowledge.type_models")
-    async with knowledge_env(tmp_path, providers=providers) as k:
-        await k.idle()
-        limit = f"(value {option} of the option installation_daily_budget_usd)"
-        assert limit in caplog.text
-        assert ("turned vector search off for: code" in caplog.text) is off
-        assert (k.embeddings.calls == []) is off
-        assert (k.embedder("code").model is None) is off
-        rows = await k.rows("SELECT DISTINCT model FROM search_embeddings")
-        assert [r[0] for r in rows] == [KEY]
-    caplog.clear()
-    if off:
-        # The operator turns the search of one type on: it stays on.
-        async with knowledge_env(tmp_path, providers=providers) as k:
-            await k.set_model(EmbeddingModel("openai", str(MODEL["model"]), 32), "code")
-            await k.idle()
-        async with knowledge_env(tmp_path, providers=providers) as k:
-            assert k.embedder("code").model is not None
-        assert "no_agent_daily_budget_usd" not in caplog.text
-    old.conn = connect(old.path)
-    old.revert()
-    assert old.settings() == {"embedding_model": json.dumps(MODEL)}
-
-
-async def test_an_install_with_only_a_store_is_not_new(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The type pays for the documents of a store, also with no agent."""
-    old = Old(tmp_path, "hagent.db")
-    old.store(sid("1"), "heating")
-    old.conn.close()
-    options = {"embedding_model": MODEL["model"], "embed_retry_seconds": 0.05}
-    providers = {"installation_daily_budget_usd": 0}
-    async with knowledge_env(tmp_path, options=options, providers=providers) as k:
-        assert k.embedder("code").model is None
-    assert "turned vector search off for: code." in caplog.text
-
-
-async def test_a_new_install_has_no_old_limit(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    options = {"embedding_model": MODEL["model"], "embed_retry_seconds": 0.05}
-    providers = {"installation_daily_budget_usd": 0}
-    for name in ("First", "Second"):
-        async with knowledge_env(tmp_path, options=options, providers=providers) as k:
-            assert k.embedder("code").model is not None
-            await k.agent(name)
-    assert "no_agent_daily_budget_usd" not in caplog.text
 
 
 def test_a_backtest_finds_the_past_content_of_a_copied_store(old: Old) -> None:

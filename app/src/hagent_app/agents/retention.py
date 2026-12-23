@@ -16,9 +16,6 @@ Terms:
 
 **Deleted agent.** The prune deletes every row of a deleted agent in:
 
-- ``search_passages`` of the collections ``history`` and ``conversation``
-  (the search index of its history; the delete triggers clear the
-  full-text index);
 - ``invocation_records`` (no index on ``agent_id``: the prune reads the
   table in rowid windows, one pass for all deleted agents of a prune);
 - ``output_writes``;
@@ -41,9 +38,6 @@ These rows of a deleted agent stay:
   deletes only the permitted reads.
 - ``scheduler_runs`` and ``scheduler_events``: the scheduler deletes them
   after its own retention (``scheduler.retention_days``).
-- ``knowledge_stores`` and their items: the person chose at the delete to
-  keep or delete the private store. The prune of ``knowledge/prune.py``
-  removes a deleted store (TASK-221).
 - the posts and the pins (``code_chat_posts``, ``code_pins``,
   ``code_pin_replies``): ``record_retention.py`` deletes them.
 
@@ -134,8 +128,6 @@ MAX_WINDOW_ROWS = 4000
 FIRST_DELAY_SECONDS = 300.0
 CYCLE_SECONDS = 3600.0
 DELETE_DELAY_SECONDS = 5.0
-# The collections of the search index that hold the history of an agent.
-_HISTORY_COLLECTIONS = ("history", "conversation")
 
 
 @dataclass(slots=True)
@@ -198,22 +190,6 @@ def _delete_rowids(
         f"DELETE FROM {table} WHERE rowid IN (SELECT value FROM json_each(?))",  # noqa: S608 - fixed names
         (_ids(rowids),),
     ).rowcount
-
-
-def prune_passage_batch(
-    conn: sqlite3.Connection, agent_id: str, *, limit: int
-) -> dict[str, int]:
-    """Delete the next ``limit`` history passages of a deleted agent from
-    the search index."""
-    with transaction(conn):
-        count = _delete_rowids(
-            conn,
-            "search_passages",
-            "SELECT id FROM search_passages WHERE collection IN"
-            " (SELECT value FROM json_each(?)) AND agent_id = ? LIMIT ?",
-            (_ids(list(_HISTORY_COLLECTIONS)), agent_id, limit),
-        )
-    return {"search_passages": count}
 
 
 def prune_record_window(
@@ -421,9 +397,6 @@ class _Run:
     async def deleted_agent(self, agent_id: str, now: datetime) -> None:
         """Delete every row of a deleted agent but its invocation records
         (``records``, which runs first), then mark the agent done."""
-        await self.until_empty(
-            partial(prune_passage_batch, agent_id=agent_id), self.row_pace
-        )
         await self.until_empty(
             partial(prune_output_batch, agent_id=agent_id), self.row_pace
         )

@@ -18,7 +18,6 @@ from hagent_app.agents.models import (
     AgentVersion,
     FieldChange,
     ResetKeep,
-    StoreChoice,
 )
 from hagent_app.agents.service import AgentService
 from hagent_app.agents.store import parse_definition
@@ -34,10 +33,8 @@ _STATUS = {
     "version_not_found": 404,
     "name_conflict": 409,
     "version_conflict": 409,
-    "private_store_in_use": 409,
     "sub_agent_limit": 409,
     "definition_invalid": 422,
-    "private_store_choice_required": 400,
 }
 
 _ID = "{agent_id:[a-f0-9]{32}}"
@@ -56,11 +53,6 @@ def agent_json(agent: Agent) -> dict[str, Any]:
         "version": agent.version,
         "created_at": agent.created_at,
         "updated_at": agent.updated_at,
-        "private_store": (
-            {"id": agent.private_store.id, "name": agent.private_store.name}
-            if agent.private_store
-            else None
-        ),
         "definition": agent.definition.to_data(),
         "parent_agent_id": agent.parent_agent_id,
     }
@@ -261,8 +253,8 @@ class AgentsApi:
         if unknown:
             raise ApiError(400, "invalid_body", f"unknown fields: {sorted(unknown)}")
         keep_raw = body.get("keep", {})
-        if not isinstance(keep_raw, dict) or set(keep_raw) - {"name", "knowledge"}:
-            raise ApiError(400, "invalid_body", "keep takes only name and knowledge")
+        if not isinstance(keep_raw, dict) or set(keep_raw) - {"name"}:
+            raise ApiError(400, "invalid_body", "keep takes only name")
         if not all(isinstance(v, bool) for v in keep_raw.values()):
             raise ApiError(400, "invalid_body", "keep values must be true or false")
         keep = ResetKeep(**keep_raw)
@@ -341,12 +333,9 @@ class AgentsApi:
         return json_response(agent_json(agent), status=201)
 
     async def delete(self, request: web.Request) -> web.Response:
-        """DELETE /api/agents/{id}?private_store=keep|delete."""
-        choice = request.query.get("private_store")
-        await self._service().delete(
-            request.match_info["agent_id"], store_choice(choice)
-        )
-        return json_response({"deleted": True, "private_store": choice})
+        """DELETE /api/agents/{id}."""
+        await self._service().delete(request.match_info["agent_id"])
+        return json_response({"deleted": True})
 
     async def versions(self, request: web.Request) -> web.Response:
         """GET /api/agents/{id}/versions."""
@@ -379,15 +368,6 @@ class AgentsApi:
             _optional_int(body, "base_version"),
         )
         return json_response(agent_json(agent))
-
-
-def store_choice(value: str | None) -> StoreChoice | None:
-    """The private-store choice of a delete request, or ``None``."""
-    if value == "keep":
-        return "keep"
-    if value == "delete":
-        return "delete"
-    return None
 
 
 def descriptor_json(descriptor: HarnessDescriptor) -> dict[str, Any]:

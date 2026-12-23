@@ -24,8 +24,6 @@ The rules, for an ancestor at distance ``d`` (1 for the parent):
   only what the ancestor's services permit. ``admin`` needs an ``admin``
   ancestor.
 - Inputs: a part of what the ancestor can read.
-- Knowledge: each attached store is attached to the ancestor, with at
-  least the same access. The private store of the sub-agent is its own.
 - Models: no bound (TASK-157). The core has no model allowlist: each
   agent can call each model that the app knows and that the installation
   setting ``allowed_models`` allows. The budget bounds the cost.
@@ -241,35 +239,6 @@ def _check_io(child: AgentDefinition, parent: AgentDefinition, name: str) -> lis
     return errors
 
 
-def _check_knowledge(
-    child: AgentDefinition,
-    parent: AgentDefinition,
-    name: str,
-    own_store_id: str | None,
-) -> list[dict[str, Any]]:
-    errors: list[dict[str, Any]] = []
-    theirs = {a.store_id: a.access for a in parent.knowledge}
-    for i, attachment in enumerate(child.knowledge):
-        if attachment.store_id == own_store_id:
-            continue
-        access = theirs.get(attachment.store_id)
-        if access is None:
-            errors.append(
-                _error(
-                    ["knowledge", i, "store_id"],
-                    f"the store {attachment.store_id} is not attached to {name}",
-                )
-            )
-        elif attachment.access == "read_write" and access != "read_write":
-            errors.append(
-                _error(
-                    ["knowledge", i, "access"],
-                    f"{name} has read access only to the store {attachment.store_id}",
-                )
-            )
-    return errors
-
-
 def _not_above(
     loc: list[Any], value: float | None, limit: float | None, name: str
 ) -> list[dict[str, Any]]:
@@ -369,52 +338,22 @@ def bound_errors(
     *,
     name: str = "the parent",
     distance: int = 1,
-    own_store_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """The parts of ``child`` that pass the core of one ancestor.
 
     ``parent`` is the core of the ancestor at ``distance`` (1: the parent).
-    ``name`` names it in the messages. ``own_store_id`` is the private
-    store of the sub-agent. An empty list means that the child stays inside.
+    ``name`` names it in the messages. An empty list means that the child
+    stays inside.
     """
     return (
         _check_tools(child, parent, name)
         + _check_io(child, parent, name)
-        + _check_knowledge(child, parent, name, own_store_id)
         + _check_limits(child, parent, name, distance)
     )
 
 
-def child_definition_data(
-    parent: AgentDefinition, parent_store_id: str | None
-) -> dict[str, Any]:
-    """The default core of a new sub-agent, as definition data.
-
-    It takes the core of the parent and narrows it: the peer
-    group, the peer lists, Assist
-    and the inputs are off, the nesting
-    depth is one less, and the private store of the parent is not attached
-    (the sub-agent gets its own). The caller sets
-    the name, the instructions, the model and the skills.
-    """
-    data = parent.to_data()
-    data["tools"]["peer"] = False
-    data["peers"]["send_to"] = []
-    data["peers"]["accept_from"] = []
-    data["assist"] = {"enabled": False}
-    data["inputs"] = {"entities": [], "devices": []}
-    data["guardrails"]["sub_agent_depth"] = max(
-        parent.guardrails.sub_agent_depth - 1, 0
-    )
-    data["knowledge"] = [
-        a for a in data["knowledge"] if a["store_id"] != parent_store_id
-    ]
-    data["skills"] = []
-    return data
-
-
 def ancestor_errors(
-    chain: list[Agent], definition: AgentDefinition, own_store_id: str | None
+    chain: list[Agent], definition: AgentDefinition
 ) -> list[dict[str, Any]]:
     """The bounds errors of a sub-agent core against each of its ancestors.
 
@@ -428,7 +367,6 @@ def ancestor_errors(
             ancestor.definition,
             name=name,
             distance=distance,
-            own_store_id=own_store_id,
         )
     return errors
 

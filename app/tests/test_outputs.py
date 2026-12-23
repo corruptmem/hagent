@@ -452,7 +452,7 @@ async def test_an_agent_delete_removes_its_outputs(env: Env) -> None:
     await _create(env, agent, ROOM)
 
     def run(conn: sqlite3.Connection) -> int:
-        delete_agent(conn, agent.id, "delete")
+        delete_agent(conn, agent.id)
         return int(conn.execute("SELECT COUNT(*) FROM managed_outputs").fetchone()[0])
 
     assert await env.h.db.run(run) == 0

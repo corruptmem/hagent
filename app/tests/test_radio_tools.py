@@ -658,7 +658,7 @@ async def test_a_missing_agent_is_not_found(tmp_path: Path) -> None:
     store = RaisingStore()
     async with radio_env(tmp_path, store) as env:
         agent = await env.agent(radio=True)
-        await env.agents.delete(agent.id, "keep")
+        await env.agents.delete(agent.id)
         async with channel(env, agent) as client:
             response = await client.get(f"/radio/devices/{ADDRESS}")
             assert response.status == 404

@@ -3,9 +3,7 @@
 The scheduler owns the trigger specs: it indexes them, debounces their
 events and runs ``SPEC_CHECKS["trigger"]`` again before each event
 delivery. The self tools, the manage tools and the code declarations check
-a new spec with ``SPEC_CHECKS`` too. TASK-254.3 moved this module out of
-``tools/store_tools.py``, so that the spec checks and the radio trigger
-fields stay when the self tools go (TASK-255).
+a new spec with ``SPEC_CHECKS`` too.
 """
 
 from __future__ import annotations

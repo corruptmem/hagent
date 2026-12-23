@@ -284,7 +284,7 @@ async def test_a_deleted_agent_frees_its_sandbox_origin(env: Env) -> None:
     one = await env.machine_agent(mcp=False)
     view = await env.view(one.id)
     name = machine_name(env.machine._machines().config, one.id)
-    await env.h.agents.delete(one.id, "delete")
+    await env.h.agents.delete(one.id)
     await wait_until(lambda: name not in env.fake.instances)
     async with aiohttp.ClientSession() as session:
         with pytest.raises(aiohttp.ClientConnectionError):

@@ -583,7 +583,7 @@ async def test_meter_enforces_the_definition_budget(tmp_path: Path) -> None:
         assert info.value.scope == "agent"
 
         # A deleted agent uses the default budget again.
-        await service.delete(updated.id, "delete")
+        await service.delete(updated.id)
         assert await meter.agent_budget_usd(agent.id) == Decimal("0.3")
     finally:
         await _stop(env, db)

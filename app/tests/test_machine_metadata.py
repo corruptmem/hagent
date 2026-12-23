@@ -450,7 +450,7 @@ async def test_the_check_runs_by_itself(
     monkeypatch.setattr(component, "METADATA_SECONDS", 0.01)
     task = asyncio.create_task(env.machine._metadata_upkeep())
     try:
-        await env.h.agents.delete(peer.id, "delete")
+        await env.h.agents.delete(peer.id)
         path = _folder(env, agent) / "permissions.json"
         await wait_until(lambda: '"name": "Peer"' not in path.read_text())
     finally:
@@ -1049,7 +1049,7 @@ async def test_a_revert_shows_new_files_before_its_start(
 
 async def test_a_delete_removes_the_directory_of_that_agent_only(env: Env) -> None:
     first, second = await _machine(env), await _machine(env)
-    await env.h.agents.delete(first.id, "delete")
+    await env.h.agents.delete(first.id)
     await wait_until(lambda: not _folder(env, first).exists())
     assert (_folder(env, second) / "brief.md").is_file()
 

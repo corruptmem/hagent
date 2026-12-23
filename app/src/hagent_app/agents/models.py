@@ -8,15 +8,6 @@ from typing import Any, Literal
 from hagent_app.agents.definition import AgentDefinition
 
 type Change = Literal["create", "edit", "copy", "restore"]
-type StoreChoice = Literal["keep", "delete"]
-
-
-@dataclass(frozen=True, slots=True)
-class StoreRef:
-    """A short reference to a knowledge store."""
-
-    id: str
-    name: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +26,6 @@ class Agent:
     enabled: bool
     version: int
     definition: AgentDefinition
-    private_store: StoreRef | None
     created_at: str
     updated_at: str
     parent_agent_id: str | None = None
@@ -115,30 +105,14 @@ class DefinitionInvalidError(AgentError):
     code = "definition_invalid"
 
 
-class StoreChoiceRequiredError(AgentError):
-    """A delete must say whether to keep or delete the private store."""
-
-    code = "private_store_choice_required"
-
-
-class StoreInUseError(AgentError):
-    """Other agents attach the private store, so it cannot be deleted."""
-
-    code = "private_store_in_use"
-
-
 @dataclass(frozen=True, slots=True)
 class ResetKeep:
     """What a reset to the new-agent defaults keeps.
 
-    ``name``: the agent name. ``knowledge``: the shared knowledge
-    attachments and the settings of the private store attachment. The
-    private store always stays attached. A reset to a built-in definition
-    ignores these choices.
+    ``name``: the agent name.
     """
 
     name: bool = True
-    knowledge: bool = True
 
 
 @dataclass(frozen=True, slots=True)

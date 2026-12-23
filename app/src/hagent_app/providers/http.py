@@ -1,4 +1,4 @@
-"""Shared HTTP code for the direct provider calls (decisions, embeddings).
+"""Shared HTTP code for the direct provider calls (decisions).
 
 All provider traffic uses httpx2, the HTTP client of the OpenAI Python
 client. Tests replace the transport with ``httpx2.MockTransport``. The key

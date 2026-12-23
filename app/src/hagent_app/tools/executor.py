@@ -61,6 +61,7 @@ from hagent_app.tools.base import (
     call_writes,
 )
 from hagent_app.tools.ha_tools import HA_TOOLS
+from hagent_app.tools.knowledge_tools import KNOWLEDGE_TOOLS
 from hagent_app.tools.model_tools import MODEL_TOOLS
 from hagent_app.tools.operator_tools import OPERATOR_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
@@ -69,7 +70,6 @@ from hagent_app.tools.pin_tools import PIN_TOOLS
 from hagent_app.tools.radio_tools import RADIO_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import ScopeDeniedError
-from hagent_app.tools.store_tools import STORE_TOOLS
 from hagent_app.tools.stores import StoreError
 
 _LOG = logging.getLogger(__name__)
@@ -91,9 +91,9 @@ def _json_schema(model: type[BaseModel]) -> dict[str, Any]:
 
 def tools_with(harness_tools: Iterable[Tool] = ()) -> tuple[Tool, ...]:
     """The tools of the surface with the tools of the harnesses
-    (TASK-208.5). The harness tools go after the store tools, so the model
+    (TASK-208.5). The harness tools go after the knowledge tools, so the model
     tool list keeps its order."""
-    return HA_TOOLS + STORE_TOOLS + tuple(harness_tools) + _AFTER_HARNESS
+    return HA_TOOLS + KNOWLEDGE_TOOLS + tuple(harness_tools) + _AFTER_HARNESS
 
 
 _AFTER_HARNESS: tuple[Tool, ...] = (

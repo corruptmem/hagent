@@ -15,8 +15,6 @@ dependencies = [
     # version bump must pass tests/test_providers_cache.py.
     "pydantic-ai-slim[anthropic,openai,openrouter]>=2.79,<2.80",
     "python-slugify>=8",
-    "sqlite-vec==0.1.9",
-    "pypdf>=7.1.0",
     # 0.x: the interface can change between minor releases, so pin it.
     "pydantic-ai-harness[skills]==0.79.0",
     "jsonschema==4.26.0",

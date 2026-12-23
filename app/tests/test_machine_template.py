@@ -641,7 +641,7 @@ async def test_the_deploy_key_is_stored_and_never_shown(
         if path.is_file():
             assert KEY_LINE not in path.read_text(errors="replace")
 
-    await env.h.agents.delete(agent.id, "delete")
+    await env.h.agents.delete(agent.id)
     await wait_until(lambda: _status(env, agent.id) is None)
     for _ in range(400):
         if await _key_rows(env) == 0:

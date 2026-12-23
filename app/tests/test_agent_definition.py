@@ -9,8 +9,6 @@ from hagent_app.agents.definition import AgentDefinition, default_definition_dat
 from helpers.agents import definition
 from pydantic import ValidationError
 
-STORE = "a" * 32
-
 
 def _parse(data: dict[str, Any]) -> AgentDefinition:
     return AgentDefinition.from_json(json.dumps(data))
@@ -118,7 +116,6 @@ VALID: list[tuple[str, dict[str, Any]]] = [
         ),
     ),
     ("ha admin", definition(tools__ha={"level": "admin"})),
-    ("knowledge", definition(knowledge=[{"store_id": STORE, "access": "read_write"}])),
     ("fixed on_failure", definition(on_failure={"mode": "fixed", "value": {"t": 20}})),
     # TASK-159: the app drops the approval rules of an older definition,
     # also rules that the older release refused.
@@ -314,18 +311,6 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "tools.ha",
     ),
     ("tool group not bool", definition(tools__peer="yes"), "tools.peer"),
-    # Knowledge stores
-    ("bad store id", definition(knowledge=[{"store_id": "x"}]), "knowledge.0.store_id"),
-    (
-        "bad access",
-        definition(knowledge=[{"store_id": STORE, "access": "write"}]),
-        "knowledge.0.access",
-    ),
-    (
-        "store twice",
-        definition(knowledge=[{"store_id": STORE}, {"store_id": STORE}]),
-        "",
-    ),
     # Retrieval
     # Assist
     ("assist not bool", definition(assist__enabled="yes"), "assist.enabled"),
@@ -397,7 +382,6 @@ def test_definition_is_frozen() -> None:
         d.budget.daily_usd = 99  # type: ignore[misc]
     assert isinstance(d.tools.ha.control.entities, tuple)
     assert isinstance(d.inputs.entities, tuple)
-    assert isinstance(d.knowledge, tuple)
 
 
 def test_an_empty_outputs_list_next_to_the_new_form_is_dropped() -> None:

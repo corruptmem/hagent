@@ -879,36 +879,6 @@ async def test_a_request_goes_with_its_card(env: Env) -> None:
     assert [r["state"] for r in listed["requests"]] == ["open"]
 
 
-async def test_an_approval_refuses_a_store_in_the_definition(env: Env) -> None:
-    """An approval saves a version, so it has the store rule of each
-    definition write (TASK-231.6)."""
-    agent = await env.agent()
-    request = await env.ask(agent, read={"entities": ["light.hall"]})
-    store_id = "d" * 32
-
-    def attach(conn: sqlite3.Connection) -> None:
-        conn.execute(
-            "INSERT INTO knowledge_stores (id, name, agent_kind, created_at) "
-            "VALUES (?, 'shared', 'code', '2026-01-01')",
-            (store_id,),
-        )
-        conn.execute(
-            "UPDATE agent_versions SET definition = "
-            "json_set(definition, '$.knowledge', json(?)) WHERE agent_id = ?",
-            (json.dumps([{"store_id": store_id, "access": "read"}]), agent.id),
-        )
-
-    await env.h.db.run(attach)
-    status, body = await env.decide(agent, request, "approve")
-    assert status == 422, body
-    assert "stores_not_supported" in json.dumps(body)
-    assert (await env.current(agent)).version == agent.version
-    [row] = await env.db(
-        "SELECT state FROM machine_requests WHERE agent_id = ?", agent.id
-    )
-    assert row["state"] == "open"
-
-
 async def test_an_approval_never_changes_the_egress_list(env: Env) -> None:
     """TASK-210.39: a harness request asks only for HA access. No request asks
     for a host, and an approved one leaves the list as it was."""

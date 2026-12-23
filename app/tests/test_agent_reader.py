@@ -97,7 +97,7 @@ async def test_reader_results_are_immutable(db: Database) -> None:
 async def test_reader_reads_deleted_versions(db: Database) -> None:
     service = AgentService(db, ChangeEvents())
     created = await service.create(_defn())
-    await service.delete(created.id, "keep")
+    await service.delete(created.id)
     reader = AgentReader(db)
     assert await reader.get(created.id) is None
     assert await reader.list_agents() == []

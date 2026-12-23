@@ -59,15 +59,6 @@ class Api:
             {"definition": new, "base_version": agent["version"]},
         )
 
-    async def stores(self) -> list[dict[str, Any]]:
-        def read(conn: Any) -> list[dict[str, Any]]:
-            rows = conn.execute(
-                "SELECT * FROM knowledge_stores WHERE deleted_at IS NULL ORDER BY name"
-            )
-            return [dict(r) for r in rows]
-
-        return await self.ctx.db.run(read)
-
 
 # The lifetime table of the cache tests (task-29).
 # The catalogue lists the models of the table (TASK-156).
@@ -114,7 +105,7 @@ async def test_create_rejects_invalid_definition(api: Api) -> None:
     assert status == 422
     assert data["error"]["code"] == "definition_invalid"
     assert data["error"]["details"][0]["msg"]
-    assert await api.stores() == []
+    assert (await api.call("GET", "/api/agents"))[1]["agents"] == []
 
 
 async def test_a_save_refuses_a_model_that_the_app_does_not_know(api: Api) -> None:
@@ -134,17 +125,6 @@ async def test_a_save_refuses_a_model_that_the_app_does_not_know(api: Api) -> No
         }
     ]
     assert TYPO in data["error"]["details"][0]["msg"]
-
-
-async def test_create_rejects_a_store(api: Api) -> None:
-    status, data = await api.call(
-        "POST",
-        "/api/agents",
-        {"definition": definition(knowledge=[{"store_id": "b" * 32}])},
-    )
-    assert status == 422
-    assert data["error"]["details"][0]["type"] == "stores_not_supported"
-    assert await api.stores() == []
 
 
 async def test_bad_bodies(api: Api) -> None:
@@ -396,13 +376,26 @@ async def test_turn_off_adds_no_version(api: Api) -> None:
     assert status == 400
 
 
-async def test_delete_and_delete_store(api: Api) -> None:
+async def test_delete(api: Api) -> None:
     agent = await api.create()
-    status, _ = await api.call(
-        "DELETE", f"/api/agents/{agent['id']}", private_store="delete"
+    url = f"/api/agents/{agent['id']}"
+    # An older client still sends the choice of the private store.
+    status, body = await api.call("DELETE", url, private_store="delete")
+    assert (status, body) == (200, {"deleted": True})
+    assert (await api.call("GET", url))[0] == 404
+
+
+async def test_the_fields_of_the_knowledge_stores_are_dropped(api: Api) -> None:
+    """TASK-255.5: a stored or an imported definition can still have the
+    fields of the knowledge stores. The app drops them and saves the rest."""
+    old = definition(
+        knowledge=[{"store_id": "b" * 32}], tools__knowledge=False, tools__peer=True
     )
-    assert status == 200
-    assert await api.stores() == []
+    status, agent = await api.call("POST", "/api/agents", {"definition": old})
+    assert status == 201, agent
+    assert "knowledge" not in agent["definition"]
+    assert "knowledge" not in agent["definition"]["tools"]
+    assert agent["definition"]["tools"]["peer"] is True
 
 
 # --------------------------------------------------------- WebSocket

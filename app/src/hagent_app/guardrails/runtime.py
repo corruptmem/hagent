@@ -22,9 +22,7 @@ the same guard current around their calls, so they share the counter. The
 fallback turn's own chat calls run without it.
 Backtests and shadow runs set a guard that does not count calls.
 ``Meter.call`` (``providers/meter.py``) asks the guard before it reserves
-the cost of a chat or decision call. Embedding
-calls are not model calls of a handler: knowledge search in a rule context
-makes them with the model of the settings.
+the cost of a chat or decision call.
 
 The meter is the one path to every provider. So a new handler type (for
 example the model handlers of task-51.3) is under the same checks with no
@@ -69,7 +67,7 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The call types that the guard checks. Embeddings are not handler models.
+# The call types that the guard checks.
 GUARDED_CALL_TYPES = frozenset({"chat", "decision"})
 
 

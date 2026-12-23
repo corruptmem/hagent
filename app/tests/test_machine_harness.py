@@ -228,7 +228,7 @@ async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
     await env.h.agents.set_enabled(agent.id, True)
     await wait_until(lambda: _status(env, agent.id) == "Running")
 
-    await env.h.agents.delete(agent.id, "delete")
+    await env.h.agents.delete(agent.id)
     # The directory goes after the Incus delete operation ends, so wait for
     # it, not for the instance (review B2).
     await wait_until(lambda: not sock.parent.exists())
@@ -350,7 +350,7 @@ async def test_a_delete_during_a_slow_create_leaves_no_machine(env: Env) -> None
     agent = await env.h.agent(kind="machine")
     # The delete lands while the image unpacks (review S3).
     await wait_until(lambda: fake.creating == 1)
-    await env.h.agents.delete(agent.id, "delete")
+    await env.h.agents.delete(agent.id)
     fake.create_gate.set()
     await wait_until(lambda: not env.router._changes)
     assert _status(env, agent.id) is None
@@ -386,7 +386,7 @@ async def test_the_start_converges_each_machine(env: Env) -> None:
     made = await env.h.agent(kind="machine")
     await env.h.agents.set_enabled(turned_off.id, False)
     gone = await env.h.agent(kind="machine")
-    await env.h.agents.delete(gone.id, "delete")
+    await env.h.agents.delete(gone.id)
     orphan = "0123456789abcdef0123456789abcdef"
     config = env.machine.machines.config if env.machine.machines else None
     assert config is not None
@@ -432,7 +432,7 @@ async def test_an_incus_fault_at_start_keeps_the_app_up(env: Env) -> None:
 async def test_an_agent_of_another_kind_gets_no_machine(env: Env) -> None:
     agent = await env.h.agent()
     await env.h.agents.set_enabled(agent.id, False)
-    await env.h.agents.delete(agent.id, "delete")
+    await env.h.agents.delete(agent.id)
     await asyncio.sleep(0.1)
     assert env.fake is not None
     assert env.fake.writes() == []

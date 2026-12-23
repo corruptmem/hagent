@@ -937,8 +937,7 @@ class RouterComponent:
             return (PARENT_NOT_FOUND, "the parent of the sub-agent is deleted"), None
         if off := next((a for a in chain if not a.enabled), None):
             return (PARENT_OFF, f"the ancestor {off.name!r} is turned off"), None
-        store_id = agent.private_store.id if agent.private_store else None
-        errors = ancestor_errors(chain, agent.definition, store_id)
+        errors = ancestor_errors(chain, agent.definition)
         if errors:
             first = errors[0]
             path = ".".join(str(p) for p in first["loc"])

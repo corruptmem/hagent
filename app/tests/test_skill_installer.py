@@ -486,7 +486,7 @@ async def test_a_skill_in_use_stays(api: Api) -> None:
     # Both give the skill free.
     await api.ok("PATCH", "/api/settings", {setting: []})
     await api.refused(409, "skill_in_use", "DELETE", path)
-    await api.ok("DELETE", f"/api/agents/{agent['id']}?private_store=delete")
+    await api.ok("DELETE", f"/api/agents/{agent['id']}")
     await api.ok("DELETE", path)
     # The name is unknown again.
     await api.refused(

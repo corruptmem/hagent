@@ -289,7 +289,7 @@ def test_the_conversation_parts_load_no_harness_module() -> None:
 # ``harness/turns.py``, the inspect views of ``harness/views.py`` and the
 # handles that the app binds (for example the backtest reader of the manage
 # component).
-BOUNDARY_PARTS = ("pins", "inspection", "tools", "knowledge")
+BOUNDARY_PARTS = ("pins", "inspection", "tools")
 
 
 def test_the_boundary_parts_load_no_harness_module() -> None:

@@ -34,9 +34,6 @@ class Feature(StrEnum):
     not for a kind. Each name says what the surface may do for an agent of a
     harness with the feature."""
 
-    # An agent attaches knowledge stores. The stores belong to its type,
-    # and the type has its own embedding model (TASK-231.6).
-    KNOWLEDGE_STORES = "knowledge_stores"
     # The agent code calls the ``llm.*`` tools through the client library.
     CLIENT_LIBRARY = "client_library"
     # The agent can pin facts (``pins/``).
@@ -45,8 +42,6 @@ class Feature(StrEnum):
     # agent reads it when it wants (TASK-210.16). The message takes message
     # options, not a model choice.
     INBOX = "inbox"
-    # A new agent gets a private knowledge store.
-    PRIVATE_STORE = "private_store"
     # The agent can be a sub-agent (task-51.5).
     SUB_AGENT = "sub_agent"
     # The definition takes the concurrency mode ``parallel``.

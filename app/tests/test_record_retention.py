@@ -354,7 +354,7 @@ async def test_a_deleted_agent_keeps_only_its_paid_invocations(db: Database) -> 
         return rows
 
     rows = await db.run(fill)
-    await db.run(lambda c: store.delete_agent(c, gone, "keep"))
+    await db.run(lambda c: store.delete_agent(c, gone))
     await prune(db, POLICY, NOW, pause=0)
     assert await db.run(lambda c: keys(c, "tool_audit")) == {
         rows["change"],

@@ -28,7 +28,6 @@ from hagent_app.providers.decisions import (
     YesNoAnswer,
     YesNoQuestion,
 )
-from hagent_app.providers.embeddings import EmbeddingClient, EmbeddingResult
 from hagent_app.providers.errors import (
     BudgetExceededError,
     MissingKeyError,
@@ -54,8 +53,6 @@ __all__ = [
     "DecisionModel",
     "DecisionRequest",
     "DecisionResult",
-    "EmbeddingClient",
-    "EmbeddingResult",
     "KeySource",
     "Level",
     "Meter",

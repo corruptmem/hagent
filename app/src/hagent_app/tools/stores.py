@@ -1,18 +1,15 @@
-"""The store interfaces that the knowledge, memory and self tools use.
+"""The store interfaces that the tools use.
 
-Other tasks build the stores: task-11 the knowledge stores, task-10 the
-history, task-13 to task-15 the rules and the triggers (TASK-160). The
-tools depend only on these protocols, so that each store plugs in later.
+The tools depend only on these protocols, so that each store plugs in later.
 
 The executor checks the scope before it calls a store. It passes the agent
-ID from the invocation, never from the model arguments, and it passes only
-attached store IDs.
+ID from the invocation, never from the model arguments.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 if TYPE_CHECKING:
@@ -22,7 +19,6 @@ if TYPE_CHECKING:
 type StateKind = Literal[
     "rule", "trigger", "output", "device", "schedule", "subscription"
 ]
-type WriteMode = Literal["create", "append", "replace"]
 # A check that runs in the same database call as a write, before it. It
 # raises ``StoreError`` with the code ``stale`` when the state that a change
 # depends on changed. The database runs one call at a time, so the check
@@ -45,98 +41,6 @@ class StoreError(Exception):
         self.code = code
         self.message = message
         self.retry_after = retry_after
-
-
-class EntitySearch(Protocol):
-    """Ranked search over the HA entity catalogue (design section 13.3)."""
-
-    async def rank_entities(
-        self,
-        query: str,
-        entity_ids: Sequence[str],
-        limit: int,
-        *,
-        kind: str,
-        agent_id: str | None = None,
-    ) -> list[str]:
-        """The IDs from ``entity_ids`` that match ``query``, best first.
-        ``kind`` is the type of the calling agent.
-
-        The caller passes only entities in the agent's scope. The result
-        holds no other ID. The query embedding counts towards the budget of
-        ``agent_id``, or towards the installation if it is ``None``.
-        """
-        ...
-
-
-class KnowledgeStores(Protocol):
-    """The stores of each agent type. A tool names the type of its agent
-    first, so no call can skip the check of the type (TASK-231.6)."""
-
-    def for_kind(self, kind: str) -> KnowledgeStore:
-        """The stores that an agent of the type ``kind`` reaches."""
-        ...
-
-
-class KnowledgeStore(Protocol):
-    """Knowledge store content (design section 13.4).
-
-    Each method refuses a store of another agent type (``store_type``).
-    """
-
-    async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
-        """Name, description and size of each store."""
-        ...
-
-    async def private_owner(self, store_id: str) -> str | None:
-        """The ID of the agent that owns the store, when the store is
-        private, else ``None``. A shadow write runs only on such a store of
-        the invocation agent (task-66.7)."""
-        ...
-
-    async def list_items(self, store_id: str) -> list[dict[str, Any]]:
-        """The files and documents in one store."""
-        ...
-
-    async def read(
-        self, store_id: str, path: str, section: str | None, *, full: bool = False
-    ) -> dict[str, Any]:
-        """One file or document, or one section of it.
-
-        With ``full``, the result holds the whole content in one part
-        (``output_file`` of ``knowledge.read``, design section 13.5).
-        """
-        ...
-
-    async def search(
-        self, store_ids: Sequence[str], query: str, limit: int, *, agent_id: str
-    ) -> list[dict[str, Any]]:
-        """Hybrid search across the named stores only.
-
-        ``agent_id`` is the invocation agent. The query embedding counts
-        towards its budget.
-        """
-        ...
-
-    async def write(  # noqa: PLR0913
-        self,
-        store_id: str,
-        path: str,
-        mode: WriteMode,
-        content: str,
-        *,
-        old_text: str | None,
-        base_version: int | None,
-        actor_agent_id: str,
-    ) -> dict[str, Any]:
-        """Create, append to or change a file. Fail on a version conflict."""
-        ...
-
-    async def delete_file(
-        self, store_id: str, path: str, *, base_version: int | None, actor_agent_id: str
-    ) -> None:
-        """Delete a file. Documents cannot be deleted this way."""
-        ...
 
 
 class AgentStateStore(Protocol):

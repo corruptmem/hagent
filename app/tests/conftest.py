@@ -16,8 +16,6 @@ from typing import Any
 
 import httpx2
 import pytest
-from hagent_app.builtin import component as builtin_component
-from hagent_app.builtin.reference import reference_documents
 from hagent_app.diagnostics import component as diagnostics_component
 from hagent_app.diagnostics import loop_watch
 from hagent_app.providers import catalogue
@@ -116,33 +114,6 @@ def _one_catalogue_build() -> Iterator[None]:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(catalogue.ModelCatalogue, "_build", build_once)
-        yield
-
-
-# These tests check the reference text, so their app writes all of it.
-_FULL_REFERENCE = {"test_builtin"}
-
-
-@functools.cache
-def _short_reference() -> dict[str, str]:
-    """Each reference document of the app, cut to its first lines."""
-    return {path: text[:400] for path, text in reference_documents().items()}
-
-
-@pytest.fixture(autouse=True, scope="module")
-def _small_reference_store(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Each start of the app component ``builtin`` in a new database indexes
-    about 400 kB of reference text two times, in about 180 ms, and about 190
-    tests start it (TASK-236). Only ``test_builtin.py`` looks at the text. The
-    other tests get the same documents, but short. An app that a test starts
-    as its own process still writes the full text."""
-    if request.module.__name__ in _FULL_REFERENCE:
-        yield
-        return
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            builtin_component, "reference_documents", lambda _dir: _short_reference()
-        )
         yield
 
 

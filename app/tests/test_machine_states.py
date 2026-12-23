@@ -494,7 +494,7 @@ def test_the_start_time_of_incus_has_nanoseconds_and_a_zero_time() -> None:
 
 async def test_a_deleted_agent_gets_no_record(host: Host) -> None:
     app = await _running(host)
-    await host.h.agents.delete(host.agent_id, "delete")
+    await host.h.agents.delete(host.agent_id)
     host.running = False
     await app.look()
     assert len(await host.found()) == 1

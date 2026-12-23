@@ -893,7 +893,7 @@ async def test_the_budgets_route_gives_the_credit_balance(
 # ------------------------------ the calls of no agent (TASK-231.6)
 
 
-def _type_spec(kind: str) -> CallSpec:
+def _type_spec(kind: str | None) -> CallSpec:
     model = "text-embedding-3-small"
     return CallSpec(None, "openai", "embedding", model, "openai", harness=kind)
 
@@ -941,38 +941,6 @@ async def test_a_refused_call_of_no_agent_does_not_hold_the_budget_of_its_type(
     assert [b.harness for b in await meter.installation_spent()] == ["machine"]
 
 
-async def _refused_text(env: ProvidersEnv, purpose: str = "embedding") -> None:
-    """A text of the agent "a1" that costs more than the rest of a budget."""
-    with pytest.raises(BudgetExceededError):
-        await env.component.embeddings.embed(
-            "openai",
-            "text-embedding-3-small",
-            ["x" * 9_000_000],
-            agent_id="a1",
-            harness="machine",
-            purpose=purpose,
-        )
-
-
-@pytest.mark.parametrize(("agent", "kind"), [(5.0, 0.05), (0.05, 5.0)])
-async def test_a_refused_text_of_the_queue_holds_no_budget(
-    providers_env: StartEnv, agent: float, kind: float
-) -> None:
-    """TASK-235: the text of one agent does not fit the budget of its type, or
-    its own budget. The turns of the agents can still start."""
-    env = await providers_env(
-        agent_daily_budget_usd=agent, installation_daily_budget_usd=kind
-    )
-    meter = env.component.meter
-    await _refused_text(env)
-    assert await env.calls() == []
-    for other in ("a1", "a2"):
-        assert await meter.spent_budgets(other) == []
-    # A search query is a part of a turn, so its refusal holds the budget.
-    await _refused_text(env, "recall")
-    assert await meter.spent_budgets("a1") != []
-
-
 async def test_a_call_of_an_agent_records_no_type(providers_env: StartEnv) -> None:
     """The type of an agent follows from the agent, so a wrong argument
     cannot move its cost to another type."""
@@ -999,9 +967,8 @@ async def test_a_call_with_no_agent_and_no_type_sends_no_request(
     """No paid call is without a budget."""
     env = await providers_env()
     with pytest.raises(ValueError, match="agent type that pays"):
-        await env.component.embeddings.embed(
-            "openai", "text-embedding-3-small", ["text"], agent_id=None
-        )
+        async with env.component.meter.call(_type_spec(None), MILLION_INPUT):
+            pass
     assert env.fake.seen == []
     assert await env.calls() == []
     assert await env.reservations() == 0
@@ -1010,36 +977,14 @@ async def test_a_call_with_no_agent_and_no_type_sends_no_request(
 async def test_a_refusal_says_if_open_reservations_cause_it(
     providers_env: StartEnv,
 ) -> None:
-    """The embedding queue waits for the end of a running turn, but not for
-    the next budget day (TASK-231.6). What an agent can still spend does not
-    count the reservations."""
+    """``reserved`` tells an open reservation from spent money (TASK-231.6)."""
     env = await providers_env(agent_daily_budget_usd=0.20)
     meter = env.component.meter
     async with meter.call(_spec("a1"), MILLION_INPUT) as call:
         with pytest.raises(BudgetExceededError) as info:
             await meter.reserve(_spec("a1"), 150_000_000_000, priced=True)
         assert info.value.reserved
-        assert await env.component.agent_budget_left("a1") == Decimal("0.20")
         call.complete(MILLION_INPUT)
     with pytest.raises(BudgetExceededError) as info:
         await meter.reserve(_spec("a1"), 150_000_000_000, priced=True)
     assert not info.value.reserved
-    assert await env.component.agent_budget_left("a1") == Decimal("0.05")
-
-
-async def test_the_tries_of_the_queue_do_not_make_a_hold_longer(
-    providers_env: StartEnv,
-) -> None:
-    """TASK-235: the queue tries a refused text again each minute. The hold
-    of an agent still ends after ``HOLD_CHECK_INTERVAL``."""
-    clock = Clock()
-    env = await providers_env(
-        agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.05, clock=clock
-    )
-    meter = env.component.meter
-    with pytest.raises(BudgetExceededError):
-        await meter.reserve(_spec("a2"), 60_000_000_000, priced=True)
-    for _ in range(int(HOLD_CHECK_INTERVAL.total_seconds() // 60)):
-        clock.now += timedelta(minutes=1)
-        await _refused_text(env)
-    assert await meter.spent_budgets("a2") == []

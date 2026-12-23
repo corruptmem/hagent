@@ -201,11 +201,11 @@ WRITERS: dict[str, Change] = {
     "amend": _amend,
     "restore": lambda env, agent: env.h.agents.restore(agent.id, 1),
     "reset": lambda env, agent: env.h.agents.reset(
-        agent.id, definition(kind="machine"), ResetKeep(name=True, knowledge=True)
+        agent.id, definition(kind="machine"), ResetKeep(name=True)
     ),
     "set_enabled": lambda env, agent: env.h.agents.set_enabled(agent.id, False),
     "switch": _switch_off,
-    "delete": lambda env, agent: env.h.agents.delete(agent.id, "delete"),
+    "delete": lambda env, agent: env.h.agents.delete(agent.id),
 }
 
 
@@ -286,7 +286,7 @@ async def test_a_stop_and_a_delete_close_the_connections(env: Env) -> None:
 
         await env.machine.ensure(agent.id)
         _, stream = await _connect(env, agent, target)
-        await env.h.agents.delete(agent.id, "delete")
+        await env.h.agents.delete(agent.id)
         assert await _closed(stream)
         await wait_until(lambda: not _folder(env, agent).exists())
         assert not path.exists()

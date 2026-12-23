@@ -3,9 +3,7 @@
 A prune deletes rows in short batches, so that other database work does
 not wait for it. The pacer (``Pace``) holds the size of the next batch:
 it gets smaller when a batch takes more than ``TARGET_BATCH_MS``, and
-larger when it takes less than a quarter of it. The pipeline retention
-(``pipeline/retention.py``) and the store prune (``knowledge/prune.py``)
-use it.
+larger when it takes less than a quarter of it.
 """
 
 from __future__ import annotations

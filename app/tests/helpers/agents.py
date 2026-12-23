@@ -52,8 +52,8 @@ def old_agent(
 
     ``store.create_agent`` reads the agent back with the columns of the
     latest schema, so it fails before the last migration. This helper writes
-    only the columns that each schema since migration 1300 has. It adds no
-    private store. ``definition`` can be the data of a kind that this release
+    only the columns that each schema since migration 1300 has.
+    ``definition`` can be the data of a kind that this release
     does not know, for example a code agent (TASK-255.4).
     """
     data = (

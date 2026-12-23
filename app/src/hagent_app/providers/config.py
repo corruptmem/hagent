@@ -17,10 +17,6 @@ from typing import Any, Literal, Protocol
 
 Provider = Literal["openai", "openrouter", "anthropic"]
 PROVIDERS: tuple[Provider, ...] = ("openai", "openrouter", "anthropic")
-# The providers that serve chat models only (TASK-195): no decision models
-# and no embeddings.
-CHAT_ONLY_PROVIDERS: frozenset[Provider] = frozenset({"anthropic"})
-
 # The Anthropic SDK adds ``/v1/messages`` to its base URL, so the Anthropic
 # base URL has no ``/v1``.
 DEFAULT_BASE_URLS: Mapping[Provider, str] = {

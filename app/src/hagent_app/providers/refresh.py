@@ -1,8 +1,7 @@
 """The daily refresh of the OpenRouter model lists.
 
-The refresh fetches ``GET /api/v1/models`` (chat models) and
-``GET /api/v1/embeddings/models``. Both endpoints are public, so the
-refresh sends no API key. One fetch of the chat list feeds two users:
+The refresh fetches ``GET /api/v1/models`` (chat models). The endpoint is
+public, so the refresh sends no API key. One fetch feeds two users:
 
 - the OpenRouter layer of the price table (``prices.py``);
 - the model catalogue (``catalogue.py``): the context length, the
@@ -34,7 +33,6 @@ from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.meter import Clock, local_now
 from hagent_app.providers.openrouter_prices import (
     CHAT_LIST,
-    EMBEDDING_LIST,
     load_facts,
     parse_list_facts,
     parse_price_list,
@@ -143,16 +141,14 @@ class ModelListRefresher:
         return response.json()
 
     async def refresh(self) -> int:
-        """Fetch both lists, store them, and update the price table and the
+        """Fetch the list, store it, and update the price table and the
         catalogue. Raise on a failure; the stored copy then stays."""
         async with self._lock:
             fetched_at = self._clock().isoformat()
             chat = await self._get(CHAT_LIST)
-            embedding = await self._get(EMBEDDING_LIST)
             rows = [
-                (model, kind, json.dumps(pricing))
-                for kind, body in (("chat", chat), ("embedding", embedding))
-                for model, pricing in parse_price_list(body).items()
+                (model, "chat", json.dumps(pricing))
+                for model, pricing in parse_price_list(chat).items()
             ]
             if not rows:
                 msg = "OpenRouter returned empty price lists"

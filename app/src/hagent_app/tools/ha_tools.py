@@ -260,24 +260,6 @@ class FindEntities(_ReadTool):
             and (not args.domain or entity_id.split(".", 1)[0] == args.domain)
             and (area_entities is None or entity_id in area_entities)
         ]
-        if words and env.entities is not None:
-            # Hybrid ranking over the scope-filtered candidates only.
-            try:
-                ranked = await env.entities.rank_entities(
-                    args.query or "",
-                    candidates,
-                    args.limit,
-                    kind=ctx.agent.definition.kind,
-                    agent_id=ctx.agent.id,
-                )
-            except Exception:
-                _LOG.warning("entity search failed; using the word match")
-            else:
-                allowed = set(candidates)
-                return Prepared(
-                    args.model_dump(),
-                    tuple(e for e in ranked if e in allowed)[: args.limit],
-                )
         found = []
         for entity_id in candidates:
             if words:

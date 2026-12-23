@@ -75,7 +75,7 @@ async def make_agent(db: Database, name: str) -> str:
 
 
 async def delete_agent(db: Database, agent_id: str) -> None:
-    await db.run(lambda c: store.delete_agent(c, agent_id, "keep"))
+    await db.run(lambda c: store.delete_agent(c, agent_id))
 
 
 def add_writes(conn: sqlite3.Connection, agent_id: str, n: int) -> None:
@@ -105,12 +105,6 @@ def add_rows(conn: sqlite3.Connection, agent_id: str, n: int = 3) -> None:
             " created_at, inputs, states) VALUES (?, ?, 'event', ?, '{}', '{}')",
             (f"rec-{agent_id}-{i}", agent_id, at(1)),
         )
-        for collection in ("history", "conversation"):
-            conn.execute(
-                "INSERT INTO search_passages (collection, agent_id, source_id, text,"
-                " content_hash) VALUES (?, ?, ?, 'some words', 'h')",
-                (collection, agent_id, f"s{i}"),
-            )
     conn.execute(
         "INSERT INTO provider_calls (started_at, finished_at, budget_day, agent_id,"
         " provider, call_type, model, status, cost_source, cost_pusd)"
@@ -126,7 +120,7 @@ def add_rows(conn: sqlite3.Connection, agent_id: str, n: int = 3) -> None:
     )
 
 
-TABLES = ("invocation_records", "output_writes", "search_passages")
+TABLES = ("invocation_records", "output_writes")
 KEPT = ("invocations", "provider_calls", "tool_audit", "agents", "agent_versions")
 
 
@@ -168,7 +162,6 @@ async def test_a_deleted_agent_loses_its_rows(db: Database) -> None:
     assert after["tool_audit"] == 1
     assert after["agents"] == 1
     assert after["agent_versions"] == 1
-    assert report.deleted["search_passages"] == 6
     assert report.deleted["output_writes"] == 3
     assert report.done_agents == [gone]
     # The live agent keeps each row.

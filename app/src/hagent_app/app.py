@@ -98,10 +98,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     section 6.1), except on the integration link path. ``UiComponent``
     serves the UI files on every path that does not start with ``api/``.
     """
-    from hagent_app.builtin import BuiltinComponent  # noqa: PLC0415 - import cycle
     from hagent_app.chat import ChatComponent  # noqa: PLC0415 - import cycle
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
     from hagent_app.machine.chat_api import (  # noqa: PLC0415 - import cycle
         MachineChatApi,
@@ -188,12 +186,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The background prune of the rows of deleted agents and of the machine
     # inbox (TASK-219; TASK-255.3 moved it out of the pipeline harness).
     agent_retention = AgentRetentionComponent(events=http.events)
-    knowledge = KnowledgeComponent(
-        http.events, providers=providers, registry=tools.registry_handle
-    )
-    tools.knowledge = knowledge.tools_store
-    tools.entities = knowledge.entity_search
-    http.add_routes(knowledge.routes())
     # The skill library (task-51.2).
     skills = SkillsComponent(http.events)
     settings.shared_skills = skills.shared_names
@@ -201,9 +193,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # Messages between peer agents (task-55): the peer tools.
     peers = PeersComponent(agents)
     tools.peers = peers.service
-    # The reference store (task-31.3). It starts after the agents and
-    # knowledge components, and before the router and the link.
-    builtin = BuiltinComponent(knowledge)
     # Chat models retry a failed request with backoff (design section 18).
     models = RetryingChatModels(
         lambda ref, agent_id: provider_chat_model(providers, ref, agent_id)
@@ -426,9 +415,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         record_retention,
         agent_retention,
         tools,
-        knowledge,
         skills,
-        builtin,
         machine,
         router,
         peers,

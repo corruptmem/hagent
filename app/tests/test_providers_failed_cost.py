@@ -23,6 +23,7 @@ from typing import Any
 
 import httpx2
 import pytest
+from hagent_app.providers import DecisionModel, DecisionRequest
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import ConfigKeySource, ProvidersConfig
 from hagent_app.providers.errors import (
@@ -34,7 +35,7 @@ from hagent_app.providers.errors import (
 from hagent_app.providers.http import ProviderHTTP
 from hagent_app.providers.meter import CallSpec
 from hagent_app.providers.prices import TokenUsage
-from helpers.fake_providers import Reply, fixture, route
+from helpers.fake_providers import QUESTIONS, VALUES, Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from helpers.sse_server import SSEServer, keep_alive, reset
 from helpers.wait import wait_until
@@ -392,10 +393,11 @@ async def test_a_2xx_response_that_does_not_parse_costs_the_estimate(
     """Review N5: the provider billed a 2xx response with no usage that the
     app cannot parse, so the meter records the input estimate."""
     env = await providers_env()
-    env.fake.reply(route("openai", "/embeddings"), Reply(json_body=["not", "a map"]))
+    env.fake.reply(route("openai", "/decisions"), Reply(json_body=["not", "a map"]))
     with pytest.raises(ProviderResponseError, match="not a JSON object"):
-        await env.component.embeddings.embed(
-            "openai", "text-embedding-3-small", ["Turn on the heating."], agent_id="a1"
+        await env.component.decisions.decide(
+            DecisionRequest(DecisionModel("openai", "gpt-6-luna"), VALUES, QUESTIONS),
+            agent_id="a1",
         )
     [row] = await env.calls()
     assert row["status"] == "error"
@@ -444,7 +446,7 @@ async def test_cancel_before_any_answer_records_an_input_estimate(
 async def test_direct_call_records_an_estimate_after_the_send(
     providers_env: StartEnv, err: ProviderHTTPError, source: str
 ) -> None:
-    """A decision or an embedding call (``ProviderHTTP``) that a transport
+    """A decision call (``ProviderHTTP``) that a transport
     error ends after the send records an input estimate. A connection that
     never sent the request costs nothing."""
     env = await providers_env()
@@ -484,6 +486,6 @@ async def test_provider_http_marks_an_error_after_the_send(
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(fail)) as client:
         http = ProviderHTTP(config, keys, client)
         with pytest.raises(ProviderHTTPError) as info:
-            await http.post("openai", "https://api.openai.com/v1/embeddings", {})
+            await http.post("openai", "https://api.openai.com/v1/decisions", {})
     assert info.value.sent is sent
     assert info.value.status is None
