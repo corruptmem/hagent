@@ -1,0 +1,349 @@
+"""The files that the default agent keeps between its turns."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import asdict, replace
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    TextContent,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    UserPromptPart,
+)
+
+from agentd.answer import Post
+
+log = logging.getLogger(__name__)
+# The ended items that the agent remembers.
+MAX_ENDED = 500
+# The ready answers that the agent keeps.
+MAX_READY = 20
+# What the operator reads when the provider refused the saved history, from the
+# smallest loss to the largest one.
+NO_REASONING = (
+    "The model provider refused my saved chat history. I removed my earlier"
+    " reasoning from it. The messages are still there."
+)
+ONLY_NEWEST = (
+    "The model provider refused my saved chat history. I kept only its newest"
+    " messages, with no reasoning, so I lost the older ones."
+)
+NO_HISTORY = (
+    "The model provider refused my saved chat history. I started a new one, so I"
+    " lost the context of the earlier chat."
+)
+LOSSES = (NO_REASONING, ONLY_NEWEST, NO_HISTORY)
+
+
+@contextlib.contextmanager
+def _replacing(path: Path, data: bytes) -> Iterator[None]:
+    """Write with an atomic rename. The block runs when the new data is on the
+    disk, just before the rename. A failure keeps the old file and frees the
+    space of the new one."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp")
+    try:
+        tmp.write_bytes(data)
+        yield
+        os.replace(tmp, path)  # noqa: PTH105 - atomic rename
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _write(path: Path, data: bytes) -> None:
+    with _replacing(path, data):
+        pass
+
+
+def _read_json(path: Path) -> Any:
+    """The JSON value of ``path``, or ``None``."""
+    try:
+        return json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        log.warning("%s does not parse; the agent starts a new one", path)
+        return None
+
+
+def _try_write(path: Path, value: Any) -> None:
+    """Write ``value`` as JSON. A full disk must not stop the agent: the
+    process still has the value in its memory."""
+    try:
+        _write(path, json.dumps(value).encode())
+    except OSError as err:
+        log.warning("cannot write %s: %s", path, err)
+
+
+class History:
+    """The model messages of the chat, in one file. A run compacts them, so
+    the file holds what the next run needs, not the whole past."""
+
+    def __init__(self, folder: Path) -> None:
+        self._path = folder / "threads" / "chat.json"
+        self._note = folder / "threads" / "chat.lost"
+
+    @property
+    def lost(self) -> str:
+        """What the operator must still read about a lost history, or an
+        empty text. It is in a file, so it also arrives after a turn that
+        fails and after a restart."""
+        try:
+            return self._note.read_text()
+        except OSError:
+            return ""
+
+    def told(self) -> None:
+        """The operator has the text of ``lost``."""
+        with contextlib.suppress(OSError):
+            self._note.unlink(missing_ok=True)
+
+    def load(self) -> list[ModelMessage]:
+        try:
+            return ModelMessagesTypeAdapter.validate_json(self._path.read_bytes())
+        except FileNotFoundError:
+            return []
+        except ValidationError:
+            # A file that does not parse must not stop each later turn.
+            log.exception("the chat history does not parse; the agent starts a new one")
+            self._keep()
+            return []
+
+    def save(self, messages: Sequence[ModelMessage], lost: str = "") -> None:
+        """Save ``messages`` with no pinned prompt: only the prompt of the
+        current turn must survive the compaction. With ``lost``, the messages
+        replace a history that the provider refused. The old file stays as
+        ``chat.bad``. A full disk changes nothing. After a stop at any step,
+        the old or the new history is there, and no loss is without its note."""
+        if messages and _only_reasoning(messages[-1]):
+            messages = messages[:-1]
+        plain = [_unpinned(m) for m in messages]
+        with _replacing(self._path, ModelMessagesTypeAdapter.dump_json(plain)):
+            if lost:
+                self._keep()
+                # The operator did not read the old note yet: the larger loss
+                # stays.
+                if self.lost not in LOSSES[LOSSES.index(lost) :]:
+                    _write(self._note, lost.encode())
+
+    def _keep(self) -> None:
+        """Keep the history file also as ``chat.bad``, but never in place of a
+        larger one: after two losses, the first file holds the old talk. A
+        hard link needs no space."""
+        bad = self._path.with_suffix(".bad")
+        if not self._path.exists():
+            return
+        if bad.exists() and bad.stat().st_size >= self._path.stat().st_size:
+            return
+        tmp = bad.with_name(f"{bad.name}.tmp")
+        tmp.unlink(missing_ok=True)
+        tmp.hardlink_to(self._path)
+        tmp.replace(bad)
+
+
+def _unpinned(message: ModelMessage) -> ModelMessage:
+    """``message`` with no pin (``Turns`` pins a prompt as one
+    ``TextContent``). The prompt stays a list: an OpenAI request writes a list
+    and a plain text in two forms, and a provider reads its prompt cache only
+    for the same form."""
+    if not isinstance(message, ModelRequest):
+        return message
+    parts = [
+        replace(part, content=[part.content[0].content])
+        if isinstance(part, UserPromptPart)
+        and not isinstance(part.content, str)
+        and len(part.content) == 1
+        and isinstance(part.content[0], TextContent)
+        else part
+        for part in message.parts
+    ]
+    return replace(message, parts=parts)
+
+
+def _only_reasoning(message: ModelMessage) -> bool:
+    """True for a response with no text and no tool call. A provider can
+    refuse a history with reasoning that nothing follows."""
+    return isinstance(message, ModelResponse) and all(
+        isinstance(p, ThinkingPart) for p in message.parts
+    )
+
+
+def without_reasoning(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """``messages`` with no reasoning of the model. The other parts lose the
+    IDs of the provider: OpenAI can refuse an ID without its reasoning."""
+    return [
+        replace(
+            m,
+            parts=[
+                replace(p, id=None) if isinstance(p, TextPart | ToolCallPart) else p
+                for p in m.parts
+                if not isinstance(p, ThinkingPart)
+            ],
+        )
+        if isinstance(m, ModelResponse)
+        else m
+        for m in messages
+        if not _only_reasoning(m)
+    ]
+
+
+def _newest_half(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """The newest turns of ``messages``, at most half of the text. The last turn
+    stays also when it is larger. Empty when there is only one turn. The cut is
+    at the start of a turn, so no tool output loses its call."""
+    starts = [
+        i
+        for i, m in enumerate(messages)
+        if i
+        and isinstance(m, ModelRequest)
+        and all(isinstance(p, UserPromptPart) for p in m.parts)
+    ]
+    sizes = [len(str(m.parts)) for m in messages]
+    half = sum(sizes) / 2
+    cut = next((i for i in starts if sum(sizes[i:]) <= half), None)
+    if cut is None:
+        cut = starts[-1] if starts else len(messages)
+    return messages[cut:]
+
+
+def smaller(history: list[ModelMessage]) -> list[tuple[list[ModelMessage], str]]:
+    """The histories to try after the provider refused ``history``, each with
+    the text for the operator. The first one has the same messages. So one
+    wrong refusal of a history with no reasoning loses nothing."""
+    if not history:
+        return []
+    plain = without_reasoning(history)
+    thinks = any(isinstance(p, ThinkingPart) for m in history for p in m.parts)
+    tries = [(plain, NO_REASONING if thinks else "")]
+    if newest := _newest_half(plain):
+        tries.append((newest, ONLY_NEWEST))
+    return [*tries, ([], NO_HISTORY)]
+
+
+def after_failure(messages: Sequence[ModelMessage], text: str) -> list[ModelMessage]:
+    """The history after a failed run. It keeps the finished part and adds
+    ``text`` as the answer, so the next turn knows what happened.
+
+    The last response can be open: the stream broke, or a tool call has no
+    result. A provider refuses such a history, and one that ends with
+    reasoning. So this response goes, and only its text stays."""
+    kept = list(messages)
+    said: list[str] = []
+    if kept and isinstance(last := kept[-1], ModelResponse):
+        calls = any(isinstance(p, ToolCallPart) for p in last.parts)
+        if calls or last.state != "complete" or _only_reasoning(last):
+            kept.pop()
+            said = [p.content for p in last.parts if isinstance(p, TextPart)]
+    if not kept or not isinstance(kept[-1], ModelRequest):
+        return kept
+    answer = "\n\n".join(t for t in (*said, text) if t)
+    return [*kept, ModelResponse(parts=[TextPart(answer)])]
+
+
+class EndedItems:
+    """The IDs of the inbox items that the agent finished. The channel gives
+    an item again when its ack got lost. The agent then only acks it."""
+
+    def __init__(self, folder: Path) -> None:
+        self._path = folder / "ended-items.json"
+        found = _read_json(self._path)
+        self._ids = [str(i) for i in found] if isinstance(found, list) else []
+
+    def __contains__(self, item_id: str) -> bool:
+        return item_id in self._ids
+
+    def add(self, item_id: str) -> None:
+        self._ids = [*self._ids, item_id][-MAX_ENDED:]
+        _try_write(self._path, self._ids)
+
+
+class Briefs:
+    """The brief that the agent checked last, so a wake can show what changed.
+
+    ``show`` notes the brief of a running turn. ``settle`` makes it the last
+    one when the item ended. So a second attempt of the item shows the same
+    change, also after a crash."""
+
+    def __init__(self, folder: Path) -> None:
+        self._path = folder / "brief.json"
+        found = _read_json(self._path)
+        data = found if isinstance(found, dict) else {}
+        last, item, shown = (data.get(k) for k in ("last", "item", "shown"))
+        self.last: str | None = last if isinstance(last, str) else None
+        self._shown: tuple[str, str] | None = (
+            (item, shown) if isinstance(item, str) and isinstance(shown, str) else None
+        )
+
+    def show(self, item_id: str, brief: str) -> None:
+        if self._shown != (item_id, brief):
+            self._shown = (item_id, brief)
+            self._save()
+
+    def settle(self, item_id: str) -> None:
+        if self._shown is not None and self._shown[0] == item_id:
+            self.last, self._shown = self._shown[1], None
+            self._save()
+
+    def _save(self) -> None:
+        item, shown = self._shown or (None, None)
+        _try_write(self._path, {"last": self.last, "item": item, "shown": shown})
+
+
+def _ready_post(value: Any) -> Post:
+    """The stored form of a ready answer. Image 3 and older wrote only the
+    text."""
+    if not isinstance(value, Mapping):
+        return Post(str(value))
+    title, notify = value.get("title"), value.get("notify")
+    return Post(
+        str(value.get("text") or ""),
+        title=None if title is None else str(title),
+        pin=value.get("pin") is True,
+        notify=notify if notify in ("normal", "critical") else None,
+    )
+
+
+class ReadyAnswers:
+    """The answers that are ready but not in the chat yet, by item ID. When
+    the channel is away for a long time, the item comes back. The agent then
+    posts the ready answer and does not run the turn again."""
+
+    def __init__(self, folder: Path) -> None:
+        self._path = folder / "ready-answers.json"
+        found = _read_json(self._path)
+        self._posts: dict[str, Post] = (
+            {str(k): _ready_post(v) for k, v in found.items()}
+            if isinstance(found, dict)
+            else {}
+        )
+
+    def get(self, item_id: str) -> Post | None:
+        return self._posts.get(item_id)
+
+    def add(self, item_id: str, post: Post) -> None:
+        # An item that the app gave up never comes back: drop the oldest.
+        kept = list(self._posts.items())[-(MAX_READY - 1) :]
+        self._posts = {**dict(kept), item_id: post}
+        self._save()
+
+    def remove(self, item_id: str) -> None:
+        if self._posts.pop(item_id, None) is not None:
+            self._save()
+
+    def _save(self) -> None:
+        _try_write(self._path, {k: asdict(p) for k, p in self._posts.items()})

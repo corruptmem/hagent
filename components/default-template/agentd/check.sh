@@ -1,0 +1,11 @@
+#!/bin/sh
+# The checks of the agent. They need no machine, no model and no Home Assistant.
+#
+# They run lint, format, types and tests.
+set -eu
+cd "$(dirname "$0")"
+uv sync --frozen --quiet
+uv run --no-sync ruff check . ../image ../playground --config pyproject.toml
+uv run --no-sync ruff format --check . ../image ../playground --config pyproject.toml
+uv run --no-sync mypy
+uv run --no-sync pytest -q -n 4

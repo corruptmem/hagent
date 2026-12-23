@@ -1,0 +1,84 @@
+"""Run the agent of the playground, and start it again when its code changes or
+when the hub asks for it ("Stop" and "New chat")."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SOURCE = Path("/srv/agent/src")
+STATE = Path("/var/lib/agentd")
+CONTROL = Path("/hagent/ipc/control.json")
+DONE = Path("/hagent/ipc/control.done")
+
+
+def code() -> dict[str, float]:
+    return {str(p): p.stat().st_mtime for p in SOURCE.rglob("*.py")}
+
+
+def control() -> dict[str, object]:
+    try:
+        found = json.loads(CONTROL.read_text())
+    except (OSError, ValueError):
+        return {"number": 0}
+    return found if isinstance(found, dict) else {"number": 0}
+
+
+def start() -> subprocess.Popen[bytes]:
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return subprocess.Popen([sys.executable, "-m", "agentd"], start_new_session=True)
+
+
+def stop(agent: subprocess.Popen[bytes]) -> None:
+    agent.terminate()
+    try:
+        agent.wait(5)
+    except subprocess.TimeoutExpired:
+        agent.kill()
+        agent.wait()
+
+
+def wait_for_hub() -> None:
+    """The agent waits longer after each failed call, so it starts last."""
+    while True:
+        with socket.socket(socket.AF_UNIX) as channel:
+            try:
+                channel.connect("/hagent/ipc/hagent.sock")
+            except OSError:
+                time.sleep(0.2)
+            else:
+                return
+
+
+def main() -> None:
+    wait_for_hub()
+    seen, order = code(), control()
+    DONE.write_text(str(order["number"]))
+    agent = start()
+    while True:
+        time.sleep(0.3)
+        now, new = code(), control()
+        if new["number"] != order["number"]:
+            stop(agent)
+            if new.get("reset"):
+                shutil.rmtree(STATE, ignore_errors=True)
+            DONE.write_text(str(new["number"]))
+        elif now != seen:
+            print("playground: the code changed, the agent starts again")
+            stop(agent)
+        elif agent.poll() is not None:
+            print(f"playground: the agent ended with {agent.returncode}")
+            time.sleep(2)
+        else:
+            continue
+        seen, order = now, new
+        agent = start()
+
+
+if __name__ == "__main__":
+    main()

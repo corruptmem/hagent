@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent playground</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #17181a); --soft: light-dark(#f3f3f1, #222427);
+  --line: light-dark(#deded9, #36393d); --text: light-dark(#1d1e20, #e9e9e6);
+  --dim: light-dark(#686a6e, #9b9da2); --accent: light-dark(#1f5fbf, #86b4f5);
+  --bad: light-dark(#b3261e, #ff9a8f);
+}
+* { box-sizing: border-box; }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column;
+  background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+header, form { padding: 10px 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+header { border-bottom: 1px solid var(--line); }
+header .status { margin-left: auto; white-space: nowrap; color: var(--dim); font-size: 13px; }
+main { flex: 1; overflow-y: auto; padding: 16px; }
+.column { max-width: 800px; margin: 0 auto; }
+button, select, input, textarea { font: inherit; color: inherit; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; }
+@media (pointer: coarse) { input, select, textarea { font-size: 16px; } }
+#runs { flex: 0 1 420px; min-width: 0; }
+button { cursor: pointer; } button:hover { background: var(--soft); }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+button.link { border: 0; padding: 0; color: var(--dim); font-size: 13px; background: none; }
+button.link:hover { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.operator { margin: 22px 0 8px auto; width: fit-content; max-width: 85%; }
+.operator .text { background: var(--soft); border-radius: 12px; padding: 8px 13px; }
+.operator .under { text-align: right; }
+.agent { margin: 10px 0 18px; }
+.agent b { display: block; }
+.note, .step { color: var(--dim); font-size: 13px; margin: 5px 0; }
+details { font-size: 13px; margin: 5px 0; color: var(--dim); }
+summary { cursor: pointer; } details[open] > summary { color: var(--text); }
+.bad, .bad summary { color: var(--bad); }
+.inner { border-left: 2px solid var(--line); margin: 6px 0 12px 4px; padding-left: 12px; color: var(--text); }
+.inner h4 { margin: 10px 0 2px; font-size: 13px; }
+pre { margin: 0; padding: 8px 10px; background: var(--soft); border-radius: 7px; max-height: 420px;
+  overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; }
+form { border-top: 1px solid var(--line); align-items: end; }
+form textarea { flex: 1; min-width: 200px; resize: none; max-height: 40dvh; field-sizing: content; }
+label.check { font-size: 13px; color: var(--dim); display: flex; gap: 5px; align-items: center; }
+dialog { width: min(640px, 94vw); border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg); color: var(--text); }
+dialog label { display: block; margin: 12px 0; } dialog textarea { width: 100%; }
+dialog label > :is(input, select, textarea) { display: block; width: 100%; margin-top: 4px; }
+</style>
+<header>
+  <select id="runs" aria-label="Chat"></select>
+  <button id="fresh">New chat</button>
+  <button id="setup"></button>
+  <span class="status" id="status" role="status"></span>
+</header>
+<main><div class="column" id="chat"></div></main>
+<form id="send"><div class="column" style="flex:1;display:flex;gap:8px;align-items:end;flex-wrap:wrap">
+  <textarea id="text" rows="1" placeholder="Message the agent" aria-label="Message"></textarea>
+  <label class="check" title="The agent gets a trigger. It decides if it tells you something.">
+    <input type="checkbox" id="event"> As an event</label>
+  <button type="button" id="stop" hidden>Stop</button>
+  <button class="main">Send</button>
+</div></form>
+<dialog id="settings"><form method="dialog" style="display:block;border:0">
+  <label>Model <input id="model" list="models" autocomplete="off" spellcheck="false"></label>
+  <datalist id="models"><option value="openai/gpt-6-luna"><option value="openai/gpt-6.1-terra">
+    <option value="anthropic/claude-haiku-5-5"></datalist>
+  <label>Reasoning <select id="effort"><option value="">The default of the model<option>minimal
+    <option>low<option>medium<option>high</select></label>
+  <label>Brief <textarea id="brief" rows="9"></textarea></label>
+  <button value="cancel">Cancel</button> <button class="main" value="save">Save</button>
+</form></dialog>
+<script>
+const $ = (id) => document.getElementById(id);
+const make = (tag, name, text) => {
+  const e = document.createElement(tag);
+  if (name) e.className = name;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const post = (action, body) => fetch(`/api/${action}`, {
+  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+}).then(refresh);
+let run = null;      // The number of an earlier chat, or null for the newest one.
+let state = null;
+const rows = new Map(); // The shown rows: id -> [element, its data as text].
+
+const pretty = (v) => typeof v === "string" ? v : JSON.stringify(v, null, 2);
+const plain = (item) => {
+  // One part of a request or an answer, as short text.
+  if (typeof item !== "object" || item === null) return pretty(item);
+  const parts = Array.isArray(item.content) ? item.content : [item.content ?? item.output ?? item.arguments];
+  const text = parts.map((p) => p?.text ?? p?.input ?? p?.content ?? p).filter((p) => p != null).map(pretty).join("\n");
+  const name = [item.role ?? item.type, item.name].filter(Boolean).join(" ");
+  return `[${name}] ${text}`;
+};
+const input = (r) => r.input ?? r.messages ?? [];
+
+async function openCall(box, call) {
+  const chosen = run ?? state.runs.length - 1;
+  const get = (n) => fetch(`/api/calls/${n}?run=${chosen}`).then((r) => r.json());
+  const [now, before] = await Promise.all([get(call.number), call.number ? get(call.number - 1) : null]);
+  const old = before ? input(before.request).map((i) => JSON.stringify(i)) : [];
+  let same = 0;
+  while (same < old.length && old[same] === JSON.stringify(input(now.request)[same])) same++;
+  const add = (title, text) => {
+    if (!text) return;
+    inner.append(make("h4", "", title), make("pre", "", text));
+  };
+  const inner = make("div", "inner");
+  add(same ? `New since the last call (after ${same} earlier parts)` : "Sent to the model",
+    input(now.request).slice(same).map(plain).join("\n\n"));
+  add("The model answered", Array.isArray(now.output) ? now.output.map(plain).join("\n\n") : pretty(now.output ?? ""));
+  const whole = make("details");
+  whole.append(make("summary", "", "The whole request, with instructions and tools"));
+  whole.addEventListener("toggle", () => {
+    if (whole.children.length === 1) whole.append(make("pre", "", pretty(now.request)));
+  });
+  inner.append(whole);
+  box.querySelector(".inner")?.remove();
+  box.append(inner);
+}
+
+function drawCall(call) {
+  const u = call.usage, n = (v) => (v ?? 0).toLocaleString();
+  const cached = u.input_tokens_details?.cached_tokens ?? u.cache_read_input_tokens;
+  const failed = call.status && call.status >= 400;
+  const text = call.seconds === null ? "the model is working"
+    : failed ? `failed (${call.status})`
+    : `${n(u.input_tokens ?? u.prompt_tokens)} tokens in${cached ? ` (${n(cached)} cached)` : ""}, `
+      + `${n(u.output_tokens ?? u.completion_tokens)} out, ${call.seconds} s`;
+  const box = make("details", failed ? "bad" : "");
+  box.append(make("summary", "", `Model call: ${text}`));
+  box.addEventListener("toggle", () => { if (box.open) openCall(box, call); });
+  return box;
+}
+
+function drawMessage(m) {
+  if (m.kind === "step") return make("div", "step", `› ${m.text}`);
+  if (m.role === "note") return make("div", "note", m.text);
+  const box = make("div", m.role);
+  if (m.title) box.append(make("b", "", m.title));
+  box.append(make("div", "text", m.text));
+  const under = make("div", "under");
+  if (m.role === "operator") {
+    if (m.event) under.append(make("span", "note", "sent as an event  "));
+    const again = make("button", "link", "Try again in a new chat");
+    again.onclick = () => { run = null; post("send", { text: m.text, event: m.event, fresh: true }); };
+    under.append(again);
+  } else {
+    const told = [m.pin && "pinned", m.notify && `phone notice: ${m.notify}`].filter(Boolean).join(", ");
+    if (told) under.append(make("div", "note", told));
+    if (m.kind === "request") under.append(make("pre", "", pretty(m.ha)));
+    const choices = m.kind === "request" ? ["Approve", "Refuse"] : (m.choices ?? []).map((c) => c.label);
+    if (m.answered) under.append(make("div", "note", `You answered: ${m.answered}`));
+    else if (run === null) choices.forEach((label, i) => {
+      const b = make("button", "", label);
+      b.onclick = () => m.kind === "request" ? post("decide", { id: m.id, approve: i === 0 })
+        : post("answer", { id: m.id, choice: i });
+      under.append(b, " ");
+    });
+  }
+  box.append(under);
+  return box;
+}
+
+function draw() {
+  const entries = [
+    ...state.messages.map((m) => [m.created_at, m.id, m, drawMessage]),
+    ...state.calls.map((c) => [c.created_at, `call-${c.number}`, c, drawCall]),
+  ].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  const main = document.querySelector("main");
+  const low = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+  const keys = new Set(entries.map((e) => e[1]));
+  for (const [key, [element]] of rows) if (!keys.has(key)) { element.remove(); rows.delete(key); }
+  let last = null;
+  for (const [, key, data, drawer] of entries) {
+    const text = JSON.stringify([data, run]);
+    let row = rows.get(key);
+    if (!row || row[1] !== text) {
+      const element = drawer(data);
+      if (row?.[0].open) element.open = true;
+      row ? row[0].replaceWith(element) : null;
+      rows.set(key, row = [element, text]);
+    }
+    const next = last ? last.nextSibling : $("chat").firstChild;
+    if (next !== row[0]) $("chat").insertBefore(row[0], next);
+    last = row[0];
+  }
+  if (low) main.scrollTop = main.scrollHeight;
+
+  const total = state.calls.reduce((s, c) => s + (c.usage.total_tokens
+    ?? (c.usage.input_tokens ?? 0) + (c.usage.output_tokens ?? 0)), 0);
+  $("status").textContent = (!state.connected ? "the agent is starting"
+    : state.busy && run === null ? "working" : "ready") + (total ? ` · ${total.toLocaleString()} tokens` : "");
+  $("setup").textContent = state.model.split("/").pop() + (state.effort ? ` · ${state.effort}` : "");
+  $("stop").hidden = !state.busy || run !== null;
+  const chosen = String(run ?? state.runs.length - 1);
+  const names = state.runs.map((r, i) => `${i + 1}. ${r.text}${r.models.length ? ` (${r.models.map((m) => m.split("/").pop()).join(", ")})` : ""}`);
+  if ($("runs").dataset.names !== JSON.stringify(names)) {
+    $("runs").dataset.names = JSON.stringify(names);
+    $("runs").replaceChildren(...names.map((n, i) => new Option(n, i)));
+  }
+  $("runs").value = chosen;
+}
+
+async function refresh() {
+  try {
+    const wanted = run;
+    const found = await fetch(`/api/state${wanted === null ? "" : `?run=${wanted}`}`).then((r) => r.json());
+    if (wanted !== run) return;
+    state = found;
+    draw();
+  } catch { $("status").textContent = "the playground does not answer"; }
+}
+
+$("runs").onchange = (e) => {
+  const n = Number(e.target.value);
+  run = n === state.runs.length - 1 ? null : n;
+  rows.forEach(([element]) => element.remove()); rows.clear();
+  refresh();
+};
+$("fresh").onclick = () => { run = null; post("reset", {}); $("text").focus(); };
+$("stop").onclick = () => post("stop", {});
+$("send").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  run = null; $("text").value = "";
+  post("send", { text, event: $("event").checked });
+};
+$("text").onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("send").requestSubmit(); }
+};
+$("setup").onclick = () => {
+  $("model").value = state.model; $("effort").value = state.effort; $("brief").value = state.brief;
+  $("settings").showModal();
+};
+$("settings").onclose = () => {
+  if ($("settings").returnValue === "save")
+    post("settings", { model: $("model").value, effort: $("effort").value, brief: $("brief").value });
+};
+setInterval(refresh, 500); refresh();
+</script>
+</html>

@@ -1,0 +1,41 @@
+# The playground: the real agent in a small container, with a stand-in for
+# hagent. Start it with `mise run play`. README.md describes it.
+name: agentd-playground
+
+services:
+  # The stand-in for hagent. Only this container has the keys of the model
+  # providers. It adds them to the model calls of the agent.
+  hub:
+    image: python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
+    command: ["python", "-u", "/playground/hub.py"]
+    init: true
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      PLAY_MODEL: ${PLAY_MODEL:-openai/gpt-6-luna}
+      PLAY_PORT: ${PLAY_PORT:-8321}
+    ports: ["127.0.0.1:${PLAY_PORT:-8321}:8000"]
+    volumes:
+      - ./hub.py:/playground/hub.py:ro
+      - ./index.html:/playground/index.html:ro
+      - channel:/hagent/ipc
+
+  # The agent, as root, with a shell. It shares the network of the hub, so the
+  # model addresses are the ones of a real machine (127.0.0.1:3180).
+  agent:
+    build:
+      context: ..
+      dockerfile: playground/agent/Dockerfile
+    init: true
+    network_mode: service:hub
+    depends_on: [hub]
+    env_file: ../agentd/settings.env
+    mem_limit: 1g
+    pids_limit: 1000
+    volumes:
+      - ../agentd/src:/srv/agent/src:ro
+      - channel:/hagent/ipc
+
+volumes:
+  channel:

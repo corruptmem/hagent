@@ -1,5 +1,0 @@
-# The manifest of this machine template. hagent reads it before it makes the
-# machine.
-base = "debian-13"
-setup = "setup.sh"
-agent = "agent"

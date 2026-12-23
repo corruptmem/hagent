@@ -1,0 +1,6 @@
+*
+!agentd/pyproject.toml
+!agentd/uv.lock
+!agentd/src
+!playground/agent
+**/__pycache__

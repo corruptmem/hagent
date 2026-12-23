@@ -1,0 +1,57 @@
+# The agent runs on the Python of the machine image (Debian 13: Python 3.13).
+
+[project]
+name = "agentd"
+version = "1.0.0"
+description = "The default agent of a hagent machine"
+license = "MIT"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "pydantic-ai-slim[anthropic,openai]==2.80.0",
+    "openai==3.66.0",
+    "anthropic==2.18.0",
+    "httpx2==2.18.1",
+    "pydantic-ai-harness[skills]==0.80.0",
+    "opentelemetry-sdk==1.46.1",
+    "opentelemetry-exporter-otlp-proto-http==1.46.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.18",
+    "pytest>=8.4",
+    "pytest-asyncio>=1.2",
+    "pytest-xdist>=3.8",
+    "ruff>=0.14",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py313"
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "N", "UP", "B", "S", "SIM", "C4", "PTH", "RET",
+    "PL", "ASYNC", "RUF", "TRY", "PERF",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "PLR2004"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unreachable = true
+files = ["src", "tests"]
+mypy_path = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+pythonpath = ["src", "tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

@@ -1,0 +1,12 @@
+# Nothing goes into the build but the files that this list names. So tests and
+# development tools never reach a machine. image/tests/test_content.py has the
+# same list and fails on a difference.
+*
+!LICENSE
+!agentd/.gitignore
+!agentd/pyproject.toml
+!agentd/settings.env
+!agentd/uv.lock
+!agentd/src/agentd/*.py
+!agentd/src/agentd/instructions.md
+!image/rootfs

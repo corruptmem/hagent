@@ -1,0 +1,5 @@
+#!/bin/sh
+echo "This is the playground of the agent. It has no hagent and no Home" \
+    "Assistant, so hagent-cli does nothing here. The tools of the agent, for" \
+    "example post_message and ask_operator, work." >&2
+exit 1

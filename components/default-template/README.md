@@ -1,135 +1,102 @@
 # hagent-default-template
 
-This repository is a machine template for
-[hagent](https://github.com/corruptmem/hagent), an agent manager for Home
-Assistant. It holds the default agent of a machine.
+The default agent of [hagent](https://github.com/corruptmem/hagent), an agent
+manager for Home Assistant. This repository publishes the agent as a complete
+machine: one file, `machine.tar.xz`, with a Debian 13 system and the agent in it.
+hagent downloads the file and starts a machine from it.
 
-| Term | Meaning |
+| Folder | Content |
 |---|---|
-| Machine | A system container (Debian 13 with systemd) that hagent makes for one agent. |
-| Template | A git repository that a new machine starts from. |
-| Channel | The connection from the machine to hagent, at `/hagent/ipc/hagent.sock` and `http://127.0.0.1:3180`. |
-| Inbox | The queue of the channel with the work of the agent, for example a chat message. |
-| Operator | The person who owns the hagent install. |
-| Allowlist | The list of the hosts that a machine can reach. Only the operator changes it. |
+| `agentd/` | The agent. It becomes `/srv/agent` in the machine. |
+| `image/` | The build and the tests of the machine image. |
+| `playground/` | A page to try the agent on your computer. It never gets into the image. |
 
-A new machine gets a copy of this repository in `/srv/agent`. The machine owns
-its copy. The agent can change each file. hagent never changes the copy.
+[mise](https://mise.jdx.dev) has the commands. The builds need Docker.
 
-## Content
-
-| Path | Purpose |
+| Command | Result |
 |---|---|
-| `hagent-machine.toml` | The manifest. It names the setup script and the agent entry. |
-| `setup.sh` | Makes the virtual environment (venv) `.venv` and the first commit. |
-| `agent` | The agent entry. The service `hagent-template-agent` starts it. |
-| `settings.env` | The settings of the agent. |
-| `src/hagent_agent` | The agent: the inbox loop, the tools, the prompts, the instructions and its connection to the channel. |
-| `tests`, `check.sh` | The tests and the checks. They use a fake channel and a fake model provider. |
-| `uv.lock` | The versions and the hashes of all packages. |
+| `mise run play` | Starts the playground at <http://127.0.0.1:8321>. |
+| `mise run check` | Runs the lint, the types and the tests of the agent. |
+| `mise run image` | Builds `image/out/machine.tar.xz` and its SHA-256. |
+| `mise run image-test` | Tests the content of the built file. |
 
-## What the machine must have
-
-- `/hagent/bin/hagent-cli`, the program for the channel. The hagent app puts it
-  there. The agent uses it for each command, and so does the code that the agent
-  writes.
-- The packages of the hagent machine image: `python3` (3.13), `git`, `curl` and
-  `ca-certificates`.
-- [uv](https://docs.astral.sh/uv/).
-- Two hosts on the allowlist: `pypi.org:443` and `files.pythonhosted.org:443`.
-
-## The first start
-
-hagent copies the files of this repository to `/srv/agent` with no git
-history. Then `setup.sh` runs:
-
-1. It installs the packages of `uv.lock` into `.venv`. uv checks each hash.
-2. It puts `src/` on the path of `.venv`.
-3. It makes the git repository with one commit on `main`. The commit message
-   names the commit of the template (`Template-Commit`).
-
-When `setup.sh` fails, hagent runs it again at the next start of the machine.
-Its log is in the journal:
+## Try the agent
 
 ```sh
-journalctl -u hagent-template -n 50
+export OPENAI_API_KEY=...
+mise run play
 ```
 
-The chat history is in `/var/lib/hagent-agent`, not in the repository.
+The real agent runs as root in a small Debian container with a shell. A small
+program (`playground/hub.py`) takes the place of hagent. The page shows each call
+of the model and each step. Open a call to read what the agent sent and what came
+back.
 
-## Change the agent
+- **Change the agent:** edit `agentd/src/agentd`. The agent starts again by
+  itself. A change of `instructions.md` applies from the next message.
+- **Compare:** select "Try again in a new chat" below a message. The list at the
+  top keeps the earlier chats.
+- **Model, reasoning and brief:** select the button with the name of the model.
+  The default is `openai/gpt-6-luna`. `ANTHROPIC_API_KEY` and
+  `OPENROUTER_API_KEY` make their models work too (`anthropic/...`,
+  `openrouter/...`).
+- **Events:** "As an event" sends a trigger. Nobody waits for an answer then, and
+  the agent decides if it tells you something.
 
-Do these steps in `/srv/agent`:
+These things differ from a real machine: there is no systemd, no Home Assistant
+and no `hagent-cli`. The agent can reach the whole internet and your local
+network. It cannot read your keys: only the other container has them. The
+playground has no budget, so each call costs money at your provider. All chats
+go away when you stop it.
 
-1. Change the files.
-2. Run `./check.sh`. It installs the test tools into `.venv`. It can take more
-   than 2 minutes, so give the tool `shell` a time limit of 600 s. Do not run
-   `./check.sh all` in a machine: its type check needs about 1 GiB of memory.
-3. Commit the change to `main`.
-4. Restart the agent. A restart stops the turn that runs. So the agent starts
-   it with a delay, as its last action:
+## Publish a release
 
-   ```sh
-   systemd-run --on-active=20 systemctl restart hagent-template-agent
-   ```
+Each push builds and tests the image on GitHub. The boot test starts the file as
+a real machine in Incus, with a fake hagent and no network. To publish the tested
+file, push a version tag:
 
-A change of `src/hagent_agent/instructions.md` needs no restart. It applies
-from the next turn.
+```sh
+git tag v1.2.3
+git push origin v1.2.3
+```
 
-To change a package, edit `pyproject.toml`, and run `uv lock` and `./setup.sh`.
+The newest release is always at these addresses:
 
-To go back, revert the commit and restart the agent. When the agent does not
-start, the operator can revert the machine to a saved version in hagent.
+```
+https://github.com/corruptmem/hagent-default-template/releases/latest/download/machine.tar.xz
+https://github.com/corruptmem/hagent-default-template/releases/latest/download/machine.tar.xz.sha256
+```
 
-## Take an update of the template
+The Debian packages come from the archive of one day (`SNAPSHOT` in
+`image/Dockerfile`), and `agentd/uv.lock` fixes the Python packages. To get newer
+Debian packages, raise `SNAPSHOT` and the digest of the base image, and publish
+a release.
 
-An update is a git merge. The operator must first put `github.com:443` on the
-allowlist.
+`image/Dockerfile.dockerignore` names each file that goes into the image. The
+content test has the same list and fails on each other file.
 
-1. Save a version of the machine:
+## The contract with hagent
 
-   ```sh
-   /hagent/bin/hagent-cli version save 'before the template update'
-   ```
+An image for hagent is a root file system for x86-64, as a tar file with xz
+compression. It must have these parts:
 
-2. Get the new commits. Do not use `--depth`: hagent cannot copy a shallow
-   repository.
+| Part | Purpose |
+|---|---|
+| `/sbin/init` is systemd | hagent starts and stops the machine as a normal system. |
+| `/hagent/ipc`, `/hagent/bin`, `/hagent/run`: empty folders | hagent mounts its socket, its tools and its files there. |
+| Each service and each login shell loads `/hagent/run/env` | The file has the addresses of hagent and of the network proxy. |
+| `/etc/hagent-image` with the line `IMAGE_VERSION=12` | The version of this contract. |
 
-   ```sh
-   cd /srv/agent
-   git remote add upstream https://github.com/corruptmem/hagent-default-template.git
-   git fetch upstream
-   ```
+hagent sets the name of the machine and its limits. The rest is free. This image
+also has a link `/usr/local/bin/hagent-cli`, and runs the agent as
+`agentd.service`.
 
-3. Only at the first update: connect the history of the machine to the
-   history of the template. This step changes no file.
+## The agent in a machine
 
-   ```sh
-   base=$(git log --format='%(trailers:key=Template-Commit,valueonly)' | grep . | tail -n 1)
-   git merge -s ours --allow-unrelated-histories -m "Connect to the template" "$base"
-   ```
+The machine owns its copy of the agent. `/srv/agent` is a git repository with one
+commit, which names the release. The agent can change each file, and hagent never
+changes them. So a new release changes only new machines.
+`agentd/src/agentd/instructions.md` tells the agent how to change its program.
 
-4. Look at the changes, and merge them:
-
-   ```sh
-   git diff HEAD...upstream/main
-   git merge upstream/main
-   ```
-
-5. Correct each conflict. Then run `./setup.sh` and `./check.sh`, and restart
-   the agent as above.
-
-A later update needs only the steps 1, 4 and 5, and `git fetch upstream`.
-
-## Work on this repository
-
-`./check.sh all` runs ruff, mypy and pytest. It needs uv and Python 3.13, and
-nothing from the hagent repository.
-
-This repository is public. Do not commit secrets, names, addresses or entity
-IDs of a real home.
-
-## Licence
-
-This repository has the MIT licence. The file `LICENSE` has the text. The
-holder of the copyright is "The hagent contributors".
+This repository is public. Do not commit secrets, names, addresses or entity IDs
+of a real home. It has the MIT licence (`LICENSE`).

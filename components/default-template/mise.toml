@@ -1,0 +1,26 @@
+# The commands of this repository. `mise tasks` lists them.
+
+[tools]
+uv = "0.13.0"
+
+[tasks.play]
+description = "Try the agent in a browser, at http://127.0.0.1:8321"
+dir = "{{config_root}}/playground"
+run = """
+trap : INT TERM
+docker compose down --volumes --timeout 2 2> /dev/null
+docker compose up --build || true
+docker compose down --volumes --timeout 2
+"""
+
+[tasks.check]
+description = "Lint, types and tests of the agent"
+run = "agentd/check.sh"
+
+[tasks.image]
+description = "Build the machine image: image/out/machine.tar.xz"
+run = "image/build.sh"
+
+[tasks.image-test]
+description = "Test the content of the built image"
+run = "python3 image/tests/test_content.py"
