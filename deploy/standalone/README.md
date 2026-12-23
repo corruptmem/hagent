@@ -77,7 +77,7 @@ a command line or a file in the repository.
 
    ```sh
    sudo apt-get update
-   sudo apt-get install -y podman git
+   sudo apt-get install -y podman git apparmor
    ```
 
 2. Get the repository:
@@ -187,8 +187,9 @@ image, set `BUILD_FROM` before the script:
 ### Options
 
 A value on the Settings page of the UI replaces the option. The options are
-defaults only. A key that the app does not know stops the start with an
-error.
+defaults only. An unknown key in a section of this table stops the start with
+an error. The app ignores the sections of removed parts, for example
+`knowledge`.
 
 | Option | Meaning |
 |---|---|
@@ -263,7 +264,17 @@ two installs run the same agent: they then write the same HA entities.
    sudo cp -a /var/lib/hagent /var/lib/hagent.bak
    ```
 
-   Keep the old image tag until the new version runs.
+   Give the old image its own tag, and copy the unit. The build moves the
+   tags `<version>` and `latest` to the new image, and step 6 deletes an
+   image with no tag:
+
+   ```sh
+   sudo podman tag localhost/hagent:latest localhost/hagent:previous
+   sudo cp /etc/containers/systemd/hagent.container /var/lib/hagent.container.bak
+   ```
+
+   To go back, stop the app, put the data folder and the unit back, and run
+   `sudo podman tag localhost/hagent:previous localhost/hagent:latest`.
 2. Get the new version:
 
    ```sh
