@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from hagent_app.machine.problems import Problem
@@ -23,6 +23,8 @@ from hagent_app.machine.problems import Problem
 type State = Literal["running", "done", "failed"]
 
 MAX_OUTPUT = 1500
+# The time from the start of a machine to the first line of its setup.
+BOOT = timedelta(minutes=2)
 _FIRST = re.compile(
     r"(running|done|failed) ([a-z-]{1,30}) ([A-Za-z0-9-]{1,20})"
     r" (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)",
@@ -64,6 +66,16 @@ def parse(data: bytes | None) -> Setup | None:
     kind = "exit code" if found[3].isdigit() else "signal"
     cause = _CAUSE.get(found[2], f"it ended with {kind} {found[3]}")
     return Setup("failed", at, cause, _plain(rest))
+
+
+def is_new_try(failed: Setup, started: datetime, now: datetime) -> bool:
+    """True when the machine started after this failure and still boots. The
+    time in the file has no fraction of a second."""
+    return (
+        failed.at is not None
+        and started >= failed.at + timedelta(seconds=1)
+        and now - started < BOOT
+    )
 
 
 def _plain(text: str) -> str:

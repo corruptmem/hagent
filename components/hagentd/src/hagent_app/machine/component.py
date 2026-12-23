@@ -93,7 +93,7 @@ from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
-from hagent_app.machine.setup_status import Setup, setup_problem
+from hagent_app.machine.setup_status import Setup, is_new_try, setup_problem
 from hagent_app.machine.setup_status import parse as parse_setup
 from hagent_app.machine.states import (
     OPERATOR,
@@ -1675,6 +1675,12 @@ class MachineComponent:
         mark = await self._db.run(lambda c: states.read_mark(c, agent.id))
         if found.state == "running" and (mark is None or not mark.running):
             return Setup("failed", found.at, "the machine stopped before its end")
+        if found.state == "failed" and mark is not None and mark.started_at:
+            # The machine started after this failure: the new try has not
+            # written its state yet.
+            started = datetime.fromisoformat(mark.started_at)
+            if is_new_try(found, started, datetime.now(UTC)):
+                return Setup("running", started)
         if found.state == "done":
             self._set_up[agent.id] = found
         return found

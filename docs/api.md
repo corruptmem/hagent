@@ -562,7 +562,9 @@ A machine agent starts from the default template (the setting
 `files.pythonhosted.org:443`. A list in the body stays as it is, also an empty
 one. A copy of a machine agent starts from the template of its source, at the
 same commit. A copy with an SSH template fails with 422 `deploy_key_needed`,
-because the app no longer has the key.
+because the app no longer has the key. A copy of an agent with no template has
+no template. While the machine harness does not run, both routes give 503
+`harness_unavailable` for a machine agent.
 
 A chat model that the app does not know fails with 422
 `definition_invalid`, with the error type `model_unknown` at the field

@@ -14,8 +14,8 @@ Only the management API has these routes: the channel of an agent has none.
 No answer holds the deploy key.
 
 ``create`` and ``copy`` serve ``POST /api/agents`` and the copy of an agent
-(TASK-261.2), so that no route makes a machine agent with no program by
-accident.
+(TASK-261.2), so that each new machine agent gets its template. The copy of an
+agent with no template has none too: it runs the agent of the image.
 """
 
 from __future__ import annotations

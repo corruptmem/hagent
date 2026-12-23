@@ -22,7 +22,12 @@ from hagent_app.http.errors import ApiError
 from hagent_app.machine.allowlist import ForbiddenConfigError, check_exec
 from hagent_app.machine.journal import AGENT_UNITS, command, source_of
 from hagent_app.machine.lifecycle import machine_name
-from hagent_app.machine.setup_status import MAX_OUTPUT, parse, setup_problem
+from hagent_app.machine.setup_status import (
+    MAX_OUTPUT,
+    is_new_try,
+    parse,
+    setup_problem,
+)
 from hagent_app.machine.template import check_source
 from hagent_app.machine.template_files import (
     APPLY_SCRIPT,
@@ -235,20 +240,26 @@ async def test_a_failed_setup_shows_until_a_new_try_works(
     await wait_until(lambda: agent_id not in env.machine._moves)
     files = env.fake.files[machine_name(env.machine._machines().config, agent_id)]
 
-    def says(data: bytes) -> None:
-        files[SETUP_STATUS] = ("file", "0644", data)
+    def says(state: str, seconds: int = 0) -> None:
+        at = datetime.now(UTC) - timedelta(seconds=seconds)
+        text = f"{state} {at:%Y-%m-%dT%H:%M:%SZ}\nno such package\n"
+        files[SETUP_STATUS] = ("file", "0644", text.encode())
 
     # A machine from an older app has no file: no problem.
     assert await _codes(env, agent_id) == []
-    says(b"running - - 2026-12-23T10:00:00Z\n")
+    says("running - -")
     assert await _codes(env, agent_id) == ["setup_running"]
-    says(FAILED)
+    # This start failed: the time in the file has no fraction of a second.
+    says("failed exit-code 3")
     # The setup is the cause: the inbox problem would only hide it.
     assert await _codes(env, agent_id, waiting=True) == ["setup_failed"]
-    # The next try is a restart of the machine.
+    says("failed exit-code 3", seconds=60)
+    # The next try is a restart of the machine. Until the setup writes its
+    # state, the old failure does not show again.
     await env.machine.step(agent_id, "restart")
     await wait_until(lambda: agent_id not in env.machine._moves)
-    says(b"done - - 2026-12-23T10:05:00Z\n")
+    assert await _codes(env, agent_id) == ["setup_running"]
+    says("done - -")
     assert await _codes(env, agent_id) == []
 
 
@@ -272,6 +283,23 @@ async def test_a_template_that_the_app_cannot_write_is_a_failed_setup(
     found = await env.machine.problems(agent, waiting=False)
     (problem,) = [p for p in found if p.code == "setup_failed"]
     assert "git failed" in problem.message
+
+
+def test_only_a_machine_that_boots_hides_an_old_failure() -> None:
+    failed = parse(FAILED)
+    assert failed is not None
+    assert failed.at is not None
+    at = failed.at
+    for started, now, new in (
+        (30, 40, True),
+        # The failure is of this start. The file has no fraction of a second.
+        (0.5, 40, False),
+        (-30, 40, False),
+        # The setup did not run after this start.
+        (30, 30 + 121, False),
+    ):
+        begun, seen = (at + timedelta(seconds=n) for n in (started, now))
+        assert is_new_try(failed, begun, seen) is new
 
 
 @pytest.mark.parametrize(
