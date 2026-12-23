@@ -1,11 +1,11 @@
 ---
 id: TASK-262
 title: 'Repository layout: components/ and docs/'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-23 01:46'
-updated_date: '2026-12-23 01:58'
+updated_date: '2026-12-23 02:07'
 labels:
   - cleanup
 dependencies: []
