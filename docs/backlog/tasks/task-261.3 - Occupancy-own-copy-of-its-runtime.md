@@ -4,7 +4,7 @@ title: 'Occupancy: own copy of its runtime'
 status: To Do
 assignee: []
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-23 01:55'
+updated_date: '2026-12-23 03:16'
 labels:
   - machine
 dependencies: []
@@ -32,4 +32,6 @@ Occupancy keeps the runner, the client library hagent, hagent_machine and the de
 Operator 2026-12-23: git may be installed in the Occupancy machine.
 
 2026-12-23: installed git 1:2.47.3-0+deb13u1 and 10 dependencies in the Occupancy machine, with safe.directory for its repository. No service restarted. The runtime code is identical to 7729b066. Read-only inventory done. No cutover work started.
+
+2026-12-23: preparation complete, no restart. New folder with venv in the machine; the repository change is a local commit. The cutover and the rollback are rehearsed in a container. Waits for gate G3.
 <!-- SECTION:NOTES:END -->
