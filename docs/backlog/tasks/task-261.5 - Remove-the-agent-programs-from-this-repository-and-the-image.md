@@ -4,6 +4,7 @@ title: Remove the agent programs from this repository and the image
 status: To Do
 assignee: []
 created_date: '2026-12-23 01:36'
+updated_date: '2026-12-23 03:32'
 labels:
   - machine
   - cleanup
@@ -26,3 +27,9 @@ Remove machine-agent/, client/, the generator of the client library, update-agen
 - [ ] #2 docs/design-machine.md describes the channel API as the only contract with an agent
 - [ ] #3 mise run check passes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-23: hagent-default-template no longer has hagent_machine. Remove its mentions here too: design-machine.md, OutsideHour.tsx (the text for calls outside a turn), test_machine_incus.py and the image scripts.
+<!-- SECTION:NOTES:END -->

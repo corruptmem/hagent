@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-23 03:19'
+updated_date: '2026-12-23 03:32'
 labels:
   - machine
   - cli
@@ -37,7 +37,7 @@ The CLI talks to the channel on the socket /hagent/ipc/hagent.sock (HAGENT_SOCKE
 - [x] #4 Output is readable text by default and the exact JSON of the channel with --json; a channel refusal prints its code and reason and gives a non-zero exit status
 - [x] #5 mise run check runs cargo fmt --check, cargo clippy with warnings as errors and cargo test; the tests use a fake channel, not a live app
 - [x] #6 The app build compiles the binary with a pinned Rust toolchain, and the app writes it to /hagent/bin/hagent-cli with an atomic rename
-- [ ] #7 The default agent instructions, /hagent/run/AGENTS.md and design-machine.md name hagent-cli help as the entry point
+- [x] #7 The default agent instructions, /hagent/run/AGENTS.md and design-machine.md name hagent-cli help as the entry point
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -46,4 +46,6 @@ The CLI talks to the channel on the socket /hagent/ipc/hagent.sock (HAGENT_SOCKE
 Operator 2026-12-23: build it as components/hagent-cli, and put it into every machine as /hagent/bin/hagent-cli. The default agent is now in hagent-default-template, so its part of AC 7 is a change of that repository.
 
 Built on branch hagent-cli (8cffbe05), merged into main 2026-12-23, not deployed. Lead review: app part, transport and command code read, help and errors tried. Full check green: app 4489, cli 47 and 12, integration 155 and 21, machine-agent 377, agent programs 58, web 767. The check found one bug: a signal during a quiet inbox read gave exit 3 in place of 130 under load (5376 of 28887 runs before the fix, 0 of 30316 after). Open: AC 7 needs the change of hagent-default-template (text ready, publish it with the release that has the program); a run in a real machine; the PATH link needs a new machine image.
+
+2026-12-23, operator decision: the default template has one way to reach hagent, hagent-cli. hagent_machine is gone from hagent-default-template (commit c84adebc); the agent keeps a private client in hagent_agent/channel.py. Open: hagent-cli cannot start a turn of its own, so calls of a service or a timer show as counts for each hour. hagent_machine.new_turn did that. The UI text in OutsideHour.tsx still names it.
 <!-- SECTION:NOTES:END -->
