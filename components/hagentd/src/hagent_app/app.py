@@ -229,7 +229,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(machine.routes())
     # The New machine agent page (TASK-210.30): the create route, the limits of
     # the machine settings in each save, and the default skills.
-    http.add_routes(machine.new_agent_routes(agents))
+    new_agents = machine.new_agent_api(agents)
+    http.add_routes(new_agents.routes())
+    agents.bind_new_agents(MACHINE.kind, new_agents.create, new_agents.copy)
+    # TASK-261.2: the template of a new machine agent.
+    machine.default_template = machine_settings.default_template
     machine.type_budget = machine_settings.daily_budget_usd
     # TASK-241.7: the push secret of the mirror of a machine repository: an
     # installation token of the GitHub App for the one repository of its

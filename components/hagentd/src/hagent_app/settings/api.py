@@ -131,6 +131,7 @@ def _harness_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "egress_refused_networks": [],
         "allowed_models": list(DEFAULT_ALLOWED_MODELS),
         "library_skills_default": [],
+        "default_template": "",
     }
 
 

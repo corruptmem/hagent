@@ -592,6 +592,7 @@ def copy_agent(
     name: str | None,
     *,
     base_version: int | None = None,
+    also: Callable[[sqlite3.Connection, str], None] | None = None,
 ) -> Agent:
     """Create a new agent from the current definition of another agent.
 
@@ -600,7 +601,8 @@ def copy_agent(
     to one remote refuse each other. With
     ``base_version``, the source must be at that version: the copy then
     holds exactly that definition. The copy of a sub-agent is a sub-agent
-    of the same parent, so it stays under the same guardrails.
+    of the same parent, so it stays under the same guardrails. ``also`` is
+    the one of ``create_agent``.
     """
     source = get_agent(conn, agent_id)
     _check_base(source, base_version)
@@ -621,6 +623,7 @@ def copy_agent(
         change="copy",
         source=(source.id, source.version),
         parent_agent_id=source.parent_agent_id,
+        also=also,
     )
 
 

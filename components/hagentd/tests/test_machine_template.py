@@ -504,7 +504,7 @@ async def api(env: Env, tmp_path: Path) -> AsyncIterator[Api]:
     templates.git = _git(tmp_path)
     http = HttpServer(host="127.0.0.1", port=0)
     http.add_routes(env.machine.routes())
-    http.add_routes(env.machine.new_agent_routes(cast("Any", agents)))
+    http.add_routes(env.machine.new_agent_api(cast("Any", agents)).routes())
     await http.start(cast("AppContext", None))
     try:
         async with ClientSession(f"http://127.0.0.1:{http.port}") as session:

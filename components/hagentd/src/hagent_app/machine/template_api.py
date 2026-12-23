@@ -7,35 +7,41 @@ section 19).
   a branch or a tag: the commit, the base, the setup script, the agent entry
   and the ports, and the branches and tags for the picker.
 - ``POST /api/machine/agents``: create a machine agent, from the default
-  machine or from the pinned commit of a template.
+  template, from the pinned commit of another template or with no template.
 - ``GET /api/agents/<id>/machine/template``: the template of an agent.
 
 Only the management API has these routes: the channel of an agent has none.
 No answer holds the deploy key.
+
+``create`` and ``copy`` serve ``POST /api/agents`` and the copy of an agent
+(TASK-261.2), so that no route makes a machine agent with no program by
+accident.
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app.agents.definition import fill_new_agent
 from hagent_app.agents.models import AgentError
 from hagent_app.agents.store import parse_definition
+from hagent_app.common.git_remote import is_ssh
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.machine.limits import defaults_data
 from hagent_app.machine.template import TemplateError
+from hagent_app.machine.templates import insert_copy
 
 # The status of an error of the agents service, as the agents API gives it.
 _AGENT_STATUS = {"name_conflict": 409, "definition_invalid": 422}
 
 if TYPE_CHECKING:
-    import sqlite3
-
     from hagent_app.agents import Agent, AgentReader
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.agents.service import AgentService
@@ -69,6 +75,8 @@ class NewAgentParts:
     type_budget: Callable[[], float]
     default_skills: Callable[[], Sequence[str]]
     shared_skills: Callable[[], Awaitable[list[dict[str, Any]]]]
+    # The URL of the default template, or ``None`` for no template.
+    default_template: Callable[[], str | None]
 
 
 def template_error(err: TemplateError) -> ApiError:
@@ -124,6 +132,7 @@ class NewAgentApi:
                 ),
                 "skills": await self._default_skills(parts),
                 "base": {"name": "debian-13", "label": "Debian 13"},
+                "template": parts.default_template(),
             }
         )
 
@@ -176,36 +185,94 @@ class NewAgentApi:
             }
         # The definition check of the agents (``kind_checks``) runs the
         # limits and the budget at the save, as for each other save.
-        definition = parse_definition(json.dumps(raw))
-        template = body.get("template")
+        definition = parse_definition(json.dumps(fill_new_agent(raw)))
         key = body.get("deploy_key")
-        service = parts.service()
-        if template is None:
-            if key:
-                raise ApiError(400, "invalid_body", "a deploy key needs a template")
-            agent = await service.create(definition)
+        template = body.get("template")
+        if template is None and key:
+            raise ApiError(400, "invalid_body", "a deploy key needs a template")
+        if "template" not in body:
+            agent = await self._create_default(parts, definition)
+        elif template is None:
+            agent = await parts.service().create(definition)
+        elif isinstance(template, dict) and not set(template) - _TEMPLATE_KEYS:
+            agent = await self._create_from(parts, definition, template, key)
         else:
-            if not isinstance(template, dict) or set(template) - _TEMPLATE_KEYS:
-                raise ApiError(
-                    400,
-                    "invalid_body",
-                    "template has url, ref, ref_kind and commit only",
-                )
-
-            async def create(
-                found: AgentDefinition,
-                also: Callable[[sqlite3.Connection, str], None],
-            ) -> Agent:
-                return await service.create(found, also=also)
-
-            # The checks of the definition run before the fetch, so that a
-            # bad limit costs no download.
-            service.check(definition)
-            try:
-                agent = await parts.templates.create(definition, template, key, create)
-            except TemplateError as err:
-                raise template_error(err) from None
+            raise ApiError(
+                400,
+                "invalid_body",
+                "template has url, ref, ref_kind and commit only",
+            )
         return json_response(parts.agent_json(agent), status=201)
+
+    async def _create_default(
+        self, parts: NewAgentParts, definition: AgentDefinition
+    ) -> Agent:
+        """Create the agent from the default template, at the head of its default
+        branch. With an empty setting, the machine has no template. A template
+        that the app cannot read makes no agent."""
+        service = parts.service()
+        url = parts.default_template()
+        if url is None:
+            return await service.create(definition)
+        service.check(definition)
+        try:
+            found = await parts.templates.check(url, None, None)
+        except TemplateError as err:
+            raise template_error(err) from None
+        template = {
+            "url": found.url,
+            "ref": found.ref,
+            "ref_kind": found.ref_kind,
+            "commit": found.commit,
+        }
+        return await self._create_from(parts, definition, template, None)
+
+    @staticmethod
+    async def _create_from(
+        parts: NewAgentParts,
+        definition: AgentDefinition,
+        template: dict[str, Any],
+        key: Any,
+    ) -> Agent:
+        service = parts.service()
+
+        async def create(
+            found: AgentDefinition,
+            also: Callable[[sqlite3.Connection, str], None],
+        ) -> Agent:
+            return await service.create(found, also=also)
+
+        # The checks of the definition run before the fetch, so that a bad
+        # limit costs no download.
+        service.check(definition)
+        try:
+            return await parts.templates.create(definition, template, key, create)
+        except TemplateError as err:
+            raise template_error(err) from None
+
+    async def create(self, definition: AgentDefinition) -> Agent:
+        """The create of ``POST /api/agents`` for a machine agent."""
+        return await self._create_default(self._need(), definition)
+
+    async def copy(self, agent_id: str, name: str | None) -> Agent:
+        """The copy of a machine agent. The new machine starts from the template
+        of the source, at the same commit: a copy holds no file of the source
+        machine. The app no longer has the deploy key of a private template, so
+        it refuses such a copy."""
+        parts = self._need()
+        found = await parts.templates.record(agent_id)
+        if found is None:
+            return await parts.service().copy(agent_id, name)
+        if is_ssh(found.url):
+            raise ApiError(
+                422,
+                "deploy_key_needed",
+                "the template of this agent needs its deploy key; create a new"
+                " agent from the template",
+            )
+        return await parts.service().copy(
+            agent_id, name, also=lambda c, new: insert_copy(c, new, agent_id)
+        )
 
     async def _template(self, request: web.Request) -> web.Response:
         parts = self._need()

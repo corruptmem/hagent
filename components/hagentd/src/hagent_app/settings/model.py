@@ -38,6 +38,7 @@ from hagent_app.providers.allowed_models import (
     AllowedModelEntry,
 )
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
+from hagent_app.skills.fetch import FetchError, check_url
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
 # A notify service of HA, without the ``notify.`` domain (TASK-158).
@@ -45,6 +46,7 @@ NOTIFY_SERVICE = re.compile(r"[a-z0-9_]{1,128}")
 PRICE_KEY = re.compile(r"[a-z0-9_-]+:\S+")
 # The most skills of the default set of a new agent (TASK-210.30).
 MAX_DEFAULT_SKILLS = 50
+MAX_TEMPLATE_URL = 500
 # The retention of the audit rows and of the chat rows (TASK-66.16,
 # ``agents/record_retention.py``). Each value is a default of a field of the
 # ``record_retention`` setting. The floors of ``RecordRetention`` keep the
@@ -149,6 +151,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "trace_limits",
         # TASK-210.40: an agent must not open a network of the home.
         "egress_refused_networks",
+        # TASK-261.2: the template is the code that a new machine runs as root.
+        "default_template",
         # TASK-231.1: an agent must not hide the stalls that it causes.
         "stall_threshold_ms",
         # TASK-223: the tier is the judgement of the operator. An agent
@@ -396,6 +400,21 @@ class HarnessPatch(_Strict):
     # TASK-210.40: more networks that the egress proxy refuses for each machine
     # agent, in CIDR form. A save writes the canonical form of each network.
     egress_refused_networks: list[str] | None = None
+    # TASK-261.2: the template repository of a new machine agent, as an https
+    # URL. An empty text gives a machine with no template.
+    default_template: Annotated[str, Field(max_length=MAX_TEMPLATE_URL)] | None = None
+
+    @field_validator("default_template", mode="after")
+    @classmethod
+    def _https_template(cls, value: str | None) -> str | None:
+        if value is None or not (value := value.strip()):
+            return value
+        try:
+            check_url(value, schemes=("https",))
+        except FetchError as err:
+            msg = f"default_template: {err.message}"
+            raise ValueError(msg) from None
+        return value
 
     @field_validator("egress_refused_networks", mode="after")
     @classmethod

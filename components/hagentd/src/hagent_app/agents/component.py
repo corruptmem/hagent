@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -100,6 +100,17 @@ class AgentsComponent:
         """Tell "check again" whether a runtime of a kind is bound
         (TASK-210.10)."""
         self._api.harness_runs = runs
+
+    def bind_new_agents(
+        self,
+        kind: str,
+        create: Callable[[AgentDefinition], Awaitable[Agent]],
+        copy: Callable[[str, str | None], Awaitable[Agent]],
+    ) -> None:
+        """The harness ``kind`` adds its own parts to each new agent
+        (TASK-261.2)."""
+        self._api.creators[kind] = create
+        self._api.copiers[kind] = copy
 
     def service(self) -> AgentService:
         """The running service. Raise ``ApiError`` 503 before start."""

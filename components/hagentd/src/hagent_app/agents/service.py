@@ -283,11 +283,18 @@ class AgentService:
         return result
 
     async def copy(
-        self, agent_id: str, name: str | None = None, base_version: int | None = None
+        self,
+        agent_id: str,
+        name: str | None = None,
+        base_version: int | None = None,
+        *,
+        also: Callable[[sqlite3.Connection, str], None] | None = None,
     ) -> Agent:
-        """Copy an agent."""
+        """Copy an agent. ``also`` is the one of ``create``."""
         agent = await self._db.run(
-            lambda c: store.copy_agent(c, agent_id, name, base_version=base_version)
+            lambda c: store.copy_agent(
+                c, agent_id, name, base_version=base_version, also=also
+            )
         )
         self._publish("created", agent)
         return agent

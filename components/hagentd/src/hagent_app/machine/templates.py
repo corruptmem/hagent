@@ -127,6 +127,20 @@ def insert(
         )
 
 
+def insert_copy(conn: sqlite3.Connection, agent_id: str, source_id: str) -> None:
+    """Give the new agent ``agent_id`` the template of ``source_id``, at the same
+    commit (TASK-261.2). The caller holds the transaction. The app builds the
+    tar file before the first start (``Templates.apply``)."""
+    conn.execute(
+        "INSERT INTO machine_templates (agent_id, url, ref, ref_kind, commit_id,"
+        " base, setup, entry, ports, files, bytes, state, error, created_at,"
+        " applied_at) SELECT ?, url, ref, ref_kind, commit_id, base, setup, entry,"
+        " ports, files, bytes, 'staged', NULL, ?, NULL FROM machine_templates"
+        " WHERE agent_id = ?",
+        (agent_id, _now(), source_id),
+    )
+
+
 def get(conn: sqlite3.Connection, agent_id: str) -> TemplateRecord | None:
     row = conn.execute(
         "SELECT t.*, k.agent_id IS NOT NULL AS has_key FROM machine_templates t"
