@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 22:21'
-updated_date: '2026-12-18 22:37'
+updated_date: '2026-12-23 01:37'
 labels:
   - machine
   - cleanup
@@ -32,3 +32,9 @@ A removal must not break a load of a database that holds rows of a removed kind.
 - [ ] #3 Climate and Occupancy run unchanged on the VM after the deploy
 - [ ] #4 mise run check passes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-23: the operator decided that the runner and the client library do not stay in this repository. TASK-261 does that work.
+<!-- SECTION:NOTES:END -->

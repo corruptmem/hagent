@@ -4,6 +4,7 @@ title: 'Machine: remove the layout before TASK-256 (fallbacks, old env files, op
 status: To Do
 assignee: []
 created_date: '2026-12-19 02:15'
+updated_date: '2026-12-23 01:36'
 labels: []
 dependencies:
   - TASK-256
@@ -28,3 +29,9 @@ TASK-256 moved each machine to one /hagent folder (ipc/, bin/, run/). To keep th
 - [ ] #6 deploy/machine/README.md section 9 and design-machine.md section 3.2 no longer describe the old layout as current; the host folder /var/lib/hagent-machines/opt is gone on the VM (operator step in the notes)
 - [ ] #7 Tests of the old layout are removed or changed to prove that the old devices and raw.lxc are refused
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-23: AC 1 to 3 cover code that TASK-261 removes from this repository. Do them there, or drop them when TASK-261 is done.
+<!-- SECTION:NOTES:END -->
