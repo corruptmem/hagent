@@ -56,6 +56,13 @@ printf '#!/bin/sh\necho the tool of hagent\n' > "$work/hagent-cli"
 incus file push --mode 0644 "$work/env" "$name/hagent/run/env"
 incus file push --mode 0755 "$work/hagent-cli" "$name/hagent/bin/hagent-cli"
 incus start "$name"
+# systemd-run needs the system bus, which comes a moment after the start.
+i=0
+until run busctl status > /dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -lt 60 ] || fail "no system bus after 60 tries"
+    sleep 0.5
+done
 run mkdir -p /run/fakes
 incus file push "$here/fake_hagent.py" "$here/../../agentd/tests/fake_channel.py" \
     "$here/../../agentd/tests/fake_provider.py" "$name/run/fakes/"
