@@ -13,7 +13,6 @@ import type {
 export const keys = {
   agents: ["agents"] as const,
   agent: (id: string) => ["agents", id] as const,
-  sandbox: ["sandbox"] as const,
   diagnostics: ["diagnostics"] as const,
   memoryReport: ["diagnostics-memory"] as const,
   versions: (id: string) => ["agents", id, "versions"] as const,
@@ -39,9 +38,6 @@ export const keys = {
   knowledgeStatus: (kind: string) => ["knowledge", "status", kind] as const,
   knowledgeSettings: (kind: string) => ["knowledge", "settings", kind] as const,
   settings: ["settings"] as const,
-  // Below "settings", so that a settings change event refreshes it.
-  cacheLifetimes: ["settings", "cache-lifetimes"] as const,
-  librarySkills: ["library-skills"] as const,
   modelCatalogue: (provider: Provider) =>
     ["models", "catalogue", provider] as const,
   inspect: ["inspect"] as const,
@@ -56,12 +52,8 @@ export const keys = {
   // keeps a fixed end time, and the screen loads it again on purpose.
   invocationLog: (filters: InvocationFilters) =>
     ["invocation-log", filters] as const,
-  audit: (filters: object) => ["inspect", "audit", filters] as const,
-  triggers: (agentId: string) => ["inspect", "triggers", agentId] as const,
   cost: (days: number, agentId: string) =>
     ["inspect", "cost", days, agentId] as const,
-  permissions: (agentId: string) =>
-    ["inspect", "permissions", agentId] as const,
   harnesses: ["harnesses"] as const,
   // The managed outputs of an agent (task-64).
   outputs: ["outputs"] as const,
@@ -73,9 +65,6 @@ export const agentsQuery = () =>
 
 export const agentQuery = (id: string) =>
   queryOptions({ queryKey: keys.agent(id), queryFn: () => api.getAgent(id) });
-
-export const sandboxQuery = () =>
-  queryOptions({ queryKey: keys.sandbox, queryFn: api.getSandbox });
 
 /** The loop figures. The query reads them again every 10 seconds: the
  * route reads no file. */
@@ -124,23 +113,6 @@ export const defaultsQuery = () =>
     queryKey: keys.defaults,
     queryFn: api.defaults,
     staleTime: Infinity,
-  });
-
-/** The skills that a code agent can select: the library of the app
- * (TASK-115) and the installed skills (TASK-230). An event of the topic
- * `skills` loads them again. */
-export const librarySkillsQuery = () =>
-  queryOptions({
-    queryKey: keys.librarySkills,
-    queryFn: api.librarySkills,
-    staleTime: Infinity,
-  });
-
-export const cacheLifetimesQuery = () =>
-  queryOptions({
-    queryKey: keys.cacheLifetimes,
-    queryFn: api.cacheLifetimes,
-    staleTime: 60_000,
   });
 
 export const modelCatalogueQuery = (provider: Provider) =>
@@ -305,37 +277,8 @@ export const invocationLogQuery = (filters: InvocationFilters) =>
 export const traceQuery = (id: string) =>
   queryOptions({ queryKey: keys.trace(id), queryFn: () => api.trace(id) });
 
-export const auditQuery = (filters: {
-  agent_id?: string;
-  decision?: string;
-  view?: string;
-}) =>
-  queryOptions({
-    queryKey: keys.audit(filters),
-    queryFn: () => api.audit(filters),
-  });
-
-export const triggersQuery = (agentId: string) =>
-  queryOptions({
-    queryKey: keys.triggers(agentId),
-    queryFn: () => api.triggers(agentId || undefined),
-  });
-
 export const costQuery = (days: number, agentId: string) =>
   queryOptions({
     queryKey: keys.cost(days, agentId),
     queryFn: () => api.cost(days, agentId || undefined),
-  });
-
-export const permissionsQuery = (agentId: string) =>
-  queryOptions({
-    queryKey: keys.permissions(agentId),
-    queryFn: () => api.permissions(agentId),
-  });
-
-/** The managed outputs of an agent, with their values (task-64). */
-export const managedOutputsQuery = (agentId: string) =>
-  queryOptions({
-    queryKey: keys.agentOutputs(agentId),
-    queryFn: () => api.listManagedOutputs(agentId),
   });

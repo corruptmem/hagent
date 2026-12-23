@@ -1240,7 +1240,7 @@ const WAKE_SOURCES: MachineSubscriptions = {
     {
       agent_id: LIGHTING,
       name: "Lighting",
-      kind: "pipeline",
+      kind: "machine",
       state: "ok",
       last_at: ago(3 * HOUR),
       count_24h: 2,

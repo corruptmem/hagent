@@ -9,7 +9,8 @@
    invocations.
 4. Hand the invocation to the harness of the agent (TASK-208.1). If the
    harness cannot give a result, return the fallback (section 9.7).
-5. Record the path, the result, the cost and the definition version in ``invocations``.
+5. Record the path, the result, the cost and the definition version in
+   ``invocations``.
 
 The ``invocations`` table is also the persistent queue. After a restart,
 the router runs the queued invocations again, and records the running ones

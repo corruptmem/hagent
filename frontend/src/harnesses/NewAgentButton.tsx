@@ -14,7 +14,8 @@ import {
  * opens the creation screen of the available harness with the lowest
  * `new_agent_order`. The menu lists every harness: that harness first,
  * with the mark "Default", then the others in that order. An unavailable
- * harness shows disabled, with its reason.
+ * harness shows disabled, with its reason. With one harness that can run,
+ * there is no menu.
  */
 export function NewAgentButton() {
   const list = useHarnesses();
@@ -74,7 +75,7 @@ export function NewAgentButton() {
           {AGENTS_TEXT.create}
         </button>
       )}
-      {items.length > 1 ? (
+      {items.length > 1 || (items.length > 0 && !main) ? (
         <button
           ref={toggle}
           type="button"

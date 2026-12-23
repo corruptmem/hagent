@@ -81,7 +81,7 @@ function finderApi(
 }
 
 async function search(text: string) {
-  renderApp("/settings/code/skills");
+  renderApp("/settings/machine/skills");
   const box = await screen.findByRole("searchbox", { name: "Find a skill" });
   // The whole word in one step: the timer of the finder cannot run between
   // two keys on a slow host.
@@ -138,7 +138,7 @@ describe("the skill finder", () => {
     });
     // The page loads the installed skills again.
     expect(
-      calls.filter((c) => c.path === "/api/agents/library-skills"),
+      calls.filter((c) => c.path === "/api/skills?owner=shared"),
     ).toHaveLength(2);
   });
 
@@ -168,16 +168,15 @@ describe("the skill finder", () => {
   it("offers no Install for a skill that is there or a name in use", async () => {
     finderApi({
       results: [
-        row({ name: "writing-plans", source: "library", state: "installed" }),
+        row({ name: "writing-plans", state: "installed" }),
         row({ name: "tables", state: "name_taken" }),
       ],
       notice: null,
     });
     await search("plans");
     const list = await screen.findByRole("list", { name: "Skills found" });
-    const [library, taken] = within(list).getAllByRole("listitem");
-    expect(library).toHaveTextContent("hagent library");
-    expect(library).toHaveTextContent("Installed");
+    const [installed, taken] = within(list).getAllByRole("listitem");
+    expect(installed).toHaveTextContent("Installed");
     expect(taken).toHaveTextContent("Name in use");
     expect(within(list).queryByRole("button")).toBeNull();
   });
@@ -225,7 +224,7 @@ describe("the skill finder", () => {
 
   it("sends one search for a typed word, and none for a short text", async () => {
     const { calls } = finderApi({ results: [], notice: null });
-    renderApp("/settings/code/skills");
+    renderApp("/settings/machine/skills");
     const box = await screen.findByRole("searchbox", { name: "Find a skill" });
     // All keys in one step of the event loop, so that no timer runs between
     // two of them on a slow host.
@@ -301,7 +300,7 @@ describe("the skill finder", () => {
     expect(open).toHaveFocus();
   });
 
-  it("says that no code agent can load a skill", async () => {
+  it("says that no agent can load a skill", async () => {
     finderApi(
       { results: [row()], notice: null },
       preview({ model_invocable: false }),

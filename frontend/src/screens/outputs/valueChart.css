@@ -1,147 +1,18 @@
-/* The Outputs tab of an agent (TASK-111). */
-
-.outputs-tab {
-  /* The series colours of the value chart. Checked with the palette
-     validator against the light and the dark surface: live and shadow
-     differ for colour-blind readers, and the shadow series also has a
-     dashed line and hollow dots. */
+/* The value chart of an output. Grid and axes stay quiet; text uses the
+   text inks. */
+.value-chart {
+  /* The series colours. Checked with the palette validator against the
+     light and the dark surface: live and shadow differ for colour-blind
+     readers, and the shadow series also has a dashed line and hollow
+     dots. */
   --output-live: var(--hg-color-primary);
   --output-shadow: #a3367e;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-}
-
-:root[data-scheme="dark"] .outputs-tab {
-  --output-shadow: #d966ad;
-}
-
-.outputs-tab h3 {
-  margin: 0;
-  font-size: 1rem;
-}
-
-.outputs-table .output-key,
-.output-card .output-key {
-  font-family: var(--hg-font-mono, monospace);
-  font-size: 0.8rem;
-}
-
-.output-cards {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.output-card {
-  border: 1px solid var(--hg-color-border);
-  border-radius: 8px;
-  background: var(--hg-color-surface);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.output-card.selected {
-  border-color: var(--hg-color-primary);
-}
-
-.output-card-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.output-card-head > button.link {
-  font-weight: 600;
-  margin-right: auto;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-
-.output-card-value {
-  font-size: 1.1rem;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  overflow-wrap: anywhere;
-}
-
-.output-card-facts {
-  margin: 0;
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 2px 12px;
-  font-size: 0.875rem;
-}
-
-.output-card-facts > div {
-  display: contents;
-}
-
-.output-card-facts dt {
-  color: var(--hg-color-text-muted);
-}
-
-.output-card-facts dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.output-history {
-  border: 1px solid var(--hg-color-border);
-  border-radius: 8px;
-  background: var(--hg-color-surface);
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.output-history-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.output-writes {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  font-size: 0.875rem;
-}
-
-.output-writes li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-  padding: 6px 0;
-  border-top: 1px solid var(--hg-color-divider);
-}
-
-.output-write-time {
-  min-width: 11em;
-}
-
-.output-write-value {
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-/* The value chart. Grid and axes stay quiet; text uses the text inks. */
-.value-chart {
   width: 100%;
   min-width: 0;
+}
+
+:root[data-scheme="dark"] .value-chart {
+  --output-shadow: #d966ad;
 }
 
 .value-chart svg {

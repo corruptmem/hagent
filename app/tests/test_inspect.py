@@ -1208,7 +1208,7 @@ async def test_no_route_returns_a_secret(env: Env, api: TestClient[Any, Any]) ->
 async def test_the_real_router_publishes_invocation_events(env: Env) -> None:
     class Turns:
         async def run_turn(self, agent: Agent, turn: Any, **_: Any) -> TurnResult:
-            return TurnResult(turn_id=f"t-{turn.invocation_id}", status="ok", result=1)
+            return TurnResult(status="ok", result=1)
 
     events = ChangeEvents()
     seen: list[ChangeEvent] = []

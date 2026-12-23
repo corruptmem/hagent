@@ -1,12 +1,8 @@
 import { appUrl } from "../base";
 import type {
   AgentKind,
-  ManagedOutput,
-  CacheLifetimeTable,
   ModelCatalogue,
-  LibrarySkill,
   SortOrder,
-  SandboxStatus,
   DiagnosticsPatch,
   DiagnosticsStatus,
   MemoryReport,
@@ -14,17 +10,13 @@ import type {
   AgentDefaults,
   HarnessDescriptor,
   HarnessList,
-  CodeTurnState,
   ConfirmedEstimate,
-  AuditEntry,
   CostReport,
   InvocationFilters,
   InvocationPage,
   InvocationSummaryParams,
   InvocationSummaryReport,
-  Permissions,
   Trace,
-  Triggers,
   AgentDefinition,
   AgentSummary,
   DeleteChoice,
@@ -39,7 +31,6 @@ import type {
   StoreFolder,
   StoreFolderSort,
   Provider,
-  ReasoningEffort,
   SettingsResetPreview,
   SettingsResponse,
   Skill,
@@ -51,8 +42,6 @@ import type {
   SkillSearch,
   SkillVersion,
   Store,
-  TestRequest,
-  TestResponse,
   UploadResult,
   ValidationIssue,
   Version,
@@ -196,8 +185,6 @@ export interface StoreChange {
 }
 
 export const api = {
-  getSandbox: () => request<SandboxStatus>("GET", "api/sandbox"),
-  probeSandbox: () => request<SandboxStatus>("POST", "api/sandbox/probe"),
   getDiagnostics: () => request<DiagnosticsStatus>("GET", "api/diagnostics"),
   patchDiagnostics: (body: DiagnosticsPatch) =>
     request<DiagnosticsStatus>("PATCH", "api/diagnostics", body),
@@ -215,19 +202,12 @@ export const api = {
       "POST",
       `api/harnesses/${encodeURIComponent(kind)}/check`,
     ),
-  cacheLifetimes: () =>
-    request<CacheLifetimeTable>("GET", "api/agents/cache-lifetimes"),
   modelCatalogue: (provider: Provider) =>
     request<ModelCatalogue>(
       "GET",
       // The picker shows no usage figures: usage=none skips their read.
       `api/models/catalogue?provider=${encodeURIComponent(provider)}&usage=none`,
     ),
-  librarySkills: () =>
-    request<{ skills: LibrarySkill[] }>(
-      "GET",
-      "api/agents/library-skills",
-    ).then((r) => r.skills),
   createAgent: (definition: AgentDefinition) =>
     request<Agent>("POST", "api/agents", { definition }),
   updateAgent: (id: string, definition: AgentDefinition, baseVersion: number) =>
@@ -253,8 +233,6 @@ export const api = {
     request<Version>("GET", `${agentPath(id)}/versions/${version}`),
   diff: (id: string, from: number, to: number) =>
     request<Diff>("GET", `${agentPath(id)}/diff?from=${from}&to=${to}`),
-  testInvocation: (id: string, body: TestRequest) =>
-    request<TestResponse>("POST", `${agentPath(id)}/test`, body),
   haUsers: () => request<HaUsers>("GET", "api/ha/users"),
   notifyServices: () =>
     request<NotifyServices>("GET", "api/ha/notify-services"),
@@ -470,83 +448,12 @@ export const api = {
     ),
   trace: (id: string) =>
     request<Trace>("GET", `api/inspect/invocations/${encodeURIComponent(id)}`),
-  audit: (filters: { agent_id?: string; decision?: string; view?: string }) =>
-    request<{ entries: AuditEntry[] }>(
-      "GET",
-      `api/inspect/audit${query({ ...filters })}`,
-    ).then((r) => r.entries),
-  triggers: (agentId?: string) =>
-    request<Triggers>(
-      "GET",
-      `api/inspect/triggers${query({ agent_id: agentId })}`,
-    ),
   cost: (days: number, agentId?: string) =>
     request<CostReport>(
       "GET",
       `api/inspect/cost${query({ days: String(days), agent_id: agentId })}`,
     ),
-  permissions: (agentId: string) =>
-    request<Permissions>(
-      "GET",
-      `api/inspect/agents/${encodeURIComponent(agentId)}/permissions`,
-    ),
-
-  // Managed outputs
-  listManagedOutputs: (agentId: string) =>
-    request<{ items: ManagedOutput[] }>(
-      "GET",
-      `api/agents/${encodeURIComponent(agentId)}/outputs`,
-    ),
-  deleteManagedOutput: (agentId: string, key: string) =>
-    request<{ deleted: string }>(
-      "DELETE",
-      `api/agents/${encodeURIComponent(agentId)}/outputs/${encodeURIComponent(key)}`,
-    ),
-  // Chat
-  /** `choice`: the model and the effort of this message (TASK-161). */
-  sendChatMessage: (
-    agentId: string,
-    text: string,
-    choice?: MessageModel | null,
-  ) =>
-    request<{ invocation_id: string; turn?: CodeTurnState }>(
-      "POST",
-      `${agentPath(agentId)}/chat/messages`,
-      { text, ...messageModelBody(choice) },
-    ),
-  /** Stop the running turn of a code agent (TASK-161). */
-  stopTurn: (agentId: string) =>
-    request<{
-      agent_id: string;
-      stopped: boolean;
-      /** Why nothing stopped (docs/api.md). */
-      reason?: "idle" | "ending" | "compacting";
-    }>("POST", `${agentPath(agentId)}/conversation/stop`),
 };
-
-/**
- * The model choice of one chat message (TASK-161): the model, or only the
- * reasoning effort for the chat model of the definition.
- */
-export interface MessageModel {
-  provider: Provider;
-  model: string;
-  reasoning_effort: ReasoningEffort | null;
-  /** True when the operator chose only the effort. */
-  effortOnly?: boolean;
-}
-
-/** The body fields of a model choice. */
-export function messageModelBody(
-  choice: MessageModel | null | undefined,
-): Record<string, unknown> {
-  if (!choice) return {};
-  const body: Record<string, unknown> = {};
-  if (!choice.effortOnly)
-    body.model = { provider: choice.provider, model: choice.model };
-  if (choice.reasoning_effort) body.reasoning_effort = choice.reasoning_effort;
-  return body;
-}
 
 /** A query string from the set values, or "". */
 function query(params: Record<string, string | undefined>): string {

@@ -1,13 +1,7 @@
 /** Helpers of the settings pages: the help text and the text of a setting
  * value. */
 import { SETTINGS_FIELDS } from "../../help";
-import type {
-  DecisionModelRef,
-  ModelRef,
-  Provider,
-  ScopedSettings,
-  SettingName,
-} from "../../api/types";
+import type { Provider, ScopedSettings, SettingName } from "../../api/types";
 
 /** The help module entry of a settings field. */
 export function text(path: string) {
@@ -52,35 +46,10 @@ export function formatSetting(
     return Object.keys(value).length
       ? count(Object.keys(value).length, "label", "labels")
       : "no labels";
-  if (path === "default_cache_lifetime" && value === null)
-    return "the provider default";
   if (path === "cache_lifetime_overrides" && value && typeof value === "object")
     return Object.keys(value).length
       ? count(Object.keys(value).length, "override", "overrides")
       : "the built-in table";
-  if (path === "refusal_fallback_model") {
-    if (value === "off") return "off";
-    if (value && typeof value === "object") {
-      const m = value as DecisionModelRef;
-      return `${m.provider}:${m.model}`;
-    }
-  }
-  if (path === "job_models" && value && typeof value === "object") {
-    const groups = new Map<string, number>();
-    for (const one of Object.values(value as Record<string, unknown>)) {
-      const label =
-        one === "chat" ? "the chat model" : jobModelText(one as ModelRef);
-      groups.set(label, (groups.get(label) ?? 0) + 1);
-    }
-    return [...groups]
-      .map(([label, n]) => `${label} for ${count(n, "job", "jobs")}`)
-      .join("; ");
-  }
-  if (path.startsWith("job_models.")) {
-    if (value === "chat") return "the chat model";
-    if (value && typeof value === "object")
-      return jobModelText(value as ModelRef);
-  }
   if (path === "allowed_models" && Array.isArray(value))
     return (value as string[]).join(", ");
   if (path === "pin_notify.users" && Array.isArray(value))
@@ -91,16 +60,7 @@ export function formatSetting(
       : "none";
   if (path === "library_skills_default" && Array.isArray(value))
     return value.length ? count(value.length, "skill", "skills") : "none";
-  if (path === "decision_models" && Array.isArray(value))
-    return value.length
-      ? (value as ModelRef[]).map((m) => `${m.provider}:${m.model}`).join(", ")
-      : "built-in list only";
   return undefined;
-}
-
-function jobModelText(ref: ModelRef): string {
-  const effort = ref.reasoning_effort ? `, effort ${ref.reasoning_effort}` : "";
-  return `${ref.provider}:${ref.model}${effort}`;
 }
 
 export function numberText(value: number | null): string {

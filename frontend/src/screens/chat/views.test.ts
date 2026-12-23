@@ -1,30 +1,32 @@
-/** The slash commands of the goal and the plan (TASK-166). */
+/** The slash commands of the chat composer (TASK-161). */
 import { describe, expect, it } from "vitest";
-import {
-  COMMANDS,
-  chatSearch,
-  exactCommand,
-  matchCommands,
-  VIEW_TITLE,
-} from "./views";
-import { harnessOf } from "../../test/fakeApi";
+import { MACHINE_COMMANDS } from "../../harnesses/machine/panels/registry";
+import { chatSearch, exactCommand, matchCommands, slashWord } from "./views";
 
-describe("goal and plan commands", () => {
-  it("opens the plan with /plan, apart from the goal", () => {
-    expect(exactCommand("/plan", harnessOf("code"))?.view).toBe("plan");
-    expect(exactCommand("/goal", harnessOf("code"))?.view).toBe("goal");
-    expect(VIEW_TITLE.plan).toBe("Plan");
-    expect(chatSearch({ view: "plan" })).toEqual({ view: "plan" });
-  });
-
-  it("offers /plan only to a code agent", () => {
-    expect(exactCommand("/plan", harnessOf("machine"))).toBeNull();
+describe("the slash commands", () => {
+  it("finds a command by its name or an old name", () => {
+    expect(exactCommand("/pins", MACHINE_COMMANDS)?.view).toBe("pins");
+    expect(exactCommand("/schedules", MACHINE_COMMANDS)?.name).toBe(
+      "subscriptions",
+    );
+    expect(exactCommand("/plan", MACHINE_COMMANDS)).toBeNull();
     expect(
-      matchCommands("pla", harnessOf("code")).map((c) => c.name),
-    ).toContain("plan");
+      matchCommands("term", MACHINE_COMMANDS).map((c) => c.name),
+    ).toContain("terminal");
   });
 
-  it("never says milestone", () => {
-    for (const c of COMMANDS) expect(c.help).not.toMatch(/milestone/i);
+  it("knows a text that is only a command word", () => {
+    expect(slashWord("/plan ")).toBe("plan");
+    expect(slashWord("/plan now")).toBeNull();
+    expect(slashWord("plan")).toBeNull();
+  });
+
+  it("keeps the panel of the address", () => {
+    expect(chatSearch({ view: "trace" })).toEqual({ view: "trace" });
+    expect(chatSearch({ view: "No Panel" })).toEqual({});
+    expect(chatSearch({ view: "outputs", output: "a" })).toEqual({
+      view: "outputs",
+      output: "a",
+    });
   });
 });

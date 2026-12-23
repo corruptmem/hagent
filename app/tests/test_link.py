@@ -82,7 +82,7 @@ class ScriptedTurns:
         result: Any = turn.data.get("text", "done")
         if turn.result_schema is not None:
             result = {"answer": result}
-        return TurnResult(turn_id=f"t-{turn.invocation_id}", status="ok", result=result)
+        return TurnResult(status="ok", result=result)
 
 
 @dataclass

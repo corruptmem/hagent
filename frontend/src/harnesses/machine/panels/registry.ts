@@ -6,7 +6,7 @@
  */
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 import { reloadOnChunkError } from "../../../chunkReload";
-import { COMMANDS, type SlashCommand } from "../../../screens/chat/views";
+import { ACTIONS, type SlashCommand } from "../../../screens/chat/views";
 
 export interface PanelProps {
   agentId: string;
@@ -169,7 +169,5 @@ export const MACHINE_COMMANDS: readonly SlashCommand[] = [
     view: p.name,
     ...(p.aliases ? { aliases: p.aliases } : {}),
   })),
-  ...COMMANDS.flatMap(({ name, help, action }) =>
-    action === "enable" || action === "disable" ? [{ name, help, action }] : [],
-  ),
+  ...ACTIONS,
 ];

@@ -46,7 +46,6 @@ class TurnInput:
 class TurnResult:
     """What one fake turn gives back."""
 
-    turn_id: str
     status: Literal["ok", "failed", "budget"] = "ok"
     result: Any = None
     stop_reason: str | None = None

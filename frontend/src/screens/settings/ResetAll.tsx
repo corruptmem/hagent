@@ -1,17 +1,10 @@
-import {
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../api/client";
-import { keys, knowledgeSettingsQuery } from "../../api/queries";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { ChangeList } from "../../components/defaults";
 import { formatValue } from "../../components/defaultsContext";
 import { Dialog, Loading } from "../../components/ui";
-import { useStoreHarnesses } from "../../harnesses/descriptors";
 import { PROVIDERS, type SettingsResponse } from "../../api/types";
 import { PROVIDER_NAMES, formatSetting } from "./model";
 import { settingsSaved } from "./usePatch";
@@ -19,8 +12,7 @@ import { baseName } from "./scopes";
 
 /**
  * "Reset all settings". The API keys stay unless the person selects the
- * key option. The embedding model of each agent type has its own option,
- * because it is not a setting of `api/settings`.
+ * key option.
  */
 export function ResetAllDialog({
   data,
@@ -31,14 +23,6 @@ export function ResetAllDialog({
 }) {
   const client = useQueryClient();
   const [apiKeys, setApiKeys] = useState(false);
-  const harnesses = useStoreHarnesses();
-  const models = useQueries({
-    queries: harnesses.map((h) => knowledgeSettingsQuery(h.kind)),
-  });
-  // The agent types with an embedding model, and those to turn off.
-  const embedding = harnesses.filter((_, i) => models[i]?.data?.embedding);
-  const [chosen, setChosen] = useState<readonly string[]>([]);
-  const off = embedding.filter((h) => chosen.includes(h.kind));
   const preview = useQuery({
     queryKey: ["settings-reset-preview", apiKeys],
     queryFn: () => api.previewSettingsReset({ api_keys: apiKeys }),
@@ -48,14 +32,9 @@ export function ResetAllDialog({
     (p) => data.keys[p].source === "settings",
   );
   const reset = useMutation({
-    mutationFn: async () => {
-      const result = await api.resetSettings({ api_keys: apiKeys });
-      for (const h of off) await api.setEmbedding(h.kind, null);
-      return result;
-    },
+    mutationFn: () => api.resetSettings({ api_keys: apiKeys }),
     onSuccess: async (result) => {
       await settingsSaved(client, result);
-      await client.invalidateQueries({ queryKey: keys.knowledge });
       onClose();
     },
   });
@@ -68,8 +47,7 @@ export function ResetAllDialog({
   const nothing =
     preview.data !== undefined &&
     changes.length === 0 &&
-    deletedKeys.length === 0 &&
-    off.length === 0;
+    deletedKeys.length === 0;
   return (
     <Dialog
       label="Reset all settings"
@@ -109,22 +87,6 @@ export function ResetAllDialog({
           Also delete the API keys set here
         </label>
       ) : null}
-      {embedding.map((h) => (
-        <label className="checkbox" key={h.kind}>
-          <input
-            type="checkbox"
-            checked={chosen.includes(h.kind)}
-            onChange={(e) => {
-              setChosen(
-                e.target.checked
-                  ? [...chosen, h.kind]
-                  : chosen.filter((k) => k !== h.kind),
-              );
-            }}
-          />
-          Also turn off the vector search of {h.title} agents
-        </label>
-      ))}
       <ErrorMessage error={preview.error ?? reset.error} />
       {preview.isPending ? (
         <Loading />

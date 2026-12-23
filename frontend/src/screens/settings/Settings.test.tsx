@@ -1,9 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { keys } from "../../api/queries";
-import type { ConfirmedEstimate, SettingsResponse } from "../../api/types";
-import { fakeApi, HARNESSES, type Call } from "../../test/fakeApi";
+import type { SettingsResponse } from "../../api/types";
+import { fakeApi, HARNESSES, makeSkill, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { settingsBody, SETTINGS_WITHOUT_UI } from "../../test/settings";
 
@@ -25,9 +24,6 @@ const BASE_DEFAULTS: Record<string, unknown> = {
   price_overrides: {},
   genai_prices_auto_update: false,
   openrouter_anthropic_first_party: true,
-  decision_models: [],
-  review_prompt: "Built-in review prompt.",
-  summary_instructions: "Built-in summary instructions.",
 };
 
 /** A settings body. `settings` and `defaults` take plain names (each
@@ -46,17 +42,7 @@ function makeSettings(
   });
 }
 
-/** The body of a change of an embedding model. */
-interface Confirmation {
-  confirm_estimate?: ConfirmedEstimate & { cost_usd: number };
-}
-
 const ok = (body: unknown) => ({ status: 200, body });
-
-/** The option values of a select. */
-function optionValues(select: HTMLElement): string[] {
-  return [...select.querySelectorAll("option")].map((o) => o.value);
-}
 
 function settingsApi(extra: (call: Call) => unknown = () => undefined) {
   return fakeApi((call) => {
@@ -104,7 +90,6 @@ async function openSettings(scope: string, page: string) {
 
 const GROUPS: Record<string, string> = {
   general: "General",
-  code: "Code agents",
   machine: "Machine agents",
 };
 
@@ -119,9 +104,6 @@ const PAGE_NAMES: Record<string, RegExp> = Object.fromEntries(
     "models",
     "skills",
     "knowledge",
-    "prompts",
-    "workspaces",
-    "sandbox",
     "retention",
     "network",
   ].map((id) => [id, new RegExp(`^${id}$`, "i")]),
@@ -138,182 +120,7 @@ function patches(api: { calls: Call[] }) {
 }
 
 describe("settings", () => {
-  it("states that text goes to the provider before it changes the embedding model", async () => {
-    const api = settingsApi((call) =>
-      call.method === "PUT" && call.path.startsWith("/api/knowledge/settings/")
-        ? ok({ embedding: call.body })
-        : undefined,
-    );
-    await openSettings("code", "knowledge");
-    const panel = within(
-      must(
-        (await screen.findByLabelText("Embedding model")).closest<HTMLElement>(
-          ".card",
-        ),
-      ),
-    );
-    expect(panel.queryByRole("note")).toBeNull();
-    // TASK-195: Anthropic serves no embeddings.
-    expect(optionValues(panel.getByLabelText("Embedding provider"))).toEqual([
-      "openai",
-      "openrouter",
-    ]);
-    await userEvent.selectOptions(
-      panel.getByLabelText("Embedding provider"),
-      "openrouter",
-    );
-    await userEvent.type(
-      panel.getByLabelText("Embedding model"),
-      "openai/text-embedding-3-small",
-    );
-    const note = panel.getByRole("note");
-    expect(note).toHaveTextContent("HA entity names to OpenRouter");
-    await userEvent.click(
-      panel.getByRole("button", { name: /^Save: Knowledge search/ }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PUT",
-        path: "/api/knowledge/settings/code",
-        body: {
-          embedding: {
-            provider: "openrouter",
-            model: "openai/text-embedding-3-small",
-          },
-        },
-      });
-    });
-  });
-
-  it("shows the cost of new vectors and changes the model only after a confirmation", async () => {
-    const value = { provider: "openai", model: "text-embedding-3-large" };
-    const api = settingsApi((call) => {
-      if (call.method !== "PUT") return undefined;
-      const seen = (call.body as Confirmation).confirm_estimate;
-      // The cost goes up while the dialog is open.
-      const cost = seen ? 7.123456789 : 6;
-      return seen && seen.cost_usd >= cost
-        ? ok({ embedding: value })
-        : {
-            status: 409,
-            body: {
-              error: {
-                code: "reindex_confirm_required",
-                message: "confirm the cost",
-                details: {
-                  embedding: value,
-                  texts: seen ? 1300 : 1200,
-                  tokens: 400_000,
-                  cost_usd: cost,
-                  payers: [
-                    { agent_id: null, texts: 1000, tokens: 1, cost_usd: 5 },
-                    {
-                      agent_id: "a",
-                      texts: 200,
-                      tokens: 1,
-                      cost_usd: 1,
-                      over_budget: true,
-                    },
-                  ],
-                  budget_usd: 5,
-                  budget_left_usd: 4,
-                },
-              },
-            },
-          };
-    });
-    const puts = () =>
-      api.calls
-        .filter((c) => c.method === "PUT")
-        .map((c) => [c.path, (c.body as Confirmation).confirm_estimate]);
-    await openSettings("code", "knowledge");
-    await userEvent.type(
-      screen.getByLabelText("Embedding model"),
-      "text-embedding-3-large",
-    );
-    const save = screen.getByRole("button", {
-      name: /^Save: Knowledge search/,
-    });
-    await userEvent.click(save);
-    const dialog = await screen.findByRole("dialog", { name: "New vectors" });
-    expect(dialog).toHaveTextContent("1,200");
-    // The operator sees before the change whose texts must wait (F3).
-    expect(dialog).toHaveTextContent(
-      "Not enough agent budget today: a (200 texts).",
-    );
-    expect(dialog).toHaveTextContent("$6");
-    expect(dialog).toHaveTextContent("$4 of $5");
-    expect(dialog).toHaveTextContent("The budget of 1 agent pays $1 of it.");
-    expect(dialog).toHaveTextContent("more than the rest of the budget");
-    // The refusal is a question, not an error.
-    expect(screen.queryByRole("alert")).toBeNull();
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Cancel" }),
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-    const path = "/api/knowledge/settings/code";
-    expect(puts()).toEqual([[path, undefined]]);
-    await userEvent.click(save);
-    const confirm = async () => {
-      await userEvent.click(
-        await screen.findByRole("button", { name: "Make the vectors" }),
-      );
-    };
-    await confirm();
-    // The app asks again, and the operator sees why (TASK-235).
-    const again = await screen.findByText(
-      "The estimate changed after you confirmed $6 for 1,200 texts. Check the new amount.",
-    );
-    expect(again).toBeVisible();
-    expect(screen.getByRole("dialog")).toHaveTextContent("1,300");
-    await confirm();
-    await waitFor(() => {
-      expect(puts()).toEqual([
-        [path, undefined],
-        [path, undefined],
-        [path, { texts: 1200, cost_usd: 6 }],
-        // The exact cost, not the rounded one of the dialog.
-        [path, { texts: 1300, cost_usd: 7.123456789 }],
-      ]);
-    });
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-  });
-
-  it("shows the old model in use until the new one has each vector", async () => {
-    const model = (name: string) => ({ provider: "openai", model: name });
-    settingsApi((call) => {
-      if (call.path.startsWith("/api/knowledge/settings/"))
-        return ok({ embedding: model("new-model") });
-      if (call.path.startsWith("/api/knowledge/status"))
-        return ok({
-          search_mode: "hybrid",
-          fallback_reason: null,
-          embedding: model("new-model"),
-          search_embedding: model("old-model"),
-          pending_embeddings: 40,
-          budget_skipped_texts: [{ agent_id: "a", texts: 1 }],
-          last_error: "the new model is down",
-        });
-      return undefined;
-    });
-    await openSettings("code", "knowledge");
-    expect(
-      await screen.findByText(/search changes to new-model/),
-    ).toBeVisible();
-    // The search works, and the operator sees why the change waits.
-    expect(screen.getByText("Keyword and vector")).toBeVisible();
-    expect(screen.getByText(/the new model is down/)).toBeVisible();
-    expect(
-      screen.getByText(/Not enough agent budget today: a \(1 text\)/),
-    ).toBeVisible();
-    expect(
-      must(document.querySelector<HTMLElement>(".stat-tiles")),
-    ).toHaveTextContent("old-model");
-  });
-
-  it("shows no knowledge page for a type without stores", async () => {
+  it("shows no knowledge page", async () => {
     settingsApi();
     await openSettings("machine", "budget");
     const links = screen
@@ -326,11 +133,13 @@ describe("settings", () => {
   it("shows an unavailable agent type and checks it again", async () => {
     // TASK-210.10 (#7): the check passes now, so the status goes away.
     let checked = false;
-    const available = {
+    const unavailable = {
       ...HARNESSES,
-      harnesses: HARNESSES.harnesses.map((h) =>
-        h.available ? h : { ...h, available: true, unavailable_reason: null },
-      ),
+      harnesses: HARNESSES.harnesses.map((h) => ({
+        ...h,
+        available: false,
+        unavailable_reason: "The machine runtime does not answer.",
+      })),
     };
     const api = settingsApi((call) => {
       if (
@@ -338,17 +147,17 @@ describe("settings", () => {
         call.path === "/api/harnesses/machine/check"
       ) {
         checked = true;
-        return ok(available.harnesses.find((h) => h.kind === "machine"));
+        return ok(HARNESSES.harnesses[0]);
       }
-      if (call.method === "GET" && call.path === "/api/harnesses" && checked)
-        return ok(available);
+      if (call.method === "GET" && call.path === "/api/harnesses" && !checked)
+        return ok(unavailable);
       return undefined;
     });
     await openSettings("machine", "budget");
     const button = await screen.findByRole("button", { name: "Check again" });
     const status = must(button.closest<HTMLElement>(".harness-status"));
     expect(status).toHaveTextContent("Unavailable");
-    expect(status).toHaveTextContent("Machines need a standalone install");
+    expect(status).toHaveTextContent("The machine runtime does not answer.");
     await userEvent.click(button);
     await waitFor(() => {
       expect(screen.queryByText("Check again")).toBeNull();
@@ -360,7 +169,7 @@ describe("settings", () => {
 
   it("shows no status for an available agent type", async () => {
     settingsApi();
-    await openSettings("code", "budget");
+    await openSettings("machine", "budget");
     expect(screen.queryByText("Check again")).toBeNull();
   });
 
@@ -388,291 +197,14 @@ describe("settings", () => {
     });
   });
 
-  it("shows the prompt text in use, saves it and reverts it", async () => {
-    const values: Record<string, unknown> = {
-      summary_instructions: "Stored summary text.",
-    };
-    const api = settingsApi((call) => {
-      if (call.path !== "/api/settings") return undefined;
-      for (const [name, value] of Object.entries(call.body ?? {}))
-        values[name.replace("code.", "")] = value;
-      return ok(makeSettings({ settings: values }));
-    });
-    await openSettings("code", "prompts");
-    expect(screen.queryByText(/Not set|Write own text/)).toBeNull();
-    // The wake-up note was a setting of the pipeline harness only.
-    expect(screen.queryByRole("form", { name: "Wake-up note" })).toBeNull();
-    const summary = within(
-      screen.getByRole("form", { name: "Summary instructions" }),
-    );
-    const text = summary.getByLabelText<HTMLTextAreaElement>(
-      "Summary instructions",
-    );
-    expect(text.value).toBe("Stored summary text.");
-    await userEvent.click(summary.getByRole("button", { name: /^Revert/ }));
-    await waitFor(() => {
-      expect(text.value).toBe("Built-in summary instructions.");
-    });
-    await userEvent.clear(text);
-    await userEvent.type(text, "Keep the decisions.");
-    await userEvent.click(summary.getByRole("button", { name: /^Save/ }));
-    await waitFor(() => {
-      expect(text.value).toBe("Keep the decisions.");
-    });
-    // An empty text gives the built-in text.
-    await userEvent.clear(text);
-    await userEvent.click(summary.getByRole("button", { name: /^Save/ }));
-    await waitFor(() => {
-      expect(text.value).toBe("Built-in summary instructions.");
-    });
-    expect(patches(api)).toEqual([
-      { "code.summary_instructions": null },
-      { "code.summary_instructions": "Keep the decisions." },
-      { "code.summary_instructions": null },
-    ]);
-  });
-
-  it("refuses dimensions that are no positive whole number", async () => {
-    const api = settingsApi((call) =>
-      call.path.startsWith("/api/knowledge/settings/")
-        ? ok(
-            call.method === "PUT"
-              ? { embedding: call.body }
-              : {
-                  embedding: {
-                    provider: "openai",
-                    model: "text-embedding-3-small",
-                    dimensions: 512,
-                  },
-                },
-          )
-        : undefined,
-    );
-    await openSettings("code", "knowledge");
-    const box = await screen.findByLabelText("Dimensions");
-    const save = screen.getByRole("button", {
-      name: /^Save: Knowledge search/,
-    });
-    expect(box).toHaveValue("512");
-    for (const bad of ["12e", "0", "-5", "1.5", "many"]) {
-      await userEvent.clear(box);
-      await userEvent.type(box, bad);
-      expect(box).toBeInvalid();
-      expect(screen.getByText(/^Dimensions must be/)).toBeVisible();
-      expect(save).toBeDisabled();
-    }
-    await userEvent.clear(box);
-    await userEvent.type(box, "256");
-    expect(box).toBeValid();
-    expect(screen.queryByText(/^Dimensions must be/)).toBeNull();
-    await userEvent.click(save);
-    await waitFor(() => {
-      expect(api.calls.filter((c) => c.method === "PUT")).toEqual([
-        expect.objectContaining({
-          body: {
-            embedding: {
-              provider: "openai",
-              model: "text-embedding-3-small",
-              dimensions: 256,
-            },
-          },
-        }),
-      ]);
-    });
-  });
-
-  it("blocks the refusal fallback controls during a save", async () => {
-    settingsApi((call) =>
-      call.path === "/api/settings"
-        ? ok(
-            makeSettings({
-              defaults: {
-                refusal_fallback_model: { provider: "openai", model: "gpt-6" },
-              },
-            }),
-          )
-        : undefined,
-    );
-    // The save waits until the test lets it go.
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const answer = globalThis.fetch;
-    vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
-      if (args[1]?.method === "PATCH") await gate;
-      return answer(...args);
-    });
-    await openSettings("code", "models");
-    const form = within(
-      await screen.findByRole("form", { name: "Refusal fallback model" }),
-    );
-    const controls = [
-      form.getByRole("checkbox", { name: "Use a refusal fallback model" }),
-      form.getByLabelText("Refusal fallback provider"),
-      form.getByLabelText("Refusal fallback model"),
-    ];
-    for (const control of controls) expect(control).toBeEnabled();
-    await userEvent.type(must(controls[2]), "-mini");
-    await userEvent.click(form.getByRole("button", { name: /^Save/ }));
-    for (const control of controls) expect(control).toBeDisabled();
-    release();
-    await waitFor(() => {
-      for (const control of controls) expect(control).toBeEnabled();
-    });
-  });
-
-  it("shows the refusal fallback model and turns it off", async () => {
-    const fallback = {
-      provider: "openrouter" as const,
-      model: "anthropic/claude-opus-5.5",
-    };
-    const settings = makeSettings({
-      defaults: { refusal_fallback_model: fallback },
-    });
-    const api = fakeApi((call) => {
-      if (call.method === "GET" && call.path === "/api/settings")
-        return ok(settings);
-      if (call.method === "PATCH") return ok(settings);
-      if (call.path.startsWith("/api/knowledge/settings/"))
-        return ok({ embedding: null });
-      return undefined;
-    });
-    await openSettings("code", "models");
-    const scope = within(
-      await screen.findByRole("form", { name: "Refusal fallback model" }),
-    );
-    expect(scope.getByLabelText("Refusal fallback model")).toHaveValue(
-      "anthropic/claude-opus-5.5",
-    );
-    expect(scope.getByLabelText("Refusal fallback provider")).toHaveValue(
-      "openrouter",
-    );
-    // TASK-195: the refusal fallback is a decision model entry, and
-    // Anthropic serves chat models only.
-    expect(
-      optionValues(scope.getByLabelText("Refusal fallback provider")),
-    ).toEqual(["openai", "openrouter"]);
-    await userEvent.click(
-      scope.getByRole("checkbox", { name: "Use a refusal fallback model" }),
-    );
-    expect(scope.getByLabelText("Refusal fallback model")).toBeDisabled();
-    await userEvent.click(scope.getByRole("button", { name: /^Save/ }));
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: { "code.refusal_fallback_model": "off" },
-      });
-    });
-  });
-
-  it("shows the job models as a table and edits one in its place", async () => {
-    const luna = {
-      provider: "openai" as const,
-      model: "gpt-6-luna",
-      reasoning_effort: "low" as const,
-    };
-    let stored: unknown = {
-      // A row saves its own job and keeps this one.
-      sub_agent: { provider: "openai", model: "gpt-6.2-sol" },
-    };
-    const api = settingsApi((call) => {
-      if (call.path !== "/api/settings") return undefined;
-      if (call.method === "PATCH")
-        stored = (call.body as Record<string, unknown>)["code.job_models"];
-      return ok(
-        makeSettings({
-          settings: { job_models: stored },
-          defaults: {
-            job_models: {
-              chat_compaction: luna,
-              advisor: { ...luna, reasoning_effort: "high" },
-              trajectory_judge: luna,
-              smart_search: luna,
-              file_understanding: luna,
-              goal_verify: "chat",
-              sub_agent: luna,
-            },
-          },
-        }),
-      );
-    });
-    await openSettings("code", "models");
-    const row = (job: string) =>
-      must(
-        screen
-          .getAllByRole("row")
-          .find((r) => r.querySelector("th")?.textContent.startsWith(job)),
-      );
-    const edit = (job: string) =>
-      within(row(job)).getByRole("button", { name: `Change the ${job} model` });
-    // Read first: text, and no form control.
-    expect(
-      screen.getAllByRole("columnheader").map((h) => h.textContent),
-    ).toEqual(["Job", "Model", "Effort", "Change"]);
-    expect(row("Chat compaction")).toHaveTextContent("openai:gpt-6-luna");
-    expect(row("Advisor")).toHaveTextContent("high");
-    expect(row("Goal verifier")).toHaveTextContent("Same as the chat model");
-    expect(row("Sub-agent")).toHaveTextContent("gpt-6.2-sol");
-    expect(
-      must(row("Advisor").closest("table")).querySelector("input, select"),
-    ).toBeNull();
-
-    await userEvent.click(edit("Trajectory judge"));
-    let form = within(
-      screen.getByRole("form", { name: "Trajectory judge model" }),
-    );
-    expect(form.getByLabelText("Provider")).toHaveFocus();
-    expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
-    // A provider change clears the model and the effort.
-    await userEvent.selectOptions(
-      form.getByLabelText("Provider"),
-      "openrouter",
-    );
-    expect(form.getByLabelText("Model")).toHaveValue("");
-    expect(form.getByLabelText("Effort")).toHaveValue("");
-    expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
-    await userEvent.selectOptions(form.getByLabelText("Provider"), "chat");
-    await userEvent.click(form.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(row("Trajectory judge")).toHaveTextContent(
-        "Same as the chat model",
-      );
-    });
-    expect(edit("Trajectory judge")).toHaveFocus();
-
-    // Escape closes a row and drops the draft.
-    await userEvent.click(edit("Advisor"));
-    await userEvent.selectOptions(screen.getByLabelText("Effort"), "low");
-    await userEvent.keyboard("{Escape}");
-    expect(row("Advisor")).toHaveTextContent("high");
-
-    // Each job goes back to its default. With none left, the setting too.
-    for (const job of ["Trajectory judge", "Sub-agent"]) {
-      await userEvent.click(edit(job));
-      form = within(screen.getByRole("form", { name: `${job} model` }));
-      await userEvent.click(
-        form.getByRole("button", { name: "Revert to default" }),
-      );
-      await waitFor(() => {
-        expect(row(job)).toHaveTextContent("openai:gpt-6-luna");
-      });
-    }
-    const sub_agent = { provider: "openai", model: "gpt-6.2-sol" };
-    expect(patches(api)).toEqual([
-      { "code.job_models": { trajectory_judge: "chat", sub_agent } },
-      { "code.job_models": { sub_agent } },
-      { "code.job_models": null },
-    ]);
-  });
-
   it("keeps the allowed models as chips with wildcard patterns", async () => {
     let stored: unknown = null;
     const api = settingsApi((call) => {
       if (call.path !== "/api/settings") return undefined;
       if (call.method === "PATCH")
-        stored = (call.body as Record<string, unknown>)["code.allowed_models"];
+        stored = (call.body as Record<string, unknown>)[
+          "machine.allowed_models"
+        ];
       return ok(
         makeSettings({
           settings: { allowed_models: stored },
@@ -680,7 +212,7 @@ describe("settings", () => {
         }),
       );
     });
-    await openSettings("code", "models");
+    await openSettings("machine", "models");
     const form = within(screen.getByRole("form", { name: "Allowed models" }));
     const chips = () =>
       within(form.getByRole("list", { name: "Allowed models" }))
@@ -717,7 +249,7 @@ describe("settings", () => {
     await waitFor(() => {
       expect(patches(api)).toEqual([
         {
-          "code.allowed_models": [
+          "machine.allowed_models": [
             "openai/gpt-6-*",
             "openrouter/anthropic/claude-*",
           ],
@@ -733,20 +265,15 @@ describe("settings", () => {
     expect(chips()).toEqual(["*any model"]);
     await userEvent.click(save);
     await waitFor(() => {
-      expect(patches(api)[1]).toEqual({ "code.allowed_models": null });
+      expect(patches(api)[1]).toEqual({ "machine.allowed_models": null });
     });
   });
 
   it("switches the installed skills for new agents", async () => {
-    const skill = (name: string) => ({
-      name,
-      description: `About ${name}. Use it often.`,
-      license: null,
-      id: null,
-      source: null,
-    });
+    const skill = (name: string) =>
+      makeSkill({ name, description: `About ${name}. Use it often.` });
     const api = settingsApi((call) => {
-      if (call.path === "/api/agents/library-skills")
+      if (call.path === "/api/skills?owner=shared")
         return ok({ skills: [skill("agent-notes"), skill("writing-plans")] });
       if (call.path !== "/api/settings") return undefined;
       return ok(
@@ -755,7 +282,7 @@ describe("settings", () => {
         }),
       );
     });
-    await openSettings("code", "skills");
+    await openSettings("machine", "skills");
     const notes = await screen.findByRole("switch", {
       name: "agent-notes on for new agents",
     });
@@ -772,81 +299,9 @@ describe("settings", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save: Skills" }));
     await waitFor(() => {
       expect(patches(api)).toEqual([
-        { "code.library_skills_default": ["writing-plans"] },
+        { "machine.library_skills_default": ["writing-plans"] },
       ]);
     });
-  });
-
-  it("shows the knowledge search of one agent type in three tiles", async () => {
-    const api = settingsApi((call) =>
-      call.path.startsWith("/api/knowledge/status")
-        ? ok({
-            search_mode: "keyword",
-            search_embedding: null,
-            fallback_reason: "no embedding model is set",
-            pending_embeddings: call.path.endsWith("kind=code") ? 7 : 0,
-          })
-        : undefined,
-    );
-    await openSettings("code", "knowledge");
-    const tiles = await waitFor(() => {
-      const list = must(document.querySelector<HTMLElement>(".stat-tiles"));
-      expect(list).toHaveTextContent("7");
-      return Array.from(list.children).map((tile) => [
-        must(tile.querySelector("dt")).textContent,
-        must(tile.querySelector("dd")).textContent,
-      ]);
-    });
-    expect(tiles).toEqual([
-      ["Search mode", "Keyword only"],
-      ["Embedding model in use", "None"],
-      ["Texts waiting for a vector", "7"],
-    ]);
-    // Without a model, keyword search is no fault.
-    expect(screen.queryByText("no embedding model is set")).toBeNull();
-    expect(api.calls.map((c) => c.path)).toContain(
-      "/api/knowledge/status?kind=code",
-    );
-  });
-
-  it("offers the catalogue models of the provider as fallback model suggestions", async () => {
-    const settings = makeSettings({
-      defaults: {
-        refusal_fallback_model: { provider: "openai", model: "gpt-6-luna" },
-      },
-    });
-    const api = fakeApi((call) => {
-      if (call.method === "GET" && call.path === "/api/settings")
-        return ok(settings);
-      if (call.path.startsWith("/api/knowledge/settings/"))
-        return ok({ embedding: null });
-      return undefined;
-    });
-    await openSettings("code", "models");
-    const input = await screen.findByRole("combobox", {
-      name: "Refusal fallback model",
-    });
-    expect(input).toHaveAttribute("list", "refusal-fallback-models");
-    const select = screen.getByLabelText<HTMLSelectElement>(
-      "Refusal fallback provider",
-    );
-    const provider = select.value;
-    await waitFor(() => {
-      const list = must(document.getElementById("refusal-fallback-models"));
-      expect(
-        Array.from(list.querySelectorAll("option")).map((o) => o.value),
-      ).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
-    });
-    expect(api.calls).toContainEqual(
-      expect.objectContaining({
-        method: "GET",
-        path: `/api/models/catalogue?provider=${provider}&usage=none`,
-      }),
-    );
-    // Free text stays allowed.
-    await userEvent.clear(input);
-    await userEvent.type(input, "vendor/any-model");
-    expect(input).toHaveValue("vendor/any-model");
   });
 
   it("saves model labels; a suggestion is added, not stored", async () => {
@@ -920,96 +375,16 @@ describe("settings", () => {
     // No PATCH before the save: the suggestion was not stored.
     expect(api.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
   });
-
-  it("shows the built-in and the own decision models as one set", async () => {
-    const own = { provider: "openrouter" as const, model: "vendor/new-1" };
-    let stored: unknown = null;
-    const api = settingsApi((call) => {
-      if (call.path !== "/api/settings") return undefined;
-      if (call.method === "PATCH")
-        stored = (call.body as Record<string, unknown>)["code.decision_models"];
-      return ok(makeSettings({ settings: { decision_models: stored } }));
-    });
-    await openSettings("code", "models");
-    const form = within(screen.getByRole("form", { name: "Decision models" }));
-    const chips = () =>
-      form.getAllByRole("listitem").map((chip) => chip.textContent);
-    const box = form.getByLabelText("Add to Decision models");
-    // A built-in model has a lock and no remove button.
-    expect(chips()).toEqual(["OpenAIgpt-6-lunaBuilt in"]);
-    expect(form.queryByRole("button", { name: /^Remove/ })).toBeNull();
-    await userEvent.type(box, "openai:gpt-6-luna{Enter}");
-    expect(form.getByRole("alert")).toHaveTextContent("already");
-    await userEvent.clear(box);
-    // TASK-195: Anthropic serves chat models only, so no decision model.
-    await userEvent.type(box, "anthropic:claude-opus-5.5{Enter}");
-    expect(form.getByRole("alert")).toHaveTextContent("openai or openrouter");
-    await userEvent.clear(box);
-    await userEvent.type(box, "openrouter:vendor/new-1");
-    await userEvent.click(form.getByRole("button", { name: "Add" }));
-    expect(chips()).toEqual([
-      "OpenAIgpt-6-lunaBuilt in",
-      "OpenRoutervendor/new-1",
-    ]);
-    const save = form.getByRole("button", { name: /^Save/ });
-    await userEvent.click(save);
-    await waitFor(() => {
-      expect(patches(api)).toEqual([{ "code.decision_models": [own] }]);
-    });
-    await userEvent.click(
-      await form.findByRole("button", { name: /^Revert to default/ }),
-    );
-    await waitFor(() => {
-      expect(patches(api)[1]).toEqual({ "code.decision_models": null });
-    });
-  });
-
-  it("saves the default cache lifetime of a harness", async () => {
-    const api = settingsApi((call) =>
-      call.method === "PATCH" ? ok(makeSettings()) : undefined,
-    );
-    await openSettings("code", "prompts");
-    const select = await screen.findByRole("combobox", {
-      name: "Default cache lifetime",
-    });
-    await waitFor(() => {
-      expect(within(select).getAllByRole("option")).toHaveLength(7);
-    });
-    await userEvent.selectOptions(select, "12h");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save: Default cache lifetime" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: { "code.default_cache_lifetime": "12h" },
-      });
-    });
-  });
 });
 
 describe("number fields of an agent type", () => {
-  const limits = {
-    cpu_seconds: 30,
-    wall_seconds: 60,
-    memory_mb: 1024,
-    processes: 8,
-    run_memory_mb: 4096,
-    output_kb: 32,
-    runs_per_turn: 10,
-  };
   const defaults = {
     daily_budget_usd: 5,
-    sandbox_limits: limits,
-    repo_git_warning_mb: 512,
-    code_retention: {
+    record_retention: {
       audit_read_days: 14,
       audit_reads_per_agent: 100000,
-      turn_days: 400,
-      turns_per_agent: 20000,
-      trace_days: 30,
-      shadow_write_days: 30,
+      chat_days: 400,
+      chats_per_agent: 20000,
     },
     trace_limits: {
       retention_days: 7,
@@ -1027,14 +402,6 @@ describe("number fields of an agent type", () => {
   // [scope, page, label, default, new value, change]
   const FIELDS: [string, string, string, number, number, object][] = [
     [
-      "code",
-      "budget",
-      "Harness budget (USD per day)",
-      5,
-      2.5,
-      { "code.daily_budget_usd": 2.5 },
-    ],
-    [
       "machine",
       "budget",
       "Harness budget (USD per day)",
@@ -1043,31 +410,15 @@ describe("number fields of an agent type", () => {
       { "machine.daily_budget_usd": 3 },
     ],
     [
-      "code",
-      "workspaces",
-      "Git size warning (MiB)",
-      512,
-      1024,
-      { "code.repo_git_warning_mb": 1024 },
-    ],
-    [
-      "code",
-      "sandbox",
-      "Default CPU time (seconds)",
-      30,
-      5,
-      { "code.sandbox_limits": { ...nulls(limits), cpu_seconds: 5 } },
-    ],
-    [
-      "code",
+      "machine",
       "retention",
-      "Turn records (days)",
+      "Chat rows (days)",
       400,
       90,
       {
-        "code.code_retention": {
-          ...nulls(defaults.code_retention),
-          turn_days: 90,
+        "machine.record_retention": {
+          ...nulls(defaults.record_retention),
+          chat_days: 90,
         },
       },
     ],
@@ -1118,23 +469,6 @@ describe("number fields of an agent type", () => {
       ]);
     },
   );
-
-  it("shows no default line and no sandbox status", async () => {
-    const api = settingsApi((call) =>
-      call.path === "/api/settings"
-        ? ok(makeSettings({ defaults }))
-        : undefined,
-    );
-    await openSettings("code", "sandbox");
-    for (const text of screen.getAllByText(/Default:/))
-      expect(text).toHaveClass("visually-hidden");
-    expect(screen.queryByRole("status", { name: /sandbox/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Check/ })).toBeNull();
-    expect(api.calls.map((c) => c.path)).not.toContain("/api/sandbox");
-    expect(
-      screen.getByRole("spinbutton", { name: "Default runs per turn" }),
-    ).toHaveAttribute("max", "10000");
-  });
 });
 
 describe("settings sidebar", () => {
@@ -1150,7 +484,7 @@ describe("settings sidebar", () => {
   it("shows the categories and pages in order, each with a stable URL", async () => {
     settingsApi();
     await openSettings("general", "providers");
-    expect(groupNames()).toEqual(["General", "Code agents", "Machine agents"]);
+    expect(groupNames()).toEqual(["General", "Machine agents"]);
     expect(links("General")).toEqual([
       ["Appearance", "/settings/general/appearance"],
       ["Providers", "/settings/general/providers"],
@@ -1159,29 +493,19 @@ describe("settings sidebar", () => {
       ["Notifications", "/settings/general/notifications"],
       ["System", "/settings/general/system"],
     ]);
+    // An agent type shows only the pages that it has settings for.
+    // The machine type has its default skills (TASK-210.30).
     await waitFor(() => {
-      expect(links("Code agents").map(([title]) => title)).toEqual([
+      expect(links("Machine agents").map(([title]) => title)).toEqual([
         "Budget",
         "Models",
         "Skills",
-        "Knowledge",
-        "Prompts",
-        "Workspaces",
-        "Sandbox",
         "Retention",
+        "Network",
       ]);
     });
-    // An agent type shows only the pages that it has settings for.
-    // The machine type has its default skills (TASK-210.30).
-    expect(links("Machine agents").map(([title]) => title)).toEqual([
-      "Budget",
-      "Models",
-      "Skills",
-      "Retention",
-      "Network",
-    ]);
     await userEvent.click(
-      within(screen.getByRole("group", { name: "Code agents" })).getByRole(
+      within(screen.getByRole("group", { name: "Machine agents" })).getByRole(
         "link",
         { name: "Budget" },
       ),
@@ -1197,12 +521,12 @@ describe("settings sidebar", () => {
   it.each([
     ["/settings", "/settings/general/appearance"],
     ["/settings?tab=general", "/settings/general/appearance"],
-    ["/settings?tab=code", "/settings/code/budget"],
-    // The pipeline harness is gone (TASK-255.3): its old address falls back.
+    ["/settings?tab=machine", "/settings/machine/budget"],
+    // The other harnesses are gone (TASK-255): an old address falls back.
     ["/settings/pipeline", "/settings/general/appearance"],
-    ["/settings/code/unknown", "/settings/code/budget"],
+    ["/settings/code/sandbox", "/settings/general/appearance"],
+    ["/settings/machine/unknown", "/settings/machine/budget"],
     ["/settings/unknown/page", "/settings/general/appearance"],
-    ["/settings/code/knowledge", "/settings/code/knowledge"],
   ])("opens %s at %s", async (from, to) => {
     settingsApi();
     const { router } = renderApp(from);
@@ -1214,28 +538,6 @@ describe("settings sidebar", () => {
     expect(router.state.location.href).toBe(to);
   });
 
-  it("keeps the page that needs the descriptors when they do not load", async () => {
-    let broken = true;
-    settingsApi((call) =>
-      call.path === "/api/harnesses" && broken
-        ? {
-            status: 500,
-            body: { error: { code: "internal", message: "no harnesses" } },
-          }
-        : undefined,
-    );
-    const { router, queryClient } = renderApp("/settings/code/knowledge");
-    expect(await screen.findByRole("alert")).toHaveTextContent("no harnesses");
-    expect(router.state.location.pathname).toBe("/settings/code/knowledge");
-    broken = false;
-    await queryClient.refetchQueries({ queryKey: keys.harnesses });
-    expect(
-      await screen.findByRole("link", { name: "Knowledge", current: "page" }),
-    ).toBeVisible();
-    expect(router.state.location.pathname).toBe("/settings/code/knowledge");
-    expect(screen.queryByText(/no harnesses/)).toBeNull();
-  });
-
   it("redirects an unknown page when the descriptors do not load", async () => {
     settingsApi((call) =>
       call.path === "/api/harnesses"
@@ -1245,13 +547,13 @@ describe("settings sidebar", () => {
           }
         : undefined,
     );
-    const { router } = renderApp("/settings/code/unknown");
+    const { router } = renderApp("/settings/machine/unknown");
     expect(
       await screen.findByRole("spinbutton", {
         name: "Harness budget (USD per day)",
       }),
     ).toBeVisible();
-    expect(router.state.location.pathname).toBe("/settings/code/budget");
+    expect(router.state.location.pathname).toBe("/settings/machine/budget");
   });
 
   it("shows the theme when the settings do not load", async () => {
@@ -1277,11 +579,11 @@ describe("settings sidebar", () => {
       settingsApi();
       const { router } = renderApp("/settings/general/system");
       const select = await screen.findByLabelText("Settings page");
-      await screen.findByRole("option", { name: "Code agents · Budget" });
+      await screen.findByRole("option", { name: "Machine agents · Budget" });
       expect(select).toHaveValue("general/system");
-      await userEvent.selectOptions(select, "code/budget");
+      await userEvent.selectOptions(select, "machine/budget");
       await waitFor(() => {
-        expect(router.state.location.pathname).toBe("/settings/code/budget");
+        expect(router.state.location.pathname).toBe("/settings/machine/budget");
       });
     } finally {
       vi.unstubAllGlobals();
@@ -1442,8 +744,6 @@ describe("general settings", () => {
     ["general", "providers", "Credit warning"],
     ["general", "system", "Database"],
     ["general", "system", "Troubleshooting"],
-    ["code", "models", "Models"],
-    ["code", "workspaces", "Repository"],
   ])(
     "has the help button of the board on %s %s: %s (TASK-231.8)",
     async (scope, page, title) => {
@@ -1452,8 +752,6 @@ describe("general settings", () => {
       expect(
         card(title).getByRole("button", { name: `About ${title}` }),
       ).toBeVisible();
-      // Memory has no help (recorded decision).
-      expect(screen.queryByRole("button", { name: "About Memory" })).toBeNull();
     },
   );
 
@@ -1612,20 +910,6 @@ describe("fields that save themselves", () => {
     ],
     [
       "system",
-      "Reserved memory (MiB)",
-      "sandbox_memory_guard.min_available_mb",
-      256,
-      "128",
-    ],
-    [
-      "system",
-      "Memory pressure limit (%)",
-      "sandbox_memory_guard.pressure_percent",
-      20,
-      "0",
-    ],
-    [
-      "system",
       "Warn when the database is larger than (MiB)",
       "database_warning_mb",
       4096,
@@ -1637,7 +921,6 @@ describe("fields that save themselves", () => {
     low_credit_threshold_usd: 5,
     database_warning_mb: 4096,
     stall_threshold_ms: 500,
-    sandbox_memory_guard: { min_available_mb: 256, pressure_percent: 20 },
   };
 
   /** A settings API that keeps each PATCH. */
@@ -1648,15 +931,6 @@ describe("fields that save themselves", () => {
       if (call.method === "PATCH") Object.assign(values, call.body);
       return ok(makeSettings({ settings: values, defaults }));
     });
-  }
-
-  /** The change of the setting of `path`. */
-  function change(path: string, value: number | null) {
-    const [name = "", part] = path.split(".");
-    if (!part || value === null) return { [name]: value };
-    return {
-      [name]: { min_available_mb: null, pressure_percent: null, [part]: value },
-    };
   }
 
   it.each(FIELDS)(
@@ -1682,7 +956,7 @@ describe("fields that save themselves", () => {
       const revert = await field.findByRole("button", {
         name: `Revert to default: ${label}`,
       });
-      expect(patches(api)).toEqual([change(path, Number(next))]);
+      expect(patches(api)).toEqual([{ [path]: Number(next) }]);
       expect(input).toHaveValue(Number(next));
       expect(save).toBeDisabled();
       expect(revert).toHaveAttribute(
@@ -1694,7 +968,7 @@ describe("fields that save themselves", () => {
       await waitFor(() => {
         expect(input).toHaveValue(defaultValue);
       });
-      expect(patches(api)[1]).toEqual(change(path, null));
+      expect(patches(api)[1]).toEqual({ [path]: null });
       expect(
         field.queryByRole("button", { name: /^Revert to default/ }),
       ).toBeNull();
@@ -1704,12 +978,12 @@ describe("fields that save themselves", () => {
   it("stores null for a number that equals the default", async () => {
     const api = storeApi({
       stall_threshold_ms: 700,
-      sandbox_memory_guard: { min_available_mb: 512, pressure_percent: 40 },
+      database_warning_mb: 100,
     });
     await openSettings("general", "system");
     for (const [label, typed] of [
       ["Report a stall after (ms)", "500"],
-      ["Reserved memory (MiB)", "256"],
+      ["Warn when the database is larger than (MiB)", "4096"],
     ] as const) {
       const field = within(screen.getByRole("form", { name: label }));
       const input = field.getByLabelText(label);
@@ -1724,50 +998,8 @@ describe("fields that save themselves", () => {
     }
     expect(patches(api)).toEqual([
       { stall_threshold_ms: null },
-      {
-        sandbox_memory_guard: { min_available_mb: null, pressure_percent: 40 },
-      },
+      { database_warning_mb: null },
     ]);
-  });
-
-  it("keeps the other field of the memory guard", async () => {
-    const api = storeApi({
-      sandbox_memory_guard: { min_available_mb: 512, pressure_percent: 40 },
-    });
-    await openSettings("general", "system");
-    const reserved = within(
-      screen.getByRole("form", { name: "Reserved memory (MiB)" }),
-    );
-    const pressure = screen.getByRole("spinbutton", {
-      name: "Memory pressure limit (%)",
-    });
-    // A draft in one field stays when the other field reverts.
-    await userEvent.clear(pressure);
-    await userEvent.type(pressure, "50");
-    await userEvent.click(
-      reserved.getByRole("button", { name: /^Revert to default/ }),
-    );
-    await waitFor(() => {
-      expect(reserved.getByLabelText("Reserved memory (MiB)")).toHaveValue(256);
-    });
-    expect(pressure).toHaveValue(50);
-    await userEvent.type(pressure, "{Enter}");
-    await waitFor(() => {
-      expect(patches(api)).toEqual([
-        {
-          sandbox_memory_guard: {
-            min_available_mb: null,
-            pressure_percent: 40,
-          },
-        },
-        {
-          sandbox_memory_guard: {
-            min_available_mb: null,
-            pressure_percent: 50,
-          },
-        },
-      ]);
-    });
   });
 
   it("shows the error of a save at its field and keeps the text", async () => {

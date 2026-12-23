@@ -3,7 +3,6 @@ import type {
   Agent,
   AgentDefinition,
   AgentSummary,
-  Prompts,
   VersionSummary,
 } from "../../src/api/types";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
@@ -13,8 +12,6 @@ const FAULT = new URLSearchParams(location.search).get("fault");
 // The fixture holds the default definition of a machine agent, with none
 // of the fields of the other kinds (TASK-255.3).
 export const DEFAULTS = defaults.definition as unknown as AgentDefinition;
-export const PROMPTS = defaults.prompts as Prompts;
-
 export const HEATING = hexId(0xa001, 1);
 export const LIGHTING = hexId(0xa001, 2);
 export const ENERGY = hexId(0xa001, 3);
@@ -50,13 +47,10 @@ const ALL = {
 };
 const NONE = { ...ALL, all: false };
 
-// The seed agents of the removed pipeline harness are code agents now
-// (TASK-255.3).
 function definition(change: Partial<AgentDefinition>): AgentDefinition {
   return {
     ...DEFAULTS,
-    kind: "code",
-    models: { ...DEFAULTS.models, chat: MODEL },
+    models: { chat: MODEL },
     tools: {
       ...DEFAULTS.tools,
       ha: {
@@ -88,7 +82,6 @@ const seeds: AgentSeed[] = [
     },
     definition: definition({
       name: "Heating",
-      kind: "code",
       instructions:
         "Keep each room at its target temperature. Lower the targets when nobody is at home.",
       operator_instructions:
@@ -119,8 +112,6 @@ const seeds: AgentSeed[] = [
     },
     definition: definition({
       name: "Lighting",
-      kind: "code",
-      mode: "shadow",
       instructions:
         "Turn the hall and stair lights on at dusk and off at the set bed time.",
       operator_instructions: null,
@@ -143,8 +134,6 @@ const seeds: AgentSeed[] = [
       tools: {
         ...DEFAULTS.tools,
         self: true,
-        workspace: true,
-        sandbox: true,
         ha: {
           read: ALL,
           control: NONE,
@@ -200,7 +189,7 @@ const seeds: AgentSeed[] = [
     },
     definition: definition({
       name: "Garden watering",
-      models: { ...DEFAULTS.models, chat: MINI },
+      models: { chat: MINI },
       instructions:
         "Water the beds at dawn when the soil sensor reads below 30 % and no rain is due.",
     }),
@@ -218,7 +207,7 @@ const seeds: AgentSeed[] = [
     },
     definition: definition({
       name: "Night check (sub-agent)",
-      models: { ...DEFAULTS.models, chat: MINI },
+      models: { chat: MINI },
       instructions: "Check that the doors and windows are closed.",
     }),
   },
@@ -235,12 +224,11 @@ const seeds: AgentSeed[] = [
     },
     definition: definition({
       name: "House watch",
-      kind: "machine",
       machine: {
         notify_critical: true,
         egress: ["api.example.org:443", "github.com:443", "pypi.org:443"],
       },
-      models: { ...DEFAULTS.models, chat: MINI },
+      models: { chat: MINI },
       operator_instructions:
         "Watch the doors, the boiler pressure and the humidity. Tell me when something needs me. Never unlock a door.\n",
       // `?fault=no-skills`: a machine agent with no skills (TASK-210.29).
@@ -284,19 +272,11 @@ const seeds: AgentSeed[] = [
 export const AGENT_SUMMARIES: AgentSummary[] = seeds.map((s) => ({
   ...s.summary,
   kind: s.definition.kind,
-  mode: s.definition.mode,
 }));
 
 export const AGENTS: Record<string, Agent> = Object.fromEntries(
-  seeds.map((s) => [
-    s.summary.id,
-    { ...s.summary, definition: s.definition, prompts: PROMPTS },
-  ]),
+  seeds.map((s) => [s.summary.id, { ...s.summary, definition: s.definition }]),
 );
-
-export function isCode(id: string): boolean {
-  return AGENTS[id]?.definition.kind === "code";
-}
 
 export function agentName(id: string): string {
   return AGENTS[id]?.name ?? id.slice(0, 8);

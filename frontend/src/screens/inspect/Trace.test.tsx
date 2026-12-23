@@ -1,13 +1,11 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { HandlerStep, Trace } from "../../api/types";
-import { summarise } from "../../test/invocationLog";
 import { describe, expect, it } from "vitest";
 import { AGENT_ID, fakeApi } from "../../test/fakeApi";
 import {
   INV_ID,
   RULE_ID,
-  makeAudit,
   makeInvocation,
   makeProviderCall,
   makeTrace,
@@ -15,7 +13,7 @@ import {
 import { renderApp } from "../../test/render";
 
 describe("invocation trace", () => {
-  it("shows inputs, messages, tool calls with scope decisions, compactions, result and cost", async () => {
+  it("shows the inputs, the audit rows, the result and the cost", async () => {
     fakeApi((call) =>
       call.path === `/api/inspect/invocations/${INV_ID}`
         ? { status: 200, body: makeTrace() }
@@ -25,18 +23,12 @@ describe("invocation trace", () => {
     expect(await screen.findByLabelText("Request")).toHaveTextContent(
       "test room",
     );
-    expect(screen.getByLabelText("Model messages")).toHaveTextContent(
-      "model message",
-    );
-    const calls = screen.getByRole("table", { name: "Tool calls" });
-    const rows = within(calls).getAllByRole("row").slice(1);
+    const audit = screen.getByRole("list", { name: "Audit rows" });
+    const rows = within(audit).getAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("allowed");
     expect(rows[1]).toHaveTextContent("denied");
     expect(rows[1]).toHaveTextContent(
       "lock.front is outside the control scope",
-    );
-    expect(screen.getByLabelText("Compactions")).toHaveTextContent(
-      "tool_result_cut",
     );
     expect(screen.getByLabelText("Result")).toHaveTextContent("light on");
     expect(
@@ -375,196 +367,10 @@ describe("invocation trace", () => {
     );
   });
 
-  it("shows a code argument as plain text (TASK-101)", async () => {
-    const base = makeTrace();
-    const [turn] = base.turns;
-    const [first] = turn?.tool_calls ?? [];
-    if (!turn || !first) throw new Error("no tool call");
-    const trace: Trace = {
-      ...base,
-      turns: [
-        {
-          ...turn,
-          tool_calls: [
-            {
-              ...first,
-              tool: "run_code",
-              arguments: { code: "a = 1\nprint(a)", timeout: 5 },
-            },
-            { ...first, seq: 2, arguments: '{"code": "x = ' },
-          ],
-        },
-      ],
-    };
-    fakeApi((call) =>
-      call.path === `/api/inspect/invocations/${INV_ID}`
-        ? { status: 200, body: trace }
-        : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
-    const code = await screen.findByLabelText("Argument code");
-    expect(code.textContent).toBe("a = 1\nprint(a)");
-    const [rest, cut] = screen.getAllByLabelText("Arguments");
-    // The other arguments show as named values (TASK-105 ShowRaw).
-    expect(rest?.textContent).toContain("Timeout");
-    expect(rest?.textContent).toContain("5");
-    expect(rest?.textContent).not.toContain("print");
-    // A cut argument text shows as it is.
-    expect(cut?.textContent).toBe('{"code": "x = ');
-  });
-
-  describe("a cut tool call of a conversation turn (TASK-101)", () => {
-    const turnInv = `code-${AGENT_ID}-7`;
-    const fullArgs = JSON.stringify({ code: "import os\nprint(os.sep)" });
-    function turnTrace(): Trace {
-      const base = makeTrace();
-      const [turn] = base.turns;
-      const [first] = turn?.tool_calls ?? [];
-      if (!turn || !first) throw new Error("no tool call");
-      return {
-        ...base,
-        invocation: {
-          ...base.invocation,
-          id: turnInv,
-          source: "wake:chat",
-          path: "conversation",
-          turn: {
-            turn_id: 7,
-            reasons: ["chat"],
-            status: "ok",
-            reloaded: false,
-            chat_invocation_ids: [],
-          },
-        },
-        turns: [
-          {
-            ...turn,
-            id: turnInv,
-            history: {
-              run_id: turnInv,
-              path: `.hagent/history/${turnInv}`,
-              commit: null,
-            },
-            tool_calls: [
-              {
-                ...first,
-                tool: "run_code",
-                tool_call_id: "c1",
-                // The preview: a cut JSON text.
-                arguments: fullArgs.slice(0, 20),
-                result: "/",
-                result_chars: 1,
-                cut: true,
-              },
-            ],
-          },
-        ],
-      };
-    }
-    const part = {
-      kind: "tool_call",
-      index: 1,
-      tool_call_id: "c1",
-      tool: "run_code",
-      category: "code",
-      arguments: fullArgs.slice(0, 10),
-      arguments_cut: true,
-      arguments_size: fullArgs.length,
-      status: "ok",
-      result: "/",
-    };
-
-    it("loads the full arguments from the conversation routes", async () => {
-      const conversation = `/api/agents/${AGENT_ID}/conversation/turns/7`;
-      fakeApi((call) => {
-        if (call.path === `/api/inspect/invocations/${turnInv}`)
-          return { status: 200, body: turnTrace() };
-        if (call.path === conversation)
-          return {
-            status: 200,
-            body: {
-              id: 7,
-              run_id: turnInv,
-              status: "ok",
-              ended_at: "2026-11-15T10:00:05+00:00",
-              parts: [part],
-            },
-          };
-        if (call.path === `${conversation}/parts/1`)
-          return {
-            status: 200,
-            body: {
-              turn_id: 7,
-              part: { ...part, arguments: fullArgs, arguments_cut: false },
-            },
-          };
-        return undefined;
-      });
-      renderApp(`/agents/${AGENT_ID}/invocations/${turnInv}`);
-      const code = await screen.findByLabelText("Argument code");
-      expect(code.textContent).toBe("import os\nprint(os.sep)");
-      expect(screen.getByText("ok (preview)")).toBeInTheDocument();
-    });
-
-    it("keeps the preview when the conversation routes fail", async () => {
-      fakeApi((call) => {
-        if (call.path === `/api/inspect/invocations/${turnInv}`)
-          return { status: 200, body: turnTrace() };
-        if (call.path.startsWith(`/api/agents/${AGENT_ID}/conversation/`))
-          return {
-            status: 409,
-            body: {
-              error: { code: "code_agents_off", message: "code agents off" },
-            },
-          };
-        return undefined;
-      });
-      renderApp(`/agents/${AGENT_ID}/invocations/${turnInv}`);
-      expect(await screen.findByText(/code agents off/)).toBeInTheDocument();
-      expect(screen.getByLabelText("Arguments").textContent).toBe(
-        fullArgs.slice(0, 20),
-      );
-    });
-  });
-
-  it("links a cache compaction run to the turn it compacted", async () => {
-    const base = makeTrace({ turns: [] });
-    const runId = `code-${AGENT_ID}-7-cache`;
-    const trace: Trace = {
-      ...base,
-      invocation: {
-        ...base.invocation,
-        id: runId,
-        source: "cache_compaction",
-        path: "conversation",
-        compacted_turn: { invocation_id: `code-${AGENT_ID}-7`, turn_id: 7 },
-      },
-    };
-    fakeApi((call) =>
-      call.path === `/api/inspect/invocations/${runId}`
-        ? { status: 200, body: trace }
-        : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}/invocations/${runId}`);
-    expect(
-      await screen.findByRole("heading", {
-        name: /cache compaction after turn 7/,
-      }),
-    ).toBeInTheDocument();
-    expect(
-      within(screen.getByLabelText("Compacted turn")).getByRole("link", {
-        name: "turn 7",
-      }),
-    ).toHaveAttribute(
-      "href",
-      `/agents/${AGENT_ID}/invocations/code-${AGENT_ID}-7`,
-    );
-  });
-
   // The rule routes went with the pipeline harness (TASK-255.3): an old
   // trace shows the outcome line, and no spec or script.
   it("shows the decline reason of a rule of an old trace", async () => {
-    const trace = makeTrace({ turns: [] });
+    const trace = makeTrace();
     trace.invocation = {
       ...trace.invocation,
       ...makeInvocation({
@@ -600,7 +406,6 @@ describe("invocation trace", () => {
         cost_usd: 0,
         coalesced_into: HEAD,
       },
-      turns: [],
     });
     const head = makeTrace({
       invocation: { ...makeTrace().invocation, id: HEAD, source: "event" },
@@ -654,9 +459,6 @@ describe("invocation trace", () => {
 
   describe("handler chain", () => {
     const OTHER = "c".repeat(32);
-    // The router reads an all-digit search value as a number, so the side
-    // panel test uses an ID with letters.
-    const PANEL_ID = "ab".repeat(16);
     const CHAIN: HandlerStep[] = [
       {
         handler_id: RULE_ID,
@@ -699,25 +501,8 @@ describe("invocation trace", () => {
 
     function chainApi() {
       return fakeApi((call) => {
-        const path = call.path.split("?")[0];
-        const ok = (body: unknown) => ({ status: 200, body });
-        if (
-          path === `/api/inspect/invocations/${INV_ID}` ||
-          path === `/api/inspect/invocations/${PANEL_ID}`
-        ) {
-          return ok(chainTrace());
-        }
-        if (path === "/api/inspect/invocations") {
-          return ok({
-            invocations: [makeInvocation()],
-            now: "2026-11-15T11:00:00+00:00",
-          });
-        }
-        if (path === "/api/inspect/invocations/summary") {
-          return ok(
-            summarise([makeInvocation()], new Date(0), new Date(3_600_000)),
-          );
-        }
+        if (call.path === `/api/inspect/invocations/${INV_ID}`)
+          return { status: 200, body: chainTrace() };
         return undefined;
       });
     }
@@ -738,33 +523,11 @@ describe("invocation trace", () => {
       expect(rows[2]).toHaveTextContent("skipped");
     }
 
-    /** The button of a step moves the focus to its turn, with no navigation. */
-    async function checkTurnButton(
-      table: HTMLElement,
-      router: { state: { location: { href: string } } },
-    ) {
-      const before = router.state.location.href;
-      const button = within(table).getByRole("button", { name: "model turn" });
-      // No link: under Ingress, a "#..." link opens the root of the app.
-      expect(
-        within(table).queryByRole("link", { name: "model turn" }),
-      ).toBeNull();
-      await userEvent.click(button);
-      const target = document.getElementById(
-        button.getAttribute("aria-controls") ?? "",
-      );
-      expect(target).not.toBeNull();
-      expect(document.activeElement).toBe(target);
-      expect(target).toHaveTextContent("Agent turn");
-      expect(router.state.location.href).toBe(before);
-    }
-
     it("shows each handler with its outcome and reason on the trace page", async () => {
       chainApi();
-      const { router } = renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
+      renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
       const table = await screen.findByRole("table", { name: "Handler chain" });
       checkChain(table);
-      await checkTurnButton(table, router);
       expect(
         screen.getByText(
           /Pipeline version 4\. No handler answered, so the fallback got the invocation\./,
@@ -773,21 +536,6 @@ describe("invocation trace", () => {
       // The chain holds the reason, so the old rule line does not repeat it.
       expect(screen.queryByLabelText("Rule outcome")).toBeNull();
       expect(within(table).queryByRole("link")).toBeNull();
-    });
-
-    it("shows the chain in the side panel too", async () => {
-      chainApi();
-      const { router } = renderApp(
-        `/agents/${AGENT_ID}/report?trace=${PANEL_ID}`,
-      );
-      const panel = await screen.findByRole("complementary", {
-        name: "Invocation trace",
-      });
-      const table = await within(panel).findByRole("table", {
-        name: "Handler chain",
-      });
-      checkChain(table);
-      await checkTurnButton(table, router);
     });
 
     it("says which handler answered", async () => {
@@ -812,200 +560,5 @@ describe("invocation trace", () => {
         await screen.findByText(/A handler answered the invocation\./),
       ).toBeInTheDocument();
     });
-  });
-});
-
-describe("conversation turns of code agents (TASK-71)", () => {
-  const TURN_ID = "code-agent-1-7";
-
-  it("links a chat message to the turns that answered it and shows their cost", async () => {
-    const trace = makeTrace({
-      invocation: {
-        ...makeTrace().invocation,
-        source: "chat",
-        path: "conversation",
-        cost_usd: 0,
-        answered_by: {
-          turns: [
-            { invocation_id: "code-agent-1-6", turn_id: 6, status: "failed" },
-            { invocation_id: TURN_ID, turn_id: 7, status: "ok" },
-          ],
-          cost_usd: 0.0042,
-          model_calls: 3,
-          input_tokens: 900,
-          cache_read_tokens: 300,
-          cache_write_tokens: 0,
-          output_tokens: 80,
-          uncached_input_tokens: 600,
-          reasoning_tokens: 0,
-        },
-      },
-    });
-    fakeApi((call) =>
-      call.path === `/api/inspect/invocations/${INV_ID}`
-        ? { status: 200, body: trace }
-        : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
-    const link = await screen.findByRole("link", { name: "turn 7" });
-    expect(link).toHaveAttribute(
-      "href",
-      expect.stringContaining(`/agents/${AGENT_ID}/invocations/${TURN_ID}`),
-    );
-    expect(screen.getByRole("link", { name: "turn 6" })).toBeInTheDocument();
-    expect(screen.getByText("$0.0042 in 3 model calls")).toBeInTheDocument();
-  });
-
-  it("names a turn by its wake reasons and links its chat messages", async () => {
-    const trace = makeTrace({
-      invocation: {
-        ...makeTrace().invocation,
-        id: TURN_ID,
-        source: "wake:chat+schedule",
-        path: "conversation",
-        turn: {
-          turn_id: 7,
-          reasons: ["schedule", "chat"],
-          status: "ok",
-          reloaded: false,
-          chat_invocation_ids: [INV_ID],
-        },
-      },
-    });
-    fakeApi((call) =>
-      call.path === `/api/inspect/invocations/${TURN_ID}`
-        ? { status: 200, body: trace }
-        : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}/invocations/${TURN_ID}`);
-    expect(
-      await screen.findByRole("heading", {
-        name: /conversation turn 7 \(schedule, chat\)/,
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByLabelText("Chat messages")).toHaveTextContent(
-      `invocation ${INV_ID.slice(0, 8)}`,
-    );
-    expect(screen.getByText("conversation turn")).toBeInTheDocument();
-  });
-
-  it("shows the tool calls of a turn in the shape that the app sends", async () => {
-    const audit = makeAudit({
-      invocation_id: TURN_ID,
-      tool: "ha.call_service",
-      decision: "denied",
-      reason_code: "out_of_scope",
-      reason: "light.hall is outside the control scope",
-    });
-    const trace = makeTrace({
-      invocation: {
-        ...makeTrace().invocation,
-        id: TURN_ID,
-        source: "wake:chat",
-        path: "conversation",
-        result: "done",
-      },
-      audit: [audit],
-      turns: [
-        {
-          id: TURN_ID,
-          agent_version: 2,
-          source: "wake:chat",
-          dry_run: false,
-          started_at: "2026-11-29T10:00:00+00:00",
-          finished_at: "2026-11-29T10:00:05+00:00",
-          status: "ok",
-          stop_reason: null,
-          error: null,
-          input: { chat: [{ invocation_id: INV_ID, text: "hall light" }] },
-          prompt: "",
-          result: "done",
-          messages: null,
-          usage: {
-            requests: 2,
-            tool_calls: 1,
-            input_tokens: 900,
-            cache_read_tokens: 300,
-            cache_write_tokens: 0,
-            output_tokens: 40,
-          },
-          tool_calls: [
-            {
-              seq: 1,
-              created_at: "2026-11-29T10:00:02+00:00",
-              tool: "ha__call_service",
-              tool_call_id: "call-1",
-              arguments: { domain: "light", service: "turn_on" },
-              ok: false,
-              error_code: "out_of_scope",
-              result: '{"ok": false, "error": {"code": "out_of_scope"}}',
-              result_chars: 48,
-              cut: false,
-              scope_decision: "denied",
-              audit,
-            },
-          ],
-          compactions: [],
-          history: {
-            run_id: TURN_ID,
-            path: `.hagent/history/${TURN_ID}`,
-            commit: "0123456789abcdef0123456789abcdef01234567",
-          },
-        },
-      ],
-    });
-    fakeApi((call) =>
-      call.path === `/api/inspect/invocations/${TURN_ID}`
-        ? { status: 200, body: trace }
-        : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}/invocations/${TURN_ID}`);
-    const calls = await screen.findByRole("table", { name: "Tool calls" });
-    expect(screen.getByLabelText("Full tool calls")).toHaveTextContent(
-      `.hagent/history/${TURN_ID} at brain commit 0123456789ab`,
-    );
-    const [row] = within(calls).getAllByRole("row").slice(1);
-    expect(row).toHaveTextContent("ha__call_service");
-    expect(row).toHaveTextContent("denied");
-    expect(screen.getByLabelText("Result")).toHaveTextContent("done");
-  });
-
-  it("shows a pruned turn as a state, not an error (TASK-66.16)", async () => {
-    fakeApi((call) =>
-      call.path === `/api/inspect/invocations/${INV_ID}`
-        ? {
-            status: 410,
-            body: {
-              error: {
-                code: "invocation_pruned",
-                message: "the retention rule deleted this conversation turn",
-              },
-            },
-          }
-        : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
-    expect(
-      await screen.findByText(/past its retention time/),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("says when the tool call index of a turn is pruned (TASK-66.16)", async () => {
-    const trace = makeTrace();
-    const turns = trace.turns.map((t) => ({
-      ...t,
-      tool_calls: [],
-      calls_pruned: true,
-    }));
-    fakeApi((call) =>
-      call.path === `/api/inspect/invocations/${INV_ID}`
-        ? { status: 200, body: { ...trace, turns } }
-        : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
-    expect(
-      await screen.findByText(/tool calls of this turn is past its retention/),
-    ).toBeInTheDocument();
   });
 });

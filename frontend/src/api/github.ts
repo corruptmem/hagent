@@ -3,7 +3,7 @@ import { routerBasePath } from "../base";
 import { request } from "./client";
 
 // The GitHub connection of the installation (TASK-66.11.1, docs/api.md
-// "GitHub connection"). The app pushes the repository of each code agent
+// "GitHub connection"). The app pushes each machine repository
 // with a remote to GitHub with a private GitHub App. No route returns the
 // App ID, the private key, the installation ID or a token.
 

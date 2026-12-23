@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { MemoryReport } from "../../api/types";
-import { AGENT_ID, DIAGNOSTICS, fakeApi } from "../../test/fakeApi";
+import { DIAGNOSTICS, fakeApi } from "../../test/fakeApi";
 import { Diagnostics } from "./Diagnostics";
 
 // The Troubleshooting card of the settings (TASK-180, TASK-231.1).
@@ -24,8 +24,7 @@ const MEMORY: MemoryReport = {
   processes: [],
   totals: {
     all: sum(5, 600 * MIB),
-    roles: { app: sum(1, 400 * MIB), code_worker: sum(4, 200 * MIB) },
-    agents: [{ agent_id: AGENT_ID, ...sum(4, 200 * MIB) }],
+    roles: { app: sum(1, 400 * MIB), child: sum(4, 200 * MIB) },
   },
   cgroup: {
     available: true,
@@ -127,8 +126,10 @@ describe("Diagnostics", () => {
     const table = await within(box).findByRole("table", {
       name: "Process memory",
     });
-    expect(table.textContent).toContain("Code workers");
-    expect(table.textContent).toContain("Agent");
+    const names = within(table)
+      .getAllByRole("rowheader")
+      .map((cell) => cell.textContent);
+    expect(names).toEqual(["App", "Other app children", "All"]);
     expect(
       within(box).getByLabelText("Container memory").textContent,
     ).toContain("anonymous 734.0 MB");

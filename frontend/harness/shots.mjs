@@ -24,8 +24,6 @@ const hexId = (tag, n) =>
     "0".repeat(20) +
     n.toString(16).padStart(8, "0")
   ).slice(0, 32);
-const HEATING = hexId(0xa001, 1);
-const ASSIST = hexId(0xa001, 4);
 const MACHINE = hexId(0xa001, 7);
 const HOUSE = hexId(0xb001, 1);
 const COPY = hexId(0xb001, 3);
@@ -49,7 +47,6 @@ const SCREENS = [
   ],
   ["agents-empty", "agents?empty=1"],
   ["agent-new", "agents/new"],
-  ["agent-new-code", "agents/new/code"],
   ["agent-new-machine", "agents/new/machine"],
   [
     "agent-new-machine-template",
@@ -129,27 +126,12 @@ const SCREENS = [
   ["settings-notifications", "settings/general/notifications"],
   ["settings-system", "settings/general/system"],
   ["health", "health"],
-  ...Object.entries({
-    code: [
-      "budget",
-      "models",
-      "skills",
-      "knowledge",
-      "prompts",
-      "workspaces",
-      "sandbox",
-      "retention",
-    ],
-    machine: ["budget", "models", "network"],
-  }).flatMap(([kind, pages]) =>
-    pages.map((page) => [
-      `settings-${kind}-${page}`,
-      `settings/${kind}/${page}`,
-    ]),
+  ...["budget", "models", "skills", "knowledge", "retention", "network"].map(
+    (page) => [`settings-machine-${page}`, `settings/machine/${page}`],
   ),
   [
-    "settings-code-knowledge-estimate",
-    "settings/code/knowledge",
+    "settings-machine-knowledge-estimate",
+    "settings/machine/knowledge",
     async (page) => {
       await page
         .getByLabel("Embedding model")
@@ -161,8 +143,8 @@ const SCREENS = [
   ],
   // The fake API refuses each confirmation, as after a higher cost (TASK-235).
   [
-    "settings-code-knowledge-estimate-changed",
-    "settings/code/knowledge",
+    "settings-machine-knowledge-estimate-changed",
+    "settings/machine/knowledge",
     async (page) => {
       await page
         .getByLabel("Embedding model")
@@ -173,84 +155,33 @@ const SCREENS = [
       await page.getByText("The estimate changed").waitFor();
     },
   ],
-  [
-    "settings-code-job-edit",
-    "settings/code/models",
-    (page) =>
-      page.getByRole("button", { name: "Change the Advisor model" }).click(),
-  ],
   ...[
     ["found", "pdf"],
     ["limit", "limit"],
   ].map(([name, text]) => [
-    `settings-code-skills-${name}`,
-    "settings/code/skills",
+    `settings-machine-skills-${name}`,
+    "settings/machine/skills",
     (page) => findSkills(page, text),
   ]),
   [
-    "settings-code-skills-install",
-    "settings/code/skills",
+    "settings-machine-skills-install",
+    "settings/machine/skills",
     async (page) => {
       await findSkills(page, "pdf");
       await page.getByRole("button", { name: "Install pdf-forms" }).click();
       await page.getByRole("dialog").getByText("# PDF forms").waitFor();
     },
   ],
-  ["code-chat", `agents/${HEATING}/chat`],
-  ["code-folder", `agents/${HEATING}/code?path=src%2Fheating`],
+  // The end of the list: the events that the app did not deliver (TASK-233).
   [
-    "code-files",
-    `agents/${HEATING}/code?path=src%2Fheating&file=src%2Fheating%2Frooms.py`,
-  ],
-  ["code-commits", `agents/${HEATING}/code?view=commits`],
-  [
-    "code-commit",
-    async (page) =>
-      `agents/${HEATING}/code?view=commits&commit=${await firstCommit(page)}`,
-  ],
-  ["code-changes", `agents/${HEATING}/code?view=changes`],
-  ["code-brain-push-failed", `agents/${HEATING}/code?fault=brain-push`],
-  ["code-report", `agents/${HEATING}/report`],
-  [
-    "code-trace",
-    async (page) =>
-      `agents/${HEATING}/invocations/${await firstInvocation(page, HEATING, "conversation")}`,
-  ],
-  [
-    "code-trace-panel",
-    async (page) =>
-      `agents/${HEATING}/report?trace=${await firstInvocation(page, HEATING, "conversation")}`,
-  ],
-  ["code-goal", `agents/${HEATING}/chat?view=goal`],
-  ["code-outputs", `agents/${HEATING}/chat?view=outputs`],
-  [
-    "code-output-history",
-    `agents/${HEATING}/chat?view=outputs&output=flow_target`,
-  ],
-  ["code-triggers", `agents/${HEATING}/chat?view=triggers`],
-  ["code-definition", `agents/${HEATING}/chat?view=definition`],
-  // TASK-242: the switch of the trajectory judge.
-  [
-    "code-definition-judge",
-    `agents/${HEATING}/chat?view=definition`,
+    "machine-triggers-denied",
+    `agents/${MACHINE}/chat?view=triggers`,
     (page) =>
       page
-        .locator('[data-path="trajectory_judge.enabled"]')
+        .locator(".machine-subscription-denied")
+        .last()
         .scrollIntoViewIfNeeded(),
   ],
-  ["code-permissions", `agents/${HEATING}/chat?view=permissions`],
-  ["code-knowledge", `agents/${HEATING}/chat?view=knowledge`],
-  ["code-skills", `agents/${HEATING}/chat?view=skills`],
-  // The end of the list: the events that the app did not deliver (TASK-233).
-  ...[
-    ["code", HEATING],
-    ["machine", MACHINE],
-  ].map(([name, id]) => [
-    `${name}-triggers-denied`,
-    `agents/${id}/chat?view=triggers`,
-    (page) => page.locator(".trigger-denied").last().scrollIntoViewIfNeeded(),
-  ]),
-  ["assist-chat", `agents/${ASSIST}/chat`],
   // The chat scrolls in its own box, so each part has a screenshot.
   ["machine-chat", `agents/${MACHINE}/chat`],
   ["machine-chat-top", `agents/${MACHINE}/chat`, scrollChat(0)],
@@ -428,21 +359,6 @@ function scrollChat(part) {
       const box = document.querySelector(".chat-scroll");
       box.scrollTop = (box.scrollHeight - box.clientHeight) * p;
     }, part);
-}
-
-async function api(page, path) {
-  return page.evaluate(async (p) => (await fetch(p)).json(), path);
-}
-async function firstInvocation(page, agent, path) {
-  const data = await api(
-    page,
-    `api/inspect/invocations?agent_id=${agent}&path=${path}&limit=1`,
-  );
-  return data.invocations[0].id;
-}
-async function firstCommit(page) {
-  const data = await api(page, `api/agents/${HEATING}/code/commits`);
-  return data.commits[0].id;
 }
 
 /**

@@ -246,25 +246,6 @@ async function openStore() {
 }
 
 describe("knowledge list", () => {
-  it("shows each store with the agents that attach it", async () => {
-    knowledgeApi();
-    renderApp("/knowledge");
-    const link = await screen.findByRole("link", { name: "heating" });
-    expect(link).toHaveAttribute("href", `/knowledge/${SHARED_ID}`);
-    const rows = screen.getAllByRole("row");
-    const shared = must(rows.find((r) => r.textContent.includes("heating")));
-    expect(
-      within(shared).getByRole("link", { name: "Test agent" }),
-    ).toHaveAttribute("href", `/agents/${AGENT_ID}`);
-    expect(shared).toHaveTextContent("read_write");
-    expect(shared).toHaveTextContent("Code");
-    const priv = must(
-      rows.find((r) => r.textContent.includes("test_agent_private")),
-    );
-    expect(priv).toHaveTextContent("private");
-    expect(priv).toHaveTextContent("main file");
-  });
-
   it("shows each store as a card at phone width", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query === PHONE_QUERY,
@@ -305,40 +286,6 @@ describe("knowledge list", () => {
       expect(count()).toBe(before + 2);
     });
   });
-
-  it("creates a store and opens it", async () => {
-    const api = knowledgeApi((call) =>
-      call.method === "POST" && call.path === "/api/knowledge/stores"
-        ? ok(makeStore(), 201)
-        : undefined,
-    );
-    const { router } = renderApp("/knowledge");
-    await userEvent.click(
-      await screen.findByRole("button", { name: "New store" }),
-    );
-    await userEvent.type(screen.getByLabelText("Name"), "heating");
-    await userEvent.type(screen.getByLabelText("Description"), "Facts");
-    const type = screen.getByLabelText<HTMLSelectElement>("Agent type");
-    // A machine agent has no stores, and the pipeline harness is gone
-    // (TASK-255.3).
-    expect(Array.from(type.options).map((o) => o.value)).toEqual(["code"]);
-    await userEvent.selectOptions(type, "code");
-    await userEvent.type(screen.getByLabelText("Size limit (bytes)"), "2000");
-    await userEvent.click(screen.getByRole("button", { name: "Create store" }));
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/knowledge/${SHARED_ID}`);
-    });
-    expect(api.calls).toContainEqual({
-      method: "POST",
-      path: "/api/knowledge/stores",
-      body: {
-        name: "heating",
-        agent_kind: "code",
-        description: "Facts",
-        size_limit: 2000,
-      },
-    });
-  });
 });
 
 describe("store view", () => {
@@ -368,123 +315,10 @@ describe("store view", () => {
     });
   });
 
-  it("moves a free store to another agent type after the cost is confirmed", async () => {
-    const api = knowledgeApi((call) => {
-      if (call.path !== BASE) return undefined;
-      // A store of the removed pipeline harness (TASK-255.3) moves to the
-      // code agents.
-      if (call.method === "GET")
-        return ok(makeStore({ attached: [], agent_kind: "pipeline" }));
-      const body = call.body as { confirm_estimate?: unknown };
-      return body.confirm_estimate === undefined
-        ? {
-            status: 409,
-            body: {
-              error: {
-                code: "reindex_confirm_required",
-                message: "confirm the cost",
-                details: {
-                  embedding: { provider: "openai", model: "m" },
-                  texts: 12,
-                  tokens: 900,
-                  cost_usd: 0.5,
-                  payers: [
-                    { agent_id: null, texts: 12, tokens: 900, cost_usd: 0.5 },
-                  ],
-                  budget_usd: 5,
-                  budget_left_usd: 5,
-                },
-              },
-            },
-          }
-        : ok(makeStore({ attached: [], agent_kind: "code" }));
-    });
-    const patches = () =>
-      api.calls.filter((c) => c.method === "PATCH").map((c) => c.body);
-    await openStore();
-    const form = screen.getByRole("form", { name: "Store settings" });
-    await userEvent.selectOptions(
-      within(form).getByLabelText("Agent type"),
-      "code",
-    );
-    await userEvent.type(within(form).getByLabelText("Name"), "2");
-    await userEvent.click(
-      within(form).getByRole("button", { name: "Save store" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "New vectors" });
-    expect(dialog).toHaveTextContent("$0.50");
-    expect(within(dialog).queryByRole("note")).toBeNull();
-    // Nothing is saved before the confirmation, not even the name.
-    expect(patches()).toEqual([{ name: "heating2", agent_kind: "code" }]);
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Make the vectors" }),
-    );
-    await waitFor(() => {
-      expect(patches().slice(1)).toEqual([
-        {
-          name: "heating2",
-          agent_kind: "code",
-          confirm_estimate: { texts: 12, cost_usd: 0.5 },
-        },
-      ]);
-    });
-  });
-
-  it("shows a name conflict of a move and saves nothing else", async () => {
-    const api = knowledgeApi((call) => {
-      if (call.path !== BASE) return undefined;
-      if (call.method === "GET") return ok(makeStore({ attached: [] }));
-      return {
-        status: 409,
-        body: {
-          error: {
-            code: "name_conflict",
-            message: "a store with this name exists",
-          },
-        },
-      };
-    });
-    await openStore();
-    const form = screen.getByRole("form", { name: "Store settings" });
-    await userEvent.selectOptions(
-      within(form).getByLabelText("Agent type"),
-      "code",
-    );
-    await userEvent.type(within(form).getByLabelText("Name"), "2");
-    await userEvent.click(
-      within(form).getByRole("button", { name: "Save store" }),
-    );
-    expect(
-      await within(form).findByText(/a store with this name exists/),
-    ).toHaveAttribute("role", "alert");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(api.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
-    // The choices of the operator stay in the form.
-    expect(within(form).getByLabelText("Agent type")).toHaveValue("code");
-    expect(within(form).getByLabelText("Name")).toHaveValue("heating2");
-  });
-
   it("keeps the type of a store that agents attach", async () => {
     knowledgeApi();
     await openStore();
     expect(screen.getByLabelText("Agent type")).toBeDisabled();
-  });
-
-  it("links a copied store to its original", async () => {
-    knowledgeApi((call) =>
-      call.method === "GET" && call.path === BASE
-        ? ok(makeStore({ copy_of: STORE_ID, agent_kind: "code" }))
-        : undefined,
-    );
-    await openStore();
-    const note = (
-      await screen.findByText(/An update copied this store/)
-    ).closest("p");
-    const link = await within(must(note)).findByRole("link", {
-      name: "test_agent_private",
-    });
-    expect(link).toHaveAttribute("href", `/knowledge/${STORE_ID}`);
-    expect(note).toHaveTextContent("(Code)");
   });
 
   it("explains why a store in use cannot be deleted", async () => {

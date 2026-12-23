@@ -21,6 +21,7 @@ from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.app import AppContext
 from hagent_app.common.triggers import MAX_TRIGGER_CHANGES
 from hagent_app.config import Config
+from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.providers import (
     BudgetExceededError,
     ProviderHTTPError,
@@ -35,8 +36,9 @@ from hagent_app.router import (
 )
 from hagent_app.router import store as router_store
 from hagent_app.tools import StateView
+from helpers.other_kind import other_kind
 from helpers.tools import Harness, harness
-from helpers.turns_harness import TurnInput, TurnResult, turns_router
+from helpers.turns_harness import TurnInput, TurnResult, TurnsHarness, turns_router
 from helpers.wait import wait_until
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
@@ -88,7 +90,6 @@ class FakeTurns:
 
 async def ok_text(agent: Agent, turn: TurnInput) -> TurnResult:
     return TurnResult(
-        turn_id=f"turn-{turn.invocation_id}",
         status="ok",
         result=turn.data.get("text", "done"),
     )
@@ -97,7 +98,6 @@ async def ok_text(agent: Agent, turn: TurnInput) -> TurnResult:
 def failing(stop_reason: str, status: str = "failed") -> Behaviour:
     async def behaviour(agent: Agent, turn: TurnInput) -> TurnResult:
         return TurnResult(
-            turn_id=f"turn-{turn.invocation_id}",
             status=status,  # type: ignore[arg-type]
             stop_reason=stop_reason,
             error=f"{stop_reason} happened",
@@ -409,40 +409,44 @@ async def test_a_job_that_ends_during_submit_keeps_the_lane(env: Env) -> None:
 
 
 async def test_assist_conversations_have_their_own_queues(env: Env) -> None:
-    agent = await env.agent(kind="machine", assist={"enabled": True})
-    env.turns.gated = True
-    background = await env.router.submit(req(agent, "bg"))
-    await started(env.turns, 1)
+    # A machine agent takes no Assist requests, so a second harness kind
+    # stands for a harness that does.
+    with other_kind() as kind:
+        env.router.harnesses.bind(TurnsHarness(env.turns, DESCRIPTORS.get(kind)))
+        agent = await env.agent(kind=kind, assist={"enabled": True})
+        env.turns.gated = True
+        background = await env.router.submit(req(agent, "bg"))
+        await started(env.turns, 1)
 
-    c1 = await env.router.submit(
-        req(agent, "c1-a", source="assist", conversation_id="c1")
-    )
-    c2 = await env.router.submit(
-        req(agent, "c2-a", source="assist", conversation_id="c2")
-    )
-    c1b = await env.router.submit(
-        req(agent, "c1-b", source="assist", conversation_id="c1")
-    )
-    # The background invocation and both conversations run at once. The
-    # second message of conversation c1 waits for the first one.
-    await started(env.turns, 3)
-    await asyncio.sleep(0)
-    texts = [c.turn.data["text"] for c in env.turns.calls]
-    assert texts == ["bg", "c1-a", "c2-a"]
-    assert env.turns.calls[1].turn.conversation_id == "c1"
+        c1 = await env.router.submit(
+            req(agent, "c1-a", source="assist", conversation_id="c1")
+        )
+        c2 = await env.router.submit(
+            req(agent, "c2-a", source="assist", conversation_id="c2")
+        )
+        c1b = await env.router.submit(
+            req(agent, "c1-b", source="assist", conversation_id="c1")
+        )
+        # The background invocation and both conversations run at once. The
+        # second message of conversation c1 waits for the first one.
+        await started(env.turns, 3)
+        await asyncio.sleep(0)
+        texts = [c.turn.data["text"] for c in env.turns.calls]
+        assert texts == ["bg", "c1-a", "c2-a"]
+        assert env.turns.calls[1].turn.conversation_id == "c1"
 
-    env.turns.calls[1].release.set()
-    assert (await c1.result()).result == "c1-a"
-    await started(env.turns, 4)
-    assert env.turns.calls[3].turn.data["text"] == "c1-b"
-    for call in env.turns.calls:
-        call.release.set()
-    assert (await c1b.result()).result == "c1-b"
-    assert (await c2.result()).result == "c2-a"
-    assert (await background.result()).result == "bg"
-    row = await env.row(c1.invocation_id)
-    assert row["queue_key"] == f"{agent.id}/assist:c1"
-    assert row["source_key"] == "assist:c1"
+        env.turns.calls[1].release.set()
+        assert (await c1.result()).result == "c1-a"
+        await started(env.turns, 4)
+        assert env.turns.calls[3].turn.data["text"] == "c1-b"
+        for call in env.turns.calls:
+            call.release.set()
+        assert (await c1b.result()).result == "c1-b"
+        assert (await c2.result()).result == "c2-a"
+        assert (await background.result()).result == "bg"
+        row = await env.row(c1.invocation_id)
+        assert row["queue_key"] == f"{agent.id}/assist:c1"
+        assert row["source_key"] == "assist:c1"
 
 
 # ----------------------------------------- AC3: changes between invocations
@@ -498,7 +502,6 @@ async def test_fallback_modes_for_each_cause(
         row = await env.row(result.invocation_id)
         assert row["path"] == "fallback"
         assert row["fallback_reason"] == reason
-        assert row["turn_id"] == f"turn-{result.invocation_id}"
 
 
 async def test_last_result_without_an_earlier_result_is_an_error(env: Env) -> None:
@@ -603,7 +606,6 @@ async def test_every_invocation_records_path_result_and_versions(env: Env) -> No
     assert row["agent_version"] == 1
     assert row["rule_id"] is None
     assert row["cost_pusd"] == 0
-    assert row["turn_id"] == f"turn-{result.invocation_id}"
     assert row["request"]["caller"] == {"automation": "x"}
     assert row["started_at"] is not None
     assert row["finished_at"] is not None

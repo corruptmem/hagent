@@ -39,7 +39,7 @@ export interface ChatViewProps {
   onCommand: (command: SlashCommand) => void;
 }
 
-/** The props of a screen of a harness below its Code tab. */
+/** The props of a part of a harness that belongs to one agent. */
 export interface HarnessScreenProps {
   agentId: string;
 }
@@ -48,40 +48,30 @@ type ScreenLoader = () => Promise<{
   default: ComponentType<HarnessScreenProps>;
 }>;
 
-/** The panel of each tab of the top bar (`tabPanels`). */
+/** The chat panels that the URLs `/versions` and `/report` open. */
 export interface TabPanels {
-  code: string;
+  versions: string;
   report: string;
 }
 
 /** The UI parts that a harness gives. */
 export interface HarnessUi {
-  /**
-   * The imports of the screens of the harness below its Code tab, by the
-   * tab ID of its descriptor (TASK-210.7). The Code tab shows the first
-   * one when the harness has no repository.
-   */
-  screens?: Record<string, ScreenLoader>;
   /** The description line of the creation screen (TASK-231.3): one
    * sentence from `help.ts`. */
   newAgentIntro?: string;
   /** The import of the creation screen of the harness (its own chunk). */
   newAgent?: () => Promise<{ default: ComponentType<NewAgentProps> }>;
   /**
-   * The import of the chat view of the harness (TASK-210.16). The chat
-   * screen shows it in place of the timeline.
+   * The import of the chat view of the harness (TASK-210.16).
    */
   chatView?: () => Promise<{ default: ComponentType<ChatViewProps> }>;
   /** The import of a part of the top bar, left of the status pill, on the
    * screens of an agent (TASK-210.22). */
   topBar?: ScreenLoader;
-  /** The import of a card of the Report tab (TASK-210.9). */
+  /** The import of a card of the report panel (TASK-210.9). */
   report?: ScreenLoader;
-  /**
-   * The chat panels that take the place of the Code and Report tabs
-   * (TASK-231.10), by the `?view=` name. A harness with this field shows
-   * no tab strip. The routes of the tabs open the chat with the panel.
-   */
+  /** The chat panels (`?view=`) that show the versions and the report
+   * (TASK-231.10). */
   tabPanels?: TabPanels;
   /** The import of the card of the harness on the System health page
    * (TASK-210.32). It shows nothing while the harness does not run. */
@@ -95,7 +85,6 @@ interface Entry {
   topBar: LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined;
   report: LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined;
   health: LazyExoticComponent<ComponentType> | undefined;
-  screens: Map<string, LazyExoticComponent<ComponentType<HarnessScreenProps>>>;
 }
 
 const entries = new Map<AgentKind, Entry>();
@@ -115,12 +104,6 @@ export function registerHarnessUi(kind: AgentKind, ui: HarnessUi): void {
     topBar: bar ? lazy(reloadOnChunkError(bar)) : undefined,
     report: report ? lazy(reloadOnChunkError(report)) : undefined,
     health: health ? lazy(reloadOnChunkError(health)) : undefined,
-    screens: new Map(
-      Object.entries(ui.screens ?? {}).map(([tab, loader]) => [
-        tab,
-        lazy(reloadOnChunkError(loader)),
-      ]),
-    ),
   });
 }
 
@@ -155,14 +138,15 @@ export function topBarPart(
   return kind === undefined ? undefined : entries.get(kind)?.topBar;
 }
 
-/** The chat panels that replace the tabs of `kind`, or undefined. */
+/** The chat panels of the versions and the report of `kind`, or
+ * undefined. */
 export function tabPanelsOf(
   kind: AgentKind | undefined,
 ): TabPanels | undefined {
   return kind === undefined ? undefined : entries.get(kind)?.ui.tabPanels;
 }
 
-/** The card of the harness of `kind` in the Report tab, or undefined. */
+/** The card of the harness of `kind` in the report panel, or undefined. */
 export function reportPart(
   kind: AgentKind | undefined,
 ): LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined {
@@ -177,14 +161,6 @@ export function healthCards(): [
   return [...entries].flatMap(([kind, { health }]) =>
     health ? [[kind, health] as [AgentKind, typeof health]] : [],
   );
-}
-
-/** The screen of the tab `tab` of the harness of `kind`, or undefined. */
-export function harnessScreen(
-  kind: AgentKind | undefined,
-  tab: string,
-): LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined {
-  return kind === undefined ? undefined : entries.get(kind)?.screens.get(tab);
 }
 
 /** Load the chunk of each registered harness screen. A failed load is

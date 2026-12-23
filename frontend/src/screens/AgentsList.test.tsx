@@ -16,8 +16,8 @@ function budgets(agent: {
   return {
     day: "2026-12-06",
     resets_at: "2026-12-07T00:00:00+00:00",
-    harnesses: { code: { spent_usd: 30, reserved_usd: 0, budget_usd: 120 } },
-    agents: [{ agent_id: AGENT_ID, kind: "code", ...agent }],
+    harnesses: { machine: { spent_usd: 30, reserved_usd: 0, budget_usd: 120 } },
+    agents: [{ agent_id: AGENT_ID, kind: "machine", ...agent }],
   };
 }
 
@@ -149,32 +149,6 @@ describe("agents list", () => {
     });
   });
 
-  it("shows the later of the definition change and the code commit in Changed", async () => {
-    const commitAt = "2026-11-20T09:30:00+00:00";
-    fakeApi((call) =>
-      call.method === "GET" && call.path === "/api/agents"
-        ? {
-            status: 200,
-            body: {
-              agents: [
-                {
-                  ...makeAgent(),
-                  definition: undefined,
-                  changed_at: commitAt,
-                  code_commit: { sha: "a".repeat(40), at: commitAt },
-                },
-              ],
-            },
-          }
-        : undefined,
-    );
-    const { container } = renderApp("/agents");
-    await screen.findByRole("link", { name: "Test agent" });
-    expect(container.querySelector(`time[datetime="${commitAt}"]`)).not.toBe(
-      null,
-    );
-  });
-
   it("asks what to do with the private store before it deletes", async () => {
     const api = fakeApi((call) =>
       call.method === "DELETE"
@@ -301,7 +275,7 @@ describe("agents list header and empty state (TASK-231.2)", () => {
     // The action opens the screen of the default harness.
     const action = screen.getByRole("link", { name: AGENTS_TEXT.emptyAction });
     await waitFor(() => {
-      expect(action).toHaveAttribute("href", "/agents/new/code");
+      expect(action).toHaveAttribute("href", "/agents/new/machine");
     });
     expect(screen.queryByRole("table", { name: "Agents" })).toBeNull();
   });

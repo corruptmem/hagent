@@ -2,49 +2,62 @@ import { vi } from "vitest";
 import type {
   Agent,
   AgentDefinition,
-  CacheLifetimeTable,
   HarnessDescriptor,
   HarnessList,
-  LibrarySkill,
+  Skill,
   ModelCatalogue,
-  Prompts,
   VersionSummary,
 } from "../api/types";
 import type { MachineNew } from "../api/machineNew";
 import defaults from "./fixtures/defaults.json";
 import harnesses from "./fixtures/harnesses.json";
 
-// The defaults of the default harness (the machine). No harness takes every
-// field since TASK-255.3 removed the pipeline, so the fixture has no
-// `scheduling` or `tool_results`, as the API sends it.
+// The defaults of the default harness (the machine).
 export const DEFAULTS = defaults.definition as unknown as AgentDefinition;
 /** The body of GET api/harnesses without the schemas (TASK-208.3). A
- * Python test keeps it equal to the app. */
-export const HARNESSES = harnesses as HarnessList;
+ * Python test keeps it equal to the app. The fixture has the result of the
+ * check on the test host, so the fake API says that machines can run. */
+export const HARNESSES: HarnessList = {
+  ...(harnesses as HarnessList),
+  harnesses: (harnesses as HarnessList).harnesses.map((h) => ({
+    ...h,
+    available: true,
+    unavailable_reason: null,
+  })),
+};
 /** The descriptor of a harness of the fixture. */
 export function harnessOf(kind: string): HarnessDescriptor {
   const found = HARNESSES.harnesses.find((h) => h.kind === kind);
   if (!found) throw new Error(`no harness ${kind}`);
   return found;
 }
-export const PROMPTS = defaults.prompts as Prompts;
-
-/** The skill library of GET api/agents/library-skills (TASK-115). */
-export const LIBRARY_SKILLS: LibrarySkill[] = [
-  {
+/** An installed skill that the operator wrote. */
+export function makeSkill(change: Partial<Skill> = {}): Skill {
+  return {
+    id: "5".repeat(32),
     name: "agent-notes",
+    owner_agent_id: null,
+    shared: true,
+    source: { kind: "operator", url: null, ref: null, path: null, pin: null },
+    promoted_from: null,
+    version: 1,
     description: "Keep AGENTS.md short.",
-    license: null,
-    id: null,
-    source: null,
-  },
-  {
+    size: 100,
+    sha256: "ab".repeat(32),
+    created_at: "2026-11-14T10:00:00+00:00",
+    updated_at: "2026-11-14T10:00:00+00:00",
+    ...change,
+  };
+}
+
+/** The installed skills of GET api/skills. */
+export const INSTALLED_SKILLS: Skill[] = [
+  makeSkill(),
+  makeSkill({
+    id: "6".repeat(32),
     name: "systematic-debugging",
     description: "Find the root cause first.",
-    license: "MIT. LICENSE.txt has the full terms.",
-    id: null,
-    source: null,
-  },
+  }),
 ];
 /** GET api/machine/new (TASK-210.30): one installed default skill. */
 export const MACHINE_NEW: MachineNew = {
@@ -91,17 +104,13 @@ export function makeAgent(change: Partial<Agent> = {}): Agent {
     created_at: "2026-11-14T10:00:00+00:00",
     updated_at: "2026-11-14T11:00:00+00:00",
     private_store: { id: STORE_ID, name: "test_agent_private" },
-    // A code agent: the pipeline agent of the older tests went with
-    // TASK-255.3.
     definition: {
       ...DEFAULTS,
-      kind: "code",
       name: "Test agent",
       knowledge: [
         { store_id: STORE_ID, access: "read_write", inject_main: true },
       ],
     },
-    prompts: PROMPTS,
     ...change,
   };
 }
@@ -122,55 +131,6 @@ export const VERSIONS: VersionSummary[] = [
     created_at: "2026-11-14T10:00:00+00:00",
   },
 ];
-
-/** A small lifetime table: one model of each request form. */
-export const CACHE_LIFETIMES: CacheLifetimeTable = {
-  lifetimes: [
-    { id: "in_memory", label: "In memory (5 to 10 minutes)" },
-    { id: "5m", label: "5 minutes" },
-    { id: "30m", label: "30 minutes" },
-    { id: "1h", label: "1 hour" },
-    { id: "12h", label: "12 hours" },
-    { id: "24h", label: "24 hours" },
-  ],
-  models: {
-    "openai:gpt-6-luna": {
-      form: "openai_ttl",
-      default: "30m",
-      default_needs_markers: false,
-      lifetimes: [
-        {
-          id: "30m",
-          write_multiplier: 1.25,
-          effect: "30 minutes: cache writes cost 1.25x input",
-        },
-        {
-          id: "12h",
-          write_multiplier: 2.5,
-          effect: "12 hours: cache writes cost 2.5x input",
-        },
-      ],
-    },
-    "openai:gpt-5-mini": {
-      form: "openai_retention",
-      default: null,
-      default_needs_markers: false,
-      lifetimes: [
-        {
-          id: "in_memory",
-          write_multiplier: 1,
-          effect: "In memory (5 to 10 minutes): no cache-write charge",
-        },
-        {
-          id: "24h",
-          write_multiplier: 1,
-          effect: "24 hours: no cache-write charge",
-        },
-      ],
-    },
-  },
-  default_cache_lifetime: null,
-};
 
 /** GET api/models/catalogue: two models. */
 export const MODEL_CATALOGUE: ModelCatalogue = {
@@ -290,11 +250,9 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
       case "GET /api/agents/defaults":
         return { status: 200, body: defaults };
       case "GET /api/harnesses":
-        return { status: 200, body: harnesses };
-      case "GET /api/agents/cache-lifetimes":
-        return { status: 200, body: CACHE_LIFETIMES };
-      case "GET /api/agents/library-skills":
-        return { status: 200, body: { skills: LIBRARY_SKILLS } };
+        return { status: 200, body: HARNESSES };
+      case "GET /api/skills?owner=shared":
+        return { status: 200, body: { skills: INSTALLED_SKILLS } };
       // No GitHub connection (TASK-66.11.1).
       case "GET /api/github":
         return { status: 200, body: GITHUB_OFF };

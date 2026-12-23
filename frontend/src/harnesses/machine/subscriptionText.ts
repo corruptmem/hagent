@@ -7,10 +7,7 @@ import type {
   WebhookSource,
 } from "../../api/machinePermissions";
 import { formatDate } from "../../components/dateTime";
-import {
-  scheduleText,
-  type TriggerBlock as ChatTrigger,
-} from "../../screens/chat/trigger";
+import { scheduleText } from "../../screens/chat/trigger";
 
 const NUMBER = /^\d{1,2}$/;
 const pad = (n: string) => n.padStart(2, "0");
@@ -36,7 +33,7 @@ export function describe(item: MachineSubscription): {
 } {
   const t = item.trigger;
   if (t.type === "time") {
-    const when = scheduleText(t as ChatTrigger);
+    const when = scheduleText(t);
     return {
       kind: t.review ? "Review" : "Schedule",
       text: t.cron

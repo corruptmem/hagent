@@ -4,8 +4,6 @@
 // as "[harness] no route" in the browser console.
 
 import {
-  CACHE_LIFETIMES,
-  LIBRARY_SKILLS,
   SKILL_PREVIEW,
   SKILL_SEARCH,
   SKILL_SEARCH_LIMITED,
@@ -31,20 +29,9 @@ import {
   machineWeek,
 } from "./seed/machine";
 import {
-  conversation,
-  conversationTurn,
-  goalView,
-  planView,
-  PINNED_TURN,
-  PIN_QUESTION,
-} from "./seed/chat";
-import {
-  auditList,
   costReport,
   invocationPage,
   invocationSummary,
-  permissionsOf,
-  triggersOf,
   traceOf,
 } from "./seed/inspect";
 import {
@@ -52,7 +39,6 @@ import {
   HA_USERS,
   NOTIFY_SERVICES,
   KNOWLEDGE_STATUS,
-  SANDBOX,
   DIAGNOSTICS,
   MEMORY_REPORT,
   SETTINGS,
@@ -60,21 +46,11 @@ import {
   STORES,
   itemHistory,
   outputHistoryOf,
-  outputsOf,
   skillDetail,
   storeFolder,
   storeItem,
   storeItems,
 } from "./seed/misc";
-import {
-  CODE_CHANGES,
-  CODE_STORAGE,
-  COMMITS,
-  codeFile,
-  codeFolder,
-  codeLog,
-} from "./seed/repo";
-
 interface Reply {
   status: number;
   body: unknown;
@@ -148,40 +124,13 @@ function harnessList() {
   };
 }
 
-// Two open pins of each agent: a question of the agent to the operator.
-function pinOf(agentId: string, n: 1 | 2) {
-  const first = n === 1;
-  return {
-    id: `pin-${String(n)}`,
-    agent_id: agentId,
-    message_id: first ? `turn-${String(PINNED_TURN)}` : "turn-150",
-    title: first
-      ? "Hold or blend the hall sensor?"
-      : "Keep the Saturday boost?",
-    pinned_at: first ? "2026-11-30T11:22:00Z" : "2026-11-30T09:00:00Z",
-    open: true,
-    unpinned_at: null,
-    unpinned_by: null,
-    message: {
-      text: first
-        ? PIN_QUESTION
-        : "Saturday mornings now skip the boost. Keep that?",
-      at: first ? "2026-11-30T11:22:00Z" : "2026-11-30T09:00:00Z",
-      turn_id: first ? PINNED_TURN : 150,
-    },
-    reply_count: 0,
-    replies: [],
-  };
-}
-
 type Route = [RegExp, (m: RegExpMatchArray, q: URLSearchParams) => Reply];
 
 const dec = (s: string | undefined) => decodeURIComponent(s ?? "");
 
 /** `?fault=files` on the first page load: the first read of the files of a
  * machine fails. `?fault=budget`: the machine agents spent their budget.
- * `?fault=brain-push`: the push of the run history of a code agent failed
- * (TASK-228). */
+ */
 const FAULT = new URLSearchParams(location.search).get("fault");
 
 /** `?empty=1` on the first page load (TASK-231.2): the agents list is
@@ -193,8 +142,6 @@ const EMPTY =
 const GET: Route[] = [
   [/^api\/agents$/, () => ok({ agents: EMPTY ? [] : AGENT_SUMMARIES })],
   [/^api\/agents\/defaults$/, () => ok(defaults)],
-  [/^api\/agents\/cache-lifetimes$/, () => ok(CACHE_LIFETIMES)],
-  [/^api\/agents\/library-skills$/, () => ok({ skills: LIBRARY_SKILLS })],
   [
     /^api\/agents\/(\w+)$/,
     (m) =>
@@ -238,10 +185,7 @@ const GET: Route[] = [
     (m) =>
       ok({
         agent_id: m[1],
-        pins:
-          m[1] === MACHINE
-            ? machinePins()
-            : [pinOf(m[1] ?? "", 1), pinOf(m[1] ?? "", 2)],
+        pins: machinePins(),
       }),
   ],
   [/^api\/pins$/, () => ok({ pins: [] })],
@@ -253,7 +197,7 @@ const GET: Route[] = [
           status: 504,
           body: { error: { code: "timeout", message: "no answer in time" } },
         };
-      const body = m[1] === MACHINE ? machineAnswer(m[2] ?? "", q) : undefined;
+      const body = machineAnswer(m[2] ?? "", q);
       return body === undefined ? notFound("The route") : ok(body);
     },
   ],
@@ -265,17 +209,6 @@ const GET: Route[] = [
     },
   ],
   [/^api\/models\/catalogue$/, (_m, q) => ok(catalogueOf(q.get("provider")))],
-  [
-    /^api\/agents\/(\w+)\/conversation$/,
-    (m, q) =>
-      ok(
-        conversation(
-          m[1] ?? "",
-          q.has("before") ? Number(q.get("before")) : null,
-          q.get("parts") === "brief",
-        ),
-      ),
-  ],
   // The use of an agent today (TASK-162).
   [
     /^api\/agents\/(\w+)\/usage\/today$/,
@@ -284,12 +217,9 @@ const GET: Route[] = [
         agent_id: m[1],
         day: new Date().toISOString().slice(0, 10),
         resets_at: new Date(Date.now() + 6 * 3600_000).toISOString(),
-        agent:
-          m[1] === MACHINE
-            ? { spent_usd: 0.0049, reserved_usd: 0, budget_usd: 0.25 }
-            : { spent_usd: 26.5, reserved_usd: 0.2, budget_usd: 50 },
+        agent: { spent_usd: 0.0049, reserved_usd: 0, budget_usd: 0.25 },
         harness: {
-          kind: m[1] === MACHINE ? "machine" : "code",
+          kind: "machine",
           spent_usd: FAULT === "budget" ? 120 : 53.21,
           reserved_usd: 0,
           budget_usd: 120,
@@ -323,8 +253,7 @@ const GET: Route[] = [
         day: new Date().toISOString().slice(0, 10),
         resets_at: new Date(Date.now() + 6 * 3600_000).toISOString(),
         harnesses: {
-          pipeline: { spent_usd: 12.1, reserved_usd: 0, budget_usd: 40 },
-          code: { spent_usd: 36.43, reserved_usd: 7.1, budget_usd: 120 },
+          machine: { spent_usd: 36.43, reserved_usd: 7.1, budget_usd: 120 },
         },
         agents: AGENT_SUMMARIES.slice(0, rows.length).map((a, i) => ({
           agent_id: a.id,
@@ -334,72 +263,11 @@ const GET: Route[] = [
       });
     },
   ],
-  [/^api\/agents\/(\w+)\/conversation\/goal$/, (m) => ok(goalView(m[1] ?? ""))],
-  [/^api\/agents\/(\w+)\/conversation\/plan$/, (m) => ok(planView(m[1] ?? ""))],
-  [
-    /^api\/agents\/(\w+)\/conversation\/turns\/(\d+)$/,
-    (m) => {
-      const t = conversationTurn(m[1] ?? "", Number(m[2]));
-      return t ? ok(t) : notFound("The turn");
-    },
-  ],
-  [
-    /^api\/agents\/(\w+)\/conversation\/turns\/(\d+)\/parts\/(\d+)$/,
-    (m) => {
-      const t = conversationTurn(m[1] ?? "", Number(m[2]));
-      const part = t?.parts.find((p) => p.index === Number(m[3]));
-      return part ? ok({ turn_id: t?.id, part }) : notFound("The part");
-    },
-  ],
-  [
-    /^api\/agents\/(\w+)\/code\/folder$/,
-    (_m, q) => ok(codeFolder(q.get("path") ?? "")),
-  ],
-  [
-    /^api\/agents\/(\w+)\/code\/file$/,
-    (_m, q) => {
-      const f = codeFile(q.get("path") ?? "");
-      return f ? ok(f) : notFound("The file");
-    },
-  ],
-  [
-    /^api\/agents\/(\w+)\/code\/commits$/,
-    (_m, q) => ok(codeLog(Number(q.get("skip") ?? "0"))),
-  ],
-  [
-    /^api\/agents\/(\w+)\/code\/commits\/(\w+)$/,
-    (m) => {
-      const c = COMMITS.find((x) => x.id.startsWith(m[2] ?? "-"));
-      return c ? ok(c) : notFound("The commit");
-    },
-  ],
-  [/^api\/agents\/(\w+)\/code\/changes$/, () => ok(CODE_CHANGES)],
-  [
-    /^api\/agents\/(\w+)\/code\/storage$/,
-    () =>
-      ok(
-        FAULT === "brain-push"
-          ? {
-              ...CODE_STORAGE,
-              push: {
-                brain_error:
-                  "git push took longer than 1800 seconds\nhint: see the log",
-              },
-            }
-          : CODE_STORAGE,
-      ),
-  ],
-  [
-    /^api\/agents\/(\w+)\/outputs$/,
-    (m) =>
-      ok(
-        m[1] === MACHINE ? machineOutputs() : { items: outputsOf(m[1] ?? "") },
-      ),
-  ],
+  [/^api\/agents\/(\w+)\/outputs$/, () => ok(machineOutputs())],
   [
     /^api\/agents\/(\w+)\/outputs\/(\w+)\/history$/,
     (m, q) => {
-      const all = outputHistoryOf(m[1] ?? "", m[2] ?? "");
+      const all = outputHistoryOf(m[2] ?? "");
       const before = Number(q.get("before") ?? Infinity);
       const limit = Number(q.get("limit") ?? 100);
       const page = all.filter((w) => w.id < before).slice(0, limit);
@@ -483,7 +351,6 @@ const GET: Route[] = [
   [/^api\/machine\/new$/, () => ok(MACHINE_NEW)],
   [/^api\/settings$/, () => ok(SETTINGS)],
   [/^api\/harnesses$/, () => ok(harnessList())],
-  [/^api\/sandbox$/, () => ok(SANDBOX)],
   [/^api\/machine\/pool$/, () => ok(machinePool(FAULT === "pool"))],
   [/^api\/diagnostics$/, () => ok(DIAGNOSTICS)],
   [/^api\/diagnostics\/memory$/, () => ok(MEMORY_REPORT)],
@@ -496,13 +363,7 @@ const GET: Route[] = [
       return t ? ok(t) : notFound("The invocation");
     },
   ],
-  [/^api\/inspect\/audit$/, (_m, q) => ok(auditList(q))],
-  [/^api\/inspect\/triggers$/, (_m, q) => ok(triggersOf(q))],
   [/^api\/inspect\/cost$/, (_m, q) => ok(costReport(q))],
-  [
-    /^api\/inspect\/agents\/(\w+)\/permissions$/,
-    (m) => ok(permissionsOf(m[1] ?? "")),
-  ],
 ];
 
 /** The refusal of a new embedding model, with its cost. */

@@ -34,7 +34,7 @@ import {
   StatusChip,
   TableWrap,
 } from "../components/ui";
-import { AGENTS_TEXT, BUDGET_TEXT, NOTES, PIN_TEXT, SUB_AGENTS } from "../help";
+import { AGENTS_TEXT, BUDGET_TEXT, PIN_TEXT, SUB_AGENTS } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -106,10 +106,7 @@ function SubAgentTree({
   );
 }
 
-/**
- * The kind, mode and state of an agent as chips below its name (TASK-73).
- * An older app sends no kind or mode: then the list shows only the state.
- */
+/** The kind and the state of an agent as chips below its name (TASK-73). */
 function AgentChips({ agent }: { agent: AgentSummary }) {
   // The title of the harness of the agent (TASK-208.3).
   const harness = useHarness(agent.kind);
@@ -121,13 +118,7 @@ function AgentChips({ agent }: { agent: AgentSummary }) {
           Unavailable
         </StatusChip>
       ) : null}
-      {agent.mode === "shadow" ? (
-        <StatusChip tone="warning" title={NOTES.shadowMode}>
-          Shadow
-        </StatusChip>
-      ) : agent.mode === "live" && agent.enabled ? (
-        <StatusChip tone="success">Live</StatusChip>
-      ) : null}
+      {agent.enabled ? <StatusChip tone="success">Live</StatusChip> : null}
       {agent.enabled ? null : <StatusChip>Disabled</StatusChip>}
     </span>
   );
@@ -368,8 +359,8 @@ export function AgentsList() {
           ),
         }),
         column.accessor("version", { header: "Version", sortFn: "basic" }),
-        column.accessor((row) => row.changed_at ?? row.updated_at, {
-          id: "changed_at",
+        column.accessor((row) => row.updated_at, {
+          id: "updated_at",
           header: "Changed",
           sortFn: "alphanumeric",
           cell: (info) => (

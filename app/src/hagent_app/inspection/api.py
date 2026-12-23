@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -26,19 +25,9 @@ from hagent_app.tools.executor import HA_CHANGE_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 
 if TYPE_CHECKING:
-    from hagent_app.harness.views import TraceView
     from hagent_app.inspection.component import InspectComponent
 
 _ID = "{agent_id:[a-f0-9]{32}}"
-
-
-def invocation_pattern(views: Sequence[TraceView]) -> str:
-    """The route pattern of an invocation ID: 32 hex characters, or an ID
-    of a view of a harness (``TraceView.id_pattern``), for example an
-    inbox item of a machine agent. aiohttp puts the
-    pattern in a named group, so the alternation applies to the whole ID."""
-    patterns = ["[a-f0-9]{32}", *(v.id_pattern for v in views if v.id_pattern)]
-    return "{invocation_id:" + "|".join(patterns) + "}"
 
 
 _BASE = "/api/inspect"
@@ -230,7 +219,7 @@ class InspectApi:
             web.get(f"{_BASE}/invocations", self.invocations),
             web.get(f"{_BASE}/invocations/summary", self.summary),
             web.get(
-                f"{_BASE}/invocations/{invocation_pattern(self._component.views)}",
+                f"{_BASE}/invocations/{{invocation_id:[a-f0-9]{{32}}}}",
                 self.trace,
             ),
             web.get(f"{_BASE}/audit", self.audit),
@@ -262,10 +251,9 @@ class InspectApi:
             limit=_limit(request),
             heads=True,
         )
-        views = self._component.views
 
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            return queries.list_invocations(conn, filters, views)
+            return queries.list_invocations(conn, filters)
 
         # The time of the app before the query. The UI asks for newer
         # invocations from it, so the clock of the browser never counts.
@@ -313,26 +301,10 @@ class InspectApi:
         invocation_id = request.match_info["invocation_id"]
         views = self._component.views
 
-        def run(
-            conn: sqlite3.Connection,
-        ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-            # A turn that the retention rule deleted (TASK-66.16). The check
-            # comes first: the provider calls of the turn stay, and the
-            # fallback of invocation_trace would show a part of the turn.
-            for view in views:
-                pruned = view.pruned(conn, invocation_id)
-                if pruned is not None:
-                    return None, pruned
-            return queries.invocation_trace(conn, invocation_id, views), None
+        def run(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            return queries.invocation_trace(conn, invocation_id, views)
 
-        found, pruned = await self._run(run)
-        if pruned is not None:
-            raise ApiError(
-                410,
-                "invocation_pruned",
-                "the retention rule deleted this conversation turn",
-                pruned,
-            )
+        found = await self._run(run)
         if found is None:
             raise ApiError(404, "invocation_not_found", "no invocation with this ID")
         return self._json(found)

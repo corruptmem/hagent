@@ -16,27 +16,12 @@ const DEFAULTS: SettingValues = {
   price_overrides: {},
   genai_prices_auto_update: false,
   openrouter_anthropic_first_party: true,
-  decision_models: [],
-  summary_instructions: "Built-in summary instructions.",
-  default_cache_lifetime: null,
   cache_lifetime_overrides: {},
-  workspace_quota_mb: 100,
-  workspace_max_entries: 10000,
-  sandbox_limits: {
-    cpu_seconds: 30,
-    wall_seconds: 60,
-    memory_mb: 1024,
-    processes: 8,
-    run_memory_mb: 4096,
-    output_kb: 32,
-    runs_per_turn: 10,
-  },
-  sandbox_min_free_disk_mb: 1024,
-  repo_git_warning_mb: 512,
-  commit_reminder_hours: 6,
-  refusal_fallback_model: {
-    provider: "openrouter",
-    model: "anthropic/claude-opus-5.5",
+  record_retention: {
+    audit_read_days: 14,
+    audit_reads_per_agent: 100000,
+    chat_days: 400,
+    chats_per_agent: 20000,
   },
   allowed_models: ["*"],
   library_skills_default: ["agent-notes", "systematic-debugging"],
@@ -61,21 +46,12 @@ function makeSettings(
     },
     settings,
     defaults: DEFAULTS as unknown as Record<string, unknown>,
-    built_in_decision_models: [],
   });
 }
 
 const CHANGED = {
   daily_budget_usd: 3,
-  sandbox_limits: {
-    cpu_seconds: 90,
-    wall_seconds: 120,
-    memory_mb: 1024,
-    processes: 8,
-    run_memory_mb: 4096,
-    output_kb: 32,
-    runs_per_turn: 10,
-  },
+  agent_daily_budget_usd: 1,
 };
 
 function settingsApi(
@@ -124,7 +100,7 @@ describe("settings defaults", () => {
           preview: true,
           changes: [
             {
-              name: "code.daily_budget_usd",
+              name: "machine.daily_budget_usd",
               old: 3,
               new: null,
               default: 5,
@@ -141,7 +117,7 @@ describe("settings defaults", () => {
     const box = screen.getByRole("dialog", { name: "Reset all settings" });
     expect(
       await within(box).findByRole("list", { name: "Changes" }),
-    ).toHaveTextContent("code.daily_budget_usd: 3 → 5");
+    ).toHaveTextContent("machine.daily_budget_usd: 3 → 5");
     expect(within(box).queryByText(/API keys are deleted/)).toBeNull();
     await userEvent.click(
       within(box).getByLabelText("Also delete the API keys set here"),
@@ -193,43 +169,6 @@ describe("settings defaults", () => {
         path: "/api/settings/reset",
         body: { api_keys: true },
       });
-    });
-  });
-
-  it("turns off the vector search of the selected agent type only", async () => {
-    const api = settingsApi(makeSettings(), (call) => {
-      if (call.path === "/api/settings/reset")
-        return (call.body as { preview?: boolean }).preview
-          ? ok({ preview: true, changes: [], api_keys: [] })
-          : ok(makeSettings());
-      if (call.path.startsWith("/api/knowledge/settings/"))
-        return ok({
-          embedding:
-            call.method === "PUT"
-              ? null
-              : { provider: "openai", model: "text-embedding-3-small" },
-        });
-      return undefined;
-    });
-    await openSettings("general", "appearance");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Reset all settings" }),
-    );
-    const box = screen.getByRole("dialog", { name: "Reset all settings" });
-    // Only the code agents have knowledge stores since TASK-255.3.
-    await userEvent.click(
-      await within(box).findByLabelText(/vector search of Code agents/),
-    );
-    expect(
-      within(box).queryByLabelText(/vector search of Pipeline/),
-    ).toBeNull();
-    await userEvent.click(
-      within(box).getByRole("button", { name: "Reset all" }),
-    );
-    await waitFor(() => {
-      expect(
-        api.calls.filter((c) => c.method === "PUT").map((c) => c.path),
-      ).toEqual(["/api/knowledge/settings/code"]);
     });
   });
 

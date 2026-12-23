@@ -35,7 +35,6 @@ import { NOTES } from "../../help";
 import { ChatComposer } from "../../screens/chat/ChatComposer";
 import { END_SLACK } from "../../screens/chat/scroll";
 import { SIDE_PANEL_QUERY } from "../../screens/chat/views";
-import { useAgentHarness } from "../descriptors";
 import type { ChatViewProps } from "../registry";
 import {
   AttachButton,
@@ -206,7 +205,6 @@ function Conversation({
   onTarget: (messageId: string | null) => void;
 }) {
   const client = useQueryClient();
-  const { harness } = useAgentHarness(agentId);
   const sectionRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -380,7 +378,6 @@ function Conversation({
         boxRef={boxRef}
         text={text}
         setText={setText}
-        harness={harness}
         commands={MACHINE_COMMANDS}
         disabled={disabled}
         agentLoading={agentLoading}

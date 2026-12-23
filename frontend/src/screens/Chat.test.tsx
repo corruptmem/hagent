@@ -4,10 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 
-// The timeline tests of the pipeline chat went with the pipeline harness
-// (TASK-255.3). The transcript of a code agent has its own tests
-// (chat/Transcript.test.tsx).
-
 const INV = "d".repeat(32);
 const CHAT = `/api/agents/${AGENT_ID}/chat`;
 

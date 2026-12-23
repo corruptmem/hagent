@@ -7,5 +7,5 @@ import { Report } from "../../../screens/report/Report";
 import type { PanelProps } from "./registry";
 
 export default function ReportPanel({ agentId }: PanelProps) {
-  return <Report agentId={agentId} fullTrace />;
+  return <Report agentId={agentId} />;
 }

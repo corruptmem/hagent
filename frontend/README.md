@@ -59,17 +59,12 @@ To test the build with the app, run `npm run build`. The app serves
   the screen opens with that data at once and loads again in the
   background. The change events and a reconnect of the socket mark the
   queries stale, so the cache never hides a change. A screen shows
-  "Loading" only when the cache has no data for it. A whole part and a
-  full turn (`transcriptPartQuery`, `transcriptFullTurnQuery`,
-  `transcriptTurnQuery`) stay only
-  2 minutes in the cache (`LARGE_GC_MS`): each can be large. A query does
+  "Loading" only when the cache has no data for it. A query does
   not retry a 4xx answer (except 408 and 429), because a retry gives the
-  same answer. The end of a turn marks the Code tab queries of the agent
-  stale (`codeKeys`): a turn commits to the repository.
+  same answer.
 - `src/lazyScreens.ts` loads each screen that is not on the first view as
-  its own chunk: the Code view, the pipeline screens, the report, the
-  trace, the rules, Settings, System health, a knowledge store and a
-  skill. The router
+  its own chunk: the trace, Settings, System health, a knowledge store and
+  a skill. The router
   imports these screens only from that file. The creation screen of each
   harness is its own chunk too (`src/harnesses/registry.ts`), and
   `preloadScreens` loads it. The chat
@@ -87,13 +82,11 @@ To test the build with the app, run `npm run build`. The app serves
   agents list without the agent wins over the stored kind. The browser
   also keeps the last harness descriptors (`hagent.harnesses`,
   `src/api/harnessStore.ts`). The descriptors query starts with them and
-  loads them again. A screen that picks its view by the harness (the chat,
-  the Code tab, the workspace) uses `useAgentHarness`, so it shows its
-  view before the agent request ends.
+  loads them again. The chat picks its view by the harness. It uses
+  `useAgentHarness`, so it shows its view before the agent request ends.
 - **Harnesses** (TASK-208.3, design section 6.3). `GET api/harnesses`
   gives the descriptor of each harness. A shared component asks the
-  descriptor (`src/harnesses/descriptors.ts`): a feature (`hasFeature`), a
-  screen below the Code tab (`hasTab`), a chat command (`hasCommand`) or a
+  descriptor (`src/harnesses/descriptors.ts`): a feature (`hasFeature`) or a
   definition field (`takesField`, `showsField`). It never compares the
   kind of an agent with a kind name. Only the components in the folder of
   one harness (`src/harnesses/<kind>/`) know their kind.
@@ -110,9 +103,8 @@ To test the build with the app, run `npm run build`. The app serves
   the Create agent menu. The screen of an unavailable harness shows its
   reason. `NewAgentForm` is a card with the name, the fields of the
   harness, Cancel and Create agent. Its `aside` shows beside the card and
-  wraps below it on a phone. The code harness puts the brief guide
-  (`BriefGuide`) there. Its field "Brief" is the operator instructions;
-  it is optional.
+  wraps below it on a phone. The machine harness puts the brief
+  guide (`BriefGuide`) there. Its field "Brief" is optional.
 - The Create agent button is a split button (`NewAgentButton`,
   TASK-231.2). The main part makes an agent of the available harness with
   the lowest `new_agent_order`. So when the default harness is
@@ -127,21 +119,11 @@ To test the build with the app, run `npm run build`. The app serves
 - `src/test/fixtures/harnesses.json` is the body of `GET api/harnesses`
   without the schemas. A Python test keeps it equal to the app, and the
   fake API serves it.
-- The agent changes its own definition. The Definition tab
-  (`src/screens/definition/`) is a read-only view. The operator changes
-  only the on/off state and the operator instructions of a code agent.
-  The save of the operator instructions sends the current definition with
-  only that field changed. Do not add an edit control for another
-  definition field.
-- A code agent sets its runtime settings in `[runtime]` of its
-  `agent.toml` (TASK-82.2). The definition view does not show these
-  fields from the definition (the harness lists them in `other_fields`).
-  It shows the `runtime.effective` values of the agent object below the
-  definition, read-only. Each such row has a `data-runtime-path`
-  attribute.
+- The definition view (`src/screens/definition/`) is read-only. The
+  panels of the harness change the definition (see "Chat of a machine
+  agent").
 - Each row of the definition view has a `data-path` attribute: the path of
-  its `DEFINITION_FIELDS` entry. The view shows the operator instructions
-  and the library skills controls when the kind takes the field. A test
+  its `DEFINITION_FIELDS` entry. A test
   checks that a row shows each field of `src/test/fixtures/defaults.json`. A Python test keeps that fixture
   equal to `GET api/agents/defaults`, except `budget.daily_usd`, which the
   app takes from the settings.
@@ -187,7 +169,6 @@ To test the build with the app, run `npm run build`. The app serves
   A textarea gives LF line ends, so a draft compares with the loaded text
   with LF line ends, and the editor tells the user that a save writes LF. The UI joins the parts itself, so the app needs no
   second read route that skips the part rule.
-- The inspect screens read rules only through the rule routes.
 - The inspect screens never show an API key or the link secret. The app
   replaces old approval action IDs before it sends a trace.
 - Encode each part of an item path with `itemPath` in `src/api/client.ts`.
@@ -206,16 +187,12 @@ To test the build with the app, run `npm run build`. The app serves
   At phone width a row is 84 px high and has three lines: the time, the
   agent, the result and the cost; the source, the path and the duration;
   the preview. Else a row is 60 px high.
-- The Outputs tab of an agent (`src/screens/outputs/`, TASK-111) replaced
-  the "Changes to HA" tab. The agent route `changes` redirects to it. The
-  app computes the state of each output (`freshness`); the UI does not
-  compute it again. The history chart is an inline SVG with no chart
-  library. A numeric output (from its spec: `isNumeric`) gets the chart;
-  every output gets the list of writes. "Other HA actions" reads the audit
-  view `actions`. A confirmation or a shadow write sends no `outputs`
-  event, so a finished invocation also refreshes the outputs of its agent.
+- The /outputs panel of a machine agent shows each output with its value.
+  The history chart (`src/screens/outputs/ValueChart.tsx`, TASK-111) is an
+  inline SVG with no chart library. A numeric output (from its spec:
+  `isNumeric`) gets the chart; every output gets the list of writes.
 - TASK-245: the card "Entities the agent changed" (`ChangedEntities`) is
-  in the Outputs tab and in the /outputs panel of a machine agent. It reads
+  in the /outputs panel of a machine agent. It reads
   `GET api/agents/{id}/outputs/changed`, and the HA catalogue for the name
   and the state. A press on a row opens its calls inline below the row.
   The card reads the list only while it is open, 500 targets for each
@@ -228,97 +205,11 @@ To test the build with the app, run `npm run build`. The app serves
   (native `details`). Its inline history of an output shows the chart for
   a numeric output, else the last 10 changes, never the full list of
   writes.
-- The trace side panel uses `Trace` with `compact`: the tool calls, each
-  large result and the provider call tables open only on request
-  (`LazyDetails`). At 720 px wide or less, the panel fills the screen and
-  the list hides.
-- The chat of a code agent (TASK-104) shows each wake reason as a bubble
-  on the user side. Each kind has its own colour (`wake-<kind>`). The
-  operator message keeps the operator bubble. The steps between two texts
-  of the model show as one summary line (`screens/chat/steps.ts`). The UI
-  builds the line from the parts and their counts. No model writes it,
-  and the app does not record it. The line keeps the count of failed
-  calls and each model other than the model of the turn.
-- Each tool call shows a friendly name from `src/toolNames.ts`, never the
-  raw tool name. `src/toolNames.test.ts` fails when a tool of
-  `src/test/fixtures/tool-names.json` has no entry. A Python test keeps
-  that fixture equal to the tools of a code turn.
-- The chat of a code agent has no intro, no long notes and no button for a
-  new conversation. A note is a short label with a tooltip.
-- The pins of a code agent (TASK-158, `src/api/pins.ts`,
-  `src/screens/chat/Pins.tsx`): the chat shows the open pins in a bar
-  above the turns, and marks each pinned message. Reply, Reply and unpin,
-  and Unpin act through the pin routes only. A reply goes through
-  `api/agents/{id}/pins/{pin_id}/reply`, never through the chat route, so
-  the app adds `reply_to`. The app takes the HA user from the Ingress
-  header. The titles and the pinned messages are agent text: show them
-  as plain text, except a post, which shows as Markdown as a reply does.
-  The `pins` change events reload the pin queries. The agents list shows
-  the open pins of all agents (`PinnedList`) and a badge on each agent.
-- The chat of a code agent loads each page of turns in the **brief
-  form** (`parts=brief`, TASK-185, `docs/api.md`): the prompt, thinking
-  and tool texts are short. The closed steps bar needs only the kinds,
-  the statuses, the times and the end of a cut result (`result_end`).
-  When the operator opens the steps bar of a brief turn, `TurnSteps` loads
-  the turn with the texts of the full list once
-  (`transcriptFullTurnQuery`), and shows the brief parts until it is
-  there. Only the parts come from the full turn: the head page stays the
-  source of the cost, the models and the posts. A running turn shows the
-  polled turn, which is not brief. Until the first poll returns, the
-  running turn comes from the brief head page. A turn that ends while
-  the chat polls it is in the cache in the full form, so the open steps
-  keep their texts at the end of the turn.
-- The chat route starts the request of the newest turns together with the
-  agent request when the kind of the agent is known (`prefetchChat`) and
-  its harness has the feature `conversation`. The stored descriptors give
-  the feature at once; with none, the request waits for the descriptors.
-  With no known kind it waits for the agent: a pipeline agent never reads
-  the conversation. While the first page loads, the chat shows the
-  outline of two turns (`TurnsSkeleton`), not the word "Loading". The
-  outline is inside the scroll box, so the box does not move when the
-  turns replace it (no layout shift). Until the agent request ends, Send
-  waits (`agentLoading`): the agent can be off.
-- The chat loads the newest timeline page (the **head page**) with a key
-  below `inspect`, so the `invocations` change events update it. While a
-  message is queued or running, the head page also polls every 2 seconds.
-- The older pages load once, on scroll up, with a key below
-  `chat-history`. A change event does not refetch them: a refetch of an
-  infinite query fetches every loaded page again, which a long history
-  cannot afford. The screen merges the head page and the older pages by
-  entry key. Each new read of the head page goes into a bridge list, so
-  entries that leave the head page stay. When more new entries than one
-  page arrive between two reads, the screen loads the pages below the
-  new head page until they meet the bridge. A failed older page does not
-  load again on its own: the top row offers "Try again".
 
-### Chat screen
+### Markdown and maths
 
-The chat screen (`src/screens/Chat.tsx` and `src/screens/chat/`) is a
-conventional chat (task-44).
-
-- **Virtual list**: a list that renders only the rows near the view.
-  `@tanstack/react-virtual` measures each row. Its `anchorTo: "end"`
-  mode keeps the rows in the view still when older pages arrive above
-  them. `followOnAppend` keeps the view at the bottom when new entries
-  arrive and the view is at the bottom.
-- The newest entry is at the bottom. The message box is under the list.
-  A send always scrolls to the bottom, and the message shows as a
-  pending bubble until the timeline holds its turn.
-- When the view is not at the bottom, "Jump to latest" shows. It says
-  "New entries" when an entry arrived below the view.
-- Older pages load when the view comes near the top, and when the list
-  does not fill the view. "Load older entries" at the top does the same
-  for the keyboard.
-- Chat messages are bubbles: the person on the right, the agent on the
-  left. Other sources (schedule, event, review, rule, automation,
-  Assist) are one-line rows that open to their result and trace link.
-- Each tool call is a closed line with its name and status. A turn
-  shows its first three tool calls and the rest on request. Long texts
-  and tool results show their start and "Show more".
-- A closed row renders only its summary line, so a long history stays
-  fast.
 - `src/components/Markdown.tsx` is the one Markdown renderer. It renders
-  agent replies and the workspace preview (with `softBreaks`, which joins
+  agent replies and the knowledge preview (with `softBreaks`, which joins
   the lines of a paragraph). It builds React
   elements only (except KaTeX output, see below), so raw HTML shows as
   text. A link opens only an
@@ -348,27 +239,11 @@ conventional chat (task-44).
   characters (`MAX_TEX`) show the source as code. One text typesets at
   most 200 expressions (`MAX_MATHS`); each further expression shows its
   source. Display maths scrolls sideways on a narrow screen.
-- The chat fills the window below the top bar, in one centred column.
-  The composer sticks to the bottom. While a turn runs, Stop shows next
-  to Send (`POST api/agents/{id}/conversation/stop`).
-- A bubble shows its tool calls first, then the reply, then a footer
-  with the clock time, the cost, the trace link and the status. A
-  finished turn ("Done") shows no status chip.
-- A day line ("Today", "Yesterday", a date) is its own row above the
-  first entry of each local day. The oldest loaded entry gets a line
-  only at the start of the history, so an older page never moves the
-  rows in view.
-- While the view is at the bottom, it follows a last row that grows (a
-  running turn that gets its reply).
-- One status region announces the end of the newest turn. The rows have
-  no live region, because the virtual list mounts rows again on scroll.
-- jsdom has no layout. `src/test/layout.ts` gives the chat scroll box
-  and its rows sizes in tests, and keeps `scrollTop` and `scrollTo`.
 
 ### File explorer
 
-The workspace screen and the knowledge store view share one file explorer
-(task-45, task-49). `src/components/explorer/` holds it:
+The knowledge store view uses the file explorer (task-45, task-49) in
+`src/components/explorer/`:
 
 | File             | Content                                                                                                                                |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -381,9 +256,9 @@ The workspace screen and the knowledge store view share one file explorer
 - The route keeps the open folder and the selected file in the URL search
   (`path`, `file`).
 - The server sorts and pages each folder (200 entries a page). The screen
-  never loads a whole workspace or store.
+  never loads a whole store.
 - Each screen gives its own columns, its tree hook and its preview. The
-  workspace preview reads a file by byte range. The knowledge preview
+  knowledge preview
   (`ItemPreview`) reads an item, a part, a page or a section, and moves
   through the outline of the item.
 - The CSS classes keep the `ws-` prefix. A screen puts the explorer in an
@@ -531,7 +406,7 @@ the rules of the dark scheme. The surfaces have three kinds:
   agents list have it. The top bar and the pin bar also have a blur.
 - A **card**, a table, a panel and the composer have an almost opaque fill
   and a thin light edge. They have no blur, because many blur layers make
-  the scroll of a long transcript slow.
+  the scroll of a long chat slow.
 - A **menu** and a **popover** are opaque or almost opaque, with a deep
   shadow.
 
@@ -647,9 +522,6 @@ Classes for the other patterns:
   hover.
 - `.badge.path-badge`: the path of an invocation, a coloured square and a
   word. The colours are the colours of the invocation chart.
-- `.cell-sub`: a second, quiet line in a table cell, cut to one line.
-- `.truncate`: one line with an ellipsis. Give the full value as `title`.
-- `.code-diff`: a unified diff with a tint for each added and removed line.
 
 ### State rules
 
@@ -707,23 +579,11 @@ Classes for the other patterns:
 - Run `harness/shots.mjs` after a layout change. At phone width it taps
   each control and reports each tap area under 44 px, and each element
   that the window cuts at the right edge.
-- The agent drop-down shows each agent with its kind, its mode (Off,
-  Shadow or Live) and its cost today. It also links to the agent list
+- The agent drop-down shows each agent with its kind, its mode (Off or
+  Live) and its cost today. It also links to the agent list
   and to New agent.
 - The introduction of a screen (`Intro`) shows two lines and a "More"
   button. The whole text stays in the document for a screen reader.
-- The code-agent chat (`Transcript`) shows each turn as a block. A
-  marker above the turn says what started it: "Responding to operator",
-  "Trigger" or "Resumed". The steps between two texts are one summary
-  line. The line opens to the steps. A group with a running or a failed
-  step opens by itself. The reply shows in full size, then the footer.
-  A message of the operator is a bubble on the right.
-- A trigger fire is a **trigger card** (`TriggerCard`): the type, the
-  ID, the fire time and the instructions. "Details" shows each field
-  that came with the fire: the delivery, the schedule or the watched
-  entities, the merged fires, the changes or events, the note, and the
-  other data as one JSON line. That line is the only raw JSON of the
-  chat.
 - Numbers in a table cell or a figure use the `num` class: tabular
   figures, right-aligned in a table. Use `formatCount` (thousands
   separators), `formatTokens` (for example "15.3M"), `formatUsd`, `ago`
@@ -742,132 +602,42 @@ Classes for the other patterns:
 
 ## Screens
 
-| Path                                                                     | Screen                       | Content                                                                                                                                                                                                                                                      |
-| ------------------------------------------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `agents`                                                                 | `AgentsList`                 | The agents and the open pins. Create, copy, turn on or off, delete.                                                                                                                                                                                          |
-| `agents/new`, `agents/new/<kind>`                                        | `NewAgentScreen`             | The creation screen of a harness. `agents/new` opens the one of the default harness.                                                                                                                                                                         |
-| `agents/<id>`                                                            | (redirect)                   | Opens the chat of the agent.                                                                                                                                                                                                                                 |
-| `agents/<id>/chat`                                                       | `Chat`                       | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                                                                                                                 |
-| `agents/<id>/code`                                                       | `CodeView`, `Pipeline`       | The repository of a code agent (see "Code view"). The pipeline of a pipeline agent. For a harness with `tabPanels`, the chat with its Code panel.                                                                                                            |
-| `agents/<id>/report`                                                     | `Report`                     | The totals of the last 24 hours, the cost of each day (7 or 30 days) and the runs. `?trace=<id>` opens a trace in a side panel. For a harness with `tabPanels`, the chat with its Report panel, or the trace page.                                           |
-| `agents/<id>/invocations/<id>`                                           | `Trace`                      | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                                        |
-| `agents/<id>/pipeline`, `versions`, `rules`, `rules/<rule>`, `workspace` | pipeline screens             | The screens of a pipeline agent (`tabs`). Another agent opens its definition view.                                                                                                                                                                           |
-| `knowledge`, `knowledge/<id>`                                            | `KnowledgeList`, `StoreView` | The stores and one store in the shared file explorer (see "File explorer"). The `/knowledge` view of the chat shows the stores of the agent type.                                                                                                            |
-| `skills`, `skills/<id>`                                                  | `SkillsList`, `SkillView`    | The skills. The `/skills` view of the chat shows the list too.                                                                                                                                                                                               |
-| `health`                                                                 | `Health`                     | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the code sandbox check, the card of each harness (`health` in `src/harnesses/registry.ts`, for example the machine disks) and the stalls. |
-| `settings/<scope>/<page>`                                                | `Settings`                   | The settings: General (Appearance, Providers, Pricing, Notifications, System) and the pages of each agent type. See "Settings pages".                                                                                                                        |
+| Path                              | Screen                       | Content                                                                                                                                                                                                                              |
+| --------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `agents`                          | `AgentsList`                 | The agents and the open pins. Create, copy, turn on or off, delete.                                                                                                                                                                  |
+| `agents/new`, `agents/new/<kind>` | `NewAgentScreen`             | The creation screen of a harness. `agents/new` opens the one of the default harness.                                                                                                                                                 |
+| `agents/<id>`                     | (redirect)                   | Opens the chat of the agent.                                                                                                                                                                                                         |
+| `agents/<id>/chat`                | `Chat`                       | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                                                                                         |
+| `agents/<id>/code`, `versions`    | (redirect)                   | Opens the chat with the Versions panel.                                                                                                                                                                                              |
+| `agents/<id>/report`              | (redirect)                   | Opens the chat with the Report panel, or the trace page with `?trace=<id>`.                                                                                                                                                          |
+| `agents/<id>/invocations/<id>`    | `Trace`                      | One invocation: inputs, each tool call with its scope decision, the inbox item, the result and the cost.                                                                                                                             |
+| `knowledge`, `knowledge/<id>`     | `KnowledgeList`, `StoreView` | The stores and one store in the shared file explorer (see "File explorer").                                                                                                                                                          |
+| `skills`, `skills/<id>`           | `SkillsList`, `SkillView`    | The skills.                                                                                                                                                                                                                          |
+| `health`                          | `Health`                     | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the card of each harness (`health` in `src/harnesses/registry.ts`, for example the machine disks) and the stalls. |
+| `settings/<scope>/<page>`         | `Settings`                   | The settings: General (Appearance, Providers, Pricing, Notifications, System) and the pages of each agent type. See "Settings pages".                                                                                                |
 
 The routes of the removed tabs (TASK-161) redirect:
 
-| Old route                                   | New place               |
-| ------------------------------------------- | ----------------------- |
-| `agents/<id>/goal`                          | `chat?view=goal`        |
-| `agents/<id>/outputs`, `changes`            | `chat?view=outputs`     |
-| `agents/<id>/schedules`, `triggers`         | `chat?view=triggers`    |
-| `agents/<id>/permissions`                   | `chat?view=permissions` |
-| `agents/<id>/definition`                    | `chat?view=definition`  |
-| `agents/<id>/invocations`, `cost`           | `report`                |
-| `agents/<id>/test`, `requests`, `approvals` | `chat`                  |
-| `inspect`, `inspect/...`                    | `agents`                |
-
-### Pipeline tab
-
-The **core** is the definition: the user owns it, and the Definition tab
-edits it. The **pipeline** is the part that the agent owns (ADR
-2026-11-22). The Pipeline tab (`src/screens/Pipeline.tsx`) shows it.
-
-- The tab is read-only, apart from the rollback. The rule screens change
-  one handler.
-- The handler statistics come from one request,
-  `GET api/agents/{id}/pipeline/stats` (the current version of each
-  handler). Rule coverage leaves out review invocations, so it does not
-  fit model-call handlers on a review schedule.
-- "Changes in <n>" loads the diff from version n-1 to version n. The
-  query never leaves out `to`, so the cache of a diff never goes stale.
-- The history and the rollbacks list load 100 entries, and "Load more"
-  asks for 100 more, up to the route limit of 1000.
-- The rollback dialog sends the reason only when it is not empty. While
-  the request runs, Cancel and Escape do not close it, so its result or
-  error stays in view. It shows the error of the app, for example 422
-  `not_allowed` when the current core forbids a model of the target
-  version.
-- The queries are below `["pipeline", <agent ID>]`. A `pipeline` event
-  of the agent, and a `rules` event with its `agent_id`, reload them. A
-  finished invocation of the agent reloads only the statistics. The
-  event hook collects the refreshes of a burst of events for 300 ms and
-  then reloads each agent once.
-- The trace shows the handler chain of the invocation (`HandlerChain` in
-  `src/screens/inspect/Trace.tsx`), in the full page and in the side
-  panel. A step with a model turn has a button that scrolls to the turn
-  panel and moves the focus there. It is not a `#` link: under Ingress,
-  the `<base>` element makes such a link open the root of the app. The
-  turn IDs take a `useId` prefix, so two traces on one page never share
-  an ID.
-
-### Agent view navigation
-
-An agent has three tabs in the top bar: Chat, Code and Report
-(TASK-161). A harness with `tabPanels` has none (TASK-231.10). The slash commands of the chat replace the other tabs (see
-"Slash commands").
-
-- The Code tab of a pipeline agent shows its pipeline.
-- The Code tab shows the repository when the harness has the tab
-  `repository`, else the pipeline when it has the tab `pipeline`. Else it
-  opens the definition. Each other screen below the Code tab
-  (Pipeline, Rules, Versions, Workspace) shows only when the descriptor
-  names it (`HarnessTab`, TASK-66.13.2, TASK-208.3). For another agent,
-  these routes open the definition and send no request of the screen.
-- The definition view hides the `hidden_fields` of the descriptor (the
-  common fields that the harness does not read) and its `other_fields`
-  (the harness fields of other harnesses). A field that the code runtime
-  starts to read must leave the `hidden_fields` of the code harness
-  (`app/src/hagent_app/harness/kinds.py`).
+| Old route                                                                             | New place               |
+| ------------------------------------------------------------------------------------- | ----------------------- |
+| `agents/<id>/outputs`, `changes`                                                      | `chat?view=outputs`     |
+| `agents/<id>/schedules`, `triggers`                                                   | `chat?view=triggers`    |
+| `agents/<id>/permissions`                                                             | `chat?view=permissions` |
+| `agents/<id>/definition`                                                              | `chat?view=definition`  |
+| `agents/<id>/invocations`, `cost`                                                     | `chat?view=report`      |
+| `agents/<id>/goal`, `workspace`, `test`, `requests`, `approvals`, `pipeline`, `rules` | `chat`                  |
+| `inspect`, `inspect/...`                                                              | `agents`                |
 
 ### Slash commands
 
 A **slash command** is a command that the operator types in the chat
-composer after "/" (TASK-161). `src/screens/chat/views.ts` lists them. A
-command never goes to the agent.
+composer after "/" (TASK-161). A command never goes to the agent.
 
-- Type "/" to open the palette. The palette groups the commands (Look,
-  Configure, Mode, Context). The arrow keys move, Enter or Tab runs,
+- Type "/" to open the palette. The arrow keys move, Enter or Tab runs,
   Escape clears.
-- A **view** command opens a view. The route keeps the view in
-  `?view=`. The views use the screen components of the old tabs.
-- A **side panel** is a panel right of the chat. It does not cover the
-  chat: the operator can read, type and send while it is open (TASK-183).
-  A window of 1000 px or wider shows each view in a side panel
-  (`SIDE_PANEL_QUERY` in `src/screens/chat/views.ts`). The chat needs
-  about 560 px for its composer toolbar, and the panel needs at least
-  420 px. The panel is 42 % of the window, from 420 px to 720 px.
-- When the composer opens the side panel, the focus stays in the
-  composer, so the operator can type on. A status region announces the
-  panel ("Goal is open in the side panel."). When something else opens
-  it, for example a link, the focus moves to its title. Escape in the
-  panel, Escape in the composer with no open palette, or the close button
-  closes it. The focus then goes back to the composer.
-- A narrower window shows each view as a full-screen modal. The focus
-  moves into the modal and stays inside. Escape or the close button
-  closes it, and the focus goes back.
-- The side panel and the modal are one element (`ViewBox` in
-  `ChatViews.tsx`). A resize across 1000 px changes only its classes, its
-  role and its focus rules. The view stays mounted, so unsaved input
-  stays.
-- Escape on an inner popup (a toggletip, a menu) closes only that popup.
-  The popup marks the event as handled (`preventDefault`), and the panel
-  and the modal ignore a handled Escape. The toggletip listens in the
-  capture phase, so it sees Escape before the React handlers.
-- A view in the side panel takes its phone layout: `NarrowBox` makes
-  `usePhoneLayout` true, and the panel body is a CSS container for the
-  `@container (max-width: 720px)` rules. The Outputs, Triggers and
-  Knowledge views then show cards, not a wide table.
-- An **action** command runs at once: `/shadow`, `/enable` and, for a
-  pipeline agent, `/review`. `/live`, `/disable` and `/compact` ask
-  first. One status line shows the result.
-- A command with `harness: true` (`views.ts`) shows only for an agent of
-  a harness that names it in `commands`: today `/goal`, `/plan`,
-  `/shadow` and `/live` for code agents, and `/review` for pipeline
-  agents.
+- A **view** command opens a panel. The route keeps the panel in `?view=`.
+- An **action** command runs at once or asks first. One status line shows
+  the result.
 
 ### Chat of a machine agent
 
@@ -914,8 +684,7 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
 - The pins button is the top bar part of the harness (`topBar` in the
   registry). It is red when an open pin is `critical`.
 - The chat follows a new entry or more draft text only while the view is at
-  the bottom (48 px slack, `END_SLACK` in `src/screens/chat/scroll.ts`, the
-  same as the chat of a code agent). While the operator reads older entries,
+  the bottom (48 px slack, `END_SLACK` in `src/screens/chat/scroll.ts`). While the operator reads older entries,
   the view stays put and the jump button (`chat-jump`) shows "N new
   messages": the message entries below the newest entry that the operator
   saw at the bottom. A step, a request, a wake line and more draft text do
@@ -926,132 +695,14 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
   come from the app records (`turn`), never from the agent.
 - The screen has no tab strip (TASK-231.10). `/versions` shows the chat
-  model and the versions with Revert, Export and Delete. `/report` shows the
-  `Report` screen. In the panel a run opens its full trace page
-  (`FullTrace` in `src/screens/inspect/fullTrace.ts`), because the side
-  panel of the trace belongs to the Report route.
-
-### Model picker
-
-The composer of a code agent has a **model chip** (TASK-161). The chip
-shows the model and the reasoning effort of the next messages.
-
-- The picker lists "Agent default" first, then the efforts of the chosen
-  model, then a search over the model catalogue of both providers. It
-  lists only allowed models with a known price.
-- The browser keeps the choice for each agent (`hagent.model.<agent ID>`
-  in `localStorage`) until the operator picks "Agent default".
-- An effort with no model applies to the chat model of the definition.
-- The app checks each choice (`docs/api.md`, "Model and effort of one
-  message"). The transcript shows the model of a message under its
-  bubble.
-
-### Turns of a code agent
-
-The chat of a code agent (`src/screens/chat/Transcript.tsx`) follows the
-design boards Refined-Chat, Refined-States and Refined-Triggers
-(TASK-161), and Heating-Live and Turn-Prompts (TASK-162). A **step** is
-one tool call. The step count counts only the tool calls. Thinking, text
-and notes are not steps.
-
-- A **source** is one wake reason of a turn (`docs/api.md`, "A
-  **source** is one wake reason").
-- A **turn-start pill** is a centred pill on a divider line
-  (`TurnStart.tsx`). It names each source of the turn, with an icon and
-  a dot between two sources, and the time when the turn started. A
-  chat source keeps its operator bubble above the pill.
-- The pill opens the **turn-start card**: one section per source. A
-  section has an icon tile, a title, chips, a time and a link. Its rows
-  put the label above the value. The sections are: trigger (time or
-  event), commit reminder (the prompt text and the changed files),
-  resume (the cause and a link to the stopped turn), app update
-  (`agent.toml` applied, apply failed, client updated), code error,
-  invalid result, attention, warning and dropped. A source of the kind
-  `schedule` is from before triggers: it shows as a quiet "From before
-  triggers" section, and not in the pill.
-- A turn with only a goal resume shows the plain pill "Resumed · goal
-  follow-up". It does not open.
-- An app update shows each change as a row with an Added, Changed or
-  Removed chip (`items` of the update event). More than 6 rows of one
-  kind fold behind "Show N …". An event from before TASK-162 has no
-  items and shows its `lines`.
-- `turnStart.ts` builds the pill and the sections from the sources.
-  The texts are in `TURN_TEXT` in `src/help.ts`.
-- The final text of the agent shows as paragraphs. Under it, one
-  **steps bar** (`TurnSteps.tsx`) shows the work time, the step count,
-  the failed steps, the model and the cost. The bar is closed by
-  default.
-- Open, the bar shows **groups** and **notes** in time order
-  (`stepGroups.ts`). A group is a run of consecutive tool calls of one
-  kind, with a friendly name, a count, a status mark and a duration. A
-  group shows detail lines only when it has them: the files with their
-  added and removed lines, the failed test and its assertion, the
-  running command. A click on a group shows its calls with their
-  arguments and results. "Open trace" links to the trace.
-- A note is a progress text of the agent, a course correction of the
-  reviewer, an app reminder or a stale-file note. A note ends the group
-  before it. A reminder that repeats shows once, at its last place,
-  with its count. The steering text of the reviewer does not show.
-- A stopped or failed turn shows a red **stop box** above its steps:
-  "Stopped at HH:MM." and one plain sentence (`stopInfo.ts`). The steps
-  bar has a Stopped chip. The raw error shows only in the trace.
-- A `run_command` result that ends with a non-zero `[exit code: N]` is a
-  failed step.
-- The durations come from the step times of the transcript (`at` and
-  `ended_at` of a part, `docs/api.md`). A turn stored before these
-  fields shows no durations.
-- While a turn runs, the bar shows a spinner, the current step, the step
-  count, the cost so far and Stop.
-- A quiet line under the turn shows the agent name and the start and end
-  time. The chat shows clock times as 24-hour HH:MM (`chatTime`), and
-  ranges as "05:14–05:16". A time on another day also names its day:
-  "Mon 09:15" within a week, else "1 Dec 09:15". The pill, the stop box
-  and the foot compare with today. The rows of a card compare with the
-  start of the turn, and the end of the foot with its start. A range or
-  a due row compares the instants, not the clock texts. The inspect
-  screens keep the seconds (`clockTime`).
-- A message of the operator is a card bubble with "You · time" under
-  it. The line names the model only when it is not the agent default.
-- The **status** next to Send (`StatusPopover.tsx`) shows the context
-  ring with its percentage, and the spend of the agent today against its
-  daily budget. A mouse over the button, a focus from the keyboard, a
-  click or a tap opens a popover with three sections: Context (with
-  `/compact`), Budget and Agent (the model calls and tokens of today,
-  with a link to the Report). Budget shows the used part of the agent
-  budget and of the installation budget. The used part is the spent
-  amount (a solid bar) plus the reservations of the running calls (a
-  lighter segment). "Change" opens the definition of the agent for the
-  agent budget, and the Budget page of the agent type for its budget. One state
-  holds why the popover is open, so that a second click or tap on the
-  button closes it. A touch gives no hover. Escape and a tap outside
-  close it. The popover is in a portal on the body, above the composer,
-  so that no blurred box of the composer becomes its containing block. The numbers come from
-  `GET /api/agents/{id}/usage/today`. A turn start or end refreshes
-  them, and a poll refreshes them each 60 s.
-- The composer is exactly as wide as the chat column. At phone width
-  the model chip shortens first, so that the status and Send stay
-  whole.
-
-### Pins in the chat
-
-- The **pinned bar** shows one open pin at a time: "Waiting for you",
-  its age, "1 of N", the title, Reply and Unpin. The title scrolls to
-  the pinned message. When the chat does not show the message, the bar
-  shows its text.
-- A pinned message has an accent ring, the badge "Pinned · Waiting for
-  you", and Reply and Unpin under it.
-- Reply puts the composer in reply mode. The reply strip says "Replying
-  to pin · title" and has Cancel. "Unpin after sending" is in the
-  composer toolbar and is on by default.
-- A sent reply has a reply line above its bubble: "Reply to pin" and the
-  pin with its title, author and time. It scrolls to the pin. The line
-  under the bubble says "pin closed" when the reply closed the pin.
+  model and the versions with Revert, Export and Delete. `/report` shows
+  the totals, the cost of each day and the runs. A run opens its trace page.
 
 ### Composer
 
 The composer is one rounded box: the text on top, the toolbar under it.
-The toolbar has "/" (the command palette), the model chip, the context
-ring with its percentage, and the round send button.
+The toolbar has "/" (the command palette), the options of the harness and
+the round send button.
 
 - Enter sends. Shift+Enter or Alt+Enter starts a new line (TASK-183).
   Ctrl+Enter (Cmd+Enter on a Mac) also sends.
@@ -1065,59 +716,13 @@ ring with its percentage, and the round send button.
 - The send tooltip and the screen-reader help (`NOTES.chatComposer`,
   `NOTES.chatComposerTouch`) say the rule of the device.
 
-### Code view
-
-The Code view (`src/screens/CodeView.tsx`, TASK-66.13.1) shows the
-repository of a code agent, read-only. `src/api/code.ts` holds its routes
-and queries (`docs/api.md`, "Repository of a code agent").
-
-- It has three parts: Files, Commits and Uncommitted changes. The route
-  keeps the part, the folder, the file and the commit in the URL search
-  (`view`, `path`, `file`, `commit`).
-- Files has one column (TASK-107), like the repository browser of a code
-  host. `Breadcrumbs` show the path. Each folder in the path is a
-  button. Below them, the view shows the open folder or the open file,
-  never both. It has no folder tree.
-- When `file` is set, the folder is the parent of the file, so a link
-  with only `file` works. Each step pushes a history entry, so the
-  browser back and forward buttons move between folders and files. The
-  `Up to <folder>` button closes the file. The file name takes the focus when a
-  file opens.
-- A file shows with line numbers. A long line scrolls inside the code
-  box, not the page.
-- Syntax highlighting (TASK-113) uses the core of highlight.js with a
-  fixed set of languages: Python, TOML and INI, JSON, YAML, Markdown,
-  shell, SQL, TypeScript, JavaScript, CSS and HTML/XML.
-  `src/components/code/languages.ts` maps each file extension to a
-  language. Other file types stay plain. The UI never guesses a language
-  from the content.
-- The highlighter is a separate chunk (`highlighter.ts` and
-  `syntax.css`). `useHighlight` loads it with a dynamic import when the
-  first file opens. Until it loads, the text shows plain. The main
-  bundle must never import it.
-- A file above 100,000 characters (`HIGHLIGHT_MAX_CHARS`) stays plain.
-- The UI never writes highlighter output as HTML. `parseHighlight` reads
-  the output into a tree of spans and text, and refuses any other tag.
-- The token colours are CSS variables on `.code-source`, with a set for
-  each scheme. Each colour has a contrast of at least 4.5:1. They change
-  no font size and no line height, so the line numbers stay aligned.
-- A symlink shows its target. The view never reads through it: a click
-  opens the target path.
-- A diff shows each added, removed, hunk and header line with its own
-  class (`DiffText`). A commit query never goes stale.
-- Above 200 changed files, Uncommitted changes shows the file names and a
-  note (`too_many_files`), and no diff.
-
 ### Inspect screens of an agent
 
-The Report tab, the trace, the rules and the triggers view use the screen
-components in `src/screens/inspect/`. `AgentShell` gives the agent ID to
-them through a React context (`InspectAgentScope` in
-`src/screens/inspect/common.tsx`). A screen reads it with
-`useScopedAgent` or `useAgentFilter` (`scope.ts`). It then shows only the
-data of that agent and has no agent filter. The link components
-(`InvocationLink`, `RuleLink`, `InspectListLink`) open the routes of the
-agent.
+The report panel and the trace use the screen components in
+`src/screens/inspect/`. `AgentShell` gives the agent ID to them through a
+React context (`InspectAgentScope` in `src/screens/inspect/common.tsx`). A
+screen reads it with `useScopedAgent` (`scope.ts`). It then shows only the
+data of that agent and has no agent filter.
 
 ## Packaging
 

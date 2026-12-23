@@ -7,7 +7,6 @@ import type {
   ItemContent,
   ItemVersion,
   KnowledgeStatus,
-  SandboxStatus,
   SettingValues,
   SettingsResponse,
   SettingsScope,
@@ -24,13 +23,12 @@ import {
   ASSIST,
   ENERGY,
   HEATING,
-  LIGHTING,
   STORE_ASSIST,
   STORE_EMPTY,
   STORE_ENERGY,
   STORE_HOUSE,
 } from "./agents";
-import type { OutputState, OutputWrite } from "../../src/api/outputs";
+import type { OutputWrite } from "../../src/api/outputs";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 import HARNESSES from "../../src/test/fixtures/harnesses.json";
 
@@ -288,132 +286,15 @@ function outputWrite(
   };
 }
 
-/** The write history of the flow target: every 15 minutes for 12 hours,
- * with a few shadow writes and confirmations. */
-export function outputHistoryOf(id: string, key: string): OutputWrite[] {
-  if (id !== HEATING && id !== LIGHTING) return [];
-  if (key === "flow_target") {
-    const writes: OutputWrite[] = [];
-    for (let i = 0; i < 48; i++) {
-      const value = Math.round((38 + 6 * Math.sin(i / 6)) * 2) / 2;
-      writes.push(
-        outputWrite(key, 100 - i, 5 + 15 * i, value, { changed: i % 4 !== 3 }),
-      );
-      if (i % 6 === 0)
-        writes.push(
-          outputWrite(key, 200 - i, 7 + 15 * i, value + 1.5, { shadow: true }),
-        );
-    }
-    // IDs grow with time, as in the table.
-    return writes
-      .sort((a, b) => b.written_at.localeCompare(a.written_at))
-      .map((w, i, all) => ({ ...w, id: all.length - i }));
-  }
-  if (key === "heating_mode")
+/** The write history of an output of the machine agent. */
+export function outputHistoryOf(key: string): OutputWrite[] {
+  if (key === "people_home")
     return [
-      outputWrite(key, 3, 12, "eco"),
-      outputWrite(key, 2, 190, "comfort"),
-      outputWrite(key, 1, 600, "eco"),
+      outputWrite(key, 3, 40, 2),
+      outputWrite(key, 2, 190, 1),
+      outputWrite(key, 1, 600, 3),
     ];
   return [outputWrite(key, 1, 180, false)];
-}
-
-export function outputsOf(id: string): OutputState[] {
-  if (id !== HEATING && id !== LIGHTING) return [];
-  const base = {
-    agent_id: id,
-    entity_id: null,
-    created_at: ago(20 * DAY),
-    last_shadow: null,
-    mode: "live" as const,
-  };
-  const flow = outputHistoryOf(id, "flow_target");
-  const heating = outputWrite("heating_mode", 3, 12, "eco");
-  const windowOpen = outputWrite("window_open", 1, 180, false);
-  return [
-    {
-      ...base,
-      id: hexId(0x0a01, 3),
-      key: "flow_target",
-      name: "Flow target",
-      platform: "sensor",
-      spec: {
-        name: "Flow target",
-        unit: "°C",
-        device_class: "temperature",
-        state_class: "measurement",
-      },
-      value: flow.find((w) => !w.shadow)?.value ?? null,
-      value_at: ago(5 * MINUTE),
-      last_confirmed: ago(5 * MINUTE),
-      unique_id: `hagent_${id.slice(0, 8)}_flow_target`,
-      updated_at: ago(5 * MINUTE),
-      required: true,
-      stale_after_seconds: 300,
-      last_live: flow.find((w) => !w.shadow) ?? null,
-      last_shadow: flow.find((w) => w.shadow) ?? null,
-      last: flow.find((w) => !w.shadow) ?? null,
-      changed_at: ago(5 * MINUTE),
-      freshness: "fresh",
-    },
-    {
-      ...base,
-      id: hexId(0x0a01, 1),
-      key: "heating_mode",
-      name: "Heating mode",
-      platform: "sensor",
-      spec: { name: "Heating mode", icon: "mdi:radiator" },
-      value: "eco",
-      value_at: ago(12 * MINUTE),
-      last_confirmed: ago(12 * MINUTE),
-      unique_id: `hagent_${id.slice(0, 8)}_heating_mode`,
-      updated_at: ago(12 * MINUTE),
-      required: true,
-      stale_after_seconds: 600,
-      last_live: heating,
-      last: heating,
-      changed_at: ago(12 * MINUTE),
-      freshness: "stale",
-    },
-    {
-      ...base,
-      id: hexId(0x0a01, 2),
-      key: "window_open",
-      name: "A window is open",
-      platform: "binary_sensor",
-      spec: { name: "A window is open", device_class: "window" },
-      value: false,
-      value_at: ago(3 * HOUR),
-      last_confirmed: ago(3 * HOUR),
-      unique_id: `hagent_${id.slice(0, 8)}_window_open`,
-      updated_at: ago(3 * HOUR),
-      required: false,
-      stale_after_seconds: null,
-      last_live: windowOpen,
-      last: windowOpen,
-      changed_at: ago(8 * HOUR),
-      freshness: null,
-    },
-    {
-      ...base,
-      id: hexId(0x0a01, 4),
-      key: "boost_until",
-      name: "Boost until",
-      platform: "sensor",
-      spec: { name: "Boost until" },
-      value: null,
-      value_at: null,
-      last_confirmed: null,
-      unique_id: `hagent_${id.slice(0, 8)}_boost_until`,
-      updated_at: ago(20 * DAY),
-      required: false,
-      stale_after_seconds: null,
-      last_live: null,
-      last: null,
-      changed_at: null,
-      freshness: "missing",
-    },
-  ];
 }
 
 // ---------------------------------------------------------- skills
@@ -520,12 +401,6 @@ export function skillDetail(id: string): SkillDetail | undefined {
 
 // ---------------------------------------------------------- settings
 
-const LIGHT_JOB = {
-  provider: "openai",
-  model: "gpt-6-luna",
-  reasoning_effort: "low",
-} as const;
-
 const SETTING_DEFAULTS: SettingValues = {
   daily_budget_usd: 5,
   agent_daily_budget_usd: 1,
@@ -535,54 +410,14 @@ const SETTING_DEFAULTS: SettingValues = {
   openrouter_anthropic_first_party: true,
   anthropic_max_output_tokens: 32000,
   compaction_max_output_tokens: 16000,
-  decision_models: [],
-  summary_instructions: "Summarise the conversation in at most 200 words.",
-  default_cache_lifetime: null,
   cache_lifetime_overrides: {},
-  workspace_quota_mb: 50,
-  workspace_max_entries: 10000,
-  sandbox_limits: {
-    cpu_seconds: 30,
-    wall_seconds: 60,
-    memory_mb: 512,
-    processes: 16,
-    run_memory_mb: 256,
-    output_kb: 256,
-    runs_per_turn: 10,
-  },
-  sandbox_min_free_disk_mb: 500,
-  repo_git_warning_mb: 8192,
-  commit_reminder_hours: 6,
-  refusal_fallback_model: {
-    provider: "openrouter",
-    model: "anthropic/claude-opus-5.5",
-  },
-  job_models: {
-    chat_compaction: LIGHT_JOB,
-    advisor: {
-      provider: "openrouter",
-      model: "anthropic/claude-opus-5.5",
-      reasoning_effort: "high",
-    },
-    trajectory_judge: LIGHT_JOB,
-    smart_search: LIGHT_JOB,
-    file_understanding: { provider: "openai", model: "gpt-6-luna" },
-    goal_verify: "chat",
-    sub_agent: LIGHT_JOB,
-  },
   allowed_models: ["*"],
-  library_skills_default: [
-    "agent-notes",
-    "systematic-debugging",
-    "writing-plans",
-  ],
-  code_retention: {
+  library_skills_default: ["report-writing"],
+  record_retention: {
     audit_read_days: 14,
     audit_reads_per_agent: 100000,
-    turn_days: 400,
-    turns_per_agent: 20000,
-    trace_days: 30,
-    shadow_write_days: 30,
+    chat_days: 400,
+    chats_per_agent: 20000,
   },
   trace_limits: {
     retention_days: 7,
@@ -596,7 +431,6 @@ const SETTING_DEFAULTS: SettingValues = {
   egress_refused_networks: [],
   database_warning_mb: 4096,
   stall_threshold_ms: 500,
-  sandbox_memory_guard: { min_available_mb: 256, pressure_percent: 20 },
   pin_notify: { users: [], services: [] },
   model_labels: {},
 };
@@ -613,7 +447,6 @@ const GENERAL_SETTINGS = [
   "cache_lifetime_overrides",
   "pin_notify",
   "database_warning_mb",
-  "sandbox_memory_guard",
   "stall_threshold_ms",
   "model_labels",
 ];
@@ -660,15 +493,10 @@ export const SETTINGS: SettingsResponse = {
   },
   settings: {
     ...stored({}),
-    "code.daily_budget_usd": 8,
+    "machine.daily_budget_usd": 8,
     "machine.allowed_models": ["openai/*", "anthropic/claude-haiku-*"],
     // TASK-210.40: documentation networks, no real home.
     "machine.egress_refused_networks": ["203.0.113.7/32", "2001:db8:1200::/56"],
-    "code.allowed_models": [
-      "openai/gpt-6-*",
-      "openrouter/anthropic/claude-*",
-      "anthropic/claude-opus-5.5",
-    ],
     low_credit_threshold_usd: 10,
     price_overrides: {
       "openai:gpt-6-luna": { input: 1.25, output: 10, cache_read: 0.13 },
@@ -684,39 +512,9 @@ export const SETTINGS: SettingsResponse = {
     model_labels: {
       "openai:gpt-6-luna": { tier: "light", note: "Fast and cheap" },
     },
-    sandbox_memory_guard: { min_available_mb: 512, pressure_percent: null },
-    "code.decision_models": [
-      { provider: "openrouter", model: "vendor/model-mini" },
-    ],
   },
   defaults: stored(SETTING_DEFAULTS),
   scopes: SCOPES,
-  built_in_decision_models: [{ provider: "openai", model: "gpt-5-mini" }],
-};
-
-export const SANDBOX: SandboxStatus = {
-  available: true,
-  reason: null,
-  checked_at: ago(3 * HOUR),
-  mode: "isolated_uid",
-  rootfs: "/opt/hagent/rootfs",
-  limits: {
-    cpu_seconds: 30,
-    wall_seconds: 60,
-    memory_mb: 512,
-    processes: 16,
-    run_memory_mb: 256,
-    output_kb: 256,
-    runs_per_turn: 10,
-  },
-  min_free_disk_mb: 500,
-  memory_guard: {
-    min_available_mb: 256,
-    pressure_percent: 20,
-    stops: 0,
-    available_mb: 5222,
-    pressure_now_percent: 0.4,
-  },
 };
 
 const MIB = 1024 * 1024;
@@ -775,22 +573,17 @@ const memorySum = (processes: number, rss: number, complete = true) => ({
   pss_complete: complete,
 });
 
-/** The memory report: the app and two code workers (TASK-180). */
+/** The memory report: the app and a child process (TASK-180). */
 export const MEMORY_REPORT: MemoryReport = {
   now: ago(0),
   processes: [],
   totals: {
-    all: memorySum(11, 640, false),
+    all: memorySum(3, 450, false),
     roles: {
       app: memorySum(1, 410),
-      code_worker: memorySum(8, 190, false),
-      render_worker: memorySum(1, 30),
+      child: memorySum(1, 30),
       other: memorySum(1, 10),
     },
-    agents: [
-      { agent_id: HEATING, ...memorySum(4, 110, false) },
-      { agent_id: LIGHTING, ...memorySum(4, 80, false) },
-    ],
   },
   cgroup: {
     available: true,
@@ -830,7 +623,7 @@ export const MEMORY_REPORT: MemoryReport = {
     growth: [
       {
         where:
-          "hagent_app/code/runtime/very_long_module_name_for_wrapping.py:1234",
+          "hagent_app/machine/channel/very_long_module_name_for_wrapping.py:1234",
         size_bytes: 8 * MIB,
         size_diff_bytes: 3 * MIB,
         count_diff: 15000,

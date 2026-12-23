@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext } from "react";
 
 /**
  * The agent of the agent view. `AgentShell` sets it around its tabs. Each
@@ -10,16 +10,6 @@ export const InspectAgent = createContext<string | null>(null);
 /** The agent of the agent view, or null in the inspect area. */
 export function useScopedAgent(): string | null {
   return useContext(InspectAgent);
-}
-
-/**
- * The agent filter of a screen. In the agent view, the value is the agent
- * of the view and the setter has no effect.
- */
-export function useAgentFilter(): [string, (id: string) => void] {
-  const scoped = useScopedAgent();
-  const [agentId, setAgentId] = useState("");
-  return [scoped ?? agentId, setAgentId];
 }
 
 /** The lists that `InspectListLink` opens (TASK-161). */

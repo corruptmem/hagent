@@ -18,8 +18,8 @@ import { ChangedHistory } from "./InlineHistory";
 /**
  * The section "Entities the agent changed" (TASK-245): the HA entities
  * that the service calls of the agent changed in the window of the app
- * (7 days), newest first. A call of a code-agent runner in testing mode,
- * or of a code agent in shadow mode, has the mark "would change". The name
+ * (7 days), newest first. A call of an agent in testing mode has
+ * the mark "would change". The name
  * and the current state come from the HA catalogue. The section is
  * collapsed at first, and the app reads the list only while it is open
  * (the list reads many audit rows). A press on a row opens its calls

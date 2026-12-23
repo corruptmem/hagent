@@ -1,10 +1,9 @@
 import { queryOptions } from "@tanstack/react-query";
-import { messageModelBody, request, type MessageModel } from "./client";
+import { request } from "./client";
 
-// The pins of code agents (TASK-158, docs/api.md "Pins"). A code agent pins
-// a chat message that needs a response from the operator. The operator
-// replies to it, replies and unpins it, or unpins it. Its own module, so
-// that the pin screens do not share a file with other work.
+// The pins (TASK-158, docs/api.md "Pins"). An agent pins a chat message
+// that needs a response from the operator. The operator replies to it,
+// replies and unpins it, or unpins it.
 
 /** One reply of the operator to a pin. */
 export interface PinReply {
@@ -57,17 +56,11 @@ export const pinsApi = {
       "GET",
       `${agentPath(agentId)}/pins?state=${state}`,
     ),
-  reply: (
-    agentId: string,
-    pinId: string,
-    text: string,
-    unpin: boolean,
-    choice?: MessageModel | null,
-  ) =>
+  reply: (agentId: string, pinId: string, text: string, unpin: boolean) =>
     request<{ invocation_id: string; pin: Pin }>(
       "POST",
       `${agentPath(agentId)}/pins/${encodeURIComponent(pinId)}/reply`,
-      { text, unpin, ...messageModelBody(choice) },
+      { text, unpin },
     ),
   unpin: (agentId: string, pinId: string) =>
     request<Pin>(

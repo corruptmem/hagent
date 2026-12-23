@@ -290,8 +290,7 @@ export function PlainNumber({
 }
 
 /** The settings whose value is an object of numbers. */
-type NumberObjectName =
-  "sandbox_limits" | "sandbox_memory_guard" | "code_retention" | "trace_limits";
+type NumberObjectName = "record_retention" | "trace_limits";
 type NumberObject = Record<string, number | null>;
 
 /** `stored` with one new value. The other parts keep their stored value. A

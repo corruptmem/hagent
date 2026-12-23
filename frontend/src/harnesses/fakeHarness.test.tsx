@@ -27,7 +27,7 @@ const REASON = "Needs a standalone install with a machine runtime.";
 
 function fake(change: Partial<HarnessDescriptor> = {}): HarnessDescriptor {
   return {
-    ...harnessOf("code"),
+    ...harnessOf("machine"),
     kind: "fake",
     title: "Fake",
     features: [],
@@ -44,6 +44,10 @@ function fake(change: Partial<HarnessDescriptor> = {}): HarnessDescriptor {
 
 function FakeNewAgent({ kind }: NewAgentProps) {
   return <p>The creation screen of the {kind} harness.</p>;
+}
+
+function FakeChat() {
+  return <p>The chat of the fake harness.</p>;
 }
 
 /** The fake API with `harness` added to the descriptors. */
@@ -84,23 +88,22 @@ describe("a new harness (TASK-208.3)", () => {
     // The main part makes an agent of the default harness.
     const main = await screen.findByRole("link", { name: "Create agent" });
     await waitFor(() => {
-      expect(main).toHaveAttribute("href", "/agents/new/code");
+      expect(main).toHaveAttribute("href", "/agents/new/machine");
     });
     await userEvent.click(screen.getByRole("button", { name: "Agent kinds" }));
     const menu = screen.getByRole("menu", { name: "Agent kinds" });
     // The default harness comes first with its mark (TASK-231.2). The
-    // machine harness of the fixture is unavailable (an HA app install),
-    // so it shows disabled (TASK-210.3). The others follow in the order.
+    // others follow in the order.
     expect(
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.querySelector(".menu-item-name")?.textContent),
-    ).toEqual(["New code agent", "New machine agent", "New fake agent"]);
-    expect(
-      within(menu).getByRole("menuitem", { name: /New code agent/ }),
-    ).toHaveTextContent("Default");
+    ).toEqual(["New machine agent", "New fake agent"]);
     expect(
       within(menu).getByRole("menuitem", { name: /New machine agent/ }),
+    ).toHaveTextContent("Default");
+    expect(
+      within(menu).getByRole("menuitem", { name: /New fake agent/ }),
     ).not.toHaveTextContent("Default");
     await userEvent.click(
       within(menu).getByRole("menuitem", { name: "New fake agent" }),
@@ -127,27 +130,25 @@ describe("a new harness (TASK-208.3)", () => {
     );
     renderApp("/agents");
     // The default harness (order 0) is unavailable: the main part opens
-    // the next available harness in the order, code (order 1), not the
-    // first registered one.
+    // the next available harness in the order, the machine harness.
     const main = await screen.findByRole("link", { name: "Create agent" });
     await waitFor(() => {
-      expect(main).toHaveAttribute("href", "/agents/new/code");
+      expect(main).toHaveAttribute("href", "/agents/new/machine");
     });
     await userEvent.click(screen.getByRole("button", { name: "Agent kinds" }));
     const menu = screen.getByRole("menu", { name: "Agent kinds" });
     // The menu starts with the fallback, which takes the mark "Default".
-    // The others follow the order. A tie keeps the order of the list: the
-    // machine harness of the fixture comes before the fake harness.
+    // The others follow the order.
     expect(
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.querySelector(".menu-item-name")?.textContent),
-    ).toEqual(["New code agent", "New machine agent", "New fake agent"]);
+    ).toEqual(["New machine agent", "New fake agent"]);
     expect(
-      within(menu).getByRole("menuitem", { name: /New code agent/ }),
+      within(menu).getByRole("menuitem", { name: /New machine agent/ }),
     ).toHaveTextContent("Default");
     expect(
-      within(menu).getByRole("menuitem", { name: /New code agent/ }),
+      within(menu).getByRole("menuitem", { name: /New machine agent/ }),
     ).not.toHaveAttribute("aria-disabled");
     const off = within(menu).getByRole("menuitem", {
       name: /New fake agent/,
@@ -160,11 +161,11 @@ describe("a new harness (TASK-208.3)", () => {
   });
 
   it("shows an agent of an unavailable harness with the reason", async () => {
-    // The conversation feature gives the chat view of a code agent. A
-    // harness with no chat view shows a notice (TASK-255.3).
+    registerHarnessUi("fake", {
+      chatView: () => Promise.resolve({ default: FakeChat }),
+    });
     withHarness(
       fake({
-        features: ["conversation"],
         available: false,
         unavailable_reason: REASON,
       }),
@@ -177,7 +178,7 @@ describe("a new harness (TASK-208.3)", () => {
     expect(pill).toHaveTextContent("Unavailable");
     // The chat of the agent still shows: no empty screen.
     expect(
-      await screen.findByPlaceholderText(/Message|commands/),
+      await screen.findByText("The chat of the fake harness."),
     ).toBeInTheDocument();
   });
 

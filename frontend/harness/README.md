@@ -15,14 +15,14 @@ screenshots before and after a UI change.
 
 ## Files
 
-| File             | Content                                                                                                          |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `index.html`     | The page of the harness.                                                                                         |
-| `main.ts`        | Replaces `fetch` with the fake API and `WebSocket` with a quiet socket, then loads `src/main.tsx`.               |
-| `fakeApi.ts`     | The routes of the fake API.                                                                                      |
-| `seed/`          | Seven agents (six code agents, one machine agent), code-agent transcripts, a repository, invocations, cost, etc. |
-| `vite.config.ts` | The Vite server of the harness (port 5199).                                                                      |
-| `shots.mjs`      | Takes a full-page screenshot of each screen with Playwright.                                                     |
+| File             | Content                                                                                            |
+| ---------------- | -------------------------------------------------------------------------------------------------- |
+| `index.html`     | The page of the harness.                                                                           |
+| `main.ts`        | Replaces `fetch` with the fake API and `WebSocket` with a quiet socket, then loads `src/main.tsx`. |
+| `fakeApi.ts`     | The routes of the fake API.                                                                        |
+| `seed/`          | Seven machine agents, a machine chat, invocations, cost, etc.                                      |
+| `vite.config.ts` | The Vite server of the harness (port 5199).                                                        |
+| `shots.mjs`      | Takes a full-page screenshot of each screen with Playwright.                                       |
 
 The seed data uses the types of `src/api/types.ts`, so `npm run typecheck`
 finds a seed that no longer matches the API.
@@ -45,13 +45,10 @@ finds a seed that no longer matches the API.
    browser clock stops at 2026-11-30 12:00 UTC, so each run gives the same
    relative times.
 
-Add `?heavy=N` to the address for turns of the size of a busy live agent
-(TASK-185): each turn of a conversation page gets N tool calls, each with
-a thinking text, and each text at the cut size of the page. Add
-`?latency=MS` to delay each answer of the fake API by MS milliseconds, as
-the HA cloud proxy does. With a latency, the console logs each request
-with its start and end time. Use both to measure the time to the first
-content of a screen, for example `?heavy=30&latency=300`.
+Add `?latency=MS` to the address to delay each answer of the fake API by
+MS milliseconds, as the HA cloud proxy does. With a latency, the console
+logs each request with its start and end time. Use it to measure the time
+to the first content of a screen.
 
 The skills of the machine agent change on the page until a reload
 (TASK-210.29). Add `?fault=no-skills` for a machine agent with no skills.
@@ -69,15 +66,8 @@ Add `?fault=no-key` for a model catalogue in which the provider of
 `vendor/model-mini` has no API key (TASK-229). The chat model picker and
 the machine chat model panel then show that model as "No key".
 
-Add `?fault=brain-push` for a code agent whose run history push failed:
-the Code tab footer shows the error in one line (TASK-228).
-
 Add `?fault=cap-full` for a machine agent whose kept versions fill the
 version disk cap: the `/versions` panel names the cause (TASK-237).
-
-Add `?turns=N` to the address of the page for a long transcript: the
-heating agent then has N generated turns on one page (TASK-162). Use it
-to measure the scroll of a long chat, for example `?turns=300`.
 
 `shots.mjs` writes `report.json` with the sideways overflow of each
 screen, and prints each route that the fake API does not know. Add a new

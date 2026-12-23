@@ -134,12 +134,8 @@ def _invocation_brief(row: sqlite3.Row) -> dict[str, Any]:
 def list_invocations(
     conn: sqlite3.Connection,
     filters: InvocationFilter,
-    views: Sequence[TraceView] = (),
 ) -> list[dict[str, Any]]:
     """Invocations, newest first.
-
-    ``views`` are the inspect views of the harnesses
-    (``harness/views.py``). Each one adds its data to the items.
 
     ``query`` is the history search: a case-insensitive text match on the
     request, the result and the error of the invocation.
@@ -182,8 +178,6 @@ def list_invocations(
     args.append(filters.limit)
     items = [_invocation_brief(r) for r in conn.execute(sql, args)]
     _add_token_sums(conn, items)
-    for view in views:
-        view.annotate(conn, items)
     return items
 
 
@@ -301,17 +295,11 @@ def invocation_trace(
     """The full trace of one invocation, or ``None``.
 
     ``views`` are the inspect views of the harnesses
-    (``harness/views.py``). A view adds its data to the invocation, its
-    trace turns and its inbox items. A view also serves the trace of a run
-    with no invocation row."""
+    (``harness/views.py``). A view gives the inbox items of the invocation."""
     row = conn.execute(
         "SELECT * FROM invocations WHERE id = ?", (invocation_id,)
     ).fetchone()
     if row is None:
-        for view in views:
-            found = view.trace(conn, invocation_id)
-            if found is not None:
-                return found
         return None
     invocation = _invocation_brief(row)
     invocation["request"] = redact(load_json(row["request"]))
@@ -324,9 +312,6 @@ def invocation_trace(
             (invocation_id,),
         )
     ]
-    # The pipeline turns went with the pipeline harness (TASK-255.3). The
-    # harness views give the turns of the other harnesses.
-    turns: list[dict[str, Any]] = []
     calls = [
         provider_call(r)
         for r in conn.execute(
@@ -334,12 +319,6 @@ def invocation_trace(
             (invocation_id,),
         )
     ]
-    # The parts of the harnesses: for example the inbox items of machine
-    # agents.
-    for view in views:
-        view.annotate(conn, [invocation])
-    for view in views:
-        turns += view.turns(conn, row, invocation, calls, audit_rows)
     # The invocations that merged into this one (task-57): the count and
     # the first ones.
     coalesced = {
@@ -362,12 +341,8 @@ def invocation_trace(
         "invocation": invocation,
         "inbox_items": inbox_items,
         "coalesced": coalesced,
-        "turns": turns,
         "audit": audit_rows,
         "provider_calls": calls,
-        # The rule trials went with the pipeline (TASK-255.3). The key
-        # stays for the UI.
-        "trials": [],
         "cost": trace_cost(calls),
     }
 
