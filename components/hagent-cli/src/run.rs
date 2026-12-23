@@ -17,7 +17,7 @@ use crate::output;
 use crate::request::{Built, build};
 use crate::signals;
 use crate::socket;
-use crate::table::{Run, Show};
+use crate::table::{Run, Show, list_hint};
 
 const JSON: &str = "application/json";
 /// The time between two changes of a draft.
@@ -56,9 +56,17 @@ fn exchange(args: &Args, request: &Request) -> Result<Response> {
     let response =
         http::send(conn, request).map_err(|e| stopped_or(lost(args.cmd, request.method, e)))?;
     if response.status >= 400 {
-        return Err(response.refusal());
+        return Err(missing(args, response.refusal()));
     }
     Ok(response)
+}
+
+/// A `not_found` names the commands that list the targets.
+fn missing(args: &Args, failure: Failure) -> Failure {
+    match list_hint(args.cmd.noun) {
+        Some(hint) if failure.code == "not_found" => failure.next(hint),
+        _ => failure,
+    }
 }
 
 /// The failure of the signal when one came, else `failure`.

@@ -1,0 +1,341 @@
+"""TASK-257: hagent-cli against the real channel code of the app.
+
+`mise run check-cli` builds the program and gives its path in ``HAGENT_CLI``.
+With no such variable the tests skip, because the app tests need no Rust.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shlex
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.machine.channel import ChannelServer, ChannelServices
+from hagent_app.machine.radio_routes import RadioChannel
+from hagent_app.machine.radio_stream import RadioStreams
+from hagent_app.tools.audit import AuditLog
+from helpers.agents import definition
+from helpers.fake_incus import short_dir
+from helpers.wait import WAIT_SECONDS
+from test_machine_a2a import Port, _pair
+from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414 - the fixture
+from test_machine_chat import Env as ChatEnv
+from test_machine_chat import _chat
+from test_machine_chat import env as chat_env  # noqa: F401 - the fixture
+from test_machine_ha import KITCHEN_IDS
+from test_machine_ha import Env as HAEnv
+from test_machine_ha import env as ha_env  # noqa: F401 - the fixture
+from test_machine_models import AGENT, _chat_reply, _json
+from test_machine_models import Env as ModelEnv
+from test_machine_models import make_env as model_env  # noqa: F401 - the fixture
+from test_machine_outputs import Env as OutputEnv
+from test_machine_outputs import env as output_env  # noqa: F401 - the fixture
+from test_radio_stream import FakeFeed
+from test_radio_tools import FakeStore, radio_env
+
+CLI = os.environ.get("HAGENT_CLI", "")
+pytestmark = pytest.mark.skipif(not CLI, reason="HAGENT_CLI names no program")
+DOC = Path(__file__).resolve().parents[3] / "docs" / "hagent-cli.md"
+# The nouns whose services run in the channel of ``chat_env``, and the others.
+CHAT = (
+    *("self", "inbox", "message", "pin", "file", "request", "model", "agent"),
+    *("port", "repo", "version", "backup", "api"),
+)
+ELSEWHERE = ("ha", "output", "radio")
+MakeModelEnv = Callable[..., Awaitable[ModelEnv]]
+
+
+@dataclass
+class Done:
+    code: int
+    out: str
+    err: str
+
+    @property
+    def json(self) -> Any:
+        assert self.code == 0, self.err
+        return json.loads(self.out)
+
+
+async def cli(sock: Path, *args: str, stdin: str = "") -> Done:
+    process = await asyncio.create_subprocess_exec(
+        CLI,
+        *args,
+        env={"HAGENT_SOCKET": str(sock), "HTTP_PROXY": "http://127.0.0.1:1"},
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        async with asyncio.timeout(WAIT_SECONDS):
+            out, err = await process.communicate(stdin.encode())
+    finally:
+        if process.returncode is None:
+            process.kill()
+    return Done(process.returncode or 0, out.decode(), err.decode())
+
+
+def refused(done: Done, code: str, exit_status: int) -> None:
+    """The refusal is on stderr only, with its code and a next step."""
+    assert done.err.startswith(f"error: {code}: "), (done.err, done.out)
+    assert "\nnext: " in done.err
+    assert (done.code, done.out) == (exit_status, "")
+
+
+# --------------------------------------------------------------------- HA
+
+
+async def test_home_assistant_reads_hold_the_scope(ha_env: HAEnv) -> None:  # noqa: F811
+    sock = ha_env.sock
+    states = (await cli(sock, "ha", "list-states", "--json")).json
+    assert sorted(s["entity_id"] for s in states) == KITCHEN_IDS
+    text = await cli(sock, "ha", "list-states")
+    assert text.out.startswith("entity_id\t")
+    assert "light.kitchen\t" in text.out
+    one = (await cli(sock, "ha", "get-state", "light.kitchen", "--json")).json
+    assert one["entity_id"] == "light.kitchen"
+    refused(await cli(sock, "ha", "get-state", "lock.front_door"), "not_found", 5)
+    assert (await cli(sock, "ha", "get-config", "--json")).json["version"]
+    assert "light.turn_on" in (await cli(sock, "ha", "list-services")).out
+
+
+async def test_an_out_of_scope_call_never_reaches_ha(ha_env: HAEnv) -> None:  # noqa: F811
+    sock = ha_env.sock
+    outside = ["--entity", "light.kitchen_spot"]
+    done = await cli(sock, "ha", "call-service", "light.turn_on", *outside)
+    refused(done, "scope_denied", 6)
+    command = {
+        "type": "call_service",
+        "domain": "light",
+        "service": "turn_on",
+        "target": {"entity_id": "light.kitchen_spot"},
+    }
+    done = await cli(sock, "ha", "send-commands", "-", stdin=json.dumps(command))
+    assert done.code == 6, done.err
+    assert done.err.startswith("error: unauthorized: ")
+    assert json.loads(done.out)["success"] is False
+    raw = await cli(
+        sock,
+        "api",
+        "POST",
+        "/ha/api/services/light/turn_on",
+        "--body",
+        '{"entity_id": "light.kitchen_spot"}',
+    )
+    refused(raw, "scope_denied", 6)
+    stats = ["ha", "get-statistics", "--since", "2d", "--entity", "sensor.outside"]
+    refused(await cli(sock, *stats), "unauthorized", 6)
+    assert ha_env.h.ha.commands_of("call_service") == []
+    assert ha_env.h.ha.commands_of("recorder/statistics_during_period") == []
+
+
+async def test_a_service_call_in_the_scope_runs(ha_env: HAEnv) -> None:  # noqa: F811
+    line = ["ha", "call-service", "light.turn_on", "--entity", "light.kitchen"]
+    done = await cli(ha_env.sock, *line, "--body", '{"brightness": 3}')
+    assert done.code == 0, done.err
+    (call,) = ha_env.h.ha.commands_of("call_service")
+    assert call["service_data"]["brightness"] == 3
+    assert call["target"]["entity_id"] in ("light.kitchen", ["light.kitchen"])
+
+
+async def test_websocket_commands_and_a_subscription(ha_env: HAEnv) -> None:  # noqa: F811
+    done = await cli(ha_env.sock, "ha", "send-commands", '{"type": "get_states"}')
+    assert done.code == 0, done.err
+    found = json.loads(done.out)
+    assert (found["id"], found["success"]) == (1, True)
+    line = '{"type": "subscribe_entities"}'
+    done = await cli(ha_env.sock, "ha", "send-commands", line, "--limit", "1")
+    assert done.code == 0, done.err
+    first = json.loads(done.out.splitlines()[-1])
+    assert set(first["event"]["a"]) == set(KITCHEN_IDS)
+    done = await cli(ha_env.sock, "ha", "send-commands", '{"type": "no/such"}')
+    assert (done.code, done.err.split(":")[1].strip()) == (4, "unknown_command")
+
+
+# ------------------------------------------------- messages, inbox, agents
+
+
+async def test_messages_and_the_inbox(chat_env: ChatEnv) -> None:  # noqa: F811
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    posted = (
+        await cli(sock, "message", "post", "-", "--json", stdin="# Hi\n\nall")
+    ).json
+    assert (await cli(sock, "message", "get", posted["id"])).code == 0
+    streamed = await cli(sock, "message", "stream", "--json", stdin="A text")
+    assert streamed.json["state"] == "final"
+    asked = await cli(
+        sock,
+        *("message", "ask", "Now?", "--title", "Q", "--json"),
+        *("--choice", "yes=Yes", "--choice", "Later"),
+    )
+    listed = (await cli(sock, "message", "list", "--json")).json
+    ids = {m["id"] for m in listed["messages"]}
+    assert {posted["id"], streamed.json["id"], asked.json["id"]} <= ids
+    # A pin needs a title: the channel says so, not the program.
+    refused(await cli(sock, "message", "post", "x", "--pin"), "bad_request", 4)
+    await chat_env.submit(_chat(agent.id, "hello"))
+    (item,) = (await cli(sock, "inbox", "read", "--wait", "20", "--json")).json["items"]
+    assert item["data"]["text"] == "hello"
+    line = ["message", "post", "Hi", "--reply-to", item["id"]]
+    assert (await cli(sock, *line)).code == 0
+    done = await cli(sock, "inbox", "ack", item["id"], "--json")
+    assert done.json["acked"] == [item["id"]]
+    done = await cli(sock, "inbox", "ack", "inbox-999999")
+    assert (done.code, done.err.split(":")[1]) == (5, " not_found")
+    facts = await cli(sock, "self", "get")
+    assert facts.code == 0, facts.err
+    assert "routes" not in facts.out
+
+
+async def test_an_agent_call_and_its_refusal(
+    chat_env: ChatEnv,  # noqa: F811
+    a2a_port: Port,
+) -> None:
+    sender, receiver = await _pair(chat_env, port=a2a_port.port)
+    sock = chat_env.sock(sender.id)
+    done = await cli(sock, "agent", "send", receiver.id, "Hello", "--json")
+    assert done.json["task"]["id"] == "t1"
+    sent = next(r for r in a2a_port.requests if r[1] == "/message:send")
+    assert sent[2]["message"]["parts"] == [{"text": "Hello"}]
+    assert sent[3]["A2A-Version"] == "1.0"
+    done = await cli(sock, "agent", "stream", receiver.id, "Hello", "--json")
+    assert done.code == 0, done.err
+    states = [json.loads(e)["data"]["statusUpdate"] for e in done.out.splitlines()]
+    assert states[-1]["status"]["state"] == "TASK_STATE_COMPLETED"
+    done = await cli(chat_env.sock(receiver.id), "agent", "send", sender.id, "Back")
+    refused(done, "peer_not_allowed", 6)
+
+
+def _examples(*nouns: str) -> list[list[str]]:
+    """The words of the examples of ``nouns`` in the reference."""
+    lines = re.findall(r"^```sh\nhagent-cli (.*)$", DOC.read_text(), re.MULTILINE)
+    # Each noun has its examples in one of the tests below.
+    assert {line.split()[0] for line in lines} == {*CHAT, *ELSEWHERE}
+    return [shlex.split(line) for line in lines if line.split()[0] in nouns]
+
+
+async def _run_examples(sock: Path, folder: Path, *nouns: str) -> dict[str, Done]:
+    """Run the examples and check that the channel accepts their form: a
+    target of an example can be absent or not allowed."""
+    plot = folder / "plot.png"
+    plot.write_bytes(b"x")
+    limit = asyncio.Semaphore(4)
+
+    async def run(words: list[str]) -> tuple[str, Done]:
+        line = list(words)
+        for index, word in enumerate(words):
+            if word.startswith(("/srv/jobs/", "/tmp/")):  # noqa: S108 - an example
+                line[index] = str(folder / Path(word).name)
+            elif words[index - 1] in ("--for", "--wait"):
+                line[index] = "1"
+        async with limit:
+            return shlex.join(words), await cli(sock, *line)
+
+    done = dict(await asyncio.gather(*(run(w) for w in _examples(*nouns))))
+    assert done
+    bad = {k: d.err for k, d in done.items() if d.code in (1, 2, 3, 4)}
+    assert bad == {}
+    return done
+
+
+async def test_the_channel_accepts_the_form_of_the_examples(
+    chat_env: ChatEnv,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    agent = await chat_env.machine_agent()
+    done = await _run_examples(chat_env.sock(agent.id), tmp_path, *CHAT)
+    assert sum(d.code == 0 for d in done.values()) > 15
+    hint = done["repo sync climate"].err.splitlines()[1]
+    assert hint == "next: to see what exists: hagent-cli repo list"
+
+
+async def test_the_channel_accepts_the_ha_examples(
+    ha_env: HAEnv,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    done = await _run_examples(ha_env.sock, tmp_path, "ha")
+    assert done["ha list-states"].code == 0
+
+
+async def test_the_channel_accepts_the_output_examples(
+    output_env: OutputEnv,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    agent = await output_env.agent()
+    sock = output_env.folder / f"{agent.id}.sock"
+    done = await cli(
+        sock,
+        *shlex.split(
+            "output set tank_level --name Tank --platform sensor --unit % "
+            "--state-class measurement"
+        ),
+    )
+    assert done.code == 0, done.err
+    assert (await cli(sock, "output", "set-value", "tank_level", "73.50")).code == 0
+    listed = (await cli(sock, "output", "list", "--json")).json
+    assert [o["value"] for o in listed["outputs"]] == [73.5]
+    assert "- key: tank_level\n" in (await cli(sock, "output", "list")).out
+    await _run_examples(sock, tmp_path, "output")
+
+
+async def test_the_channel_accepts_the_radio_examples(tmp_path: Path) -> None:
+    async with radio_env(tmp_path, FakeStore()) as env, short_dir() as folder:
+        audit = AuditLog(env.db)
+        streams = RadioStreams(
+            lambda: cast("Any", FakeFeed()), env.agents.reader, lambda: audit
+        )
+        services = ChannelServices(
+            radio=RadioChannel(env.agents.reader, lambda: env.executor),
+            radio_streams=streams,
+        )
+
+        async def facts(_agent_id: str) -> dict[str, Any] | None:
+            return {}
+
+        server = ChannelServer(facts, services)
+        socks = {}
+        for allowed in (True, False):
+            data = definition(name=f"Radio {allowed}", tools__radio=allowed)
+            agent = await env.agents.create(AgentDefinition.from_json(json.dumps(data)))
+            socks[allowed] = folder / f"{allowed}.sock"
+            await server.open(agent.id, socks[allowed], None)
+        try:
+            done = await _run_examples(socks[True], tmp_path, "radio")
+            assert done["radio list-scanners"].code == 0
+            calls = len(env.store.calls)
+            done = await _run_examples(socks[False], tmp_path, "radio")
+            assert {d.code for d in done.values()} == {6}
+            assert len(env.store.calls) == calls
+        finally:
+            await streams.stop()
+            await server.close_all()
+
+
+# ----------------------------------------------------------------- models
+
+
+async def test_a_model_call_and_its_refusals(model_env: MakeModelEnv) -> None:  # noqa: F811
+    env = await model_env()
+    env.upstream.reply = lambda _r: _json(200, _chat_reply())
+    line = ["model", "ask", "Which colour?", "--model"]
+    done = await cli(env.sock, *line, "openai/gpt-4o-mini", "--max-tokens", "20")
+    assert (done.code, done.out) == (0, "Blue.\n"), done.err
+    assert env.upstream.body()["max_completion_tokens"] == 20
+    count = len(env.upstream.seen)
+    env.providers.component.meter.set_agent_budgets({AGENT: 0.0})
+    refused(await cli(env.sock, *line, "openai/gpt-4o-mini"), "budget_spent", 7)
+    for model in ("openai/none", "anthropic/none"):
+        done = await cli(env.sock, *line, model)
+        assert done.code in (4, 5, 6), done.err
+        assert done.err.startswith("error: ")
+        assert done.out == ""
+    assert len(env.upstream.seen) == count

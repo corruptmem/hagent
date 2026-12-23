@@ -18,7 +18,7 @@ dest="${out}/hagent"
 
 rm -rf "${dest}"
 mkdir -p "${dest}/source/components/hagentd" "${dest}/source/client" \
-  "${dest}/source/components/web"
+  "${dest}/source/components/web" "${dest}/source/components/hagent-cli"
 
 # The image files.
 cp "${root}/deploy/standalone/Dockerfile" "${dest}/"
@@ -38,6 +38,11 @@ cp "${root}/client/pyproject.toml" "${dest}/source/client/"
 tar -C "${root}/components/web" \
   --exclude=./node_modules --exclude=./dist --exclude='*.tsbuildinfo' \
   -cf - . | tar -C "${dest}/source/components/web" -xf -
+
+# hagent-cli, without its build output.
+tar -C "${root}/components/hagent-cli" \
+  --exclude=./target --exclude=./dist \
+  -cf - . | tar -C "${dest}/source/components/hagent-cli" -xf -
 
 # No caches in the build context.
 find "${dest}/source" -name __pycache__ -type d -prune -exec rm -rf {} +

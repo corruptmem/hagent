@@ -1526,7 +1526,7 @@ pub const CODES: &[Code] = &[
         "not_found",
         5,
         "The target does not exist, or it is not yours to see.",
-        "the list command of the same noun shows what exists",
+        "make sure that the ID or the name is right",
     ),
     code(
         "scope_denied",
@@ -1650,4 +1650,14 @@ pub fn find_code(name: &str) -> Option<&'static Code> {
 
 pub fn find(noun: &str, verb: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.noun == noun && c.verb == verb)
+}
+
+/// The commands that show which targets of `noun` exist, as text.
+pub fn list_hint(noun: &str) -> Option<String> {
+    let names: Vec<String> = COMMANDS
+        .iter()
+        .filter(|c| c.noun == noun && c.verb.starts_with("list"))
+        .map(|c| format!("hagent-cli {}", c.name()))
+        .collect();
+    (!names.is_empty()).then(|| format!("to see what exists: {}", names.join(", ")))
 }

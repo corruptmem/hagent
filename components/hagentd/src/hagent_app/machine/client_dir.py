@@ -4,7 +4,7 @@ sections 3.2 and 3.3, TASK-256).
 - ``/hagent/bin/``: the tools of the app. All machines share one host
   folder. The app writes it at each start as one set with the ``.data``
   symlink swap of ``metadata.write_set``, so a machine never sees half of
-  an update. Until TASK-257 it holds only a README.
+  an update. It holds hagent-cli (TASK-257) and a README.
 - ``/hagent/run/env``: the variables of section 3.3. They hold no secret.
   The app writes the file into the host folder of ``/hagent/run`` of each
   machine with an atomic rename, before each create, start and restore.
@@ -16,6 +16,7 @@ machine without a restart.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import secrets
 from collections.abc import Mapping
@@ -54,14 +55,26 @@ SOCKET = dict(ENV)["HAGENT_SOCKET"]
 # The socket of the layout before TASK-256.
 OLD_SOCKET = "/run/hagent/hagent.sock"
 
-# The README of ``/hagent/bin`` until TASK-257 adds hagent-cli.
-BIN_README = """# /hagent/bin
+CLI = "hagent-cli"
+# The build output. `mise run cli-build` makes it in a source checkout. The
+# app image has it at the same place (deploy/standalone/Dockerfile).
+CLI_FILE = Path(__file__).resolve().parents[4] / CLI / "dist" / CLI
+
+_LOG = logging.getLogger(__name__)
+
+# The README of ``/hagent/bin``.
+_BIN_README = """# /hagent/bin
 
 hagent puts its tools for this machine here (app version {version}). The
 folder is read-only. The app replaces it when the app starts.
 
-The folder holds no tool yet. Use the channel at http://127.0.0.1:3180 or
-the socket /hagent/ipc/hagent.sock.
+"""
+_CLI_README = """`/hagent/bin/hagent-cli` does everything that this machine can do
+through hagent. Start with `/hagent/bin/hagent-cli help`.
+"""
+_NO_CLI_README = """This app has no hagent-cli. Use the channel at
+http://127.0.0.1:3180 or the socket /hagent/ipc/hagent.sock. `GET /self` lists
+the routes.
 """
 
 
@@ -105,8 +118,8 @@ def write_old_env(folder: Path) -> None:
 def write_bin_dir(folder: Path, programs: Mapping[str, bytes] | None = None) -> None:
     """Write the tools of the app into ``folder`` (the host source of
     ``/hagent/bin``) as one set. Each item of ``programs`` (file name to
-    content) is executable, for example the hagent-cli of TASK-257. The
-    directory itself stays: each mount keeps its inode."""
+    content) is executable, for example hagent-cli. The directory itself
+    stays: each mount keeps its inode."""
     folder.mkdir(mode=0o755, parents=True, exist_ok=True)
     os.chmod(folder, 0o755)  # noqa: PTH101, S103 - each machine reads it
     found = dict(programs or {})
@@ -114,7 +127,19 @@ def write_bin_dir(folder: Path, programs: Mapping[str, bytes] | None = None) -> 
         msg = "README.md is no program"
         raise ValueError(msg)
     files: dict[str, str | bytes] = {
-        "README.md": BIN_README.format(version=__version__),
+        "README.md": _BIN_README.format(version=__version__)
+        + (_CLI_README if CLI in found else _NO_CLI_README),
         **found,
     }
     write_set(folder, files, dirs=(), executable=found)
+
+
+def write_tools(folder: Path, cli: Path = CLI_FILE) -> None:
+    """Write hagent-cli and the README into ``folder``. An app with no build
+    of hagent-cli writes only the README: its machines use the channel."""
+    try:
+        programs = {CLI: cli.read_bytes()}
+    except OSError as err:
+        _LOG.warning("no hagent-cli for the machines: %s", err)
+        programs = {}
+    write_bin_dir(folder, programs)

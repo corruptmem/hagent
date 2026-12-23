@@ -39,7 +39,13 @@ from hagent_app.machine.allowlist import (
     paths_for,
 )
 from hagent_app.machine.check import check
-from hagent_app.machine.client_dir import ENV, env_text, write_bin_dir, write_env
+from hagent_app.machine.client_dir import (
+    ENV,
+    env_text,
+    write_bin_dir,
+    write_env,
+    write_tools,
+)
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import (
@@ -731,8 +737,8 @@ async def test_a_create_refuses_an_outdated_image(
 
 
 def test_the_bin_dir_is_one_set_with_no_program(tmp_path: Path) -> None:
-    """TASK-256: no Python stub program; the README waits for TASK-257. Each
-    write swaps the whole set with one rename of ``.data``."""
+    """TASK-256: with no program, the README names the channel. Each write swaps
+    the whole set with one rename of ``.data``."""
     folder = tmp_path / "bin"
     write_bin_dir(folder)
     readme = folder / "README.md"
@@ -747,6 +753,33 @@ def test_the_bin_dir_is_one_set_with_no_program(tmp_path: Path) -> None:
     assert os.readlink(folder / ".data") != first  # noqa: PTH115
     # The mount keeps the inode of the folder.
     assert folder.stat().st_ino == inode
+
+
+def test_the_app_writes_hagent_cli(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """TASK-257 AC 6: the program goes into the set of /hagent/bin. An app
+    with no build of it writes the README and one log line."""
+    folder, build = tmp_path / "bin", tmp_path / "hagent-cli"
+    write_tools(folder, build)
+    assert sorted(p.name for p in folder.iterdir() if p.name[0] != ".") == ["README.md"]
+    assert "127.0.0.1:3180" in (folder / "README.md").read_text()
+    (record,) = caplog.records
+    assert "no hagent-cli" in record.getMessage()
+    for content in (b"\x7fELF one", b"\x7fELF two"):
+        build.write_bytes(content)
+        old = (folder / "hagent-cli").open("rb") if content.endswith(b"two") else None
+        write_tools(folder, build)
+        program = folder / "hagent-cli"
+        assert os.readlink(program) == ".data/hagent-cli"  # noqa: PTH115
+        assert program.read_bytes() == content
+        assert stat.S_IMODE(program.stat().st_mode) == 0o755
+        if old is not None:
+            # A program that runs keeps its file: the swap writes a new one.
+            with old:
+                assert old.read() == b"\x7fELF one"
+    assert "/hagent/bin/hagent-cli help" in (folder / "README.md").read_text()
+    assert len(caplog.records) == 1
 
 
 # -------------------------------------------------------------------- layout
