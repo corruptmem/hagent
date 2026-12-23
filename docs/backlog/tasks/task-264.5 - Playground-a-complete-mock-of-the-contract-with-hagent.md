@@ -4,6 +4,7 @@ title: 'Playground: a complete mock of the contract with hagent'
 status: To Do
 assignee: []
 created_date: '2026-12-23 22:37'
+updated_date: '2026-12-23 22:47'
 labels: []
 dependencies: []
 parent_task_id: TASK-264
@@ -22,3 +23,9 @@ The operator wants this later, not now (2026-12-23). The stand-in for hagent in 
 - [ ] #1 The real hagent-cli works in the playground
 - [ ] #2 A test compares the routes of the mock with the routes of the channel, so a new route cannot stay missing
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The four tools are gone since template commit 8a84205, so the playground cannot send a message, a question or a request now. A trial with the real hagent-cli in the playground worked with no change of the stand-in for: self get, message post, message ask, request create.
+<!-- SECTION:NOTES:END -->
