@@ -1,7 +1,7 @@
 """The connection of the agent to hagent: the client of the channel.
 
-Only the agent uses it. Each other program of the machine uses
-``/hagent/bin/hagent-cli``.
+Only the agent uses it: for the inbox, its answers and its steps. The model and
+each other program of the machine use ``/hagent/bin/hagent-cli``.
 
 The channel knows the machine from its socket, so the calls carry no key.
 The client is synchronous and safe for threads. Async code runs a call with
@@ -11,9 +11,9 @@ The client is synchronous and safe for threads. Async code runs a call with
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
 import httpx2
 
@@ -21,16 +21,10 @@ from agentd.trace import traceparent
 
 SOCKET = "/hagent/ipc/hagent.sock"
 # The limits of the channel for a message.
-MAX_TITLE = 120
 MAX_STEP = 200
-MAX_LABEL = 80
 DEFAULT_LEASE = 600
 _TIMEOUT = 30.0
 _SERVER_ERROR = 500
-
-type Notify = Literal["normal", "critical"]
-# A choice is its label, or a pair of an ID and a label.
-type Choice = str | tuple[str, str]
 
 
 class ChannelError(Exception):
@@ -57,15 +51,6 @@ def one_line(text: str, limit: int) -> str:
 @dataclass(frozen=True, slots=True)
 class Message:
     """A message of the chat. ``raw`` holds each field of the channel."""
-
-    id: str
-    state: str
-    raw: Mapping[str, Any]
-
-
-@dataclass(frozen=True, slots=True)
-class Request:
-    """A harness request. ``raw`` holds each field of the channel."""
 
     id: str
     state: str
@@ -108,10 +93,9 @@ class Draft:
         """Send the whole text. A repeated call changes nothing."""
         self.channel.patch(self.id, {"text": text})
 
-    def finish(self, text: str | None = None, **fields: Any) -> Message:
-        """Make the message final. ``fields`` can hold ``title``, ``pin``,
-        ``choices``, ``expires_at`` and ``notify``."""
-        body = {**fields, "final": True}
+    def finish(self, text: str | None = None) -> Message:
+        """Make the message final."""
+        body: dict[str, Any] = {"final": True}
         if text is not None:
             body["text"] = text
         return self.channel.patch(self.id, body)
@@ -125,22 +109,6 @@ def _send_trace(request: httpx2.Request) -> None:
     value = traceparent()
     if value is not None and "traceparent" not in request.headers:
         request.headers["traceparent"] = value
-
-
-def _choices(choices: Sequence[Choice]) -> list[dict[str, str]]:
-    pairs = [
-        (f"choice-{n}", choice) if isinstance(choice, str) else choice
-        for n, choice in enumerate(choices, 1)
-    ]
-    return [{"id": i, "label": one_line(label, MAX_LABEL)} for i, label in pairs]
-
-
-def _parts(names: Sequence[str]) -> dict[str, list[str]]:
-    """Entity IDs and domains. ``light.hall`` is an entity. ``light`` and
-    ``light.*`` are the domain ``light``."""
-    domains = [n.removesuffix(".*") for n in names if "." not in n or n.endswith(".*")]
-    entities = [n for n in names if "." in n and not n.endswith(".*")]
-    return {"entities": entities, "domains": domains}
 
 
 def default_socket() -> str:
@@ -214,27 +182,15 @@ class Channel:
     def _to_message(data: Any) -> Message:
         return Message(str(data["id"]), str(data["state"]), data)
 
-    def post(  # noqa: PLR0913 - the fields of a message
+    def post(
         self,
         text: str,
         *,
         in_reply_to: str | None = None,
         started_by: str | None = None,
-        pin: bool = False,
-        title: str | None = None,
-        notify: Notify | None = None,
     ) -> Message:
-        if title is None and (pin or notify is not None):
-            title = text
         return self._message(
-            {
-                "text": text,
-                "in_reply_to": in_reply_to,
-                "started_by": started_by,
-                "pin": pin or None,
-                "title": None if title is None else one_line(title, MAX_TITLE),
-                "notify": notify,
-            }
+            {"text": text, "in_reply_to": in_reply_to, "started_by": started_by}
         )
 
     def draft(
@@ -259,27 +215,6 @@ class Channel:
             {
                 "kind": "step",
                 "text": one_line(summary, MAX_STEP),
-                "started_by": started_by,
-            }
-        )
-
-    def ask(  # noqa: PLR0913 - the fields of a question
-        self,
-        text: str,
-        choices: Sequence[Choice],
-        *,
-        title: str | None = None,
-        expires_at: str | None = None,
-        notify: Notify | None = None,
-        started_by: str | None = None,
-    ) -> Message:
-        return self._message(
-            {
-                "text": text,
-                "title": one_line(title or text, MAX_TITLE),
-                "choices": _choices(choices),
-                "expires_at": expires_at,
-                "notify": notify,
                 "started_by": started_by,
             }
         )
@@ -360,34 +295,3 @@ class Channel:
 
     def renew(self, item_id: str, seconds: int = DEFAULT_LEASE) -> None:
         self.call("POST", f"/inbox/{item_id}/lease", {"seconds": seconds})
-
-    # ---------------------------------------------------------- requests
-
-    def request_ha_scope(
-        self,
-        reason: str,
-        *,
-        read: Sequence[str] = (),
-        control: Sequence[str] = (),
-        services: Sequence[str] = (),
-        any_service: bool = False,
-    ) -> Request:
-        """``read`` and ``control`` hold entity IDs (``light.hall``) and
-        domains (``light``). ``services`` holds exact service names. A
-        grant gives exactly these parts. A control target needs a service:
-        name it, or ask for ``any_service`` (each service that is not
-        indirect)."""
-        data = self.call(
-            "POST",
-            "/requests",
-            {
-                "kind": "ha_scope",
-                "reason": reason,
-                "ha": {
-                    "read": _parts(read),
-                    "control": _parts(control),
-                    "services": {"any": any_service, "allow": list(services)},
-                },
-            },
-        )
-        return Request(str(data["id"]), str(data["state"]), data)

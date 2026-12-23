@@ -6,8 +6,8 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import asdict, replace
+from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +23,6 @@ from pydantic_ai.messages import (
     ToolCallPart,
     UserPromptPart,
 )
-
-from agentd.answer import Post
 
 log = logging.getLogger(__name__)
 # The ended items that the agent remembers.
@@ -304,20 +302,6 @@ class Briefs:
         _try_write(self._path, {"last": self.last, "item": item, "shown": shown})
 
 
-def _ready_post(value: Any) -> Post:
-    """The stored form of a ready answer. Image 3 and older wrote only the
-    text."""
-    if not isinstance(value, Mapping):
-        return Post(str(value))
-    title, notify = value.get("title"), value.get("notify")
-    return Post(
-        str(value.get("text") or ""),
-        title=None if title is None else str(title),
-        pin=value.get("pin") is True,
-        notify=notify if notify in ("normal", "critical") else None,
-    )
-
-
 class ReadyAnswers:
     """The answers that are ready but not in the chat yet, by item ID. When
     the channel is away for a long time, the item comes back. The agent then
@@ -326,19 +310,19 @@ class ReadyAnswers:
     def __init__(self, folder: Path) -> None:
         self._path = folder / "ready-answers.json"
         found = _read_json(self._path)
-        self._posts: dict[str, Post] = (
-            {str(k): _ready_post(v) for k, v in found.items()}
+        self._posts: dict[str, str] = (
+            {str(k): str(v) for k, v in found.items()}
             if isinstance(found, dict)
             else {}
         )
 
-    def get(self, item_id: str) -> Post | None:
+    def get(self, item_id: str) -> str | None:
         return self._posts.get(item_id)
 
-    def add(self, item_id: str, post: Post) -> None:
+    def add(self, item_id: str, text: str) -> None:
         # An item that the app gave up never comes back: drop the oldest.
         kept = list(self._posts.items())[-(MAX_READY - 1) :]
-        self._posts = {**dict(kept), item_id: post}
+        self._posts = {**dict(kept), item_id: text}
         self._save()
 
     def remove(self, item_id: str) -> None:
@@ -346,4 +330,4 @@ class ReadyAnswers:
             self._save()
 
     def _save(self) -> None:
-        _try_write(self._path, {k: asdict(p) for k, p in self._posts.items()})
+        _try_write(self._path, self._posts)

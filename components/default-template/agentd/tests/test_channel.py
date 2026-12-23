@@ -24,13 +24,6 @@ def test_a_post_sends_only_the_given_fields(fake: FakeChannel) -> None:
     message = fake.channel().post("The tank is full.")
     assert fake.calls[0].body == {"text": "The tank is full."}
     assert message.state == "final"
-    fake.channel().post("Line one\nline two", pin=True, notify="normal")
-    assert fake.calls[1].body == {
-        "text": "Line one\nline two",
-        "pin": True,
-        "title": "Line one line two",
-        "notify": "normal",
-    }
 
 
 def test_a_draft_grows_and_ends(fake: FakeChannel) -> None:
@@ -38,22 +31,10 @@ def test_a_draft_grows_and_ends(fake: FakeChannel) -> None:
     draft.replace("One")
     draft.replace("One two")
     assert fake.messages[draft.id]["text"] == "One two"
-    assert draft.finish(title="T").state == "final"
+    assert draft.finish().state == "final"
     with pytest.raises(ChannelError) as err:
         draft.replace("late")
     assert err.value.code == "conflict"
-
-
-def test_a_question_takes_labels_or_pairs(fake: FakeChannel) -> None:
-    fake.channel().ask("Heat now?", ["Yes", ("later", "In an hour")], title="Heat")
-    assert fake.calls[0].body == {
-        "text": "Heat now?",
-        "title": "Heat",
-        "choices": [
-            {"id": "choice-1", "label": "Yes"},
-            {"id": "later", "label": "In an hour"},
-        ],
-    }
 
 
 def test_a_step_is_one_short_line(fake: FakeChannel) -> None:
@@ -62,27 +43,6 @@ def test_a_step_is_one_short_line(fake: FakeChannel) -> None:
     assert body["kind"] == "step"
     assert len(body["text"]) == 200
     assert "\n" not in body["text"]
-
-
-def test_a_scope_request_splits_entities_and_domains(fake: FakeChannel) -> None:
-    channel = fake.channel()
-    channel.request_ha_scope("Plan the heating.", read=["sensor.outdoor", "weather"])
-    assert fake.calls[0].body == {
-        "kind": "ha_scope",
-        "reason": "Plan the heating.",
-        "ha": {
-            "read": {"entities": ["sensor.outdoor"], "domains": ["weather"]},
-            "control": {"entities": [], "domains": []},
-            "services": {"any": False, "allow": []},
-        },
-    }
-    channel.request_ha_scope("x", control=["light.*"], services=["light.turn_on"])
-    ha = fake.calls[1].body["ha"]
-    assert "level" not in ha
-    assert ha["control"] == {"entities": [], "domains": ["light"]}
-    assert ha["services"] == {"any": False, "allow": ["light.turn_on"]}
-    channel.request_ha_scope("x", control=["light.hall"], any_service=True)
-    assert fake.calls[2].body["ha"]["services"] == {"any": True, "allow": []}
 
 
 def test_an_item_ends_with_an_ack_or_a_result(fake: FakeChannel) -> None:
@@ -107,9 +67,9 @@ def test_a_refused_ack_is_an_error(fake: FakeChannel) -> None:
 
 
 def test_errors_carry_the_hagent_code(fake: FakeChannel) -> None:
-    fake.refuse["POST /requests"] = (403, "request_not_allowed")
+    fake.refuse["POST /messages"] = (403, "request_not_allowed")
     with pytest.raises(ChannelError) as err:
-        fake.channel().request_ha_scope("x", read=["a.b"])
+        fake.channel().post("x")
     assert (err.value.code, err.value.status) == ("request_not_allowed", 403)
     assert not isinstance(err.value, ChannelUnavailableError)
     fake.refuse["GET /self"] = (502, "upstream_error")

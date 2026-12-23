@@ -12,7 +12,6 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterable, Callable
-from dataclasses import dataclass, replace
 
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -27,7 +26,6 @@ from agentd.channel import (
     ChannelError,
     ChannelUnavailableError,
     Draft,
-    Notify,
 )
 
 log = logging.getLogger(__name__)
@@ -64,17 +62,6 @@ def _cut(text: str, limit: int = MAX_TEXT) -> str:
     return text if len(text) <= limit else text[: limit - len(CUT)] + CUT
 
 
-@dataclass(frozen=True, slots=True)
-class Post:
-    """The message that ends a turn. Only ``tell_operator`` sets a title, a
-    pin or a notice."""
-
-    text: str
-    title: str | None = None
-    pin: bool = False
-    notify: Notify | None = None
-
-
 class Answer:
     """The answer to the item ``item_id``: the text that ends its turn.
     ``again`` is true when an earlier attempt can have posted the answer."""
@@ -89,18 +76,10 @@ class Answer:
         self._parts: list[str] = []
         self._draft: Draft | None = None
         self._last = 0.0
-        # The texts that ``post_message`` posted in this turn.
-        self.told: list[str] = []
 
     @property
     def text(self) -> str:
         return "\n\n".join(p.strip() for p in self._parts if p.strip())
-
-    @property
-    def repeats(self) -> bool:
-        """True when the chat has the whole text already, as a message of
-        this turn. An open draft must end, so it is no repeat."""
-        return self._draft is None and self.text in {t.strip() for t in self.told}
 
     async def stream(self, events: AsyncIterable[AgentStreamEvent]) -> None:
         """Take the text of a run as the model writes it."""
@@ -125,9 +104,6 @@ class Answer:
         text = self.text
         now = time.monotonic()
         if not DRAFT_FROM <= len(text) <= MAX_TEXT or now - self._last < DRAFT_SECONDS:
-            return
-        if any(t.strip().startswith(text) for t in self.told):
-            # It can become a repeat of a message (``repeats``).
             return
         self._last = now
         try:
@@ -159,37 +135,18 @@ class Answer:
             return False
         return await must_arrive(lambda: self._channel.reply_to(self._item)) is not None
 
-    async def finish(self, post: Post) -> None:
-        """Post ``post`` as the final answer, one time. Only the answer of a
-        reply turn has a draft, and it has no other field than its text."""
+    async def finish(self, text: str) -> None:
+        """Post ``text`` as the final answer, one time."""
         draft = self._draft
-        if draft is None or not await self._finish_draft(draft, post.text):
-            await must_arrive(lambda: self._post(post))
+        if draft is None or not await self._finish_draft(draft, text):
+            await must_arrive(lambda: self._post(text))
 
-    def _post(self, post: Post) -> None:
+    def _post(self, text: str) -> None:
         # A call that failed can have arrived: its response got lost.
         if self._unsure and self._channel.reply_to(self._item) is not None:
             return
         self._unsure = True
-        try:
-            self._send(post)
-        except ChannelError as err:
-            if not post.pin or err.code != "rate_limited":
-                raise
-            # Too many open pins give this code too, and no wait helps then.
-            # A pin sends a notice, so the message without it asks for one.
-            log.warning("the message posts without its pin: %s", err)
-            self._send(replace(post, pin=False, notify=post.notify or "normal"))
-
-    def _send(self, post: Post) -> None:
-        self._channel.post(
-            post.text,
-            in_reply_to=self._item,
-            started_by=self._item,
-            title=post.title,
-            pin=post.pin,
-            notify=post.notify,
-        )
+        self._channel.post(text, in_reply_to=self._item, started_by=self._item)
 
     async def _finish_draft(self, draft: Draft, text: str) -> bool:
         """Make the draft final. Return false when the app closed it."""

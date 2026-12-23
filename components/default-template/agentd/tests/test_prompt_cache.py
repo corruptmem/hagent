@@ -89,7 +89,7 @@ async def test_the_second_call_of_a_turn_reads_the_history(settings: Settings) -
         assert "cache_control" in body
     assert _read(first) == 0
     # The second call reads all that the first one wrote.
-    assert _read(second) == _written(first) > 10 * _written(second) > 0
+    assert _read(second) == _written(first) > 5 * _written(second) > 0
     assert first["input_tokens"] == second["input_tokens"] == 0
 
 

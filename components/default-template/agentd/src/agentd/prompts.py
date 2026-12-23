@@ -18,10 +18,10 @@ from agentd.channel import Item
 # The model must know the two ends of such a turn. They stand in the prompt,
 # because the agent can change its file of instructions.
 NOBODY_WAITS = (
-    "[Nobody waits for an answer to this item. Do the work that it needs. Then"
-    " end with the tool `tell_operator` when the operator must know something"
-    " new. Else end with the tool `end_silently`. The chat shows no other text"
-    " of this turn.]"
+    "[Nobody waits for an answer to this item. Do the work that it needs. When"
+    " the operator must know something new, tell them with `hagent-cli message"
+    " post` in the shell. Then end with the tool `end_silently`. The chat shows"
+    " no text that you write in this turn.]"
 )
 
 # The operator decided a moment ago and can wait for the work that needed it.

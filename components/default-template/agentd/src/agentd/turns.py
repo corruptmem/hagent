@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
@@ -30,7 +30,7 @@ from pydantic_ai_harness.compaction import (
 )
 
 from agentd import metadata
-from agentd.answer import Answer, Post, must_arrive
+from agentd.answer import Answer, must_arrive
 from agentd.channel import Channel, ChannelError, ChannelUnavailableError, Item
 from agentd.history import (
     Briefs,
@@ -331,9 +331,8 @@ class Turns:
     async def chat(self, item: Item, *, reply: bool) -> None:
         """A turn of the chat. With ``reply``, the operator waits: the whole
         text of the model is the answer, and a failure is an answer too.
-        Without it, the model ends with ``tell_operator`` or with nothing,
-        and a failure raises. A reply never repeats a text that
-        ``post_message`` posted in the turn."""
+        Without it, the model sends each message with ``hagent-cli`` and ends
+        with nothing, and a failure raises."""
         answer = Answer(self._channel, item.id, again=item.attempt > 1)
         if await self._answered(answer, item):
             return
@@ -356,20 +355,10 @@ class Turns:
         note = await self._save(run.messages, run.lost)
         lost = self._history.lost
         if not reply:
-            if said is None:
-                if not lost:
-                    return
-                said = Post("")
-            answer.take(said.text)
-            said = replace(said, text=answer.whole(note, lost))
-            await self._finish(answer, item, said)
-            return
-        if answer.repeats:
-            # The chat has this text: ``post_message`` posted it.
-            if not note and not lost:
+            if said is None and not lost:
                 return
-            answer.take("")
-        await self._finish(answer, item, Post(answer.whole(note, lost)))
+            answer.take(said or "")
+        await self._finish(answer, item, answer.whole(note, lost))
 
     async def _tries(
         self, basis: Basis, turn: Turn, text: str, history: list[ModelMessage]
@@ -436,8 +425,8 @@ class Turns:
         if not turn.reply or isinstance(err, ChannelError):
             raise err
         log.warning("the turn of %s failed: %r", turn.item.id, err)
-        post = Post(answer.whole(failure, note, self._history.lost))
-        await self._finish(answer, turn.item, post)
+        text = answer.whole(failure, note, self._history.lost)
+        await self._finish(answer, turn.item, text)
 
     async def settle(self, item: Item) -> None:
         """Call it when ``item`` ended: its turn checked the brief."""
@@ -454,16 +443,16 @@ class Turns:
         await asyncio.to_thread(self._ready.remove, item.id)
         return True
 
-    async def _finish(self, answer: Answer, item: Item, post: Post) -> None:
+    async def _finish(self, answer: Answer, item: Item, text: str) -> None:
         """Post the answer. Keep it until the channel took it."""
-        await asyncio.to_thread(self._ready.add, item.id, post)
-        await self._post(answer, post)
+        await asyncio.to_thread(self._ready.add, item.id, text)
+        await self._post(answer, text)
         await asyncio.to_thread(self._ready.remove, item.id)
 
-    async def _post(self, answer: Answer, post: Post) -> None:
-        await answer.finish(post)
+    async def _post(self, answer: Answer, text: str) -> None:
+        await answer.finish(text)
         lost = self._history.lost
-        if lost and lost in post.text:
+        if lost and lost in text:
             self._history.told()
 
     async def _save(self, messages: list[ModelMessage], lost: str) -> str:

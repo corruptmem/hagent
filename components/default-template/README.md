@@ -56,7 +56,8 @@ program of the agent wrote.
   the agent decides if it tells you something.
 
 These things differ from a real machine: there is no systemd, no Home Assistant
-and no `hagent-cli`. The agent can reach the whole internet and your local
+and no `hagent-cli`. So the agent cannot send a message, a question or a request
+here: it uses `hagent-cli` for them. The agent can reach the whole internet and your local
 network. It cannot read your keys: only the other container has them. The
 playground has no budget, so each call costs money at your provider. All chats
 go away when you stop it.

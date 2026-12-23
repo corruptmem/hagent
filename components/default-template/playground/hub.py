@@ -40,8 +40,8 @@ HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 HOSTS |= {os.environ["PLAY_HOST"]} if os.environ.get("PLAY_HOST") else set()
 BRIEF = (
     "A developer tries you out on a workstation. There is no Home Assistant and no"
-    " hagent here, so hagent-cli does not work. Your shell and your other tools"
-    " work. The container has no systemd."
+    " hagent here, so hagent-cli does not work: you cannot send a message, a"
+    " question or a request with it. Your shell works. The container has no systemd."
 )
 # The path of the agent, the host, the path of the provider and its key.
 OPENAI = ("api.openai.com", "/v1", "OPENAI_API_KEY")
