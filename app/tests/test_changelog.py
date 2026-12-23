@@ -29,13 +29,12 @@ _CHANGELOG = """# Changelog
 
 - Old entry.
 """
-_CONFIG = 'name: hagent\nversion: "0.5.14"\nslug: hagent\n'
+_CURRENT = "0.5.14\n"
 
 
 def _repo(tmp_path: Path, fragments: dict[str, str]) -> Path:
-    (tmp_path / "hagent").mkdir()
-    (tmp_path / "hagent" / "CHANGELOG.md").write_text(_CHANGELOG)
-    (tmp_path / "hagent" / "config.yaml").write_text(_CONFIG)
+    (tmp_path / "CHANGELOG.md").write_text(_CHANGELOG)
+    (tmp_path / "VERSION").write_text(_CURRENT)
     changes = tmp_path / "changes"
     changes.mkdir()
     shutil.copy(ROOT / "changes" / "README.md", changes / "README.md")
@@ -45,7 +44,7 @@ def _repo(tmp_path: Path, fragments: dict[str, str]) -> Path:
 
 
 def test_repository_changelog_and_fragments_are_valid() -> None:
-    """No Unreleased section, valid fragments, matching config version."""
+    """No Unreleased section, valid fragments, matching version."""
     assert release.check(ROOT) == []
 
 
@@ -59,13 +58,11 @@ def test_release_collects_fragments_in_task_order(tmp_path: Path) -> None:
         },
     )
     assert release.main(["--root", str(root), "0.5.15"]) == 0
-    assert (root / "hagent" / "CHANGELOG.md").read_text() == (
+    assert (root / "CHANGELOG.md").read_text() == (
         "# Changelog\n\n## 0.5.15\n\n- First.\n  More text.\n\n- Second.\n\n"
         "- Third.\n\n## 0.5.14\n\n- Old entry.\n"
     )
-    assert (root / "hagent" / "config.yaml").read_text() == (
-        'name: hagent\nversion: "0.5.15"\nslug: hagent\n'
-    )
+    assert (root / "VERSION").read_text() == "0.5.15\n"
     assert [p.name for p in (root / "changes").iterdir()] == ["README.md"]
     assert release.check(root) == []
 
@@ -87,14 +84,14 @@ def test_release_refuses(
     root = _repo(tmp_path, fragments)
     with pytest.raises(release.ReleaseError, match=match):
         release.release(root, version)
-    assert (root / "hagent" / "CHANGELOG.md").read_text() == _CHANGELOG
-    assert (root / "hagent" / "config.yaml").read_text() == _CONFIG
+    assert (root / "CHANGELOG.md").read_text() == _CHANGELOG
+    assert (root / "VERSION").read_text() == _CURRENT
 
 
 def test_check_fails_on_unreleased_section(tmp_path: Path) -> None:
     """An edit of the CHANGELOG without a fragment fails the check."""
     root = _repo(tmp_path, {})
-    path = root / "hagent" / "CHANGELOG.md"
+    path = root / "CHANGELOG.md"
     path.write_text(
         _CHANGELOG.replace("# Changelog\n", "# Changelog\n\n## Unreleased\n\n- New.\n")
     )
@@ -102,9 +99,14 @@ def test_check_fails_on_unreleased_section(tmp_path: Path) -> None:
     assert any("Unreleased" in p for p in problems)
 
 
-def test_check_fails_when_config_version_is_not_the_top_section(
-    tmp_path: Path,
-) -> None:
+def test_check_fails_when_the_version_is_not_the_top_section(tmp_path: Path) -> None:
     root = _repo(tmp_path, {})
-    (root / "hagent" / "config.yaml").write_text(_CONFIG.replace("0.5.14", "0.5.15"))
+    (root / "VERSION").write_text("0.5.15\n")
     assert any("top section" in p for p in release.check(root))
+
+
+@pytest.mark.parametrize("text", ["", "0.5\n", "0.5.14\n0.5.15\n", "v0.5.14\n"])
+def test_check_fails_on_a_bad_version_file(tmp_path: Path, text: str) -> None:
+    root = _repo(tmp_path, {})
+    (root / "VERSION").write_text(text)
+    assert any("one version" in p for p in release.check(root))

@@ -4,6 +4,7 @@
 # Usage: deploy/standalone/build.sh
 # The script runs scripts/package-app.sh and builds the image with Podman.
 # It tags the image localhost/hagent:<version> and localhost/hagent:latest.
+# The version comes from the file VERSION.
 #
 # The base image: the Dockerfile sets BUILD_FROM to the HA Debian base
 # image, and this script keeps that default. To use another base image,
@@ -15,7 +16,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-version="$(sed -n 's/^version: "\(.*\)"$/\1/p' "${root}/hagent/config.yaml")"
+version="$(<"${root}/VERSION")"
 context="$("${root}/scripts/package-app.sh" "${root}/build/standalone")"
 
 args=(--format docker -t "localhost/hagent:${version}" -t localhost/hagent:latest)

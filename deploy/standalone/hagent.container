@@ -28,21 +28,15 @@ Pull=never
 ContainerName=hagent
 # The HA URL, the HA token and the time zone. Mode 600, owner root.
 EnvironmentFile=/etc/hagent/hagent.env
-# The data directory of the host. The app keeps all its data in /data, the
-# same path as in an app install.
+# The data directory of the host. The app keeps all its data in /data.
 Volume=/var/lib/hagent:/data
-# The AppArmor profile of the app (hagent/apparmor.txt). It lets only
-# bwrap (the code sandbox) make a user namespace and mount.
-PodmanArgs=--security-opt=apparmor=hagent
-# The seccomp profile of the app: the Podman default, but bwrap may set the
-# host name of its own UTS namespace (make-seccomp.py in this folder).
-PodmanArgs=--security-opt=seccomp=/etc/hagent/seccomp.json
 # The open files of the app. The egress proxy of the machine agents can use
 # about 600, and 130 more for each machine in a loop (docs/design-machine.md,
 # section 10.4). The default depends on the host and on the Podman version.
 PodmanArgs=--ulimit=nofile=65536:65536
-# The app stops in 20 s after SIGTERM. The s6 finish script can take 15 s
-# more. The same bound as "timeout" in hagent/config.yaml.
+# The app stops in its own budget of 15 s after SIGTERM, and a watchdog ends
+# the process 20 s after the signal. After this time, Podman kills the
+# container. app/tests/test_image_files.py checks the order.
 StopTimeout=40
 
 [Service]

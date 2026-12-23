@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.backup.export import LEFT_OUT
 from hagent_app.machine.template import (
     TemplateError,
     TemplateGit,
@@ -80,11 +81,8 @@ def test_a_clone_folder_of_a_killed_app_goes_at_start(tmp_path: Path) -> None:
     assert remove_stale_folders(tmp_path / "missing") == 0
 
 
-def test_the_backup_leaves_out_the_template_work_folder() -> None:
-    config = Path(__file__).parents[2] / "hagent" / "config.yaml"
-    text = config.read_text()
-    assert '"*/machine-templates-git"' in text
-    assert '"*/machine-templates-git/*"' in text
+def test_the_export_leaves_out_the_template_work_folder() -> None:
+    assert "machine-templates-git" in LEFT_OUT
 
 
 # ------------------------------------------------------------- I3
