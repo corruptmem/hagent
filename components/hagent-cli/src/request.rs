@@ -1,0 +1,363 @@
+//! From the values of a command to the request of its route.
+
+use std::fs::File;
+use std::io::Read;
+
+use serde_json::{Map, Value, json};
+
+use crate::args::{Args, json_or_text};
+use crate::error::{Failure, Result};
+use crate::http::quote;
+use crate::table::{Arg, To};
+
+#[derive(Debug)]
+pub struct Built {
+    pub method: &'static str,
+    pub target: String,
+    pub body: Option<Value>,
+}
+
+pub fn build(args: &Args) -> Result<Built> {
+    let cmd = args.cmd;
+    let mut routes = cmd.routes.iter().filter_map(|r| r.split_once(' '));
+    let (method, route) = routes
+        .next()
+        .ok_or_else(|| Failure::local("a command with no route"))?;
+    let mut path = cmd.path.unwrap_or(route).to_owned();
+    // The same route with a start time.
+    if let Some((_, timed)) = routes.find(|(_, p)| p.ends_with("/<time>"))
+        && let Some(since) = args.text("since")
+    {
+        path = timed.replace("<time>", &segment("--since", since)?);
+    }
+    let mut query: Vec<(&str, String)> = Vec::new();
+    let mut body = args.body_object()?;
+    for (field, value) in cmd.fixed {
+        body.insert((*field).to_owned(), json_or_text(value));
+    }
+    for arg in cmd.args {
+        let values = args.all(arg.name);
+        if values.is_empty() {
+            continue;
+        }
+        match arg.to {
+            To::Path => {
+                let value = args.text(arg.name).unwrap_or_default();
+                let name = format!("<{}>", arg.name);
+                path = path.replace(&name, &segment(arg.value, value)?);
+            }
+            To::Query(key) => {
+                let texts: Vec<String> = values.iter().map(|v| plain(v)).collect();
+                query.push((key, texts.join(",")));
+            }
+            To::Body(field) => {
+                body.insert(field.to_owned(), field_value(arg, &values));
+            }
+            To::Part | To::Local => {}
+        }
+    }
+    parts(args, &mut path, &mut query, &mut body)?;
+    let query: Vec<String> = query
+        .iter()
+        .map(|(k, v)| format!("{k}={}", quote(v)))
+        .collect();
+    let target = if query.is_empty() {
+        path
+    } else {
+        format!("{path}?{}", query.join("&"))
+    };
+    let body = cmd.takes_body().then_some(Value::Object(body));
+    Ok(Built {
+        method,
+        target,
+        body,
+    })
+}
+
+/// One path segment. `.` and `..` are no names: they change the path.
+fn segment(name: &str, value: &str) -> Result<String> {
+    if value.is_empty() || value == "." || value == ".." {
+        return Err(Failure::usage(format!("{name} is not valid: {value:?}")));
+    }
+    Ok(quote(value))
+}
+
+/// A value as query text.
+fn plain(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
+}
+
+fn field_value(arg: &Arg, values: &[&Value]) -> Value {
+    if arg.name == "choice" {
+        return choices(values);
+    }
+    if arg.multi {
+        return values.iter().copied().cloned().collect();
+    }
+    values[0].clone()
+}
+
+/// `LABEL` or `ID=LABEL`. A label with no ID gets `choice-<number>`.
+fn choices(values: &[&Value]) -> Value {
+    let id_like = |id: &str| {
+        (1..=32).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+    };
+    let labels = values.iter().filter_map(|v| v.as_str());
+    labels
+        .enumerate()
+        .map(|(n, label)| match label.split_once('=') {
+            Some((id, text)) if id_like(id) => json!({"id": id, "label": text}),
+            _ => json!({"id": format!("choice-{}", n + 1), "label": label}),
+        })
+        .collect()
+}
+
+/// The parts of a request that the table cannot say.
+fn parts(
+    args: &Args,
+    path: &mut String,
+    query: &mut Vec<(&str, String)>,
+    body: &mut Map<String, Value>,
+) -> Result<()> {
+    let has = |name: &str| args.cmd.args.iter().any(|a| a.name == name);
+    if path.contains("<domain>") {
+        let name = args.text("name").unwrap_or_default();
+        let (domain, service) = name.split_once('.').ok_or_else(|| {
+            Failure::usage(format!(
+                "{name:?} is not DOMAIN.SERVICE, for example light.turn_on"
+            ))
+        })?;
+        *path = path
+            .replace("<domain>", &segment("DOMAIN", domain)?)
+            .replace("<service>", &segment("SERVICE", service)?);
+        let entities = args.texts("entity");
+        if !entities.is_empty() {
+            body.insert("entity_id".to_owned(), json!(entities));
+        }
+    } else if has("entity") {
+        let entities = args.texts("entity");
+        if !entities.is_empty() {
+            query.push(("filter_entity_id", entities.join(",")));
+        }
+    }
+    if has("all-changes") && args.is_on("all-changes") {
+        query.push(("significant_changes_only", "false".to_owned()));
+    }
+    if has("as-text")
+        && args.is_on("as-text")
+        && let Some(value) = body.get_mut("value")
+    {
+        // The words of the user: 1.0 stays 1.0.
+        *value = Value::from(plain(value));
+    }
+    if has("values") {
+        pairs(args, body)?;
+    }
+    if has("any-service") {
+        scope(args, body);
+    }
+    if path.contains("/message:") {
+        message(args, body)?;
+    }
+    if path.starts_with("/messages") {
+        // A draft can start empty, and a change needs one of two fields: the
+        // channel wants the field in each case.
+        if body.get("draft") == Some(&Value::Bool(true)) {
+            body.entry("text").or_insert_with(|| Value::from(""));
+        }
+        if body.contains_key("final") && !body.contains_key("text") {
+            body.entry("append").or_insert_with(|| Value::from(""));
+        }
+    }
+    Ok(())
+}
+
+fn pairs(args: &Args, body: &mut Map<String, Value>) -> Result<()> {
+    let mut values = Map::new();
+    for pair in args.texts("values") {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| Failure::usage(format!("{pair:?} is not KEY=VALUE")))?;
+        values.insert(key.to_owned(), json_or_text(value));
+    }
+    if values.is_empty() {
+        if body.contains_key("values") {
+            return Ok(());
+        }
+        return Err(Failure::usage("give one or more KEY=VALUE, or --body"));
+    }
+    let old = body
+        .entry("values")
+        .or_insert_with(|| Value::Object(Map::new()));
+    match old.as_object_mut() {
+        Some(old) => old.extend(values),
+        None => *old = Value::Object(values),
+    }
+    Ok(())
+}
+
+/// The field `ha` of a scope request. `light.hall` is an entity. `light` and
+/// `light.*` are the domain light.
+fn scope(args: &Args, body: &mut Map<String, Value>) {
+    let split = |name: &str| {
+        let (mut entities, mut domains) = (Vec::new(), Vec::new());
+        for target in args.texts(name) {
+            match target.strip_suffix(".*") {
+                Some(domain) => domains.push(domain),
+                None if target.contains('.') => entities.push(target),
+                None => domains.push(target),
+            }
+        }
+        json!({"entities": entities, "domains": domains})
+    };
+    let names = ["read", "control", "service", "any-service"];
+    if body.contains_key("ha") && !names.iter().any(|n| args.is_on(n)) {
+        return;
+    }
+    let ha = json!({
+        "read": split("read"),
+        "control": split("control"),
+        "services": {"any": args.is_on("any-service"), "allow": args.texts("service")},
+    });
+    body.insert("ha".to_owned(), ha);
+}
+
+/// The `SendMessageRequest` of A2A 1.0.
+fn message(args: &Args, body: &mut Map<String, Value>) -> Result<()> {
+    let Some(text) = args.text("text") else {
+        if body.contains_key("message") {
+            return Ok(());
+        }
+        return Err(Failure::usage("give the text of the message, or --body"));
+    };
+    let mut message = json!({
+        "messageId": random_id()?,
+        "role": "ROLE_USER",
+        "parts": [{"text": text}],
+    });
+    for (name, field) in [("context", "contextId"), ("task", "taskId")] {
+        if let Some(id) = args.text(name) {
+            message[field] = Value::from(id);
+        }
+    }
+    body.insert("message".to_owned(), message);
+    Ok(())
+}
+
+fn random_id() -> Result<String> {
+    let mut bytes = [0_u8; 16];
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| Failure::local(format!("/dev/urandom: {e}")))?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::args::parse_line;
+
+    fn built(line: &[&str]) -> (String, Value) {
+        let found = build(&parse_line(line).unwrap()).unwrap();
+        (
+            format!("{} {}", found.method, found.target),
+            found.body.unwrap_or(Value::Null),
+        )
+    }
+
+    #[test]
+    fn paths_and_queries() {
+        let (route, body) = built(&["inbox", "read", "--wait", "5", "--limit", "1"]);
+        assert_eq!(route, "GET /inbox?wait=5&limit=1");
+        assert_eq!(body, Value::Null);
+        let line = [
+            "ha",
+            "get-history",
+            "--since",
+            "2026-12-10T10:00:00+00:00",
+            "--entity",
+        ];
+        let line = [
+            &line[..],
+            &["light.a", "--entity", "light.b", "--all-changes"],
+        ]
+        .concat();
+        assert_eq!(
+            built(&line).0,
+            "GET /ha/api/history/period/2026-12-10T10%3A00%3A00%2B00%3A00\
+             ?filter_entity_id=light.a%2Clight.b&significant_changes_only=false"
+        );
+        assert_eq!(built(&["ha", "get-logbook"]).0, "GET /ha/api/logbook");
+        assert_eq!(built(&["pin", "remove", "a/b"]).0, "DELETE /pins/a%2Fb");
+        assert_eq!(
+            built(&["agent", "cancel-task", "b4", "t/1"]).0,
+            "POST /a2a/b4/tasks/t%2F1:cancel"
+        );
+        assert!(build(&parse_line(&["pin", "remove", ".."]).unwrap()).is_err());
+    }
+
+    #[test]
+    fn bodies() {
+        let line = [
+            "message", "ask", "Now?", "--title", "T", "--choice", "yes=Yes", "--choice",
+        ];
+        let line = [&line[..], &["Not = now"]].concat();
+        assert_eq!(
+            built(&line).1,
+            json!({"text": "Now?", "title": "T", "choices": [
+                {"id": "yes", "label": "Yes"}, {"id": "choice-2", "label": "Not = now"}]})
+        );
+        assert_eq!(
+            built(&["message", "finish", "post-1"]).1,
+            json!({"append": "", "final": true})
+        );
+        assert_eq!(
+            built(&["message", "draft"]).1,
+            json!({"text": "", "draft": true})
+        );
+        assert_eq!(
+            built(&["output", "set-values", "a=1.50", "b=on", "c=false"])
+                .1
+                .to_string(),
+            r#"{"values":{"a":1.50,"b":"on","c":false}}"#
+        );
+        assert_eq!(
+            built(&["output", "set-value", "a", "42", "--as-text"]).1,
+            json!({"value": "42"})
+        );
+        let line = [
+            "ha",
+            "call-service",
+            "light.turn_on",
+            "--entity",
+            "light.a",
+            "--body",
+        ];
+        let line = [&line[..], &[r#"{"brightness": 3}"#, "--response"]].concat();
+        let (route, body) = built(&line);
+        assert_eq!(
+            route,
+            "POST /ha/api/services/light/turn_on?return_response=true"
+        );
+        assert_eq!(body, json!({"brightness": 3, "entity_id": ["light.a"]}));
+        let line = [
+            "request", "create", "--reason", "r", "--read", "light", "--read", "light.a",
+        ];
+        assert_eq!(
+            built(&line).1,
+            json!({"kind": "ha_scope", "reason": "r", "ha": {
+                "read": {"entities": ["light.a"], "domains": ["light"]},
+                "control": {"entities": [], "domains": []},
+                "services": {"any": false, "allow": []}}})
+        );
+        let body = built(&["agent", "send", "b4", "Hi", "--task", "t"]).1;
+        assert_eq!(body["message"]["taskId"], "t");
+        assert_eq!(body["message"]["parts"][0]["text"], "Hi");
+        assert_eq!(built(&["repo", "sync", "a"]).1, Value::Null);
+    }
+}

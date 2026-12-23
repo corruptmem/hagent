@@ -1,0 +1,753 @@
+//! The commands: they send the requests and print the answers.
+
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::value::RawValue;
+use serde_json::{Map, Value, json};
+
+use crate::args::{Args, not_a_terminal, read_stdin};
+use crate::error::{Failure, Result, lost};
+use crate::http::{self, Body, Request, Response, Watch, broken};
+use crate::output;
+use crate::request::{Built, build};
+use crate::signals;
+use crate::socket;
+use crate::table::{Run, Show};
+
+const JSON: &str = "application/json";
+/// The time between two changes of a draft.
+const DRAFT_STEP: Duration = Duration::from_secs(1);
+/// The app closes a draft with no change for 10 minutes.
+const DRAFT_ALIVE: Duration = Duration::from_secs(240);
+
+pub fn run(args: &Args) -> Result<()> {
+    match args.cmd.run {
+        Run::Call => call(args),
+        Run::Inbox => inbox(args),
+        Run::Ack => ack(args),
+        Run::Download => download(args),
+        Run::Upload => upload(args),
+        Run::Draft => draft(args),
+        Run::Model => model(args),
+        Run::Events(counted) => events(args, counted),
+        Run::Statistics => socket::statistics(args),
+        Run::Commands => socket::commands(args),
+        Run::Api => api(args),
+    }
+}
+
+pub fn wait(args: &Args) -> Duration {
+    args.wait.unwrap_or(Duration::from_secs(args.cmd.wait))
+}
+
+fn header(name: &str, value: &str) -> (String, String) {
+    (name.to_owned(), value.to_owned())
+}
+
+/// Send one request. A status of 400 or above is a failure. The program
+/// never sends a request a second time.
+fn exchange(args: &Args, request: &Request) -> Result<Response> {
+    let conn = http::connect()?;
+    let response =
+        http::send(conn, request).map_err(|e| stopped_or(lost(args.cmd, request.method, e)))?;
+    if response.status >= 400 {
+        return Err(response.refusal());
+    }
+    Ok(response)
+}
+
+/// The failure of the signal when one came, else `failure`.
+fn stopped_or(failure: Failure) -> Failure {
+    signals::signal().map_or(failure, signals::stopped)
+}
+
+fn send_json(args: &Args, built: &Built, watch: Watch) -> Result<Vec<u8>> {
+    let body = built.body.as_ref().map(ToString::to_string);
+    let mut headers = Vec::new();
+    if body.is_some() {
+        headers.push(header("Content-Type", JSON));
+    }
+    if built.target.starts_with("/a2a/") {
+        headers.push(header("A2A-Version", "1.0"));
+    }
+    let request = Request {
+        method: built.method,
+        target: &built.target,
+        headers: &headers,
+        body: body.as_deref().map(str::as_bytes),
+        wait: if args.cmd.run == Run::Inbox && args.wait.is_none() {
+            wait(args) + args.seconds("wait")?.unwrap_or_default()
+        } else {
+            wait(args)
+        },
+        watch,
+    };
+    let mut response = exchange(args, &request)?;
+    response.read().map_err(|e| lost(args.cmd, built.method, e))
+}
+
+fn print(args: &Args, body: &[u8]) -> Result<()> {
+    if body.is_empty() {
+        return if args.json {
+            Ok(())
+        } else {
+            output::write(b"done\n")
+        };
+    }
+    if args.json {
+        return output::write_line(body);
+    }
+    match serde_json::from_slice(body) {
+        Ok(json) => output::write(output::text(args.cmd.show, &json).as_bytes()),
+        // An answer with another form prints as it is.
+        Err(_) => output::write_line(body),
+    }
+}
+
+fn call(args: &Args) -> Result<()> {
+    let body = send_json(args, &build(args)?, Watch::No)?;
+    print(args, &body)
+}
+
+fn listen() -> Result<()> {
+    signals::listen(|| ()).map_err(|e| Failure::local(e.to_string()))
+}
+
+fn inbox(args: &Args) -> Result<()> {
+    listen()?;
+    let body = send_json(args, &build(args)?, Watch::Answer)?;
+    print(args, &body)
+}
+
+fn ack(args: &Args) -> Result<()> {
+    let body = send_json(args, &build(args)?, Watch::No)?;
+    print(args, &body)?;
+    let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let text = |v: &Value, key: &str| v[key].as_str().unwrap_or("?").to_owned();
+    if let Some(item) = json["refused"].as_array().and_then(|r| r.first()) {
+        let reason = format!("{} is {}", text(item, "id"), text(item, "state"));
+        let failure = Failure::new(&text(item, "code"), reason);
+        // The other code of a refused item is of an open invocation item.
+        return Err(if failure.code == "bad_request" {
+            failure.next("an invocation item ends with its result, not with an ack")
+        } else {
+            failure
+        });
+    }
+    if let Some(id) = json["not_found"].as_array().and_then(|n| n.first()) {
+        let id = id.as_str().unwrap_or("?");
+        return Err(Failure::new("not_found", format!("no inbox item {id}")));
+    }
+    Ok(())
+}
+
+// -------------------------------------------------------------------- files
+
+fn copy(body: &mut Body, mut sink: impl FnMut(&[u8]) -> Result<()>) -> Result<u64> {
+    let mut buf = vec![0; 64 * 1024];
+    let mut total = 0;
+    loop {
+        let count = body.read(&mut buf).map_err(|e| broken(&e))?;
+        if count == 0 {
+            return Ok(total);
+        }
+        sink(&buf[..count])?;
+        total += count as u64;
+    }
+}
+
+fn download(args: &Args) -> Result<()> {
+    let built = build(args)?;
+    let request = Request {
+        method: built.method,
+        target: &built.target,
+        headers: &[],
+        body: None,
+        wait: wait(args),
+        watch: Watch::No,
+    };
+    let mut response = exchange(args, &request)?;
+    let Some(path) = args.text("output") else {
+        return copy(&mut response.body, output::write).map(|_| ());
+    };
+    // A cut answer must not leave a half file with the name.
+    let part = format!("{path}.part-{}", std::process::id());
+    let fault = |e: io::Error| Failure::local(format!("{path}: {e}"));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .map_err(fault)?;
+    let done = copy(&mut response.body, |data| {
+        file.write_all(data).map_err(fault)
+    })
+    .and_then(|size| fs::rename(&part, path).map_err(fault).map(|()| size));
+    match done {
+        Ok(size) => output::write(format!("{size} bytes in {path}\n").as_bytes()),
+        Err(err) => {
+            let _ = fs::remove_file(&part);
+            Err(err)
+        }
+    }
+}
+
+fn upload(args: &Args) -> Result<()> {
+    let path = args.text("path").unwrap_or_default();
+    let mut built = build(args)?;
+    let content = if path == "-" {
+        read_stdin()?
+    } else {
+        fs::read(path).map_err(|e| Failure::local(format!("{path}: {e}")))?
+    };
+    if args.text("name").is_none() {
+        let name = Path::new(path).file_name().filter(|_| path != "-");
+        let name = name.ok_or_else(|| Failure::usage("stdin needs --name"))?;
+        let name = http::quote(&name.to_string_lossy());
+        built.target = format!("{}?name={name}", built.target);
+    }
+    let kind = args.text("type").unwrap_or("application/octet-stream");
+    let request = Request {
+        method: built.method,
+        target: &built.target,
+        headers: &[header("Content-Type", header_value(kind)?)],
+        body: Some(&content),
+        wait: wait(args),
+        watch: Watch::No,
+    };
+    let body = exchange(args, &request)?
+        .read()
+        .map_err(|e| lost(args.cmd, built.method, e))?;
+    print(args, &body)
+}
+
+fn header_value(text: &str) -> Result<&str> {
+    if text.chars().any(char::is_control) {
+        return Err(Failure::usage("a header has a control character"));
+    }
+    Ok(text)
+}
+
+// -------------------------------------------------------------------- model
+
+fn model(args: &Args) -> Result<()> {
+    let model = if let Some(model) = args.text("model") {
+        model.to_owned()
+    } else {
+        let built = Built {
+            method: "GET",
+            target: "/self".to_owned(),
+            body: None,
+        };
+        let facts: Value =
+            serde_json::from_slice(&send_json(args, &built, Watch::No)?).unwrap_or(Value::Null);
+        let key = facts.pointer("/chat_model/key").and_then(Value::as_str);
+        key.ok_or_else(|| Failure::usage("the agent has no chat model: give --model"))?
+            .to_owned()
+    };
+    let claude = model.starts_with("anthropic/");
+    let route = args.cmd.routes[usize::from(claude)];
+    let (_, path) = route.split_once(' ').unwrap_or_default();
+    let mut messages = Vec::new();
+    let mut body = Map::new();
+    if let Some(system) = args.text("system") {
+        if claude {
+            body.insert("system".to_owned(), system.into());
+        } else {
+            messages.push(json!({"role": "system", "content": system}));
+        }
+    }
+    messages.push(json!({"role": "user", "content": args.text("text")}));
+    body.insert("model".to_owned(), model.into());
+    body.insert("messages".to_owned(), messages.into());
+    let most = args.value("max-tokens").cloned();
+    if claude {
+        body.insert("max_tokens".to_owned(), most.unwrap_or(json!(4096)));
+    } else if let Some(most) = most {
+        body.insert("max_completion_tokens".to_owned(), most);
+    }
+    let built = Built {
+        method: "POST",
+        target: path.to_owned(),
+        body: Some(Value::Object(body)),
+    };
+    let answer = send_json(args, &built, Watch::No)?;
+    print(args, &answer)?;
+    let json: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
+    if !args.json
+        && matches!(args.cmd.show, Show::Answer)
+        && let Some(note) = output::answer_note(&json)
+    {
+        eprintln!("note: {note}");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------- api
+
+fn api(args: &Args) -> Result<()> {
+    let method = args.text("method").unwrap_or_default().to_uppercase();
+    let path = args.text("path").unwrap_or_default();
+    if !matches!(
+        method.as_str(),
+        "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD"
+    ) {
+        return Err(Failure::usage(format!("{method:?} is not a method")));
+    }
+    if !path.starts_with('/') || path.chars().any(|c| c.is_control() || c == ' ') {
+        return Err(Failure::usage(format!(
+            "{path:?} is not a path: start with / and write a space as %20"
+        )));
+    }
+    if path.split('?').next() == Some("/ha/api/websocket") {
+        return Err(Failure::usage("the HA WebSocket has commands of its own")
+            .next(format!("see: {}", args.cmd.notes)));
+    }
+    let mut headers = Vec::new();
+    for raw in args.texts("header") {
+        let (name, value) = raw
+            .split_once(':')
+            .ok_or_else(|| Failure::usage(format!("{raw:?} is not 'NAME: VALUE'")))?;
+        let good = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        // The program frames the request itself.
+        let ours = ["content-length", "transfer-encoding", "connection", "host"];
+        if !good || ours.contains(&name.to_ascii_lowercase().as_str()) {
+            return Err(Failure::usage(format!("{name:?} is not a header to set")));
+        }
+        headers.push(header(name, header_value(value.trim())?));
+    }
+    let typed = headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
+    if args.body.is_some() && !typed {
+        headers.push(header("Content-Type", JSON));
+    }
+    let request = Request {
+        method: &method,
+        target: path,
+        headers: &headers,
+        body: args.body.as_deref(),
+        wait: wait(args),
+        watch: Watch::No,
+    };
+    let mut response = exchange(args, &request)?;
+    let mut last = b'\n';
+    copy(&mut response.body, |data| {
+        last = data.last().copied().unwrap_or(last);
+        output::write(data)
+    })
+    .map_err(|e| lost(args.cmd, &method, e))?;
+    if last == b'\n' {
+        return Ok(());
+    }
+    output::write(b"\n")
+}
+
+// ------------------------------------------------------------------- events
+
+/// One server-sent event.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Event {
+    name: String,
+    id: Option<String>,
+    data: String,
+}
+
+/// The next event. `None` at the end of the stream. A comment line gives
+/// nothing.
+fn next_event(lines: &mut impl BufRead) -> io::Result<Option<Event>> {
+    let mut event = Event::default();
+    let mut has_data = false;
+    loop {
+        let mut raw = Vec::new();
+        if lines.read_until(b'\n', &mut raw)? == 0 {
+            return Ok(None);
+        }
+        let line = String::from_utf8_lossy(&raw);
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            if has_data {
+                if event.name.is_empty() {
+                    "message".clone_into(&mut event.name);
+                }
+                return Ok(Some(event));
+            }
+            event = Event::default();
+            continue;
+        }
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "event" => value.clone_into(&mut event.name),
+            "id" => event.id = Some(value.to_owned()),
+            "data" => {
+                if has_data {
+                    event.data.push('\n');
+                }
+                has_data = true;
+                event.data.push_str(value);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `data` as JSON on one line, with its own bytes when it has one line.
+fn one_line(data: &str) -> String {
+    if !data.contains('\n') && serde_json::from_str::<&RawValue>(data).is_ok() {
+        return data.to_owned();
+    }
+    crate::args::json_or_text(data).to_string()
+}
+
+fn event_line(event: &Event, json: bool) -> String {
+    let data = one_line(&event.data);
+    if json {
+        let id = event.id.as_ref().map_or(Value::Null, |i| i.as_str().into());
+        let name = Value::from(event.name.as_str());
+        return format!("{{\"event\":{name},\"id\":{id},\"data\":{data}}}\n");
+    }
+    // JSON has its control characters as escapes already.
+    format!("{}\t{data}\n", crate::error::printable(&event.name))
+}
+
+fn events(args: &Args, counted: &str) -> Result<()> {
+    let end = args.seconds("for")?.map(|d| Instant::now() + d);
+    let most = args.number("limit");
+    listen()?;
+    let built = build(args)?;
+    let body = built.body.as_ref().map(ToString::to_string);
+    let mut headers = vec![header("Accept", "text/event-stream")];
+    if body.is_some() {
+        headers.push(header("Content-Type", JSON));
+        headers.push(header("A2A-Version", "1.0"));
+    }
+    let request = Request {
+        method: built.method,
+        target: &built.target,
+        headers: &headers,
+        body: body.as_deref().map(str::as_bytes),
+        wait: wait(args),
+        watch: Watch::Stream,
+    };
+    let mut response = exchange(args, &request)?;
+    let kind = response.header("content-type").unwrap_or_default();
+    if !kind.starts_with("text/event-stream") {
+        // A receiver can answer a stream call with one JSON document.
+        let whole = response.read()?;
+        return print(args, &whole);
+    }
+    let idle = wait(args);
+    let mut reader = BufReader::new(response.body);
+    let mut count = 0.0;
+    let mut last = None;
+    let ended = loop {
+        let left = end.map(|e| e.saturating_duration_since(Instant::now()));
+        if left.is_some_and(|l| l.is_zero()) {
+            return Ok(());
+        }
+        let limit = left.map_or(idle, |l| l.min(idle));
+        reader
+            .get_ref()
+            .set_wait(limit)
+            .map_err(|e| Failure::local(e.to_string()))?;
+        match next_event(&mut reader) {
+            Ok(Some(event)) => {
+                if let Some(failure) = stream_error(&event) {
+                    return Err(failure);
+                }
+                output::write(event_line(&event, args.json).as_bytes())?;
+                last = event.id.or(last);
+                if event.name == counted {
+                    count += 1.0;
+                }
+                if most.is_some_and(|m| count >= m) {
+                    return Ok(());
+                }
+            }
+            Ok(None) => break None,
+            Err(_) if end.is_some_and(|e| Instant::now() >= e) => return Ok(()),
+            Err(err) => break Some(err),
+        }
+    };
+    if signals::signal().is_some() {
+        return Ok(());
+    }
+    // An A2A stream ends with its task. A radio stream has no end.
+    if ended.is_none() && built.method == "POST" {
+        return Ok(());
+    }
+    let mut failure = ended.map_or_else(
+        || Failure::new("no_answer", "the channel ended the stream"),
+        |e| broken(&e),
+    );
+    if let Some(last) = last {
+        failure.reason = format!("{}; the last seq is {last}", failure.reason);
+    }
+    Err(lost(args.cmd, built.method, failure))
+}
+
+fn stream_error(event: &Event) -> Option<Failure> {
+    let json: Value = serde_json::from_str(&event.data).ok()?;
+    (event.name == "error" || json["error"].is_object())
+        .then(|| Failure::refusal(502, event.data.as_bytes(), None))
+}
+
+// -------------------------------------------------------------------- draft
+
+enum Input {
+    Data(Vec<u8>),
+    End,
+    Fault(String),
+    Stop,
+}
+
+/// The whole characters of `raw`. The start of a character that is not whole
+/// stays in `raw`.
+fn take_text(raw: &mut Vec<u8>) -> String {
+    let cut = match std::str::from_utf8(raw) {
+        Err(err) if err.error_len().is_none() => err.valid_up_to(),
+        // Bytes that are no UTF-8 become U+FFFD. Keep a cut character here
+        // too: it has at most 3 bytes.
+        Err(_) => {
+            let tail = raw.iter().rev().take(3).position(|b| *b >= 0xC0);
+            match tail {
+                Some(back) if std::str::from_utf8(&raw[raw.len() - back - 1..]).is_err() => {
+                    raw.len() - back - 1
+                }
+                _ => raw.len(),
+            }
+        }
+        Ok(_) => raw.len(),
+    };
+    let rest = raw.split_off(cut);
+    let text = String::from_utf8_lossy(raw).into_owned();
+    *raw = rest;
+    text
+}
+
+struct Draft<'a> {
+    args: &'a Args,
+    /// The first body: the fields that belong to the start.
+    first: Map<String, Value>,
+    /// The fields that belong to the end: the title, the pin, the notice.
+    last: Map<String, Value>,
+    id: Option<String>,
+    message: Vec<u8>,
+}
+
+impl Draft<'_> {
+    fn send(
+        &mut self,
+        method: &'static str,
+        target: String,
+        body: Map<String, Value>,
+    ) -> Result<()> {
+        let built = Built {
+            method,
+            target,
+            body: Some(Value::Object(body)),
+        };
+        self.message = send_json(self.args, &built, Watch::No)?;
+        Ok(())
+    }
+
+    fn post(&mut self, text: &str, whole: bool) -> Result<()> {
+        let mut body = self.first.clone();
+        body.insert("text".to_owned(), text.into());
+        if whole {
+            body.extend(self.last.clone());
+        } else {
+            body.insert("draft".to_owned(), true.into());
+        }
+        self.send("POST", "/messages".to_owned(), body)?;
+        let json: Value = serde_json::from_slice(&self.message).unwrap_or(Value::Null);
+        let id = json["id"].as_str().map(str::to_owned);
+        self.id = Some(id.ok_or_else(|| Failure::new("no_answer", "the message has no ID"))?);
+        Ok(())
+    }
+
+    fn patch(&mut self, text: &str, end: Option<Map<String, Value>>) -> Result<()> {
+        let id = self.id.clone().unwrap_or_default();
+        let mut body = Map::new();
+        body.insert("append".to_owned(), text.into());
+        if let Some(fields) = end {
+            body.insert("final".to_owned(), true.into());
+            body.extend(fields);
+        }
+        self.send("PATCH", format!("/messages/{}", http::quote(&id)), body)
+    }
+
+    /// Send new text. An empty text only keeps the draft open.
+    fn grow(&mut self, text: &str) -> Result<()> {
+        if self.id.is_none() {
+            return self.post(text, false);
+        }
+        match self.patch(text, None) {
+            // The channel refused the text, not the draft: end the draft with
+            // the text that it has.
+            Err(failure) if failure.exit == 4 => {
+                let id = self.id.clone().unwrap_or_default();
+                let ended = self.patch("", Some(Map::new())).is_ok();
+                let state = if ended { "final" } else { "a draft" };
+                Err(Failure {
+                    reason: format!(
+                        "{}. The message {id} is {state} with the text before",
+                        failure.reason
+                    ),
+                    ..failure
+                })
+            }
+            other => other,
+        }
+    }
+}
+
+fn draft(args: &Args) -> Result<()> {
+    not_a_terminal()?;
+    let mut first = build(args)?
+        .body
+        .and_then(|b| b.as_object().cloned())
+        .unwrap_or_default();
+    let last = ["title", "pin", "notify"]
+        .iter()
+        .filter_map(|k| first.remove(*k).map(|v| ((*k).to_owned(), v)))
+        .collect();
+    let mut draft = Draft {
+        args,
+        first,
+        last,
+        id: None,
+        message: Vec::new(),
+    };
+    let (sender, input) = mpsc::channel();
+    let stop = sender.clone();
+    signals::listen(move || {
+        let _ = stop.send(Input::Stop);
+    })
+    .map_err(|e| Failure::local(e.to_string()))?;
+    thread::spawn(move || {
+        let mut stdin = io::stdin().lock();
+        let mut buf = vec![0; 16 * 1024];
+        loop {
+            let found = match stdin.read(&mut buf) {
+                Ok(0) => Input::End,
+                Ok(count) => Input::Data(buf[..count].to_vec()),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => Input::Fault(err.to_string()),
+            };
+            let more = matches!(found, Input::Data(_));
+            if sender.send(found).is_err() || !more {
+                return;
+            }
+        }
+    });
+    let mut raw = Vec::new();
+    let mut sent = Instant::now();
+    let mut fault = None;
+    let is_cut = loop {
+        let pause = if raw.is_empty() {
+            DRAFT_ALIVE
+        } else {
+            DRAFT_STEP
+        };
+        match input.recv_timeout(pause.saturating_sub(sent.elapsed())) {
+            Ok(Input::Data(data)) => {
+                // The first text of a quiet draft waits for one step too.
+                if raw.is_empty() {
+                    sent = sent.max(Instant::now().checked_sub(DRAFT_STEP / 2).unwrap_or(sent));
+                }
+                raw.extend(data);
+            }
+            Ok(Input::End) | Err(RecvTimeoutError::Disconnected) => break false,
+            Ok(Input::Stop) => break true,
+            Ok(Input::Fault(text)) => {
+                fault = Some(text);
+                break true;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let text = take_text(&mut raw);
+                if !text.is_empty() || draft.id.is_some() {
+                    draft.grow(&text)?;
+                }
+                sent = Instant::now();
+            }
+        }
+    };
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    // A text that somebody cut off gets no pin and no notice.
+    let fields = if is_cut {
+        Map::new()
+    } else {
+        draft.last.clone()
+    };
+    if draft.id.is_some() {
+        if text.is_empty() || draft.patch(&text, Some(fields.clone())).is_err() {
+            // A refused last part must not leave the draft open.
+            let refused = !text.is_empty();
+            draft.patch("", Some(fields))?;
+            if refused {
+                eprintln!("note: the channel refused the last part of the text");
+            }
+        }
+    } else if !text.is_empty() {
+        if is_cut {
+            draft.last = Map::new();
+        }
+        draft.post(&text, true)?;
+    } else if !is_cut {
+        return Err(Failure::usage("stdin is empty: there is no text to send"));
+    }
+    if let Some(fault) = fault {
+        return Err(Failure::local(format!("stdin: {fault}")));
+    }
+    if draft.id.is_none() {
+        return Ok(());
+    }
+    print(args, &draft.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_character_waits_for_its_rest() {
+        let whole = "aé€😀z".as_bytes();
+        for cut in 0..whole.len() {
+            let mut raw = whole[..cut].to_vec();
+            let mut text = take_text(&mut raw);
+            raw.extend(&whole[cut..]);
+            text.push_str(&take_text(&mut raw));
+            assert_eq!((text.as_str(), raw.len()), ("aé€😀z", 0), "{cut}");
+        }
+        let mut raw = b"a\xFFb\xE2\x82".to_vec();
+        assert_eq!(take_text(&mut raw), "a\u{FFFD}b");
+        assert_eq!(raw, b"\xE2\x82");
+        let mut raw = b"\xFF\xFF".to_vec();
+        assert_ne!(take_text(&mut raw), "");
+    }
+
+    #[test]
+    fn events_of_a_stream() {
+        let mut lines = &b": beat\n\nevent: record\nid: 7\ndata: {\"a\":\ndata: 1.50}\n\n\
+                           data: x\r\n\r\nevent: cut\ndata: 1\n"[..];
+        let mut next = || next_event(&mut lines).unwrap();
+        let first = next().unwrap();
+        assert_eq!(
+            (first.name.as_str(), first.id.as_deref()),
+            ("record", Some("7"))
+        );
+        assert_eq!(
+            event_line(&first, true),
+            "{\"event\":\"record\",\"id\":\"7\",\"data\":{\"a\":1.50}}\n"
+        );
+        assert_eq!(event_line(&first, false), "record\t{\"a\":1.50}\n");
+        assert_eq!(next().unwrap().name, "message");
+        assert_eq!(next(), None);
+    }
+}

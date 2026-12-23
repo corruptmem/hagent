@@ -1,0 +1,533 @@
+//! The program against a fake channel: a UNIX socket that records each
+//! request and sends the bytes of the test.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+const LONG: Duration = Duration::from_secs(20);
+
+#[derive(Debug)]
+struct Seen {
+    line: String,
+    head: String,
+    body: Vec<u8>,
+}
+
+impl Seen {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+}
+
+struct Fake {
+    folder: PathBuf,
+    seen: Receiver<Seen>,
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.folder.join("a.sock"));
+        let _ = fs::remove_dir(&self.folder);
+    }
+}
+
+fn read_request(stream: &UnixStream) -> Option<Seen> {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok().filter(|n| *n > 0)?;
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") && head != "\r\n" {
+        reader.read_line(&mut head).ok().filter(|n| *n > 0)?;
+    }
+    let length = head
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: "))
+        .map_or(0, |n| n.parse().unwrap());
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    let line = line.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
+    Some(Seen { line, head, body })
+}
+
+/// Answer connection number n with `answer(n, request, stream)`.
+fn fake(answer: impl Fn(usize, &Seen, UnixStream) + Send + 'static) -> Fake {
+    let number = NEXT.fetch_add(1, Ordering::SeqCst);
+    let folder = std::env::temp_dir().join(format!("hagent-cli-{}-{number}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let listener = UnixListener::bind(folder.join("a.sock")).unwrap();
+    let (sender, seen) = channel();
+    thread::spawn(move || {
+        for (count, stream) in listener.incoming().enumerate() {
+            let stream = stream.unwrap();
+            let Some(request) = read_request(&stream) else {
+                continue;
+            };
+            answer(count, &request, stream);
+            if sender.send(request).is_err() {
+                return;
+            }
+        }
+    });
+    Fake { folder, seen }
+}
+
+fn reply(status: u16, kind: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A channel that gives each request the same JSON answer.
+fn fixed(status: u16, body: &str) -> Fake {
+    let text = reply(status, "application/json", body);
+    fake(move |_, _, mut stream| {
+        let _ = stream.write_all(text.as_bytes());
+    })
+}
+
+impl Fake {
+    fn start(&self, args: &[&str]) -> Child {
+        Command::new(env!("CARGO_BIN_EXE_hagent-cli"))
+            .args(args)
+            .env_clear()
+            .env("HAGENT_SOCKET", self.folder.join("a.sock"))
+            // A proxy that would fail each request.
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("TRACEPARENT", "00-aa-bb-01")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    fn run(&self, args: &[&str], input: &[u8]) -> Done {
+        let mut child = self.start(args);
+        let _ = child.stdin.take().unwrap().write_all(input);
+        done(child)
+    }
+
+    fn next(&self) -> Seen {
+        self.seen.recv_timeout(LONG).unwrap()
+    }
+
+    fn is_quiet(&self) -> bool {
+        self.seen.recv_timeout(Duration::from_millis(100)).is_err()
+    }
+}
+
+struct Done {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+fn done(child: Child) -> Done {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = child.wait_with_output().unwrap();
+    Done {
+        code: status.code().unwrap_or(-1),
+        out: String::from_utf8(stdout).unwrap(),
+        err: String::from_utf8(stderr).unwrap(),
+    }
+}
+
+fn signal(child: &Child, name: &str) {
+    let status = Command::new("kill")
+        .args([name, &child.id().to_string()])
+        .status();
+    assert!(status.unwrap().success());
+}
+
+fn wait_for(mut ready: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(start.elapsed() < LONG, "no change in time");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn text_and_exact_json() {
+    let body = r#"{"id": "post-1",  "state":"final","n":1.50}"#;
+    let channel = fixed(201, body);
+    let found = channel.run(&["message", "post", "-", "--title", "T"], b"Hello\n");
+    assert_eq!((found.code, found.err.as_str()), (0, ""));
+    assert_eq!(found.out, "id: post-1\nstate: final\nn: 1.50\n");
+    let seen = channel.next();
+    assert_eq!(seen.line, "POST /messages");
+    assert_eq!(seen.json(), json!({"text": "Hello\n", "title": "T"}));
+    assert!(seen.head.contains("traceparent: 00-aa-bb-01\r\n"));
+    let found = channel.run(&["message", "post", "x", "--json"], b"");
+    assert_eq!(found.out, format!("{body}\n"));
+}
+
+#[test]
+fn an_answer_with_no_body() {
+    let channel = fake(|_, _, mut stream| {
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .unwrap();
+    });
+    let found = channel.run(&["pin", "remove", "post-1"], b"");
+    assert_eq!((found.code, found.out.as_str()), (0, "done\n"));
+    let found = channel.run(&["pin", "remove", "post-1", "--json"], b"");
+    assert_eq!((found.code, found.out.as_str()), (0, ""));
+}
+
+#[test]
+fn a_refusal_goes_to_stderr() {
+    let channel = fixed(
+        429,
+        r#"{"error":{"code":"rate_limited","message":"too fast","retry_after":60}}"#,
+    );
+    let found = channel.run(&["message", "post", "x", "--json"], b"");
+    assert_eq!((found.code, found.out.as_str()), (8, ""));
+    let mut lines = found.err.lines();
+    assert_eq!(lines.next(), Some("error: rate_limited: too fast"));
+    assert!(lines.next().unwrap().starts_with("next: wait 60 s; "));
+}
+
+#[test]
+fn a_usage_fault_sends_nothing() {
+    let channel = fixed(200, "{}");
+    for args in [
+        &["message", "pots"][..],
+        &["message", "post"],
+        &["output", "set-values"],
+        &["agent", "send", "b4"],
+        &["ha", "call-service", "light"],
+        &["ha", "send-commands", "{"],
+        &["api", "GET", "/ha/api/websocket"],
+        &["api", "GET", "/self", "--header", "X: a\r\nY: b"],
+        &["pin", "remove", ".."],
+        &["message", "stream"],
+    ] {
+        let found = channel.run(args, b"");
+        assert_eq!((found.code, found.out.as_str()), (2, ""), "{args:?}");
+        assert!(found.err.contains("\nnext: "), "{args:?}: {}", found.err);
+    }
+    assert!(channel.is_quiet());
+}
+
+#[test]
+fn a_cut_call_is_unknown_and_is_not_sent_again() {
+    let channel = fake(|_, _, _| ());
+    for args in [
+        &["message", "post", "x"][..],
+        &["message", "ask", "x", "--title", "T", "--choice", "Yes"],
+        &["agent", "send", "b4", "x"],
+        &["model", "ask", "x", "--model", "openai/m"],
+        &["ha", "call-service", "light.turn_on", "--entity", "light.a"],
+    ] {
+        let found = channel.run(args, b"");
+        assert_eq!(found.code, 3, "{args:?}: {}", found.err);
+        assert!(found.err.contains("The result is unknown"), "{args:?}");
+        assert!(found.err.contains("do not send it again"), "{args:?}");
+        channel.next();
+        assert!(channel.is_quiet(), "{args:?} went out two times");
+    }
+    let found = channel.run(&["self", "get"], b"");
+    assert_eq!(found.code, 3);
+    assert!(!found.err.contains("unknown"));
+}
+
+#[test]
+fn no_channel_and_no_answer_in_time() {
+    let channel = fake(|_, _, stream| {
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(2));
+            drop(stream);
+        });
+    });
+    let found = channel.run(&["self", "get", "--timeout", "0.2"], b"");
+    assert_eq!(found.code, 3);
+    assert!(found.err.starts_with("error: timeout: "), "{}", found.err);
+    let found = Command::new(env!("CARGO_BIN_EXE_hagent-cli"))
+        .args(["self", "get"])
+        .env("HAGENT_SOCKET", "/no/such.sock")
+        .env("HAGENT_URL", "http://127.0.0.1:1")
+        .output()
+        .unwrap();
+    assert_eq!(found.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&found.stderr).starts_with("error: no_channel: "));
+}
+
+#[test]
+fn an_ack_of_a_bad_item_fails() {
+    let channel = fixed(200, r#"{"acked":[],"refused":[],"not_found":["inbox-9"]}"#);
+    let found = channel.run(&["inbox", "ack", "inbox-9"], b"");
+    assert_eq!(found.code, 5, "{}", found.err);
+    assert_eq!(channel.next().json(), json!({"ids": ["inbox-9"]}));
+}
+
+#[test]
+fn a_signal_ends_a_quiet_inbox_read() {
+    let channel = fake(|_, _, stream| {
+        // Hold the connection open with no answer.
+        thread::spawn(move || {
+            let mut stream = stream;
+            let _ = stream.read(&mut [0; 1]);
+        });
+    });
+    for (name, code) in [("-INT", 130), ("-TERM", 143)] {
+        let child = channel.start(&["inbox", "read", "--wait", "300"]);
+        assert_eq!(channel.next().line, "GET /inbox?wait=300");
+        signal(&child, name);
+        let found = done(child);
+        assert_eq!((found.code, found.out.as_str()), (code, ""));
+    }
+}
+
+const STREAM: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+
+#[test]
+fn a_stream_prints_events_and_a_signal_ends_it_with_0() {
+    let channel = fake(|_, _, mut stream| {
+        stream.write_all(STREAM.as_bytes()).unwrap();
+        stream
+            .write_all(b": beat\n\nevent: record\nid: 4\ndata: {\"seq\":4}\n\n")
+            .unwrap();
+        thread::spawn(move || {
+            let _ = stream.read(&mut [0; 1]);
+        });
+    });
+    for name in ["-INT", "-TERM"] {
+        let mut child = channel.start(&["radio", "stream-records", "--json"]);
+        let mut line = String::new();
+        let out = child.stdout.take().unwrap();
+        BufReader::new(out).read_line(&mut line).unwrap();
+        assert_eq!(
+            line,
+            "{\"event\":\"record\",\"id\":\"4\",\"data\":{\"seq\":4}}\n"
+        );
+        signal(&child, name);
+        let found = done(child);
+        assert_eq!((found.code, found.err.as_str()), (0, ""), "{name}");
+    }
+    let found = channel.run(&["radio", "stream-records", "--limit", "1"], b"");
+    assert_eq!(
+        (found.code, found.out.as_str()),
+        (0, "record\t{\"seq\":4}\n")
+    );
+    let found = channel.run(&["radio", "stream-records", "--for", "0.3"], b"");
+    assert_eq!(found.code, 0, "{}", found.err);
+}
+
+#[test]
+fn a_cut_stream_names_the_last_record() {
+    let channel = fake(|_, _, mut stream| {
+        stream.write_all(STREAM.as_bytes()).unwrap();
+        stream
+            .write_all(b"event: record\nid: 4\ndata: {}\n\nevent: record\n")
+            .unwrap();
+    });
+    let found = channel.run(&["radio", "stream-records"], b"");
+    assert_eq!(found.code, 3);
+    assert!(found.err.contains("the last seq is 4"), "{}", found.err);
+    assert!(found.err.contains("--after"), "{}", found.err);
+}
+
+/// A channel for a draft: it records the texts and answers as the app.
+fn drafts(refuse: Option<&'static str>) -> Fake {
+    fake(move |count, seen, mut stream| {
+        let whole = String::from_utf8_lossy(&seen.body).into_owned();
+        let text = if refuse.is_some_and(|r| whole.contains(r)) {
+            reply(
+                413,
+                "application/json",
+                r#"{"error":{"code":"too_large","message":"long"}}"#,
+            )
+        } else {
+            let state = if whole.contains("\"final\":true") {
+                "final"
+            } else {
+                "draft"
+            };
+            let body = format!(r#"{{"id":"post-1","state":"{state}","n":{count}}}"#);
+            reply(200, "application/json", &body)
+        };
+        stream.write_all(text.as_bytes()).unwrap();
+    })
+}
+
+#[test]
+fn a_draft_grows_and_ends() {
+    let channel = drafts(None);
+    let mut child = channel.start(&["message", "stream", "--title", "T"]);
+    let mut stdin = child.stdin.take().unwrap();
+    // A character in two parts.
+    stdin.write_all(b"one \xC3").unwrap();
+    let first = channel.next();
+    assert_eq!(first.line, "POST /messages");
+    assert_eq!(first.json(), json!({"text": "one ", "draft": true}));
+    stdin.write_all(b"\xA9").unwrap();
+    let second = channel.next();
+    assert_eq!(second.line, "PATCH /messages/post-1");
+    assert_eq!(second.json(), json!({"append": "é"}));
+    stdin.write_all(b" two").unwrap();
+    drop(stdin);
+    let found = done(child);
+    assert_eq!(found.code, 0, "{}", found.err);
+    assert!(found.out.contains("state: final"));
+    let last = channel.next().json();
+    assert_eq!(last, json!({"append": " two", "final": true, "title": "T"}));
+}
+
+#[test]
+fn a_short_text_is_one_message_and_a_signal_ends_a_draft() {
+    let channel = drafts(None);
+    let found = channel.run(&["message", "stream", "--title", "T"], b"all");
+    assert_eq!(found.code, 0, "{}", found.err);
+    assert_eq!(channel.next().json(), json!({"text": "all", "title": "T"}));
+    let mut child = channel.start(&["message", "stream", "--title", "T"]);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"half").unwrap();
+    channel.next();
+    signal(&child, "-TERM");
+    let last = channel.next().json();
+    assert_eq!(last, json!({"append": "", "final": true}));
+    assert_eq!(done(child).code, 0);
+}
+
+#[test]
+fn a_refused_part_ends_the_draft() {
+    let channel = drafts(Some("big"));
+    let mut child = channel.start(&["message", "stream"]);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"ok").unwrap();
+    channel.next();
+    stdin.write_all(b"big").unwrap();
+    channel.next();
+    assert_eq!(channel.next().json(), json!({"append": "", "final": true}));
+    let found = done(child);
+    assert_eq!(found.code, 4, "{}", found.err);
+    assert!(found.err.contains("post-1 is final"), "{}", found.err);
+}
+
+#[test]
+fn files_go_through_as_bytes() {
+    let channel = fake(|_, seen, mut stream| {
+        let text = if seen.line.starts_with("POST") {
+            reply(201, "application/json", r#"{"id":"file-1"}"#)
+        } else if seen.line.contains("cut") {
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc".to_owned()
+        } else {
+            reply(200, "image/png", "\u{1}\u{2}raw")
+        };
+        stream.write_all(text.as_bytes()).unwrap();
+    });
+    let line = [
+        "file",
+        "upload",
+        "-",
+        "--name",
+        "a b.png",
+        "--type",
+        "image/png",
+    ];
+    let found = channel.run(&line, b"\xFF\x00x");
+    assert_eq!((found.code, found.out.as_str()), (0, "id: file-1\n"));
+    let seen = channel.next();
+    assert_eq!(seen.line, "POST /files?name=a%20b.png");
+    assert_eq!(seen.body, b"\xFF\x00x");
+    assert!(seen.head.contains("Content-Type: image/png\r\n"));
+    let path = channel.folder.join("out");
+    let target = path.to_str().unwrap();
+    let found = channel.run(&["file", "get", "cut", "--output", target], b"");
+    assert_eq!(found.code, 3);
+    assert_eq!(fs::read_dir(&channel.folder).unwrap().count(), 1);
+    let found = channel.run(&["file", "get", "file-1", "--output", target], b"");
+    assert_eq!(found.code, 0, "{}", found.err);
+    assert_eq!(fs::read(&path).unwrap(), b"\x01\x02raw");
+    fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_model_answer_is_the_text() {
+    let channel = fake(|_, seen, mut stream| {
+        let body = match seen.line.as_str() {
+            "GET /self" => r#"{"chat_model":{"key":"openai/m"}}"#,
+            "POST /llm/openai/v1/chat/completions" => {
+                r#"{"choices":[{"message":{"content":"Hi"},"finish_reason":"length"}]}"#
+            }
+            _ => r#"{"content":[{"type":"text","text":"Yo"}],"stop_reason":"end_turn"}"#,
+        };
+        let text = reply(200, "application/json", body);
+        stream.write_all(text.as_bytes()).unwrap();
+    });
+    let found = channel.run(&["model", "ask", "x", "--max-tokens", "5"], b"");
+    assert_eq!((found.code, found.out.as_str()), (0, "Hi\n"));
+    assert!(found.err.starts_with("note: "));
+    channel.next();
+    let body = channel.next().json();
+    assert_eq!(body["model"], "openai/m");
+    assert_eq!(body["max_completion_tokens"], 5);
+    let line = [
+        "model",
+        "ask",
+        "x",
+        "--model",
+        "anthropic/c",
+        "--system",
+        "s",
+    ];
+    let found = channel.run(&line, b"");
+    assert_eq!((found.out.as_str(), found.err.as_str()), ("Yo\n", ""));
+    let seen = channel.next();
+    assert_eq!(seen.line, "POST /llm/anthropic/v1/messages");
+    assert_eq!(seen.json()["system"], "s");
+    assert_eq!(seen.json()["max_tokens"], 4096);
+}
+
+#[test]
+fn api_sends_the_bytes_of_the_user() {
+    let channel = fixed(200, "[1, 2]");
+    let line = [
+        "api",
+        "post",
+        "/x?a=%20b",
+        "--body",
+        "-",
+        "--header",
+        "Content-Type: text/x",
+    ];
+    let found = channel.run(&line, b"{ not json");
+    assert_eq!((found.code, found.out.as_str()), (0, "[1, 2]\n"));
+    let seen = channel.next();
+    assert_eq!(
+        (seen.line.as_str(), &seen.body[..]),
+        ("POST /x?a=%20b", &b"{ not json"[..])
+    );
+    assert!(seen.head.contains("Content-Type: text/x\r\n"));
+    assert!(!seen.head.contains("application/json"));
+}
+
+#[test]
+fn a_closed_pipe_is_no_error() {
+    let body = format!(r#"[{}"x"]"#, "\"long text\",".repeat(50_000));
+    let channel = fixed(200, &body);
+    let mut child = channel.start(&["api", "GET", "/x"]);
+    drop(child.stdout.take());
+    let mut code = None;
+    wait_for(|| {
+        code = child.try_wait().unwrap();
+        code.is_some()
+    });
+    assert_eq!(done(child).err, "");
+    assert_eq!(code.unwrap().code(), Some(0));
+}

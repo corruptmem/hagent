@@ -1,0 +1,1623 @@
+# hagent-cli
+
+<!-- Generated from components/hagent-cli/src/table.rs. Do not edit. In
+components/hagent-cli, run: HAGENT_CLI_WRITE_DOCS=1 cargo test reference -->
+
+hagent-cli is a command-line program in each machine. It gives a machine agent
+each function of the channel. The channel is the connection from the machine to
+hagent (`docs/design-machine.md`, sections 3 to 5). The program is at
+`/hagent/bin/hagent-cli`. Start with `hagent-cli help`.
+
+The channel decides what is allowed. The program adds no rule of its own.
+
+## Exit status
+
+| Exit | Meaning | Error codes |
+|---|---|---|
+| 0 | Done. |  |
+| 1 | A local fault, for example a file that does not open. | `local` |
+| 2 | Bad usage. The program sent nothing. | `usage` |
+| 3 | No answer: no channel, a cut connection or a timeout. | `no_channel`, `no_answer`, `timeout` |
+| 4 | The channel does not accept the request. | `bad_request`, `too_large`, `outputs_too_large`, `not_supported`, `invalid_format`, `unknown_command` |
+| 5 | Not found. | `not_found`, `peer_not_found` |
+| 6 | Not allowed. | `scope_denied`, `model_not_allowed`, `request_not_allowed`, `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent`, `unauthorized` |
+| 7 | The budget is spent. | `budget_spent` |
+| 8 | Too many calls: wait, then try again. | `rate_limited`, `peer_rate_limit` |
+| 9 | The target is not in a state that permits the call. | `conflict`, `expired`, `device_in_use`, `peer_off` |
+| 10 | A part behind the channel failed: HA, a provider or a peer. | `ha_unavailable`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `home_assistant_error` |
+| 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |
+
+## self
+
+Your facts: budget, models, limits, scope.
+
+### hagent-cli self get
+
+Your name, budget, models, limits, peers and brief.
+
+Route: `GET /self`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+The text output leaves out the list of the routes. --json has it.
+
+```sh
+hagent-cli self get
+```
+
+### hagent-cli self get-scope
+
+The HA entities and services that you may use now.
+
+Route: `GET /self/scope`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli self get-scope
+```
+
+## inbox
+
+The work that waits for you.
+
+### hagent-cli inbox read
+
+Take the oldest items and lease them.
+
+Route: `GET /inbox`
+
+| Argument | Meaning |
+|---|---|
+| `--wait SECONDS` | Wait for an item, 0 to 60. The default is 0. |
+| `--limit N` | The most items, 1 to 100. The default is 20. |
+| `--lease SECONDS` | The time that the items are yours, 30 to 3600. The default is 600. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is --wait and 30 s more. |
+
+Errors: `bad_request`, `rate_limited`.
+
+This is no look at a list: a read takes the items from each other reader. Only one program of a machine reads the inbox, normally the loop of the agent. An item with no ack comes back after its lease; after 5 reads with no ack it fails.
+
+```sh
+hagent-cli inbox read --wait 60 --limit 1
+```
+
+### hagent-cli inbox get
+
+Show one item that you read before.
+
+Route: `GET /inbox/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The item: inbox-... |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli inbox get inbox-1234
+```
+
+### hagent-cli inbox ack
+
+End items: they do not come back.
+
+Route: `POST /inbox/ack`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | 1 to 100 items: inbox-... |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `conflict`.
+
+The channel can ack a part of the items. The answer then lists the others in refused or not_found, and the exit status is the one of the first of them.
+
+```sh
+hagent-cli inbox ack inbox-1234 inbox-1235
+```
+
+### hagent-cli inbox renew
+
+Hold an item longer: its lease starts again.
+
+Route: `POST /inbox/<id>/lease`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The item: inbox-... |
+| `--seconds SECONDS` | The new lease, 30 to 3600. Required. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `conflict`.
+
+```sh
+hagent-cli inbox renew inbox-1234 --seconds 600
+```
+
+### hagent-cli inbox result
+
+Give the result of an invocation item. This ends the item.
+
+Route: `POST /inbox/<id>/result`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The item: inbox-... |
+| `VALUE` | The result: a JSON value, else the text itself. - reads stdin. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `conflict`, `expired`.
+
+The item can hold a result_schema. The result must match it.
+
+```sh
+hagent-cli inbox result inbox-1234 '{"ok": true}'
+```
+
+### hagent-cli inbox get-file
+
+Read a file that the operator attached to an item.
+
+Route: `GET /inbox/<item>/files/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `ITEM_ID` | The item: inbox-... |
+| `FILE_ID` | The file: file-... |
+| `--output PATH` | Write the content to this file. The default is stdout. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli inbox get-file inbox-1234 file-0123456789abcdef0123456789abcdef --output /tmp/plan.pdf
+```
+
+## message
+
+The chat with the operator.
+
+### hagent-cli message list
+
+The chat, oldest message first.
+
+Route: `GET /messages`
+
+| Argument | Meaning |
+|---|---|
+| `--after ID` | Start after this message or inbox item. |
+| `--limit N` | The most messages, 1 to 200. The default is 50. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`.
+
+The field next is the --after of the next page.
+
+```sh
+hagent-cli message list --limit 20
+```
+
+### hagent-cli message get
+
+One message in full.
+
+Route: `GET /messages/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The message: post-... |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli message get post-0123456789abcdef0123456789abcdef
+```
+
+### hagent-cli message post
+
+Send a message to the operator.
+
+Route: `POST /messages`
+
+| Argument | Meaning |
+|---|---|
+| `TEXT` | The message, at most 64000 characters. - reads stdin. |
+| `--title TEXT` | One line, at most 120 characters. A pin, a question and a notice need it. |
+| `--pin` | Pin the message. |
+| `--notify LEVEL` | Send a notice to the phone: normal or critical. |
+| `--reply-to ID` | The message or the inbox item that this message answers. |
+| `--started-by ID` | The inbox item that caused this message, or agent. |
+| `--attach FILE_ID` | A file that you uploaded. Repeat the flag for more. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `reply-to` sets `in_reply_to`, `attach` sets `attachments`.
+
+Errors: `bad_request`, `not_found`, `too_large`, `rate_limited`.
+
+The field notice of the answer says what happened to the notice.
+
+```sh
+hagent-cli message post 'The tank is full.' --title Tank --notify normal
+```
+
+### hagent-cli message step
+
+Tell the operator in one line what you did.
+
+Route: `POST /messages`
+
+| Argument | Meaning |
+|---|---|
+| `TEXT` | One line, at most 200 characters. - reads stdin. |
+| `--started-by ID` | The inbox item that caused this message, or agent. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `rate_limited`.
+
+```sh
+hagent-cli message step 'Read the sensors of the tank'
+```
+
+### hagent-cli message ask
+
+Ask the operator a question with 2 to 6 choices.
+
+Route: `POST /messages`
+
+| Argument | Meaning |
+|---|---|
+| `TEXT` | The question. - reads stdin. |
+| `--choice LABEL` | A choice, 2 to 6 in all: LABEL, or ID=LABEL with an ID of a-z, 0-9, _ and -. Required. |
+| `--title TEXT` | One line, at most 120 characters. A pin, a question and a notice need it. Required. |
+| `--expires-at TIME` | The end of an open question: 1 minute to 30 days from now. ISO 8601, or a delay: 30m, 2h, 7d. |
+| `--notify LEVEL` | Send a notice to the phone: normal or critical. |
+| `--reply-to ID` | The message or the inbox item that this message answers. |
+| `--started-by ID` | The inbox item that caused this message, or agent. |
+| `--attach FILE_ID` | A file that you uploaded. Repeat the flag for more. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `choice` sets `choices`, `reply-to` sets `in_reply_to`, `attach` sets `attachments`.
+
+Errors: `bad_request`, `not_found`, `too_large`, `rate_limited`.
+
+The answer comes later as an inbox item of the kind answer. Do not wait for it.
+
+```sh
+hagent-cli message ask 'Fill the tank now?' --title Tank --choice yes=Yes --choice Later
+```
+
+### hagent-cli message draft
+
+Start a message that grows. The answer has its ID.
+
+Route: `POST /messages`
+
+| Argument | Meaning |
+|---|---|
+| `TEXT` | The first text. - reads stdin. |
+| `--reply-to ID` | The message or the inbox item that this message answers. |
+| `--started-by ID` | The inbox item that caused this message, or agent. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `reply-to` sets `in_reply_to`.
+
+Errors: `bad_request`, `not_found`, `too_large`, `rate_limited`.
+
+The app closes a draft with no change for 10 minutes.
+
+```sh
+hagent-cli message draft 'I look at the logs. '
+```
+
+### hagent-cli message extend
+
+Add text to the end of a draft.
+
+Route: `PATCH /messages/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The message: post-... |
+| `TEXT` | The text to add. - reads stdin. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `text` sets `append`.
+
+Errors: `bad_request`, `not_found`, `conflict`, `too_large`.
+
+```sh
+hagent-cli message extend post-0123456789abcdef0123456789abcdef 'The pump is off.'
+```
+
+### hagent-cli message finish
+
+Make a draft final.
+
+Route: `PATCH /messages/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The message: post-... |
+| `TEXT` | The whole text. The default is the text of the draft. - reads stdin. |
+| `--title TEXT` | One line, at most 120 characters. A pin, a question and a notice need it. |
+| `--pin` | Pin the message. |
+| `--notify LEVEL` | Send a notice to the phone: normal or critical. |
+| `--choice LABEL` | A choice, 2 to 6 in all: LABEL, or ID=LABEL with an ID of a-z, 0-9, _ and -. |
+| `--expires-at TIME` | The end of an open question: 1 minute to 30 days from now. ISO 8601, or a delay: 30m, 2h, 7d. |
+| `--attach FILE_ID` | A file that you uploaded. Repeat the flag for more. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `choice` sets `choices`, `attach` sets `attachments`.
+
+Errors: `bad_request`, `not_found`, `conflict`, `too_large`, `rate_limited`.
+
+```sh
+hagent-cli message finish post-0123456789abcdef0123456789abcdef
+```
+
+### hagent-cli message stream
+
+Copy stdin into one draft as it comes, then make it final.
+
+Route: `POST /messages`, `PATCH /messages/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `--title TEXT` | One line, at most 120 characters. A pin, a question and a notice need it. |
+| `--pin` | Pin the message. |
+| `--notify LEVEL` | Send a notice to the phone: normal or critical. |
+| `--reply-to ID` | The message or the inbox item that this message answers. |
+| `--started-by ID` | The inbox item that caused this message, or agent. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `reply-to` sets `in_reply_to`.
+
+Errors: `bad_request`, `not_found`, `too_large`, `rate_limited`.
+
+The program sends the new text once a second. SIGINT and SIGTERM make the draft final with the text so far, with no pin and no notice, and give exit 0.
+
+```sh
+make 2>&1 | hagent-cli message stream
+```
+
+### hagent-cli message pin
+
+Pin a message.
+
+Route: `POST /messages/<id>/pin`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The message: post-... |
+| `--title TEXT` | One line, at most 120 characters. A pin, a question and a notice need it. Required. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `conflict`, `rate_limited`.
+
+```sh
+hagent-cli message pin post-0123456789abcdef0123456789abcdef --title Tank
+```
+
+### hagent-cli message withdraw
+
+Withdraw an open question.
+
+Route: `DELETE /messages/<id>/question`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The message: post-... |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`, `conflict`.
+
+```sh
+hagent-cli message withdraw post-0123456789abcdef0123456789abcdef
+```
+
+### hagent-cli message get-options
+
+The controls that you declared for the message box.
+
+Route: `GET /messages/options`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+```sh
+hagent-cli message get-options
+```
+
+### hagent-cli message set-options
+
+Declare the controls of the message box.
+
+Route: `PUT /messages/options`
+
+| Argument | Meaning |
+|---|---|
+| `JSON` | The list of the options. An empty list removes them. - reads stdin. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `rate_limited`.
+
+An option of the type choice has choices: [{value, label, hint}].
+
+```sh
+hagent-cli message set-options '[{"key": "plan_only", "type": "toggle", "label": "Plan only", "default": false}]'
+```
+
+## pin
+
+The pinned messages.
+
+### hagent-cli pin list
+
+The pinned messages, with the replies.
+
+Route: `GET /pins`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+```sh
+hagent-cli pin list
+```
+
+### hagent-cli pin remove
+
+Unpin a message. An open question is then withdrawn.
+
+Route: `DELETE /pins/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The pin, from pin list. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`, `conflict`.
+
+```sh
+hagent-cli pin remove 0123456789abcdef0123456789abcdef
+```
+
+## file
+
+The files of the chat.
+
+### hagent-cli file upload
+
+Upload a file for a message. The answer has its ID.
+
+Route: `POST /files`
+
+| Argument | Meaning |
+|---|---|
+| `PATH` | The file, or - for stdin. |
+| `--name NAME` | The name in the chat. The default is the name of the file. stdin needs it. |
+| `--type TYPE` | The content type. The chat shows a preview of image/png, image/jpeg, image/gif and image/webp. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 120. |
+
+Errors: `bad_request`, `too_large`, `rate_limited`.
+
+Then name the ID in --attach of message post. A file on no message goes after 24 hours.
+
+```sh
+hagent-cli file upload /srv/jobs/plot.png --type image/png
+```
+
+### hagent-cli file get
+
+Read a file of your chat.
+
+Route: `GET /files/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The file: file-... |
+| `--output PATH` | Write the content to this file. The default is stdout. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli file get file-0123456789abcdef0123456789abcdef --output /tmp/plot.png
+```
+
+## request
+
+Requests for more Home Assistant access.
+
+### hagent-cli request list
+
+Your requests, newest first.
+
+Route: `GET /requests`
+
+| Argument | Meaning |
+|---|---|
+| `--state STATE` | open (the default) or all. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`.
+
+```sh
+hagent-cli request list --state all
+```
+
+### hagent-cli request get
+
+One request with its decision.
+
+Route: `GET /requests/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The request: req-... |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli request get req-0123456789abcdef0123456789abcdef
+```
+
+### hagent-cli request create
+
+Ask the operator for more HA access.
+
+Route: `POST /requests`
+
+| Argument | Meaning |
+|---|---|
+| `--reason TEXT` | Why you need it. - reads stdin. Required. |
+| `--read TARGET` | An entity (light.hall) or a domain (light) to read. Repeat the flag for more. |
+| `--control TARGET` | An entity or a domain to control. Repeat the flag for more. |
+| `--service SERVICE` | A service to call, for example light.turn_on. Repeat the flag for more. |
+| `--any-service` | Ask for each service that is not indirect. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `conflict`, `request_not_allowed`, `rate_limited`.
+
+A control target needs a service: name it, or use --any-service. The decision comes later as an inbox item of the kind request_decision. Do not wait for it.
+
+```sh
+hagent-cli request create --reason 'To plan the watering' --read weather.home --control switch.pump --service switch.turn_on
+```
+
+### hagent-cli request withdraw
+
+Withdraw an open request.
+
+Route: `DELETE /requests/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `ID` | The request: req-... |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`, `conflict`.
+
+```sh
+hagent-cli request withdraw req-0123456789abcdef0123456789abcdef
+```
+
+## ha
+
+Home Assistant (HA).
+
+### hagent-cli ha get-config
+
+The HA version, units and time zone.
+
+Route: `GET /ha/api/config`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `scope_denied`, `rate_limited`, `ha_unavailable`.
+
+```sh
+hagent-cli ha get-config
+```
+
+### hagent-cli ha list-states
+
+The states of the entities in your scope.
+
+Route: `GET /ha/api/states`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `scope_denied`, `rate_limited`, `ha_unavailable`.
+
+```sh
+hagent-cli ha list-states
+```
+
+### hagent-cli ha get-state
+
+One state with its attributes.
+
+Route: `GET /ha/api/states/<entity_id>`
+
+| Argument | Meaning |
+|---|---|
+| `ENTITY_ID` | For example light.hall. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`, `scope_denied`, `rate_limited`, `ha_unavailable`.
+
+not_found also means that the entity is not in your scope.
+
+```sh
+hagent-cli ha get-state light.hall
+```
+
+### hagent-cli ha list-services
+
+The services that you may call.
+
+Route: `GET /ha/api/services`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `scope_denied`, `rate_limited`, `ha_unavailable`.
+
+--json has the fields of each service.
+
+```sh
+hagent-cli ha list-services
+```
+
+### hagent-cli ha call-service
+
+Call a service, for example to turn on a light.
+
+Route: `POST /ha/api/services/<domain>/<service>`
+
+| Argument | Meaning |
+|---|---|
+| `DOMAIN.SERVICE` | For example light.turn_on. |
+| `--entity ENTITY_ID` | An entity. Repeat the flag for more. |
+| `--device ID` | A target device. Repeat the flag for more. |
+| `--area ID` | A target area. Repeat the flag for more. |
+| `--floor ID` | A target floor. Repeat the flag for more. |
+| `--label ID` | A target label. Repeat the flag for more. |
+| `--response` | Ask for the response data of the service. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 90. |
+
+Body fields with another name: `device` sets `device_id`, `area` sets `area_id`, `floor` sets `floor_id`, `label` sets `label_id`.
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `rate_limited`, `too_large`, `ha_unavailable`.
+
+--body holds the service data. HA answers [] with no --response: read the state to see the effect.
+
+```sh
+hagent-cli ha call-service light.turn_on --entity light.hall --body '{"brightness_pct": 40}'
+```
+
+### hagent-cli ha get-history
+
+The earlier states of entities.
+
+Route: `GET /ha/api/history/period`, `GET /ha/api/history/period/<time>`
+
+| Argument | Meaning |
+|---|---|
+| `--entity ENTITY_ID` | An entity. Repeat the flag for more. |
+| `--since TIME` | The start. The default is one day ago. ISO 8601, or an age: 90s, 30m, 2h, 7d. |
+| `--until TIME` | The end. ISO 8601, or an age: 90s, 30m, 2h, 7d. |
+| `--minimal` | Only the state and the time of the rows between. |
+| `--no-attributes` | Leave out the attributes. |
+| `--all-changes` | Also the changes of attributes only. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 90. |
+
+Errors: `bad_request`, `scope_denied`, `too_large`, `rate_limited`, `ha_unavailable`.
+
+With no --entity you get each entity of your scope: that can be too_large.
+
+```sh
+hagent-cli ha get-history --entity sensor.tank --since 6h
+```
+
+### hagent-cli ha get-logbook
+
+The logbook: what happened, and why.
+
+Route: `GET /ha/api/logbook`, `GET /ha/api/logbook/<time>`
+
+| Argument | Meaning |
+|---|---|
+| `--entity ENTITY_ID` | An entity. Repeat the flag for more. |
+| `--since TIME` | The start. The default is one day ago. ISO 8601, or an age: 90s, 30m, 2h, 7d. |
+| `--until TIME` | The end. ISO 8601, or an age: 90s, 30m, 2h, 7d. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 90. |
+
+Errors: `bad_request`, `scope_denied`, `too_large`, `rate_limited`, `ha_unavailable`.
+
+```sh
+hagent-cli ha get-logbook --entity light.hall --since 2h
+```
+
+### hagent-cli ha get-statistics
+
+The long-term statistics: mean, minimum, maximum, sum.
+
+Route: `GET /ha/api/websocket`
+
+| Argument | Meaning |
+|---|---|
+| `--entity ENTITY_ID` | 1 to 50 entities. Repeat the flag for more. Required. |
+| `--since TIME` | The start. ISO 8601, or an age: 90s, 30m, 2h, 7d. Required. |
+| `--until TIME` | The end. The default is now. ISO 8601, or an age: 90s, 30m, 2h, 7d. |
+| `--period PERIOD` | 5minute, hour (the default), day, week or month. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 75. |
+
+Errors: `invalid_format`, `unauthorized`, `home_assistant_error`, `rate_limited`.
+
+HA keeps the statistics longer than the history. The command goes over the HA WebSocket. --json gives the field result of the answer.
+
+```sh
+hagent-cli ha get-statistics --entity sensor.tank --since 30d --period day
+```
+
+### hagent-cli ha send-commands
+
+Send HA WebSocket commands, for example a subscription.
+
+Route: `GET /ha/api/websocket`
+
+| Argument | Meaning |
+|---|---|
+| `JSON` | One or more JSON objects, or a list of them. The program adds each id that is not there. - reads stdin. |
+| `--for SECONDS` | End after this time, with exit 0. |
+| `--limit N` | End after N items. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 75. |
+
+Errors: `invalid_format`, `not_found`, `unknown_command`, `unauthorized`, `home_assistant_error`, `rate_limited`.
+
+The program does the handshake. Each line is one JSON message of the channel, also with no --json. With no subscribe command it ends after the last result. Else it ends at --for, --limit, SIGINT or SIGTERM. A result with success false gives the exit status of its code. The commands: ping, get_states, get_config, get_services, call_service, subscribe_events, subscribe_entities, unsubscribe_events, config/entity_registry/list, config/device_registry/list, config/area_registry/list and recorder/statistics_during_period.
+
+```sh
+hagent-cli ha send-commands '{"type": "subscribe_events", "event_type": "state_changed"}' --for 60
+```
+
+## output
+
+The HA entities and devices that you define.
+
+### hagent-cli output list
+
+Your outputs with their values, and your devices.
+
+Route: `GET /outputs`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+```sh
+hagent-cli output list
+```
+
+### hagent-cli output set
+
+Make or change an output: an HA entity of yours.
+
+Route: `PUT /outputs/<key>`
+
+| Argument | Meaning |
+|---|---|
+| `KEY` | a-z, 0-9 and _, a letter first, at most 48. |
+| `--name TEXT` | The name in HA. Required. |
+| `--platform PLATFORM` | sensor or binary_sensor. It cannot change later. Required. |
+| `--unit UNIT` | The unit of a number. |
+| `--device-class CLASS` | The HA device class. |
+| `--state-class CLASS` | measurement, total or total_increasing. |
+| `--option TEXT` | A permitted value of an enum sensor. Repeat the flag for more. |
+| `--icon ICON` | For example mdi:water. |
+| `--device KEY` | The device of the output. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `option` sets `options`.
+
+Errors: `bad_request`, `not_found`, `outputs_too_large`.
+
+The call gives the whole spec: a field that you leave out goes.
+
+```sh
+hagent-cli output set tank_level --name 'Tank Level' --platform sensor --unit % --state-class measurement
+```
+
+### hagent-cli output remove
+
+Delete an output and its HA entity.
+
+Route: `DELETE /outputs/<key>`
+
+| Argument | Meaning |
+|---|---|
+| `KEY` | The output. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`.
+
+```sh
+hagent-cli output remove tank_level
+```
+
+### hagent-cli output set-value
+
+Publish the value of one output.
+
+Route: `POST /outputs/<key>/value`
+
+| Argument | Meaning |
+|---|---|
+| `KEY` | The output. |
+| `VALUE` | A number, true, false, null or a text. - reads stdin. |
+| `--attributes JSON` | The attributes. Without them, the old ones go. - reads stdin. |
+| `--as-text` | Send the value as a text, for example 42 or true. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `rate_limited`, `outputs_too_large`.
+
+```sh
+hagent-cli output set-value tank_level 73.5
+```
+
+### hagent-cli output set-values
+
+Publish the values of many outputs in one write.
+
+Route: `POST /outputs/values`
+
+| Argument | Meaning |
+|---|---|
+| `KEY=VALUE` | An output and its value. --body takes {values, attributes} in its place. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `rate_limited`, `outputs_too_large`.
+
+One bad value stores nothing.
+
+```sh
+hagent-cli output set-values tank_level=73.5 pump_on=false
+```
+
+### hagent-cli output set-device
+
+Make or change a device that groups outputs.
+
+Route: `PUT /outputs/devices/<key>`
+
+| Argument | Meaning |
+|---|---|
+| `KEY` | a-z, 0-9 and _, a letter first, at most 48. |
+| `--name TEXT` | The name in HA. Required. |
+| `--suggested-area NAME` | The area that HA suggests. |
+| `--model TEXT` | The model name of the device. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `outputs_too_large`.
+
+```sh
+hagent-cli output set-device garden --name Garden
+```
+
+### hagent-cli output remove-device
+
+Delete a device that no output names.
+
+Route: `DELETE /outputs/devices/<key>`
+
+| Argument | Meaning |
+|---|---|
+| `KEY` | The device. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `device_in_use`.
+
+```sh
+hagent-cli output remove-device garden
+```
+
+## model
+
+The language models.
+
+### hagent-cli model list
+
+The models that you can call.
+
+Route: `GET /llm/openai/v1/models`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `upstream_error`.
+
+```sh
+hagent-cli model list
+```
+
+### hagent-cli model ask
+
+Ask a model one question. It pays from your budget.
+
+Route: `POST /llm/openai/v1/chat/completions`, `POST /llm/anthropic/v1/messages`
+
+| Argument | Meaning |
+|---|---|
+| `TEXT` | The question. - reads stdin. |
+| `--model MODEL` | A key of model list. The default is your chat model. |
+| `--system TEXT` | The system instructions. - reads stdin. |
+| `--max-tokens N` | The output limit. The default is 4096 for anthropic/ models, else the limit of the app. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 600. |
+
+Errors: `bad_request`, `model_not_allowed`, `budget_spent`, `rate_limited`, `too_large`, `upstream_error`.
+
+stdout has only the text of the answer. A model anthropic/... uses the second route. For tools, images, a history or a stream, send the whole payload with api.
+
+```sh
+hagent-cli model ask 'Give one word for a full tank.' --max-tokens 200
+```
+
+## agent
+
+The other agents that you may call (A2A).
+
+### hagent-cli agent list
+
+The agents that you may call.
+
+Route: `GET /agents`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+```sh
+hagent-cli agent list
+```
+
+### hagent-cli agent get
+
+One agent that you may call.
+
+Route: `GET /agents/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `AGENT` | The agent ID, from agent list. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli agent get b4d5e6
+```
+
+### hagent-cli agent get-card
+
+The A2A agent card of an agent: its skills.
+
+Route: `GET /a2a/<agent>/<tail>`
+
+| Argument | Meaning |
+|---|---|
+| `AGENT` | The agent ID, from agent list. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_supported`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `peer_rate_limit`, `machine_busy`.
+
+```sh
+hagent-cli agent get-card b4d5e6
+```
+
+### hagent-cli agent send
+
+Send a message to an agent (A2A SendMessage).
+
+Route: `POST /a2a/<agent>/<tail>`
+
+| Argument | Meaning |
+|---|---|
+| `AGENT` | The agent ID, from agent list. |
+| `TEXT` | The message. - reads stdin. |
+| `--context ID` | Continue this A2A context. |
+| `--task ID` | Continue this A2A task. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 600. |
+
+Errors: `bad_request`, `not_supported`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `peer_rate_limit`, `machine_busy`.
+
+The answer is a task or a message. Read an open task again with agent get-task. --body takes a whole SendMessageRequest in place of the text.
+
+```sh
+hagent-cli agent send b4d5e6 'Is the boiler on?'
+```
+
+### hagent-cli agent stream
+
+Send a message and show the events of the task.
+
+Route: `POST /a2a/<agent>/<tail>`
+
+| Argument | Meaning |
+|---|---|
+| `AGENT` | The agent ID, from agent list. |
+| `TEXT` | The message. - reads stdin. |
+| `--context ID` | Continue this A2A context. |
+| `--task ID` | Continue this A2A task. |
+| `--for SECONDS` | End after this time, with exit 0. |
+| `--limit N` | End after N items. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 600. |
+
+Errors: `bad_request`, `not_supported`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `peer_rate_limit`, `machine_busy`.
+
+Each line is one event. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. The program does not connect again after a cut connection: exit 3.
+
+```sh
+hagent-cli agent stream b4d5e6 'Plan the watering'
+```
+
+### hagent-cli agent get-task
+
+One A2A task of an agent.
+
+Route: `GET /a2a/<agent>/<tail>`
+
+| Argument | Meaning |
+|---|---|
+| `AGENT` | The agent ID, from agent list. |
+| `TASK_ID` | The task. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_supported`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `peer_rate_limit`, `machine_busy`.
+
+```sh
+hagent-cli agent get-task b4d5e6 task-1
+```
+
+### hagent-cli agent cancel-task
+
+Cancel an A2A task of an agent.
+
+Route: `POST /a2a/<agent>/<tail>`
+
+| Argument | Meaning |
+|---|---|
+| `AGENT` | The agent ID, from agent list. |
+| `TASK_ID` | The task. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_supported`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `peer_rate_limit`, `machine_busy`.
+
+```sh
+hagent-cli agent cancel-task b4d5e6 task-1
+```
+
+## port
+
+The ports that hagent forwards to your programs.
+
+### hagent-cli port list
+
+Your declared ports with their state.
+
+Route: `GET /ports`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+```sh
+hagent-cli port list
+```
+
+### hagent-cli port set
+
+Declare a port of 127.0.0.1 that a program of yours serves.
+
+Route: `PUT /ports/<name>`
+
+| Argument | Meaning |
+|---|---|
+| `NAME` | a-z, 0-9 and -, at most 32 characters. |
+| `--port PORT` | 1024 to 65535, not 3128 or 3180. Required. |
+| `--mode MODE` | ui, api, a2a, webhook or mcp. Required. |
+| `--title TEXT` | The title in the hagent UI. |
+| `--path PATH` | The path of the program. |
+| `--method METHOD` | A method of a webhook. Repeat the flag for more. The default is POST. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `method` sets `methods`.
+
+Errors: `bad_request`, `rate_limited`.
+
+A webhook waits for the operator: its state is then waiting_opt_in.
+
+```sh
+hagent-cli port set views --port 8080 --mode mcp --path /mcp
+```
+
+### hagent-cli port remove
+
+Remove a declared port.
+
+Route: `DELETE /ports/<name>`
+
+| Argument | Meaning |
+|---|---|
+| `NAME` | The port. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli port remove views
+```
+
+## repo
+
+The git repositories that hagent mirrors.
+
+### hagent-cli repo list
+
+Your registered repositories with their mirror.
+
+Route: `GET /self/repos`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+```sh
+hagent-cli repo list
+```
+
+### hagent-cli repo get
+
+One registered repository.
+
+Route: `GET /self/repos/<name>`
+
+| Argument | Meaning |
+|---|---|
+| `NAME` | The repository. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli repo get climate
+```
+
+### hagent-cli repo set
+
+Register a repository. hagent mirrors its branch main.
+
+Route: `PUT /self/repos/<name>`
+
+| Argument | Meaning |
+|---|---|
+| `NAME` | a-z, 0-9, _ and -, at most 64 characters. |
+| `PATH` | The absolute path of the folder that holds .git. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `too_large`, `upstream_error`.
+
+Only the operator sets the remote that hagent pushes to.
+
+```sh
+hagent-cli repo set climate /srv/climate
+```
+
+### hagent-cli repo remove
+
+Remove a registration and its mirror. Your files stay.
+
+Route: `DELETE /self/repos/<name>`
+
+| Argument | Meaning |
+|---|---|
+| `NAME` | The repository. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli repo remove climate
+```
+
+### hagent-cli repo sync
+
+Ask hagent to read main now, after a commit.
+
+Route: `POST /self/repos/<name>/sync`
+
+| Argument | Meaning |
+|---|---|
+| `NAME` | The repository. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+The answer comes before the sync ends.
+
+```sh
+hagent-cli repo sync climate
+```
+
+## version
+
+The saved versions of this machine.
+
+### hagent-cli version list
+
+The saved versions of this machine and their disk use.
+
+Route: `GET /versions`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+```sh
+hagent-cli version list
+```
+
+### hagent-cli version save
+
+Save a version of this machine, before a large change.
+
+Route: `POST /versions`
+
+| Argument | Meaning |
+|---|---|
+| `LABEL` | What the version is for. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 300. |
+
+Errors: `bad_request`, `too_large`, `rate_limited`, `upstream_error`.
+
+Only the operator can go back to a version or delete one.
+
+```sh
+hagent-cli version save 'before the new pipeline'
+```
+
+## backup
+
+The paths that the backup skips.
+
+### hagent-cli backup get
+
+The paths that the backup of this machine skips.
+
+Route: `GET /backup`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+```sh
+hagent-cli backup get
+```
+
+### hagent-cli backup set
+
+Set the paths that the backup skips. The old list goes.
+
+Route: `PUT /backup`
+
+| Argument | Meaning |
+|---|---|
+| `PATTERN` | An absolute glob pattern, for example '/var/cache/**'. At most 100. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`.
+
+For an empty list: --body '{"exclude": []}'. The versions hold each path.
+
+```sh
+hagent-cli backup set '/var/cache/**' '/srv/models/**'
+```
+
+## radio
+
+The Bluetooth devices that the HA scanners hear.
+
+### hagent-cli radio list-scanners
+
+The Bluetooth scanners of HA.
+
+Route: `GET /radio/scanners`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `scope_denied`, `radio_unavailable`.
+
+```sh
+hagent-cli radio list-scanners
+```
+
+### hagent-cli radio list-devices
+
+The devices, the last heard first.
+
+Route: `GET /radio/devices`
+
+| Argument | Meaning |
+|---|---|
+| `--since TIME` | The start. ISO 8601, or an age: 90s, 30m, 2h, 7d. |
+| `--identity ID` | The ID of a resolved identity. |
+| `--resolved BOOL` | true: only devices with an identity. false: only the others. |
+| `--manufacturer ID` | The Bluetooth company ID. |
+| `--scanner SOURCE` | The source of a scanner. |
+| `--area AREA_ID` | The HA area of the scanner. |
+| `--limit N` | The most items. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `scope_denied`, `radio_unavailable`.
+
+```sh
+hagent-cli radio list-devices --since 10m --resolved true
+```
+
+### hagent-cli radio get-device
+
+One device with the scanners that heard it.
+
+Route: `GET /radio/devices/<address>`
+
+| Argument | Meaning |
+|---|---|
+| `ADDRESS` | The device address. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `scope_denied`, `radio_unavailable`.
+
+found: false means that no scanner heard the address.
+
+```sh
+hagent-cli radio get-device AA:BB:CC:DD:EE:FF
+```
+
+### hagent-cli radio get-history
+
+The earlier signal strengths of a device or a scanner.
+
+Route: `GET /radio/history`
+
+| Argument | Meaning |
+|---|---|
+| `--device ADDRESS` | The device. Give a device, a scanner or both. |
+| `--scanner SOURCE` | The source of a scanner. |
+| `--since TIME` | The start. ISO 8601, or an age: 90s, 30m, 2h, 7d. Required. |
+| `--until TIME` | The end. The default is now. ISO 8601, or an age: 90s, 30m, 2h, 7d. |
+| `--resolution KIND` | minute (the default) or raw. raw covers at most 60 minutes. |
+| `--bucket-minutes N` | The minutes of one row, 1 to 1440. |
+| `--limit N` | The most items. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `scope_denied`, `radio_unavailable`.
+
+A cut answer has next_since: use it as --since for the rest.
+
+```sh
+hagent-cli radio get-history --device AA:BB:CC:DD:EE:FF --since 3h
+```
+
+### hagent-cli radio list-present
+
+The devices and identities that are present now.
+
+Route: `GET /radio/present`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `scope_denied`, `radio_unavailable`.
+
+```sh
+hagent-cli radio list-present
+```
+
+### hagent-cli radio stream-records
+
+Each new radio record as it comes.
+
+Route: `GET /radio/stream`
+
+| Argument | Meaning |
+|---|---|
+| `--address ADDRESS` | A device address. Repeat the flag for more. |
+| `--identity ID` | The ID of a resolved identity. |
+| `--scanner SOURCE` | The source of a scanner. |
+| `--area AREA_ID` | The HA area of the scanner. |
+| `--min-interval SECONDS` | The least time between two records of a scanner and device pair. |
+| `--after SEQ` | Resume after the record with this seq. |
+| `--since TIME` | Start with the stored records from this time. ISO 8601, or an age: 90s, 30m, 2h, 7d. |
+| `--for SECONDS` | End after this time, with exit 0. |
+| `--limit N` | End after N items. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 45. |
+
+Errors: `bad_request`, `scope_denied`, `rate_limited`, `radio_unavailable`.
+
+Each line is one event. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. The program does not connect again after a cut connection: exit 3.
+
+```sh
+hagent-cli radio stream-records --address AA:BB:CC:DD:EE:FF --for 60
+```
+
+### hagent-cli radio stream-events
+
+Devices and identities that come and go, as it happens.
+
+Route: `GET /radio/events`
+
+| Argument | Meaning |
+|---|---|
+| `--kind KIND` | device_new, device_gone, identity_seen or identity_gone. Repeat the flag for more. |
+| `--identity ID` | The ID of a resolved identity. |
+| `--address ADDRESS` | A device address. Repeat the flag for more. |
+| `--first BOOL` | true: device_new only for a new address. false: only for a known one. |
+| `--reason REASON` | silent, cap or restart. Repeat the flag for more. |
+| `--for SECONDS` | End after this time, with exit 0. |
+| `--limit N` | End after N items. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 45. |
+
+Errors: `bad_request`, `scope_denied`, `rate_limited`, `radio_unavailable`.
+
+Each line is one event. The first event is present: what is there now. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. The program does not connect again after a cut connection: exit 3.
+
+```sh
+hagent-cli radio stream-events --kind identity_seen --kind identity_gone --for 600
+```
+
+## api
+
+One request to any route of the channel.
+
+### hagent-cli api
+
+Send one request to any route and print the answer as it is.
+
+Routes that only this command reaches: `POST /llm/openai/v1/responses`, `POST /otel/v1/traces`, `POST /otel/v1/metrics`, `POST /otel/v1/logs`, `GET /ha/api/`
+
+| Argument | Meaning |
+|---|---|
+| `METHOD` | GET, POST, PUT, PATCH or DELETE. |
+| `PATH` | The path with its query, for example /self. |
+| `--header 'NAME: VALUE'` | A header. Repeat the flag for more. |
+| `--body BODY` | The body. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 600. |
+
+Errors: `bad_request`, `not_supported`.
+
+The program sends the bytes of --body with no change, as application/json when no --header names a content-type. A stream prints as it comes. self get --json lists each route in its field routes. The HA WebSocket needs ha send-commands.
+
+```sh
+hagent-cli api POST /llm/openai/v1/responses --body '{"model": "openai/gpt-5.2", "input": "Hello"}'
+```
