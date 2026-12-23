@@ -33,7 +33,6 @@ from hagent_app.backup import export as ex
 from hagent_app.backup.__main__ import main as backup_main
 from hagent_app.backup.control import BackupComponent
 from hagent_app.backup.gate import GIT_WRITES
-from hagent_app.backup.snapshot import SNAPSHOT_DIR, begin_backup, database_files
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.link.secret import SECRET_FILE, load_or_create_secret
@@ -212,7 +211,8 @@ def _check_file(archive: Path, data: Path, fake_ha: FakeHA) -> None:
     notes = next(m for m in members if m.name.endswith("state/notes.md"))
     assert notes.uid == os.getuid()
     # No snapshot is left in the old data folder.
-    assert not list((data / SNAPSHOT_DIR).glob("*.snapshot"))
+    assert not list(data.rglob("*.snapshot"))
+    assert not list(data.rglob("*.tmp"))
 
 
 async def _check_back(back: Running, before: Before, data: Path) -> None:
@@ -243,7 +243,9 @@ async def test_an_export_and_a_restore_bring_back_each_agent(
     sock = sock_dir / "control.sock"
     monkeypatch.setenv(control.SOCKET_ENV, str(sock))
     monkeypatch.setenv("HAGENT_DATA_DIR", str(data))
-    monkeypatch.setenv("HAGENT_HA_TOKEN", "unused")
+    # The export of a stopped app runs without the env file.
+    monkeypatch.delenv("HAGENT_HA_URL", raising=False)
+    monkeypatch.delenv("HAGENT_HA_TOKEN", raising=False)
     archive = tmp_path / "out" / "export.tar.gz"
     async with _app(fake_ha, data, sock) as old:
         before = await _fill(old, data)
@@ -305,26 +307,10 @@ async def test_an_export_refuses_an_existing_file(
     assert out.read_text() == "keep"
 
 
-async def test_an_export_refuses_to_run_during_a_backup(
-    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
-) -> None:
-    data = tmp_path / "data"
-    await _stopped_app(fake_ha, data)
-    config = _config(fake_ha, data)
-    begin_backup(data, database_files(config))
-    with pytest.raises(ex.ExportError, match="HA backup"):
-        await ex.export(config, tmp_path / "x.tar.gz", control=sock_dir / "none")
-    assert not (tmp_path / "x.tar.gz").exists()
-
-
-def test_the_left_out_entries_match_the_app_and_the_ha_backup() -> None:
-    assert {*OLD_FOLDERS, _IMPORTS_DIR} <= set(ex.LEFT_OUT)
-    config = Path(__file__).parents[2] / "hagent" / "config.yaml"
-    text = config.read_text()
-    block = text[text.index("backup_exclude:") :].split("\noptions:")[0]
-    excluded = set(re.findall(r'"\*/([^"/*]+)"', block))
-    assert excluded
-    assert excluded <= set(ex.LEFT_OUT)
+def test_the_export_leaves_out_the_derived_folders() -> None:
+    assert {*OLD_FOLDERS, _IMPORTS_DIR, "radio", "backup", "backup-token"} <= set(
+        ex.LEFT_OUT
+    )
 
 
 # ------------------------------------------------------------ the restore
@@ -482,34 +468,6 @@ async def test_a_restore_refuses_a_member_in_its_staging_folder(
     assert result.skipped == [f"data/{ex.STAGING}/z"]
     assert not (target / ex.STAGING).exists()
     assert (target / "hagent.db").exists()
-
-
-async def test_an_export_fails_when_a_backup_starts_during_it(
-    fake_ha: FakeHA,
-    tmp_path: Path,
-    sock_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    data = tmp_path / "data"
-    sock = sock_dir / "control.sock"
-    config = _config(fake_ha, data)
-    original = ex._write_tar
-
-    def write_tar(*args: Any) -> int:
-        files = original(*args)
-        # ``backup_pre`` of an HA backup runs during the copy.
-        begin_backup(data, database_files(config))
-        return files
-
-    monkeypatch.setattr(ex, "_write_tar", write_tar)
-    out = tmp_path / "x.tar.gz"
-    async with _app(fake_ha, data, sock) as app:
-        with pytest.raises(ex.ExportError, match="HA backup started"):
-            await ex.export(config, out, control=sock)
-        # ``backup_post`` ends the pause, not the export.
-        assert app.commands == ["pause"]
-        assert GIT_WRITES.paused
-    assert not out.exists()
 
 
 async def test_an_export_sends_resume_after_a_pause_timeout(

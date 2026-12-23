@@ -1,8 +1,8 @@
-"""The Ingress source-address check (design section 6.1).
+"""The source-address check of the UI and the API (design section 6.1).
 
-Ingress forwards each request from the Supervisor address, ``172.30.32.2``.
-The guard refuses every connection from another address, for the API, the
-UI files and the event WebSocket.
+The UI has no login. The guard refuses every connection from an address
+that is not in ``ingress.allowed_addresses``, for the API, the UI files and
+the event WebSocket.
 
 The guard uses the address of the TCP peer. It never reads
 ``X-Forwarded-For`` or a similar header, because a client can set them.
@@ -68,7 +68,7 @@ class IngressGuard:
 
     ``exempt_prefixes`` lists path prefixes that the guard does not check.
     ``exempt_paths`` lists exact paths that the guard does not check. A
-    connection that does not come through Ingress must authenticate itself.
+    connection on such a path must authenticate itself.
     The integration link uses ``exempt_paths``, so that no subpath of the
     link path escapes the check.
     """
@@ -109,10 +109,15 @@ class IngressGuard:
         """Read the allowed addresses from the ``ingress`` options."""
         config = ctx.config.section("ingress", IngressConfig)
         self._networks = parse_networks(config.allowed_addresses)
-        if [str(n) for n in self._networks] != ["172.30.32.2/32"]:
-            _LOG.warning(
-                "Ingress guard allows other addresses than the Supervisor: %s",
+        if self._networks:
+            _LOG.info(
+                "the UI and the API accept connections from %s",
                 ", ".join(str(n) for n in self._networks),
+            )
+        else:
+            _LOG.warning(
+                "ingress.allowed_addresses is empty: the app refuses each UI "
+                "and API request"
             )
 
     async def stop(self) -> None:
@@ -132,6 +137,8 @@ class IngressGuard:
         if not address_allowed(request.remote, networks):
             _LOG.warning("refused a connection from %s", request.remote)
             raise ApiError(
-                403, "forbidden", "the app accepts connections only through Ingress"
+                403,
+                "forbidden",
+                "the address is not in ingress.allowed_addresses of the app",
             )
         return await handler(request)

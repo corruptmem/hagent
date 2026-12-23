@@ -1,9 +1,9 @@
 """The HA token stays out of the log and of child processes.
 
-A standalone install keeps a long-lived HA token in ``HAGENT_HA_TOKEN``
-(TASK-209.1). These tests prove that the app redacts the token in the log
-output, removes it from its own process environment after the start, and
-never gives it to a git command.
+The app gets a long-lived HA token in ``HAGENT_HA_TOKEN`` (TASK-209.1).
+These tests prove that the app redacts the token in the log output, removes
+it from its own process environment after the start, and never gives it to a
+git command.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ TOKEN = "eyJhbGciOiJIUzI1NiJ9.standalone-test-token.c2lnbmF0dXJl"
 @pytest.fixture
 def token_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HAGENT_HA_TOKEN", TOKEN)
-    monkeypatch.setenv("SUPERVISOR_TOKEN", TOKEN)
+    monkeypatch.setenv("HAGENT_HA_URL", "ws://ha.invalid/api/websocket")
 
 
 def _captured_logger() -> tuple[logging.Logger, io.StringIO]:
@@ -75,8 +75,8 @@ def test_a_short_value_is_not_redacted() -> None:
     assert "box" in out.getvalue()
 
 
-def test_scrub_removes_both_token_variables() -> None:
-    env = {"HAGENT_HA_TOKEN": TOKEN, "SUPERVISOR_TOKEN": TOKEN, "TZ": "UTC"}
+def test_scrub_removes_the_token_variable() -> None:
+    env = {"HAGENT_HA_TOKEN": TOKEN, "TZ": "UTC"}
     scrub_environment(env)
     assert env == {"TZ": "UTC"}
 

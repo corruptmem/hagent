@@ -235,7 +235,7 @@ async def test_default_components_serve_the_api(
         "ui",
         "http",
     ]
-    # The default allows only the Supervisor address. The test client
+    # The default allows no address. The test client
     # connects from 127.0.0.1, so the test allows that address.
     config = Config(
         ha_url=fake_ha.url,

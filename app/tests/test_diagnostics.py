@@ -710,7 +710,7 @@ async def test_the_stall_threshold_is_a_setting_in_ms(tmp_path: Path) -> None:
     stored = [700]
     saved: list[int] = []
 
-    async def save(ms: int, _request: object) -> None:
+    async def save(ms: int) -> None:
         saved.append(ms)
         stored[0] = ms
 
@@ -819,8 +819,8 @@ async def test_the_ingress_guard_refuses_other_addresses() -> None:
     server.add_middleware(guard.middleware)
     server.add_routes(component.routes())
     async with TestClient(TestServer(server.make_app())) as client:
-        # The test client connects from 127.0.0.1, which the default
-        # allowed addresses (the Supervisor only) do not hold.
+        # The test client connects from 127.0.0.1, and the default
+        # allows no address.
         for method, path in (
             ("GET", "/api/diagnostics"),
             ("GET", "/api/diagnostics/memory"),

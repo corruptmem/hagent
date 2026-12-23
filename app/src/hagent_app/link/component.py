@@ -1,8 +1,8 @@
 """The integration link: a WebSocket server for the HA integration.
 
 The HA integration (``integration/custom_components/hagent``) runs inside
-HA Core. It connects to ``LINK_PATH`` from HA Core, not through Ingress, so
-the Ingress guard exempts exactly that path. The link authenticates each
+HA Core. It connects to ``LINK_PATH`` from HA Core, so the Ingress guard
+exempts exactly that path. The link authenticates each
 connection itself: the upgrade request must carry the shared secret in the
 ``Authorization`` header. Otherwise the app answers 401 and does not open the
 WebSocket. ``docs/link.md`` describes the messages.
@@ -49,12 +49,10 @@ from decimal import Decimal
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-import aiohttp
 from aiohttp import WSMsgType, web
 
 from hagent_app.agents import Agent, AgentReader, AgentSwitch
 from hagent_app.agents.models import AgentNotFoundError
-from hagent_app.config import SUPERVISOR_WS_URL
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.harness.turns import TURN_SOURCE_LIKE
 from hagent_app.http.errors import ApiError, json_response
@@ -117,7 +115,6 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 INFO_PATH = "/api/integration"
-DISCOVERY_SERVICE = "hagent"
 # Outgoing messages per connection. A slow client loses its connection; it
 # loads every agent again when it reconnects.
 SEND_QUEUE_SIZE = 1024
@@ -274,17 +271,11 @@ class LinkComponent:
             asyncio.create_task(self._refresher(), name="link-refresh"),
             asyncio.create_task(self._ticker(), name="link-tick"),
         ]
-        if self._config.discovery and ctx.config.ha_url == SUPERVISOR_WS_URL:
-            self._tasks.append(
-                asyncio.create_task(self._discovery(), name="link-discovery")
-            )
-        else:
-            # A standalone install has no Supervisor. The operator adds the
-            # integration by hand with the host, the port and the secret.
-            _LOG.info(
-                "no Supervisor discovery; add the integration by hand (port %s)",
-                ctx.config.port,
-            )
+        _LOG.info(
+            "add the integration in HA by hand: host %s, port %s",
+            self._host(),
+            ctx.config.port,
+        )
 
     async def stop(self) -> None:
         """Close every connection and stop the background tasks."""
@@ -1004,57 +995,8 @@ class LinkComponent:
             # spent budget.
             self._check_installation_soon()
 
-    # ------------------------------------------------------------ discovery
-
     def _host(self) -> str:
         return self._config.host or socket.gethostname()
-
-    async def _discovery(self) -> None:
-        """Send the link address and secret to the Supervisor (hassio discovery).
-
-        HA then offers to set up the integration with these values. The app
-        configuration lists ``hagent`` under ``discovery`` (hagent/config.yaml).
-        """
-        assert self._ctx is not None  # noqa: S101 - started
-        payload = {
-            "service": DISCOVERY_SERVICE,
-            "config": {
-                "host": self._host(),
-                "port": self._ctx.config.port,
-                "secret": self._secret,
-            },
-        }
-        await post_discovery(
-            self._config.supervisor_url, self._ctx.config.ha_token, payload
-        )
-
-
-async def post_discovery(
-    supervisor_url: str,
-    token: str,
-    payload: dict[str, Any],
-    *,
-    attempts: int = 5,
-    delay: float = 10.0,
-) -> bool:
-    """Post a discovery message to the Supervisor. Retry on failure."""
-    url = supervisor_url.rstrip("/") + "/discovery"
-    headers = {"Authorization": f"Bearer {token}"}
-    for attempt in range(attempts):
-        try:
-            async with (
-                aiohttp.ClientSession() as session,
-                session.post(url, json=payload, headers=headers) as resp,
-            ):
-                if resp.status < 300:  # noqa: PLR2004 - 2xx
-                    _LOG.info("sent the integration discovery to the Supervisor")
-                    return True
-                _LOG.warning("the Supervisor refused the discovery: %s", resp.status)
-        except (aiohttp.ClientError, TimeoutError) as err:
-            _LOG.warning("could not send the discovery: %s", err)
-        if attempt + 1 < attempts:
-            await asyncio.sleep(delay)
-    return False
 
 
 def _encode_value(value: Any) -> str:

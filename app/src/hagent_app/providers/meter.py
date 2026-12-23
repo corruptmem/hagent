@@ -5,9 +5,9 @@ Terms:
 - **Reservation**: the expected cost of a call, held against the budgets
   before the call starts. Parallel calls see each other's reservations, so
   they cannot spend more than the budget together.
-- **Budget day**: the local date. The Supervisor sets the time zone of the
-  app to the time zone of HA, so budgets reset at local midnight in the
-  home. The ``clock`` argument replaces the time source in tests.
+- **Budget day**: the local date. The operator sets the time zone of the
+  app (``TZ``) to the time zone of the home, so budgets reset at local
+  midnight there. The ``clock`` argument replaces the time source in tests.
 
 Each adapter wraps a provider call in ``Meter.call``:
 

@@ -1,9 +1,9 @@
 """The write gate of the agent repositories (TASK-135).
 
-A hot backup copies the files of ``/data`` while the app runs. A git
-repository that changes during the copy can be inconsistent in the backup:
+The export copies the files of ``/data`` while the app runs. A git
+repository that changes during the copy can be inconsistent in the export:
 for example a ref that names an object that the copy does not hold. The
-backup therefore pauses each git command that can write. Terms:
+export therefore pauses each git command that can write. Terms:
 
 - **Write command**: a git command that can change the git directory or
   the index, for example ``commit`` or ``update-ref``. ``Git`` runs each

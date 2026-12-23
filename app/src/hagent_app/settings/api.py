@@ -13,7 +13,6 @@ from aiohttp import web
 
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
 from hagent_app.providers.config import PROVIDERS, Provider, ProvidersConfig
 from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
@@ -25,7 +24,7 @@ from hagent_app.settings.model import (
     DEFAULT_TRACE_LIMITS,
     GENERAL_SETTINGS,
     MODEL_LABEL_SUGGESTIONS,
-    USER_ID,
+    OPERATOR,
     Actor,
     HistoryEntry,
     SettingsPatchError,
@@ -44,18 +43,6 @@ _BASE = "/api/settings"
 _KEY = _BASE + "/keys/{provider:" + "|".join(PROVIDERS) + "}"
 _ENTRY = _BASE + "/history/{entry_id:[0-9]{1,12}}"
 _MAX_HISTORY = 200
-
-
-def request_actor(request: web.Request) -> Actor:
-    """The person of a management request.
-
-    The HA user ID comes from the Ingress header, and only when the
-    Supervisor sent the request. Otherwise the ID is ``None``.
-    """
-    user_id = request.headers.get(USER_HEADER, "").strip()
-    if request.remote == SUPERVISOR_ADDRESS and USER_ID.fullmatch(user_id):
-        return Actor("person", user_id)
-    return Actor("person")
 
 
 def history_json(entry: HistoryEntry) -> dict[str, Any]:
@@ -250,9 +237,7 @@ class SettingsApi:
                 422, "settings_invalid", "the settings are not valid", err.details
             ) from err
         try:
-            await apply_settings_change(
-                self._component, patch.changes(), request_actor(request)
-            )
+            await apply_settings_change(self._component, patch.changes(), OPERATOR)
         except SettingsPatchError as err:
             raise ApiError(
                 422, "settings_invalid", "the settings are not valid", err.details
@@ -269,14 +254,14 @@ class SettingsApi:
             value = check_key(raw["key"])
         except KeyFormatError as err:
             raise ApiError(422, "invalid_key", str(err)) from None
-        await self._component.service().set_key(provider, value, request_actor(request))
+        await self._component.service().set_key(provider, value, OPERATOR)
         self._component.publish_change()
         return json_response(self._body())
 
     async def delete_key(self, request: web.Request) -> web.Response:
         self._body()
         provider = cast("Provider", request.match_info["provider"])
-        await self._component.service().set_key(provider, None, request_actor(request))
+        await self._component.service().set_key(provider, None, OPERATOR)
         self._component.publish_change()
         return json_response(self._body())
 
@@ -324,9 +309,7 @@ class SettingsApi:
                     ],
                 }
             )
-        changed = await service.reset(
-            chosen, api_keys=api_keys, actor=request_actor(request)
-        )
+        changed = await service.reset(chosen, api_keys=api_keys, actor=OPERATOR)
         if changed:
             self._component.publish_change()
         return json_response(self._body())
@@ -358,7 +341,7 @@ class SettingsApi:
         entry_id = int(request.match_info["entry_id"])
         try:
             changed = await self._component.service().restore(
-                entry_id, to=to, actor=request_actor(request)
+                entry_id, to=to, actor=OPERATOR
             )
         except KeyError as err:
             raise ApiError(

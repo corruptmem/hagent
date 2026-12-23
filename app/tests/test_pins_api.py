@@ -88,9 +88,7 @@ async def _env(tmp_path: Path) -> AsyncIterator[Env]:
     events.subscribe(lambda e: seen.append((e.topic, e.action, e.id)))
     agents = AgentService(db, events)
     chat = FakeChat()
-    pins = PinsComponent(
-        cast("ChatComponent", chat), events, trust_any_peer=lambda: True
-    )
+    pins = PinsComponent(cast("ChatComponent", chat), events)
     pins.bind(db)
     http = HttpServer(host="127.0.0.1", port=0)
     http.add_routes(pins.routes())
@@ -120,13 +118,14 @@ async def test_reply_and_unpin(tmp_path: Path) -> None:
         resp = await env.client.post(
             f"{base}/{pin_id}/reply",
             json={"text": "The hall first.", "unpin": True},
+            # A client can set the header: the app records no user from it.
             headers={"X-Remote-User-Id": USER},
         )
         body = await resp.json()
         assert resp.status == 202, body
         assert body["pin"]["open"] is False
-        assert body["pin"]["unpinned_by"] == USER
-        assert body["pin"]["replies"][0]["user_id"] == USER
+        assert body["pin"]["unpinned_by"] == "operator"
+        assert body["pin"]["replies"][0]["user_id"] is None
         assert body["pin"]["replies"][0]["invocation_id"] == body["invocation_id"]
         [(agent_id, text, reply_to)] = env.chat.sent
         assert agent_id == agent.id
@@ -156,7 +155,7 @@ async def test_reply_keeps_the_pin_and_unpin_route(tmp_path: Path) -> None:
         body = await resp.json()
         assert resp.status == 202
         assert body["pin"]["open"] is True
-        # No trusted user: the app records none.
+        # The UI has no login: the app records no user.
         assert body["pin"]["replies"][0]["user_id"] is None
         resp = await env.client.post(f"{base}/{pin_id}/unpin")
         body = await resp.json()

@@ -210,7 +210,6 @@ def add_reply(  # noqa: PLR0913 - one column each
     pin_id: str,
     *,
     invocation_id: str,
-    user_id: str | None,
     text: str,
     at: str,
 ) -> None:
@@ -221,9 +220,9 @@ def add_reply(  # noqa: PLR0913 - one column each
     if found is None:
         raise PinError("not_found", f"no pin with the ID {pin_id!r}")
     conn.execute(
-        "INSERT INTO code_pin_replies (pin_id, invocation_id, user_id, text, "
-        "created_at) VALUES (?, ?, ?, ?, ?)",
-        (pin_id, invocation_id, user_id, text, at),
+        "INSERT INTO code_pin_replies (pin_id, invocation_id, text, "
+        "created_at) VALUES (?, ?, ?, ?)",
+        (pin_id, invocation_id, text, at),
     )
 
 

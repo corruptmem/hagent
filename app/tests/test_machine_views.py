@@ -32,7 +32,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.app import AppContext
-from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.server import HttpServer
 from hagent_app.ingress.origin import OriginGuard
@@ -42,12 +42,12 @@ from hagent_app.machine.origins import VIEW_CSP, Tokens, proxy_page
 from hagent_app.tools.audit import AuditLog
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.fake_mcp import VIEW_HTML, FakeAgent, fake_mcp
+from helpers.no_machines import NO_MACHINES
 from helpers.other_kind import other_kind
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
-SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="t", data_dir=Path())  # noqa: S106
 UI = "X-Hagent-UI"
 
 
@@ -175,7 +175,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             await api.close()
             await router.stop()
             await machine.stop()
-            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+            await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
 
 # ------------------------------------------------------------ tokens

@@ -31,7 +31,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.retention import prune_machine_ended_batch
 from hagent_app.app import AppContext
 from hagent_app.chat import ChatComponent
-from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.server import HttpServer
 from hagent_app.machine import requests as request_rows
@@ -42,12 +42,12 @@ from hagent_app.machine.lifecycle import machine_name
 from hagent_app.pins.component import PinsComponent
 from hagent_app.pins.notify import PinNotice
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.no_machines import NO_MACHINES
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, wait_until
 from test_tools_no_writer import _path_to
 
-SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
 KITCHEN = {"level": "control", "scope": {"entities": ["light.kitchen"]}}
 READ_LOCK = {"level": "read", "scope": {"entities": ["lock.front"]}}
 REASON = "I need the hall light for the night mode."
@@ -215,7 +215,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             await router.stop()
             await machine.stop()
             await pins.stop()
-            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+            await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
 
 # ------------------------------------------------------------ the request

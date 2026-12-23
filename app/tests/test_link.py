@@ -38,7 +38,6 @@ from hagent_app.link import (
     LinkComponent,
     durations,
     load_or_create_secret,
-    post_discovery,
     secret_matches,
 )
 from hagent_app.link import component as link_component
@@ -743,37 +742,15 @@ def test_the_conversation_id_has_a_safe_form(value: str, ok: bool) -> None:
             parse_invoke(message)
 
 
-# ----------------------------------------------------------- discovery
+# ---------------------------------------------------- options of old installs
 
 
-async def test_discovery_posts_the_link_to_the_supervisor() -> None:
-    from aiohttp import web  # noqa: PLC0415
-
-    seen: list[tuple[str | None, Any]] = []
-
-    async def handler(request: web.Request) -> web.Response:
-        seen.append((request.headers.get("Authorization"), await request.json()))
-        return web.json_response({"result": "ok"})
-
-    app = web.Application()
-    app.router.add_post("/discovery", handler)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    port = runner.addresses[0][1]
-    try:
-        payload = {"service": "hagent", "config": {"host": "h", "port": 1}}
-        assert await post_discovery(f"http://127.0.0.1:{port}", "tok", payload)
-    finally:
-        await runner.cleanup()
-    assert seen == [("Bearer tok", payload)]
-
-
-async def test_discovery_gives_up_after_the_attempts() -> None:
-    assert not await post_discovery(
-        "http://127.0.0.1:9", "tok", {}, attempts=2, delay=0
-    )
+async def test_the_link_options_of_an_older_install_still_load(tmp_path: Path) -> None:
+    """TASK-255.6 removed the Supervisor discovery. ``options.json`` can
+    still hold its keys, and ``Config.section`` refuses an unknown key."""
+    options = {"link": {"discovery": True, "supervisor_url": "http://x", "host": "h"}}
+    config = Config(ha_url="ws://x", ha_token="t", data_dir=tmp_path, options=options)  # noqa: S106
+    assert config.section("link", LinkConfig).host == "h"
 
 
 # ------------------------------------------------------------ attachments

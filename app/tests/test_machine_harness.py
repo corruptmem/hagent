@@ -23,7 +23,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.app import AppContext
-from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.incus import IncusError
@@ -32,6 +32,7 @@ from hagent_app.machine.pool import DiskUse, PoolState
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import HARNESS_UNAVAILABLE
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.no_machines import NO_MACHINES
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, polls, wait_until
@@ -39,7 +40,6 @@ from helpers.wait import WAIT_SECONDS, polls, wait_until
 # The catalogue keys of the fake relay. The chat model of a new test agent
 # (openai/gpt-5-mini) is not first, so the test sees the reorder.
 RELAY_MODELS = ["anthropic/claude-sonnet-5-5", "openai/gpt-5-mini", "openai/gpt-5.2"]
-SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
 
 
 @dataclass
@@ -140,7 +140,7 @@ async def _env(
             data_dir=tmp_path,
             options={"machine": {"incus_socket": fake.socket, "root_dir": str(root)}},
         )
-        await asyncio.to_thread(DESCRIPTORS.check, config if available else SUPERVISOR)
+        await asyncio.to_thread(DESCRIPTORS.check, config if available else NO_MACHINES)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
         router = make_router()
         router.agent_events = h.agents._events
@@ -157,7 +157,7 @@ async def _env(
         finally:
             await router.stop()
             await env.machine.stop()
-            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+            await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
 
 @pytest.fixture
@@ -463,7 +463,7 @@ async def test_without_prerequisites_nothing_binds(unavailable: Env) -> None:
     assert "machine" not in env.router.harnesses.kinds()
     reason = DESCRIPTORS.unavailable_reason("machine")
     assert reason is not None
-    assert reason.startswith("app_install")
+    assert reason.startswith("incus_unreachable")
     agent = await env.h.agent(kind="machine")
     result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
     assert result.status == "error"

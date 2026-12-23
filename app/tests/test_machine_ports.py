@@ -651,7 +651,7 @@ async def test_the_sandbox_origin_checks_the_host_and_the_address(
             assert response.status == 403
         assert env.machine.origins is not None
         env.machine.origins.admit = admission(
-            parse_networks(["192.0.2.0/24"]), UiHosts(frozenset(), app_install=False)
+            parse_networks(["192.0.2.0/24"]), UiHosts(frozenset())
         )
         async with session.get(f"{origin}/graph/") as response:
             assert response.status == 403

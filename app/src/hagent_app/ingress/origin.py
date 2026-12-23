@@ -1,7 +1,7 @@
 """The Origin and Host check of the management API (design-machine
 section 9.1, TASK-210.5).
 
-A standalone install has no login. The Ingress guard admits each request
+The UI has no login. The Ingress guard admits each request
 from an allowed address, so a hostile web page in a browser on the LAN can
 send requests to the API. Two attacks follow:
 
@@ -29,11 +29,8 @@ The allowed UI origins are ``ingress.ui_origins`` and, from the
 ``link.host`` option, ``http://<link.host>:<port>`` and
 ``http://<link.host>``.
 
-The guard does not check a request from the Supervisor address on an HA
-app install. Ingress forwards the ``Origin`` and ``Host`` of the browser,
-which name the HA host, and the HA login protects Ingress. The guard also
-does not check the integration link path: HA Core connects there with the
-link secret. The guard refuses every request until it starts.
+The guard does not check the integration link path: HA Core connects there
+with the link secret. The guard refuses every request until it starts.
 """
 
 from __future__ import annotations
@@ -47,11 +44,9 @@ from urllib.parse import urlsplit
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
-from hagent_app.config import SUPERVISOR_WS_URL, ConfigError
+from hagent_app.config import ConfigError
 from hagent_app.http.errors import ApiError
-from hagent_app.http.users import SUPERVISOR_ADDRESS
 from hagent_app.ingress.config import IngressConfig
-from hagent_app.ingress.guard import address_allowed, parse_networks
 from hagent_app.link.config import LinkConfig
 
 if TYPE_CHECKING:
@@ -63,9 +58,6 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 UI_HEADER = "X-Hagent-UI"
 LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "[::1]"})
 API_PREFIX = "/api/"
-# The Supervisor address, as the Ingress guard matches it (an IPv4-mapped
-# IPv6 address too).
-_SUPERVISOR = parse_networks([SUPERVISOR_ADDRESS])
 
 
 def host_name(host: str) -> str:
@@ -116,10 +108,9 @@ def origin_ports(values: Iterable[str]) -> frozenset[int]:
 @dataclass(frozen=True, slots=True)
 class UiHosts:
     """The hosts of the UI: ``host[:port]`` as a browser sends them in
-    ``Host``, and whether the install is an HA app install."""
+    ``Host``."""
 
     hosts: frozenset[str]
-    app_install: bool
 
     def allows(self, host: str) -> bool:
         host = host.lower()
@@ -134,7 +125,7 @@ def ui_hosts(ctx: AppContext) -> UiHosts:
     if link_host:
         name = f"[{link_host}]" if ":" in link_host else link_host
         hosts.update({f"{name}:{ctx.config.port}", name})
-    return UiHosts(frozenset(hosts), ctx.config.ha_url == SUPERVISOR_WS_URL)
+    return UiHosts(frozenset(hosts))
 
 
 class OriginGuard:
@@ -153,11 +144,10 @@ class OriginGuard:
 
     async def start(self, ctx: AppContext) -> None:
         self._hosts = ui_hosts(ctx)
-        if not self._hosts.app_install:
-            _LOG.info(
-                "the API accepts the UI hosts %s and loopback",
-                ", ".join(sorted(self._hosts.hosts)) or "(none)",
-            )
+        _LOG.info(
+            "the API accepts the UI hosts %s and loopback",
+            ", ".join(sorted(self._hosts.hosts)) or "(none)",
+        )
 
     async def stop(self) -> None:
         self._hosts = None
@@ -175,8 +165,6 @@ class OriginGuard:
         hosts = self._hosts
         if hosts is None:
             raise ApiError(503, "not_ready", "the app is starting or stopping")
-        if hosts.app_install and address_allowed(request.remote, _SUPERVISOR):
-            return await handler(request)
         check_request(request, hosts)
         return await handler(request)
 

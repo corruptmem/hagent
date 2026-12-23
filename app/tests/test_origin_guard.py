@@ -1,15 +1,13 @@
 """The Origin and Host check of the management API (TASK-210.5, review
 S1 and S2).
 
-- The check runs on each standalone install, with or without the machine
-  harness (S1).
+- The check runs with or without the machine harness (S1).
 - The ``Host`` must be a UI host: loopback, ``link.host`` or an origin in
   ``ingress.ui_origins``. A rebound host name gets 403 also for a GET (S2).
 - An ``Origin`` must match the ``Host`` with its port, so a sandbox origin
   on the same host gets 403.
 - A change needs ``Origin`` or ``X-Hagent-UI: 1``.
-- On an HA app install, a request from the Supervisor address passes:
-  Ingress forwards the HA ``Origin`` and ``Host`` of the browser.
+- No peer address skips the check.
 - The integration link path is exempt. The guard refuses each request
   before it starts.
 """
@@ -25,7 +23,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from hagent_app.app import App, default_components
-from hagent_app.config import SUPERVISOR_WS_URL, Config, ConfigError
+from hagent_app.config import Config, ConfigError
 from hagent_app.http import HttpServer
 from hagent_app.http.errors import ApiError
 from hagent_app.ingress.origin import OriginGuard
@@ -36,9 +34,9 @@ LAN = "192.0.2.10"
 
 
 class _Ctx:
-    def __init__(self, options: dict[str, Any], *, ha_url: str = "ws://x") -> None:
+    def __init__(self, options: dict[str, Any]) -> None:
         self.config = Config(
-            ha_url=ha_url, ha_token=TOKEN, data_dir=Path(), port=8099, options=options
+            ha_url="ws://x", ha_token=TOKEN, data_dir=Path(), port=8099, options=options
         )
 
 
@@ -60,9 +58,9 @@ async def _ok(_request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
-async def _guard(options: dict[str, Any], **kw: Any) -> OriginGuard:
+async def _guard(options: dict[str, Any]) -> OriginGuard:
     guard = OriginGuard(exempt_paths=LinkComponent.exempt_paths)
-    await guard.start(_Ctx(options, **kw))  # type: ignore[arg-type]
+    await guard.start(_Ctx(options))  # type: ignore[arg-type]
     return guard
 
 
@@ -137,7 +135,7 @@ STANDALONE = {"link": {"host": "hagent.example.lan"}}
         ("GET", {}, "foreign_host"),
     ],
 )
-async def test_a_standalone_install_checks_host_and_origin(
+async def test_the_guard_checks_host_and_origin(
     method: str, headers: dict[str, str], code: str | None
 ) -> None:
     guard = await _guard(STANDALONE)
@@ -176,26 +174,13 @@ async def test_an_ipv6_link_host_is_a_ui_host() -> None:
     assert await _code(guard, _request("GET", headers=host)) is None
 
 
-async def test_the_app_install_trusts_only_the_supervisor() -> None:
-    guard = await _guard({}, ha_url=SUPERVISOR_WS_URL)
-    # Ingress forwards the HA Origin and Host of the browser.
-    ingress = {"Host": "ha.example:8123", "Origin": "https://ha.example:8123"}
-    request = _request("POST", remote="172.30.32.2", headers=ingress)
-    assert await _code(guard, request) is None
-    request = _request("POST", remote="172.30.32.2", headers={"Host": "x"})
-    assert await _code(guard, request) is None
-    request = _request("POST", remote="::ffff:172.30.32.2", headers=ingress)
-    assert await _code(guard, request) is None
-    # Another peer (allowed_addresses for development) gets the check.
-    request = _request("POST", remote="127.0.0.1", headers=ingress)
-    assert await _code(guard, request) == "foreign_host"
-
-
-async def test_a_standalone_install_does_not_trust_the_supervisor_address() -> None:
+@pytest.mark.parametrize("remote", ["172.30.32.2", "::ffff:172.30.32.2", "127.0.0.1"])
+async def test_no_peer_address_skips_the_check(remote: str) -> None:
+    """Also not 172.30.32.2: the HA Supervisor had an exemption before
+    TASK-255.6."""
     guard = await _guard(STANDALONE)
-    request = _request(
-        "GET", remote="172.30.32.2", headers={"Host": "evil.example:8099"}
-    )
+    headers = {"Host": "evil.example:8099"}
+    request = _request("GET", remote=remote, headers=headers)
     assert await _code(guard, request) == "foreign_host"
 
 
@@ -224,8 +209,8 @@ async def test_the_guard_refuses_each_request_before_start_and_after_stop() -> N
 async def test_the_default_app_checks_origins_without_the_machine_harness(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
-    """S1: the check is part of each standalone install, not of the
-    machine harness. Here the machine harness is not available."""
+    """S1: the check is part of the app, not of the machine
+    harness. Here the machine harness is not available."""
     config = Config(
         ha_url=fake_ha.url,
         ha_token=fake_ha.token,

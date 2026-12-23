@@ -26,8 +26,8 @@ _LOG = logging.getLogger("hagent_app")
 
 # The watchdog ends the process this many seconds after the stop signal.
 # It leaves the app stop its full budget. s6-rc waits for the service with
-# no limit, so the watchdog is the bound of the app, and the Supervisor
-# ``timeout`` of ``config.yaml`` is the bound of the container.
+# no limit, so the watchdog is the bound of the app, and ``StopTimeout`` of
+# ``deploy/standalone/hagent.container`` is the bound of the container.
 EXIT_SECONDS = STOP_SECONDS + 5.0
 
 
@@ -36,7 +36,7 @@ class _Watchdog:
 
     A thread that does not end (for example a blocked ``to_thread`` call)
     keeps the interpreter alive after ``asyncio.run`` returns. Without the
-    watchdog, the Supervisor kills the container (exit code 137).
+    watchdog, Podman kills the container (exit code 137).
     """
 
     def __init__(self, seconds: float = EXIT_SECONDS) -> None:

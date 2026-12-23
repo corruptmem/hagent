@@ -1,6 +1,6 @@
 """The stop time of the app (TASK-135).
 
-The Supervisor gives the app a fixed time to stop after SIGTERM. These tests
+Podman gives the app a fixed time to stop after SIGTERM. These tests
 start the full set of components, open the connections that a live app
 holds (the link WebSocket and the UI event stream), and measure the stop.
 """

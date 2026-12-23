@@ -1,4 +1,4 @@
-"""Ingress rules: the source-address guard and the UI files (section 6.1)."""
+"""The source-address guard and the UI files (design section 6.1)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from hagent_app.config import Config, ConfigError
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard
 from hagent_app.ingress.guard import address_allowed, parse_networks
-from hagent_app.ingress.ui import ingress_base, inject_base
+from hagent_app.ingress.ui import inject_base
 from helpers.fake_ha import TOKEN, FakeHA
 from yarl import URL
 
@@ -24,7 +24,7 @@ INDEX = (
     '<script type="module" src="./assets/index-abc.js"></script></head>'
     '<body><div id="root"></div></body></html>'
 )
-INGRESS = "/api/hassio_ingress/abcDEF123-_x"
+ALLOWED = {"ingress": {"allowed_addresses": ["192.0.2.10"]}}
 
 
 def _config(fake_ha: FakeHA, data_dir: Path, **ingress: Any) -> Config:
@@ -72,21 +72,21 @@ class _Ctx:
 @pytest.mark.parametrize(
     ("remote", "allowed"),
     [
-        ("172.30.32.2", True),
-        ("::ffff:172.30.32.2", True),
-        ("172.30.32.1", False),
-        ("172.30.33.2", False),
+        ("192.0.2.10", True),
+        ("::ffff:192.0.2.10", True),
+        ("192.0.2.11", False),
+        ("172.30.32.2", False),
         ("127.0.0.1", False),
         ("::1", False),
         ("", False),
         ("not-an-ip", False),
     ],
 )
-async def test_guard_allows_only_the_supervisor_by_default(
+async def test_guard_allows_only_the_listed_addresses(
     remote: str, allowed: bool
 ) -> None:
     guard = IngressGuard()
-    await guard.start(_Ctx({}))  # type: ignore[arg-type]
+    await guard.start(_Ctx(ALLOWED))  # type: ignore[arg-type]
     request = _request(remote)
     if allowed:
         response = await guard.middleware(request, _ok)
@@ -97,15 +97,24 @@ async def test_guard_allows_only_the_supervisor_by_default(
         assert getattr(info.value, "status", None) == 403
 
 
+@pytest.mark.parametrize("remote", ["172.30.32.2", "127.0.0.1", "192.0.2.10"])
+async def test_guard_allows_nobody_by_default(remote: str) -> None:
+    guard = IngressGuard()
+    await guard.start(_Ctx({}))  # type: ignore[arg-type]
+    with pytest.raises(Exception) as info:
+        await guard.middleware(_request(remote), _ok)
+    assert getattr(info.value, "status", None) == 403
+
+
 async def test_guard_refuses_everything_before_start_and_after_stop() -> None:
     guard = IngressGuard()
     with pytest.raises(Exception) as info:
-        await guard.middleware(_request("172.30.32.2"), _ok)
+        await guard.middleware(_request("192.0.2.10"), _ok)
     assert getattr(info.value, "status", None) == 503
-    await guard.start(_Ctx({}))  # type: ignore[arg-type]
+    await guard.start(_Ctx(ALLOWED))  # type: ignore[arg-type]
     await guard.stop()
     with pytest.raises(Exception) as info:
-        await guard.middleware(_request("172.30.32.2"), _ok)
+        await guard.middleware(_request("192.0.2.10"), _ok)
     assert getattr(info.value, "status", None) == 503
 
 
@@ -181,19 +190,9 @@ async def test_default_app_refuses_local_clients(
 # ----------------------------------------------------------- the UI files
 
 
-def test_ingress_base_accepts_only_plain_paths() -> None:
-    assert ingress_base(None) == "/"
-    assert ingress_base("") == "/"
-    assert ingress_base(INGRESS) == INGRESS + "/"
-    assert ingress_base(INGRESS + "/") == INGRESS + "/"
-    for bad in ('/x"><script>', "/x y", "x/y", "//evil.example", "/a//b"):
-        assert ingress_base(bad) == "/"
-
-
 def test_inject_base_puts_base_first_in_head() -> None:
-    out = inject_base(INDEX, INGRESS + "/")
-    assert f'<head><base href="{INGRESS}/"><meta' in out
-    assert inject_base("<p>x</p>", "/").startswith('<base href="/">')
+    assert '<head><base href="/"><meta' in inject_base(INDEX)
+    assert inject_base("<p>x</p>").startswith('<base href="/">')
 
 
 @pytest.fixture
@@ -215,20 +214,21 @@ async def ui_server(fake_ha: FakeHA, tmp_path: Path) -> Any:
         await app.stop()
 
 
-async def test_ui_loads_with_ingress_base(ui_server: str) -> None:
-    headers = {"X-Ingress-Path": INGRESS}
+async def test_ui_loads_with_the_base_element(ui_server: str) -> None:
+    # The app takes no base path from a client.
+    headers = {"X-Ingress-Path": "/other"}
     async with aiohttp.ClientSession() as session:
         for path in ("/", "/agents", "/agents/0123/versions"):
             async with session.get(ui_server + path, headers=headers) as resp:
                 assert resp.status == 200, path
                 assert resp.content_type == "text/html"
                 text = await resp.text()
-                assert f'<base href="{INGRESS}/">' in text
+                assert '<base href="/">' in text
                 # Vite builds with base "./": every asset URL is relative.
                 assert 'src="./assets/index-abc.js"' in text
                 assert 'src="/' not in text
         async with session.get(ui_server + "/index.html", headers=headers) as resp:
-            assert f'<base href="{INGRESS}/">' in await resp.text()
+            assert '<base href="/">' in await resp.text()
         async with session.get(ui_server + "/assets/index-abc.js") as resp:
             assert resp.status == 200
             assert await resp.text() == "console.log(1)"

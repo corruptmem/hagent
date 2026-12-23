@@ -101,9 +101,9 @@ class ProvidersConfig:
       request, all retries and the read of the whole reply included. It is
       900 s (15 minutes). It also limits a native compaction request
       (``/responses/compact``), which does not stream: it is its read
-      timeout and its deadline. It is no app option since TASK-82.1 (the
-      schema in ``config.yaml`` does not offer it). Tests set it, and an
-      old stored option value still loads, so an upgrade does not fail.
+      timeout and its deadline. The install guide does not name it since
+      TASK-82.1. Tests set it, and an old stored option value still loads,
+      so an upgrade does not fail.
     - ``drift_warn_ratio``: log a warning when the reported cost and the
       computed cost differ by more than this ratio.
     - ``refresh_openrouter_prices``: fetch the OpenRouter price lists once a

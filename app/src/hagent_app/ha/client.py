@@ -1,8 +1,7 @@
 """A WebSocket client for the HA WebSocket API.
 
-Inside an app, the client connects to HA Core through the Supervisor proxy at
-``ws://supervisor/core/websocket``. It authenticates with the
-``SUPERVISOR_TOKEN`` that the Supervisor supplies.
+The client connects to HA Core at ``HAGENT_HA_URL``. It authenticates with
+the long-lived access token in ``HAGENT_HA_TOKEN``.
 
 The client runs a background task that keeps the connection open:
 

@@ -38,7 +38,6 @@ from hagent_app import json_text
 from hagent_app.agents.models import AgentError
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.machine import grants
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine import messages as message_rows
@@ -244,13 +243,11 @@ class MachineChatApi:
         *,
         decisions: RequestDecisions | None = None,
         secrets: Callable[[], list[str]] = list,
-        trust_any_peer: Callable[[], bool] = lambda: False,
     ) -> None:
         self._machine = machine
         self._chat = chat
         self._decisions = decisions
         self._secrets = secrets
-        self._trust_any_peer = trust_any_peer
 
     def routes(self) -> list[web.RouteDef]:
         return [
@@ -282,12 +279,6 @@ class MachineChatApi:
             if secret:
                 text = text.replace(json.dumps(secret)[1:-1], REDACTED)
         return json_response(text=text, status=status)
-
-    def _user(self, request: web.Request) -> str | None:
-        if request.remote != SUPERVISOR_ADDRESS and not self._trust_any_peer():
-            return None
-        value = request.headers.get(USER_HEADER, "").strip()
-        return value or None
 
     async def _machine_agent(self, request: web.Request) -> Agent:
         agent = await self._chat.agent(request.match_info["agent_id"])
@@ -399,7 +390,6 @@ class MachineChatApi:
                 note=note,
                 subset=body.get("subset"),
                 base_version=base,
-                user=self._user(request),
             )
         except (RequestError, AgentError) as err:
             raise _error(err) from None
@@ -415,7 +405,6 @@ class MachineChatApi:
                 agent.id,
                 request.match_info["request_id"],
                 note=grants.parse_note(body.get("note")),
-                user=self._user(request),
             )
         except RequestError as err:
             raise _error(err) from None
@@ -436,7 +425,6 @@ class MachineChatApi:
                 agent.id,
                 request.match_info["request_id"],
                 decided_at=decided_at,
-                user=self._user(request),
             )
         except (RequestError, AgentError) as err:
             raise _error(err) from None
@@ -454,10 +442,9 @@ class MachineChatApi:
         if not isinstance(body, dict):
             raise ApiError(400, "bad_request", "the body must be an object")
         message_id = request.match_info["message_id"]
-        user = self._user(request)
         try:
             question, choice = await messages.claim_answer(
-                agent_id, message_id, body.get("choice"), body.get("text"), user
+                agent_id, message_id, body.get("choice"), body.get("text")
             )
         except MessageError as err:
             raise _error(err) from None
@@ -468,13 +455,13 @@ class MachineChatApi:
                 agent_id,
                 text,
                 machine={
-                    "user_id": user,
                     "answer": {
                         "message_id": message_id,
                         "title": question.get("title"),
                         "choice": choice,
                         "text": extra,
-                        "user_id": user,
+                        # Always null: the UI has no login (TASK-255.6).
+                        "user_id": None,
                     },
                 },
             )
@@ -482,7 +469,7 @@ class MachineChatApi:
             await messages.unclaim_answer(agent_id, message_id)
             raise
         found = await messages.answered(
-            agent_id, message_id, sent["invocation_id"], text, user
+            agent_id, message_id, sent["invocation_id"], text
         )
         return self._json(found)
 
@@ -522,9 +509,7 @@ class MachineChatApi:
         inbox = self._parts().inbox
         assert inbox is not None  # noqa: S101 - _parts checks it
         try:
-            item = await inbox.remove(
-                agent_id, request.match_info["item_id"], self._user(request)
-            )
+            item = await inbox.remove(agent_id, request.match_info["item_id"])
         except InboxError as err:
             raise _error(err) from None
         return self._json(item.for_operator())

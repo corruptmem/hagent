@@ -9,7 +9,6 @@ from typing import Any
 
 from hagent_app.agents.api import descriptor_json
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import (
     CHECK_FAILED,
     DESCRIPTORS,
@@ -18,15 +17,9 @@ from hagent_app.harness.descriptor import (
     HarnessDescriptor,
 )
 from hagent_app.harness.kinds import MACHINE_SHOWN_FIELDS
+from helpers.no_machines import NO_MACHINES
 from helpers.other_kind import other_kind
 from test_agents_api import Api, api  # noqa: F401 - the fixture
-
-# The configuration of an HA app install (no machines).
-SUPERVISOR_CONFIG = Config(
-    ha_url=SUPERVISOR_WS_URL,
-    ha_token="unused",  # noqa: S106
-    data_dir=Path("/nonexistent"),
-)
 
 FIXTURE = (
     Path(__file__).resolve().parents[2]
@@ -202,8 +195,8 @@ def _without_schema(item: dict[str, Any]) -> dict[str, Any]:
 def test_frontend_harnesses_fixture_matches_the_api() -> None:
     """The front-end fake API serves this fixture. It is the body of the
     route without the schemas (the UI does not read them). The check runs
-    for an HA app install, so the machine harness is unavailable."""
-    DESCRIPTORS.check(SUPERVISOR_CONFIG)
+    for a host without Incus, so the machine harness is unavailable."""
+    DESCRIPTORS.check(NO_MACHINES)
     data = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert data == {
         "default_kind": DESCRIPTORS.default_kind(),

@@ -25,11 +25,6 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.agents.record_retention import RecordRetentionComponent
 from hagent_app.agents.retention import AgentRetentionComponent
 from hagent_app.backup import BackupComponent
-from hagent_app.backup.snapshot import (
-    database_files,
-    prepare_start,
-    refresh_snapshots,
-)
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.github import GitHubComponent
@@ -46,15 +41,14 @@ from hagent_app.storage.modes import secure_data_folder
 from hagent_app.tools import ToolsComponent
 
 if TYPE_CHECKING:
-    from aiohttp import web
-
     from hagent_app.settings import SettingsComponent
 
 _LOG = logging.getLogger(__name__)
 
 # The stop budget of the app (TASK-135), counted from the stop signal. The
-# watchdog of ``__main__`` ends the process 5 s after it, and the Supervisor
-# waits the ``timeout`` of ``config.yaml``. s6-rc sets no limit of its own.
+# watchdog of ``__main__`` ends the process 5 s after it. Podman waits the
+# ``StopTimeout`` of ``deploy/standalone/hagent.container``. s6-rc sets no
+# limit of its own.
 STOP_SECONDS = 15.0
 # The most seconds of one component stop. A component that takes longer is
 # left behind, so that the database still closes inside the budget.
@@ -147,12 +141,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
 
     http = HttpServer()
-    # The integration link connects from HA Core, not through Ingress. The
-    # guard exempts only the link path; the link checks the shared secret.
+    # The integration link connects from HA Core, which is not in the
+    # allowed addresses. The guard exempts only the link path; the link
+    # checks the shared secret.
     guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
     http.add_middleware(guard.middleware)
     # The Origin and Host check of the API (TASK-210.5): no cross-site
-    # request and no DNS rebinding on a standalone install.
+    # request and no DNS rebinding.
     origin = OriginGuard(exempt_paths=LinkComponent.exempt_paths)
     http.add_middleware(origin.middleware)
     settings = SettingsComponent(http.events)
@@ -365,7 +360,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
             # requests, which write definitions (TASK-210.17).
             decisions=RequestDecisions(machine, agents.service),
             secrets=inspect_secrets,
-            trust_any_peer=pins.trust_any_peer,
         ).routes()
     )
     # The turns and the traces of machine agents (TASK-210.18).
@@ -374,7 +368,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(catalog.routes())
     ui = UiComponent()
     http.add_routes(ui.routes())
-    # The backup control socket (TASK-135). It stops late.
+    # The control socket of the export (TASK-135). It stops late.
     backup = BackupComponent()
     # The stall watch and the memory report (TASK-180). It starts first and
     # stops last, so that the watch sees the start and the stop of the
@@ -430,19 +424,15 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     ]
 
 
-async def _save_stall_threshold(
-    settings: SettingsComponent, ms: int, request: web.Request
-) -> None:
+async def _save_stall_threshold(settings: SettingsComponent, ms: int) -> None:
     """Store the stall threshold of the old diagnostics key
     ``stall_seconds`` as the setting ``stall_threshold_ms`` (TASK-231.1)."""
     from hagent_app.settings.api import (  # noqa: PLC0415 - import cycle
         apply_settings_change,
-        request_actor,
     )
+    from hagent_app.settings.model import OPERATOR  # noqa: PLC0415 - import cycle
 
-    await apply_settings_change(
-        settings, {"stall_threshold_ms": ms}, request_actor(request)
-    )
+    await apply_settings_change(settings, {"stall_threshold_ms": ms}, OPERATOR)
 
 
 class App:
@@ -475,11 +465,6 @@ class App:
         self.config.data_dir.mkdir(parents=True, exist_ok=True)
         # The data folder and its files are private (``storage/modes.py``).
         secure_data_folder(self.config.data_dir)
-        # After a restore of a hot backup, the snapshots replace the live
-        # files (TASK-135). This goes before the first open.
-        await asyncio.to_thread(
-            prepare_start, self.config.data_dir, database_files(self.config)
-        )
         db = await Database.open(self.config.database_path)
         installation_id = await db.run(_installation_id)
         ha = self._client or HAClient(self.config.ha_url, self.config.ha_token)
@@ -520,14 +505,6 @@ class App:
             await self._stop_one("ha", ctx.ha.stop(), deadline, slow)
             await ctx.db.close()
             self.ctx = None
-            # The stop during or after a backup: the snapshots get each
-            # write up to now (``hagent_app.backup.snapshot``).
-            await asyncio.to_thread(
-                refresh_snapshots,
-                self.config.data_dir,
-                database_files(self.config),
-                max(deadline, time.monotonic() + 1.0),
-            )
             _LOG.info(
                 "hagent stopped in %.1f s%s",
                 time.monotonic() - started,

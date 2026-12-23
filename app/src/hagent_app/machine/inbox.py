@@ -874,13 +874,13 @@ class Inbox:
             self._changed(agent_id, "ended")
         return item
 
-    async def remove(self, agent_id: str, ident: str, user: str | None) -> Item:
+    async def remove(self, agent_id: str, ident: str) -> Item:
         """Remove an item that waits for the agent (TASK-210.26): end it as
         ``expired`` with ``data.ended_by`` ``operator``. The row stays as the
-        record: ``data.ended_by_user`` holds the HA user and ``ended_at`` the
-        time. Raise ``InboxError``: ``not_found``, ``not_removable`` for an
-        item that the agent needs, or ``conflict`` for an item that the agent
-        has already or that ended.
+        record: ``ended_at`` holds the time, and ``data.ended_by_user`` is
+        null (the UI has no login). Raise ``InboxError``: ``not_found``,
+        ``not_removable`` for an item that the agent needs, or ``conflict``
+        for an item that the agent has already or that ended.
 
         The update and the lease of a read run on the one database thread.
         So one of them comes first, and the agent never gets a removed
@@ -897,8 +897,8 @@ class Inbox:
                 conn.execute(
                     "UPDATE machine_inbox SET state = 'expired', updated_at = ?,"
                     " ended_at = ?, data = json_set(data, '$.ended_by', ?,"
-                    " '$.ended_by_user', ?) WHERE id = ?",
-                    (now, now, REMOVED, user, item.row_id),
+                    " '$.ended_by_user', NULL) WHERE id = ?",
+                    (now, now, REMOVED, item.row_id),
                 )
                 after = _get(conn, agent_id, item.row_id)
                 assert after is not None  # noqa: S101 - updated above

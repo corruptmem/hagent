@@ -529,8 +529,8 @@ class Actor:
     """Who made a settings change.
 
     ``kind`` is ``person`` (the management UI), ``agent`` or ``app``.
-    ``id`` is the HA user ID or the agent ID, or ``None`` when the app does
-    not know it.
+    ``id`` is the agent ID. A person has ``None``: the management UI has no
+    login. An older entry can hold an HA user ID.
     """
 
     kind: ActorKind
@@ -538,6 +538,8 @@ class Actor:
 
 
 APP_ACTOR = Actor("app")
+# A change through the management UI.
+OPERATOR = Actor("person")
 
 
 @dataclass(frozen=True, slots=True)

@@ -84,12 +84,9 @@ class PinsComponent:
         self,
         chat: ChatComponent,
         events: ChangeEvents | None = None,
-        *,
-        trust_any_peer: Callable[[], bool] = lambda: False,
     ) -> None:
         self._chat = chat
         self._events = events
-        self.trust_any_peer = trust_any_peer
         # The notice of a new pin. ``start`` builds ``HaPinNotifier`` from
         # ``targets`` (the setting ``pin_notify``) and ``phones`` (the phone
         # path, by default ``MobileAppPhones``) when no test set a notifier.
@@ -367,7 +364,6 @@ class PinsComponent:
         text: str,
         *,
         unpin: bool,
-        user: str | None,
     ) -> dict[str, Any]:
         """Send a reply of the operator to a pin as a chat message. Store
         the reply only after the chat accepted the message."""
@@ -391,7 +387,6 @@ class PinsComponent:
             reply_to["answers_question"] = found["message_id"]
         sent = await self._chat.send(agent_id, text, reply_to=reply_to)
         now = _now()
-        by = user or OPERATOR
         # An agent with an inbox (a machine agent) unpins through its
         # messages, so that an open question of the pin becomes
         # ``withdrawn`` (TASK-210.16).
@@ -406,35 +401,32 @@ class PinsComponent:
                     agent_id,
                     pin_id,
                     invocation_id=sent["invocation_id"],
-                    user_id=user,
                     text=text,
                     at=now,
                 )
                 return (
                     unpin
                     and not machine
-                    and store.unpin(conn, agent_id, pin_id, by, now)
+                    and store.unpin(conn, agent_id, pin_id, OPERATOR, now)
                 )
 
         unpinned = await self.db().run(run)
         if unpin and machine and self.machine_unpin is not None:
-            unpinned = await self.machine_unpin(agent_id, pin_id, by)
+            unpinned = await self.machine_unpin(agent_id, pin_id, OPERATOR)
         self._publish(agent_id, "unpinned" if unpinned else "replied")
         return {**sent, "pin": await self._pin_of(agent_id, pin_id)}
 
-    async def unpin_by_operator(
-        self, agent_id: str, pin_id: str, user: str | None
-    ) -> dict[str, Any]:
+    async def unpin_by_operator(self, agent_id: str, pin_id: str) -> dict[str, Any]:
         """Unpin a pin of an agent. An unpinned pin stays unpinned."""
         agent = await self.pin_agent(agent_id)
         await self._pin_of(agent_id, pin_id)
         now = _now()
         if self.machine_unpin is not None and has(agent.definition, Feature.INBOX):
             # An agent with an inbox: an open question of the pin is withdrawn.
-            await self.machine_unpin(agent_id, pin_id, user or OPERATOR)
+            await self.machine_unpin(agent_id, pin_id, OPERATOR)
             return await self._pin_of(agent_id, pin_id)
         changed = await self.db().run(
-            lambda c: store.unpin(c, agent_id, pin_id, user or OPERATOR, now)
+            lambda c: store.unpin(c, agent_id, pin_id, OPERATOR, now)
         )
         if changed:
             self._publish(agent_id, "unpinned")

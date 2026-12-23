@@ -1,14 +1,14 @@
 """Keep the HA token out of the log and out of child processes.
 
-A standalone install gets a long-lived HA token in ``HAGENT_HA_TOKEN``.
-That token has the same power as the Supervisor token of an app install.
+The app gets a long-lived HA token in ``HAGENT_HA_TOKEN``. That token has
+administrator access to HA.
 
 - ``redact_logs`` wraps the formatter of each handler of the root logger.
   The wrapper replaces each secret in the formatted text, so the message,
   its arguments and a traceback are all covered. A filter on the root
   logger would not see the records of child loggers, so the wrapper works
   on the handler.
-- ``scrub_environment`` removes the token variables from the process
+- ``scrub_environment`` removes the token variable from the process
   environment after ``load_config`` read them. A child process that the
   app starts with the inherited environment then does not get the token.
 
@@ -23,7 +23,7 @@ import logging
 from collections.abc import Iterable, MutableMapping
 
 REDACTED = "[redacted]"
-TOKEN_VARIABLES = ("HAGENT_HA_TOKEN", "SUPERVISOR_TOKEN")
+TOKEN_VARIABLE = "HAGENT_HA_TOKEN"  # noqa: S105 - a name, not a secret
 # A shorter value can occur in normal text, and it is not a token.
 MIN_SECRET_LENGTH = 8
 
@@ -63,6 +63,5 @@ def redact_logs(secrets: Iterable[str], logger: logging.Logger | None = None) ->
 
 
 def scrub_environment(env: MutableMapping[str, str]) -> None:
-    """Remove the HA token variables from ``env``."""
-    for name in TOKEN_VARIABLES:
-        env.pop(name, None)
+    """Remove the HA token variable from ``env``."""
+    env.pop(TOKEN_VARIABLE, None)

@@ -48,16 +48,16 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The app listens on the internal Supervisor network. Ingress sends requests
-# from the Supervisor address, so the server must accept them on every
-# interface. Task-18 limits the source address with a middleware.
+# The app runs in a container, and the host publishes its port. So the server
+# must accept requests on every interface of the container. ``IngressGuard``
+# limits the source address.
 DEFAULT_HOST = "0.0.0.0"  # noqa: S104
 EVENTS_PATH = "/api/events"
 EVENT_QUEUE_SIZE = 256
 # The most seconds that the stop waits for open requests and WebSocket
 # connections (the link, the UI event stream) to end. Then aiohttp cancels
 # their handlers. The aiohttp default is 60 s, much longer than the stop
-# time that the Supervisor gives the app (TASK-135).
+# budget of the app (TASK-135).
 SHUTDOWN_SECONDS = 1.0
 # The time between two pulse messages (TASK-231.1).
 PULSE_SECONDS = 1.0

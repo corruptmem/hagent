@@ -84,9 +84,7 @@ class DiagnosticsComponent:
         database_check_seconds: float = DATABASE_CHECK_SECONDS,
         database_first_seconds: float = DATABASE_FIRST_SECONDS,
         stall_threshold_ms: Callable[[], int] | None = None,
-        save_stall_threshold_ms: (
-            Callable[[int, web.Request], Awaitable[None]] | None
-        ) = None,
+        save_stall_threshold_ms: (Callable[[int], Awaitable[None]] | None) = None,
     ) -> None:
         # TASK-231.1: the setting ``stall_threshold_ms``, and the call that
         # stores a new value (``PATCH api/settings``).
@@ -274,7 +272,7 @@ class DiagnosticsComponent:
         if stall is not None:
             ms = round(float(stall) * 1000)
             if self._save_stall_ms is not None:
-                await self._save_stall_ms(ms, request)
+                await self._save_stall_ms(ms)
                 self.apply_stall_threshold()
             else:
                 self.watch.stall_seconds = ms / 1000

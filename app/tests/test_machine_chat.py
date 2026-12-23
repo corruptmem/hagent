@@ -35,7 +35,7 @@ from hagent_app.agents import Agent
 from hagent_app.agents.retention import prune_machine_batch
 from hagent_app.app import AppContext
 from hagent_app.chat import ChatComponent
-from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError
 from hagent_app.http.server import HttpServer
@@ -57,12 +57,12 @@ from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from helpers.fake_incus import FakeIncus, fake_incus, free_range, short_dir
+from helpers.no_machines import NO_MACHINES
 from helpers.other_kind import other_kind
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, polls, wait_until
 
-SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
 SCHEMA = {
     "type": "object",
     "properties": {"on": {"type": "boolean"}},
@@ -222,7 +222,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             await router.stop()
             await machine.stop()
             await pins.stop()
-            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+            await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
 
 def _chat(agent_id: str, text: str, **caller: Any) -> InvocationRequest:
@@ -693,7 +693,7 @@ async def test_a_remove_holds_against_an_open_long_poll(
     # Each of the two wakes the poll.
     gone = await inbox.put(agent.id, "peer", "peer", "x", {"text": "gone"})
     assert gone.item is not None
-    await inbox.remove(agent.id, gone.item.id, "user-1")
+    await inbox.remove(agent.id, gone.item.id)
     await wait_until(lambda: reads >= 2)
     await asyncio.sleep(0.1)
     assert not poll.done()
@@ -716,7 +716,7 @@ async def test_a_remove_and_a_read_in_either_order_have_one_winner(env: Env) -> 
         assert put.item is not None
         calls = [
             inbox.read(agent.id, wait=0, limit=10, lease=60),
-            inbox.remove(agent.id, put.item.id, None),
+            inbox.remove(agent.id, put.item.id),
         ]
         first, second = await asyncio.gather(
             *(calls if n % 2 else reversed(calls)), return_exceptions=True
@@ -857,7 +857,7 @@ async def test_a_trigger_after_a_remove_makes_a_new_item(env: Env) -> None:
     first, merged = await put(), await put()
     assert first.item is not None
     assert merged.merged
-    await inbox.remove(agent.id, first.item.id, None)
+    await inbox.remove(agent.id, first.item.id)
     second = await put()
     assert second.item is not None
     assert not second.merged

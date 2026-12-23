@@ -3,14 +3,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from hagent_app.config import SUPERVISOR_WS_URL, ConfigError, load_config
+from hagent_app.config import ConfigError, load_config
+
+HA = {"HAGENT_HA_URL": "ws://ha.invalid/api/websocket", "HAGENT_HA_TOKEN": "t"}
 
 
-def test_default_uses_supervisor_proxy_and_token(tmp_path: Path) -> None:
-    config = load_config({"HAGENT_DATA_DIR": str(tmp_path), "SUPERVISOR_TOKEN": "t"})
-    assert config.ha_url == SUPERVISOR_WS_URL == "ws://supervisor/core/websocket"
+def test_the_defaults_with_only_the_required_values(tmp_path: Path) -> None:
+    config = load_config({"HAGENT_DATA_DIR": str(tmp_path), **HA})
+    assert config.ha_url == "ws://ha.invalid/api/websocket"
     assert config.ha_token == "t"
     assert config.port == 8099
+    assert config.log_level == "INFO"
     assert config.database_path == tmp_path / "hagent.db"
 
 
@@ -18,7 +21,6 @@ def test_environment_overrides(tmp_path: Path) -> None:
     config = load_config(
         {
             "HAGENT_DATA_DIR": str(tmp_path),
-            "SUPERVISOR_TOKEN": "s",
             "HAGENT_HA_TOKEN": "dev",
             "HAGENT_HA_URL": "ws://localhost:8123/api/websocket",
             "HAGENT_PORT": "9000",
@@ -31,13 +33,18 @@ def test_environment_overrides(tmp_path: Path) -> None:
     assert config.log_level == "DEBUG"
 
 
-def test_missing_token_is_an_error(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match="token"):
-        load_config({"HAGENT_DATA_DIR": str(tmp_path)})
+@pytest.mark.parametrize("name", sorted(HA))
+def test_a_missing_ha_value_is_an_error(tmp_path: Path, name: str) -> None:
+    """No default and no other variable: a token of the HA Supervisor in the
+    environment does not count."""
+    env = {"HAGENT_DATA_DIR": str(tmp_path), "SUPERVISOR_TOKEN": "s", **HA}
+    del env[name]
+    with pytest.raises(ConfigError, match=name):
+        load_config(env)
 
 
 def test_options_file_and_bad_values(tmp_path: Path) -> None:
-    env = {"HAGENT_DATA_DIR": str(tmp_path), "SUPERVISOR_TOKEN": "t"}
+    env = {"HAGENT_DATA_DIR": str(tmp_path), **HA}
     (tmp_path / "options.json").write_text(json.dumps({"log_level": "warning"}))
     assert load_config(env).log_level == "WARNING"
     (tmp_path / "options.json").write_text(json.dumps({"log_level": "loud"}))
@@ -58,7 +65,7 @@ class _Example:
 
 
 def test_module_section(tmp_path: Path) -> None:
-    env = {"HAGENT_DATA_DIR": str(tmp_path), "SUPERVISOR_TOKEN": "t"}
+    env = {"HAGENT_DATA_DIR": str(tmp_path), **HA}
     (tmp_path / "options.json").write_text(
         json.dumps({"example": {"limit": 9}, "bad": {"nope": 1}, "list": [1]})
     )
@@ -77,7 +84,9 @@ def test_repr_hides_token_and_options(tmp_path: Path) -> None:
     (tmp_path / "options.json").write_text(
         json.dumps({"providers": {"openai_api_key": key}})
     )
-    config = load_config({"HAGENT_DATA_DIR": str(tmp_path), "SUPERVISOR_TOKEN": token})
+    config = load_config(
+        {"HAGENT_DATA_DIR": str(tmp_path), **HA, "HAGENT_HA_TOKEN": token}
+    )
     assert config.ha_token == token
     for text in (repr(config), str(config)):
         assert token not in text

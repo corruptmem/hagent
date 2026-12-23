@@ -1,28 +1,20 @@
-"""The backup control socket of the app (TASK-135).
+"""The control socket of the app for the export (TASK-135, TASK-209.3).
 
-The Supervisor runs ``backup_pre`` and ``backup_post`` in the app container.
-They are separate processes, so they reach the running app through a Unix
-socket: the **control socket**. Only processes in the container can open
-it (its folder is ``/run``, which the sandbox does not see), and only the
-root user can connect (mode 0600). It is not an HTTP route: Ingress would
-let each HA user pause the app.
+The export (``python -m hagent_app.backup export``) runs in the app
+container as a separate process, so it reaches the running app through a
+Unix socket: the **control socket**. Only processes in the container can
+open it (its folder is ``/run``), and only the root user can connect (mode
+0600). It is not an HTTP route: each computer that can open the UI could
+then pause the app.
 
 Protocol: the client sends one line with one command and reads one JSON
 line back: ``{"ok": true}`` or ``{"ok": false, "error": "..."}``.
 
 - ``pause``: pause the git write commands (``hagent_app.backup.gate``) and
   wait until no write command runs. The pause ends with ``resume``, with
-  the app stop, or ``PAUSE_MAX_SECONDS`` after the start of the backup (a
-  backup that never runs ``backup_post`` does not stop the agents for
-  good). That last end keeps the snapshots: a slow copy can still read
-  them. The next ``backup_pre`` replaces them, and ``backup_post`` or a
-  later start removes them (``hagent_app.backup.snapshot``).
+  the app stop, or after ``PAUSE_MAX_SECONDS`` (an export that ends
+  without ``resume`` does not stop the git writes for good).
 - ``resume``: end the pause.
-
-An app that starts while the marker of a backup exists (the app stopped or
-crashed during the backup, and the copy of ``/data`` can still run) starts
-with the pause on. The pause ends with ``resume`` or at the same time
-limit, counted from the marker.
 """
 
 from __future__ import annotations
@@ -36,7 +28,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.backup.gate import GIT_WRITES, PauseTimeoutError, WriteGate
-from hagent_app.backup.snapshot import read_marker
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -85,26 +76,7 @@ class BackupComponent:
         self._bound: Path | None = None
 
     async def start(self, ctx: AppContext) -> None:
-        """Listen on the control socket. A failure only disables hot pauses."""
-        marker = read_marker(ctx.config.data_dir)
-        # A clock that went back (no real-time clock before NTP) gives a
-        # negative age: clamp it, so the pause is never longer than
-        # ``max_pause`` (TASK-135 re-review R3).
-        age = max(0.0, marker.age()) if marker is not None else 0.0
-        if marker is not None and age < self._max_pause:
-            # This component starts first, so no write command runs yet.
-            try:
-                await self._gate.pause(0.0)
-            except PauseTimeoutError:
-                _LOG.warning("a git write runs at start; no backup pause")
-            else:
-                self._expire_in(self._max_pause - age)
-                _LOG.warning(
-                    "a backup started %.0f s ago and did not end; the git "
-                    "writes wait for backup_post or %.0f s more",
-                    age,
-                    self._max_pause - age,
-                )
+        """Listen on the control socket. A failure only disables the pause."""
         path = self._path or socket_path()
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -113,8 +85,7 @@ class BackupComponent:
             path.chmod(0o600)
         except OSError as err:
             _LOG.warning(
-                "no backup control socket at %s (%s): a hot backup cannot "
-                "pause the git writes",
+                "no control socket at %s (%s): an export cannot pause the git writes",
                 path,
                 err,
             )
@@ -141,13 +112,13 @@ class BackupComponent:
             except PauseTimeoutError as err:
                 return {"ok": False, "error": str(err)}
             self._expire_in(self._max_pause)
-            _LOG.info("a backup paused the git writes")
+            _LOG.info("an export paused the git writes")
             return {"ok": True}
         if name == "resume":
             was = self._gate.paused
             self._resume()
             if was:
-                _LOG.info("the backup is over; the git writes run again")
+                _LOG.info("the export is over; the git writes run again")
             return {"ok": True}
         return {"ok": False, "error": f"unknown command {name[:40]!r}"}
 
@@ -165,8 +136,7 @@ class BackupComponent:
     async def _expire(self, seconds: float) -> None:
         await asyncio.sleep(max(0.0, seconds))
         _LOG.warning(
-            "the backup pause took longer than %.0f s; the git writes run "
-            "again, and the snapshots stay for the copy",
+            "the pause took longer than %.0f s; the git writes run again",
             self._max_pause,
         )
         self._resume()
