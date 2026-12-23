@@ -1,0 +1,17 @@
+#!/bin/sh
+# The agent entry. hagent-template-agent.service starts this file as root.
+# It must be executable: hagent starts another file with /usr/bin/python3,
+# which does not have the packages of the agent.
+set -eu
+cd "$(dirname "$0")"
+
+set -a
+. ./settings.env
+set +a
+
+# The chat history and the ended inbox items.
+state=${HAGENT_AGENT_STATE:-/var/lib/hagent-agent}
+mkdir -p "$state"
+chmod 0700 "$state"
+
+exec .venv/bin/python -m hagent_agent

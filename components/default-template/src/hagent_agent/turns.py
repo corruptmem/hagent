@@ -1,0 +1,559 @@
+"""One run of the Pydantic AI agent for one inbox item."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterable, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+from pydantic_ai import Agent, RunContext, StructuredDict, capture_run_messages
+from pydantic_ai.exceptions import ModelHTTPError, UserError
+from pydantic_ai.messages import (
+    AgentStreamEvent,
+    ModelMessage,
+    ModelRequest,
+    UserPromptPart,
+)
+from pydantic_ai.models import Model
+from pydantic_ai.usage import UsageLimits
+from pydantic_ai_harness.compaction import (
+    ClearToolResults,
+    SlidingWindowCompaction,
+    TieredCompaction,
+    pin,
+)
+
+from hagent_agent import metadata
+from hagent_agent.answer import Answer, Post, must_arrive
+from hagent_agent.history import (
+    Briefs,
+    History,
+    ReadyAnswers,
+    after_failure,
+    smaller,
+)
+from hagent_agent.models import (
+    BlockedError,
+    CallState,
+    NoModelError,
+    budget_spent,
+    call_refused,
+    call_state,
+    error_text,
+    model_key,
+    reasoning_effort,
+    run_settings,
+)
+from hagent_agent.prompts import prompt
+from hagent_agent.settings import Settings
+from hagent_agent.tools import (
+    QUIET_OUTPUT,
+    REPLY_OUTPUT,
+    TOOLS,
+    EmptyEnd,
+    Steps,
+    Turn,
+)
+from hagent_machine import Channel, ChannelError, ChannelUnavailableError, Item
+
+log = logging.getLogger(__name__)
+
+MAX_CAUSE = 500
+# The tries for a result that the schema of the caller refuses.
+RESULT_TRIES = 3
+# The statuses that the content of a call can cause: the saved history, the
+# prompt or a tool output.
+CONTENT_REFUSED = frozenset({400, 413, 422})
+# What the history holds in place of the content that the provider refused.
+NO_PROMPT = (
+    "[The model provider refused the text of this inbox item ({kind} {id}), so"
+    " this history does not have it.]"
+)
+NO_OUTPUTS = (
+    "The provider refused a later call of this turn, so this history does not"
+    " have my tool calls and their results. I can have used tools before that."
+)
+SKILLS_HEAD = "# Skills from other sources"
+
+
+def starter_instructions(path: Path) -> str:
+    """The starter instructions: the file in the machine, else the
+    packaged text."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return resources.files("hagent_agent").joinpath("instructions.md").read_text()
+
+
+def cause_of(err: BaseException) -> str:
+    """The cause of a failed run, for the operator."""
+    if isinstance(err, TimeoutError):
+        return "the turn took too long"
+    if isinstance(err, ModelHTTPError):
+        text = error_text(err) or err
+        return f"the model call failed ({err.status_code}): {text}"[:MAX_CAUSE]
+    return f"{err or type(err).__name__}"[:MAX_CAUSE]
+
+
+def build_agent(settings: Settings) -> Agent[Turn, str]:
+    target = settings.history_tokens
+    return Agent(
+        name="hagent-agent",
+        deps_type=Turn,
+        tools=TOOLS,
+        retries=2,
+        capabilities=[
+            # No tier calls a model, so a long chat never costs more and a
+            # spent budget never stops the compaction.
+            TieredCompaction(
+                tiers=[
+                    ClearToolResults(keep_pairs=3),
+                    SlidingWindowCompaction(
+                        keep_tokens=target // 2, preserve_first_user_message=False
+                    ),
+                ],
+                target_tokens=target,
+            ),
+            Steps(),
+            EmptyEnd(),
+        ],
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Basis:
+    """What a run starts from: ``GET /self`` and the brief."""
+
+    facts: Mapping[str, Any]
+    brief: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChatRun:
+    """How a turn of the chat ended. ``past`` is the history that the run got.
+    ``lost`` is the text for the operator when it is smaller than the saved
+    one."""
+
+    said: Any
+    messages: list[ModelMessage]
+    past: list[ModelMessage]
+    lost: str = ""
+    error: Exception | None = None
+
+
+def _output(data: Mapping[str, Any]) -> tuple[Any, bool]:
+    """The output type of an invocation, and true when the model must write
+    the result as JSON text."""
+    schema = data.get("result_schema")
+    if schema is None:
+        return str, False
+    if (
+        isinstance(schema, Mapping)
+        and schema.get("type") == "object"
+        and not _open(schema)
+    ):
+        try:
+            return StructuredDict(dict(schema), name="result"), False
+        except UserError as err:
+            log.info("the result schema goes into the prompt: %s", err)
+    return str, True
+
+
+def _open(schema: Any) -> bool:
+    """True when a part of ``schema`` permits a property that it does not name,
+    or a value of any type. Pydantic AI closes such a part for an Anthropic
+    model, so the model can return only ``{}`` there. It also fails for a part
+    with a list of types."""
+    if not isinstance(schema, Mapping):
+        return schema is not False
+    kind = schema.get("type")
+    if kind is None:
+        others = {"$ref", "enum", "const", "anyOf", "oneOf", "allOf"}
+        if not schema.keys() & others:
+            return True
+    elif not isinstance(kind, str):
+        return True
+    if kind == "object" and (
+        schema.get("additionalProperties", not schema.get("properties")) is not False
+        or "patternProperties" in schema
+    ):
+        return True
+    parts = [schema.get("items", True)] if kind == "array" else []
+    # ``StructuredDict`` refuses a schema with a wrong form.
+    for key in ("properties", "$defs", "definitions"):
+        if isinstance(named := schema.get(key), Mapping):
+            parts += named.values()
+    for key in ("anyOf", "oneOf", "allOf"):
+        if isinstance(listed := schema.get(key), list):
+            parts += listed
+    return any(_open(part) for part in parts)
+
+
+def _json(text: str) -> Any:
+    """The JSON value in ``text``. A model can put it into a code block."""
+    body = text.strip()
+    if body.startswith("```"):
+        body = body.split("\n", 1)[-1].rsplit("```", 1)[0]
+    return json.loads(body)
+
+
+class Turns:
+    """Runs the agent. ``models`` makes the model of a key."""
+
+    def __init__(
+        self, settings: Settings, channel: Channel, models: Callable[[str], Model]
+    ) -> None:
+        self._settings = settings
+        self._channel = channel
+        self._models = models
+        self._agent = build_agent(settings)
+        self._history = History(settings.state)
+        self._ready = ReadyAnswers(settings.state)
+        self._briefs = Briefs(settings.state)
+        # The runs that ended well. A higher number proves that the model
+        # takes calls again.
+        self.worked = 0
+        # The turns of the chat that ended well. They share one history, so an
+        # invocation proves nothing about the call of such a turn.
+        self.chats = 0
+
+    async def state(self) -> CallState:
+        """What decides now if a model call can work."""
+        facts = await asyncio.to_thread(self._channel.facts)
+        return call_state(self._settings, facts)
+
+    async def _basis(self) -> Basis:
+        """Read again for each run: the operator can change it at any time."""
+        facts = await asyncio.to_thread(self._channel.facts)
+        brief = await asyncio.to_thread(metadata.brief, self._settings.metadata, facts)
+        return Basis(facts, brief)
+
+    async def _run(  # noqa: PLR0913 - the parts of one run
+        self,
+        basis: Basis,
+        turn: Turn,
+        text: str,
+        history: list[ModelMessage],
+        *,
+        output: Any = str,
+        seconds: float | None = None,
+        seen: Sequence[ModelMessage] = (),
+    ) -> tuple[Any, list[ModelMessage]]:
+        """One run. Raise ``BlockedError`` when no model call works now.
+        ``seen`` gets the messages of the run (``capture_run_messages``)."""
+        try:
+            done = await self._run_with(
+                basis, turn, text, history, output=output, seconds=seconds
+            )
+        except (NoModelError, ModelHTTPError) as err:
+            # After a call that worked, a refused call is the fault of this run:
+            # the model takes calls. The run can have paid and used tools, so it
+            # must not start again without a limit.
+            unused = _unused(turn, seen)
+            refused = call_refused(err) and unused
+            if isinstance(err, ModelHTTPError) and not (refused or budget_spent(err)):
+                raise
+            # The state from before the run: a change during the run then
+            # counts as a change.
+            state = call_state(self._settings, basis.facts)
+            status = err.status_code if isinstance(err, ModelHTTPError) else None
+            raise BlockedError(
+                cause_of(err),
+                state,
+                refused=refused,
+                budget=budget_spent(err),
+                paid=not unused,
+                status=status,
+            ) from err
+        self.worked += 1
+        return done
+
+    async def _run_with(  # noqa: PLR0913 - the parts of one run
+        self,
+        basis: Basis,
+        turn: Turn,
+        text: str,
+        history: list[ModelMessage],
+        *,
+        output: Any,
+        seconds: float | None,
+    ) -> tuple[Any, list[ModelMessage]]:
+        key = model_key(self._settings, basis.facts)
+        model = self._models(key)
+        effort = reasoning_effort(self._settings, basis.facts)
+        skills, note = await asyncio.to_thread(metadata.skills, self._settings.metadata)
+        # One text for the whole run. A change of the file applies from the next
+        # turn, so it does not end the prompt cache inside a turn.
+        path = self._settings.instructions
+        extra = [await asyncio.to_thread(starter_instructions, path)]
+        extra += [f"# Brief of the operator\n\n{basis.brief}"] if basis.brief else []
+        extra += [f"{SKILLS_HEAD}\n\n{note}"] if note else []
+
+        # Only an answer that must come grows in the chat as a draft.
+        answer = turn.answer if turn.reply else None
+
+        async def stream(
+            _ctx: RunContext[Turn], events: AsyncIterable[AgentStreamEvent]
+        ) -> None:
+            if answer is not None:
+                await answer.stream(events)
+
+        async with asyncio.timeout(seconds or self._settings.turn_seconds):
+            result = await self._agent.run(
+                # The compaction keeps a pinned part. Without the pin, a turn
+                # with much tool output drops its own prompt.
+                pin(text).content,
+                output_type=output,
+                message_history=history,
+                model=model,
+                model_settings=run_settings(
+                    key, model, effort, self._settings, alone=turn.answer is None
+                ),
+                deps=turn,
+                instructions=extra,
+                capabilities=skills,
+                # The skills workspace is read-only and new at each turn. A
+                # history from another folder (for example after a move)
+                # must not stop the turn, so the run never
+                # continues the workspace of the history.
+                workspace="new" if skills else None,
+                usage_limits=UsageLimits(request_limit=self._settings.max_requests),
+                event_stream_handler=None if answer is None else stream,
+            )
+        return result.output, result.all_messages()
+
+    async def chat(self, item: Item, *, reply: bool) -> None:
+        """A turn of the chat. With ``reply``, the operator waits: the whole
+        text of the model is the answer, and a failure is an answer too.
+        Without it, the model ends with ``tell_operator`` or with nothing,
+        and a failure raises. A reply never repeats a text that
+        ``post_message`` posted in the turn."""
+        answer = Answer(self._channel, item.id, again=item.attempt > 1)
+        if await self._answered(answer, item):
+            return
+        turn = Turn(self._channel, item, answer, reply=reply)
+        history = await asyncio.to_thread(self._history.load)
+        question = await self._question(item)
+        basis = await self._basis()
+        before = self._briefs.last
+        text = prompt(item, question=question, before=before, brief=basis.brief)
+        if item.kind == "wake" or before is None:
+            # Another turn can use a new brief before its wake, but it does not
+            # check the change. So the wake must still show it.
+            await asyncio.to_thread(self._briefs.show, item.id, basis.brief)
+        run = await self._tries(basis, turn, text, history)
+        if run.error is not None:
+            await self._failed(answer, turn, run, text, history)
+            return
+        self.chats += 1
+        said = run.said
+        note = await self._save(run.messages, run.lost)
+        lost = self._history.lost
+        if not reply:
+            if said is None:
+                if not lost:
+                    return
+                said = Post("")
+            answer.take(said.text)
+            said = replace(said, text=answer.whole(note, lost))
+            await self._finish(answer, item, said)
+            return
+        if answer.repeats:
+            # The chat has this text: ``post_message`` posted it.
+            if not note and not lost:
+                return
+            answer.take("")
+        await self._finish(answer, item, Post(answer.whole(note, lost)))
+
+    async def _tries(
+        self, basis: Basis, turn: Turn, text: str, history: list[ModelMessage]
+    ) -> ChatRun:
+        """Run a turn. When the provider refuses its first call, the saved
+        history can be the cause, and then each later turn would fail too. So
+        try the histories of ``smaller``, at most three. No tool ran before such
+        a try."""
+        output = REPLY_OUTPUT if turn.reply else QUIET_OUTPUT
+        more = smaller(history)
+        past, lost = history, ""
+        while True:
+            # One capture holds the messages of one run only.
+            with capture_run_messages() as seen:
+                try:
+                    said, messages = await self._run(
+                        basis, turn, text, past, output=output, seen=seen
+                    )
+                except Exception as err:
+                    # ``BlockedError`` with such a status: no call of the run
+                    # worked.
+                    blocked = isinstance(err, BlockedError)
+                    if not (more and blocked and _content_refused(err)):
+                        return ChatRun(None, seen, past, lost, err)
+                    log.warning("try a smaller chat history: %s", err)
+                else:
+                    return ChatRun(said, messages, past, lost)
+            past, lost = more.pop(0)
+
+    async def _failed(
+        self,
+        answer: Answer,
+        turn: Turn,
+        run: ChatRun,
+        text: str,
+        history: list[ModelMessage],
+    ) -> None:
+        """End a turn that failed. ``text`` is its prompt, and ``history`` is
+        the saved history. Raise the error when the item must come again.
+
+        The new history never has the content that the provider refused: each
+        later turn would send it again."""
+        err = run.error
+        assert err is not None  # noqa: S101 - only such a run comes here
+        unused = _unused(turn, run.messages)
+        if not run.messages and isinstance(err, ChannelError):
+            # Nothing happened yet, and the item comes back.
+            raise err
+        if not turn.reply and isinstance(err, BlockedError) and unused:
+            # The same, and the item waits for its model.
+            raise err
+        failure = f"I could not finish this. Cause: {cause_of(err)}."
+        refused = _content_refused(err)
+        kept, lost, ending = run.messages, run.lost, failure
+        if unused:
+            # No call worked: the saved history stays.
+            if refused:
+                text = NO_PROMPT.format(kind=turn.item.kind, id=turn.item.id)
+            kept, lost = [*history, _asked(text)], ""
+        elif refused:
+            kept = [*run.past, _asked(text)]
+            ending = f"{failure} {NO_OUTPUTS}"
+        note = await self._save(after_failure(kept, ending), lost)
+        if not turn.reply or isinstance(err, ChannelError):
+            raise err
+        log.warning("the turn of %s failed: %r", turn.item.id, err)
+        post = Post(answer.whole(failure, note, self._history.lost))
+        await self._finish(answer, turn.item, post)
+
+    async def settle(self, item: Item) -> None:
+        """Call it when ``item`` ended: its turn checked the brief."""
+        await asyncio.to_thread(self._briefs.settle, item.id)
+
+    async def _answered(self, answer: Answer, item: Item) -> bool:
+        """End the work of an earlier attempt. True when its answer is in the
+        chat now."""
+        if not await answer.posted():
+            ready = self._ready.get(item.id)
+            if ready is None:
+                return False
+            await self._post(answer, ready)
+        await asyncio.to_thread(self._ready.remove, item.id)
+        return True
+
+    async def _finish(self, answer: Answer, item: Item, post: Post) -> None:
+        """Post the answer. Keep it until the channel took it."""
+        await asyncio.to_thread(self._ready.add, item.id, post)
+        await self._post(answer, post)
+        await asyncio.to_thread(self._ready.remove, item.id)
+
+    async def _post(self, answer: Answer, post: Post) -> None:
+        await answer.finish(post)
+        lost = self._history.lost
+        if lost and lost in post.text:
+            self._history.told()
+
+    async def _save(self, messages: list[ModelMessage], lost: str) -> str:
+        """Save the history. A failure, for example a full disk, never stops
+        the turn: its work is done. Return a line for the operator."""
+        try:
+            await asyncio.to_thread(self._history.save, messages, lost)
+        except OSError as err:
+            log.warning("cannot save the chat history: %s", err)
+            cause = err.strerror or str(err) or type(err).__name__
+            return (
+                f"I could not save the chat history: {cause}."
+                " My next turn does not know this one."
+            )
+        return ""
+
+    async def _question(self, item: Item) -> Mapping[str, Any] | None:
+        """The message that an ``answer`` item answers."""
+        ident = item.data.get("message_id")
+        if item.kind != "answer" or not ident:
+            return None
+        try:
+            found = await asyncio.to_thread(self._channel.message, str(ident))
+        except ChannelUnavailableError:
+            raise
+        except ChannelError as err:
+            log.warning("no question %s: %s", ident, err)
+            return None
+        return found.raw
+
+    async def invocation(self, item: Item) -> None:
+        """Post the result of an invocation. It runs beside the chat and does
+        not see the chat history. The result ends the item."""
+        seconds = _seconds_left(item.deadline)
+        if seconds <= 0:
+            return
+        output, as_json = _output(item.data)
+        text = prompt(item)
+        if as_json:
+            schema = json.dumps(item.data["result_schema"], ensure_ascii=False)
+            text += f"\n\nAnswer only with a JSON value for this JSON schema:\n{schema}"
+        turn = Turn(self._channel, item)
+        history: list[ModelMessage] = []
+        for left in reversed(range(RESULT_TRIES)):
+            value, history = await self._run(
+                await self._basis(),
+                turn,
+                text,
+                history,
+                output=output,
+                seconds=_seconds_left(item.deadline),
+            )
+            try:
+                result = _json(value) if as_json else value
+                await must_arrive(lambda r=result: item.result(r))  # type: ignore[misc]
+            except (ValueError, ChannelError) as err:
+                if isinstance(err, ChannelError) and err.code != "bad_request":
+                    raise
+                if not left:
+                    raise
+                text = f"The caller refused the result: {err}. Send a correct one."
+            else:
+                return
+
+
+def _content_refused(err: Exception) -> bool:
+    """True when the content of the call can be the cause of ``err``."""
+    if isinstance(err, BlockedError):
+        return err.status in CONTENT_REFUSED
+    return isinstance(err, ModelHTTPError) and err.status_code in CONTENT_REFUSED
+
+
+def _asked(text: str) -> ModelRequest:
+    return ModelRequest(parts=[UserPromptPart(text)])
+
+
+def _unused(turn: Turn, seen: Sequence[ModelMessage]) -> bool:
+    """True when the run ended before the first output of the model."""
+    if turn.called:
+        return False
+    # An error inside an open stream leaves the broken response. It is empty
+    # when the provider refused the call there.
+    return (
+        not seen
+        or not seen[-1].parts
+        or any(isinstance(p, UserPromptPart) for p in seen[-1].parts)
+    )
+
+
+def _seconds_left(deadline: str | None) -> float:
+    if deadline is None:
+        return 600.0
+    return (datetime.fromisoformat(deadline) - datetime.now(UTC)).total_seconds()
