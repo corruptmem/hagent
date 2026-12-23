@@ -9,9 +9,8 @@ app.
 
 - **SPA**: a web application that loads one HTML page and changes the
   screen in the browser.
-- **Base path**: the URL prefix of the UI. Under Ingress it is
-  `/api/hassio_ingress/<token>`. The app sends it in the `X-Ingress-Path`
-  header and adds it to `index.html` as a `<base>` element.
+- **Base path**: the URL prefix of the UI. The app serves the UI at `/`
+  and adds `<base href="/">` to `index.html`.
 
 ## Commands
 
@@ -34,7 +33,7 @@ dependencies with `npm ci`.
    { "ingress": { "allowed_addresses": ["127.0.0.1", "::1"] } }
    ```
 
-   The default allows only the Supervisor address, `172.30.32.2`.
+   The default is an empty list, which refuses every request.
 
 2. Start the app: `uv run python -m hagent_app`. See `app/README.md` for
    the environment variables.
@@ -295,14 +294,12 @@ section of `options.json`.
 ## Look and theme
 
 The UI has its own design system (TASK-73). It does not copy the look of
-the HA frontend, but it follows the light or dark mode of HA.
+the HA frontend.
 
 ### Terms
 
 - **Design token**: a CSS custom property that holds one design value, for
   example a colour or a spacing step.
-- **Parent document**: the HA frontend page that holds the Ingress iframe.
-  It has the same origin as the UI, so the UI can read its styles.
 - **Scheme**: light or dark.
 
 ### Files
@@ -311,7 +308,7 @@ the HA frontend, but it follows the light or dark mode of HA.
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `src/theme/fonts.css`        | The faces of the bundled fonts (see the paragraph on fonts above).                                                        |
 | `src/theme/tokens.css`       | The design tokens (`--hg-*`): literal values for the light scheme (`:root`) and the dark scheme (`[data-scheme="dark"]`). |
-| `src/theme/haTheme.ts`       | Selects the scheme. `main.tsx` calls `startTheme(window)` before the first render.                                        |
+| `src/theme/scheme.ts`        | Selects the scheme. `main.tsx` calls `startTheme(window)` before the first render.                                        |
 | `src/styles.css`             | The component styles. They take colour, type, spacing, radius, elevation and motion only from `--hg-*` tokens.            |
 | `src/theme/motion.css`       | The motion: hover and press feedback and the enter animations (see "Motion"). It loads after `styles.css`.                |
 | `src/theme/motion.ts`        | The screen fade after a change of the path.                                                                               |
@@ -321,46 +318,13 @@ the HA frontend, but it follows the light or dark mode of HA.
 
 ### Scheme
 
-1. Inside HA, `haTheme.ts` reads the background colour of the parent
-   document. It sets `data-scheme` to `dark` when that colour is dark. A
-   MutationObserver follows a change of the HA theme at once.
-2. Outside HA, `prefers-color-scheme` selects the scheme.
-3. `haTheme.ts` copies no HA theme variable. Only the scheme comes from
-   HA.
-4. The **theme setting** (TASK-161) is Light, Dark or System. General >
+1. `prefers-color-scheme` (the system setting of the browser) selects the
+   scheme. `scheme.ts` sets it as `data-scheme` and follows a change.
+2. The **theme setting** (TASK-161) is Light, Dark or System. General >
    Appearance shows it. The browser keeps it in `localStorage` (`hagent.theme`), so
    each browser has its own setting. Light and Dark fix the scheme.
-   System follows steps 1 and 2. A blocked storage keeps the setting for
-   the page only.
-
-The **dark scheme** has the look of the design canvas (TASK-231.7). The
-page is a neutral grey (`#1c1c21`) with a soft blue field, a soft amber
-field and a dot grid of 22 px. The fields are CSS gradients. Each gradient
-has nine stops on a cosine curve, so that it has no visible edge. The
-**grain** (`src/theme/grain.webp`) is a tile of 112 px with white points of
-an alpha of 0 to 4 of 255. It hides the steps between two grey levels. The
-grain, the grid and the fields are one fixed layer (`body::before`) with no
-blend mode, so that a scroll does not paint the page again. The layer takes
-no pointer event.
-
-The section "The look of the design canvas" at the end of `styles.css` has
-the rules of the dark scheme. The surfaces have three kinds:
-
-- **Glass** is a translucent fill with grain, a light edge, a radius of
-  20 px and a backdrop blur. Only the table and the empty card of the
-  agents list have it. The top bar and the pin bar also have a blur.
-- A **card**, a table, a panel and the composer have an almost opaque fill
-  and a thin light edge. They have no blur, because many blur layers make
-  the scroll of a long chat slow.
-- A **menu** and a **popover** are opaque or almost opaque, with a deep
-  shadow.
-
-The shared rules take each fill from a token (`--hg-card-fill`,
-`--hg-menu-fill` and so on). The light scheme gives these tokens its solid
-colours, so it has no glass. To change a surface, change its token, not the
-screen. The `--hg-color-surface*` tokens hold the opaque colour of each
-surface over the page. `contrast.test.ts` checks the text on them, and on
-the translucent fills over the lightest place of the page.
+   System follows step 1. A blocked storage keeps the setting for the page
+   only.
 
 The **logo** is the `Logo` component: a white house with two eyes on
 violet, in the same colours in both schemes. `public/favicon.svg` is the
@@ -370,8 +334,7 @@ The UI bundles two variable fonts from the npm packages
 `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
 (TASK-162). `src/theme/fonts.css` declares their faces, copied from the
 packages with one change (see below). The CSS files of the packages are
-not imported. Vite copies the font files into the build, with relative
-URLs, so that the fonts load through the HA Ingress path. Each font file
+not imported. Vite copies the font files into the build. Each font file
 covers one script (`unicode-range`), and the browser loads only the files
 that a page needs. `--hg-font-family` and `--hg-font-family-code` name the
 bundled font first and then the system fonts.
@@ -670,7 +633,7 @@ data of that agent and has no agent filter.
 
 ## Packaging
 
-Git does not hold the build. The app image builds it (`hagent/Dockerfile`):
+Git does not hold the build. The app image builds it (`deploy/standalone/Dockerfile`):
 
 1. A Node stage runs `npm ci` and `npm run build` in `frontend/`.
 2. The app stage copies `frontend/dist/` to `/opt/hagent/frontend/dist`.

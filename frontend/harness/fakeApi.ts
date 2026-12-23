@@ -92,8 +92,8 @@ function catalogueOf(provider: string | null) {
   };
 }
 
-// The fixture is an HA app install, which has no machines. The harness
-// shows a standalone install, so that the machine agent runs.
+// The fixture is a host without Incus, which has no machines. The harness
+// shows a host with Incus, so that the machine agent runs.
 // `?fault=unavailable` (TASK-210.10) keeps the reason of the fixture, and
 // "Check again" then answers `restart_needed`.
 const RESTART_NEEDED =

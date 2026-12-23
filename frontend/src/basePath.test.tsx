@@ -4,9 +4,9 @@ import { AGENT_ID, fakeApi } from "./test/fakeApi";
 import { renderApp } from "./test/render";
 import { FakeWebSocket } from "./test/setup";
 
-const BASE = "/api/hassio_ingress/abc123";
+const BASE = "/some/base";
 
-describe("the UI under the Ingress base path", () => {
+describe("the UI under a base path", () => {
   it("routes, links and calls the API under the base path", async () => {
     const element = document.createElement("base");
     element.href = `${BASE}/`;

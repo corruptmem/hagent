@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
-import { THEME_KEY } from "../theme/haTheme";
+import { THEME_KEY } from "../theme/scheme";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 const SENT = "9".repeat(32);

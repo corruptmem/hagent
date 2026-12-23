@@ -4,7 +4,7 @@ import {
   setThemePreference,
   THEME_PREFERENCES,
   type ThemePreference,
-} from "../../../theme/haTheme";
+} from "../../../theme/scheme";
 import { SettingCard } from "../parts";
 
 const WORD: Record<ThemePreference, string> = {
@@ -33,8 +33,7 @@ function Window({ scheme }: { scheme: "light" | "dark" }) {
 
 /**
  * The theme of this browser (TASK-161): Light, Dark or System. System
- * follows Home Assistant, else the system setting. The browser keeps the
- * choice; the app does not.
+ * follows the system setting. The browser keeps the choice; the app does not.
  */
 export function Appearance() {
   const [value, setValue] = useState(() => readThemePreference());

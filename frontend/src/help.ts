@@ -804,8 +804,7 @@ export const MACHINE_REPO_TEXT = {
 } as const;
 
 export const NOTES = {
-  refresh:
-    "Load the data of this page again. A browser refresh reloads the whole HA page; the app then opens the last page again.",
+  refresh: "Load the data of this page again.",
   explorerEmptyFolder: "This folder is empty.",
   explorerShown: (shown: string) =>
     `The table shows ${shown} entries. Load more shows the next entries.`,

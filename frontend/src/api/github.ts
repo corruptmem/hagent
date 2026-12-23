@@ -56,28 +56,11 @@ export const githubApi = {
 
 // ------------------------------------------------------- return address
 
-/** The top window when the UI runs in the Ingress frame of HA (same
- * origin), else null. */
-function topWindow(win: Window): Window | null {
-  try {
-    const top = win.top;
-    if (!top || top === win) return null;
-    // A frame of another origin throws here.
-    return top.location.href ? top : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * The address that GitHub sends the browser back to: the page of the top
- * window. Standalone: the UI origin and its base path. HA app install: the
- * Ingress panel of HA (the UI runs in its frame). The app accepts it only
- * on the origin of the request.
+ * The address that GitHub sends the browser back to: the UI origin and its
+ * base path. The app accepts it only on the origin of the request.
  */
 export function returnAddress(win: Window = window): string {
-  const top = topWindow(win);
-  if (top) return top.location.origin + top.location.pathname;
   return `${win.location.origin}${routerBasePath()}/`;
 }
 
@@ -112,26 +95,19 @@ function clean(win: Window): void {
 let pending: GitHubReturn | null = null;
 
 /**
- * Find a return of GitHub: in the address of the UI (standalone), or in the
- * address of the top window (HA Ingress: HA may not pass the query on to
- * the frame). Keep it for the GitHub settings page and clean the address.
- * Return true when a return was found.
+ * Find a return of GitHub in the address of the UI. Keep it for the GitHub
+ * settings page and clean the address. Return true when a return was found.
  */
 export function takeReturn(win: Window = window): boolean {
-  for (const candidate of [win, topWindow(win)]) {
-    if (!candidate) continue;
-    const found = parseReturn(candidate.location.search);
-    if (found) {
-      pending = found;
-      try {
-        clean(candidate);
-      } catch {
-        // The address stays; a second post of the state fails safely.
-      }
-      return true;
-    }
+  const found = parseReturn(win.location.search);
+  if (!found) return false;
+  pending = found;
+  try {
+    clean(win);
+  } catch {
+    // The address stays; a second post of the state fails safely.
   }
-  return false;
+  return true;
 }
 
 /** The app path of the GitHub settings page. */
@@ -139,8 +115,7 @@ export const GITHUB_PAGE = "/settings/general/github";
 
 /**
  * At the start of the UI: when GitHub sent the browser back, open the
- * GitHub settings page, which finishes the step. Return true then; the
- * caller does not restore the last view.
+ * GitHub settings page, which finishes the step. Return true then.
  */
 export function routeReturn(win: Window, basepath: string): boolean {
   if (!takeReturn(win)) return false;
@@ -157,7 +132,7 @@ export function finishReturn(): void {
   pending = null;
 }
 
-/** Post the manifest form to GitHub in the top window. GitHub refuses to
+/** Post the manifest form to GitHub in the top window: GitHub refuses to
  * show its pages in a frame. */
 export function postManifest(connect: GitHubConnect, doc = document): void {
   const form = doc.createElement("form");
@@ -174,14 +149,14 @@ export function postManifest(connect: GitHubConnect, doc = document): void {
   form.remove();
 }
 
-/** The navigation of the top window. Tests replace `go`. */
+/** The navigation to a GitHub page. Tests replace `go`. */
 export const topNav = {
   go(url: string, win: Window = window): void {
-    (topWindow(win) ?? win).location.assign(url);
+    win.location.assign(url);
   },
 };
 
-/** Open a GitHub page in the top window. */
+/** Open a GitHub page in this window. */
 export function openTop(url: string): void {
   topNav.go(url);
 }
