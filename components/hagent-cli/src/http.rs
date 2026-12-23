@@ -243,10 +243,16 @@ pub fn send(conn: Conn, request: &Request) -> Result<Response> {
         .and_then(|()| conn.write_all(request.body.unwrap_or_default()));
     let mut reader = BufReader::new(conn);
     if request.watch == Watch::Answer {
-        match reader.fill_buf() {
-            Ok(start) if !start.is_empty() => signals::keep(),
-            Ok(_) => {}
-            Err(err) => return Err(broken(&err)),
+        // A signal can end the wait before `signals` knows it. So wait again:
+        // `signals` notes the signal and then closes the connection.
+        loop {
+            match reader.fill_buf() {
+                Ok(start) if !start.is_empty() => signals::keep(),
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(broken(&err)),
+            }
+            break;
         }
     }
     match read_head(&mut reader, request.method) {
