@@ -432,6 +432,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: "The models that agents may use. Each entry is a pattern of <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. * alone allows each model. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Only a person can change this setting.",
     example: "openai/* or openrouter/anthropic/claude-*",
   },
+  default_template: {
+    label: "Default template",
+    help: "The git repository that a new machine starts from when you name no other one. An https URL of a public repository. Its setup script and its agent run as root in the new machine. Empty: a machine with no template. A change applies only to new agents.",
+  },
   library_skills_default: {
     label: "Default skills",
     help: "The installed skills that a new agent gets. A change applies only to new agents. An agent that exists keeps its selection, and you change it in the Skills view of the agent. Only a person can install a skill or change this setting.",
@@ -506,6 +510,11 @@ export const SETTINGS_SECTIONS = {
     title: "Network",
     intro:
       "The web proxy of machine agents refuses private addresses and the networks of the sandbox host. Add the other networks of your home here. Only you can change this value.",
+  },
+  newMachines: {
+    title: "Template of new machines",
+    intro:
+      "A new machine agent starts from this template. The agent owns its copy, and hagent never updates it. Only you can change this value.",
   },
   traceLimits: {
     title: "Traces",
@@ -957,9 +966,16 @@ export const NEW_MACHINE_TEXT = {
   briefPlaceholder:
     "Plan the dishwasher and washing machine runs for the cheapest hours of the day. Read the tariff sensor; never start an appliance yourself.",
   base: "Machine base",
-  defaultTitle: "Default machine",
+  defaultTitle: "Default agent",
   defaultText:
-    "Debian with Python and the hagent default agent. It chats, runs shell commands and keeps timers.",
+    "The hagent default agent. It chats, runs shell commands and keeps timers. The agent owns its copy and can change it.",
+  plainTitle: "Machine with no template",
+  plainText:
+    "Debian with Python. No template repository is set in Settings, Machine, Template.",
+  tryAgain: "Try again",
+  pypi: "Allow downloads of Python packages (pypi.org)",
+  pypiNote:
+    "The default agent installs its packages at its first start. You can change the allowed hosts later in the permissions of the agent.",
   templateTitle: "Template repository",
   templateText:
     "A git repository with a setup script and your own agent code. hagent builds the machine from it.",

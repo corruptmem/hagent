@@ -192,6 +192,15 @@
   overflow-wrap: anywhere;
 }
 
+.machine-default-url {
+  overflow-wrap: anywhere;
+  font-size: var(--hg-font-size-s);
+}
+
+.machine-again {
+  align-self: flex-start;
+}
+
 .machine-host-key {
   margin: 0 0 0 2px;
   color: var(--hg-color-text-muted);

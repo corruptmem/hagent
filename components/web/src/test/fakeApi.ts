@@ -70,6 +70,7 @@ export const MACHINE_NEW: MachineNew = {
   },
   skills: [{ name: "tariff-math", description: "Tariffs.", source: null }],
   base: { name: "debian-13", label: "Debian 13" },
+  template: "https://git.example.com/owner/default.git",
 };
 /** GET api/github with no connection (TASK-66.11.1). */
 export const GITHUB_OFF = {

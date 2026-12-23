@@ -243,6 +243,8 @@ const SCREENS = [
     `machine-panel-status-${name}`,
     `agents/${MACHINE}/chat?view=status&fault=${name}`,
   ]),
+  ["machine-setup-failed", `agents/${MACHINE}/chat?fault=setup`],
+  ["settings-machine-template", "settings/machine/template"],
   ["machine-inbox-not-read", `agents/${MACHINE}/chat?fault=inbox`],
   [
     "machine-panel-status-inbox",
