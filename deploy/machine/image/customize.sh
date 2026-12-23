@@ -28,6 +28,8 @@ cd /
 install -d -m 0755 -o root -g root "$root/hagent" "$root/hagent/ipc" \
     "$root/hagent/bin" "$root/hagent/run"
 ln -sf /hagent/run/AGENTS.md "$root/root/AGENTS.md"
+# hagent-cli by name. The app puts the program there (TASK-257).
+ln -sf /hagent/bin/hagent-cli "$root/usr/local/bin/hagent-cli"
 
 # The default agent: its source, the library hagent_machine, its venv and
 # its starter instructions.

@@ -7,6 +7,8 @@ uv = "0.13.0"
 # It comes before node, so that it takes precedence over the npm of node.
 "npm:npm" = "11.17.0"
 node = "24"
+# For components/hagent-cli. rust-toolchain.toml there names the same version.
+rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt", targets = "x86_64-unknown-linux-musl" }
 "npm:backlog.md" = "1.49.3"
 "pipx:pre-commit" = "4.7.0"
 
@@ -80,6 +82,27 @@ description = "Test the agent programs against the app"
 wait_for = ["test"]
 run = "{{config_root}}/scripts/heavy uv run pytest -n ${HAGENT_TEST_WORKERS:-4} --dist worksteal agent-program-tests"
 
+# hagent-cli, the program of the machines (components/hagent-cli). The last
+# step runs the program against the real channel code of the app.
+[tasks.check-cli]
+description = "hagent-cli: rustfmt, clippy, cargo test and the channel tests"
+dir = "components/hagent-cli"
+run = [
+  "cargo fmt --check",
+  "cargo clippy --locked --all-targets -- -D warnings",
+  "cargo test --locked",
+  "cargo build --locked",
+  "HAGENT_CLI=$PWD/target/x86_64-unknown-linux-musl/debug/hagent-cli {{config_root}}/scripts/heavy uv run --project {{config_root}} --directory {{config_root}} pytest components/hagentd/tests/test_hagent_cli.py",
+]
+
+[tasks.cli-build]
+description = "Build hagent-cli into components/hagent-cli/dist"
+dir = "components/hagent-cli"
+run = [
+  "cargo build --locked --release",
+  "install -D -m 755 target/x86_64-unknown-linux-musl/release/hagent-cli dist/hagent-cli",
+]
+
 [tasks.machine-image]
 description = "Build the default machine image (needs Docker or Podman)"
 run = "deploy/machine/image/build.sh"
@@ -126,6 +149,7 @@ depends = [
   "typecheck-integration",
   "test-integration",
   "check-machine-agent",
+  "check-cli",
   "test-agent-programs",
   "frontend",
 ]

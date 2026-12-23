@@ -20,10 +20,20 @@ RUN npm ci --no-audit --no-fund
 COPY source/components/web/ ./
 RUN npm run build
 
-# --- Stage 2: uv ---------------------------------------------------------
+# --- Stage 2: hagent-cli, the program of the machines ---------------------
+# rust:1.100.1-slim-trixie. rust-toolchain.toml names the same version. The
+# result is a static musl program, so the base of this stage does not matter
+# to a machine.
+FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS cli
+WORKDIR /src/components/hagent-cli
+COPY source/components/hagent-cli/ ./
+RUN rustup target add x86_64-unknown-linux-musl \
+    && cargo build --locked --release
+
+# --- Stage 3: uv ---------------------------------------------------------
 FROM ghcr.io/astral-sh/uv:0.13.0 AS uv
 
-# --- Stage 3: the app ----------------------------------------------------
+# --- Stage 4: the app ----------------------------------------------------
 FROM ${BUILD_FROM}
 
 ARG PYTHON_VERSION=3.14.8
@@ -65,6 +75,9 @@ COPY source/components/hagentd/src components/hagentd/src
 RUN uv sync --frozen --no-dev --package hagent-app --python "${PYTHON_VERSION}"
 
 COPY --from=ui /src/components/web/dist components/web/dist
+COPY --from=cli \
+    /src/components/hagent-cli/target/x86_64-unknown-linux-musl/release/hagent-cli \
+    components/hagent-cli/dist/hagent-cli
 COPY rootfs /
 
 # s6 runs the service as root. The app stores all data in /data.

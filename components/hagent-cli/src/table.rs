@@ -1,0 +1,1663 @@
+//! The one table of the program: each command with its route, arguments,
+//! error codes and example. The parser, the help, `docs/hagent-cli.md` and
+//! the coverage test read it. Change a name only here: the tests check each
+//! command that a text of this file names.
+
+/// Where the value of an argument goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum To {
+    /// The variable `<name>` of the path.
+    Path,
+    /// A query key.
+    Query(&'static str),
+    /// A field of the JSON body.
+    Body(&'static str),
+    /// A part of the JSON body that `request.rs` makes.
+    Part,
+    /// The code of the command uses it.
+    Local,
+}
+
+/// The form of a value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ty {
+    /// A text; `-` reads stdin.
+    Text,
+    /// A short text on the command line.
+    Word,
+    Int,
+    Num,
+    /// `true` or `false`.
+    Bool,
+    /// A flag with no value.
+    Switch,
+    /// A JSON value, else the text itself; `-` reads stdin.
+    Value,
+    /// Raw input of the command; `-` reads stdin.
+    Raw,
+    /// A time in the past: ISO 8601, or an age such as `2h`.
+    Past,
+    /// A time to come: ISO 8601, or a delay such as `2h`.
+    Future,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Arg {
+    pub name: &'static str,
+    pub to: To,
+    pub ty: Ty,
+    pub help: &'static str,
+    /// The word for the value in the help.
+    pub value: &'static str,
+    pub positional: bool,
+    pub required: bool,
+    pub multi: bool,
+}
+
+const fn arg(name: &'static str, value: &'static str, to: To, ty: Ty, help: &'static str) -> Arg {
+    Arg {
+        name,
+        to,
+        ty,
+        help,
+        value,
+        positional: false,
+        required: false,
+        multi: false,
+    }
+}
+
+/// A positional argument. It is required.
+const fn pos(name: &'static str, value: &'static str, to: To, ty: Ty, help: &'static str) -> Arg {
+    let mut a = arg(name, value, to, ty, help);
+    a.positional = true;
+    a.required = true;
+    a
+}
+
+impl Arg {
+    const fn req(mut self) -> Self {
+        self.required = true;
+        self
+    }
+    const fn opt(mut self) -> Self {
+        self.required = false;
+        self
+    }
+    const fn many(mut self) -> Self {
+        self.multi = true;
+        self
+    }
+}
+
+/// How the text output shows the answer. `--json` ignores it.
+#[derive(Clone, Copy, Debug)]
+pub enum Show {
+    /// Each field, one on a line.
+    Tree,
+    /// As `Tree`, without this field.
+    Without(&'static str),
+    /// One row for each item of the list `key` (an empty key: the answer is
+    /// the list). A column is a path of fields.
+    Rows(&'static str, &'static [&'static str]),
+    History,
+    Services,
+    Statistics,
+    /// The text of a model answer.
+    Answer,
+}
+
+/// The code that runs a command.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Run {
+    /// One request from the arguments, one answer.
+    Call,
+    Inbox,
+    Ack,
+    Download,
+    Upload,
+    Draft,
+    Model,
+    Statistics,
+    Commands,
+    /// Server-sent events. The names are the events that `--limit` counts.
+    Events(&'static str),
+    Api,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Command {
+    pub noun: &'static str,
+    /// Empty for `api`.
+    pub verb: &'static str,
+    pub about: &'static str,
+    /// The routes in the spelling of `channel_index.TEXTS`. The first one is
+    /// the route of the request; the program can add a variable of a later
+    /// one.
+    pub routes: &'static [&'static str],
+    /// The path when the route has a `<tail>`.
+    pub path: Option<&'static str>,
+    pub args: &'static [Arg],
+    /// Body fields with a fixed JSON value.
+    pub fixed: &'static [(&'static str, &'static str)],
+    pub errors: &'static [&'static str],
+    pub example: &'static str,
+    pub notes: &'static str,
+    /// What shows the effect of a call whose answer got lost.
+    pub check: &'static str,
+    pub show: Show,
+    pub run: Run,
+    /// The longest wait for the next bytes, in seconds.
+    pub wait: u64,
+}
+
+const DEFAULT: Command = Command {
+    noun: "",
+    verb: "",
+    about: "",
+    routes: &[],
+    path: None,
+    args: &[],
+    fixed: &[],
+    errors: &[],
+    example: "",
+    notes: "",
+    check: "",
+    show: Show::Tree,
+    run: Run::Call,
+    wait: 30,
+};
+
+impl Command {
+    /// `noun verb`.
+    pub fn name(&self) -> String {
+        format!("{} {}", self.noun, self.verb).trim_end().to_owned()
+    }
+
+    pub fn takes_body(&self) -> bool {
+        self.run == Run::Api
+            || !self.fixed.is_empty()
+            || self
+                .args
+                .iter()
+                .any(|a| matches!(a.to, To::Body(_) | To::Part))
+    }
+}
+
+/// The nouns, in the order of the help.
+pub const NOUNS: &[(&str, &str)] = &[
+    ("self", "Your facts: budget, models, limits, scope"),
+    ("inbox", "The work that waits for you"),
+    ("message", "The chat with the operator"),
+    ("pin", "The pinned messages"),
+    ("file", "The files of the chat"),
+    ("request", "Requests for more Home Assistant access"),
+    ("ha", "Home Assistant (HA)"),
+    ("output", "The HA entities and devices that you define"),
+    ("model", "The language models"),
+    ("agent", "The other agents that you may call (A2A)"),
+    ("port", "The ports that hagent forwards to your programs"),
+    ("repo", "The git repositories that hagent mirrors"),
+    ("version", "The saved versions of this machine"),
+    ("backup", "The paths that the backup skips"),
+    ("radio", "The Bluetooth devices that the HA scanners hear"),
+    ("api", "One request to any route of the channel"),
+];
+
+// Arguments that more than one command has.
+const LIMIT: Arg = arg("limit", "N", To::Query("limit"), Ty::Int, "The most items.");
+const ENTITY: Arg = arg(
+    "entity",
+    "ENTITY_ID",
+    To::Local,
+    Ty::Word,
+    "An entity. Repeat the flag for more.",
+)
+.many();
+const TITLE: Arg = arg(
+    "title",
+    "TEXT",
+    To::Body("title"),
+    Ty::Word,
+    "One line, at most 120 characters. A pin, a question and a notice need it.",
+);
+const NOTIFY: Arg = arg(
+    "notify",
+    "LEVEL",
+    To::Body("notify"),
+    Ty::Word,
+    "Send a notice to the phone: normal or critical.",
+);
+const PIN: Arg = arg("pin", "", To::Body("pin"), Ty::Switch, "Pin the message.");
+const REPLY_TO: Arg = arg(
+    "reply-to",
+    "ID",
+    To::Body("in_reply_to"),
+    Ty::Word,
+    "The message or the inbox item that this message answers.",
+);
+const STARTED_BY: Arg = arg(
+    "started-by",
+    "ID",
+    To::Body("started_by"),
+    Ty::Word,
+    "The inbox item that caused this message, or agent.",
+);
+const EXPIRES_AT: Arg = arg(
+    "expires-at",
+    "TIME",
+    To::Body("expires_at"),
+    Ty::Future,
+    "The end of an open question: 1 minute to 30 days from now.",
+);
+const ATTACH: Arg = arg(
+    "attach",
+    "FILE_ID",
+    To::Body("attachments"),
+    Ty::Word,
+    "A file that you uploaded. Repeat the flag for more.",
+)
+.many();
+const CHOICE: Arg = arg(
+    "choice",
+    "LABEL",
+    To::Body("choices"),
+    Ty::Word,
+    "A choice, 2 to 6 in all: LABEL, or ID=LABEL with an ID of a-z, 0-9, _ and -.",
+)
+.many();
+const SAVE_TO: Arg = arg(
+    "output",
+    "PATH",
+    To::Local,
+    Ty::Word,
+    "Write the content to this file. The default is stdout.",
+);
+const FOR: Arg = arg(
+    "for",
+    "SECONDS",
+    To::Local,
+    Ty::Num,
+    "End after this time, with exit 0.",
+);
+const COUNT: Arg = arg("limit", "N", To::Local, Ty::Int, "End after N items.");
+const MESSAGE_ID: Arg = pos("id", "ID", To::Path, Ty::Word, "The message: post-...");
+const ITEM_ID: Arg = pos("id", "ID", To::Path, Ty::Word, "The item: inbox-...");
+const AGENT: Arg = pos(
+    "agent",
+    "AGENT",
+    To::Path,
+    Ty::Word,
+    "The agent ID, from agent list.",
+);
+const SINCE: Arg = arg("since", "TIME", To::Query("since"), Ty::Past, "The start.");
+const IDENTITY: Arg = arg(
+    "identity",
+    "ID",
+    To::Query("identity"),
+    Ty::Word,
+    "The ID of a resolved identity.",
+);
+const ADDRESS: Arg = arg(
+    "address",
+    "ADDRESS",
+    To::Query("address"),
+    Ty::Word,
+    "A device address. Repeat the flag for more.",
+)
+.many();
+const SCANNER: Arg = arg(
+    "scanner",
+    "SOURCE",
+    To::Query("scanner"),
+    Ty::Word,
+    "The source of a scanner.",
+);
+const AREA: Arg = arg(
+    "area",
+    "AREA_ID",
+    To::Query("area"),
+    Ty::Word,
+    "The HA area of the scanner.",
+);
+const SPEC_NAME: Arg = arg(
+    "name",
+    "TEXT",
+    To::Body("name"),
+    Ty::Word,
+    "The name in HA.",
+)
+.req();
+
+const MESSAGE_ERRORS: &[&str] = &["bad_request", "not_found", "too_large", "rate_limited"];
+const HA_ERRORS: &[&str] = &["scope_denied", "rate_limited", "ha_unavailable"];
+const HA_READ_ERRORS: &[&str] = &[
+    "bad_request",
+    "scope_denied",
+    "too_large",
+    "rate_limited",
+    "ha_unavailable",
+];
+const OUTPUT_ERRORS: &[&str] = &["bad_request", "not_found", "outputs_too_large"];
+const RADIO_ERRORS: &[&str] = &["bad_request", "scope_denied", "radio_unavailable"];
+const PEER_ERRORS: &[&str] = &[
+    "bad_request",
+    "not_supported",
+    "peer_not_allowed",
+    "peer_not_accepted",
+    "peer_not_found",
+    "peer_off",
+    "peer_rate_limit",
+    "machine_busy",
+];
+
+const STREAM_NOTES: &str = "Each line is one event. SIGINT, SIGTERM, --for and --limit end the \
+stream with exit 0. The program does not connect again after a cut connection: exit 3.";
+
+pub const COMMANDS: &[Command] = &[
+    // ------------------------------------------------------------- self
+    Command {
+        noun: "self",
+        verb: "get",
+        about: "Your name, budget, models, limits, peers and brief.",
+        routes: &["GET /self"],
+        errors: &["not_found"],
+        example: "hagent-cli self get",
+        notes: "The text output leaves out the list of the routes. --json has it.",
+        show: Show::Without("routes"),
+        ..DEFAULT
+    },
+    Command {
+        noun: "self",
+        verb: "get-scope",
+        about: "The HA entities and services that you may use now.",
+        routes: &["GET /self/scope"],
+        errors: &["not_found"],
+        example: "hagent-cli self get-scope",
+        ..DEFAULT
+    },
+    // ------------------------------------------------------------ inbox
+    Command {
+        noun: "inbox",
+        verb: "read",
+        about: "Take the oldest items and lease them.",
+        routes: &["GET /inbox"],
+        args: &[
+            arg(
+                "wait",
+                "SECONDS",
+                To::Query("wait"),
+                Ty::Int,
+                "Wait for an item, 0 to 60. The default is 0.",
+            ),
+            arg("limit", "N", To::Query("limit"), Ty::Int, "The most items, 1 to 100. The default is 20."),
+            arg(
+                "lease",
+                "SECONDS",
+                To::Query("lease"),
+                Ty::Int,
+                "The time that the items are yours, 30 to 3600. The default is 600.",
+            ),
+        ],
+        errors: &["bad_request", "rate_limited"],
+        example: "hagent-cli inbox read --wait 60 --limit 1",
+        notes: "This is no look at a list: a read takes the items from each other reader. Only \
+one program of a machine reads the inbox, normally the loop of the agent. An item with no ack \
+comes back after its lease; after 5 reads with no ack it fails.",
+        check: "An item that the channel gave to a lost answer comes back after its lease.",
+        run: Run::Inbox,
+        ..DEFAULT
+    },
+    Command {
+        noun: "inbox",
+        verb: "get",
+        about: "Show one item that you read before.",
+        routes: &["GET /inbox/<id>"],
+        args: &[ITEM_ID],
+        errors: &["not_found"],
+        example: "hagent-cli inbox get inbox-1234",
+        ..DEFAULT
+    },
+    Command {
+        noun: "inbox",
+        verb: "ack",
+        about: "End items: they do not come back.",
+        routes: &["POST /inbox/ack"],
+        args: &[pos("ids", "ID", To::Body("ids"), Ty::Word, "1 to 100 items: inbox-...").many()],
+        errors: &["bad_request", "not_found", "conflict"],
+        example: "hagent-cli inbox ack inbox-1234 inbox-1235",
+        notes: "The channel can ack a part of the items. The answer then lists the others in \
+refused or not_found, and the exit status is the one of the first of them.",
+        check: "A second ack of the same item is safe.",
+        run: Run::Ack,
+        ..DEFAULT
+    },
+    Command {
+        noun: "inbox",
+        verb: "renew",
+        about: "Hold an item longer: its lease starts again.",
+        routes: &["POST /inbox/<id>/lease"],
+        args: &[
+            ITEM_ID,
+            arg("seconds", "SECONDS", To::Body("seconds"), Ty::Int, "The new lease, 30 to 3600.").req(),
+        ],
+        errors: &["bad_request", "not_found", "conflict"],
+        example: "hagent-cli inbox renew inbox-1234 --seconds 600",
+        check: "A second renew is safe.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "inbox",
+        verb: "result",
+        about: "Give the result of an invocation item. This ends the item.",
+        routes: &["POST /inbox/<id>/result"],
+        args: &[
+            ITEM_ID,
+            pos(
+                "result",
+                "VALUE",
+                To::Body("result"),
+                Ty::Value,
+                "The result: a JSON value, else the text itself.",
+            ),
+        ],
+        errors: &["bad_request", "not_found", "conflict", "expired"],
+        example: "hagent-cli inbox result inbox-1234 '{\"ok\": true}'",
+        notes: "The item can hold a result_schema. The result must match it.",
+        check: "hagent-cli inbox get ID shows the state of the item.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "inbox",
+        verb: "get-file",
+        about: "Read a file that the operator attached to an item.",
+        routes: &["GET /inbox/<item>/files/<id>"],
+        args: &[
+            pos("item", "ITEM_ID", To::Path, Ty::Word, "The item: inbox-..."),
+            pos("id", "FILE_ID", To::Path, Ty::Word, "The file: file-..."),
+            SAVE_TO,
+        ],
+        errors: &["not_found"],
+        example: "hagent-cli inbox get-file inbox-1234 file-0123456789abcdef0123456789abcdef --output /tmp/plan.pdf",
+        run: Run::Download,
+        ..DEFAULT
+    },
+    // ---------------------------------------------------------- message
+    Command {
+        noun: "message",
+        verb: "list",
+        about: "The chat, oldest message first.",
+        routes: &["GET /messages"],
+        args: &[
+            arg("after", "ID", To::Query("after"), Ty::Word, "Start after this message or inbox item."),
+            arg("limit", "N", To::Query("limit"), Ty::Int, "The most messages, 1 to 200. The default is 50."),
+        ],
+        errors: &["bad_request", "not_found"],
+        example: "hagent-cli message list --limit 20",
+        notes: "The field next is the --after of the next page.",
+        show: Show::Rows("messages", &["id", "created_at", "role", "kind", "state", "text"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "get",
+        about: "One message in full.",
+        routes: &["GET /messages/<id>"],
+        args: &[MESSAGE_ID],
+        errors: &["not_found"],
+        example: "hagent-cli message get post-0123456789abcdef0123456789abcdef",
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "post",
+        about: "Send a message to the operator.",
+        routes: &["POST /messages"],
+        args: &[
+            pos("text", "TEXT", To::Body("text"), Ty::Text, "The message, at most 64000 characters."),
+            TITLE,
+            PIN,
+            NOTIFY,
+            REPLY_TO,
+            STARTED_BY,
+            ATTACH,
+        ],
+        errors: MESSAGE_ERRORS,
+        example: "hagent-cli message post 'The tank is full.' --title Tank --notify normal",
+        notes: "The field notice of the answer says what happened to the notice.",
+        check: "hagent-cli message list shows if the message is there.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "step",
+        about: "Tell the operator in one line what you did.",
+        routes: &["POST /messages"],
+        args: &[
+            pos("text", "TEXT", To::Body("text"), Ty::Text, "One line, at most 200 characters."),
+            STARTED_BY,
+        ],
+        fixed: &[("kind", "\"step\"")],
+        errors: &["bad_request", "not_found", "rate_limited"],
+        example: "hagent-cli message step 'Read the sensors of the tank'",
+        check: "hagent-cli message list shows if the step is there.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "ask",
+        about: "Ask the operator a question with 2 to 6 choices.",
+        routes: &["POST /messages"],
+        args: &[
+            pos("text", "TEXT", To::Body("text"), Ty::Text, "The question."),
+            CHOICE.req(),
+            TITLE.req(),
+            EXPIRES_AT,
+            NOTIFY,
+            REPLY_TO,
+            STARTED_BY,
+            ATTACH,
+        ],
+        errors: MESSAGE_ERRORS,
+        example: "hagent-cli message ask 'Fill the tank now?' --title Tank --choice yes=Yes --choice Later",
+        notes: "The answer comes later as an inbox item of the kind answer. Do not wait for it.",
+        check: "hagent-cli message list shows if the question is there.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "draft",
+        about: "Start a message that grows. The answer has its ID.",
+        routes: &["POST /messages"],
+        args: &[
+            pos("text", "TEXT", To::Body("text"), Ty::Text, "The first text.").opt(),
+            REPLY_TO,
+            STARTED_BY,
+        ],
+        fixed: &[("draft", "true")],
+        errors: MESSAGE_ERRORS,
+        example: "hagent-cli message draft 'I look at the logs. '",
+        notes: "The app closes a draft with no change for 10 minutes.",
+        check: "hagent-cli message list shows if the draft is there.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "extend",
+        about: "Add text to the end of a draft.",
+        routes: &["PATCH /messages/<id>"],
+        args: &[
+            MESSAGE_ID,
+            pos("text", "TEXT", To::Body("append"), Ty::Text, "The text to add."),
+        ],
+        errors: &["bad_request", "not_found", "conflict", "too_large"],
+        example: "hagent-cli message extend post-0123456789abcdef0123456789abcdef 'The pump is off.'",
+        check: "hagent-cli message get ID shows the text of the draft.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "finish",
+        about: "Make a draft final.",
+        routes: &["PATCH /messages/<id>"],
+        args: &[
+            MESSAGE_ID,
+            pos("text", "TEXT", To::Body("text"), Ty::Text, "The whole text. The default is the text of the draft.").opt(),
+            TITLE,
+            PIN,
+            NOTIFY,
+            CHOICE,
+            EXPIRES_AT,
+            ATTACH,
+        ],
+        fixed: &[("final", "true")],
+        errors: &["bad_request", "not_found", "conflict", "too_large", "rate_limited"],
+        example: "hagent-cli message finish post-0123456789abcdef0123456789abcdef",
+        check: "hagent-cli message get ID shows the state of the message.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "stream",
+        about: "Copy stdin into one draft as it comes, then make it final.",
+        routes: &["POST /messages", "PATCH /messages/<id>"],
+        args: &[TITLE, PIN, NOTIFY, REPLY_TO, STARTED_BY],
+        errors: MESSAGE_ERRORS,
+        example: "make 2>&1 | hagent-cli message stream",
+        notes: "The program sends the new text once a second. SIGINT and SIGTERM make the draft \
+final with the text so far, with no pin and no notice, and give exit 0.",
+        check: "hagent-cli message list shows the draft.",
+        run: Run::Draft,
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "pin",
+        about: "Pin a message.",
+        routes: &["POST /messages/<id>/pin"],
+        args: &[MESSAGE_ID, TITLE.req()],
+        errors: &["bad_request", "not_found", "conflict", "rate_limited"],
+        example: "hagent-cli message pin post-0123456789abcdef0123456789abcdef --title Tank",
+        check: "hagent-cli pin list shows the pins.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "withdraw",
+        about: "Withdraw an open question.",
+        routes: &["DELETE /messages/<id>/question"],
+        args: &[MESSAGE_ID],
+        errors: &["not_found", "conflict"],
+        example: "hagent-cli message withdraw post-0123456789abcdef0123456789abcdef",
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "get-options",
+        about: "The controls that you declared for the message box.",
+        routes: &["GET /messages/options"],
+        example: "hagent-cli message get-options",
+        ..DEFAULT
+    },
+    Command {
+        noun: "message",
+        verb: "set-options",
+        about: "Declare the controls of the message box.",
+        routes: &["PUT /messages/options"],
+        args: &[pos(
+            "options",
+            "JSON",
+            To::Body("options"),
+            Ty::Value,
+            "The list of the options. An empty list removes them.",
+        )],
+        errors: &["bad_request", "rate_limited"],
+        example: "hagent-cli message set-options '[{\"key\": \"plan_only\", \"type\": \"toggle\", \"label\": \"Plan only\", \"default\": false}]'",
+        notes: "An option of the type choice has choices: [{value, label, hint}].",
+        ..DEFAULT
+    },
+    // -------------------------------------------------------------- pin
+    Command {
+        noun: "pin",
+        verb: "list",
+        about: "The pinned messages, with the replies.",
+        routes: &["GET /pins"],
+        example: "hagent-cli pin list",
+        ..DEFAULT
+    },
+    Command {
+        noun: "pin",
+        verb: "remove",
+        about: "Unpin a message. An open question is then withdrawn.",
+        routes: &["DELETE /pins/<id>"],
+        args: &[pos("id", "ID", To::Path, Ty::Word, "The pin, from pin list.")],
+        errors: &["not_found", "conflict"],
+        example: "hagent-cli pin remove 0123456789abcdef0123456789abcdef",
+        ..DEFAULT
+    },
+    // ------------------------------------------------------------- file
+    Command {
+        noun: "file",
+        verb: "upload",
+        about: "Upload a file for a message. The answer has its ID.",
+        routes: &["POST /files"],
+        args: &[
+            pos("path", "PATH", To::Local, Ty::Word, "The file, or - for stdin."),
+            arg("name", "NAME", To::Query("name"), Ty::Word, "The name in the chat. The default is the name of the file. stdin needs it."),
+            arg("type", "TYPE", To::Local, Ty::Word, "The content type. The chat shows a preview of image/png, image/jpeg, image/gif and image/webp."),
+        ],
+        errors: &["bad_request", "too_large", "rate_limited"],
+        example: "hagent-cli file upload /srv/jobs/plot.png --type image/png",
+        notes: "Then name the ID in --attach of message post. A file on no message goes after 24 hours.",
+        check: "A second upload makes a second file. That is safe.",
+        run: Run::Upload,
+        wait: 120,
+        ..DEFAULT
+    },
+    Command {
+        noun: "file",
+        verb: "get",
+        about: "Read a file of your chat.",
+        routes: &["GET /files/<id>"],
+        args: &[pos("id", "ID", To::Path, Ty::Word, "The file: file-..."), SAVE_TO],
+        errors: &["not_found"],
+        example: "hagent-cli file get file-0123456789abcdef0123456789abcdef --output /tmp/plot.png",
+        run: Run::Download,
+        ..DEFAULT
+    },
+    // ---------------------------------------------------------- request
+    Command {
+        noun: "request",
+        verb: "list",
+        about: "Your requests, newest first.",
+        routes: &["GET /requests"],
+        args: &[arg("state", "STATE", To::Query("state"), Ty::Word, "open (the default) or all.")],
+        errors: &["bad_request"],
+        example: "hagent-cli request list --state all",
+        show: Show::Rows("requests", &["id", "created_at", "kind", "state", "reason"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "request",
+        verb: "get",
+        about: "One request with its decision.",
+        routes: &["GET /requests/<id>"],
+        args: &[pos("id", "ID", To::Path, Ty::Word, "The request: req-...")],
+        errors: &["not_found"],
+        example: "hagent-cli request get req-0123456789abcdef0123456789abcdef",
+        ..DEFAULT
+    },
+    Command {
+        noun: "request",
+        verb: "create",
+        about: "Ask the operator for more HA access.",
+        routes: &["POST /requests"],
+        args: &[
+            arg("reason", "TEXT", To::Body("reason"), Ty::Text, "Why you need it.").req(),
+            arg("read", "TARGET", To::Part, Ty::Word, "An entity (light.hall) or a domain (light) to read. Repeat the flag for more.").many(),
+            arg("control", "TARGET", To::Part, Ty::Word, "An entity or a domain to control. Repeat the flag for more.").many(),
+            arg("service", "SERVICE", To::Part, Ty::Word, "A service to call, for example light.turn_on. Repeat the flag for more.").many(),
+            arg("any-service", "", To::Part, Ty::Switch, "Ask for each service that is not indirect."),
+        ],
+        fixed: &[("kind", "\"ha_scope\"")],
+        errors: &["bad_request", "conflict", "request_not_allowed", "rate_limited"],
+        example: "hagent-cli request create --reason 'To plan the watering' --read weather.home --control switch.pump --service switch.turn_on",
+        notes: "A control target needs a service: name it, or use --any-service. The decision \
+comes later as an inbox item of the kind request_decision. Do not wait for it.",
+        check: "hagent-cli request list shows if the request is there. The same request again gives the open one.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "request",
+        verb: "withdraw",
+        about: "Withdraw an open request.",
+        routes: &["DELETE /requests/<id>"],
+        args: &[pos("id", "ID", To::Path, Ty::Word, "The request: req-...")],
+        errors: &["not_found", "conflict"],
+        example: "hagent-cli request withdraw req-0123456789abcdef0123456789abcdef",
+        ..DEFAULT
+    },
+    // --------------------------------------------------------------- ha
+    Command {
+        noun: "ha",
+        verb: "get-config",
+        about: "The HA version, units and time zone.",
+        routes: &["GET /ha/api/config"],
+        errors: HA_ERRORS,
+        example: "hagent-cli ha get-config",
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "list-states",
+        about: "The states of the entities in your scope.",
+        routes: &["GET /ha/api/states"],
+        errors: HA_ERRORS,
+        example: "hagent-cli ha list-states",
+        show: Show::Rows("", &["entity_id", "state", "attributes.unit_of_measurement", "last_changed", "attributes.friendly_name"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "get-state",
+        about: "One state with its attributes.",
+        routes: &["GET /ha/api/states/<entity_id>"],
+        args: &[pos("entity_id", "ENTITY_ID", To::Path, Ty::Word, "For example light.hall.")],
+        errors: &["not_found", "scope_denied", "rate_limited", "ha_unavailable"],
+        example: "hagent-cli ha get-state light.hall",
+        notes: "not_found also means that the entity is not in your scope.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "list-services",
+        about: "The services that you may call.",
+        routes: &["GET /ha/api/services"],
+        errors: HA_ERRORS,
+        example: "hagent-cli ha list-services",
+        notes: "--json has the fields of each service.",
+        show: Show::Services,
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "call-service",
+        about: "Call a service, for example to turn on a light.",
+        routes: &["POST /ha/api/services/<domain>/<service>"],
+        args: &[
+            pos("name", "DOMAIN.SERVICE", To::Local, Ty::Word, "For example light.turn_on."),
+            ENTITY,
+            arg("device", "ID", To::Body("device_id"), Ty::Word, "A target device. Repeat the flag for more.").many(),
+            arg("area", "ID", To::Body("area_id"), Ty::Word, "A target area. Repeat the flag for more.").many(),
+            arg("floor", "ID", To::Body("floor_id"), Ty::Word, "A target floor. Repeat the flag for more.").many(),
+            arg("label", "ID", To::Body("label_id"), Ty::Word, "A target label. Repeat the flag for more.").many(),
+            arg("response", "", To::Query("return_response"), Ty::Switch, "Ask for the response data of the service."),
+        ],
+        errors: &["bad_request", "not_found", "scope_denied", "rate_limited", "too_large", "ha_unavailable"],
+        example: "hagent-cli ha call-service light.turn_on --entity light.hall --body '{\"brightness_pct\": 40}'",
+        notes: "--body holds the service data. HA answers [] with no --response: read the state \
+to see the effect.",
+        check: "hagent-cli ha get-state ENTITY_ID shows the state now.",
+        wait: 90,
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "get-history",
+        about: "The earlier states of entities.",
+        routes: &["GET /ha/api/history/period", "GET /ha/api/history/period/<time>"],
+        args: &[
+            ENTITY,
+            arg("since", "TIME", To::Local, Ty::Past, "The start. The default is one day ago."),
+            arg("until", "TIME", To::Query("end_time"), Ty::Past, "The end."),
+            arg("minimal", "", To::Query("minimal_response"), Ty::Switch, "Only the state and the time of the rows between."),
+            arg("no-attributes", "", To::Query("no_attributes"), Ty::Switch, "Leave out the attributes."),
+            arg("all-changes", "", To::Local, Ty::Switch, "Also the changes of attributes only."),
+        ],
+        errors: HA_READ_ERRORS,
+        example: "hagent-cli ha get-history --entity sensor.tank --since 6h",
+        notes: "With no --entity you get each entity of your scope: that can be too_large.",
+        show: Show::History,
+        wait: 90,
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "get-logbook",
+        about: "The logbook: what happened, and why.",
+        routes: &["GET /ha/api/logbook", "GET /ha/api/logbook/<time>"],
+        args: &[
+            ENTITY,
+            arg("since", "TIME", To::Local, Ty::Past, "The start. The default is one day ago."),
+            arg("until", "TIME", To::Query("end_time"), Ty::Past, "The end."),
+        ],
+        errors: HA_READ_ERRORS,
+        example: "hagent-cli ha get-logbook --entity light.hall --since 2h",
+        show: Show::Rows("", &["when", "entity_id", "name", "state", "message"]),
+        wait: 90,
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "get-statistics",
+        about: "The long-term statistics: mean, minimum, maximum, sum.",
+        routes: &["GET /ha/api/websocket"],
+        args: &[
+            arg("entity", "ENTITY_ID", To::Local, Ty::Word, "1 to 50 entities. Repeat the flag for more.").many().req(),
+            arg("since", "TIME", To::Local, Ty::Past, "The start.").req(),
+            arg("until", "TIME", To::Local, Ty::Past, "The end. The default is now."),
+            arg("period", "PERIOD", To::Local, Ty::Word, "5minute, hour (the default), day, week or month."),
+        ],
+        errors: &["invalid_format", "unauthorized", "home_assistant_error", "rate_limited"],
+        example: "hagent-cli ha get-statistics --entity sensor.tank --since 30d --period day",
+        notes: "HA keeps the statistics longer than the history. The command goes over the HA \
+WebSocket. --json gives the field result of the answer.",
+        show: Show::Statistics,
+        run: Run::Statistics,
+        wait: 75,
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "send-commands",
+        about: "Send HA WebSocket commands, for example a subscription.",
+        routes: &["GET /ha/api/websocket"],
+        args: &[
+            pos("commands", "JSON", To::Local, Ty::Raw, "One or more JSON objects, or a list of them. The program adds each id that is not there."),
+            FOR,
+            COUNT,
+        ],
+        errors: &["invalid_format", "not_found", "unknown_command", "unauthorized", "home_assistant_error", "rate_limited"],
+        example: "hagent-cli ha send-commands '{\"type\": \"subscribe_events\", \"event_type\": \"state_changed\"}' --for 60",
+        notes: "The program does the handshake. Each line is one JSON message of the channel, also \
+with no --json. With no subscribe command it ends after the last result. Else it ends at --for, \
+--limit, SIGINT or SIGTERM. A result with success false gives the exit status of its code. The \
+commands: ping, get_states, get_config, get_services, call_service, subscribe_events, \
+subscribe_entities, unsubscribe_events, config/entity_registry/list, config/device_registry/list, \
+config/area_registry/list and recorder/statistics_during_period.",
+        check: "hagent-cli ha get-state ENTITY_ID shows the state now.",
+        run: Run::Commands,
+        wait: 75,
+        ..DEFAULT
+    },
+    // ----------------------------------------------------------- output
+    Command {
+        noun: "output",
+        verb: "list",
+        about: "Your outputs with their values, and your devices.",
+        routes: &["GET /outputs"],
+        example: "hagent-cli output list",
+        ..DEFAULT
+    },
+    Command {
+        noun: "output",
+        verb: "set",
+        about: "Make or change an output: an HA entity of yours.",
+        routes: &["PUT /outputs/<key>"],
+        args: &[
+            pos("key", "KEY", To::Path, Ty::Word, "a-z, 0-9 and _, a letter first, at most 48."),
+            SPEC_NAME,
+            arg("platform", "PLATFORM", To::Body("platform"), Ty::Word, "sensor or binary_sensor. It cannot change later.").req(),
+            arg("unit", "UNIT", To::Body("unit"), Ty::Word, "The unit of a number."),
+            arg("device-class", "CLASS", To::Body("device_class"), Ty::Word, "The HA device class."),
+            arg("state-class", "CLASS", To::Body("state_class"), Ty::Word, "measurement, total or total_increasing."),
+            arg("option", "TEXT", To::Body("options"), Ty::Word, "A permitted value of an enum sensor. Repeat the flag for more.").many(),
+            arg("icon", "ICON", To::Body("icon"), Ty::Word, "For example mdi:water."),
+            arg("device", "KEY", To::Body("device"), Ty::Word, "The device of the output."),
+        ],
+        errors: OUTPUT_ERRORS,
+        example: "hagent-cli output set tank_level --name 'Tank Level' --platform sensor --unit % --state-class measurement",
+        notes: "The call gives the whole spec: a field that you leave out goes.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "output",
+        verb: "remove",
+        about: "Delete an output and its HA entity.",
+        routes: &["DELETE /outputs/<key>"],
+        args: &[pos("key", "KEY", To::Path, Ty::Word, "The output.")],
+        errors: &["bad_request", "not_found"],
+        example: "hagent-cli output remove tank_level",
+        ..DEFAULT
+    },
+    Command {
+        noun: "output",
+        verb: "set-value",
+        about: "Publish the value of one output.",
+        routes: &["POST /outputs/<key>/value"],
+        args: &[
+            pos("key", "KEY", To::Path, Ty::Word, "The output."),
+            pos("value", "VALUE", To::Body("value"), Ty::Value, "A number, true, false, null or a text."),
+            arg("attributes", "JSON", To::Body("attributes"), Ty::Value, "The attributes. Without them, the old ones go."),
+            arg("as-text", "", To::Local, Ty::Switch, "Send the value as a text, for example 42 or true."),
+        ],
+        errors: &["bad_request", "not_found", "rate_limited", "outputs_too_large"],
+        example: "hagent-cli output set-value tank_level 73.5",
+        check: "hagent-cli output list shows the value. A second write of the same value is safe.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "output",
+        verb: "set-values",
+        about: "Publish the values of many outputs in one write.",
+        routes: &["POST /outputs/values"],
+        args: &[pos(
+            "values",
+            "KEY=VALUE",
+            To::Part,
+            Ty::Word,
+            "An output and its value. --body takes {values, attributes} in its place.",
+        )
+        .many()
+        .opt()],
+        errors: &["bad_request", "not_found", "rate_limited", "outputs_too_large"],
+        example: "hagent-cli output set-values tank_level=73.5 pump_on=false",
+        notes: "One bad value stores nothing.",
+        check: "hagent-cli output list shows the values. A second write of the same values is safe.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "output",
+        verb: "set-device",
+        about: "Make or change a device that groups outputs.",
+        routes: &["PUT /outputs/devices/<key>"],
+        args: &[
+            pos("key", "KEY", To::Path, Ty::Word, "a-z, 0-9 and _, a letter first, at most 48."),
+            SPEC_NAME,
+            arg("suggested-area", "NAME", To::Body("suggested_area"), Ty::Word, "The area that HA suggests."),
+            arg("model", "TEXT", To::Body("model"), Ty::Word, "The model name of the device."),
+        ],
+        errors: OUTPUT_ERRORS,
+        example: "hagent-cli output set-device garden --name Garden",
+        ..DEFAULT
+    },
+    Command {
+        noun: "output",
+        verb: "remove-device",
+        about: "Delete a device that no output names.",
+        routes: &["DELETE /outputs/devices/<key>"],
+        args: &[pos("key", "KEY", To::Path, Ty::Word, "The device.")],
+        errors: &["bad_request", "not_found", "device_in_use"],
+        example: "hagent-cli output remove-device garden",
+        ..DEFAULT
+    },
+    // ------------------------------------------------------------ model
+    Command {
+        noun: "model",
+        verb: "list",
+        about: "The models that you can call.",
+        routes: &["GET /llm/openai/v1/models"],
+        errors: &["upstream_error"],
+        example: "hagent-cli model list",
+        show: Show::Rows("data", &["id"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "model",
+        verb: "ask",
+        about: "Ask a model one question. It pays from your budget.",
+        routes: &["POST /llm/openai/v1/chat/completions", "POST /llm/anthropic/v1/messages"],
+        args: &[
+            pos("text", "TEXT", To::Local, Ty::Text, "The question."),
+            arg("model", "MODEL", To::Local, Ty::Word, "A key of model list. The default is your chat model."),
+            arg("system", "TEXT", To::Local, Ty::Text, "The system instructions."),
+            arg("max-tokens", "N", To::Local, Ty::Int, "The output limit. The default is 4096 for anthropic/ models, else the limit of the app."),
+        ],
+        errors: &["bad_request", "model_not_allowed", "budget_spent", "rate_limited", "too_large", "upstream_error"],
+        example: "hagent-cli model ask 'Give one word for a full tank.' --max-tokens 200",
+        notes: "stdout has only the text of the answer. A model anthropic/... uses the second \
+route. For tools, images, a history or a stream, send the whole payload with api.",
+        check: "The call can have a cost: hagent-cli self get shows the spend of today.",
+        show: Show::Answer,
+        run: Run::Model,
+        wait: 600,
+        ..DEFAULT
+    },
+    // ------------------------------------------------------------ agent
+    Command {
+        noun: "agent",
+        verb: "list",
+        about: "The agents that you may call.",
+        routes: &["GET /agents"],
+        example: "hagent-cli agent list",
+        show: Show::Rows("agents", &["agent_id", "name", "kind", "a2a"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "agent",
+        verb: "get",
+        about: "One agent that you may call.",
+        routes: &["GET /agents/<id>"],
+        args: &[pos("id", "AGENT", To::Path, Ty::Word, "The agent ID, from agent list.")],
+        errors: &["not_found"],
+        example: "hagent-cli agent get b4d5e6",
+        ..DEFAULT
+    },
+    Command {
+        noun: "agent",
+        verb: "get-card",
+        about: "The A2A agent card of an agent: its skills.",
+        routes: &["GET /a2a/<agent>/<tail>"],
+        path: Some("/a2a/<agent>/.well-known/agent-card.json"),
+        args: &[AGENT],
+        errors: PEER_ERRORS,
+        example: "hagent-cli agent get-card b4d5e6",
+        ..DEFAULT
+    },
+    Command {
+        noun: "agent",
+        verb: "send",
+        about: "Send a message to an agent (A2A SendMessage).",
+        routes: &["POST /a2a/<agent>/<tail>"],
+        path: Some("/a2a/<agent>/message:send"),
+        args: &[
+            AGENT,
+            pos("text", "TEXT", To::Part, Ty::Text, "The message.").opt(),
+            arg("context", "ID", To::Part, Ty::Word, "Continue this A2A context."),
+            arg("task", "ID", To::Part, Ty::Word, "Continue this A2A task."),
+        ],
+        errors: PEER_ERRORS,
+        example: "hagent-cli agent send b4d5e6 'Is the boiler on?'",
+        notes: "The answer is a task or a message. Read an open task again with agent get-task. \
+--body takes a whole SendMessageRequest in place of the text.",
+        check: "The agent can have the message.",
+        wait: 600,
+        ..DEFAULT
+    },
+    Command {
+        noun: "agent",
+        verb: "stream",
+        about: "Send a message and show the events of the task.",
+        routes: &["POST /a2a/<agent>/<tail>"],
+        path: Some("/a2a/<agent>/message:stream"),
+        args: &[
+            AGENT,
+            pos("text", "TEXT", To::Part, Ty::Text, "The message.").opt(),
+            arg("context", "ID", To::Part, Ty::Word, "Continue this A2A context."),
+            arg("task", "ID", To::Part, Ty::Word, "Continue this A2A task."),
+            FOR,
+            COUNT,
+        ],
+        errors: PEER_ERRORS,
+        example: "hagent-cli agent stream b4d5e6 'Plan the watering'",
+        notes: STREAM_NOTES,
+        check: "The agent can have the message.",
+        run: Run::Events("message"),
+        wait: 600,
+        ..DEFAULT
+    },
+    Command {
+        noun: "agent",
+        verb: "get-task",
+        about: "One A2A task of an agent.",
+        routes: &["GET /a2a/<agent>/<tail>"],
+        path: Some("/a2a/<agent>/tasks/<task>"),
+        args: &[AGENT, pos("task", "TASK_ID", To::Path, Ty::Word, "The task.")],
+        errors: PEER_ERRORS,
+        example: "hagent-cli agent get-task b4d5e6 task-1",
+        ..DEFAULT
+    },
+    Command {
+        noun: "agent",
+        verb: "cancel-task",
+        about: "Cancel an A2A task of an agent.",
+        routes: &["POST /a2a/<agent>/<tail>"],
+        path: Some("/a2a/<agent>/tasks/<task>:cancel"),
+        args: &[AGENT, pos("task", "TASK_ID", To::Path, Ty::Word, "The task.")],
+        errors: PEER_ERRORS,
+        example: "hagent-cli agent cancel-task b4d5e6 task-1",
+        check: "hagent-cli agent get-task AGENT TASK_ID shows the state of the task.",
+        ..DEFAULT
+    },
+    // ------------------------------------------------------------- port
+    Command {
+        noun: "port",
+        verb: "list",
+        about: "Your declared ports with their state.",
+        routes: &["GET /ports"],
+        example: "hagent-cli port list",
+        show: Show::Rows("ports", &["name", "mode", "port", "path", "state", "title"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "port",
+        verb: "set",
+        about: "Declare a port of 127.0.0.1 that a program of yours serves.",
+        routes: &["PUT /ports/<name>"],
+        args: &[
+            pos("name", "NAME", To::Path, Ty::Word, "a-z, 0-9 and -, at most 32 characters."),
+            arg("port", "PORT", To::Body("port"), Ty::Int, "1024 to 65535, not 3128 or 3180.").req(),
+            arg("mode", "MODE", To::Body("mode"), Ty::Word, "ui, api, a2a, webhook or mcp.").req(),
+            arg("title", "TEXT", To::Body("title"), Ty::Word, "The title in the hagent UI."),
+            arg("path", "PATH", To::Body("path"), Ty::Word, "The path of the program."),
+            arg("method", "METHOD", To::Body("methods"), Ty::Word, "A method of a webhook. Repeat the flag for more. The default is POST.").many(),
+        ],
+        errors: &["bad_request", "rate_limited"],
+        example: "hagent-cli port set views --port 8080 --mode mcp --path /mcp",
+        notes: "A webhook waits for the operator: its state is then waiting_opt_in.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "port",
+        verb: "remove",
+        about: "Remove a declared port.",
+        routes: &["DELETE /ports/<name>"],
+        args: &[pos("name", "NAME", To::Path, Ty::Word, "The port.")],
+        errors: &["not_found"],
+        example: "hagent-cli port remove views",
+        ..DEFAULT
+    },
+    // ------------------------------------------------------------- repo
+    Command {
+        noun: "repo",
+        verb: "list",
+        about: "Your registered repositories with their mirror.",
+        routes: &["GET /self/repos"],
+        example: "hagent-cli repo list",
+        show: Show::Rows("repos", &["name", "path", "mirrored", "mirrored_at", "diverged", "error"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "repo",
+        verb: "get",
+        about: "One registered repository.",
+        routes: &["GET /self/repos/<name>"],
+        args: &[pos("name", "NAME", To::Path, Ty::Word, "The repository.")],
+        errors: &["not_found"],
+        example: "hagent-cli repo get climate",
+        ..DEFAULT
+    },
+    Command {
+        noun: "repo",
+        verb: "set",
+        about: "Register a repository. hagent mirrors its branch main.",
+        routes: &["PUT /self/repos/<name>"],
+        args: &[
+            pos("name", "NAME", To::Path, Ty::Word, "a-z, 0-9, _ and -, at most 64 characters."),
+            pos("path", "PATH", To::Body("path"), Ty::Word, "The absolute path of the folder that holds .git."),
+        ],
+        errors: &["bad_request", "too_large", "upstream_error"],
+        example: "hagent-cli repo set climate /srv/climate",
+        notes: "Only the operator sets the remote that hagent pushes to.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "repo",
+        verb: "remove",
+        about: "Remove a registration and its mirror. Your files stay.",
+        routes: &["DELETE /self/repos/<name>"],
+        args: &[pos("name", "NAME", To::Path, Ty::Word, "The repository.")],
+        errors: &["not_found"],
+        example: "hagent-cli repo remove climate",
+        ..DEFAULT
+    },
+    Command {
+        noun: "repo",
+        verb: "sync",
+        about: "Ask hagent to read main now, after a commit.",
+        routes: &["POST /self/repos/<name>/sync"],
+        args: &[pos("name", "NAME", To::Path, Ty::Word, "The repository.")],
+        errors: &["not_found"],
+        example: "hagent-cli repo sync climate",
+        notes: "The answer comes before the sync ends.",
+        check: "A second sync is safe.",
+        ..DEFAULT
+    },
+    // ---------------------------------------------------------- version
+    Command {
+        noun: "version",
+        verb: "list",
+        about: "The saved versions of this machine and their disk use.",
+        routes: &["GET /versions"],
+        example: "hagent-cli version list",
+        show: Show::Rows("versions", &["id", "time", "reason", "bytes", "broken", "label"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "version",
+        verb: "save",
+        about: "Save a version of this machine, before a large change.",
+        routes: &["POST /versions"],
+        args: &[pos("label", "LABEL", To::Body("label"), Ty::Word, "What the version is for.")],
+        errors: &["bad_request", "too_large", "rate_limited", "upstream_error"],
+        example: "hagent-cli version save 'before the new pipeline'",
+        notes: "Only the operator can go back to a version or delete one.",
+        check: "hagent-cli version list shows if the version is there.",
+        wait: 300,
+        ..DEFAULT
+    },
+    // ----------------------------------------------------------- backup
+    Command {
+        noun: "backup",
+        verb: "get",
+        about: "The paths that the backup of this machine skips.",
+        routes: &["GET /backup"],
+        example: "hagent-cli backup get",
+        ..DEFAULT
+    },
+    Command {
+        noun: "backup",
+        verb: "set",
+        about: "Set the paths that the backup skips. The old list goes.",
+        routes: &["PUT /backup"],
+        args: &[pos(
+            "exclude",
+            "PATTERN",
+            To::Body("exclude"),
+            Ty::Word,
+            "An absolute glob pattern, for example '/var/cache/**'. At most 100.",
+        )
+        .many()],
+        errors: &["bad_request"],
+        example: "hagent-cli backup set '/var/cache/**' '/srv/models/**'",
+        notes: "For an empty list: --body '{\"exclude\": []}'. The versions hold each path.",
+        ..DEFAULT
+    },
+    // ------------------------------------------------------------ radio
+    Command {
+        noun: "radio",
+        verb: "list-scanners",
+        about: "The Bluetooth scanners of HA.",
+        routes: &["GET /radio/scanners"],
+        errors: RADIO_ERRORS,
+        example: "hagent-cli radio list-scanners",
+        show: Show::Rows("scanners", &["source", "name", "kind", "area_id", "connectable", "last_seen"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "radio",
+        verb: "list-devices",
+        about: "The devices, the last heard first.",
+        routes: &["GET /radio/devices"],
+        args: &[
+            SINCE,
+            IDENTITY,
+            arg("resolved", "BOOL", To::Query("resolved"), Ty::Bool, "true: only devices with an identity. false: only the others."),
+            arg("manufacturer", "ID", To::Query("manufacturer"), Ty::Int, "The Bluetooth company ID."),
+            SCANNER,
+            AREA,
+            LIMIT,
+        ],
+        errors: RADIO_ERRORS,
+        example: "hagent-cli radio list-devices --since 10m --resolved true",
+        show: Show::Rows("devices", &["address", "last_seen", "identity.name", "name"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "radio",
+        verb: "get-device",
+        about: "One device with the scanners that heard it.",
+        routes: &["GET /radio/devices/<address>"],
+        args: &[pos("address", "ADDRESS", To::Path, Ty::Word, "The device address.")],
+        errors: RADIO_ERRORS,
+        example: "hagent-cli radio get-device AA:BB:CC:DD:EE:FF",
+        notes: "found: false means that no scanner heard the address.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "radio",
+        verb: "get-history",
+        about: "The earlier signal strengths of a device or a scanner.",
+        routes: &["GET /radio/history"],
+        args: &[
+            arg("device", "ADDRESS", To::Query("device"), Ty::Word, "The device. Give a device, a scanner or both."),
+            SCANNER,
+            SINCE.req(),
+            arg("until", "TIME", To::Query("until"), Ty::Past, "The end. The default is now."),
+            arg("resolution", "KIND", To::Query("resolution"), Ty::Word, "minute (the default) or raw. raw covers at most 60 minutes."),
+            arg("bucket-minutes", "N", To::Query("bucket_minutes"), Ty::Int, "The minutes of one row, 1 to 1440."),
+            LIMIT,
+        ],
+        errors: RADIO_ERRORS,
+        example: "hagent-cli radio get-history --device AA:BB:CC:DD:EE:FF --since 3h",
+        notes: "A cut answer has next_since: use it as --since for the rest.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "radio",
+        verb: "list-present",
+        about: "The devices and identities that are present now.",
+        routes: &["GET /radio/present"],
+        errors: RADIO_ERRORS,
+        example: "hagent-cli radio list-present",
+        ..DEFAULT
+    },
+    Command {
+        noun: "radio",
+        verb: "stream-records",
+        about: "Each new radio record as it comes.",
+        routes: &["GET /radio/stream"],
+        args: &[
+            ADDRESS,
+            IDENTITY.many(),
+            SCANNER.many(),
+            AREA.many(),
+            arg("min-interval", "SECONDS", To::Query("min_interval"), Ty::Num, "The least time between two records of a scanner and device pair."),
+            arg("after", "SEQ", To::Query("after"), Ty::Int, "Resume after the record with this seq."),
+            arg("since", "TIME", To::Query("since"), Ty::Past, "Start with the stored records from this time."),
+            FOR,
+            COUNT,
+        ],
+        errors: &["bad_request", "scope_denied", "rate_limited", "radio_unavailable"],
+        example: "hagent-cli radio stream-records --address AA:BB:CC:DD:EE:FF --for 60",
+        notes: STREAM_NOTES,
+        check: "--after with the seq of the last record goes on with no gap.",
+        run: Run::Events("record"),
+        wait: 45,
+        ..DEFAULT
+    },
+    Command {
+        noun: "radio",
+        verb: "stream-events",
+        about: "Devices and identities that come and go, as it happens.",
+        routes: &["GET /radio/events"],
+        args: &[
+            arg("kind", "KIND", To::Query("kind"), Ty::Word, "device_new, device_gone, identity_seen or identity_gone. Repeat the flag for more.").many(),
+            IDENTITY.many(),
+            ADDRESS,
+            arg("first", "BOOL", To::Query("first"), Ty::Bool, "true: device_new only for a new address. false: only for a known one."),
+            arg("reason", "REASON", To::Query("reason"), Ty::Word, "silent, cap or restart. Repeat the flag for more.").many(),
+            FOR,
+            COUNT,
+        ],
+        errors: &["bad_request", "scope_denied", "rate_limited", "radio_unavailable"],
+        example: "hagent-cli radio stream-events --kind identity_seen --kind identity_gone --for 600",
+        notes: "Each line is one event. The first event is present: what is there now. SIGINT, \
+SIGTERM, --for and --limit end the stream with exit 0. The program does not connect again after a \
+cut connection: exit 3.",
+        run: Run::Events("radio"),
+        wait: 45,
+        ..DEFAULT
+    },
+    // -------------------------------------------------------------- api
+    Command {
+        noun: "api",
+        verb: "",
+        about: "Send one request to any route and print the answer as it is.",
+        // The routes that only this command reaches.
+        routes: &[
+            "POST /llm/openai/v1/responses",
+            "POST /otel/v1/traces",
+            "POST /otel/v1/metrics",
+            "POST /otel/v1/logs",
+            "GET /ha/api/",
+        ],
+        args: &[
+            pos("method", "METHOD", To::Local, Ty::Word, "GET, POST, PUT, PATCH or DELETE."),
+            pos("path", "PATH", To::Local, Ty::Word, "The path with its query, for example /self."),
+            arg("header", "'NAME: VALUE'", To::Local, Ty::Word, "A header. Repeat the flag for more.").many(),
+        ],
+        errors: &["bad_request", "not_supported"],
+        example: "hagent-cli api POST /llm/openai/v1/responses --body '{\"model\": \"openai/gpt-5.2\", \"input\": \"Hello\"}'",
+        notes: "The program sends the bytes of --body with no change, as application/json when \
+no --header names a content-type. A stream prints as it comes. self get --json lists each route \
+in its field routes. The HA WebSocket needs ha send-commands.",
+        check: "The channel can have done the call.",
+        run: Run::Api,
+        wait: 600,
+        ..DEFAULT
+    },
+];
+
+/// An exit status.
+pub const EXITS: &[(u8, &str)] = &[
+    (0, "Done."),
+    (1, "A local fault, for example a file that does not open."),
+    (2, "Bad usage. The program sent nothing."),
+    (3, "No answer: no channel, a cut connection or a timeout."),
+    (4, "The channel does not accept the request."),
+    (5, "Not found."),
+    (6, "Not allowed."),
+    (7, "The budget is spent."),
+    (8, "Too many calls: wait, then try again."),
+    (9, "The target is not in a state that permits the call."),
+    (
+        10,
+        "A part behind the channel failed: HA, a provider or a peer.",
+    ),
+];
+
+/// An error code: its exit status, its meaning and what to do next.
+pub struct Code {
+    pub name: &'static str,
+    pub exit: u8,
+    pub meaning: &'static str,
+    pub next: &'static str,
+}
+
+const fn code(name: &'static str, exit: u8, meaning: &'static str, next: &'static str) -> Code {
+    Code {
+        name,
+        exit,
+        meaning,
+        next,
+    }
+}
+
+const FIX: &str = "correct the request, then send it again";
+const SCOPE: &str = "hagent-cli self get-scope shows your scope; hagent-cli request create asks \
+the operator for more";
+const PEER: &str = "only the operator changes the peers; hagent-cli agent list shows them";
+const LATER: &str = "try again later; do not send it again in a loop";
+
+pub const CODES: &[Code] = &[
+    // Codes of this program.
+    code("usage", 2, "The command line is not valid.", ""),
+    code("local", 1, "A file or stdout failed.", ""),
+    code(
+        "no_channel",
+        3,
+        "The channel does not accept a connection.",
+        "the app can be down: try again later",
+    ),
+    code(
+        "no_answer",
+        3,
+        "The connection ended before the answer was whole.",
+        "",
+    ),
+    code("timeout", 3, "No bytes came in the time of --timeout.", ""),
+    // Codes of the channel.
+    code(
+        "bad_request",
+        4,
+        "The request has a bad form or value.",
+        FIX,
+    ),
+    code(
+        "too_large",
+        4,
+        "The request or the result is too large.",
+        "send or ask for less, for example a shorter time or fewer entities",
+    ),
+    code(
+        "outputs_too_large",
+        4,
+        "All your outputs together are too large.",
+        "remove outputs or attributes; hagent-cli output list shows them",
+    ),
+    code(
+        "not_supported",
+        4,
+        "The channel does not serve this.",
+        "hagent-cli self get --json lists the routes that this app serves",
+    ),
+    code(
+        "not_found",
+        5,
+        "The target does not exist, or it is not yours to see.",
+        "make sure that the ID or the name is right",
+    ),
+    code(
+        "scope_denied",
+        6,
+        "Your scope does not permit the call.",
+        SCOPE,
+    ),
+    code(
+        "model_not_allowed",
+        6,
+        "You cannot call this model.",
+        "hagent-cli model list shows the models that you can call",
+    ),
+    code(
+        "request_not_allowed",
+        6,
+        "No request can ask for this.",
+        "ask for exact entities and services, or tell the operator what you need",
+    ),
+    code(
+        "budget_spent",
+        7,
+        "The daily budget does not cover the call.",
+        "stop the model calls; hagent-cli self get shows when the budget day ends",
+    ),
+    code(
+        "rate_limited",
+        8,
+        "A limit against runaways refused the call.",
+        "wait, then try again; a loop in your code can be the cause",
+    ),
+    code(
+        "conflict",
+        9,
+        "The target is not in a state that permits the call.",
+        "read the target again before the next call",
+    ),
+    code("expired", 9, "The target expired.", "do not send it again"),
+    code(
+        "device_in_use",
+        9,
+        "An output still names the device.",
+        "move or remove its outputs first; hagent-cli output list shows them",
+    ),
+    code("ha_unavailable", 10, "HA does not answer the app.", LATER),
+    code(
+        "radio_unavailable",
+        10,
+        "The radio store does not run.",
+        LATER,
+    ),
+    code(
+        "upstream_error",
+        10,
+        "HA, the provider or the app failed.",
+        LATER,
+    ),
+    code(
+        "machine_busy",
+        10,
+        "The other agent does not answer.",
+        LATER,
+    ),
+    code("unavailable", 10, "The app is not ready.", LATER),
+    code("peer_not_allowed", 6, "You may not call this agent.", PEER),
+    code(
+        "peer_not_accepted",
+        6,
+        "The agent does not accept your calls.",
+        PEER,
+    ),
+    code(
+        "peer_sub_agent",
+        6,
+        "The agent is a sub-agent of another one.",
+        PEER,
+    ),
+    code("peer_not_found", 5, "No agent has this ID.", PEER),
+    code(
+        "peer_off",
+        9,
+        "The agent is off.",
+        "tell the operator if your job needs this agent",
+    ),
+    code(
+        "peer_rate_limit",
+        8,
+        "Too many messages to this agent in one hour.",
+        "wait, then try again; a loop in your code can be the cause",
+    ),
+    // Codes of the HA WebSocket.
+    code(
+        "invalid_format",
+        4,
+        "The command has a bad form, or the result is too large.",
+        FIX,
+    ),
+    code(
+        "unknown_command",
+        4,
+        "The channel does not serve this WebSocket command.",
+        "hagent-cli help ha send-commands names the commands",
+    ),
+    code(
+        "unauthorized",
+        6,
+        "Your scope does not permit the command.",
+        SCOPE,
+    ),
+    code(
+        "home_assistant_error",
+        10,
+        "HA failed, or a limit refused the command.",
+        LATER,
+    ),
+];
+
+pub fn find_code(name: &str) -> Option<&'static Code> {
+    CODES.iter().find(|c| c.name == name)
+}
+
+pub fn find(noun: &str, verb: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|c| c.noun == noun && c.verb == verb)
+}
+
+/// The commands that show which targets of `noun` exist, as text.
+pub fn list_hint(noun: &str) -> Option<String> {
+    let names: Vec<String> = COMMANDS
+        .iter()
+        .filter(|c| c.noun == noun && c.verb.starts_with("list"))
+        .map(|c| format!("hagent-cli {}", c.name()))
+        .collect();
+    (!names.is_empty()).then(|| format!("to see what exists: {}", names.join(", ")))
+}

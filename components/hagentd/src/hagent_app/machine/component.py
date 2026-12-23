@@ -48,7 +48,7 @@ from hagent_app.machine.browse import BrowseError, MachineFiles
 from hagent_app.machine.browse_api import BrowseApi
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
-from hagent_app.machine.client_dir import write_bin_dir
+from hagent_app.machine.client_dir import write_tools
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.definition_wake import put_wake
 from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
@@ -450,7 +450,7 @@ class MachineComponent:
             total,
         )
         try:
-            await asyncio.to_thread(write_bin_dir, config.bin_dir)
+            await asyncio.to_thread(write_tools, config.bin_dir)
             managed = await self.machines.managed()
         except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
             # An Incus fault after the check must not stop the app: the

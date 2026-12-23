@@ -184,7 +184,7 @@ mount covers another.
 |---|---|---|
 | `/hagent/` | A plain folder. Root owns it. | The image |
 | `/hagent/ipc/hagent.sock` | The channel socket. | One `raw.lxc` mount entry (decision D1): a read-only bind of the host directory `channels/<machine>/` at `hagent/ipc`, with `optional` and `create=dir`. The directory keeps its owner (the pinned idmap base) and its mode 0700. |
-| `/hagent/bin/` | The tools of the app, first hagent-cli (TASK-257). Until then, a README. | Disk device `hagent-bin`, read-only. All machines share one host folder, `bin/`. The app writes it at each start as one set, with the `.data` symlink swap of section 3.6. |
+| `/hagent/bin/` | The tools of the app: `hagent-cli` (section 3.7) and a README. | Disk device `hagent-bin`, read-only. All machines share one host folder, `bin/`. The app writes it at each start as one set, with the `.data` symlink swap of section 3.6. |
 | `/hagent/run/` | The runtime files: the env file of section 3.3 and the metadata of section 3.6. | Disk device `hagent-run`, read-only. One host folder for each machine, `meta/<machine>/`. |
 | `http://127.0.0.1:3180` | The channel over TCP, for stock libraries that need a TCP URL. | Proxy device, `bind=instance`, listen `tcp:127.0.0.1:3180`, connect to the host endpoint of this machine. |
 | `http://127.0.0.1:3128` | The egress proxy. | Proxy device, `bind=instance`, listen `tcp:127.0.0.1:3128`, connect to the egress socket of this machine (section 10). |
@@ -474,7 +474,7 @@ them: the channel checks each call against the definition.
 
 | File | Content | Source |
 |---|---|---|
-| `AGENTS.md` | A fixed text that points at `/hagent/run`. It is the same for each agent and holds no fact of the agent. | The app |
+| `AGENTS.md` | A fixed text that points at `/hagent/run` and at `/hagent/bin/hagent-cli help`. It is the same for each agent and holds no fact of the agent. | The app |
 | `brief.md` | The brief: the operator instructions, with no change. The file is empty when the agent has no brief. | `operator_instructions` |
 | `skills/<name>/` | One directory for each attached skill: `SKILL.md` and the other files of the skill (Agent Skills format). | `skills` and the skill library of the app |
 | `skills.json` | One entry for each attached skill that is on, also for a skill that the app left out. | as `skills/` |
@@ -679,6 +679,35 @@ limits one skill to 1 MiB and 51 files. The definition takes at most 20
 skills. Each JSON file has at most 1 MiB. A larger file holds only
 `definition_version` and `"error": "too_large"`.
 
+### 3.7 The program hagent-cli (TASK-257)
+
+`/hagent/bin/hagent-cli` is one static program with a command for each
+function of the channel. `docs/hagent-cli.md` is its reference. The
+command table `components/hagent-cli/src/table.rs` is the source of the help,
+the reference and the coverage test. The test fails when a channel route has
+no command, and when a command names a route that is gone.
+
+- **Place.** The app image holds the program. The app writes it into the set
+  of `/hagent/bin` at each start (section 3.2). An app with no build of the
+  program, for example a source checkout, writes only the README and one log
+  line.
+- **Name.** The machine image has the link `/usr/local/bin/hagent-cli`. This
+  folder is in the default `PATH` of systemd and of each shell. The env file
+  (section 3.3) sets no `PATH`: systemd does not expand variables in it, so a
+  line there would replace the `PATH` of each unit. Documents use the full
+  path, because a machine of an older image has no link.
+- **Policy.** The program sends what the user wrote. The channel checks each
+  call. The program holds no secret and guesses no scope.
+- **Transport.** It uses `HAGENT_SOCKET`, and `HAGENT_URL` when the socket
+  does not accept the connection. It never uses the egress proxy. It sends
+  the variable `TRACEPARENT` as the header `traceparent` (section 5.11).
+- **No second try.** The program sends each request one time. After a cut
+  connection, a call that can have an effect or a cost fails with the text
+  "The result is unknown", and the next step says how to find the result.
+- **Errors.** An error goes to stderr as `error: <code>: <reason>`, then
+  `next: <what to do>`. The exit status shows the class of the error, for
+  example 6 for a scope refusal and 7 for a spent budget.
+
 ## 4. Error model
 
 ### 4.1 hagent error shape
@@ -753,6 +782,10 @@ Rules:
   `Hagent-Error`.
 
 ## 5. Channel paths
+
+`/hagent/bin/hagent-cli help` is the entry point for an agent: it lists a
+command for each function of the channel (section 3.7). An agent can also
+send HTTP requests to the paths.
 
 Each row of the summary table has its own section below. "Scope" says
 which check applies. "Budget" says whether the call pays.
@@ -3862,7 +3895,7 @@ records them when the operator accepts this spec.
 | `/ui/...`: AG-UI events in both directions. | Removed. `/messages/...`, `/inbox/...`, `/requests/...` and `/otel/v1/traces` (sections 5.7, 5.10, 5.11). | ADR 2026-12-10. The first spec had the `agui` port and `/ui/events`. |
 | Port modes `ui`, `api`, `a2a`, `webhook`. | The same four modes, plus `mcp` for views until TASK-210.20. The first spec added `agui` and `mcp`; ADR 2026-12-10 removed `agui`. | The agent pulls its chat and invocations from the inbox. |
 | A2A calls through the channel. | A2A 1.0, HTTP+JSON binding. Peer messages to and from other kinds map to A2A. | A2A 1.0 renamed the methods. Peers must work across kinds. |
-| `/bin/hagent` | `/hagent/bin/`, the tools of the app (TASK-256; hagent-cli in TASK-257). The first spec had `/opt/hagent/hagent` with the symlink `/usr/bin/hagent`. | One folder of hagent in the machine (section 3.2). |
+| `/bin/hagent` | `/hagent/bin/`, the tools of the app (TASK-256), with hagent-cli (TASK-257). The first spec had `/opt/hagent/hagent` with the symlink `/usr/bin/hagent`. | One folder of hagent in the machine (section 3.2). |
 | The runtime is a microVM if possible, else a container. | An unprivileged Incus system container. A VM is decision D2. | Spike recommendation. |
 
 ## 16. Out of the channel in the first version
