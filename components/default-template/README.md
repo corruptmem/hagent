@@ -49,6 +49,10 @@ network. It cannot read your keys: only the other container has them. The
 playground has no budget, so each call costs money at your provider. All chats
 go away when you stop it.
 
+To open the page from another computer, set `PLAY_BIND` to an address of this
+computer and `PLAY_HOST` to the `host:port` in the browser. Use a private
+network only: the page has no login.
+
 ## Publish a release
 
 Each push builds and tests the image on GitHub. The boot test starts the file as
