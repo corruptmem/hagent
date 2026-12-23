@@ -420,6 +420,75 @@ fn a_refused_part_ends_the_draft() {
 }
 
 #[test]
+fn a_refused_end_of_a_draft_fails_and_closes_it() {
+    let channel = drafts(Some("big"));
+    let mut child = channel.start(&["message", "stream", "--title", "T"]);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"ok").unwrap();
+    channel.next();
+    stdin.write_all(b"big").unwrap();
+    drop(stdin);
+    assert_eq!(channel.next().json()["title"], "T");
+    // The second end has no field that the channel can refuse again.
+    assert_eq!(channel.next().json(), json!({"append": "", "final": true}));
+    let found = done(child);
+    assert_eq!((found.code, found.out.as_str()), (4, ""));
+    assert!(found.err.starts_with("error: too_large: "), "{}", found.err);
+    assert!(found.err.contains("post-1 is final"), "{}", found.err);
+}
+
+#[test]
+fn a_cut_end_of_a_draft_is_unknown_and_is_not_sent_again() {
+    let channel = fake(|count, _, mut stream| {
+        if count == 0 {
+            let text = reply(201, "application/json", r#"{"id":"post-1"}"#);
+            stream.write_all(text.as_bytes()).unwrap();
+        }
+    });
+    let mut child = channel.start(&["message", "stream"]);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"ok").unwrap();
+    channel.next();
+    stdin.write_all(b"end").unwrap();
+    drop(stdin);
+    channel.next();
+    let found = done(child);
+    assert_eq!((found.code, found.out.as_str()), (3, ""));
+    assert!(found.err.contains("The result is unknown"), "{}", found.err);
+    assert!(channel.is_quiet());
+}
+
+#[test]
+fn a_draft_grows_while_the_input_never_pauses() {
+    let channel = drafts(None);
+    let mut child = channel.start(&["message", "stream"]);
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = thread::spawn(move || {
+        while stdin.write_all(b"x").is_ok() {
+            thread::sleep(Duration::from_millis(1));
+        }
+    });
+    assert_eq!(channel.next().line, "POST /messages");
+    assert_eq!(channel.next().line, "PATCH /messages/post-1");
+    signal(&child, "-INT");
+    assert_eq!(done(child).code, 0);
+    writer.join().unwrap();
+}
+
+#[test]
+fn an_inbox_read_times_out_one_time() {
+    let channel = fake(|_, _, mut stream| {
+        thread::spawn(move || {
+            let _ = stream.read(&mut [0; 1]);
+        });
+    });
+    let start = Instant::now();
+    let found = channel.run(&["inbox", "read", "--timeout", "1"], b"");
+    assert!(found.err.starts_with("error: timeout: "), "{}", found.err);
+    assert!(start.elapsed() < Duration::from_millis(1900));
+}
+
+#[test]
 fn files_go_through_as_bytes() {
     let channel = fake(|_, seen, mut stream| {
         let text = if seen.line.starts_with("POST") {

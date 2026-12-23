@@ -146,6 +146,29 @@ async def test_a_service_call_in_the_scope_runs(ha_env: HAEnv) -> None:  # noqa:
     assert call["target"]["entity_id"] in ("light.kitchen", ["light.kitchen"])
 
 
+async def test_the_filters_of_the_history_and_the_logbook(ha_env: HAEnv) -> None:  # noqa: F811
+    """The channel ignores an unknown query key, so an exit status proves
+    nothing: HA must get the filter."""
+    ha = ha_env.h.ha
+    ha.handlers["logbook/get_events"] = lambda _ha, _msg: []
+    one = ["--entity", "light.kitchen", "--since", "2h", "--until", "1h"]
+    done = await cli(ha_env.sock, "ha", "get-logbook", *one)
+    assert (done.code, done.out) == (0, "(none)\n"), done.err
+    flags = ["--all-changes", "--minimal", "--no-attributes"]
+    assert (await cli(ha_env.sock, "ha", "get-history", *one, *flags)).code == 0
+    logbook = ha.commands_of("logbook/get_events")
+    history = ha.commands_of("history/history_during_period")
+    assert logbook
+    assert history
+    assert all(c["entity_ids"] == ["light.kitchen"] for c in logbook + history)
+    assert all(c["significant_changes_only"] is False for c in history)
+    assert all(c["minimal_response"] and c["no_attributes"] for c in history)
+    ha.commands.clear()
+    assert (await cli(ha_env.sock, "ha", "get-history", *one)).code == 0
+    (first, *_) = ha.commands_of("history/history_during_period")
+    assert first["significant_changes_only"] is True
+
+
 async def test_websocket_commands_and_a_subscription(ha_env: HAEnv) -> None:  # noqa: F811
     done = await cli(ha_env.sock, "ha", "send-commands", '{"type": "get_states"}')
     assert done.code == 0, done.err

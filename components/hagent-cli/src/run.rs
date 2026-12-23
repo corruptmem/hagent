@@ -595,22 +595,49 @@ impl Draft<'_> {
         if self.id.is_none() {
             return self.post(text, false);
         }
-        match self.patch(text, None) {
-            // The channel refused the text, not the draft: end the draft with
-            // the text that it has.
-            Err(failure) if failure.exit == 4 => {
-                let id = self.id.clone().unwrap_or_default();
-                let ended = self.patch("", Some(Map::new())).is_ok();
-                let state = if ended { "final" } else { "a draft" };
-                Err(Failure {
-                    reason: format!(
-                        "{}. The message {id} is {state} with the text before",
-                        failure.reason
-                    ),
-                    ..failure
-                })
-            }
-            other => other,
+        self.patch(text, None).map_err(|e| self.end(e))
+    }
+
+    /// End the draft after a refusal, with the text that it has. After a lost
+    /// answer the program sends nothing more: the channel can have the text.
+    fn end(&mut self, failure: Failure) -> Failure {
+        if failure.exit < 4 {
+            return failure;
+        }
+        let id = self.id.clone().unwrap_or_default();
+        let ended = self.patch("", Some(Map::new())).is_ok();
+        let state = if ended { "final" } else { "still a draft" };
+        let reason = format!(
+            "{}. The message {id} is {state}, without the last part or its title, pin and notice",
+            failure.reason
+        );
+        Failure { reason, ..failure }
+    }
+}
+
+/// The time to the next change of the draft.
+fn pause_of(raw: &[u8]) -> Duration {
+    if raw.is_empty() {
+        DRAFT_ALIVE
+    } else {
+        DRAFT_STEP
+    }
+}
+
+/// Send stdin in pieces, until its end.
+fn read_input(sender: &mpsc::SyncSender<Input>) {
+    let mut stdin = io::stdin().lock();
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        let found = match stdin.read(&mut buf) {
+            Ok(0) => Input::End,
+            Ok(count) => Input::Data(buf[..count].to_vec()),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => Input::Fault(err.to_string()),
+        };
+        let more = matches!(found, Input::Data(_));
+        if sender.send(found).is_err() || !more {
+            return;
         }
     }
 }
@@ -632,42 +659,28 @@ fn draft(args: &Args) -> Result<()> {
         id: None,
         message: Vec::new(),
     };
-    let (sender, input) = mpsc::channel();
+    let (sender, input) = mpsc::sync_channel(16);
     let stop = sender.clone();
     signals::listen(move || {
         let _ = stop.send(Input::Stop);
     })
     .map_err(|e| Failure::local(e.to_string()))?;
-    thread::spawn(move || {
-        let mut stdin = io::stdin().lock();
-        let mut buf = vec![0; 16 * 1024];
-        loop {
-            let found = match stdin.read(&mut buf) {
-                Ok(0) => Input::End,
-                Ok(count) => Input::Data(buf[..count].to_vec()),
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(err) => Input::Fault(err.to_string()),
-            };
-            let more = matches!(found, Input::Data(_));
-            if sender.send(found).is_err() || !more {
-                return;
-            }
-        }
-    });
+    thread::spawn(move || read_input(&sender));
     let mut raw = Vec::new();
     let mut sent = Instant::now();
     let mut fault = None;
     let is_cut = loop {
-        let pause = if raw.is_empty() {
-            DRAFT_ALIVE
-        } else {
-            DRAFT_STEP
-        };
-        match input.recv_timeout(pause.saturating_sub(sent.elapsed())) {
+        let found = input.recv_timeout(pause_of(&raw).saturating_sub(sent.elapsed()));
+        // A signal does not wait for the input that is in the queue.
+        if signals::signal().is_some() {
+            break true;
+        }
+        match found {
             Ok(Input::Data(data)) => {
                 // The first text of a quiet draft waits for one step too.
                 if raw.is_empty() {
-                    sent = sent.max(Instant::now().checked_sub(DRAFT_STEP / 2).unwrap_or(sent));
+                    let half = Instant::now().checked_sub(DRAFT_STEP / 2);
+                    sent = sent.max(half.unwrap_or(sent));
                 }
                 raw.extend(data);
             }
@@ -677,13 +690,15 @@ fn draft(args: &Args) -> Result<()> {
                 fault = Some(text);
                 break true;
             }
-            Err(RecvTimeoutError::Timeout) => {
-                let text = take_text(&mut raw);
-                if !text.is_empty() || draft.id.is_some() {
-                    draft.grow(&text)?;
-                }
-                sent = Instant::now();
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        // Also when the input never pauses.
+        if sent.elapsed() >= pause_of(&raw) {
+            let text = take_text(&mut raw);
+            if !text.is_empty() || draft.id.is_some() {
+                draft.grow(&text)?;
             }
+            sent = Instant::now();
         }
     };
     let text = String::from_utf8_lossy(&raw).into_owned();
@@ -694,14 +709,7 @@ fn draft(args: &Args) -> Result<()> {
         draft.last.clone()
     };
     if draft.id.is_some() {
-        if text.is_empty() || draft.patch(&text, Some(fields.clone())).is_err() {
-            // A refused last part must not leave the draft open.
-            let refused = !text.is_empty();
-            draft.patch("", Some(fields))?;
-            if refused {
-                eprintln!("note: the channel refused the last part of the text");
-            }
-        }
+        draft.patch(&text, Some(fields)).map_err(|e| draft.end(e))?;
     } else if !text.is_empty() {
         if is_cut {
             draft.last = Map::new();

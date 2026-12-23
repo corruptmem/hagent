@@ -196,11 +196,13 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// A word that is a value, not a flag: `-` (stdin) and a negative number too.
+/// A word that is a value, not a flag: also `-` (stdin), a negative number and
+/// a text that starts with a list item.
 fn is_value(word: &str) -> bool {
     !word.starts_with('-')
         || word == "-"
-        || word[1..].starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        || word[1..].starts_with(|c: char| c.is_ascii_digit() || c == '.' || c.is_whitespace())
+        || word.contains('\n')
 }
 
 fn read(cmd: &'static Command, words: &[String]) -> Result<Args> {
@@ -544,6 +546,14 @@ mod tests {
             &["message", "post", "a", "--body", "[]"],
         ] {
             assert_eq!(parse_line(line).err().map(|f| f.exit), Some(2), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_markdown_list_is_a_text() {
+        for text in ["- one", "- one\n- two", "---\ntitle: x"] {
+            let args = parse_line(&["message", "post", text]).unwrap();
+            assert_eq!(args.text("text"), Some(text));
         }
     }
 
