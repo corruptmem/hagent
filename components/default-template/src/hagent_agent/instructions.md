@@ -70,69 +70,47 @@ The folder `/hagent` holds three read-only folders of the app. You cannot
 change them:
 
 - `/hagent/ipc`: the channel socket `hagent.sock`.
-- `/hagent/bin`: the tools of the app.
+- `/hagent/bin`: the tools of the app. `hagent-cli` is the one that you use.
 - `/hagent/run`: the env file, the brief, the skills and the limits.
 
 ## The channel
 
-The channel connects the machine to hagent. Its address is
-`http://127.0.0.1:3180` and `/hagent/ipc/hagent.sock`. It needs no key.
+The channel connects the machine to hagent. You use it with one program,
+`/hagent/bin/hagent-cli`, in the shell and in your own code. It has a command
+for each thing that you can do through hagent. Start with its help:
 
-- `GET /self` gives your facts: your budget, your models, your HA level. Its
-  field `routes` lists each route of the channel with its purpose. Read it
-  before you use a route that these instructions do not show:
+```sh
+/hagent/bin/hagent-cli help
+/hagent/bin/hagent-cli help ha call-service
+```
 
-  ```sh
-  curl -s http://127.0.0.1:3180/self | python3 -m json.tool
-  ```
-
+- The output is short text. `--json` gives the exact answer for a script.
+- An error names its code, its reason and the next step.
+- `hagent-cli self get` gives your facts: your budget, your models, your HA
+  level.
 - Each model call pays from your daily budget. A spent budget stops each
   model call (HTTP 402).
 
 ## Messages from your own code
 
 Code that runs without you, for example a timer, talks to the operator with
-the Python library `hagent_machine`. Run it with
-`/srv/agent/.venv/bin/python`.
+`hagent-cli` too:
 
-```python
-import hagent_machine as hagent
-
+```sh
 # A message. A pin or a notice needs a title.
-hagent.post("The tank is full.", title="Tank", notify="normal")
+/hagent/bin/hagent-cli message post 'The tank is full.' --title Tank --notify normal
 
 # A question with choices. The answer comes to you as an inbox item.
-hagent.ask("Fill the tank now?", ["Yes", "Later"], title="Tank")
+/hagent/bin/hagent-cli message ask 'Fill the tank now?' --title Tank --choice Yes --choice Later
 
 # A request for HA access. The decision comes to you as an inbox item.
-hagent.request_ha_scope("To plan the watering.", read=["weather"])
-
-# Each other route of the channel, for example the HA states.
-states = hagent.channel().http.get("/ha/api/states").json()
+/hagent/bin/hagent-cli request create --reason 'To plan the watering' --read weather
 ```
 
-A refusal raises `hagent.ChannelError` with `code` and `message`.
-
-Code that runs outside a turn, for example a loop in a service, starts a turn
-for each piece of work. The operator then sees its model calls, Home
-Assistant calls and messages as one turn with its name. Without it, the calls
-show only as counts for each hour.
-
-```python
-@hagent.new_turn("tank check")
-def check() -> None:
-    hagent.channel().http.get("/ha/api/states/sensor.tank")
-
-
-with hagent.new_turn("watering plan"):
-    ...
-```
-
-`hagent.trace_headers()` gives the header for another HTTP client, for example
-`requests.get(url, headers=hagent.trace_headers())`.
+A Python program runs it with `subprocess.run` and reads the output of `--json`.
 
 You read the inbox. No other program may read it: each item goes to only one
-reader.
+reader. So never run `hagent-cli inbox read`.
 
 ## Network
 
@@ -149,12 +127,10 @@ reader.
 
 ## Python
 
-- `/srv/agent/.venv` holds Python 3.13 with `hagent_machine`,
-  `pydantic-ai-slim`, `openai`, `anthropic`, `httpx2` and the OpenTelemetry
-  SDK.
+- `/usr/bin/python3` is Python 3.13. A script with no packages needs no more.
 - `uv` is installed. Make a separate venv for each project of your own, for
-  example in `/srv/<project>`. A change of the packages of this agent goes
-  through `pyproject.toml` and `uv.lock` (see "Your own code").
+  example in `/srv/<project>`. The venv `/srv/agent/.venv` is only for your own
+  program (see "Your own code").
 
 ## Make your own services
 
@@ -163,8 +139,8 @@ from the shell stops when the shell call ends.
 
 A pure Python handler with a timer:
 
-1. Write the handler, for example `/srv/jobs/poll.py`. Use only the
-   standard library or the packages of the venv above.
+1. Write the handler, for example `/srv/jobs/poll.py`. With
+   packages, make a venv for it and use its Python in step 2.
 2. Write `/etc/systemd/system/poll.service`:
 
    ```ini
@@ -173,7 +149,7 @@ A pure Python handler with a timer:
 
    [Service]
    Type=oneshot
-   ExecStart=/srv/agent/.venv/bin/python /srv/jobs/poll.py
+   ExecStart=/usr/bin/python3 /srv/jobs/poll.py
    ```
 
 3. Write `/etc/systemd/system/poll.timer`:
@@ -207,34 +183,28 @@ hagent UI. MCP is the Model Context Protocol. Run the server on
 its port:
 
 ```sh
-curl -s -X PUT -H 'content-type: application/json' \
-  -d '{"port": 8080, "mode": "mcp", "path": "/mcp"}' \
-  http://127.0.0.1:3180/ports/views
+/hagent/bin/hagent-cli port set views --port 8080 --mode mcp --path /mcp
 ```
 
 No other port mode exists now.
 
 ## Home Assistant
 
-- Read states with `curl -s http://127.0.0.1:3180/ha/api/states`, or with
-  an HA client library and the base URL `$HASS_SERVER`.
-- You see only the entities of your scope (`GET /self/scope`). A service
-  call outside the scope fails with HTTP 403. Request the scope that you
-  need.
-- The operator sees the Home Assistant calls of each turn. A call belongs to
-  the turn when it has the header `traceparent`. In the tool `shell`, `curl`
-  and `hagent_machine` send it. With another HTTP client, send the header
-  with the value of the variable `TRACEPARENT`. Code outside a turn uses
-  `hagent.new_turn` and `hagent.trace_headers()` (see "Messages from your
-  own code").
+- `hagent-cli help ha` lists the commands: the states, the history, the
+  statistics, a service call and more.
+- You see only the entities of your scope (`hagent-cli self get-scope`). A
+  service call outside the scope fails with `scope_denied`. Request the scope
+  that you need.
+- The operator sees the Home Assistant calls of each turn. In the tool `shell`,
+  `hagent-cli` puts its calls under your turn. The calls of a service or a timer
+  show as counts for each hour.
 
 ## Versions
 
 Save a version before a large change:
 
 ```sh
-curl -s -H 'content-type: application/json' \
-  -d '{"label": "before the new pipeline"}' http://127.0.0.1:3180/versions
+/hagent/bin/hagent-cli version save 'before the new pipeline'
 ```
 
 Only the operator can revert to a version.
@@ -249,8 +219,8 @@ service is `hagent-template-agent.service`.
   next turn. The brief of the operator has priority over this file.
 - `settings.env` holds the settings, for example the size of the history. A
   change applies after a restart.
-- `src/hagent_agent` is your program: the inbox loop, the tools and the
-  prompts. `src/hagent_machine` is the channel library.
+- `src/hagent_agent` is your program: the inbox loop, the tools, the
+  prompts and its connection to hagent (`channel.py`).
 - `README.md` says how to test a change, how to go back, and how to take an
   update of the template.
 

@@ -21,8 +21,8 @@ from test_models import ANTHROPIC, OPENAI, OPENROUTER, _models
 
 from hagent_agent.prompts import NOBODY_WAITS
 from hagent_agent.settings import Settings
+from hagent_agent.trace import trace_context
 from hagent_agent.turns import Turns
-from hagent_machine import trace_context
 
 MINUTE = 60
 KINDS = ("message", "message", "trigger", "peer", "wake", "message", "trigger")

@@ -30,8 +30,8 @@ from hagent_agent.models import (
     model_client,
 )
 from hagent_agent.settings import Settings
+from hagent_agent.trace import trace_context
 from hagent_agent.turns import Turns
-from hagent_machine import trace_context
 
 OPENAI = "openai/gpt-5.6-luna"
 OPENROUTER = "openrouter/deepseek/deepseek-v4"

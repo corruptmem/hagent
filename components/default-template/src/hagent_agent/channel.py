@@ -1,4 +1,7 @@
-"""The client of the channel.
+"""The connection of the agent to hagent: the client of the channel.
+
+Only the agent uses it. Each other program of the machine uses
+``/hagent/bin/hagent-cli``.
 
 The channel knows the machine from its socket, so the calls carry no key.
 The client is synchronous and safe for threads. Async code runs a call with
@@ -8,21 +11,19 @@ The client is synchronous and safe for threads. Async code runs a call with
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import httpx2
 
-from hagent_machine.trace import traceparent
+from hagent_agent.trace import traceparent
 
 SOCKET = "/hagent/ipc/hagent.sock"
 # The limits of the channel for a message.
 MAX_TITLE = 120
 MAX_STEP = 200
 MAX_LABEL = 80
-# The channel waits at most 60 s for an item.
-MAX_WAIT = 60
 DEFAULT_LEASE = 600
 _TIMEOUT = 30.0
 _SERVER_ERROR = 500
@@ -95,10 +96,6 @@ class Item:
         """End an ``invocation`` item with its result."""
         self.channel.result(self.id, value)
 
-    def renew(self, seconds: int = DEFAULT_LEASE) -> None:
-        """Start the lease again. A long turn calls this."""
-        self.channel.renew(self.id, seconds)
-
 
 @dataclass(slots=True)
 class Draft:
@@ -106,9 +103,6 @@ class Draft:
 
     id: str
     channel: Channel = field(repr=False)
-
-    def append(self, text: str) -> None:
-        self.channel.patch(self.id, {"append": text})
 
     def replace(self, text: str) -> None:
         """Send the whole text. A repeated call changes nothing."""
@@ -155,8 +149,7 @@ def default_socket() -> str:
 
 
 class Channel:
-    """The channel of this machine. ``http`` is the client under it: use it
-    for each route that has no method here. It sends the trace context."""
+    """The channel of this machine. Each call sends the trace context."""
 
     def __init__(
         self,
@@ -351,10 +344,6 @@ class Channel:
             )
             for i in data["items"]
         ]
-
-    def inbox(self, wait: int = MAX_WAIT) -> Iterator[Item]:
-        while True:
-            yield from self.read(wait=wait, limit=1)
 
     def ack(self, item_id: str) -> None:
         data = self.call("POST", "/inbox/ack", {"ids": [item_id]})

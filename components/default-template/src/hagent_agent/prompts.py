@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from difflib import unified_diff
 from typing import Any
 
-from hagent_machine import Item
+from hagent_agent.channel import Item
 
 # The model must know the two ends of such a turn. They stand in the prompt,
 # because the agent can change its file of instructions.

@@ -11,7 +11,6 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +41,7 @@ from pydantic_ai.usage import RequestUsage
 from pydantic_ai_harness.compaction import pin
 
 from hagent_agent import answer, metadata, shell, telemetry, worker
+from hagent_agent.channel import ChannelError, Item
 from hagent_agent.history import (
     NO_HISTORY,
     NO_REASONING,
@@ -72,7 +72,6 @@ from hagent_agent.prompts import (
 from hagent_agent.settings import Settings
 from hagent_agent.turns import Turns, starter_instructions
 from hagent_agent.worker import Worker
-from hagent_machine import ChannelError, Item
 
 type Reply = str | list[str] | dict[str, Any] | Exception
 type Script = Callable[[list[ModelMessage], AgentInfo], Reply]
@@ -2636,72 +2635,25 @@ def test_the_packaged_instructions_apply_without_the_file(tmp_path: Path) -> Non
     assert "systemctl daemon-reload" in text
 
 
-async def test_curl_in_the_shell_sends_the_trace_of_the_turn(
-    settings: Settings,
-    spans: InMemorySpanExporter,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_command_gets_the_trace_of_the_turn(
+    settings: Settings, spans: InMemorySpanExporter
 ) -> None:
-    """The app counts a call to ``/ha/`` under the turn by its header."""
-    seen: list[str | None] = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            seen.append(self.headers.get("traceparent"))
-            self.send_response(200)
-            self.end_headers()
-
-        def log_message(self, *_args: object) -> None:
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    command = f"curl -sS --noproxy '*' http://127.0.0.1:{server.server_port}/ha/api/"
+    """hagent-cli sends ``TRACEPARENT``. So the app counts its calls under the
+    turn."""
+    seen: list[str] = []
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if (found := _returned(messages)) is not None:
+            seen.append(found)
             return found
+        command = 'echo "$TRACEPARENT"'
         return {"shell": {"command": command, "summary": "Read the states"}}
 
-    monkeypatch.delenv("CURL_HOME", raising=False)
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path))
     fake = FakeChannel()
-    try:
-        await _do(settings, fake, script, fake.put("message", {"text": "Look."}))
-        tool = _named(spans, "execute_tool shell")
-        assert tool.context is not None
-        assert seen == [f"00-{TRACE}-{tool.context.span_id:016x}-01"]
-        # With no turn, curl sends no header and prints no error.
-        out = await shell.run(command, env={"CURL_HOME": str(shell.CURL_HOME)})
-        assert (out, seen[1:]) == ("exit code: 0", [None])
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def test_the_curl_settings_of_the_machine_win(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("CURL_HOME", raising=False)
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    assert shell.trace_env(None) == {}
-    assert set(shell.trace_env(TRACEPARENT)) == {"TRACEPARENT", "CURL_HOME"}
-    (tmp_path / ".curlrc").write_text("silent\n")
-    assert shell.trace_env(TRACEPARENT) == {"TRACEPARENT": TRACEPARENT}
-    (tmp_path / ".curlrc").unlink()
-
-    # curl reads these too. Without XDG_CONFIG_HOME, the folder is ~/.config.
-    (tmp_path / ".config").mkdir()
-    (tmp_path / ".config" / "curlrc").write_text("silent\n")
-    assert shell.trace_env(TRACEPARENT) == {"TRACEPARENT": TRACEPARENT}
-    config = tmp_path / "xdg"
-    config.mkdir()
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
-    assert "CURL_HOME" in shell.trace_env(TRACEPARENT)
-    (config / "curlrc").write_text("silent\n")
-    assert shell.trace_env(TRACEPARENT) == {"TRACEPARENT": TRACEPARENT}
+    await _do(settings, fake, script, fake.put("message", {"text": "Look."}))
+    tool = _named(spans, "execute_tool shell")
+    assert tool.context is not None
+    assert f"00-{TRACE}-{tool.context.span_id:016x}-01" in seen[0]
 
 
 async def test_the_shell_tool_cuts_output_and_stops_at_the_limit(

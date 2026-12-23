@@ -31,6 +31,7 @@ from pydantic_ai_harness.compaction import (
 
 from hagent_agent import metadata
 from hagent_agent.answer import Answer, Post, must_arrive
+from hagent_agent.channel import Channel, ChannelError, ChannelUnavailableError, Item
 from hagent_agent.history import (
     Briefs,
     History,
@@ -60,7 +61,6 @@ from hagent_agent.tools import (
     Steps,
     Turn,
 )
-from hagent_machine import Channel, ChannelError, ChannelUnavailableError, Item
 
 log = logging.getLogger(__name__)
 

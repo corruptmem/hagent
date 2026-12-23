@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx2
 
-from hagent_machine import Channel
+from hagent_agent.channel import Channel
 
 TRACE = "ab" * 16
 SPAN = "cd" * 8

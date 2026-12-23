@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 
 PREFIXES = ("HAGENT_", "OTEL_", "OPENAI_", "ANTHROPIC_", "HASS_", "HA_")
-NAMES = {"TRACEPARENT", "CURL_HOME"}
+NAMES = {"TRACEPARENT"}
 
 # At the import, so it comes before the import of each test module.
 for _name in list(os.environ):

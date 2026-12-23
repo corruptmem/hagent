@@ -24,11 +24,11 @@ rm -f "$mark"
 uv sync --frozen --no-dev --no-build --python /usr/bin/python3 $again
 
 # 2. The folder src/ on the path of the venv. So each program that runs with
-# .venv/bin/python can import hagent_machine.
+# .venv/bin/python can import hagent_agent.
 for site in .venv/lib/python3.*/site-packages; do
     echo "$PWD/src" > "$site/hagent-agent.pth"
 done
-.venv/bin/python -c 'import hagent_agent.__main__, hagent_machine'
+.venv/bin/python -c 'import hagent_agent.__main__'
 touch "$mark"
 
 # 3. The git history. hagent delivers the files with no history. The first

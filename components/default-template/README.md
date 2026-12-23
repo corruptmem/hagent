@@ -24,13 +24,15 @@ its copy. The agent can change each file. hagent never changes the copy.
 | `setup.sh` | Makes the virtual environment (venv) `.venv` and the first commit. |
 | `agent` | The agent entry. The service `hagent-template-agent` starts it. |
 | `settings.env` | The settings of the agent. |
-| `src/hagent_agent` | The agent: the inbox loop, the tools, the prompts and the instructions. |
-| `src/hagent_machine` | The channel library. Each program in the machine can use it. |
+| `src/hagent_agent` | The agent: the inbox loop, the tools, the prompts, the instructions and its connection to the channel. |
 | `tests`, `check.sh` | The tests and the checks. They use a fake channel and a fake model provider. |
 | `uv.lock` | The versions and the hashes of all packages. |
 
 ## What the machine must have
 
+- `/hagent/bin/hagent-cli`, the program for the channel. The hagent app puts it
+  there. The agent uses it for each command, and so does the code that the agent
+  writes.
 - The packages of the hagent machine image: `python3` (3.13), `git`, `curl` and
   `ca-certificates`.
 - [uv](https://docs.astral.sh/uv/).
@@ -87,8 +89,7 @@ allowlist.
 1. Save a version of the machine:
 
    ```sh
-   curl -s -H 'content-type: application/json' \
-     -d '{"label": "before the template update"}' http://127.0.0.1:3180/versions
+   /hagent/bin/hagent-cli version save 'before the template update'
    ```
 
 2. Get the new commits. Do not use `--depth`: hagent cannot copy a shallow

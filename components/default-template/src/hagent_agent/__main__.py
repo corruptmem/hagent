@@ -10,11 +10,11 @@ import signal
 import sys
 
 from hagent_agent import telemetry
+from hagent_agent.channel import Channel
 from hagent_agent.models import build_model, model_client
 from hagent_agent.settings import Settings
 from hagent_agent.turns import Turns
 from hagent_agent.worker import Worker
-from hagent_machine import Channel
 
 
 class JournalFormatter(logging.Formatter):

@@ -26,8 +26,8 @@ from pydantic_ai.tools import ToolDefinition
 
 from hagent_agent import shell
 from hagent_agent.answer import Answer, Post
-from hagent_machine import Channel, ChannelError, Item, traceparent
-from hagent_machine.channel import Notify
+from hagent_agent.channel import Channel, ChannelError, Item, Notify
+from hagent_agent.trace import traceparent
 
 log = logging.getLogger(__name__)
 
@@ -97,7 +97,9 @@ async def run_shell(
         The exit code, stdout and stderr. Output past 16 KiB is cut.
     """
     del summary  # ``Steps`` posts it before the command runs.
-    env = await asyncio.to_thread(shell.trace_env, traceparent())
+    # hagent-cli sends it, so the app counts its calls under this turn.
+    context = traceparent()
+    env = {} if context is None else {"TRACEPARENT": context}
     return await shell.run(command, timeout_seconds, env)
 
 

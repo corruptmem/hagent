@@ -22,8 +22,13 @@ from pydantic_ai.messages import (
     TextPartDelta,
 )
 
-from hagent_machine import Channel, ChannelError, ChannelUnavailableError, Draft
-from hagent_machine.channel import Notify
+from hagent_agent.channel import (
+    Channel,
+    ChannelError,
+    ChannelUnavailableError,
+    Draft,
+    Notify,
+)
 
 log = logging.getLogger(__name__)
 

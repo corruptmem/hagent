@@ -40,17 +40,17 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from hagent_agent.answer import must_arrive
-from hagent_agent.history import EndedItems
-from hagent_agent.models import BlockedError, CallState
-from hagent_agent.settings import Settings
-from hagent_agent.turns import Turns, cause_of
-from hagent_machine import (
+from hagent_agent.channel import (
     Channel,
     ChannelError,
     ChannelUnavailableError,
     Item,
-    trace_context,
 )
+from hagent_agent.history import EndedItems
+from hagent_agent.models import BlockedError, CallState
+from hagent_agent.settings import Settings
+from hagent_agent.trace import trace_context
+from hagent_agent.turns import Turns, cause_of
 
 log = logging.getLogger(__name__)
 
