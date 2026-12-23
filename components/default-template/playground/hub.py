@@ -32,6 +32,8 @@ IPC = Path("/hagent/ipc")
 PAGE = Path(__file__).with_name("index.html")
 PORT = os.environ.get("PLAY_PORT", "8321")
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+# One more address (host:port), to open the page from another computer.
+HOSTS |= {os.environ["PLAY_HOST"]} if os.environ.get("PLAY_HOST") else set()
 BRIEF = (
     "A developer tries you out on a workstation. There is no Home Assistant and no"
     " hagent here, so hagent-cli does not work. Your shell and your other tools"

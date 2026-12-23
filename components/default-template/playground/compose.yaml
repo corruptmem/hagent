@@ -15,7 +15,8 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       PLAY_MODEL: ${PLAY_MODEL:-openai/gpt-6-luna}
       PLAY_PORT: ${PLAY_PORT:-8321}
-    ports: ["127.0.0.1:${PLAY_PORT:-8321}:8000"]
+      PLAY_HOST: ${PLAY_HOST:-}
+    ports: ["${PLAY_BIND:-127.0.0.1}:${PLAY_PORT:-8321}:8000"]
     volumes:
       - ./hub.py:/playground/hub.py:ro
       - ./index.html:/playground/index.html:ro
