@@ -13,7 +13,9 @@ It serves three things, with only the standard library:
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -48,6 +50,8 @@ BRIEF = (
 OPENAI = ("api.openai.com", "/v1", "OPENAI_API_KEY")
 OPENROUTER = ("openrouter.ai", "/api/v1", "OPENROUTER_API_KEY")
 ANTHROPIC = ("api.anthropic.com", "/v1", "ANTHROPIC_API_KEY")
+# The files that the page shows. A type of another kind stays text.
+FILE = re.compile(r"data:(image/(?:png|jpeg|gif|webp)|application/pdf);base64,")
 MODEL_PATHS = ("/responses", "/chat/completions", "/messages")
 AWAY = 90  # The agent reads its inbox more often than this, in seconds.
 SOON = 30  # A shorter lease gives an item back at the stop of the agent.
@@ -70,6 +74,7 @@ class Hub:
         self.effort = "low"
         self.brief = BRIEF
         self.runs: list[dict[str, Any]] = []
+        self.files: dict[str, tuple[str, bytes]] = {}  # The type and the data.
         self.items: dict[str, dict[str, Any]] = {}
         self.number = 0
         self.orders = 0
@@ -257,8 +262,25 @@ class Hub:
             "version": version,
         }
         if version != seen:
-            state["chat"] = shown and self.chat(run, shown)
+            state["chat"] = shown and self.light(self.chat(run, shown))
         return state
+
+    def light(self, value: Any) -> Any:
+        """``value`` with the address of each file in place of its data. The page
+        gets its state two times each second. The recorded call has the data."""
+        if isinstance(value, list):
+            return [self.light(v) for v in value]
+        if isinstance(value, dict):
+            if value.get("type") == "base64" and isinstance(value.get("data"), str):
+                data = f"data:{value.get('media_type')};base64,{value['data']}"
+                return value | {"data": self.light(data)}
+            return {k: self.light(v) for k, v in value.items()}
+        if isinstance(value, str) and (found := FILE.match(value)):
+            name = hashlib.sha256(value.encode()).hexdigest()[:16]
+            if name not in self.files:
+                self.files[name] = (found[1], base64.b64decode(value[found.end() :]))
+            return f"/api/files/{name}"
+        return value
 
     def chat(self, run: dict[str, Any], fork: Fork) -> dict[str, Any]:
         """One fork as the page shows it, with the facts of each call."""
@@ -566,6 +588,10 @@ class PageHandler(Handler):
             self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif url.path == "/api/state":
             self.reply(lambda: hub.state(run, fork, seen))
+        elif (found := re.fullmatch(r"/api/files/(\w+)", url.path)) and (
+            file := hub.files.get(found[1])
+        ):
+            self.send(200, file[1], file[0])
         elif found := re.fullmatch(r"/api/calls/(\d+)", url.path):
             number = int(found[1])
             chosen = -1 if run is None else run

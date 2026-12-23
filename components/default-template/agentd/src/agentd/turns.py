@@ -32,6 +32,7 @@ from pydantic_ai_harness.compaction import (
 from agentd import metadata
 from agentd.answer import Answer, must_arrive
 from agentd.channel import Channel, ChannelError, ChannelUnavailableError, Item
+from agentd.files import attach_file
 from agentd.history import (
     Briefs,
     History,
@@ -108,6 +109,7 @@ def build_agent(settings: Settings) -> Agent[Turn, str]:
     return Agent(
         name="agentd",
         deps_type=Turn,
+        tools=[attach_file],
         retries=2,
         capabilities=[
             # No tier calls a model, so a long chat never costs more and a

@@ -1760,7 +1760,7 @@ async def test_an_empty_end_is_a_silent_end_when_nobody_waits(
 
 
 # In the order of a request: each turn of the chat has the same start.
-CHAT_TOOLS = ["shell", "end_silently"]
+CHAT_TOOLS = ["attach_file", "shell", "end_silently"]
 
 
 def _tools(info: AgentInfo) -> set[str]:
@@ -1784,7 +1784,9 @@ async def test_each_turn_of_the_chat_has_the_same_tools(settings: Settings) -> N
     assert _tool_list(model.info[0]) == first
     asked = _invocation(fake, None)
     model = await _do(settings, fake, lambda *_: "Yes.", asked)
-    assert _tools(model.info[0]) == {"shell"}
+    assert _tools(model.info[0]) == {"attach_file", "shell"}
+    # The text of the harness names a tool that this agent does not have.
+    assert all("read_file" not in str(t) for t in _tool_list(model.info[0]))
 
 
 async def test_a_plain_text_in_a_quiet_turn_goes_back_to_the_model(

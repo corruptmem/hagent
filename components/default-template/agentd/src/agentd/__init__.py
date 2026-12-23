@@ -8,6 +8,7 @@ the machine. The README of this repository describes it.
 - ``turns``: one run of the Pydantic AI agent.
 - ``answer``: the answer that grows in the chat.
 - ``tools``: the tools and the steps of the chat.
+- ``files``: the tool that shows an image or a PDF to the model.
 - ``prompts``: the user prompt of each item kind.
 - ``metadata``: the brief and the skills of ``/hagent/run``.
 - ``models``, ``telemetry``, ``history``, ``settings``.

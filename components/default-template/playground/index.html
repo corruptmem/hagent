@@ -44,6 +44,7 @@ a { color: var(--accent); }
 #beside:empty { display: none; }
 #beside .column > div { margin: 6px 0; }
 details { font-size: 13px; margin: 5px 0; color: var(--dim); }
+img { max-width: 100%; max-height: 320px; display: block; }
 summary { cursor: pointer; } details[open] > summary { color: var(--text); }
 .bad, .bad summary { color: var(--bad); }
 .inner { border-left: 2px solid var(--line); margin: 6px 0 12px 4px; padding-left: 12px; color: var(--text); }
@@ -168,7 +169,8 @@ function content(item) {
       else if (typeof part?.text === "string") {
         found.push(make("div", "text", part.text));
         if (part.annotations?.length) found.push(block(part.annotations));
-      } else if (item.role && part?.type) found.push(...content(part));
+      } else if (file(part)) found.push(file(part));
+      else if (item.role && part?.type) found.push(...content(part));
       else found.push(block(part));
     }
     for (const call of take("tool_calls") ?? [])
@@ -184,9 +186,21 @@ function content(item) {
   if (Object.keys(other).length) found.push(block(other));
   return found;
 }
+// An image or a PDF: the hub gives its address in place of its data.
+function file(part) {
+  const url = [part?.image_url?.url, part?.image_url, part?.file?.file_data, part?.file_data, part?.source?.data]
+    .find((v) => typeof v === "string" && v.startsWith("/api/files/"));
+  if (!url) return null;
+  const image = /image/.test(part.type), box = make("a");
+  box.href = url; box.target = "_blank";
+  const inner = make(image ? "img" : "span", "", image ? undefined : "Open the PDF");
+  if (image) { inner.src = url; inner.alt = "The image that the model saw"; }
+  box.append(inner);
+  return box;
+}
 const result = (v) => {
   const parts = Array.isArray(v) ? v : [v];
-  return parts.map((p) => block(p?.text ?? p ?? ""));
+  return parts.map((p) => file(p) ?? block(p?.text ?? p ?? ""));
 };
 
 function kind(item) {

@@ -43,6 +43,9 @@ Principles:
 ## Tools
 
 - `shell`: run a command in the machine as root. See "The shell".
+- `attach_file`: look at an image or a PDF. You see it until the turn ends, so
+  note what you need. hagent reserves your budget by the size of the file: make
+  a large image smaller first, for example to 1000 pixels.
 - `end_silently`: end a turn with no text. When the operator waits for an
   answer, it works only after you wrote the answer.
 
@@ -63,8 +66,7 @@ For all things of hagent, run `hagent-cli` in the shell. See "The channel".
   stay. Use absolute paths.
 - `timeout` (120 s, at most 270 s) is how long you wait. A command that needs
   longer is not stopped. You get its log and the command that stops it. Read
-  the log later with `tail` (there is no tool `read_file`), and stop each
-  command that you no longer need. For a hard limit, use `timeout 60 <command>`.
+  the log later with `tail`, and stop each command that you no longer need. For a hard limit, use `timeout 60 <command>`.
 - Nothing tells you when a command in the background ends. The log of an ended
   command stays for one day.
 - A command gets no input. For a program that asks questions or needs a

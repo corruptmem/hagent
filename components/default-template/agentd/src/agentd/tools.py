@@ -1,6 +1,7 @@
 """The tools of the default agent, and the steps that the chat shows.
 
-The agent has a shell, and one tool that ends a turn with no text. For all
+The agent has a shell, a tool to look at an image or a PDF (``files``), and one
+tool that ends a turn with no text. For all
 things of hagent (messages, questions, requests, Home Assistant) it runs
 ``hagent-cli`` in the shell.
 """
@@ -58,9 +59,33 @@ class Turn:
         return self.answer is not None and not self.reply
 
 
+SHELL_TEXT = """Run a shell command in this machine as root and return its output.
+
+`foreground` (the default) waits up to `timeout` seconds (default 120, at most
+270). It returns stdout and stderr together, then the PID, the path of the log,
+the path of the status file and the exit code. A command that still runs at the
+timeout is not stopped. `background` returns the PID and the paths at once. Read
+the log later with `tail`, and stop the command with the `kill` command that the
+result names. Nothing tells you when it ends.
+
+The output is cut to its last 16 KB. The log has all of it. Read a long file or
+log in parts of 15000 bytes: `head -c 15000 FILE`, then `tail -c +15001 FILE |
+head -c 15000`, and so on."""
+
+
 class PlainShell(Shell[Turn]):
-    """The shell of the Pydantic AI harness, without its line about the working
-    directory. The line comes after the brief, and ``instructions.md`` has it."""
+    """The shell of the Pydantic AI harness with a text of its own: the one of the
+    harness names a tool ``read_file``. It also has no line about the working
+    directory. That comes after the brief, and ``instructions.md`` has it."""
+
+    async def prepare_tools(
+        self, ctx: RunContext[Turn], tool_defs: list[ToolDefinition]
+    ) -> list[ToolDefinition]:
+        del ctx
+        return [
+            replace(d, description=SHELL_TEXT) if d.name == "shell" else d
+            for d in tool_defs
+        ]
 
     async def for_run(self, ctx: RunContext[Turn]) -> AbstractCapability[Turn]:
         del ctx
@@ -154,6 +179,8 @@ def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
         # The instructions ask for a comment in the first line.
         lines = str(args.get("command") or "").strip().splitlines()
         return (lines[0].lstrip("#!").strip() if lines else "") or "Run a command"
+    if tool == "attach_file":
+        return f"Look at {Path(str(args.get('path') or 'a file')).name}"
     if tool in {"load_capability", "load_skill"}:
         return f"Read the skill {args.get('name') or args.get('id') or ''}".strip()
     return None

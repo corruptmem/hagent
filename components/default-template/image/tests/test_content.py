@@ -28,6 +28,7 @@ AGENT = {
             "__main__",
             "answer",
             "channel",
+            "files",
             "history",
             "metadata",
             "models",

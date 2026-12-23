@@ -24,6 +24,8 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
+from agentd.files import without_files
+
 log = logging.getLogger(__name__)
 # The ended items that the agent remembers.
 MAX_ENDED = 500
@@ -124,13 +126,14 @@ class History:
 
     def save(self, messages: Sequence[ModelMessage], lost: str = "") -> None:
         """Save ``messages`` with no pinned prompt: only the prompt of the
-        current turn must survive the compaction. With ``lost``, the messages
+        current turn must survive the compaction. The files that the model saw
+        go too. With ``lost``, the messages
         replace a history that the provider refused. The old file stays as
         ``chat.bad``. A full disk changes nothing. After a stop at any step,
         the old or the new history is there, and no loss is without its note."""
         if messages and _only_reasoning(messages[-1]):
             messages = messages[:-1]
-        plain = [_unpinned(m) for m in messages]
+        plain = [without_files(_unpinned(m)) for m in messages]
         with _replacing(self._path, ModelMessagesTypeAdapter.dump_json(plain)):
             if lost:
                 self._keep()
