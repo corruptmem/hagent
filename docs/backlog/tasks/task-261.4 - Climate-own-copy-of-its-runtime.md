@@ -4,7 +4,7 @@ title: 'Climate: own copy of its runtime'
 status: To Do
 assignee: []
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-23 01:55'
+updated_date: '2026-12-23 02:09'
 labels:
   - machine
 dependencies:
@@ -31,4 +31,6 @@ The same as for Occupancy, for the Climate agent. It controls the heating, so it
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-23: read-only inventory done. The agent committed its open work itself (589d0e5, eb22ecc); a pattern search found no secret. The runtime code is identical to 7729b066. No change in the machine.
+
+2026-12-23: correction: the pattern search gave 2 hits. Both are ContextVar reset tokens in nmpc/test365.py, not secrets.
 <!-- SECTION:NOTES:END -->

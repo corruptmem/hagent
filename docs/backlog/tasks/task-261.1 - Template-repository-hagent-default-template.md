@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-23 01:54'
+updated_date: '2026-12-23 02:09'
 labels:
   - machine
 dependencies: []
@@ -34,4 +34,6 @@ Put the default agent and the channel library in their own public repository tha
 Operator 2026-12-23: the licence is MIT.
 
 2026-12-23: built locally in hagent-default-template, commit 5ee9473, MIT. Checks pass from a fresh clone (ruff, strict mypy, 256 tests). A container simulation with the apply script of hagent passes, also after a killed installation. Not tested: systemd and a real machine. Waits for the review at G1.
+
+2026-12-23: the final commit for the review is ccf5a03 (it replaces 5ee9473). check.sh now fits a machine of 1 GiB; mypy is only in check.sh all.
 <!-- SECTION:NOTES:END -->
