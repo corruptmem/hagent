@@ -1,9 +1,11 @@
 ---
 id: TASK-255
 title: 'Standardise on machine agents: remove the code and pipeline harnesses'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-18 22:21'
+updated_date: '2026-12-18 22:37'
 labels:
   - machine
   - cleanup

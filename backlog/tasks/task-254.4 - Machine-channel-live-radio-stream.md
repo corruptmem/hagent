@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:33'
-updated_date: '2026-12-19 00:40'
+updated_date: '2026-12-19 00:54'
 labels:
   - radio
   - app
@@ -66,4 +66,6 @@ Fix round 1 (review-254.4): commits 5f6b577c (app) and f13ef936 (runner, client,
 - I-3: a refusal during a resume read sends nothing of that page and no live event.
 - M-1 to M-6: fixed or documented. M-2 adds the thin store read RadioStore.last_seq().
 - Each B and I fix has a test that failed before the fix. No new tool, route or code tool name.
+
+Second review (2026-12-19): no blocker, no important finding. Two minor follow-ups: m-1 a resume seq above the store top (a new store file) skips the records of the first read; the missed event states last_seq, so the gap is visible. m-2 an idle client stream kept by code past its invocation holds one of the 4 app stream slots until the child restarts. Full check on main with TASK-254.2 to 254.4 merged: passed (app 8380, machine-agent 372, integration 158+21, frontend 1188).
 <!-- SECTION:NOTES:END -->

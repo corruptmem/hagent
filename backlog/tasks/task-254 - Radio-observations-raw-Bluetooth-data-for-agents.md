@@ -1,9 +1,11 @@
 ---
 id: TASK-254
 title: 'Radio observations: raw Bluetooth data for agents'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-18 15:32'
+updated_date: '2026-12-19 00:14'
 labels:
   - radio
   - integration

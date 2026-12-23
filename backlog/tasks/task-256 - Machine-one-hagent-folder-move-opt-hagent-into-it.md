@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-19 02:31'
+updated_date: '2026-12-22 01:54'
 labels:
   - machine
 dependencies: []
@@ -101,4 +101,6 @@ VM order: import image 11 (README step 3) before the app deploy; then the steps 
 2026-12-19 builder, commit 9b6c4aab (lead decision): image_outdated is a log warning of the availability check, as pool_on_root_disk; the harness stays available. Machines.provision checks the image property (IncusClient.image_version) and raises MachineError 'image_outdated: ... Import the new image ...' before any Incus write; a machine that exists still starts (test_a_create_refuses_an_outdated_image, test_the_check_warns_about_an_outdated_image). write_set has executable= (mode 0755) and write_bin_dir(folder, programs) writes programs as 0755, README 0644 (test_the_programs_of_the_bin_dir_are_executable). Docs: design 3.2 and 14, api.md, README, changes. Checks: ruff, strict mypy (808), touched app tests 249 passed 1 skipped.
 
 2026-12-19 lead: review 2 (briefs/review2-256-report.md) found the branch ready. Lead fixed finding 1 (67ff49fa: 5 s limit and aiohttp/OS errors on the /etc/hagent-image read; test fails without the fix) and the README nits 3 and 7. Left for TASK-256.1: more unit tests of hostile image-file cases (directory, oversized file, bad value), the fallback that also drops /hagent/bin when only /hagent/run blocks, and stale .env-* temp files after a killed app run.
+
+2026-12-22 deploy on the VM: image 11 is hagent-default (old image kept as hagent-default-v6). update-agent.sh ran on both machines, then the app (d888d971) started. A restart through the app moved each machine to /hagent/{ipc,bin,run}. A second update-agent.sh run removed the old-layout files and /opt/hagent. Snapshots: schedule-20261222t014556z-pre256 and schedule-20261222t015329z-post256. App data backup: /var/lib/hagent.bak-20261222-pre256. Podman rollback tag: localhost/hagent:rollback-pre256. The Incus tests on the VM found four test faults (fixed in fefdef62) and TASK-259.
 <!-- SECTION:NOTES:END -->

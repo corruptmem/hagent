@@ -1,10 +1,11 @@
 ---
 id: TASK-255.6
 title: Remove the HA app (add-on) packaging
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-18 22:23'
-updated_date: '2026-12-19 00:22'
+updated_date: '2026-12-23 01:24'
 labels:
   - machine
   - packaging
@@ -32,4 +33,8 @@ The VM install is the only target. Remove the HA app packaging (the add-on build
 
 <!-- SECTION:NOTES:BEGIN -->
 Constraint (2026-12-19): deploy/standalone/build.sh builds from hagent/Dockerfile and reads the version from hagent/config.yaml; mise run release writes hagent/CHANGELOG.md and that version. Move these (for example to deploy/standalone/) before the hagent/ folder goes. TASK-257 adds a Rust build stage to the same Dockerfile.
+
+Builder removed hagent/ and the code of the app install (947f8e1d, 7e035a8e, 332582fa, 8b5246ba, 3baac8f2, 6205ae90; docs 97f66e85). Dockerfile and rootfs are in deploy/standalone/, the version is in VERSION, the changelog is in CHANGELOG.md. AC 3 is open: the image is not built and not started. The new unit uses the default AppArmor and seccomp profiles of Podman; the Incus socket is not tested with them. Before the deploy: tag the old image and copy the data, because the migrations are one-way. Open for the operator: keep skills-library/, a smoke test of the image, the sensor Open pins. Report: rm-pipeline HEAD 6205ae90, not pushed and not merged. Lead check 2026-12-23: the full mise run check on the branch ended with exit 0 (without the Incus tests and the image build). Read-only check of the VM database: no machine agent has rows in code_repo_events, search_passages or knowledge_stores.
+
+Operator decisions 2026-12-23: (1) hagent keeps a skills library; its form is open, so do not change skills-library/ now. (2) No smoke test of the image: too slow. (3) The sensor Open pins for machine agents: later. (4) Merge rm-pipeline to main; no change to production yet.
 <!-- SECTION:NOTES:END -->
