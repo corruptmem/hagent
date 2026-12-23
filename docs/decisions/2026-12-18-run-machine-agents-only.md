@@ -111,6 +111,9 @@ app shows it as not supported.
 - Replaces ADR 2026-12-10 "Give each agent type its own knowledge stores".
 - The code-specific ADRs of 2026-12-02, 2026-12-09 and 2026-12-11 no
   longer apply.
+- ADR 2026-12-23 "Keep agent programs out of this repository" replaces the
+  part that keeps the default agent, the runner, the client library and the
+  repository format.
 - Backlog: TASK-255 and its subtasks.
 - Revisit if a use case needs an agent that a machine cannot run, for
   example an install without a host for system containers.
