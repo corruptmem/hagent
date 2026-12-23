@@ -1,11 +1,11 @@
 ---
 id: TASK-264.1
 title: 'hagent-default-template: build and publish the machine image'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-23 03:55'
-updated_date: '2026-12-23 21:29'
+updated_date: '2026-12-23 21:34'
 labels:
   - machine
 dependencies: []
@@ -42,4 +42,12 @@ A Dockerfile in hagent-default-template makes the whole root file system: Debian
 
 <!-- SECTION:NOTES:BEGIN -->
 Merged to main of the template as 11aaed5. GitHub run 51254906933 passed on the same commit: content test, boot test in Incus with no network, 247 agent tests. The boot test needs NESTING=true on the Ubuntu host of GitHub. An older BuildKit removed the x from folders with COPY --chmod=u=rwX, so /etc was closed to all users but root. The build now sets the modes with chmod in a stage of its own, and the content test finds closed folders. Open: the first version tag, a check of the public download, and a boot of that file on Debian.
+
+v1.0.0 is public (GitHub run 51442639441). The download from releases/latest matches its SHA-256 and passes the content test. The boot test of the same file passes on Debian 13 with Incus 6.0.4 and no nesting.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The template repository builds a complete machine as machine.tar.xz with image/build.sh and publishes it from GitHub Actions at each version tag. The content test and the boot test passed on GitHub and, for the published v1.0.0, on Debian 13.
+<!-- SECTION:FINAL_SUMMARY:END -->
