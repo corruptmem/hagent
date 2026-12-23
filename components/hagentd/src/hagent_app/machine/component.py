@@ -93,6 +93,8 @@ from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
+from hagent_app.machine.setup_status import Setup, is_new_try, setup_problem
+from hagent_app.machine.setup_status import parse as parse_setup
 from hagent_app.machine.states import (
     OPERATOR,
     Action,
@@ -104,7 +106,7 @@ from hagent_app.machine.states import (
 from hagent_app.machine.status_api import StatusApi, StatusParts
 from hagent_app.machine.template import TemplateError, TemplateGit
 from hagent_app.machine.template_api import NewAgentApi, NewAgentParts
-from hagent_app.machine.template_files import FileWrite
+from hagent_app.machine.template_files import SETUP_STATUS, FileWrite
 from hagent_app.machine.templates import KNOWN_HOSTS, STAGING_DIR, Templates
 from hagent_app.machine.terminal_api import TerminalApi, TerminalParts
 from hagent_app.machine.traces import Traces
@@ -135,6 +137,8 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 # The scoped name of the refused networks of the egress proxy (TASK-210.40).
+# The time limit of the read of the setup status in a machine.
+SETUP_READ_SECONDS = 5.0
 REFUSED_NETWORKS = "machine.egress_refused_networks"
 
 # The time between two log checks of the machine pool.
@@ -276,12 +280,17 @@ class MachineComponent:
         self._harness: MachineHarness | None = None
         # The template repositories of new machine agents (TASK-210.30), and
         # the parts that the create route needs. The component holds no
-        # agents component: the app passes it to ``new_agent_routes``.
+        # agents component: the app passes it to ``new_agent_api``.
         self.templates: Templates | None = None
         # The check of the limits in each save of a definition. It holds the
         # daily budget of all machine agents together (``type_budget``).
         self.limit_check = LimitCheck()
         self.default_skills: Callable[[], tuple[str, ...]] = tuple
+        # The default template of a new machine agent (TASK-261.2). The app
+        # binds the setting.
+        self.default_template: Callable[[], str | None] = lambda: None
+        # The finished setup of each machine: it does not change again.
+        self._set_up: dict[str, Setup] = {}
         # The limits of the machine of each agent at its last converge.
         self._limits: dict[str, MachineLimits] = {}
         # One lock for each agent: each step of one agent runs from end to
@@ -596,12 +605,12 @@ class MachineComponent:
             return None
         return self._db, self._reader
 
-    def new_agent_routes(self, agents: AgentsComponent) -> list[web.RouteDef]:
-        """The routes of the New machine agent page (TASK-210.30). Only the
-        routes hold ``agents``: the machine component is in the tool env of
+    def new_agent_api(self, agents: AgentsComponent) -> NewAgentApi:
+        """The API of the New machine agent page (TASK-210.30). Only the
+        API holds ``agents``: the machine component is in the tool env of
         each agent, and the tools must not reach the agent service
         (``test_tools_no_writer.py``)."""
-        return NewAgentApi(functools.partial(self._new_agent_parts, agents)).routes()
+        return NewAgentApi(functools.partial(self._new_agent_parts, agents))
 
     def _new_agent_parts(self, agents: AgentsComponent) -> NewAgentParts | None:
         if self._reader is None or self._config is None or self.templates is None:
@@ -620,6 +629,7 @@ class MachineComponent:
             agent_budget=self._default_budget or (lambda: 0.0),
             type_budget=self.type_budget or (lambda: 0.0),
             default_skills=self.default_skills,
+            default_template=self.default_template,
             shared_skills=shared,
         )
 
@@ -1431,6 +1441,7 @@ class MachineComponent:
         machines = self._machines()
         await self._refresh_metadata(agent_id)
         await machines.provision(agent_id)
+        self._set_up.pop(agent_id, None)
         await self._apply_template(agent_id)
         await self._mount_metadata(agent_id)
         await self._open_channel(agent_id)
@@ -1464,6 +1475,7 @@ class MachineComponent:
         await machines.remove(agent_id)
         self._failed.pop(agent_id, None)
         self._limits.pop(agent_id, None)
+        self._set_up.pop(agent_id, None)
         if self.repos is not None:
             await self.repos.forget(agent_id)
         if self.templates is not None:
@@ -1554,16 +1566,20 @@ class MachineComponent:
 
     async def problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
         """What stops the work of the agent now (section 18.8): a full disk
-        first, then an inbox that the agent does not read, then the causes of
-        no model call. ``waiting`` is true when its inbox has items that did not
-        end."""
+        first, then the setup of the template, then an inbox that the agent does
+        not read, then the causes of no model call. ``waiting`` is true when its
+        inbox has items that did not end."""
+        setup = await self._setup(agent)
         found = await self._model_problems(agent, waiting=waiting)
         if any(p.code == "budget_spent" for p in found):
             self._saw_budget(agent.id, spent=True)
         else:
             self._saw_budget(agent.id, spent=False)
-            if waiting and (unread := await self._unread(agent)) is not None:
+            unread = await self._unread(agent, setup) if waiting else None
+            if unread is not None:
                 found = [unread, *found]
+        if setup is not None and (problem := setup_problem(setup)) is not None:
+            found = [problem, *found]
         if self.machines is None or self._config is None:
             return found
         use = await self.machines.disk_use(agent.id)
@@ -1624,11 +1640,59 @@ class MachineComponent:
                 found.append(budget)
         return found
 
-    async def _unread(self, agent: Agent) -> Problem | None:
+    async def _setup(self, agent: Agent) -> Setup | None:
+        """The setup of the machine from its template (TASK-261.2), or ``None``:
+        no template, a machine that starts or is off, or a state that the app
+        does not know."""
+        if self.templates is None or not agent.enabled or agent.id in self._moves:
+            return None
+        if (known := self._set_up.get(agent.id)) is not None:
+            return known
+        record = await self.templates.record(agent.id)
+        if record is None or await self.held(agent.id):
+            return None
+        if record.state == "applied":
+            return await self._read_setup(agent)
+        # The app writes the files before the first start.
+        return None if record.error is None else Setup("failed", cause=record.error)
+
+    async def _read_setup(self, agent: Agent) -> Setup | None:
+        """The setup state in the file of the machine."""
+        if self._db is None or self._incus is None:
+            return None
+        paths = self._machines().paths(agent.id)
+        try:
+            async with asyncio.timeout(SETUP_READ_SECONDS):
+                data = await self._incus.read_small_file(
+                    paths.machine, paths, SETUP_STATUS
+                )
+        except (IncusError, aiohttp.ClientError, OSError, TimeoutError) as err:
+            _LOG.warning("cannot read the setup of %s: %s", paths.machine, err)
+            return None
+        found = parse_setup(data)
+        if found is None:
+            return None
+        mark = await self._db.run(lambda c: states.read_mark(c, agent.id))
+        if found.state == "running" and (mark is None or not mark.running):
+            return Setup("failed", found.at, "the machine stopped before its end")
+        if found.state == "failed" and mark is not None and mark.started_at:
+            # The machine started after this failure: the new try has not
+            # written its state yet.
+            started = datetime.fromisoformat(mark.started_at)
+            if is_new_try(found, started, datetime.now(UTC)):
+                return Setup("running", started)
+        if found.state == "done":
+            self._set_up[agent.id] = found
+        return found
+
+    async def _unread(self, agent: Agent, setup: Setup | None) -> Problem | None:
         """The problem of a running machine that does not read its inbox. The
         state of the machine comes from the last look at Incus (``states.py``),
-        so this reads only the database."""
+        so this reads only the database. The agent of a template starts after a
+        good setup, so ``setup`` is then the cause."""
         inbox = self.inbox
+        if setup is not None and setup.state != "done":
+            return None
         if self._db is None or inbox is None or not agent.enabled:
             return None
         quiet, now = inbox.quiet_since(agent.id), inbox.now()
@@ -1648,6 +1712,8 @@ class MachineComponent:
         if mark is None or not mark.running or held:
             return None
         ready = [quiet]
+        if setup is not None and setup.at is not None:
+            ready.append(min(setup.at, now))
         if mark.started_at is not None:
             ready.append(datetime.fromisoformat(mark.started_at))
         if (free := self._free_at.get(agent.id)) is not None:

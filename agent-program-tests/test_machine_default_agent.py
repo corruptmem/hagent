@@ -27,7 +27,7 @@ from test_machine_models import _chat_reply, _json
 # ``env`` is a fixture.
 from test_machine_traces import MODEL, A, Env, env  # noqa: F401
 
-PROJECT = Path(__file__).parents[3] / "machine-agent"
+PROJECT = Path(__file__).parents[1] / "machine-agent"
 PYTHON = PROJECT / ".venv/bin/python"
 # The fake provider of this file speaks chat completions.
 # ``test_machine_responses.py`` runs the agent with an OpenAI model.

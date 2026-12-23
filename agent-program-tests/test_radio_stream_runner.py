@@ -35,7 +35,7 @@ from test_radio_stream import (
     until,
 )
 
-RUNNER = Path(__file__).parents[3] / "machine-agent" / "src"
+RUNNER = Path(__file__).parents[1] / "machine-agent" / "src"
 if str(RUNNER) not in sys.path:
     sys.path.append(str(RUNNER))
 

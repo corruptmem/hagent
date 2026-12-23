@@ -597,10 +597,11 @@ async def test_the_log_filters_and_follows_in_the_machine(env: Env) -> None:
     assert [e["text"] for e in body["lines"]] == ["one", "two"]
     sent = env.fake.execs[0]["command"]
     assert "--priority=warning" in sent
-    assert sent[-3:] == [
+    assert sent[-4:] == [
         f"--lines=+{LOG_LIMITS.lines}",
         f"--after-cursor={CURSOR}",
         "_SYSTEMD_UNIT=hagent-agent.service",
+        "_SYSTEMD_UNIT=hagent-template-agent.service",
     ]
     # No new line: the place stays.
     env.says()

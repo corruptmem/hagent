@@ -36,6 +36,9 @@ type IPNetwork = IPv4Network | IPv6Network
 type Host = str | IPAddress
 
 MAX_ENTRIES = 200
+# The hosts of PyPI (TASK-261.2): its index and its files. The egress allowlist
+# of a new machine holds them, because a template installs its packages there.
+PYPI_HOSTS = ("pypi.org:443", "files.pythonhosted.org:443")
 # The refused networks of the setting: a runaway limit. A home needs a few.
 MAX_NETWORKS = 1000
 MAX_NAME = 253

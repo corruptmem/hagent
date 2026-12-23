@@ -554,6 +554,18 @@ Body: `{"definition": <definition>}`.
 
 The app creates the agent and version 1. It returns the agent with status
 201.
+
+A machine agent starts from the default template (the setting
+`default_template`, TASK-261.2), as `POST api/machine/agents` with no
+`template`. The template errors of that route apply. With no
+`machine.egress`, the app adds `pypi.org:443` and
+`files.pythonhosted.org:443`. A list in the body stays as it is, also an empty
+one. A copy of a machine agent starts from the template of its source, at the
+same commit. A copy with an SSH template fails with 422 `deploy_key_needed`,
+because the app no longer has the key. A copy of an agent with no template has
+no template. While the machine harness does not run, both routes give 503
+`harness_unavailable` for a machine agent.
+
 A chat model that the app does not know fails with 422
 `definition_invalid`, with the error type `model_unknown` at the field
 (TASK-157). The same check applies to each save of a definition. The UI
@@ -1126,9 +1138,16 @@ The list is empty when the agent can work.
 ```
 
 - `code` is `disk_start_failed`, `disk_full`, `image_outdated`,
-  `inbox_not_read`, `model_not_callable`, `budget_spent` or
+  `setup_running`, `setup_failed`, `inbox_not_read`, `model_not_callable`, `budget_spent` or
   `model_call_refused`. A problem of the disk comes first, then
-  `image_outdated`, then `inbox_not_read`.
+  `image_outdated`, then the setup, then `inbox_not_read`.
+- `setup_running` and `setup_failed` (TASK-261.2): the setup of the template
+  runs or failed. `since` is the time of that state. The first line of
+  `message` gives the cause. The other lines are the end of the output, at most
+  1,500 characters of text from the machine. `inbox_not_read` does not come
+  with them. To run a failed setup again, restart the machine: `POST
+  api/agents/{id}/machine/state` with `{"action": "restart"}`. A machine of an
+  older app gives no such state.
 - `image_outdated` (TASK-256): the machine has an image before version 11, so
   it keeps the layout with `/opt/hagent`. The machine still works. `message`
   names the version and the next step. The availability check does not make
@@ -1646,11 +1665,13 @@ the machine harness does not run.
     "max": {"daily_usd": 5.0, "memory_mib": 1024, "cpus": 1.0, "disk_gib": 10}
   },
   "skills": [{"name": "<skill>", "description": "<text>", "source": "<source>"}],
-  "base": {"name": "debian-13", "label": "Debian 13"}
+  "base": {"name": "debian-13", "label": "Debian 13"},
+  "template": "https://<host>/<owner>/<repo>.git"
 }
 ```
 
-`limits` holds the default limits of a new machine agent and their
+`template` is the URL of the default template, or null when the setting
+`default_template` is empty. `limits` holds the default limits of a new machine agent and their
 ceilings: the daily budget of a machine agent and of the machine type,
 and the memory, CPU and disk settings of the machine. `skills` holds the
 installed skills that the setting `library_skills_default` of the machine
@@ -1717,7 +1738,11 @@ api/machine/new`. The daily budget must stay at or below the budget of the
 machine type, and `machine.limits` at or below the machine settings, else
 422 `definition_invalid` with the error type `limit_above_setting`. Each
 other save of the definition checks the same limits.
-`template` is null for the default machine. With a template, the app
+With no `template` key, the app takes the head of the default template (the
+setting `default_template`). If it cannot read that repository, it gives the
+error of the check and creates no agent. `template` null gives a machine with
+no template. With no `machine.egress` in the definition, the app adds the two
+hosts of PyPI, as `POST api/agents`. With a template, the app
 fetches the commit that the check showed, not a newer head of the branch.
 If the repository no longer holds that commit, the route gives 409
 `template_moved` and creates no agent. The app writes the tree of the
@@ -3457,6 +3482,7 @@ The settings (the plain names):
 | `record_retention` | Harness setting (TASK-66.16). The retention of the audit and chat rows of agents (see "Retention of agent rows"). An object with 4 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads in the audit log. `chat_days` (2 to 3,660, default 400) and `chats_per_agent` (100 to 10,000,000, default 20,000): the messages and the invocations. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `trace_limits` | Harness setting of the machine harness (TASK-210.18). The limits of the stored traces of machine agents (see "Turns and traces"). An object with 7 fields; each field can be `null` for its default. `retention_days` (1 to 90, default 7): a span goes this many days after its start. `spans_per_request` (100 to 100,000, default 5,000), `spans_per_hour` (1,000 to 10,000,000, default 50,000) and `spans_per_day` (1,000 to 100,000,000, default 200,000): the app drops and counts the spans of an agent past them. `mib_per_hour` (16 to 1,000,000, default 256): the trace data that the app writes for one agent in one hour; the app drops and counts the spans past it. `agent_mib` (16 to 1,000,000, default 256) and `install_mib` (16 to 1,000,000, default 2,048): the stored data of one agent and of all agents; the oldest traces go first. Each limit only stops a runaway. Only the operator changes it. A change applies to the next request, and to the stored traces at the next hourly prune. |
 | `egress_refused_networks` | Harness setting of the machine harness (TASK-210.40). More networks that the egress proxy refuses for each machine agent, after the DNS answer and also for a listed name (design-machine section 10.2). A list of IPv4 and IPv6 networks in CIDR form, at most 1000. An address with no prefix length is one address (`/32` or `/128`). A save writes the canonical form of each network, for example `2001:db8::/48`. A network with host bits set, a text that is no network and a network twice fail with `settings_invalid`. An IP literal in the egress list of an agent still opens its one address. The default is `[]`. Only the operator changes it, so that an agent cannot open a network of the home. A change applies to the next request, and the proxy closes each open connection to an address in a refused network. |
+| `default_template` | Harness setting of the machine harness (TASK-261.2). The template repository of a new machine agent when the person names no other one: an `https` URL with at most 500 characters. An empty text gives a machine with no template. Another form fails with `settings_invalid`. Its code runs as root in the new machine, so only the operator changes it. A change applies only to new agents. |
 | `stall_threshold_ms` | General setting (TASK-231.1). The stall threshold of the stall watch in ms, 500 to 60,000, default 500. A pause of the event loop above it is a stall: the app log gets its stack (see "Diagnostics"). The app applies a change at once. Only the operator changes it, so that an agent cannot hide the stalls that it causes. |
 | `database_warning_mb` | General setting (TASK-219). The used size of the database in MiB above which HA shows the repair issue `database_size`, 0 to 10,000,000. 0 turns the warning off. The default is 4,096. Only the operator changes it. See "Read the database size" and `docs/link.md`, "Database size". |
 | `model_labels` | General setting (TASK-223). The operator label of each model: an object keyed by `<provider>:<model>` (the provider `openai`, `openrouter` or `anthropic`), at most 500 entries. Each label has `tier` (`light`, `standard` or `heavy`, or `null`) and `note` (1 to 200 characters, or `null`); one of them at least. The **tier** is the weight class of the model in the judgement of the operator. A twin (the same model through another provider) does not share the label. The catalogue returns `tier` and `note` for each model. The default is `{}`. `model_label_suggestions` of the settings object gives suggestions, not stored values. Only the operator changes it, so that an agent cannot rate the models that it chooses from. A change applies at the next listing or turn. |

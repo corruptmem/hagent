@@ -50,7 +50,9 @@ JOURNAL = (
 )
 _ERR, _WARNING, _INFO = 3, 4, 6
 _BYTE = 255
-AGENT_UNIT = "hagent-agent.service"
+# The agent of the image, and the agent of a template (``template_files.py``).
+# Only one of them runs in a machine.
+AGENT_UNITS = ("hagent-agent.service", "hagent-template-agent.service")
 # The services of the system itself. The panel shows them as one source.
 _SYSTEM = ("systemd-", "dbus", "getty@", "console-getty", "container-getty@", "user@")
 # 2000-01-01 and 2200-01-01 in microseconds: a time outside has no use.
@@ -81,15 +83,20 @@ def command(
         if after is None
         else (f"--lines=+{lines}", f"--after-cursor={after}")
     )
-    unit = AGENT_UNIT if source == "agent" else f"{source}.service"
-    match = () if source in {None, "system"} else (f"_SYSTEMD_UNIT={unit}",)
+    units: tuple[str, ...] = ()
+    if source == "agent":
+        units = AGENT_UNITS
+    elif source not in {None, "system"}:
+        units = (f"{source}.service",)
+    # The journal gives the lines of each named unit.
+    match = tuple(f"_SYSTEMD_UNIT={unit}" for unit in units)
     return (*JOURNAL, f"--priority={LEVELS[level]}", *place, *match)
 
 
 def source_of(unit: Any) -> str:
     """The source of a line: ``agent``, a service of the agent, or
     ``system``."""
-    if unit == AGENT_UNIT:
+    if unit in AGENT_UNITS:
         return "agent"
     if (
         not isinstance(unit, str)

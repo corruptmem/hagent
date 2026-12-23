@@ -88,6 +88,7 @@ const PAGE_NAMES: Record<string, RegExp> = Object.fromEntries(
     "models",
     "skills",
     "retention",
+    "template",
     "network",
   ].map((id) => [id, new RegExp(`^${id}$`, "i")]),
 );
@@ -167,6 +168,25 @@ describe("settings", () => {
           ],
         },
       ]);
+    });
+  });
+
+  it("saves the default template, also an empty one", async () => {
+    const builtIn = "https://git.example.com/owner/default.git";
+    const api = settingsApi((call) =>
+      call.path === "/api/settings"
+        ? ok(makeSettings({ defaults: { default_template: builtIn } }))
+        : undefined,
+    );
+    await openSettings("machine", "template");
+    const field = screen.getByRole("textbox", { name: "Default template" });
+    expect(field).toHaveValue(builtIn);
+    await userEvent.clear(field);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save: Default template" }),
+    );
+    await waitFor(() => {
+      expect(patches(api)).toEqual([{ "machine.default_template": "" }]);
     });
   });
 
@@ -474,6 +494,7 @@ describe("settings sidebar", () => {
         "Models",
         "Skills",
         "Retention",
+        "Template",
         "Network",
       ]);
     });

@@ -62,14 +62,24 @@ function preview(ref: string): TemplatePreview {
   };
 }
 
-function setUp() {
+const DEFAULT_URL = MACHINE_NEW.template ?? "";
+
+function setUp(broken: { template: boolean } = { template: false }) {
   const created = makeAgent({ version: 1 });
   return fakeApi((call: Call) => {
     if (call.method === "GET" && call.path === "/api/skills?owner=shared")
       return { status: 200, body: { skills: INSTALLED } };
     if (call.method === "POST" && call.path === "/api/machine/template/check") {
-      const body = call.body as { ref: string | null };
-      return { status: 200, body: preview(body.ref ?? "main") };
+      const body = call.body as { url: string; ref?: string | null };
+      if (broken.template)
+        return {
+          status: 502,
+          body: { error: { code: "git_failed", message: "no such host" } },
+        };
+      return {
+        status: 200,
+        body: { ...preview(body.ref ?? "main"), url: body.url },
+      };
     }
     if (call.method === "POST" && call.path === "/api/machine/agents")
       return { status: 201, body: created };
@@ -121,11 +131,14 @@ describe("the New machine agent page (TASK-210.30)", () => {
     ).toBeInTheDocument();
   });
 
-  it("creates a default machine with the default skills and budget", async () => {
+  it("creates a machine from the default template with the default skills and budget", async () => {
     const api = setUp();
     const { router, container } = renderApp("/agents/new/machine");
     const el = await form(container);
     await userEvent.type(within(el).getByLabelText("Name"), "Planner");
+    // The page shows the repository and the commit before Create.
+    expect(within(el).getByText(DEFAULT_URL)).toBeInTheDocument();
+    await within(el).findByText(/Template found at/);
     await userEvent.click(
       within(el).getByRole("button", { name: TEXT.create }),
     );
@@ -133,7 +146,12 @@ describe("the New machine agent page (TASK-210.30)", () => {
       expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
     });
     const body = posted(api.calls);
-    expect(body.template).toBeNull();
+    expect(body.template).toEqual({
+      url: DEFAULT_URL,
+      ref: "main",
+      ref_kind: "branch",
+      commit: MAIN,
+    });
     expect(body.definition.kind).toBe("machine");
     expect(body.definition.skills).toEqual([
       { name: "tariff-math", version: null },
@@ -146,6 +164,50 @@ describe("the New machine agent page (TASK-210.30)", () => {
         (v) => v === null,
       ),
     ).toBe(true);
+  });
+
+  it("lets a person take another repository when the default one fails", async () => {
+    const broken = { template: true };
+    const api = setUp(broken);
+    const { container } = renderApp("/agents/new/machine");
+    const el = await form(container);
+    await userEvent.type(within(el).getByLabelText("Name"), "Planner");
+    await within(el).findByText(/no such host/);
+    const create = within(el).getByRole("button", { name: TEXT.create });
+    expect(create).toBeDisabled();
+    broken.template = false;
+    await userEvent.click(
+      within(el).getByRole("button", { name: TEXT.tryAgain }),
+    );
+    await within(el).findByText(/Template found at/);
+    expect(create).toBeEnabled();
+    await userEvent.click(
+      within(el).getByRole("radio", { name: new RegExp(TEXT.templateTitle) }),
+    );
+    await userEvent.type(
+      within(el).getByLabelText(TEXT.repository),
+      `${URL_TEXT}{Enter}`,
+    );
+    await within(el).findByText(/Template found at/);
+    await userEvent.click(create);
+    await waitFor(() => {
+      expect(posted(api.calls).template?.url).toBe(URL_TEXT);
+    });
+  });
+
+  it("removes the package hosts before the first start", async () => {
+    const api = setUp();
+    const { container } = renderApp("/agents/new/machine");
+    const el = await form(container);
+    await userEvent.type(within(el).getByLabelText("Name"), "Planner");
+    await within(el).findByText(/Template found at/);
+    await userEvent.click(within(el).getByLabelText(TEXT.pypi));
+    await userEvent.click(
+      within(el).getByRole("button", { name: TEXT.create }),
+    );
+    await waitFor(() => {
+      expect(posted(api.calls).definition.machine.egress).toEqual([]);
+    });
   });
 
   it("shows the template before Create and sends the shown commit", async () => {
@@ -233,6 +295,7 @@ describe("the New machine agent page (TASK-210.30)", () => {
     const budget = within(el).getByLabelText(TEXT.budget);
     await userEvent.clear(budget);
     await userEvent.type(budget, "0.25");
+    await within(el).findByText(/Template found at/);
     await userEvent.click(
       within(el).getByRole("button", { name: TEXT.create }),
     );
@@ -266,6 +329,7 @@ describe("the New machine agent page (TASK-210.30)", () => {
     await userEvent.click(
       within(el).getByRole("radio", { name: new RegExp(TEXT.defaultTitle) }),
     );
+    await within(el).findByText(/Template found at/);
     await userEvent.click(
       within(el).getByRole("button", { name: TEXT.create }),
     );
@@ -275,6 +339,6 @@ describe("the New machine agent page (TASK-210.30)", () => {
       );
     });
     expect(posted(api.calls).deploy_key).toBeNull();
-    expect(posted(api.calls).template).toBeNull();
+    expect(posted(api.calls).template?.url).toBe(DEFAULT_URL);
   });
 });

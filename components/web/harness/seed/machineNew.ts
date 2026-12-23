@@ -18,6 +18,7 @@ export const MACHINE_NEW: MachineNew = {
     },
   ],
   base: { name: "debian-13", label: "Debian 13" },
+  template: "https://git.example.com/owner/default.git",
 };
 
 const REFS: [string, "branch" | "tag"][] = [

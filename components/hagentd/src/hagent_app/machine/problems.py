@@ -8,7 +8,8 @@ it. The operator sees the problem in the UI.
 Each problem comes from the records of the app: the checks of the relay, the
 budgets, the model calls of the meter and the reads of the inbox. No value comes
 from the agent, so the problem also shows for an agent of its own and for an
-agent that stopped.
+agent that stopped. The one exception is the setup of a template
+(``setup_status.py``): its error is a text of the machine.
 """
 
 from __future__ import annotations

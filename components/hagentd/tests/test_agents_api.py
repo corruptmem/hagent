@@ -13,6 +13,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import AgentsComponent
 from hagent_app.app import App, AppContext
+from hagent_app.common.egress_hosts import PYPI_HOSTS
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.providers.cache import CacheTable
@@ -467,7 +468,11 @@ async def test_api_returns_503_before_start() -> None:
 
 async def test_the_egress_hosts_of_a_machine_agent(api: Api) -> None:
     agent = await api.create(kind="machine")
-    assert agent["definition"]["machine"]["egress"] == []
+    # A new agent has the hosts of PyPI (TASK-261.2).
+    assert agent["definition"]["machine"]["egress"] == list(PYPI_HOSTS)
+    status, data = await api.put(agent, machine__egress=[])
+    assert data["definition"]["machine"]["egress"] == []
+    agent = data
     hosts = ["Example.com.:443", "*.Example.ORG:80", "example.com:443"]
     status, data = await api.put(agent, machine__egress=hosts)
     assert status == 200, data

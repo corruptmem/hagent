@@ -1,27 +1,16 @@
-"""``GET /self`` lists the routes of the channel, and the instructions of the
-default agent name only what exists (TASK-210.19 AC 3)."""
+"""``GET /self`` lists the routes of the channel (TASK-210.19 AC 3)."""
 
 from __future__ import annotations
 
-import re
-from collections.abc import Iterator
-from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock
 
 import aiohttp
-import pytest
 from hagent_app.machine.channel import LATER_PATHS, ChannelServer, ChannelServices
 from hagent_app.machine.channel_index import TEXTS
-from hagent_app.machine.ports import REMOVED_MODES
 from helpers.fake_incus import short_dir
 
 AGENT = "a" * 32
-INSTRUCTIONS = (
-    Path(__file__).parents[3] / "machine-agent/src/hagent_agent/instructions.md"
-)
-# The addresses that start a path in the instructions.
-_CHANNEL = r"(?:http://127\.0\.0\.1:3180|http://hagent)"
 
 
 async def _routes() -> list[dict[str, Any]]:
@@ -99,33 +88,3 @@ async def test_self_lists_only_the_routes_that_run() -> None:
             await server.close_all()
     assert "/self" in paths
     assert not [p for p in paths if p.startswith(("/ha", "/messages", "/ports"))]
-
-
-def _paths(text: str) -> Iterator[str]:
-    """Each channel path in the instructions: after the address of the
-    channel, after an HTTP method, and in a call of an HTTP client."""
-    yield from re.findall(_CHANNEL + r"(/[\w/<>.-]*)", text)
-    yield from re.findall(r"\b(?:GET|POST|PUT|PATCH|DELETE) (/[\w/<>.-]*)", text)
-    yield from re.findall(r"\.(?:get|post|put|patch|delete)\(\"(/[\w/<>.-]*)", text)
-
-
-async def test_the_instructions_name_only_routes_that_exist() -> None:
-    text = INSTRUCTIONS.read_text()
-    found = {p.rstrip("/.") for p in _paths(text)}
-    assert "/self" in found
-    assert set(_paths('http.get("/ha/api/states").json()')) == {"/ha/api/states"}
-    patterns = [
-        re.compile(re.sub(r"<\w+>", "[^/]+", r["path"].rstrip("/")) + "$")
-        for r in await _routes()
-    ]
-    unknown = [p for p in found if not any(x.match(p) for x in patterns)]
-    assert unknown == []
-    for gone in ("AG-UI", "uvicorn"):
-        assert gone not in text
-
-
-@pytest.mark.parametrize("mode", sorted(REMOVED_MODES))
-def test_the_instructions_name_only_port_modes_that_exist(mode: str) -> None:
-    text = INSTRUCTIONS.read_text()
-    assert f"`{mode}`" not in text
-    assert f'"mode": "{mode}"' not in text

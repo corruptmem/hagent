@@ -53,7 +53,7 @@ function numberOf(text: string): number | null {
 
 /**
  * The creation screen of a machine agent (TASK-210.3, TASK-210.30): the
- * name, the brief, the machine base (the default machine or a template
+ * name, the brief, the machine base (the default template or another
  * repository), the skills and the limits. A template must pass the check
  * before Create; the create names the commit that the check showed, and
  * the app builds from that commit.
@@ -72,6 +72,7 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
   const [chosen, setChosen] = useState<readonly string[] | null>(null);
   const [customLimits, setCustomLimits] = useState(false);
   const [limits, setLimits] = useState<LimitDraft | null>(null);
+  const [pypi, setPypi] = useState(true);
   const briefId = useId();
 
   const check = useMutation({
@@ -87,6 +88,17 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
     },
   });
 
+  // The default template (TASK-261.2): the page shows its commit, and the
+  // create names that commit.
+  const defaultUrl = info.data?.template ?? null;
+  const standard = useQuery({
+    queryKey: machineNewKeys.template(defaultUrl ?? ""),
+    queryFn: () => machineNewApi.check({ url: defaultUrl ?? "" }),
+    enabled: defaultUrl !== null && base === "default",
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+
   if (info.error) return <ErrorMessage error={info.error} />;
   if (!info.data) return <Loading />;
   const data = info.data;
@@ -95,7 +107,11 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
   const draft = limits ?? draftOf(data);
   const current =
     preview !== null && preview.url === url.trim() ? preview : null;
-  const blocked = base === "template" && (current === null || check.isPending);
+  const picked = base === "template" ? current : (standard.data ?? null);
+  const blocked =
+    base === "template"
+      ? current === null || check.isPending
+      : defaultUrl !== null && picked === null;
 
   const runCheck = (ref: string | null) => {
     const typed = url.trim();
@@ -120,7 +136,11 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
           ? numberOf(draft.daily_usd)
           : data.limits.daily_usd,
       },
-      machine: custom ? { ...d.machine, limits: custom } : d.machine,
+      machine: {
+        ...d.machine,
+        ...(custom ? { limits: custom } : {}),
+        ...(pypi ? {} : { egress: [] }),
+      },
     };
   };
 
@@ -135,15 +155,14 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
       submit={(definition) =>
         machineNewApi.create({
           definition,
-          template:
-            base === "template" && current
-              ? {
-                  url: current.url,
-                  ref: current.ref,
-                  ref_kind: current.ref_kind,
-                  commit: current.commit,
-                }
-              : null,
+          template: picked
+            ? {
+                url: picked.url,
+                ref: picked.ref,
+                ref_kind: picked.ref_kind,
+                commit: picked.commit,
+              }
+            : null,
           deploy_key: base === "template" && key.trim() ? key : null,
         })
       }
@@ -176,8 +195,8 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
         >
           <BaseCard
             checked={base === "default"}
-            title={TEXT.defaultTitle}
-            text={TEXT.defaultText}
+            title={defaultUrl === null ? TEXT.plainTitle : TEXT.defaultTitle}
+            text={defaultUrl === null ? TEXT.plainText : TEXT.defaultText}
             onPick={() => {
               setBase("default");
             }}
@@ -202,7 +221,41 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
             error={check.error}
             onCheck={runCheck}
           />
+        ) : defaultUrl !== null ? (
+          <div className="machine-template">
+            <code className="machine-default-url">{defaultUrl}</code>
+            <CheckLine
+              preview={standard.data ?? null}
+              pending={standard.isFetching}
+              error={standard.error}
+            />
+            {standard.error && !standard.isFetching ? (
+              <button
+                type="button"
+                className="machine-again"
+                onClick={() => {
+                  void standard.refetch();
+                }}
+              >
+                {TEXT.tryAgain}
+              </button>
+            ) : null}
+          </div>
         ) : null}
+      </div>
+
+      <div className="new-machine-group">
+        <label className="new-machine-check">
+          <input
+            type="checkbox"
+            checked={pypi}
+            onChange={(e) => {
+              setPypi(e.target.checked);
+            }}
+          />
+          {TEXT.pypi}
+        </label>
+        <p className="new-machine-note">{TEXT.pypiNote}</p>
       </div>
 
       <div className="new-machine-group">

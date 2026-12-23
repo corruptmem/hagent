@@ -63,7 +63,8 @@
         "library_skills_default",
         "trace_limits",
         "record_retention",
-        "egress_refused_networks"
+        "egress_refused_networks",
+        "default_template"
       ],
       "available": false,
       "unavailable_reason": "incus_unreachable: No Incus socket at /nonexistent/incus.sock."

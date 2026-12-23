@@ -71,6 +71,15 @@ run = [
   "{{config_root}}/scripts/heavy uv run pytest",
 ]
 
+# The tests that need the app and an agent program of this repository. They go
+# with these programs (TASK-261.5). The first run installs the packages of
+# machine-agent/. No test of the app needs an agent program.
+[tasks.test-agent-programs]
+description = "Test the agent programs against the app"
+# Not beside the app tests: each one starts HAGENT_TEST_WORKERS processes.
+wait_for = ["test"]
+run = "{{config_root}}/scripts/heavy uv run pytest -n ${HAGENT_TEST_WORKERS:-4} --dist worksteal agent-program-tests"
+
 [tasks.machine-image]
 description = "Build the default machine image (needs Docker or Podman)"
 run = "deploy/machine/image/build.sh"
@@ -117,5 +126,6 @@ depends = [
   "typecheck-integration",
   "test-integration",
   "check-machine-agent",
+  "test-agent-programs",
   "frontend",
 ]

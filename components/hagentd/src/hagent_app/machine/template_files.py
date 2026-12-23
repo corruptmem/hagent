@@ -9,7 +9,10 @@ the machine only:
    once, before the agent starts. The script unpacks the tar file into
    ``/srv/agent`` and runs the setup script there as root. The setup script
    reaches the web only through the egress proxy and the allowlist of the
-   agent (section 10).
+   agent (section 10). It writes its state into ``setup-status``. When it
+   fails, ``report`` writes the cause and the last output there, also after a
+   kill or a time limit. The app reads the file (``setup_status.py``). The
+   next start of the machine runs the script again.
 2. With an agent entry, ``hagent-template-agent.service`` runs it, and a
    drop-in keeps the default agent off. So only one program reads the inbox.
 
@@ -33,6 +36,8 @@ TAR = f"{STATE_DIR}/template.tar"
 ENV = f"{STATE_DIR}/template.env"
 LIB_DIR = "/usr/local/lib/hagent-template"
 APPLY = f"{LIB_DIR}/apply"
+REPORT = f"{LIB_DIR}/report"
+SETUP_STATUS = f"{STATE_DIR}/setup-status"
 UNITS = "/etc/systemd/system"
 WANTS = f"{UNITS}/multi-user.target.wants"
 SETUP_UNIT = f"{UNITS}/hagent-template.service"
@@ -53,6 +58,7 @@ set -eu
 state={STATE_DIR}
 target={TARGET}
 . "$state/template.env"
+echo "running - - $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$state/setup-status"
 if [ ! -e "$state/unpacked" ]; then
     mkdir -p "$target"
     tar -x -f "$state/template.tar" -C "$target" --no-same-owner
@@ -69,7 +75,23 @@ if [ -n "${{HAGENT_TEMPLATE_SETUP:-}}" ]; then
 fi
 rm -f "$state/template.tar"
 touch "$state/done"
+echo "done - - $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$state/setup-status"
 echo "hagent: the machine is set up from commit $HAGENT_TEMPLATE_COMMIT"
+"""
+
+REPORT_SCRIPT = f"""#!/bin/sh
+# Write why the setup of this machine failed (hagent, TASK-261.2). systemd runs
+# it after each end of hagent-template.service.
+set -u
+[ "${{SERVICE_RESULT:-success}}" != success ] || exit 0
+file={SETUP_STATUS}
+journalctl --sync || true
+{{
+    echo "failed $SERVICE_RESULT ${{EXIT_STATUS:--}} $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    journalctl --no-pager --quiet --output=cat --lines=40 \\
+        "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" | tail -c 3000
+}} > "$file.new"
+mv -f "$file.new" "$file"
 """
 
 SETUP_UNIT_TEXT = f"""[Unit]
@@ -81,6 +103,7 @@ Before=hagent-agent.service hagent-template-agent.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart={APPLY}
+ExecStopPost={REPORT}
 TimeoutStartSec=30min
 
 [Install]
@@ -171,6 +194,7 @@ def writes(
         FileWrite(ENV, "file", 0o600, env_text(setup, entry, commit).encode()),
         FileWrite(LIB_DIR, "directory", 0o755),
         FileWrite(APPLY, "file", 0o755, APPLY_SCRIPT.encode()),
+        FileWrite(REPORT, "file", 0o755, REPORT_SCRIPT.encode()),
         FileWrite(RUN_AGENT, "file", 0o755, RUN_AGENT_SCRIPT.encode()),
         FileWrite(SETUP_UNIT, "file", 0o644, SETUP_UNIT_TEXT.encode()),
         FileWrite(
@@ -203,6 +227,7 @@ _FIXED: dict[str, tuple[Kind, int, bytes | None]] = {
     ENV: ("file", 0o600, None),
     LIB_DIR: ("directory", 0o755, b""),
     APPLY: ("file", 0o755, APPLY_SCRIPT.encode()),
+    REPORT: ("file", 0o755, REPORT_SCRIPT.encode()),
     RUN_AGENT: ("file", 0o755, RUN_AGENT_SCRIPT.encode()),
     SETUP_UNIT: ("file", 0o644, SETUP_UNIT_TEXT.encode()),
     f"{WANTS}/hagent-template.service": ("symlink", 0o777, SETUP_UNIT.encode()),

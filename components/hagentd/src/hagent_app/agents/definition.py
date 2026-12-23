@@ -1126,6 +1126,24 @@ class AgentDefinition(_Model):
         return super().model_validate_json(json_data, *args, **kwargs)
 
 
+def fill_new_agent(raw: dict[str, Any]) -> dict[str, Any]:
+    """``raw``, the definition data of a new agent, with the egress hosts of its
+    harness when it names none (TASK-261.2). An empty list stays empty: the
+    person removed the hosts. The field default stays empty, so a stored
+    definition gets no host."""
+    kind = raw.get("kind")
+    machine = raw.get("machine", {})
+    if (
+        not isinstance(kind, str)
+        or kind not in DESCRIPTORS
+        or not isinstance(machine, dict)
+        or "egress" in machine
+    ):
+        return raw
+    hosts = DESCRIPTORS.get(kind).new_agent_egress
+    return {**raw, "machine": {**machine, "egress": list(hosts)}} if hosts else raw
+
+
 def default_definition_data(kind: str | None = None) -> dict[str, Any]:
     """The defaults of every optional field of a new agent of ``kind`` (no
     kind: the default harness), for a new-agent form."""

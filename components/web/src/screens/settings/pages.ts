@@ -9,6 +9,7 @@ import type { ScopedSettings, SettingName } from "../../api/types";
 import { BudgetPage, RetentionPage } from "./agentTypes/Limits";
 import { ModelsPage } from "./agentTypes/Models";
 import { NetworkPage } from "./agentTypes/Network";
+import { NewMachinesPage } from "./agentTypes/NewMachines";
 import { SkillsPage } from "./agentTypes/Skills";
 import { Appearance } from "./general/Appearance";
 import { GitHub } from "./general/GitHub";
@@ -67,6 +68,13 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     title: "Retention",
     Content: RetentionPage,
     settings: ["record_retention", "trace_limits"],
+  },
+  // TASK-261.2: the template of a new machine agent.
+  {
+    id: "template",
+    title: "Template",
+    Content: NewMachinesPage,
+    settings: ["default_template"],
   },
   // TASK-210.40: the refused networks of the egress proxy.
   {

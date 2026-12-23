@@ -31,6 +31,9 @@ export interface MachineNew {
   limits: MachineNewLimits;
   skills: MachineNewSkill[];
   base: { name: string; label: string };
+  /** The URL of the default template (TASK-261.2), or null for a machine
+   * with no template. */
+  template: string | null;
 }
 
 /** A branch or a tag of a template repository. */
@@ -78,6 +81,7 @@ export interface TemplateChoice {
 
 export interface MachineCreate {
   definition: AgentDefinition;
+  /** Null: a machine with no template. */
   template: TemplateChoice | null;
   deploy_key?: string | null;
 }
@@ -95,4 +99,5 @@ export const machineNewApi = {
 
 export const machineNewKeys = {
   defaults: ["machine-new"] as const,
+  template: (url: string) => ["machine-new", "template", url] as const,
 };

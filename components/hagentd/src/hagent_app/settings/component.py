@@ -373,6 +373,18 @@ class HarnessSettings:
             return tuple(str(v) for v in value)
         return DEFAULT_ALLOWED_MODELS
 
+    def default_template(self) -> str | None:
+        """The ``default_template`` setting (TASK-261.2): the stored URL, else
+        the default of the harness. ``None``: no template."""
+        value = self.stored("default_template")
+        if not isinstance(value, str):
+            try:
+                own = DESCRIPTORS.get(self.kind).setting_defaults
+            except UnknownKindError:
+                own = {}
+            value = own.get("default_template")
+        return value or None
+
     def library_skills_default(self) -> tuple[str, ...]:
         """The ``library_skills_default`` setting (TASK-210.30): the stored
         names, else the default of the harness."""

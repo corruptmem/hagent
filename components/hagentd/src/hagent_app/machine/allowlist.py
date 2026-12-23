@@ -65,7 +65,7 @@ LOG_UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.@\\-]{0,99}", re.ASCII)
 _EXEC_PLACE = re.compile(
     r"(--lines=[1-9][0-9]{0,3}\n--since=-[1-9][0-9]{0,3}d\n--reverse"
     rf"|--lines=\+[1-9][0-9]{{0,3}}\n--after-cursor={CURSOR.pattern})"
-    rf"(\n_SYSTEMD_UNIT={LOG_UNIT.pattern}\.service)?",
+    rf"(\n_SYSTEMD_UNIT={LOG_UNIT.pattern}\.service){{0,2}}",
     re.ASCII,
 )
 

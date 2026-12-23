@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
-PROJECT = Path(__file__).parents[3] / "machine-agent"
+PROJECT = Path(__file__).parents[1] / "machine-agent"
 SOURCE = PROJECT / "src"
 
 REPO_A = """\

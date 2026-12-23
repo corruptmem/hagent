@@ -46,13 +46,13 @@ from hagent_app.machine.allowlist import (
 )
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.sftp import SftpClient, SftpRefusedError, connect
-from hagent_app.machine.template_files import FileWrite, check_file
+from hagent_app.machine.template_files import SETUP_STATUS, FileWrite, check_file
 
 # The image property with the image version (``deploy/machine/image/inside.sh``).
 IMAGE_PROPERTY = "hagent.image_version"
 # The files that the app reads in a machine (``read_small_file``).
 IMAGE_FILE = "/etc/hagent-image"
-READABLE_FILES = frozenset({IMAGE_FILE})
+READABLE_FILES = frozenset({IMAGE_FILE, SETUP_STATUS})
 # The error texts of a full root disk.
 _DISK_FULL = (
     "disk quota exceeded",

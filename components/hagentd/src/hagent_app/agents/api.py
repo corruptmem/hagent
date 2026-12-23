@@ -11,7 +11,11 @@ from typing import Any
 
 from aiohttp import web
 
-from hagent_app.agents.definition import AgentDefinition, default_definition_data
+from hagent_app.agents.definition import (
+    AgentDefinition,
+    default_definition_data,
+    fill_new_agent,
+)
 from hagent_app.agents.models import (
     Agent,
     AgentError,
@@ -93,11 +97,11 @@ def _object(body: Any) -> dict[str, Any]:
     return body
 
 
-def _definition(body: dict[str, Any]) -> AgentDefinition:
+def _definition(body: dict[str, Any], *, new: bool = False) -> AgentDefinition:
     raw = body.get("definition")
     if not isinstance(raw, dict):
         raise ApiError(400, "invalid_body", "the body needs a definition object")
-    return parse_definition(json.dumps(raw))
+    return parse_definition(json.dumps(fill_new_agent(raw) if new else raw))
 
 
 def _optional_int(body: dict[str, Any], key: str) -> int | None:
@@ -134,6 +138,10 @@ class AgentsApi:
         self.config: Any = None
         self.harness_runs: Callable[[str], bool] = lambda _kind: True
         self._check_lock = asyncio.Lock()
+        # The create and the copy of the agents of a harness that adds its own
+        # parts, by kind (TASK-261.2): a machine agent gets its template.
+        self.creators: dict[str, Callable[[AgentDefinition], Awaitable[Agent]]] = {}
+        self.copiers: dict[str, Callable[[str, str | None], Awaitable[Agent]]] = {}
 
     def routes(self) -> list[web.RouteDef]:
         """The route table. ``HttpServer.add_routes`` takes it."""
@@ -206,6 +214,8 @@ class AgentsApi:
         default harness): the defaults and the default agent budget of the
         settings of its harness."""
         data = default_definition_data(kind)
+        if hosts := DESCRIPTORS.get(data["kind"]).new_agent_egress:
+            data["machine"]["egress"] = list(hosts)
         if self._default_budget is not None:
             with contextlib.suppress(RuntimeError):
                 data["budget"]["daily_usd"] = self._default_budget(data["kind"])
@@ -294,7 +304,9 @@ class AgentsApi:
     async def create(self, request: web.Request) -> web.Response:
         """POST /api/agents."""
         body = _object(await read_json(request))
-        agent = await self._service().create(_definition(body))
+        definition = _definition(body, new=True)
+        create = self.creators.get(definition.kind, self._service().create)
+        agent = await create(definition)
         return json_response(agent_json(agent), status=201)
 
     async def get(self, request: web.Request) -> web.Response:
@@ -329,7 +341,10 @@ class AgentsApi:
         name = body.get("name")
         if name is not None and not isinstance(name, str):
             raise ApiError(400, "invalid_body", "name must be a string")
-        agent = await self._service().copy(request.match_info["agent_id"], name)
+        service = self._service()
+        source = await service.get(request.match_info["agent_id"])
+        copy_agent = self.copiers.get(source.definition.kind, service.copy)
+        agent = await copy_agent(source.id, name)
         return json_response(agent_json(agent), status=201)
 
     async def delete(self, request: web.Request) -> web.Response:
