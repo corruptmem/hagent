@@ -56,6 +56,9 @@ use case. Agents build use-case logic from the generic primitives.
 All Python code targets Python 3.14, the version that HA Core requires. The
 app uses the same version, so that the app and the integration can share code
 and tooling.
+- `components/hagent-cli/`: hagent-cli, the program of each machine for the
+  channel (Rust). A new channel route needs a command in its `src/table.rs`.
+  `docs/hagent-cli.md` is generated from this table.
 - `components/web/`: the management UI (React, TanStack, Vite). Read
   `components/web/README.md` before you change it.
 - `docs/backlog/`: work tracking. Use the `backlog` CLI, not direct edits.
@@ -84,6 +87,8 @@ Run `mise run check` before you commit. It runs:
 - `mypy` in strict mode: type checking.
 - `pytest`: tests.
 - the tests of the agent programs against the app (`test-agent-programs`).
+- the checks of hagent-cli (`check-cli`): rustfmt, clippy, `cargo test` and
+  the tests against the channel of the app.
 - the integration type check and tests (`typecheck-integration`,
   `test-integration`).
 - `npm run check` in `components/web/`: eslint, prettier, tsc and vitest.

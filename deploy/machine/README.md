@@ -144,7 +144,7 @@ permissions of the agent as files. The machine sees it read-only at
 `/hagent/run`. The app writes no secret into the files.
 
 The app writes `bin/` at each start. Each machine sees it read-only at
-`/hagent/bin`. Until TASK-257, it holds only a README. A program there has
+`/hagent/bin`. It holds `hagent-cli` and a README. A program there has
 mode 0755, each other file 0644.
 
 An app before TASK-256 wrote `opt/`. The machines of the old layout read
