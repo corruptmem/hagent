@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-23 01:37'
+updated_date: '2026-12-23 01:54'
 labels:
   - machine
 dependencies: []
@@ -27,3 +27,11 @@ Put the default agent and the channel library in their own public repository tha
 - [ ] #4 The README says how an agent changes its copy and takes an upstream update
 - [ ] #5 The repository holds no secret and no private home data
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator 2026-12-23: the licence is MIT.
+
+2026-12-23: built locally in hagent-default-template, commit 5ee9473, MIT. Checks pass from a fresh clone (ruff, strict mypy, 256 tests). A container simulation with the apply script of hagent passes, also after a killed installation. Not tested: systemd and a real machine. Waits for the review at G1.
+<!-- SECTION:NOTES:END -->

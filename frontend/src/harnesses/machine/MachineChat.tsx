@@ -45,6 +45,7 @@ import {
   OptionControls,
 } from "./ComposerTools";
 import { ChatBlock } from "./ChatBlock";
+import { readDraft, useDraft, writeDraft } from "./chatDraft";
 import { MachineProblems } from "./MachineProblems";
 import { PanelFrame } from "./PanelFrame";
 import { activityOf, blocksOf, entryKey, useMachinePages } from "./entries";
@@ -209,7 +210,7 @@ function Conversation({
   const scrollRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const height = useFillHeight(sectionRef);
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(agentId);
   const [files, setFiles] = useState<MachineFile[]>([]);
   const [values, setValues] = useState<OptionValues>({});
   const { pages, entries } = useMachinePages(agentId);
@@ -237,7 +238,8 @@ function Conversation({
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && atEndRef.current) el.scrollTop = el.scrollHeight;
-  }, [newestKey, activity]);
+    // The on-screen keyboard changes the height.
+  }, [newestKey, activity, height]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -268,6 +270,14 @@ function Conversation({
         ...(Object.keys(chosen).length > 0 ? { options: chosen } : {}),
         ...(files.length > 0 ? { attachments: files.map((f) => f.id) } : {}),
       });
+    },
+    // The draft goes at the send, not at its answer: a chat that opens in
+    // between must not offer the same message again.
+    onMutate: () => {
+      writeDraft(agentId, "");
+    },
+    onError: (_error, message) => {
+      if (!readDraft(agentId)) writeDraft(agentId, message);
     },
     onSuccess: async () => {
       setText("");
@@ -343,7 +353,13 @@ function Conversation({
             </div>
           ) : null}
           {blocksOf(entries).map((block) => (
-            <div key={block.key} role="listitem" className="machine-row">
+            // A tap gives the row the focus, and the row shows its details.
+            <div
+              key={block.key}
+              role="listitem"
+              className="machine-row"
+              tabIndex={-1}
+            >
               <ChatBlock agentId={agentId} block={block} />
             </div>
           ))}

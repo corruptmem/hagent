@@ -2,7 +2,6 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import {
   machineChatApi,
   machineChatKeys,
-  type MachineDividerEntry,
   type MachineEntry,
   type MachineMessageEntry,
   type MachineRequestEntry,
@@ -18,13 +17,8 @@ export type TurnEntry =
 /** One row of the chat. */
 export type Block =
   | { type: "operator"; key: string; entry: MachineMessageEntry }
-  | {
-      type: "wake";
-      key: string;
-      entry: MachineDividerEntry;
-      /** The cost of its turn from the records of the app, or null. */
-      cost: number | null;
-    }
+  /** A line with the time, after a long time with no message. */
+  | { type: "gap"; key: string; at: string }
   | {
       type: "turn";
       key: string;
@@ -75,13 +69,22 @@ function turnKey(turn: MachineTurn | null | undefined): string {
   return turn?.trace_id ?? turn?.item_id ?? "";
 }
 
+/** The time without a message after which the chat shows the time. */
+const GAP_MS = 2 * 60 * 60 * 1000;
+
+/** The rows of the chat. A wake has no row: its turn names the cause. */
 export function blocksOf(entries: MachineEntry[]): Block[] {
   const out: Block[] = [];
+  let before: number | null = null;
   const last = new Map<string, Extract<Block, { type: "turn" }>>();
   for (const entry of entries) {
-    if (entry.type === "divider") {
-      out.push({ type: "wake", key: entryKey(entry), entry, cost: null });
-      continue;
+    if (entry.type === "divider") continue;
+    const at = entry.type === "step" ? entry.at : entry.created_at;
+    const time = Date.parse(at);
+    if (!Number.isNaN(time)) {
+      if (before !== null && time - before >= GAP_MS)
+        out.push({ type: "gap", key: `gap:${entry.id}`, at });
+      before = time;
     }
     if (entry.type === "message" && entry.role === "operator") {
       out.push({ type: "operator", key: entry.id, entry });
@@ -103,17 +106,10 @@ export function blocksOf(entries: MachineEntry[]): Block[] {
       entries: [entry],
       last: true,
     };
-    const before = key ? last.get(key) : undefined;
-    if (before) before.last = false;
+    const earlier = key ? last.get(key) : undefined;
+    if (earlier) earlier.last = false;
     if (key) last.set(key, block);
     out.push(block);
-  }
-  for (const block of out) {
-    if (block.type !== "wake") continue;
-    const turn = out.find(
-      (b) => b.type === "turn" && b.turn?.item_id === block.entry.item_id,
-    );
-    if (turn?.type === "turn") block.cost = turn.turn?.cost_usd ?? null;
   }
   return out;
 }

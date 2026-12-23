@@ -4,6 +4,7 @@ title: 'Occupancy: own copy of its runtime'
 status: To Do
 assignee: []
 created_date: '2026-12-23 01:36'
+updated_date: '2026-12-23 01:55'
 labels:
   - machine
 dependencies: []
@@ -24,3 +25,11 @@ Occupancy keeps the runner, the client library hagent, hagent_machine and the de
 - [ ] #3 The brief, the documents and the knowledge of the agent do not describe the old model
 - [ ] #4 The agent got a message that says what changed
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator 2026-12-23: git may be installed in the Occupancy machine.
+
+2026-12-23: installed git 1:2.47.3-0+deb13u1 and 10 dependencies in the Occupancy machine, with safe.directory for its repository. No service restarted. The runtime code is identical to 7729b066. Read-only inventory done. No cutover work started.
+<!-- SECTION:NOTES:END -->

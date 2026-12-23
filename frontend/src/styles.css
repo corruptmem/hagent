@@ -1149,6 +1149,17 @@ textarea.json {
   font-size: var(--hg-font-size-s);
 }
 
+/* TASK-263: iOS zooms the page when a field with a text below 16 px gets the
+ * focus, and the top bar and the Send button leave the screen. !important:
+ * no smaller size of a single field may bring the zoom back. */
+@media (hover: none) and (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -4495,10 +4506,16 @@ button.ghost.machine-step-trace:hover {
   gap: 4px;
 }
 
-/* The time and the cost show on hover and focus. A touch screen has no
- * hover, so it always shows them. */
+/* The time and the cost. They lie in the gap below the row, so a hidden
+ * line leaves no empty space. */
 .machine-meta {
+  position: absolute;
+  top: 100%;
+  max-width: 100%;
+  overflow: hidden;
   padding: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   border: 0;
   background: none;
   box-shadow: none;
@@ -4518,20 +4535,40 @@ button.machine-meta:hover {
   text-decoration: underline;
 }
 
-@media (hover: hover) {
-  .machine-meta {
-    opacity: 0;
-    transition: opacity var(--hg-duration-fast);
-  }
+/* The details of a row: time, cost, trace links, "earlier steps"
+ * (TASK-263). They show on hover and on keyboard focus. A touch screen has no
+ * hover: a tap gives the row the focus. A hidden control takes no click. */
+.machine-row {
+  position: relative;
+  outline: none;
+}
 
-  .machine-row:hover .machine-meta,
-  .machine-row:focus-within .machine-meta,
-  .machine-row:last-child .machine-meta {
+.machine-row .row-detail {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--hg-duration-fast);
+}
+
+.machine-row:has(:focus-visible) .row-detail {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .machine-row:hover .row-detail {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
-.machine-wake {
+@media (hover: none) {
+  .machine-row:focus-within .row-detail {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.machine-gap {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -4540,17 +4577,12 @@ button.machine-meta:hover {
   text-align: center;
 }
 
-.machine-wake::before,
-.machine-wake::after {
+.machine-gap::before,
+.machine-gap::after {
   flex: 1 1 24px;
   height: 1px;
   background: var(--hg-color-divider);
   content: "";
-}
-
-.machine-wake > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .machine-files {
@@ -7127,7 +7159,6 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
 
   /* Small controls in a text: an invisible box around them. */
   button.pinned-label,
-  button.machine-meta,
   button.ghost.machine-step-trace,
   .machine-files button.icon-only {
     position: relative;

@@ -2,7 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- resizes-content: the on-screen keyboard makes the page smaller and
+         does not cover it (Chrome, Firefox). useFillHeight.ts does this for
+         Safari. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content"
+    />
     <!-- The Latin Inter face loads at once, so that it is ready within the
          short wait of font-display: optional (src/theme/fonts.css). -->
     <link

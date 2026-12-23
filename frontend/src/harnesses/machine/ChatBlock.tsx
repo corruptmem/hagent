@@ -1,7 +1,9 @@
 /**
- * One row of the machine chat (TASK-210.22): an operator message, the wake
- * of the agent, or a turn of the agent with its steps, messages and cards.
- * The time and the cost of a turn come from the records of the app.
+ * One row of the machine chat (TASK-210.22): an operator message, a turn of
+ * the agent with its steps, messages and cards, or the time after a long gap.
+ * The time and the cost of a turn come from the records of the app. The
+ * details of a row (class `row-detail`) show only on hover, on keyboard
+ * focus, and on a touch screen after a tap on the row (TASK-263).
  */
 import { useState } from "react";
 import {
@@ -30,17 +32,12 @@ export function ChatBlock({
   agentId: string;
   block: Block;
 }) {
-  if (block.type === "wake") {
-    const cost = block.cost === null ? "" : ` · ${formatUsd(block.cost)}`;
+  if (block.type === "gap")
     return (
-      <div className="machine-wake">
-        <span>
-          <time dateTime={block.entry.at}>{chatTime(block.entry.at)}</time>
-          {` · ${block.entry.cause_text}${cost}`}
-        </span>
+      <div className="machine-gap">
+        <time dateTime={block.at}>{chatTime(block.at)}</time>
       </div>
     );
-  }
   if (block.type === "operator")
     return <OperatorMessage agentId={agentId} entry={block.entry} />;
   const first = block.entries[0];
@@ -81,23 +78,26 @@ function timeOf(entry: TurnEntry): string {
   return entry.type === "step" ? entry.at : entry.created_at;
 }
 
-/** The time and the cost of a turn. It opens the trace of the turn. */
+/** The time, the cause and the cost of a turn. It opens its trace. */
 function TurnMeta({ turn, at }: { turn: MachineTurn | null; at: string }) {
   const nav = useMachineNav();
   const cost = turn?.cost_usd ?? null;
   const trace = turn?.trace_id ?? null;
+  // An answer follows the message of the operator: it needs no cause.
+  const cause = turn && turn.cause !== "operator" ? turn.cause_text : "";
   const text = (
     <>
       <time dateTime={at}>{chatTime(at)}</time>
+      {cause ? ` · ${cause}` : ""}
       {cost === null ? "" : ` · ${formatUsd(cost)}`}
     </>
   );
   return trace === null ? (
-    <span className="machine-meta">{text}</span>
+    <span className="machine-meta row-detail">{text}</span>
   ) : (
     <button
       type="button"
-      className="machine-meta"
+      className="machine-meta row-detail"
       title="Open the trace of this turn"
       onClick={() => {
         nav.openTrace(trace);
@@ -117,7 +117,7 @@ function Steps({ steps }: { steps: MachineStepEntry[] }) {
       {hidden > 0 ? (
         <button
           type="button"
-          className="link"
+          className="link row-detail"
           onClick={() => {
             setAll(true);
           }}
@@ -168,7 +168,7 @@ function StepTrace({ step }: { step: MachineStepEntry }) {
   return (
     <button
       type="button"
-      className="ghost icon-only machine-step-trace"
+      className="ghost icon-only machine-step-trace row-detail"
       aria-label="Open the trace of this step"
       title="Open the trace of this step"
       onClick={() => {
@@ -271,7 +271,7 @@ function OperatorMessage({
       {entry.removed ? (
         <StatusChip tone="neutral">Removed before the agent read it</StatusChip>
       ) : null}
-      <time className="machine-meta" dateTime={entry.created_at}>
+      <time className="machine-meta row-detail" dateTime={entry.created_at}>
         {chatTime(entry.created_at)}
       </time>
     </div>

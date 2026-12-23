@@ -415,10 +415,8 @@ describe("a turn (TASK-210.22)", () => {
       },
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
-    const wake = await screen.findByText(/Door opened \(trigger\)/);
-    expect(wake).toHaveTextContent(
-      /\d\d:40 · Door opened \(trigger\) · \$0.00090/,
-    );
+    const wake = await screen.findByText(/Door opened/);
+    expect(wake).toHaveTextContent(/\d\d:40 · Door opened · \$0.00090/);
     // One group of steps.
     expect(screen.queryByText("Step 1")).toBeNull();
     await userEvent.click(

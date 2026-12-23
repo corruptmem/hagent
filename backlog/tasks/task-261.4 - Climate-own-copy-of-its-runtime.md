@@ -4,6 +4,7 @@ title: 'Climate: own copy of its runtime'
 status: To Do
 assignee: []
 created_date: '2026-12-23 01:36'
+updated_date: '2026-12-23 01:55'
 labels:
   - machine
 dependencies:
@@ -25,3 +26,9 @@ The same as for Occupancy, for the Climate agent. It controls the heating, so it
 - [ ] #3 The brief, the documents and the knowledge of the agent do not describe the old model
 - [ ] #4 The agent got a message that says what changed
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-23: read-only inventory done. The agent committed its open work itself (589d0e5, eb22ecc); a pattern search found no secret. The runtime code is identical to 7729b066. No change in the machine.
+<!-- SECTION:NOTES:END -->

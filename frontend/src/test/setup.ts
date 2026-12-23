@@ -56,4 +56,7 @@ afterEach(() => {
   // The tests share agent IDs across kinds: forget the stored kinds.
   window.localStorage.removeItem(KINDS_KEY);
   window.localStorage.removeItem(HARNESSES_KEY);
+  // The draft of the message box (TASK-263).
+  for (const key of Object.keys(window.localStorage))
+    if (key.startsWith("hagent.draft.")) window.localStorage.removeItem(key);
 });
