@@ -145,7 +145,6 @@ ModelName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
 ]
 
-
 EntityList = Annotated[
     tuple[EntityId, ...], Field(max_length=MAX_LIST), AfterValidator(_no_duplicates)
 ]
@@ -778,15 +777,13 @@ def _known_kind(value: Any) -> Any:
     )
 
 
-# The kinds of agent (design-code-first section 17): the kinds of the
-# registered harnesses (ADR 2026-12-08, ``hagent_app.harness``). The JSON
-# schema names the built-in kinds.
+# The kinds of agent: the kinds of the registered harnesses (ADR 2026-12-08,
+# ``hagent_app.harness``). The JSON schema names the built-in kinds.
 type AgentKind = Annotated[
     str,
     BeforeValidator(_known_kind),
     WithJsonSchema({"enum": list(DESCRIPTORS.kinds()), "type": "string"}),
 ]
-
 
 # The remote of a repository (TASK-66.11.1): a repository on GitHub, over
 # HTTPS. The app pushes only to GitHub (design-code-first 21).

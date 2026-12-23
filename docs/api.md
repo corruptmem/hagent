@@ -15,29 +15,27 @@ sets the UI stack. Design section 7 sets the data that the API manages.
   10.6).
 - **Current version**: the newest version of an agent. The runtime uses it
   for new invocations.
-- **Private store**: the knowledge store that hagent creates with each agent
-  (design section 13.4).
 - **Live agent**: an agent that the user did not delete.
 - **Change event**: a short message that says that a record changed.
 
 ## General rules
 
-- The app serves the API on its HTTP port: 8099, or the port in the app
-  options. Ingress forwards requests from
-  `/api/hassio_ingress/<token>/` to the app. The UI must use relative URLs,
-  for example `api/agents`, not `/api/agents`.
-- The app accepts connections only from the Supervisor address,
-  `172.30.32.2` (design section 6.1). It refuses other addresses with 403
+- The app serves the API on its HTTP port: 8099, or `HAGENT_PORT`. The UI
+  must use relative URLs, for example `api/agents`, not `/api/agents`.
+- The app accepts connections only from the addresses of the option
+  `ingress.allowed_addresses` (see "Ingress options"). The default is an
+  empty list, which admits nobody. The app refuses other addresses with 403
   `forbidden`. It uses the address of the TCP peer, not a header. Before the
-  app is ready, it refuses all requests with 503 `not_ready`. See "Ingress
-  options". One path is exempt: the integration link, `api/link/ws`. HA
-  Core connects to it directly, and the link checks a shared secret
-  instead (see "Integration link").
-- The API does not ask for a login. HA authenticates the user before
-  Ingress forwards a request (design section 6.1).
-- The **Origin check** (TASK-210.5) protects the API of a standalone
-  install. A standalone install has no login, so a hostile page in a
-  browser on the LAN could otherwise send requests to the API. The check
+  app is ready, it refuses all requests with 503 `not_ready`. One path is
+  exempt: the integration link, `api/link/ws`. HA Core connects to it
+  directly, and the link checks a shared secret instead (see "Integration
+  link").
+- The API does not ask for a login. The network in front of the app admits
+  the operator (`deploy/standalone/README.md`). The app reads no user from
+  a request.
+- The **Origin check** (TASK-210.5) protects the API. The app has
+  no login, so a hostile page in a browser on the LAN could otherwise send
+  requests to the API. The check
   applies to each `api/` path except `api/link/ws`:
   - The `Host` header must be a **UI host**: `localhost`, `127.0.0.1` or
     `[::1]` on any port, `link.host` with the app port or with no port,
@@ -52,9 +50,6 @@ sets the UI stack. Design section 7 sets the data that the API manages.
     have an `Origin` header or the header `X-Hagent-UI: 1`, else 403
     `origin_required`. The UI sends `X-Hagent-UI: 1` with each request.
     A script or `curl` call must send it too.
-  - On an HA app install, the check does not apply to a request from the
-    Supervisor address. Ingress forwards the `Origin` and `Host` of the
-    browser, which name the HA host, and the HA login protects Ingress.
   - Before the app is ready, the check refuses each request with 503
     `not_ready`.
 - Request and response bodies are JSON objects, with the content type
@@ -63,7 +58,7 @@ sets the UI stack. Design section 7 sets the data that the API manages.
 - Times are ISO 8601 text in UTC, for example
   `2026-11-14T23:03:00.123456+00:00`.
 - A field name in this document uses dots for nested fields. For example,
-  `tools.ha.level` is the field `level` in the object `ha` in the object
+  `tools.ha.admin` is the field `admin` in the object `ha` in the object
   `tools`.
 - JSON has no `NaN`, `Infinity` or `-Infinity`. The API refuses a body
   with these tokens (`invalid_json`). A response never holds them: the app
@@ -86,7 +81,6 @@ Each error response has this body:
 | 400 | `invalid_json` | The body is not JSON, or it holds `NaN`, `Infinity` or `-Infinity`. |
 | 400 | `invalid_body` | The body is JSON, but a field is missing or has the wrong type. |
 | 400 | `invalid_query` | A query parameter is missing or is not valid. |
-| 400 | `private_store_choice_required` | A delete request did not say what to do with the private store. `details.choices` lists the values. |
 | 403 | `forbidden` | The connection does not come from an allowed address. |
 | 404 | `not_found` | The path does not exist. |
 | 404 | `agent_not_found` | The agent does not exist, or the user deleted it. |
@@ -94,9 +88,7 @@ Each error response has this body:
 | 405 | `method_not_allowed` | The path does not accept this method. |
 | 409 | `name_conflict` | Another live agent has the same name. Names are not case-sensitive. |
 | 409 | `version_conflict` | The `base_version` is not the current version. `details.current_version` gives the current version. |
-| 409 | `private_store_in_use` | Other agents attach the private store, so the app cannot delete it. `details.agent_ids` lists them. |
 | 409 | `sub_agent_limit` | The parent has 20 live sub-agents, or the tree below its top agent has 50 (a create or a copy of a sub-agent). |
-| 409 | `builtin_store` | The store is a built-in store. The app writes it, and nobody can change it. |
 | 422 | `definition_invalid` | The definition is not valid. `details` lists the errors. |
 | 503 | `not_ready` | The app is starting or stopping. Try again later. |
 
@@ -104,18 +96,13 @@ For `definition_invalid`, each item of `details` has these fields:
 
 | Field | Content |
 |---|---|
-| `loc` | The path of the field, as a list. For example, `["tools", "ha", "level"]`. An empty list means the whole definition. |
+| `loc` | The path of the field, as a list. For example, `["tools", "ha", "admin"]`. An empty list means the whole definition. |
 | `msg` | English text for a person. |
 | `type` | A stable identifier of the error kind. |
 
-The app checks the knowledge stores of a definition against its database.
-These checks use the `type` values `store_not_found`, `store_type`,
-`stores_not_supported`,
-`private_store_missing`, `private_store_access` and
-`builtin_store_access`. A sub-agent core that passes the core of an
-ancestor (design section 7.6) gives one item for each part, with the
-`type` `exceeds_parent`. A change of `kind` gives the `type` `kind_fixed`.
-A sub-agent with the kind `code` gives the `type` `kind_not_allowed`.
+A sub-agent core that passes the core of an ancestor (design section 7.6)
+gives one item for each part, with the `type` `exceeds_parent`. A change of
+`kind` gives the `type` `kind_fixed`.
 
 ## Agent definition
 
@@ -131,130 +118,51 @@ every default value.
 | Field | Type | Default | Rules |
 |---|---|---|---|
 | `name` | text | (needed) | 1 to 64 characters. Unique among live agents. |
-| `kind` | `pipeline` or `code` | `pipeline` | The kind of agent (see "Code agents"). The kind is fixed when the agent is made: an edit, a restore or a reset cannot change it. A definition without this field is a `pipeline` agent. |
-| `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. The mode is an operator record of the app database only (TASK-147). It is not in `[core]` of `agent.toml`, so no file of the agent repository holds it, and a change of the mode makes no commit in the repository. A core request or an accepted `[core]` cannot change it. |
-| `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. A machine agent does not read it: use `operator_instructions`. |
-| `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the operator section of `AGENTS.md` (see "Code agents"). |
-| `library_skills` | list of skill names or `null` | `null` | TASK-115. Only for the kind `code`, else `definition_invalid`. The **library skills** of the agent: names of skills in the skill library of the app and of shared skills (see "Library skills"). At most 50, each name once. A save refuses a name that the app does not have, with the error type `unknown_library_skill` at `["library_skills", <index>]`. `null` at a create or a reset: the app sets the installation setting `library_skills_default`. `null` after that, or `[]`: no library skill. A restore of a version from before migration `20261202120832` gives `null`. A save of an older definition without the field adds no version. The field is in `[core]` of `agent.toml`, so the agent can change it, and the guard checks each change (see "List the guarded changes"). |
-| `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
-| `models.summary` | model or `null` | `null` | Only for the kind `pipeline`: a code agent with a summary model fails with `definition_invalid`. `null` means: use `models.chat`, with its `reasoning_effort`. Migration `20261204124430` sets it to `null` in each stored version of each code agent (TASK-143). |
-| `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
-| `models.refusal_fallback` | model, `"off"` or `null` | `null` | Only for the kind `code`. The **refusal fallback model**: the model that gets a request of a conversation turn that `models.chat` refuses, after the automatic recovery (see "Refusal recovery"). `null` uses the setting `refusal_fallback_model`. `"off"` turns it off for this agent. It is not the fallback model of the pipeline (`models.chat`). |
-| `models.jobs` | table of job models | each `null` | TASK-143. Only for the kind `code`. The model of each **job**: a part of a code turn that makes model calls of its own. The keys: `chat_compaction` (the epoch summary of the manual compaction; no route starts it since TASK-255.3), `advisor` (`code_advisor`), `trajectory_judge` (`code_judge`), `smart_search` (`code_smart_search`), `file_understanding` (`code_file_understanding`) and `goal_verify` (`code_goal_verify`). Each value is a model or `null`. `null` uses the setting `job_models` (TASK-168), else `models.chat` with its `reasoning_effort`. A job model passes the same checks as each model: the app must know it, and the setting `allowed_models` must allow it. The field is in `[core]` of `agent.toml`, so the agent can change it, and the guard checks each change (see "List the guarded changes"). TASK-174 removed the key `compaction`: since TASK-167 the turn compaction makes no model call. The app drops the key from an old request, an old definition version and an old `agent.toml`. |
-| `guardrails.models` | removed | | TASK-157 removed the model allowlist and its price limits. A definition, a PUT or an `agent.toml` that still has the field is valid: the app drops the field, and logs it once for each process. The definition never returns it. |
-| `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
-| `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget still applies. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
-| `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself makes in the last 24 hours: author `agent`, and `agent:<its own ID>` for its `manage` item tools on itself. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
-| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools or in `agent.toml` (see "Managed outputs"). The declared inputs of a code agent count too: the outputs and the inputs together have at most this number (see "agent.toml"). 0 refuses each new output and each input. |
-| `guardrails.max_output_changes` | integer | 120 | 0 to 2000. TASK-241.5. The most output values that the agent changes in 60 s, with each write path together: the `self` tools, `output.set`, rule writes, the code library and the machine `/outputs` routes. A write past the bound fails with `rate_limited` and stores nothing. A confirmation of an unchanged value does not count. 0 refuses each change. The bound is a runaway guard only: set it far above the legitimate rate. A machine agent that runs more than one code-agent repository has one bound for all of them. |
-| `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or a declared input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`, and the check of `agent.toml` refuses another input key. |
-| `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor` and `binary_sensor` for outputs, `button`, `select`, `number`, `text` and `switch` for the declared inputs of a code agent. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`, and the check of `agent.toml` refuses an input on another platform. |
+| `kind` | `machine` | `machine` | The kind of agent: the harness that runs it (see "Harness descriptors"). The kind is fixed when the agent is made: an edit, a restore or a reset cannot change it. A stored agent of a removed kind (`pipeline`, `code`) is an unsupported agent (see "List agents"). |
+| `instructions` | text | (needed) | 1 to 100,000 characters. A machine agent does not read it: use `operator_instructions`. |
+| `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. The brief of the operator for the agent. The machine reads it through its channel. |
+| `models.chat` | model | (needed) | The chat model: the default model of the agent. |
+| `guardrails.max_chain_depth` | integer | 10 | 1 to 50. No harness reads it since TASK-255.3. |
+| `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls in one invocation. null sets no limit for one invocation: the daily budget still applies. |
+| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs of the agent (see "Managed outputs"). 0 refuses each new output. |
+| `guardrails.max_output_changes` | integer | 120 | 0 to 2000. TASK-241.5. The most output values that the agent changes in 60 s, through the machine `/outputs` routes. A write past the bound fails with `rate_limited` and stores nothing. A confirmation of an unchanged value does not count. 0 refuses each change. The bound is a runaway guard only: set it far above the legitimate rate. A machine agent that runs more than one repository has one bound for all of them. |
+| `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
+| `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor`, `button`, `select`, `number`, `text` and `switch`. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. A value of 1 or more needs `budget.daily_usd`: the spend of the sub-agents counts toward it. |
-| `guardrails.rollback.enabled` | boolean | `true` | The automatic pipeline rollback (see "Automatic rollback"). |
-| `guardrails.rollback.window_seconds` | integer | 86400 | 600 to 2592000. How long the app watches an agent change of the pipeline. |
-| `guardrails.rollback.min_invocations` | integer | 30 | 1 to 1000. The fewest invocations of a changed version, and before it, that a comparison needs. The app also waits a quarter of `window_seconds`, and a rise counts only when its lower confidence bound passes the limit (design section 7.5). |
-| `guardrails.rollback.max_failure_rate_increase` | number | 0.2 | 0 to 1. The largest rise in the share of invocations with a failed handler step. Steps that failed for a budget, provider or database error do not count. |
-| `guardrails.rollback.max_fallback_rate_increase` | number | 0.3 | 0 to 1. The largest rise in the share of invocations that go to the fallback. |
-| `guardrails.rollback.max_cost_ratio` | number | 2.0 | 1 to 100. The largest ratio of the mean cost per invocation after the change to the mean cost before it. |
-| `guardrails.rollback.min_cost_increase_usd` | number | 0.001 | 0 to 10. A rise of the mean cost per invocation below this never causes a rollback. |
-| `guardrails.rollback.max_new_cost_usd` | number | 0.01 | 0 to 10. When the mean cost before the change is zero, the ratio does not apply: the mean cost per invocation after the change must pass this value. |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
 | `result.type` | `none`, `text` or `structured` | `text` | |
-| `result.schema` | object or `null` | `null` | Needed for `structured`, with `"type": "object"`. Not permitted for the other types. A create or a save runs the safe validator on it (`docs/design-code-first.md`, section 11.4). A schema that it refuses gives `definition_invalid` with one item: `loc` `["result", "schema"]`, the reason in `msg` and the type `invalid_schema`. |
+| `result.schema` | object or `null` | `null` | Needed for `structured`, with `"type": "object"`. Not permitted for the other types. A create or a save runs the safe validator on it. A schema that it refuses gives `definition_invalid` with one item: `loc` `["result", "schema"]`, the reason in `msg` and the type `invalid_schema`. |
 | `tools.self` | true or false | `false` | |
-| `tools.knowledge` | true or false | `true` | |
-| `tools.memory` | true or false | `true` | |
-| `tools.manage` | true or false | `false` | Read and change the management data of the whole installation (design section 8): other agents (no agent changes its own core), rules and triggers of any agent, knowledge stores and files, and the settings except API keys. The `ha` level does not limit it. |
-| `tools.workspace` | true or false | `false` | The workspace tools and the `output_file` argument of the data tools. No harness reads it since TASK-255.3. |
-| `tools.sandbox` | true or false | `false` | `sandbox.run`: bash and Python code in the isolated sandbox (see "Code sandbox"). It needs `tools.workspace`. |
-| `tools.skill` | true or false | `false` | `skill.list`, `skill.load` and `skill.write`: the skills that the agent sees, and its own skills (see "Skills"). |
-| `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). An agent receives messages without it. A sub-agent never has it. |
+| `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). A machine agent does not need it: its channel has the peer routes. A sub-agent never has it. |
 | `tools.radio` | true or false | `false` | TASK-254.3. The `radio` tools and the `/radio` paths of the machine channel: the scanners, the devices and the RSSI history of the radio store, and the event triggers with `radio_events` (design section 8 and section 12). A machine agent reads it (`docs/design-machine.md` section 5.12). |
 | `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
 | `tools.ha.control` | scope | empty | TASK-248. The entities that the agent can control. Control implies read. See "HA scope". |
 | `tools.ha.services.any` | true or false | `false` | TASK-248. True permits each service that is not indirect. It never permits an indirect service. |
 | `tools.ha.services.allow` | list of service names | `[]` | TASK-248. The services that the agent can call in addition to `any`. Each indirect service must be named here. At most 50. |
 | `tools.ha.admin` | true or false | `false` | TASK-248. Each entity and service, and the admin tools. Then `read`, `control` and `services` must be empty. |
-| `knowledge` | list of attachments | the private store | See "Knowledge attachments". At most 100. |
-| `retrieval.mode` | `off`, `assist` or `all` | `off` | |
-| `retrieval.result_count` | integer | 5 | 1 to 50. |
-| `retrieval.token_limit` | integer | 1000 | 100 to 20,000. |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
-| `budget.max_tool_calls` | integer | 10000 | 1 to 1000000. Pipeline agents only: the limit for one agent turn. A code agent definition does not hold it (TASK-82.1). |
-| `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Pipeline agents only: the limit for one agent turn. A code agent definition does not hold it (TASK-82.1). |
 | `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | |
 | `concurrency.queue_size` | integer | 10 | 1 to 100. |
 | `concurrency.coalesce` | true or false | `true` | Only for mode `queued`. Merge waiting invocations of `concurrency.coalesce_sources` into one invocation (see "Event and schedule data"). `false` turns the merge off. |
 | `concurrency.coalesce_sources` | list of `event` and `schedule` | `["event", "schedule"]` | The sources that merge. No other source is permitted. An empty list turns the merge off. |
 | `concurrency.coalesce_max_changes` | integer | 100 | 10 to 1000. The most `changes` (or `events`) entries of one merged invocation. |
-| `on_failure.mode` | `last_result`, `fixed`, `no_change` or `error` | `last_result` | The result when the fallback cannot give one (design section 9.7). The response path of this result stays `fallback`. |
+| `on_failure.mode` | `last_result`, `fixed`, `no_change` or `error` | `last_result` | The result when the agent cannot give one (design section 9.7). The response path of this result is `fallback`. |
 | `on_failure.value` | any JSON value | `null` | Needed for `fixed`. Not permitted for the other modes. |
-| `scheduling.min_interval_seconds` | integer | 60 | 1 to 86,400. |
-| `scheduling.max_schedules` | integer | 20 | 0 to 1000. The most triggers of the agent (time and event triggers together). |
-| `scheduling.debounce_seconds` | number | 5 | 0 to 3600. The default for each subscription. |
-| `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
-| `history.reasoning_turn_max_chars` | integer | `20000` | 0 to 1,000,000. The carried reasoning (design section 13.1): a turn whose stored final response (JSON with the encrypted reasoning) has more characters keeps no reasoning. `0` turns the carried reasoning off, also for the reasoning that is already stored. Characters, not tokens. The app checks a non-zero value when it writes the entry. |
-| `history.reasoning_epoch_max_chars` | integer | `100000` | 0 to 10,000,000. When the stored reasoning of the current epoch would go over this many characters, later turns of the epoch keep none. Stored reasoning stays until the epoch ends. `0` turns the carried reasoning off, also for the reasoning that is already stored. |
-| `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings. |
-| `workspace.eviction` | `lru` or `off` | `lru` | `lru`: a write that would pass the quota or the entry limit first evicts the least recently used files that are not pinned (see "Eviction"). `off`: such a write fails and writes nothing. |
-| `tool_results.summaries` | true or false | `true` | Automatic summaries of large tool results (see "Large tool results"). `false`: the model receives each result in full, up to the hard limit. |
-| `tool_results.threshold_chars` | integer or `null` | `null` | 500 to 1,000,000. A tool result larger than this many characters gets a summary and a result file. `null` uses the built-in default. The hard limit caps it. No harness reads the field since TASK-255.3. |
-| `tool_results.retention_days` | integer or `null` | `null` | 1 to 365. The app deletes result files of turns older than this. `null` uses the built-in default. No harness reads the field since TASK-255.3. |
-| `tool_results.collapse` | true or false | `true` | Early collapse of tool results inside a turn (see "Large tool results"). Each result goes in full to the next model request. Later requests carry a fixed compact form. `false`: each request carries every earlier result in full. |
-| `tool_results.collapse_unverified_providers` | true or false | `false` | `true` forces the early collapse also for a chat model whose prompt cache form is not verified with it: the `openai_ttl` form (OpenAI GPT-5.6 and later, direct or through OpenRouter) and OpenRouter routes without trailing breakpoints (Gemini). Without it, the app skips the collapse for such a model and logs this once for each agent. For a live check only. |
-| `tool_results.keep_full` | integer | `1` | 1 to 5. The newest tool results that stay in full when `collapse` is on. The results of the newest step always stay in full for one request. A larger value sends more tokens and writes more to the provider cache. |
-| `sandbox.cpu_seconds` | integer or `null` | `null` | 1 to 600. The CPU time of each sandbox process. |
-| `sandbox.wall_seconds` | integer or `null` | `null` | 1 to 600. The clock time of one sandbox run. |
-| `sandbox.memory_mb` | integer or `null` | `null` | 256 to 8192. The address space of each sandbox process in MiB. |
-| `sandbox.processes` | integer or `null` | `null` | 1 to 1024. The tasks of the code at one time. A task is a process or a thread: RLIMIT_NPROC counts both. The app adds 2 for bwrap itself. A command of a code agent also gets room for its worker (see "Code sandbox"). |
-| `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The private memory (RssAnon + VmSwap: in RAM and in swap) of all processes of one run in MiB. The app samples it every 0.1 s and stops the run above it (`limit` `memory`). It does not lower the process limit. For a code agent it is also the address space of the worker. |
-| `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
-| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 10000. The sandbox runs in one agent turn. For a code agent, each test run and each one-off run of a turn counts too. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
-| `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, an open pin (TASK-158) or a judged claim. A turn that ends only on an open request still counts. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, the goal panel shows "needs operator" with the reason (TASK-109), and the app pins one chat message about the stall (TASK-159). A reply of the operator to that pin, "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions ends the escalation. "Resume goal" unpins the open stall pin. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 12 | 1 to 120. The most messages from one sender to one receiver in one hour. The app uses the lower value of the sender and the receiver. |
-| `machine.egress` | list of text | `[]` | Only for the kind `machine`, else `definition_invalid`; the data of another kind does not have the key. At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only a person changes the list: a `manage` tool gets `person_only_field`. Design-machine section 10 has the rules. |
-| `machine.limits` | object | `{}` | Only for the kind `machine`, else `definition_invalid`. The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only a person changes the limits: a `manage` tool gets `person_only_field`. Design-machine section 19 has the rules. |
-| `machine.repos` | object | `{}` | TASK-241.7. Only for the kind `machine`, else `definition_invalid`. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). The data of an agent with no entry does not have the key. Only a person changes it: a `manage` tool gets `person_only_field`, and the channel has no route that sets it. A copy of an agent has none. |
-| `trajectory_judge.enabled` | boolean | `true` | TASK-242. Only for the kind `code`: another kind with `false` gives `definition_invalid`, and the data of another kind does not have the key. The operator switch of the **trajectory judge**: the harness `TrajectoryJudge`, a second model that reviews each turn and can steer the agent (design-code-first sections 11.2 and 19.1). `false` turns the judge off for this agent. Only a person changes the switch. The field is not in `[core]` of `agent.toml`, so a change of that file never changes it. A `manage` tool that changes it, makes a new agent with it off, or copies an agent with it off gets `person_only_field`. The definition model maps the old flag `capabilities.trajectory_judge` to nothing: migration `20261212045621_trajectory_judge_switch` mapped it once (see below). |
-| `remote` | object or missing | missing | TASK-66.11.1. Only for the kind `code`: another kind with a remote gives `definition_invalid`. The GitHub repository that gets the push of the agent repository (design-code-first section 21): `url` (`https://github.com/<owner>/<repository>`, optional `.git`; each other address gives `definition_invalid`), `push` (default `true`) and `allow_public` (default `false`: the second confirmation of the operator for a public repository, which then gets the code and the run history). Missing: no push. The data of an agent with no remote does not have the key. The field is in `[core.remote]` of `agent.toml`, but only a person changes it: the guard rejects each change of `[core.remote]` by the agent, its removal included. A `manage` tool that sets, changes or removes it, or makes a new agent with it, gets `person_only_field`. A copy of an agent has no remote. |
-| `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
+| `machine.egress` | list of text | `[]` | At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only the operator changes the list. Design-machine section 10 has the rules. |
+| `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
+| `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
+| `machine.repos` | object | `{}` | TASK-241.7. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). The data of an agent with no entry does not have the key. Only the operator changes it: the channel has no route that sets it. A copy of an agent has none. |
+| `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The app gives the skills to the machine (see "Skills"). A save does not check that the skill exists. |
 
-TASK-82.1 removed `worker.*` and `capabilities.*` from the definition. A
-code agent now gets fixed internal worker limits and fixed capabilities
-(`app/src/hagent_app/code/fixed.py`). The limits protect the host: only a
-runaway worker reaches them. Each capability of design-code-first section
-19.1 is on, except `refine_output` (TASK-114). A definition that holds
-`worker` or `capabilities` still loads. The next save leaves them out. A
-code agent definition also leaves out `budget.max_tool_calls` and
-`budget.max_tokens`.
-
-TASK-242 gave the trajectory judge an operator switch again:
-`trajectory_judge.enabled`. Release 0.6.0 had the flag
-`capabilities.trajectory_judge`. The migration
-`20261212045621_trajectory_judge_switch` maps it once: each code agent
-definition version with the old flag `false` and no switch gets
-`trajectory_judge.enabled` `false`. The other old flags keep the TASK-82.1
-behaviour. After the migration, the app ignores the old flag in each
-source: a request, a `manage` patch and the `[core]` table of
-`agent.toml`. An agent can write these, so the old flag must not change
-the switch.
-
-TASK-82.2 moved the **runtime settings** of a code agent to the
-`[runtime]` table of its `agent.toml` (design-code-first section 6):
-`models.cache_lifetime`, `concurrency.*`, `on_failure.*`, `scheduling.*`
-and `tool_results.*`. A code agent definition does not hold them. A
-definition that holds them still loads: the fields take their defaults,
-and the next save leaves them out. `models.chat` stays: it is the chat
-model of a new code agent until its `agent.toml` sets
-`runtime.models.chat`. The first repository sync of an older agent moves
-the values of its `[core]` table into `[runtime]` once. Pipeline and
-machine agents keep these fields in the definition.
+A definition of an earlier version can hold fields that the app removed, for
+example `knowledge`, `workspace`, `sandbox` or `rules`. It still loads. The
+app drops these fields, and the next save leaves them out.
 
 Formats:
 
@@ -262,22 +170,12 @@ Formats:
   "reasoning_effort": "minimal" | "low" | "medium" | "high" | null}`.
   `reasoning_effort` is optional, and `null` is the default. A **reasoning
   effort** tells a reasoning model how much to think before it answers.
-  For a pipeline agent, `null` sends nothing, so the provider default
-  applies. For the conversation turns of a code agent with
-  `capabilities.thinking` on (the default), `null` sends `medium`, and the
-  meter records `medium` (`docs/design-code-first.md` section 19.1). The
-  app sends the
+  `null` sends nothing, so the provider default applies. The app sends the
   effort in the form of each provider (design section 16): `reasoning.effort`
   to OpenAI, `reasoning: {"effort": ..., "enabled": true}` to
   OpenRouter, and the thinking settings of the Messages API to Anthropic.
-  It sends no effort to an OpenAI model without reasoning. An
-  allowed model and the decision model of the pipeline take no
-  `reasoning_effort`: the app rejects it there. The provider `anthropic`
-  is the direct Anthropic Messages API (TASK-195). It serves chat models
-  only: a decision model, the refusal fallback model and the embedding
-  model take only `openai` or `openrouter`. A definition from before
-  this field loads with `null`, and a save of it adds no version.
-- A **cache lifetime** is `in_memory`, `5m`, `30m`, `1h`, `12h` or `24h`.
+  It sends no effort to an OpenAI model without reasoning. The provider
+  `anthropic` is the direct Anthropic Messages API (TASK-195).
 - An **entity ID** is `<domain>.<object ID>`, in lower-case letters, digits
   and underscores. For example, `climate.<room>`.
 - A **service name** is `<domain>.<service>`. The service can be `*` for
@@ -285,51 +183,15 @@ Formats:
 - A list must not contain the same item twice. A list holds at most 500
   items.
 
-The design gives no default for `budget.max_tokens` and
-`scheduling.debounce_seconds`. Task-7 chose the defaults above.
-
-### Migration of older definitions
-
-Migration 1300 (task-51.1) converts each stored definition: each version
-and the stored built-in definition of the admin agent of earlier versions.
-
-| Before | After |
-|---|---|
-| `models.decision` | An entry of `guardrails.models` (migration 20261205011930 of TASK-157 removes the list), and the decision model of the pipeline (pipeline version 1). |
-| `models.review` | An entry of `guardrails.models` (removed later, as above). Every agent turn uses the fallback model. When it differed from `models.chat`, the reason of pipeline version 1 says that review turns now use the fallback model until a scheduled model-call handler (task-51.3) takes them over, and the app log says it once on the next start. |
-| `review.enabled` `false` | `wake_up.min_interval_seconds` `null`. |
-| `review.mode` `cron` (any cron) | `wake_up.min_interval_seconds` 86,400. |
-| `review.mode` `flexible` | `wake_up.min_interval_seconds` = `review.max_interval_seconds`. This keeps the old guarantee of one review in each maximum interval. |
-| `review.prompt` | `wake_up.note`. |
-| `fallback` | `on_failure`. |
-| the rules of the agent | The rule handlers of pipeline version 1, in their order, versions and states. |
-| reviews on (a live agent) | Also a cron schedule item with `review: true` at the old cadence, owned by the agent: mode `cron` keeps its expression; mode `flexible` gets a cron expression for `review.default_interval_seconds`, rounded to the nearest minute, hour or day, and moved up a unit at 60 minutes or 24 hours: under an hour, every n minutes; under a day, every n hours (21,600 gives `0 */6 * * *`); else daily at 04:00 or every n days. The cron form is an approximation: a step that does not divide 60 minutes or 24 hours restarts at the full hour or at midnight, and "every n days" restarts on the first day of each month. The migration makes it, so it works without `tools.self`. The agent can change or delete it with the `self` tools. Its review turns get the wake-up note. |
-
-TASK-160 changes the result of this migration again: each
-`wake_up.min_interval_seconds` becomes a conversation trigger, and each
-schedule item with `review: true` becomes a time trigger with
-`deliver = "code"` and `review: true` (the review mark, see "Event and
-schedule data"). Its review handler therefore still answers it.
-
-The table `review_next` and the tools `self.get_next_review` and
-`self.set_next_review` are gone. An agent whose instructions still name one
-of these tools sees it in its tool list, and each call fails with
-`tool_removed` and a text that names `self.create` with a time trigger.
-
-A definition from before task-57 has no `concurrency.coalesce`,
-`concurrency.coalesce_sources` and `concurrency.coalesce_max_changes`. It loads with the defaults, so the merge
-is on for each agent in mode `queued`. Set `concurrency.coalesce` to
-`false` to keep the earlier behaviour.
-
 ### Event and schedule data
 
 A **trigger** (TASK-160, design section 12) has `type` `time` or `event`,
-and `deliver` `code` (the default) or `conversation`. A trigger that
-delivers to the code makes an invocation with the source `event` (an event
-trigger) or `schedule` (a time trigger). Rules, pipeline handlers and
-agent turns receive this caller data as `data`. A trigger that delivers to
-the conversation makes a turn without the code (see "Conversation
-triggers").
+and `deliver` `code` (the default) or `conversation`. The app makes an
+invocation with the source `event` (an event trigger) or `schedule` (a time
+trigger) for the delivery `code`. The delivery `conversation` gives the
+source `review` (see "Conversation triggers"). The agent gets this caller
+data as `data`. The subscriptions of a machine agent use the same forms
+(see "Subscriptions of a machine agent").
 
 Each code delivery has the block `trigger`:
 
@@ -349,7 +211,7 @@ when the spec does not set it:
   one-run trigger, ISO 8601).
 - An event trigger: `entity_ids` or `event_type`, and `debounce_seconds`
   (the effective debounce period: the spec value, at least the
-  `scheduling.debounce_seconds` of the definition).
+  floor of the app).
 - Each trigger: `data`, the spec data.
 - A time trigger with the review mark: `review: true`.
 
@@ -357,8 +219,8 @@ when the spec does not set it:
 has no `due_at` in a code delivery.
 
 The blocks `subscription` and `schedule` below are the forms before
-TASK-160. They stay, so a rule that matches on them still matches. The
-client library gives `invocation.trigger` and `invocation.instructions`.
+TASK-160. They stay, so code that reads them still works. The client
+library gives `invocation.trigger` and `invocation.instructions`.
 
 An `event` invocation of a state change trigger:
 
@@ -382,9 +244,6 @@ An `event` invocation of a state change trigger:
   `last_reported`. The delivery then gives `last_updated` in its place, as
   the state cache does. `old_state` is null for a new entity. `new_state`
   is null for a removed entity.
-- A backtest replays stored invocations. An invocation stored before
-  0.5.38 has only `last_changed`. Read `last_updated` and `last_reported`
-  with `.get()`.
 - An event trigger of another event type gives `events` in place of
   `changes`. Each entry has `origin`, `own`, `time` and `data`.
 - An event trigger with `radio_events` (TASK-254.3) gives `events` too.
@@ -405,49 +264,28 @@ A `schedule` invocation:
  "data": {"...": "the data of the schedule item"}}
 ```
 
-**Review mark.** A time trigger with `deliver = "code"` can set
-`review: true`. Then the app marks each invocation of the trigger as a
-review for handlers that match `data.review`. The invocation keeps the source
-`schedule` and goes through the handlers. The app adds
-`"review": {"reason": "schedule"}` to the caller data, as for a schedule
-with `review: true` before TASK-160. A trigger with `deliver =
-"conversation"` cannot set `review: true`: a conversation delivery is a
-review already. `review: false` is the same as no field. Migration
-`20261205122555_triggers` changes each schedule item with `review: true`
-into a time trigger with `deliver = "code"` and `review: true`.
+**Reviews (task-59).** A **review** is an invocation whose caller data has
+`review.reason`. Only the app writes this key, and only for these sources:
 
-**Reviews (task-59).** A **review** is a convention, not a source. A
-review is an invocation whose caller data has `review.reason`. Only the
-app writes this key, and only for these sources:
+| Trigger | Source | `review.reason` |
+|---|---|---|
+| Trigger with `deliver = "conversation"` | `review` | `trigger` |
+| Time trigger with `review: true` (delivery `code`) | `schedule` | `schedule` |
 
-| Trigger | Source | `review.reason` | Handlers |
-|---|---|---|---|
-| Trigger with `deliver = "conversation"` | `review` | `trigger` | Skipped: always the fallback |
-| Time trigger with `review: true` (code delivery) | `schedule` | `schedule` | Yes |
-| Change of instructions | `system` | `instructions_changed` | Yes |
-| "Run a review now" | `system` | `manual` | Yes |
-
-The link refuses the sources `review` and `system`. Invocations from
-before TASK-160 can also have the reason `wake_up` (the minimum wake-up). The app drops a `data.review` key from the caller data of every other
+A trigger with `deliver = "conversation"` cannot set `review: true`: it is
+a review already. The link refuses the sources `review` and `system`. The
+app drops a `data.review` key from the caller data of every other
 invocation, for example from `hagent.invoke`, an AI Task or a parent agent,
 as it does for `data.peer` and `data.fork`. So such a caller cannot make a
-review, and a handler guard `data.review is not defined` holds. When no handler answers a review, the fallback
-gets the effective wake-up note as the request text, and the provider
-calls of the turn have the purpose `review`. When a handler answers the
-review after a change of instructions, that review ends, as after a review
-turn. A fork handler ends it only when its fork answers. The router keeps
-one queued instruction-change review for each epoch. A fork that a review
-turn starts with `self.fork` has the purpose `turn`. The automatic rollback
-(design section 7.5) counts every review in the failure and fallback
-rates. Its mean cost leaves out the reviews with the source `system`.
-Invocations from before task-59 keep the source `review` for every review.
+review. Invocations of earlier versions can also have the source `system`
+and the reasons `instructions_changed`, `manual` and `wake_up`.
 
 **Coalesced invocations (task-57).** In mode `queued`, the router merges
 waiting invocations of one agent that have the same **merge key**. The
 merge key is the source and the trigger that made the invocation (`event`
 or `schedule`). Only a source
-in `concurrency.coalesce_sources` merges. A follow-up (for example a review
-after a change of instructions), a review (`data.review`) and an Assist or chat message never merge.
+in `concurrency.coalesce_sources` merges. A review (`data.review`) and an
+Assist or chat message never merge.
 The rules:
 
 - A new invocation merges into the waiting invocation with the same merge
@@ -468,8 +306,8 @@ The rules:
   - The app stopped while the head waited or ran: the part stays `queued`
     and runs again after the next start. The parts of one merge key merge
     again then.
-- No model call and no rule run happens for a part, and the integration
-  gets no result event for it.
+- No model call happens for a part, and the integration gets no result
+  event for it.
 - Two triggers, or an event and a schedule, never merge.
   Invocations of other sources never merge and keep their places in the
   queue. A head runs at its own place, so it can run before a
@@ -495,63 +333,28 @@ entity first, then the newest other entries. `count` and `latest` stay
 complete. The trace of the head lists the parts (see "Read an invocation
 trace").
 
-Migration path for rules. A merged invocation has the source and the
-trigger of each of its parts, so a rule that matches on `source`,
-`data.trigger`, `data.subscription` or `data.schedule` still matches. A rule
-that reads `data.changes` sees every change of the burst, so a match on
-any change still works. A rule that reads only the first or the last entry
-of `changes` reads `data.latest` instead. A rule that must see each event
-alone needs an agent with `concurrency.coalesce` set to `false`, or a
-`coalesce_sources` list without its source.
-
 ### Conversation triggers
 
-A trigger with `deliver = "conversation"` (TASK-160) starts a turn of the
-agent model. The code does not run.
+A trigger with `deliver = "conversation"` (TASK-160) makes an invocation
+with the source `review`. Its caller data holds
+`{"review": {"reason": "trigger", "trigger": <the trigger block>}}`. Its
+request text is the instructions of the trigger.
 
-- A pipeline agent gets one invocation with the source `review`. It skips
-  every handler and always goes to the fallback. Its caller data holds
-  `{"review": {"reason": "trigger", "trigger": <the trigger block>}}`.
-  Its request text is the instructions of the trigger, else the effective
-  wake-up note (see "Prompts").
-- A code agent gets a turn with the wake reason `trigger`. The
-  instructions of the trigger are the request of the turn.
 - The trigger block is the block of "Event and schedule data", with the
   time or the event of the trigger and its `data`. A fire of an event
   trigger adds `count` and `changes` (state changes) or `events` (another
   event type), and `due_at` is the time of the delivery.
-- The minimum interval and the skip of a turned-off agent apply as for a
-  code delivery, to time and event triggers. A fire of an event trigger
-  that comes too soon waits in the buffer of the trigger; further events
-  join it, and one turn gets them when the slot is free. `count` counts
-  all changes, and `changes` holds the newest
-  `scheduler.max_changes_per_delivery`. `scheduler_runs` records each run
-  with the source `review`: `deferred` for the first wait, `submitted`
-  for a delivered fire, `skipped_unavailable` when the delivery failed.
+- A fire of an event trigger that comes before the minimum interval waits
+  in the buffer of the trigger. Further events join it, and one invocation
+  gets them when the slot is free. `count` counts all changes, and `changes`
+  holds the newest `scheduler.max_changes_per_delivery`. `scheduler_runs`
+  records each run with the source `review`: `deferred` for the first wait,
+  `submitted` for a delivered fire, `skipped_unavailable` when the delivery
+  failed.
 - Missed runs: a conversation trigger that was due while the app was
   stopped runs once when the app starts, whatever the delay. Its
   `missed_count` counts the missed due times. A code delivery keeps the
   grace period of 10 minutes.
-- A further fire of the same trigger joins its review that still waits in
-  the queue of a pipeline agent: its changes join the trigger block (the
-  newest 10 stay), `count` and `missed_count` add up, and the first
-  `due_at` stays. The run row names the same invocation. The join is in
-  memory only: after a restart the waiting review has the first block. A
-  fire while that review runs waits for its own turn. A code agent merges
-  the fires of one trigger in its pending wake in the same way.
-
-**Minimum wake-up (removed).** Before TASK-160, the core field
-`wake_up.min_interval_seconds` invoked the fallback when it had no
-invocation for the interval. Migration `20261205122555_triggers` gives
-each live pipeline agent with this field the trigger
-`wakeup-<agent ID>`: a time trigger with `every_seconds` of the interval
-and `deliver = "conversation"`, with `wake_up.note` as its instructions
-when the core set one (cut to 4,000 characters). A schedule with
-`review: true` gets no instructions: its invocation goes to the
-handlers, and the fallback gets the effective wake-up note of the
-settings or the default. A definition that still holds `wake_up` loads, and
-the app drops the field. The interval now counts from the start of the
-app and from each fire, not from the last fallback invocation.
 
 ### HA scope
 
@@ -617,7 +420,7 @@ Before TASK-248, `tools.ha` had `level` (`none`, `read`, `control` or
 `admin`), one `scope` and a `services` list, and the definition had the
 field `outputs` (entities that the agent controls at each level). The app
 converts the old form to the new form each time it loads a definition: a
-stored version, an API body and `agent.toml`. New saves store the new
+stored version and an API body. New saves store the new
 form. For a transition, `POST api/agents` and `PUT api/agents/{id}`
 accept the old form, convert it and return the new form. TASK-248.4
 removes the old form from the API. A body with fields of both forms fails
@@ -667,1823 +470,34 @@ The declared target and field checks (`target_not_declared`,
 A permitted call on the read path is a read. The audit log does not record
 it as a change, and a dry run performs it. For an `ha.call_service` call that
 passes the scope check, the audit log records the path as its level:
-`read`, `control` or `admin`. The rule context item `action_response` uses the same check
-(design section 8).
+`read`, `control` or `admin`.
 
 The app does not check that HA entities, devices, areas or labels exist. HA
 can be offline, and entities change. The tool executor resolves the scope
 at run time.
 
-### Knowledge attachments
-
-Each attachment is
-`{"store_id": "<ID>", "access": "read" | "read_write", "inject_main": true | false}`.
-The defaults are `read` and `false`.
-
-- The store must exist.
-- The store must have the type of the agent: `agent_kind` of the store is the
-  kind of the agent. Another type fails with `store_type` (TASK-231.6).
-- A machine agent has no knowledge stores. Each attachment fails with
-  `stores_not_supported`.
-- A store can be attached only once.
-- The private store of the agent must stay attached, with `read_write`
-  access.
-- A built-in store (see "Store object") takes `read` access only.
-- On create, the app adds the private store as the first attachment, with
-  `read_write` access and `inject_main` set to true. The request does not
-  need to name it.
-
-### Code agents
-
-A **code agent** is an agent with the kind `code`. It keeps its logic as
-Python code in its own git repository (`docs/design-code-first.md`). The
-app makes the repository, keeps its protected files, builds the Python
-environment of the agent, and runs each invocation in a warm worker (see
-"Code agent invocations").
-
-- Code agents are always on. TASK-82.1 removed the setting `code_agents`
-  (the feature flag) and the error `code_agents_off`. A stored value of
-  the setting has no effect.
-- A code agent cannot be a sub-agent.
-- A code agent has no private store and no analysis workspace
-  (`docs/design-code-first.md` section 18). `knowledge/` and `workspace/`
-  in its working tree replace them. The memory, workspace and sandbox
-  tools are not in the tool set of a code agent. A data tool refuses
-  `output_file` (see "Output files of the data tools").
-- An earlier version made a private store for each code agent. At each
-  start, the app removes the private
-  store of each live code agent:
-  - The store is empty and no other live agent attaches it: the app
-    deletes the store and its attachment.
-  - Else the app keeps the data. The store becomes a shared store with no
-    owner, and the agent attaches it with `read` access.
-
-  Each changed definition gets a new version with the change `edit`. The
-  app logs each store with a warning. A second start finds nothing to do.
-- With the flag off, an invocation of a code agent, also a test
-  invocation, ends with the status `error` and the router code
-  `code_runtime_missing`. A code agent never runs as a pipeline agent.
-- A code agent cannot use the concurrency mode `parallel`. Since TASK-82.2
-  the definition holds no concurrency: the reload check of `[runtime]`
-  refuses the mode.
-- The app makes the repository when it makes the agent. The **working
-  tree** is `<data folder>/agents/<agent ID>/tree/`. The **git
-  directory**, which holds the history, is
-  `<data folder>/agents/<agent ID>/git/`. The repository has the one
-  branch `main`. The first commit has the author `app`. The **brain
-  repository** `<data folder>/agents/<agent ID>/brain/` is a second, bare
-  repository. Only the app writes it. Its one branch `brain` holds the
-  brain folder (TASK-200).
-- TASK-109 replaced the protected files `core.toml` and `OPERATOR.md`.
-  The definition without the two instruction texts is the `[core]` table
-  of `agent.toml`, and `operator_instructions` is the operator section of
-  `AGENTS.md`, between two marker lines. Fixed rules of the app check
-  each change of the agent to these files (see "List the guarded
-  changes"). After each
-  change of the definition, the app renders the `[core]` table and the
-  operator section again and commits each changed file with the author
-  `operator`. The commit holds no other file. The app makes
-  this commit from the accepted content, not from the bytes in the tree.
-  Git reads no attribute from the tree, so a `.gitattributes` file in the
-  tree does not change the stored bytes.
-- Before TASK-109, when a protected file in the tree differed from the
-  approved content, or its mode was not 0600, the app wrote the approved
-  content back with mode 0600. No file of the tree is protected now. Old events `protected_file_restored` hold the path
-  and a reason: `changed`, `missing`, `symlink`, `hard_link`,
-  `not_a_file`, `too_large`, `other_device` or `mode`. The event never
-  holds the content of the file in the tree.
-- The **brain folder** `.hagent/` of the tree holds the conversation
-  history of the agent (`.hagent/history/`, one folder for each turn) and
-  the chat transcript (`.hagent/chat.jsonl`). Only the app writes it. At
-  the end of each conversation turn, the app commits the folder with the
-  author `app` to the branch `brain` of the brain repository. Since
-  TASK-200, `main` gets no commit of the app for the brain folder. Each
-  commit of the agent (`git.commit`) carries the brain folder of that
-  moment. Earlier brain commits of the app on `main` stay. The tree keeps
-  the newest 50 turns, and git keeps the older ones. The app also removes the oldest turns until
-  the folder holds at most 192 MiB. The newest turn and the turn that the
-  next turn continues from stay. A turn that
-  fails before its first provider call (for example when the daily budget
-  is spent) keeps no history in the tree. The agent reads the folder, but its tools
-  cannot write it (`protected_file`). The tree quota does not count it.
-  Operational records (audit rows, shadow writes, invocation records,
-  cost, error fingerprints, fix attempts and blocks) stay in the app
-  database.
-- An earlier version kept the conversation history in the app database.
-  At each start, and before the first turn of an
-  agent, the app copies the history of each code agent into the tree once.
-  It then records the event `history_migrated` with the count of copied
-  turns (`detail.runs`). Then it commits the old runs to git in batches,
-  oldest first, removes the oldest runs past the newest 50 or past the
-  size limit, and commits the brain folder. Each copied run reaches the git history. A failed copy records no event: the app
-  logs it and starts, and each turn of that agent fails with an error that
-  starts with `history:` until a copy works. A failed commit is only
-  logged: the next turn commits again.
-- When the brain commit skips a file of `.hagent/` (for example a file
-  above 16 MiB, or a conversation snapshot file
-  `.hagent/history/<run>/snapshots/<file>` above 64 MiB), the app records the event `brain_file_skipped` with the
-  path and `detail.reason`. The branch keeps the old bytes of that path.
-- The app removes an old turn from the tree only when `main` or the
-  branch `brain` holds each file of the turn. A turn with a file that the commit skipped stays in
-  the tree, up to the newest 3 such turns. When the app removes an older
-  one, it records the event `brain_run_dropped`. `path` is the run folder.
-  `detail.missing` lists the files that git lacks (at most 100), and
-  `detail.limit_runs` is the bound of such turns.
-- When the brain commit cannot read the brain folder (more than 2,000
-  files or more than 256 MiB in all), the app commits nothing and records
-  the event `brain_commit_failed`. `detail` holds `commit` (the commit
-  message), `error`, `limit_bytes` and `limit_files`. The tree keeps the
-  history, and the next commit tries again. Before each commit, the app
-  first commits the old turns to git in batches and then removes them
-  from the tree, so a folder above the limit comes back below it. A
-  commit of the agent that cannot read the brain folder leaves it out,
-  commits the changes of the agent, and records the same event.
-- The brain repository gets a repack after 100 new brain commits and once
-  a day at the quiet hour. Above 2 GiB, the app replaces the branch
-  `brain` with one commit of its last tree, removes the old objects, and
-  records the event `brain_squashed`. `detail` holds `commits`,
-  `before_bytes`, `after_bytes`, `limit_bytes` and `unpushed` (events
-  before TASK-228 also hold `limit_commits`). A turn that only the old
-  commits held is then lost on this host; a remote keeps it when the app
-  pushed it (see the push state). With a remote that has push on, the
-  squash waits while the remote has not got the brain head, up to 3 GiB.
-  Above that cap it runs anyway, and `unpushed` is `true`: the remote did
-  not get all of the history. No
-  commit count starts a squash. The squash has a time limit of 600
-  seconds. A failed squash records no event. The next try waits one hour,
-  and the wait doubles with each failure in a row up to 7 days.
-- Each turn fails with an error that holds `diverged` when the history in
-  the tree holds a run of that turn or of a later turn. The app database
-  and the tree then diverged, for example after a restore of only one of
-  them.
-- The `[core]` table holds no `null`: a field with the value `null` is not in the
-  file. `result.schema` and `on_failure.value` hold JSON text.
-- The **environment files** are `env/pyproject.toml` and `env/uv.lock`.
-  The agent changes only `[project].dependencies` of `env/pyproject.toml`
-  (TASK-159, see "List the guarded changes"). The app writes `uv.lock`.
-  The app database holds the accepted copy, and
-  the two files in the tree are a rendering of it. A new code agent gets
-  a copy of the base template of the app, once. A later app update does
-  not change this copy, except for the hash of the client wheel (see
-  below). A code agent that an earlier version made has a
-  placeholder environment in its tree. Its next sync commits the
-  template with the author `operator`.
-- The **client wheel** is the wheel of the client library `hagent` at
-  `/opt/hagent/wheels/`. It belongs to the app. At each start, with the
-  flag on, the app compares the `hagent` wheel entry of each accepted
-  lock with the entry of the base template (TASK-93). When only the hash
-  differs, the app writes the new hash into that entry. The other pins do
-  not change. Then the app builds the environment from the new copy. A
-  good build stores the copy, records `env_built` and `client_updated`,
-  reloads the worker and commits `env/uv.lock` with the author
-  `operator`. A failed build keeps the old copy and the old environment,
-  records `env_build_failed`, and the next start tries again. The update
-  holds the build lock of the agent. A lock with no single entry for the
-  file name of
-  the template wheel (another client version) stays as it is.
-- With the flag on, the app builds the **environment** of each code agent
-  from the accepted copy, never from the files in the tree. The
-  environment is at `<data folder>/envs/<agent ID>/`. uv installs wheels
-  only (`--no-build`), with the CPython 3.14 of the sandbox root. Then the
-  app compiles each file with `compileall` and the base interpreter of the
-  sandbox root. uv does not compile (`--compile-bytecode`), because then
-  uv starts the interpreter of the new environment, and that interpreter
-  runs the `.pth` files of the packages in the app. One uv cache at `<data folder>/uv-cache/` serves all
-  agents. After the build, the app imports each top-level module of the
-  direct dependencies in the sandbox. Only then does the new environment
-  come into force. A failed build or import check keeps the old
-  environment. The app builds again only when the accepted copy changes,
-  and once more for a failed build at each app start. With the flag off,
-  the app builds nothing.
-- The app records the event `env_built` with the digest (the SHA-256 of
-  the two files) and the build folder, and the event `env_build_failed`
-  with the digest, the failed step (`files`, `interpreter`, `uv`, `sync`,
-  `verify`, `compile` or `check`) and the error text. The event
-  `client_updated` has `digest`, `build`, `wheel` (the file name),
-  `old_hash`, `hash` and `changes` (one line for the agent). It is an
-  update entry, as `agent_toml_applied` is: the next turn prompt holds its
-  line, and the chat shows it as an app note.
-- The import check runs as an outer UID of its own, not as the UID of the
-  worker of the agent. So the check does not use the thread limit of a
-  running worker. The app keeps each build that a live worker uses, also
-  when the build is no longer `current` or `previous`.
-
-### Code agent invocations
-
-With the flag on, the router sends each invocation of a code agent to the
-code runtime. A **worker** is one long-lived Python process in the code
-sandbox. It imports the **entry function** once, and then runs one
-invocation at a time. `entry` in `agent.toml` names it (see "agent.toml";
-default `agent:handle`, the function `handle` of the module `agent` in
-`src/`). The function gets the invocation and returns a result. The
-function is `def` or `async def`.
-
-- The runtime runs the sources `event`, `schedule`, `invoke`, `ai_task`,
-  `ai_task_evaluate`, `assist`, `peer`, `input` and `operator`. The
-  invocation kind is `event`, `schedule`, `call` (the four call sources),
-  `peer`, `input` (a change of a declared input, see "Input invocations")
-  or `operator` (the decision of an operator request of the handler code;
-  TASK-159 removed the operator requests, so only old records have it). A
-  chat
-  message (source `chat`) goes to the conversation of the agent (see
-  "Chat"). A test invocation runs on a one-off worker as a dry run (see
-  "Test invocation"). Each other source (`review`, `system`, `fork`,
-  `parent`) ends with the status `error` and the router code
-  `code_source_unsupported`.
-- The **invocation data** is a JSON object: `id`, `agent_id`, `kind`,
-  `now` (an ISO time in the HA time zone), `mode` (`live` or `shadow`, from
-  the definition), `commit`
-  (`sha` and `dirty` of the run tree), `text`, `data` (the caller data of
-  the router), `caller`, `result_schema` and `inputs` (the current value
-  of each declared input, by key; see "Input invocations"). With
-  `invocation = "typed"`
-  in `agent.toml`, the entry function gets the typed `hagent.Invocation`
-  instead: a union on `kind` (`EventInvocation`, `ScheduleInvocation`,
-  `CallInvocation`, `PeerInvocation`, `InputInvocation`,
-  `TestInvocation`). The typed form
-  needs the client library in the environment; without it the import of
-  the worker fails. Without the line, the function gets the JSON object,
-  and `hagent.parse_invocation(invocation)` gives the typed value.
-  `hagent.Invocation` is a union, not a model: code that calls
-  `Invocation.model_validate(...)` (the TASK-66.5 text) fails. Call
-  `hagent.parse_invocation(...)`, or set `invocation = "typed"`.
-- For a declared schedule, `data.schedule.id` is its ID in `agent.toml`
-  and `data.schedule.item_id` the ID of the scheduler item. For a declared
-  subscription, `data.subscription.id` and `data.subscription.item_id`
-  are the same pair.
-- The **result** is an object, or `None` for an empty result. It can have
-  `outputs` (values of managed outputs, by key), `response` (the answer of
-  a call), `attention` (a text of at most 2000 characters) and `log`. The
-  app checks each result: each output key names an output of the agent,
-  each value fits its output, a call of an agent with the result type
-  `text` or `structured` has a `response` of that type, and the result
-  has at most 1 MiB. A number that is NaN or infinite makes the result
-  invalid (code `non_finite`). A raw frame with such a number stops the
-  worker (`frame_invalid`). The app sets the outputs of a valid result.
-- A valid result ends the invocation with the status `ok` and the path
-  `code`. Its `result` is the `response`. If the app cannot set the
-  outputs, the status stays `ok`, the record gets the failure `outputs`
-  with the fingerprint `outputs:<exception type>`, and the app logs a
-  warning.
-- An exception, a limit or a worker that does not start ends the
-  invocation with the on-failure result of the definition and the
-  fallback reason `code_failed`. An invalid result gets the fallback
-  reason `invalid_result`. `error` says why.
-- A handler failure or an invalid result during an HA outage or in its
-  grace time (design section 9.7) gets the fallback reason
-  `ha_unavailable` and the record failure `ha_unavailable`. An `event`,
-  `schedule` or `input` invocation waits for the end of an HA outage, at
-  most 5 minutes. After that it ends with the fallback reason
-  `ha_unavailable`, and the handler does not run. After an outage episode
-  of 15 minutes (design section 9.7) no invocation waits, and a failure
-  gets `code_failed` again.
-- The worker runs at nice 10, without SCHED_IDLE. It cannot start a child
-  process: `fork`, `vfork` and `clone` without `CLONE_THREAD` fail. It
-  sees the run tree at `/code` (read-only), the working tree at `/repo`
-  (read-write, the protected files read-only), and the environment at
-  `/env` (read-only). Its working folder is `/repo`.
-- The limits of one invocation: `sandbox.wall_seconds` (default 60) and
-  `sandbox.cpu_seconds` (default 30) of the definition, under the
-  `sandbox_limits` ceiling. The app reads the CPU clock of the worker
-  process. Past a limit the app stops the worker, and the next invocation
-  starts a new worker. The address space of the worker is
-  `sandbox.run_memory_mb` (default 2048). The `worker` fields of the
-  definition set the other limits.
-- The app also checks the worker while it starts and between
-  invocations: the CPU time of an idle period (`worker.idle_cpu_seconds`),
-  the CPU time of the start (`sandbox.cpu_seconds`, limit `start_cpu`),
-  the free disk space, and the quota of the working tree
-  (`workspace.quota_mb`). The file size limit of the worker falls with the
-  free quota. It does not rise again until the next worker start. A limit
-  during the start fails the start. The process limit of the worker is
-  `worker.processes` plus 3: 2 for bwrap and 1 for the helper that lowers
-  the file size limit.
-- A **reload** copies the files of `src/` and `agent.toml` that git
-  tracks or does not ignore into a new **run tree**, and starts a new
-  worker on it. The copy follows no symlink and refuses a file with more
-  than one link. An edit of the working tree changes the running code
-  only at a reload. The reload points of this version: an app start, a
-  change of the definition, a new environment build, and each other start
-  of a worker (the first invocation, and the start after a stop). If the
-  new worker cannot import the entry function, the old worker stays, and
-  the app records the event `import_failed` with the fingerprint and the
-  traceback. A worker that does not start for another reason gives the
-  event `worker_start_failed`. Each start also checks and syncs
-  `agent.toml` (see "agent.toml").
-- At app start, after the HA connection is up, the app starts the workers
-  of the most recently invoked code agents, one at a time, at most
-  4 (a fixed value; TASK-82.1 removed the setting `max_workers`). Each
-  other agent starts its worker on its first invocation. A worker with no invocation for `worker.idle_minutes` stops. The
-  app replaces a worker after `worker.life_hours` or
-  `worker.life_invocations`.
-- The app records each invocation of a code agent: the kind, the commit
-  SHA and the dirty flag of the run tree, the environment build, the
-  times, the CPU time, stdout and stderr (cut at `worker.output_kb`), the
-  checked result, and the failure with its **fingerprint**: a short key
-  that names one kind of failure, for example
-  `exception:ValueError:agent/__init__.py:handle`, `limit:timeout:event`,
-  `limit:thread_start:event` (a timeout after a failed thread start),
-  `invalid_result:unknown_output:outputs.flow`. A record from before
-  TASK-126 can hold the failure `missing_output` (the old check of
-  required outputs). No new record gets it.
-  A failure during an HA outage gets the failure `ha_unavailable`
-  (TASK-136); its record keeps the fingerprint.
-
-### Input invocations
-
-A **declared input** is an HA entity that a code agent declares in
-`[inputs]` of `agent.toml` (see "agent.toml"). The integration creates it
-on the agent device (`docs/link.md`, "Declared inputs"). A press, a
-selection, a new number or text, and a toggle in HA each start one
-invocation with the source `input` and the kind `input`. The router does
-not merge input invocations.
-
-The app checks each change against the declaration, stores the value, and
-then starts the invocation. `data.input` of the invocation data holds the
-change:
-
-| Field | Content |
-|---|---|
-| `id` | The key of the input in `agent.toml`. |
-| `platform` | `button`, `select`, `number`, `text` or `switch`. |
-| `value` | The new value: `null` for a button, an option for a select, a number for a number (an integer when it has no fraction), a text for a text, `true` or `false` for a switch. |
-| `user_id` | The HA user who acted, or `null` for a change without a user (an automation). |
-| `context_id` | The HA context ID of the change, or `null`. |
-| `at` | The time when the app stored the change. |
-
-Only the app sets `data.input`: the router drops the key from the caller
-data of each other source. `caller` holds `input`, `user_id` and
-`context_id` too.
-
-The value stays readable. Each invocation of the agent (each kind, also a
-test invocation and `python.run`) has `inputs`: the current value of each
-declared input except the buttons, by key. Before the first change, the
-value is `initial` of the declaration, or `null`. In the client library,
-`invocation.inputs` holds the map, and `InputInvocation.input` gives the
-change as `hagent.InputRef`.
-
-A shadow agent keeps its inputs, and their invocations run in shadow mode.
-A disabled agent keeps the value of a change, but the router refuses the
-invocation (`agent_off`).
-
-### agent.toml
-
-`agent.toml` at the top of the working tree holds the **declarations** of a
-code agent (design-code-first section 6). The agent owns the file. The app
-reads the copy in the run tree at each worker start, never the working
-tree directly. The copy follows no symlink and refuses a file with more
-than one link, so a link never reaches the parser.
-
-```toml
-entry = "agent:handle"          # module:function in src/
-invocation = "typed"            # "typed" or "dict" (the default)
-
-[[triggers]]
-id = "wake"
-type = "time"
-every_seconds = 86400           # or cron = "0 5 * * *"
-deliver = "conversation"        # a turn of the model; handle() does not run
-instructions = "Check and improve the code. Report what you changed."
-
-[[triggers]]
-id = "rooms"
-type = "event"
-entities = ["sensor.room_a_temperature"]
-debounce_seconds = 30
-include_own_writes = false      # deliver = "code" is the default
-
-[[triggers]]
-id = "door"
-type = "event"
-event_type = "door_opened"      # admin level only
-
-[[triggers]]
-id = "tick"
-type = "time"
-every_seconds = 300             # or cron = "*/5 * * * *", or at = "..."
-note = "control step"
-instructions = "Run one control step."
-data = { purpose = "control step" }
-
-[outputs.flow_target]           # the table name is the output key
-platform = "sensor"
-name = "Flow target"
-unit = "°C"
-device_class = "temperature"
-required = false                # optional: true (the default) or false
-stale_after_seconds = 900       # optional: this output only
-device = "boiler"               # optional: a key of [devices]
-
-[devices.boiler]                # the table name is the device key
-name = "Boiler control"         # no room: suggested_area gives it
-suggested_area = "utility"      # optional: an HA area ID or name
-model = "Flow control"          # optional
-
-[freshness]
-stale_after_seconds = 300       # optional: each required output (default)
-
-[tools]
-llm_hidden = ["ha.get_history"]
-
-[index]
-exclude = ["workspace/raw/**"]
-
-[inputs.too_cold]               # the table name is the input key
-platform = "button"             # button | select | number | text | switch
-name = "Too cold"
-icon = "mdi:snowflake"
-
-[inputs.mode]
-platform = "select"
-name = "Mode"
-options = ["eco", "comfort"]
-initial = "eco"
-```
-
-- **Form.** Unknown keys fail. An `id` is 1 to 64 characters of `a-z`,
-  `0-9` and `_`, and starts with a letter. Each `id` is unique within
-  `triggers`. `type` is `time` or `event`. `deliver` is `code` (the
-  default) or `conversation`. `instructions` holds 1 to 4,000 characters.
-  `entities` holds exact entity IDs: a pattern such as `sensor.room_*`
-  fails, and each ID occurs once. `event_type = "state_changed"` fails:
-  set `entities`. A time trigger sets exactly one of `cron` (5 fields,
-  local time zone), `every_seconds` (1 to 31622400) and `at` (a time with
-  a time zone). A time trigger has no event field, and an event trigger
-  has no time field. A time trigger with `deliver = "code"` can set
-  `review = true`, the review mark (see "Event and schedule data"). An
-  output has the fields of the `self.create` output spec
-  without `key`, and the optional field `required` (see "Required
-  outputs" below). An output `device` names a `[devices]` table of the
-  same file (location `outputs.<key>.device`). A device has the fields of
-  the `self.create` device spec without `key`, and the file has at most 50
-  devices. HA makes an entity ID from the area, the device name and the
-  output name, so a device name does not repeat the room, and an output
-  name does not repeat the room or the device name. The HA integration
-  removes such a leading name (TASK-154). An input has the fields of its platform (see the table
-  below) and no `key`. `[tools].llm_hidden` and `[index].exclude` hold at
-  most 200 entries each. An old `[goal]` table (TASK-80.1) is ignored:
-  the file stays valid, and the `agent_toml_applied` event of the new file
-  hash has a note line. The file has at most 64 KiB, is UTF-8, nests arrays
-  and tables at most 32 levels deep, and holds no NaN, no infinite number
-  and no TOML date or time.
-- **Core.** The declarations stay inside the core of the agent. A
-  event trigger passes the scope check of `self.create` (the read scope;
-  another event type only at the `admin` level; never `call_service`).
-  The triggers count toward `scheduling.max_schedules`. A time trigger
-  fires at most each `scheduling.min_interval_seconds`. `scheduling.debounce_seconds` is the
-  floor of each debounce. The outputs count toward
-  `guardrails.max_outputs` and pass the outputs allowlist
-  (`guardrails.output_keys`, `guardrails.output_platforms`). The platform
-  of an existing output cannot change. The declared inputs count toward
-  `guardrails.max_outputs` together with the outputs, and pass the same
-  allowlist. The link form of the inputs has at most 1 MiB
-  (`inputs_too_large`). Each name in `llm_hidden` is a tool that the core
-  turns on.
-- **Sync.** A valid file starts the worker with its entry function. After
-  the new worker imported the entry function, the app deletes, then
-  changes, then creates each trigger and managed output that differs from
-  the file. The managed devices (TASK-137) wrap this
-  step: first the app deletes each device that the file does not declare
-  and no output names, then it creates and changes the declared devices,
-  and after the outputs it deletes the other devices that the file does
-  not declare. So no output names a missing device, and no delete fails
-  with `device_in_use`. A start with no change writes nothing. The
-  file owns each trigger, output and device of a code agent: an item that
-  the file does not declare goes. `self.create` refuses the kinds
-  `trigger`, `output` and `device` for a code agent with
-  `declared_in_agent_toml`. `[devices]` and `[outputs]` are not in
-  `[core]`, so a new device sets no `reach` flag. The app stores the file as the
-  **last valid version**. The declared inputs have no store of their own:
-  the last valid version holds them. When it adds, changes or removes an
-  input, the app deletes the stored value of each removed input and each
-  value that the new declaration refuses, and sends the agent snapshot to
-  the integration. The integration then adds or removes the entities. `llm_hidden` and `exclude` are stored
-  only; the conversation and the index use them in later versions.
-- **Invalid file.** A file that fails a check, a missing file and a file
-  that the copy refused change nothing. The worker starts with the entry
-  function of the last valid version (else `agent:handle` and the dict
-  form). If the import fails, the old worker and the old declarations
-  stay. An unexpected error of the check counts as an invalid file with
-  the message "the app cannot check the file (internal error)".
-- **Waiting check.** When the HA registry or states are not ready, the app
-  applies nothing and records no event. The worker starts with the entry
-  function of the last valid version, or of the file for a new agent.
-- **Old names.** TASK-160. `[[schedules]]`, `[[subscriptions]]` (with
-  `kind`) and `[wake]` read as triggers with the same IDs, and the
-  `agent_toml_applied` event has a note line. A file of an earlier
-  release (its `[core]` has the table `wake_up`) with no `[wake]` gets the
-  wake trigger (`every_seconds = 86400`, `deliver = "conversation"`), so
-  the default wake of 24 hours stays. The core sync removes `wake_up`, so
-  this happens once. A subscription whose ID is also a schedule ID gets the suffix
-  `_event`. At the next repository sync, the app writes the file again
-  with `[[triggers]]` tables, in the app commit of the sync. A new
-  repository has the wake trigger.
-- **Required outputs.** TASK-126. A **required output** is a managed
-  output that the agent must keep up to date. Each output in `[outputs]`
-  is required. `required = false` makes it **optional**. `required = true`
-  is the default. The old list of invocation kinds (TASK-108) loads as
-  `true`, and the check of the file gives a note. Another value makes the
-  file invalid (location `outputs.<key>.required`), and the last valid
-  version stays. A last valid version from before TASK-126 makes each
-  output required. The next reload reads the file again and stores its
-  rule, also when the file did not change.
-- **Staleness duration.** The most seconds that a required output can go
-  without a write. `stale_after_seconds` in `[freshness]` sets it for
-  each required output (default 300). `stale_after_seconds` in an output
-  table sets it for that output. The value is a whole number from 10 to
-  604800 (7 days). Another value makes the file invalid (location
-  `freshness.stale_after_seconds` or
-  `outputs.<key>.stale_after_seconds`), and the last valid version stays.
-  Both fields belong to the app: the output spec in HA does not have them.
-- **Stale output.** A required output is **stale** when the time since
-  its newest write is longer than its staleness duration. A write is a
-  value in `outputs` of a result or an `output.set` call. A confirmation
-  (the same value sent again) counts. A shadow agent sets its outputs for
-  real (TASK-150), so the rule is the same in live and in shadow mode. A
-  shadow write from before TASK-150 also counts as a write. The count
-  starts at the latest of the newest write and the creation of the
-  output. A switch between live and shadow mode does not change the
-  count. Every 60 seconds, the app checks the stale
-  outputs of each code agent that is on, in live and in shadow mode. It
-  adds an `error` reason to the pending wake (see "Wake reasons of a code
-  agent"). The fingerprint is `stale_outputs:<keys>` (the keys, sorted and
-  joined with commas), and the source is `stale_outputs`. The text names
-  each key, the time since its last write and its duration. It also tells
-  the agent to write or confirm each required output within its duration,
-  or to set `required = false`. The app stores the reported set of each
-  agent (table `code_stale_outputs`), so an app restart adds no second
-  reason. The rules:
-  - A set with a key that the last reported set does not have adds a
-    reason at once. A reason of the old set that still waits goes.
-  - Another set with no new key adds no reason while the warning is open.
-  - When no output is stale, the warning clears, and its waiting reason
-    goes. A set with no new key adds a reason again only after the warning
-    stayed clear for one hour (`STALE_REWARN_HOLD`). So an output that
-    goes stale and fresh again and again starts at most one turn an hour.
-  - The fix-attempt rule applies. When a reload opens a fix attempt on the
-    reason, and the same set is still stale one staleness duration (the
-    longest of the set) after the new worker took over, the app reports
-    the set once more. That report fails the attempt.
-
-The fields of a declared input. Each input has `platform`, `name` (1 to
-64 characters, no control or format characters) and an optional `icon`
-(`mdi:<name>`). The key is 1 to 48 characters of `a-z`, `0-9` and `_`, and
-starts with a letter.
-
-| Platform | Fields | Value |
-|---|---|---|
-| `button` | `device_class`: `identify`, `restart` or `update`. | None. Each press starts an invocation. |
-| `select` | `options` (required): 1 to 100 unique texts of at most 100 characters, at most 4096 bytes together. `initial`: one of the options. | One of the options. |
-| `number` | `min` and `max` (required, `min` < `max`), `step` (default 1, more than 0), `unit`, `mode` (`auto`, `box` or `slider`), `initial`. Each number is finite and at most 10^15 in size. | A number from `min` to `max`. |
-| `text` | `min` (default 0) and `max` (default 100, at most 255): the length range. `initial`. There is no pattern: HA Core would run the pattern of agent code. | A text with a length from `min` to `max`. |
-| `switch` | `device_class`: `outlet` or `switch`. `initial`. | `true` or `false`. |
-
-A change line of an input has the form `- input added: mode (select
-'Mode')`, `- input changed: ...` or `- input removed: mode`.
-
-The repository events of `agent.toml`, with the path `agent.toml`:
-
-| Kind | `detail` |
-|---|---|
-| `agent_toml_applied` | `sha256` of the file, `changes` (one line for each change, for example `- schedule added: tick (every 300 s)`), `items` (each change as fields), `notes` (the notes of the file, only when it has notes), `commit` and `dirty` of the run tree. |
-| `agent_toml_invalid` | `fingerprint` (`agent_toml:invalid`), `sha256` (`null` for a missing or refused file), `errors` (each with `loc`, at most 200 characters, and `msg`, at most 300; at most 20 messages and 4000 characters in total), `kept_sha256` (the last valid version, or `null`), `commit`, `dirty`. The app records it once for each file and messages. A message never holds the content of a refused file. |
-| `agent_toml_apply_failed` | `sha256`, `changes` before the failure, `error`, `commit`. A store refused a change after the check. The next start tries again. |
-| `library_shadowed` | `paths` and `message`. The run tree holds `src/hagent/` or `src/hagent.*`: it shadows the client library in the worker. Recorded once for each set of paths. |
-
 ### Client library
 
-The code of a code agent calls its tools with the client library `hagent`
-(design-code-first section 10). The image ships its wheel at
-`/opt/hagent/wheels/hagent-0.0.0-py3-none-any.whl`. The base template of
-the agent environments names this path and pins the hash of the wheel.
+The client library `hagent` (`client/`, design-code-first section 10) gives
+the code of a **code repository** its tools. A code repository holds an
+`agent.toml` and a function `handle()`. The runner of a machine agent
+(`machine-agent/`) runs it in the machine. The app does not run it.
 
-- The module `hagent.self` (TASK-158) has `pin`, `unpin` and
-  `list_pins` (see "Pins").
 - The modules `hagent.ha`, `hagent.knowledge`, `hagent.llm`,
-  `hagent.output` and `hagent.peer` have one function for each **code
-  tool**: `ha.get_state`, `ha.find_entities`, `ha.get_history`,
-  `ha.get_statistics`, `ha.call_service`, `ha.admin_read`,
-  `ha.admin_change`, `knowledge.list`, `knowledge.read`,
-  `knowledge.search`, `knowledge.write`, `knowledge.delete`, `llm.ask`,
-  `llm.decide`, `llm.list_models`, `output.set`, `peer.list` and `peer.send`. The arguments
-  are the arguments of the tool, as keywords. The function returns the
-  `data` of the tool result.
-- `llm.ask`, `llm.decide` and `llm.list_models` are `self.ask_model`,
-  `self.decide` and `self.list_models` for code agents. They are on for
-  each code agent and off for each pipeline agent. The other tools need their tool group, as for a turn.
-- Each function validates the JSON types of its arguments, then sends the
-  call on the channel of the worker. The app runs the call through the
-  tool executor: the scope check and the audit log.
-  An error raises `hagent.ToolError` with `code` and `message`.
-- The agent ID and the invocation ID come from the channel. A call frame
-  has only a sequence number, the tool name and the arguments. A call
-  with an `agent_id` or `invocation_id` argument fails with
-  `invalid_arguments`.
-- A call works only while an invocation runs. Else it fails with
-  `no_invocation`, also a call from a thread after the function returned.
-  A raw call frame between invocations stops the worker (`protocol`).
-- A thread that the function starts can call while a later invocation
-  runs. The call then acts for that later invocation: it gets its
-  invocation ID, its agent snapshot, its guard and its limits. It cannot
-  act for another agent, because each worker has its own channel and the
-  frame has no identity field. Its audit row has the invocation ID of the
-  later invocation.
-- A retired tool (`operator.ask`, `operator.request_call`) fails with
-  `tool_removed`.
-- A tool that is not a code tool fails with `unknown_tool`, also when the
-  definition turns on its group.
-- One invocation makes at most `worker.tool_calls` calls
-  (`tool_call_limit`) and at most `worker.model_calls` LLM and decision
-  calls (`model_call_limit`). The model check (TASK-157),
-  `guardrails.max_model_calls` of the invocation and the daily budget
-  apply to each LLM and decision call (error `model_unknown`,
-  `model_not_allowed`, `guardrail` or `budget`).
-- The audit log records each call from code, also a read, with the origin
-  `code` and the invocation ID. Past a call limit, only the first refused
-  call of each limit in an invocation gets a row.
-- A command of a code turn (`run_command`) calls the same tools over the
-  channel of the command: the `hagent` program and the client library
-  (TASK-84).
-  These calls have the origin `code` and the turn as their invocation ID.
-  Their audit request also holds `live`: `false` for a dry run (the
-  default) and `true` when the command asked for real writes (`--live` or
-  `HAGENT_LIVE=1`). The channel also knows `logs.invocations`, `logs.read`,
-  `logs.errors` and `code.test_invoke`.
-- A worker that does not read its replies stops when more than 8 MiB of
-  replies wait in the app (`reply_buffer`). A frame with a number that is
-  NaN or infinite stops the worker (`frame_invalid`).
-- A result of more than 4 MiB fails with `result_too_large`. A failure
-  inside the app fails with `call_failed`; the invocation goes on.
-  Outside the worker, each call fails with `no_channel`.
+  `hagent.output`, `hagent.peer` and `hagent.self` have one function for
+  each tool. The arguments are the arguments of the tool, as keywords. The
+  function returns the `data` of the tool result.
+- The runner answers each call. It uses the routes of the machine channel
+  (`docs/design-machine.md` section 20), so the app does the scope check
+  and writes the audit log.
+- An error raises `hagent.ToolError` with `code` and `message`.
+- The functions of `hagent.knowledge` stay in the library, but the app has
+  no knowledge stores since TASK-255.5. The runner answers them with an
+  error.
 - `hagent.Result` is the result type, and `hagent.files.write_atomic`
   writes a file atomically.
-
-### Shadow mode
-
-A code agent with `mode` `shadow` in its definition runs in **shadow
-mode** (design-code-first section 16). The code runs on real invocations.
-The app records each write of the code to an external entity, but carries
-out none. An **external entity** is an HA entity or other data that is not
-the agent's own: an entity that `ha.call_service` or `ha.admin_change`
-changes, a peer, or a shared store. The managed outputs and managed
-devices of the agent are its own entities (TASK-150). A **would-be write**
-is one write that the app recorded and did not carry out. Shadow
-mode lets a new code agent run beside an old agent before a switch.
-
-**Shadow mode is invisible to the agent** (TASK-146). The agent must act as
-in live mode, so the operator can trust a shadow trial. No prompt, skill,
-tool description, tool result, error, log or status that the agent or its
-code can read names the mode. Only the management API and the UI show it:
-`mode` of the definition, `mode` of the invocation records, the audit
-status `dry_run` and `GET api/agents/{id}/shadow/writes`. The invocation
-data of the code says `mode` `live`. The logs tools of the agent show a
-shadow invocation as `live`, and a recorded write with the status `ok`.
-The mode is not in `agent.toml` (TASK-147).
-Design-code-first section 16 lists the differences that stay: for
-example, a recorded peer message gets no answer, and a write to a shared
-store fails with `read_only`.
-
-- **Checks.** Each call takes the same checks as in live mode: the tool
-  group, the arguments and the scope check of the tool. A refused call
-  writes no would-be write.
-- **HA writes.** `ha.call_service` and `ha.admin_change` do not reach HA.
-  The result has the keys of a live result: `ha.call_service` gives
-  `{"context_id": <a new context ID>, "response": null}`, and
-  `ha.admin_change` gives `{"result": null}`. A call
-  of `ha.call_service` runs for real only if the service is in the read
-  allowlist (`weather.get_forecasts`, `calendar.get_events`,
-  `todo.get_items`, `schedule.get_schedule`), HA declares it
-  response-only, and the call sets `return_response`. A response-only
-  service that only `tools.ha.services` permits is recorded.
-- **Outputs and managed devices** (TASK-150). They are the agent's own
-  entities, so they work as in live mode. `output.set` and the outputs of
-  a valid result set the values for real: the values reach HA, and the
-  write history gets live writes. The link sends the outputs and devices
-  of a shadow agent as for a live agent (link revision 8). A switch
-  between live and shadow mode removes no entity and no device. The
-  entity IDs, names, areas and the HA history stay. Only the default call
-  of a conversation command (a dry run) records an output value as a
-  would-be write.
-- **Peer messages.** `peer.send` checks the peer as in live mode, and then
-  records the message with its text. The peer gets no invocation. The
-  result has the keys of a live result, with a new `invocation_id` and the
-  `status` `queued`.
-- **Knowledge.** `knowledge.write` and `knowledge.delete` run for real on a
-  private store that the agent owns. On another store they fail with
-  `read_only`, the error of a store with read access only. The files of the agent repository are not tool
-  writes: the code writes them for real.
-- **Reads and LLM calls** run for real. LLM calls cost money under the
-  budget of the agent.
-- **Shadow overlay.** A shadow agent reads its own would-be writes. The
-  **shadow overlay** is the set of values that the would-be calls of
-  `ha.call_service` of one agent would set in HA. `ha.get_state` (one
-  entity and a list) and `ha.find_entities` show the overlay value in
-  place of the live HA value, for the entities that the agent wrote. The
-  `latest` map of the invocation data of an event shows the same values.
-  `data.changes` stays the record of the real HA events. `ha.get_history`
-  and `ha.get_statistics` read the real HA data. The scope check reads the
-  real states.
-  - The overlay uses only the would-be writes since the last change of the
-    definition to `shadow`, and of the last 24 hours. A change to live
-    ends it at once: the first live invocation reads the real HA value. A
-    change back to shadow starts an empty overlay.
-  - These services set a value: `input_number.set_value`, `increment` and
-    `decrement` (the state, as HA writes it, for example `"62.0"`);
-    `input_select.select_option`, `select_first`, `select_last`,
-    `select_next` and `select_previous`; `input_text.set_value`;
-    `turn_on`, `turn_off` and `toggle` of `input_boolean`, `switch`,
-    `light` and `fan` (the state `on` or `off`); `climate.set_temperature`
-    (the attributes `temperature`, `target_temp_high` and
-    `target_temp_low`, and the state from `hvac_mode`);
-    `climate.set_hvac_mode` (the state). A temperature is a float.
-    `homeassistant.turn_on`, `turn_off` and `toggle` act as the service of
-    the entity domain, for `input_boolean`, `switch`, `light` and `fan`.
-    Only these entities get a value. Every other entity that a would-be
-    write names, for example a group, keeps its live HA value. HA refuses an `input_number` value out of `min` and `max` and
-    an option that is not in `options`, and keeps its value. A would-be
-    write with such a value keeps the earlier overlay value. With no
-    earlier overlay value, the state is the live HA value.
-  - A relative service (`toggle`, `increment`, `decrement`, `select_next`,
-    `select_previous`) gets its value when the app records the call, from
-    the overlay and live value of that moment. A later real HA change does
-    not move it.
-  - The overlay value stays after a later real HA change, by a person or
-    by another agent, for up to 24 hours.
-  - A state with an overlay has the keys of a live state, with no marker
-    (TASK-146). `last_changed` and `last_updated` get the time of the
-    would-be write. `last_reported` gets the same time, but a later live
-    report stays. So `last_reported` is never before `last_updated`.
-  - Only the agent that wrote sees its overlay. A live agent, another
-    shadow agent and a test invocation read the live HA values.
-- **Other write tools.** A write tool that the list above does not name is
-  recorded and does not run.
-- **Audit.** Each recorded call has an audit row with the status
-  `dry_run`. When the app cannot record the call, it fails with
-  `write_unavailable` and does not run.
-- The invocation record has `mode` `shadow`. The invocation data of the
-  code has `mode` `live`.
-- **Mode switch.** A call is a shadow call if the definition at the start
-  of the invocation or the current definition says `shadow`. A switch to
-  shadow thus takes effect at the next call, and a switch to live at the
-  next invocation.
-- **Warning: status in HA.** The agent device, its status sensors and its
-  last result stay in HA. The integration fires the HA result event as in
-  live mode, so an HA automation that listens to every hagent result sees
-  the results of a shadow agent.
-
-#### List the would-be writes
-
-`GET api/agents/{id}/shadow/writes` returns
-`{"writes": [<would-be write>, ...]}`, newest first. A **would-be write**
-is one row for each target:
-
-| Field | Meaning |
-|---|---|
-| `id` | The row ID. |
-| `agent_id` | The agent. |
-| `invocation_id` | The invocation that made the write. |
-| `created_at` | The ISO time in UTC when the app recorded the write. |
-| `kind` | `ha_write`, `output`, `peer_message` or `write`. |
-| `tool` | The tool name, or `result` for the outputs of a result (rows from before TASK-150 only). |
-| `target` | The service (`climate.set_temperature`), the admin command type, the output key, or the peer agent ID. `null` when a call names no single target. |
-| `entities` | The HA entities that the call names, sorted. |
-| `arguments` | The call in the form of its audit request. A peer message also has `text`. An output has `key` and `value`. A call with more than 64 KiB of arguments has `{"cut": true, "chars": <length>}`. |
-| `value` | The value of an output. For a would-be call of a relative service (`toggle`, `increment`, `decrement`, `select_next`, `select_previous`), `{"resolved": {"<entity_id>": {"state", "attributes"} or null}}`: the value that the shadow overlay uses. Else `null`. |
-| `audit_id` | The audit row of the call, or `null` for the outputs of a result (rows from before TASK-150 only). |
-
-The query parameters are optional:
-
-| Parameter | Meaning |
-|---|---|
-| `since` | An ISO time with a time zone offset. Only writes at or after it. |
-| `until` | An ISO time with a time zone offset. Only writes before it. |
-| `kind` | One kind. |
-| `invocation_id` | One invocation. |
-| `before` | A row ID. Only older rows: the next page. |
-| `limit` | 1 to 1000, default 200. |
-
-An unknown agent gives 404 `agent_not_found`. A bad parameter gives 400
-`invalid_query`.
-
-### Wake reasons of a code agent
-
-TASK-66.8.1, design-code-first 11.1, 12 and 13. A **wake reason** is a
-cause for a conversation turn of a code agent. The kinds are `schedule`,
-`error`, `invalid_result`, `attention`, `warning`, `commit_reminder`,
-`chat` and `resume`. TASK-159 removed the kind `request_decision`
-together with the change requests. The app ignores the
-`request_decisions` of a wake that it stored before. No invocation starts a turn. The app merges
-the wake reasons of one agent into one **pending wake**:
-
-- A failure merges by its **fingerprint** (the failure class): a count,
-  the first and the last time, the latest case, and the IDs of the 5
-  newest invocations. A stale-outputs warning (TASK-126, fingerprint
-  `stale_outputs:...`, see "agent.toml") is an `error` reason: it merges,
-  counts and starts a turn by the same rules as an exception.
-- An attention request merges by its text, with a count.
-- A **warning** (TASK-82.4) is a record of the `logging` module at level
-  WARNING or higher, or a warning of the `warnings` module, that the code
-  made during an invocation. It merges by its fingerprint: the module, the
-  logger name and level or the warning category, the file and the
-  function. The entry keeps a count, the first and the last time, and the
-  newest text. The worker sends at most 20 warning items for each
-  invocation. The warnings still go to stderr.
-- A schedule, a commit reminder, a request decision and a chat message
-  merge into any turn.
-
-An **issues turn** is a turn that takes `error`, `invalid_result` or
-`attention` reasons, or a turn of `warning` reasons alone. Its prompt shows
-all these items as one digest, with their counts. The pacing has fixed
-values (TASK-82.4). TASK-82.4 removed the settings
-`turns.error_interval_minutes`, `turns.error_turns_per_day`,
-`turns.fix_attempts`, `turns.fix_quiet_hours`,
-`turns.attention_interval_minutes` and `turns.attention_turns_per_day`. An
-old definition with them still loads: the app ignores them, and the next
-save drops them.
-
-- At most one issues turn starts in 10 minutes.
-- A **delivery** is an issues turn that takes the entry of a fingerprint
-  (for an attention request: of its text). A fingerprint with no delivery
-  goes into the next issues turn. A fingerprint with `n` deliveries waits
-  10 minutes x 1.5^(n - 1) after its last delivery, at most 2 hours. Only
-  that fingerprint waits: the others go into the turn.
-- Warnings join any turn. A turn of warnings alone starts at most once in
-  24 hours.
-- A fingerprint with no failure for 24 hours starts again at 0
-  deliveries.
-
-A chat message passes the pacing: a person waits. The app binds the
-conversation runner (TASK-66.8.2) at start. Without a runner, the wakes
-stay pending, and no turn counts. A wake reason that arrives while a turn
-runs joins that turn before its next model request (TASK-80.3), under the
-same pacing. The
-turn record (`reasons`, `wake`) and the source of its invocation row then
-hold it, and a chat message that joins gets the final text of the turn as
-its reply. The chat waits for the end of the turn. With a goal
-(design-code-first 11.2), a turn can run long, so the reply can come late.
-A cancel of the wait drops the message from later turns. A turn that the
-message already joined still acts on it. While a daily budget that the agent pays from is spent (its own budget or
-the budget of the installation), no turn starts: the pending wake stays,
-and the next check (every 30 seconds) tries again. A budget is spent while
-its rest is 0 or less. After a refusal of a model call, it stays spent
-while its rest is smaller than the refused call (TASK-131). Each 30
-minutes, a budget check estimates the next call of the agent with no turn
-and no provider call, with the model that the next turn uses (the model of
-the oldest chat message, else the model of the agent). On a shared budget
-(the installation or an ancestor), the estimates of all agents that can
-start on that check add up, because their turns start together. When the
-estimate fits the rest, the check ends the hold, and the next check of the
-wake starts the turn. Else the hold stays, with no turn row and no chat message.
-After an app start, an agent has no estimate until its first turn: a hold
-that only such agents wait on ends at its check. An app start deletes all
-refusals (TASK-164). A turn that
-the budget stops during the run fails with an `error` that starts with
-`budget: `. It keeps its wake reasons by the restore rule of the
-`resume` section, without a count toward the limit of failed turns. No other turn row starts while the budget stays
-spent. A new budget day, a higher budget (`PUT api/agents/{id}` or a
-settings change) or the end of other calls makes it free. A change of an
-agent or of the settings checks the pending wakes at once. The link
-raises an HA repair issue for each spent budget (`docs/link.md`, "Spent
-budgets").
-
-**Operator turns (TASK-142).** An operator turn is a turn that a person
-starts from the management UI or API: a chat message ("Send a chat
-message") or a manual compaction ("Compact now"). While only the daily
-budget of the agent (or of a parent agent that pays for it) is spent, the
-chat messages still start a turn. The chat route sets the typed flag
-`operator` of the invocation, and the chat message keeps it. Only a
-flagged message starts or joins that turn. That turn holds the flagged
-chat messages only.
-Each other wake reason (an event, a schedule, an error, a request
-decision, a `resume`, a goal follow-up) stays pending until the budget is
-free, also when it arrives during the operator turn. The provider calls of
-an operator turn skip the budget of the agent and of its parent agents.
-The meter still reserves and records each call, so its cost counts toward
-the spend of the agent and of its harness. The harness budget
-still stops an operator turn: it is the global limit of the operator, and
-the operator can raise it in the settings. The budget stays spent, so the
-link status stays `budget_spent` and the repair issue stays. A turn that
-follows an operator turn is an operator turn only if it is one of its own.
-
-A turn that something outside the agent stopped gets the wake reason
-`resume` (TASK-80.4): an app stop or crash (`cause` `interrupted`) or the
-daily budget of the agent or of the installation (`cause` `budget`), or a
-spent provider quota or spend limit or a provider rate limit (`cause`
-`provider`, TASK-169). The
-next turn continues the work of the stopped turn from its last safe step:
-the newest complete snapshot of its run in the history. Its prompt lists
-each tool call of the stopped turn that started and did not end
-(`unresolved`: the tool, the call with its arguments, an idempotency key
-and the start time). It also lists each write call of the stopped turn
-that ended after that snapshot (`ran`: the same fields and the `status`
-`completed` or `failed`): the history does not hold its result. The
-`earlier` field holds the IDs of the stopped turns before it in a row,
-and both lists cover these turns too. The agent must check the state
-before it repeats such a call. A budget stop resumes with one turn when the budget is free again. After 20
-app stops in a row of the same work, the app adds no more `resume`
-reason.
-
-A provider stop (`cause` `provider`) and a budget stop keep the wake
-reasons of the turn by the restore rule:
-
-- When the run of the stopped turn left a complete snapshot of the
-  history, the next turn continues from it. That history holds the prompt
-  of the stopped turn, so only its chat messages go back.
-- When the run left no complete snapshot (its first model request
-  failed), each wake reason goes back into the pending wake: its
-  triggers, failures, attention texts, warnings, commit reminder and chat
-  messages.
-
-The provider `resume` reason also has
-`retries` (the provider stops in a row) and `retry_at` (the earliest
-start of the next turn). The wait is 1 minute after the first stop and
-doubles after each stop in a row, up to 1 hour. A longer `retry_after` of
-the provider sets the wait, also at most 1 hour. No turn starts before
-`retry_at`, also not for a new reason. A pending chat message then has
-the `reason` "the provider refuses the calls of the agent". The stored
-`error` of such a turn starts with `provider: `, and the turn does not
-count toward the 20 failed turns that drop a chat message. An app stop
-during the next turn replaces the `provider` resume with an
-`interrupted` resume, so `retries` starts at 1 again.
-
-A turn that fails for another reason does not resume.
-
-A turn that ends ok with its goal open and with milestone progress gets
-the `resume` reason with `cause` `goal`: the next turn continues the goal,
-at most 100 times in a row, a runaway detector only (the cost budget is
-the real limit). This limit is fixed. It is not
-`turns.goal_stall_turns`, which counts the idle turns.
-
-When the operator turns an agent off or deletes it, the app stops the
-running turn of the agent. The turn ends `interrupted` with the `error`
-`stopped: disabled` or `stopped: deleted`. It puts its chat messages and
-request decisions back, and it gets no `resume` reason. Each write call
-of a turned-off agent is a shadow call.
-
-A **chat message** of a code agent (TASK-68) is a `chat` wake reason with
-the invocation ID and the text. The prompt shows the text as the message
-of the operator in the chat, not in a data frame. Each message is in its
-own `<hagent_chat>` element, with framing tags in the text escaped. The
-final text of the turn is the reply, and `code_turns.reply` keeps it.
-The app also appends the message and its reply to the chat transcript
-`.hagent/chat.jsonl` in the tree (see "Code agents"). A turn that fails puts the message back into the
-pending wake. After 4 failed turns in a row, the app drops the message, and
-the chat message ends with the error `turn_failed`.
-
-A **conversation turn** is one model run with the chat model of the core.
-Its prompt holds the agent.toml changes since the last turn as update
-entries, the state of the agent (mode, commit, dirty files, invocations of
-the last 24 hours) and the wake reasons. The model calls count toward the
-daily budget of the agent, with the purpose `code_turn`. Each tool call
-goes through the tool executor (the scope check and the shadow mode). A call that changes HA, a call of an audited tool and a
-denied call have an audit row with the invocation ID
-`code-<agent ID>-<turn ID>`. A read has no audit row. A turn has no stop
-limit of its own: no wall time, token or tool call limit (TASK-80.2). The
-daily budget of the agent and the budget of the installation stop it, and
-`DetectLoops` stops a loop of the same tool call. An old definition with
-`turns.max_tokens`, `turns.max_minutes`, `turns.max_tool_calls` or
-`turns.turns_per_day` still loads: the app ignores these fields, and the
-next save drops them. A turn that ends ok, or that made a tool call, ends with
-a reload point (`turn_end`). A turn with no `error` or `invalid_result`
-wake reason makes the reload point only when the code identity changed
-during the turn.
-
-A **fix attempt** starts at a reload point that a turn makes after it
-handled a fingerprint (the tool `code.reload`, or the reload at the end of
-the turn). A reload at the end of the worker life, at app start, or after a
-core or environment change starts no attempt. The same fingerprint from
-the reload itself fails the attempt. The same fingerprint from an
-invocation fails it only when the invocation started after the new worker
-took over. One turn fails at most one attempt of a fingerprint. An attempt
-with no such failure for 24 hours after the new worker took over ends as a
-success, and the count of failed attempts goes back to 0.
-`failed_attempts` counts each issues turn that took the fingerprint and
-after which the fingerprint failed again. A failed fix attempt counts. With
-no open attempt, any failure after the delivery counts, so an issues turn
-that does not change the code counts too. Each turn counts once. After 3
-such turns, the fingerprint is **blocked**: the app raises one HA repair issue for it, and the agent
-status in HA is `error`. This is a notification only: the failures of the
-fingerprint still wake the agent under the pacing. The issue clears when
-the fingerprint has no failure for 24 hours, or when the operator clears
-it. The fix attempt row keeps the **code identity**: one git object ID for
-each of `src`, `agent.toml` and `env`, with the changes that no commit
-holds.
-
-Agent code that changes its failure fingerprint after each reload never
-reaches the count `failed_attempts` of one fingerprint. So after 3 issues
-turns in a row that reloaded the code, while the next issues turn had at
-least as many failure fingerprints and at least one new fingerprint, the
-app raises the repair issue for the agent (TASK-202). The reserved fingerprint
-`churn:issues_turns` is then blocked, with `failed_attempts` 3. It clears
-after 24 hours with no issues turn, or when the operator clears it with
-that fingerprint. After a clear, the count starts again after the turn
-that raised the issue, so 4 more issues turns of that kind raise it again.
-
-A turn that fails, or that an app stop interrupts, puts its request
-decisions and chat messages back into the pending wake. The next timer
-check (each 30 s) retries them. After 20 failed retries in a row, the app
-drops them and logs a warning. Failed turns of other reasons do not count.
-
-#### Show the wake state
-
-`GET api/agents/{id}/wakes` returns:
-
-| Field | Meaning |
-|---|---|
-| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `warnings` (one object for each fingerprint: `fingerprint`, `kind` (`log` or `warning`), `source`, `level`, `file`, `function`, `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `chat`, `resume` (`turn_id`, `cause`: `interrupted`, `budget`, `provider` or `goal`, `at`, `attempt`; `provider` also has `retries` and `retry_at`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
-| `reasons` | The wake reason kinds of `pending`. |
-| `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
-| `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt), `failed_code` (the code identity of the last failed attempt), `shown_count` (the count of deliveries) and `shown_at` (the start of the last delivery). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first delivery on. The row of an attention text has the fingerprint `attention:<hash of the text>`. `blocked_at` is the time of the repair issue. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
-| `turns` | The 20 newest turns: `id`, `number` (the number of the turn within its agent, TASK-119), `started_at`, `ended_at`, `reasons`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. The list leaves out the wake of each turn. |
-| `running` | True while a turn runs. |
-| `runner` | True when a conversation runner is bound. |
-
-An unknown agent gives 404 `agent_not_found`. A pipeline agent gives 409
-`not_code_agent`.
-
-#### Show one turn
-
-`GET api/agents/{id}/wakes/turns/{turn_id}` returns one turn with the
-fields of `turns` above and `wake`: the merged wake of the turn, in the
-form of `pending`. A turn of another agent, or an unknown turn, gives 404
-`turn_not_found`.
-
-#### Clear a block
-
-`POST api/agents/{id}/wakes/unblock` with `{"fingerprint": "<text>"}`
-clears the repair issue and the fix attempts of one fingerprint. It returns
-`{"fingerprint": "<text>", "blocked": false}`. A fingerprint that is not
-blocked gives 404 `not_blocked`. A body without a text `fingerprint` gives
-400 `invalid_body`.
-
-### Conversation of a code agent
-
-TASK-72. These routes show the conversation turns of a code agent as a
-transcript, for the chat screen. They are read-only, except "Start a new
-conversation" below. A **conversation
-turn** is as in "Code agents". The routes read the `code_turns` row of
-each turn and the history of the turn in the tree (`.hagent/history/`).
-The app keeps no second copy. The routes never prepare, migrate or commit
-the history.
-
-A **part** is one step of a turn, in the order of the model run. The
-history snapshot of a turn holds the whole conversation, so the app keeps
-only the messages of the model run of the turn. A **model run ID** is the
-ID that Pydantic AI writes on each message of one run.
-
-| Route | Result |
-|---|---|
-| `GET api/agents/{id}/conversation?before=<turn ID>&limit=<n>&parts=brief` | One page of turns, oldest first. Without `before`, the page ends at the newest turn. With `before`, it ends at the turn before that one. `limit` is 1 to 30, default 10. `parts=brief` gives the **brief form** of the parts (TASK-185, see below). |
-| `GET api/agents/{id}/conversation/turns/{turn_id}` | One turn, in the form of `turns` below. |
-| `GET api/agents/{id}/conversation/turns/{turn_id}/parts/{index}` | One part with each text up to 1,000,000 characters: `{"turn_id", "part"}`. |
-| `GET api/agents/{id}/conversation/goal` | The goal of the agent (TASK-100). See "The goal" below. |
-| `GET api/agents/{id}/conversation/plan` | The plan of the agent: its plan steps and their waits (TASK-166). Query `archived=1` adds the archived plan steps (TASK-170). See "The plan" below. |
-| `POST api/agents/{id}/conversation/goal/resume` | End the escalation of the goal (TASK-109): the operator answers "needs operator". The app records the repository event `goal_resumed` and wakes the agent. The next turn makes the goal active again. Response `{"agent_id", "resumed_at"}`. Error 409 `goal_not_escalated` when the goal is not escalated. |
-
-The page:
-
-```json
-{
-  "agent_id": "<agent ID>",
-  "running": false,
-  "pending_chat": [{"invocation_id": "<32 hex>", "text": "...", "at": "..."}],
-  "posts": [{"message_id": "post-<32 hex>", "text": "...", "at": "..."}],
-  "next_before": 12,
-  "turns": [
-    {
-      "id": 13,
-      "number": 4,
-      "run_id": "code-<agent ID>-13",
-      "started_at": "...", "ended_at": "...",
-      "reasons": ["chat"], "status": "ok", "reloaded": false,
-      "error": null, "request_id": null,
-      "reply": "...", "reply_size": 120, "reply_cut": false,
-      "cost": {"cost_usd": 0.012, "model_calls": 2, "input_tokens": 5100,
-               "output_tokens": 240},
-      "model": "provider-model-a",
-      "models": [{"purpose": "code_turn", "model": "chat-model-a",
-                  "calls": 2, "cost_usd": 0.012}],
-      "history": "ok", "start_lost": false, "parts_brief": false,
-      "context": {"used_tokens": 190000, "limit_tokens": 260000,
-                  "fraction": 0.7308, "resolved": true},
-      "sources": [{"kind": "chat", "text": "...", "at": "...",
-                   "invocation_id": "<32 hex>"}],
-      "reply_message_id": "turn-13",
-      "posts": [{"message_id": "post-<32 hex>", "text": "...",
-                 "at": "..."}],
-      "parts": [
-        {"kind": "prompt", "index": 0, "name": "user", "text": "...",
-         "text_cut": false, "text_size": 812},
-        {"kind": "tool_call", "index": 1, "tool_call_id": "c1",
-         "tool": "read_file", "category": "tool", "arguments": "{...}",
-         "status": "ok", "result": "...", "result_cut": true,
-         "result_size": 9000, "model": "provider-model-a"},
-        {"kind": "text", "index": 2, "final": true, "text": "...",
-         "model": "provider-model-a"}
-      ]
-    }
-  ]
-}
-```
-
-- `running` is true while a turn of the agent runs.
-- `id` is the **turn ID**: one counter for all code agents, so the turns
-  of one agent have gaps in their IDs. The routes, the links, the run IDs,
-  the traces and the commit messages use the turn ID.
-- `number` is the number of the turn within its agent (TASK-119): 1, 2,
-  3, in the order of the turn IDs. A new conversation does not start the
-  count again. The chat shows `number`. It is `null` for a turn that an
-  older release stored: the chat then shows the turn ID.
-- `pending_chat` lists the chat messages that wait for a turn. While a
-  spent daily budget blocks the turn of a message, the message has
-  `budget` (TASK-199), as `code_turn.budget` of the chat timeline
-  describes it. With no spent budget, the field is absent.
-- `posts` lists the chat messages of the agent with no turn (TASK-158),
-  oldest first. Handler code posts them with `self.pin`, and the migration
-  of TASK-158 makes them from the open operator questions. A page holds
-  each post from the start of its oldest turn to the start of the turn
-  `before`. The oldest page has no start, and the newest page has no end.
-  So each post is on one page. The chat shows each post before the first
-  turn that started after it. A post of a turn is in `posts` of the turn.
-- `next_before` is the `before` value of the next (older) page, or null
-  on the oldest page.
-- `conversation_start` is the turn after which the current conversation
-  starts (see "Start a new conversation"), or null.
-- `new_conversation_hint` is true when the two newest ended turns of the
-  current conversation failed with a provider content refusal. The error
-  of such a turn starts with `refusal: `. A **content refusal** is a
-  `ContentFilterError` of Pydantic AI, or a provider error with a refusal
-  text, for example "This request was blocked by our safety systems".
-- `request_id` is the provider request ID of the provider error that
-  ended a failed turn (see "List invocations"), or `null`.
-- `reply_message_id` is the message ID of the reply, `turn-<turn ID>`
-  (TASK-158). A pin can name it. `posts` lists the chat messages that the
-  turn posted with `self.pin`, oldest first, each with its message ID (see
-  "Pins").
-- `reply` is the final text of a turn that ended ok, at most 16,000
-  characters. `reply_size` is the length of the full reply (null with no
-  reply). `reply_cut` is true when `reply` holds only its start.
-- `run_id` is the run of the turn in the step store. It is also the
-  invocation ID of the turn (TASK-71), so the trace of the turn is at
-  `GET api/inspect/invocations/{run_id}`.
-- `cost` is the sum of the provider calls of the turn: the cost in US
-  dollars, the count of model calls and the input and output tokens. A
-  running turn shows the calls so far. `cost` is null when the turn made
-  no provider call.
-- `model` is the model of the turn: the model of most of its parts that
-  have a model (see the part field `model` below). It is null when no part
-  has a model.
-- `models` lists the provider calls of the turn and of its compaction
-  before the cache expires (TASK-99), by purpose and model, in the order
-  of the first call: `purpose` (the meter purpose, for example
-  `code_turn`, `code_sub_agent`, `code_judge` or `code_compaction`),
-  `model` (the model ID that the app sent), `calls` and `cost_usd`. A
-  turn with no provider call has an empty list. The name of `model` comes
-  from the provider. It can differ from the model ID of `models`.
-- `history`: `ok`, `empty` (the run of the turn has no saved step yet),
-  `missing` (the tree holds no run of the turn: the turn ended before its
-  model run or before its first provider call, or the tree removed its
-  run, see "Code agents") or
-  `unreadable`. A turn without its history keeps its row fields.
-- `start_lost` is true when a compaction replaced the start of the turn
-  and the steps file of the run does not hold its prompt.
-- `context` is the newest context reading of the turn (TASK-121), or null
-  for a turn with no reading. The app measures the context before each
-  model request of the turn: `used_tokens` (the history, the instructions
-  and the tool definitions of the request), `limit_tokens` (the effective
-  limit of the turn: the automatic compaction starts there, see "Code
-  agents" in the design), `fraction` (`used_tokens` / `limit_tokens`, so 1
-  is the compaction point) and `resolved` (false when the model and the
-  price registry state no window for the chat model, so the limit comes
-  from the fallback window of 200,000 tokens). A running turn shows the
-  reading so far.
-- A compaction during a turn removes its older steps from the snapshot.
-  The app keeps these steps in the steps file of the run (TASK-116), and
-  `parts` shows them first. So a part can come before a `compaction`
-  marker.
-
-A **source** is one wake reason of the turn. `kind` is one of:
-
-| `kind` | Fields |
-|---|---|
-| `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. A reply to a pin (TASK-158) also has `reply_to`: `pin_id`, `message_id`, `title`, `quote` (the start of the pinned message), `at` (the time of the pinned message, or null) and `unpinned` (true when the reply closed the pin, or the pin was closed already). The title and the quote are text of the agent. A message with a model choice (TASK-161) also has `model`: `provider`, `model` and `reasoning_effort`. |
-| `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
-| `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
-| `warning` | `fingerprint`, `text` (at most 4000 characters), `count`, `first_at`, `last_at`, `invocation_ids`: warnings that the code logged (TASK-82.4). |
-| `trigger` | `data`: the trigger block of one fire (see "Conversation triggers"). A wake from before TASK-160 can hold a block with the ID `schedule` and no `type`: the schedule of that time. |
-| `schedule`, `commit_reminder`, `resume` | `data`: the reason as in "Show the wake state". A `commit_reminder` also has `prompt`: the request text that the prompt gives with it (TASK-162). |
-| `agent_toml` | `events`: the update entries of the prompt, each `{"id", "kind", "at", "lines", "error"}`. `kind` is `agent_toml_applied`, `agent_toml_apply_failed` or `client_updated` (an app note about a new client wheel, TASK-93). An event of an apply also has `items` and `commit` (TASK-162). `items` holds each change of `lines` as fields, in the same order: `op` (`added`, `changed`, `removed`, `turned on` or `turned off`), `kind` (`trigger`, `output`, `device` or `input`), `name` (the key in `agent.toml`), and for an added or changed entry `detail` (a short text, for example `cron 0 * * * *, to the conversation` or `sensor 'Flow target'`). A trigger item also has `trigger_type` (`time` or `event`), and an event trigger has `entity_ids` (the watched entities). A note of the file (a line with no change) has no item. An applied event with notes also has `notes`: the note texts, without the `- ` of the line. `commit` is the commit of the applied tree. An event from before TASK-162 has only `lines`. |
-| `dropped` | `count`: the failures and texts that did not fit. |
-
-A **part** has `kind` and `index`, and the fields of its kind:
-
-| `kind` | Fields |
-|---|---|
-| `prompt` | `text`: the prompt of the turn as the model got it. |
-| `thinking` | `text`, `hidden` (true when the provider sent no text). |
-| `text` | `text`, `final` (true for the texts after the last tool call). |
-| `tool_call` | `tool_call_id`, `tool`, `category` (`tool`, `sub_agent`, `workflow` or `code`), `arguments` (JSON text), `status`, `result` (null before the result). For a call with the status `ok` whose result in the history was cleared, pruned or cut, `result` is the full result that the work log of the run recorded when the tool returned (TASK-167), at most 256 Ki characters. A full result keeps the form of the history. When two calls of a run share a tool call ID and a tool name, each keeps the result of the history. |
-| `background_result` | `tool_call_id`, `tool`, `failed`, `text`: the result of a call that ran in the background. |
-| `compaction` | `source` (`summary`, `provider` or `reset`), `text`: the summary. For `reset` (TASK-167), `text` is the notice that the app gave the model: the history before it was cleared, and the earlier work is in the work log. |
-| `note` | `name`, `text`: a message of a capability, for example a reminder. The name `refusal_recovery` marks a step of the refusal recovery (see "Refusal recovery"). The name `cache_compaction` marks a compaction before the prompt cache expired (see "Compaction before the cache expires"). The name `goal_write_failed` marks a write of `.hagent/goal.json` that failed in the turn (TASK-148). `text` gives the error. These notes come after the other parts of the turn. The name `focus` marks the focus that the model gave `compact_context`: the reset keeps it after its notice (TASK-167). |
-| `other` | `name`: a part of another type. |
-
-The parts `thinking`, `text` and `tool_call` also have `model`: the model
-name of the response that holds the part, as the provider gave it. It is
-null when the response had no model name, and for a tool call that only
-the events of a running turn show.
-
-The parts of a model response also have `at`: the time of that response
-(TASK-161). A running tool call has the start time of the call in `at`.
-A `tool_call` with a result also has `ended_at`: the time of its result.
-The chat shows the duration of a group of steps from these times. A turn
-stored by a release before TASK-161 has neither field.
-
-#### Refusal recovery
-
-A provider can refuse each request of a stored conversation (a **content
-refusal**, see above). When a request of a turn fails with a content
-refusal, the app recovers the turn (TASK-90):
-
-1. The app sends **probe requests** to the same model: prefixes of the
-   message history with an output limit of 16 tokens. A prefix ends only
-   after a request message whose tool calls all have their returns. A
-   bisection finds the shortest refused prefix. The bound is about
-   log2(n) + 2 probes for n messages. Each probe is a metered provider
-   call with the purpose `refusal_probe`, so the budgets apply. A spent
-   budget ends the turn. A probe gets the retries of the app and sends no
-   thinking. A retried probe counts as one probe, and the meter records
-   each attempt. When a probe still fails with a temporary error (a rate
-   limit, a server error), the turn ends with the refusal error and no
-   fallback. The next turn searches again.
-2. The app replaces the content of the trigger message with a short note
-   in the stored history. A tool call keeps its ID with empty arguments,
-   and a tool return keeps its ID. So the later turns do not send the
-   message. The app sends the request once more on the same model.
-3. When the provider refuses again, or the probes find no single trigger,
-   the request goes to the refusal fallback model (`models.refusal_fallback`
-   of the definition, else the setting `refusal_fallback_model`). The
-   request then holds no encrypted reasoning or compaction item of the
-   other provider.
-4. The conversation stays on the refusal fallback model only while its
-   prompt cache is warm: the time since the last request to it is less
-   than the cache lifetime that the app uses for it (5 minutes for an
-   Anthropic model through OpenRouter, or 1 hour when the setting
-   `default_cache_lifetime` is `1h`). A model with no known lifetime gets
-   5 minutes, the shortest common provider cache lifetime. After that, the next request goes to `models.chat`. When it
-   refuses again, the recovery runs again. A new conversation also starts
-   on `models.chat`. In a turn that starts on the refusal fallback model,
-   a refusal or another provider error of that model (not a spent budget)
-   sends the request back to `models.chat`.
-   Without a refusal fallback model, or when it refuses too, the turn fails
-   with the `refusal: ` error, and the hint of a new conversation applies.
-
-The app records each step as the repository event `refusal_recovery`
-(`detail`: `turn_id`, `action`, `probes`, `model`, and for `removed` the
-`messages`, each with `index`,
-`kind` and the part kinds, never their text). The actions: `removed` and
-`no_trigger` (the result of a search), `stopped` (a probe failed with a
-temporary error), `fallback` (to the refusal fallback model), `sticky` (a
-turn starts on the refusal fallback model; once in each such turn) and
-`returned` (back to `models.chat`, with `reason`). `model` names the model
-that the request went to, or the model of the probes. The turn shows each step as
-a `note` part with the name `refusal_recovery`. A code turn streams its
-requests: only a refusal that arrives as an error starts the recovery. A
-streamed response that ends with the finish reason `content_filter` ends
-the turn with the refusal error.
-
-**Compaction before the cache expires (TASK-99).** When no turn is due
-before the provider prompt cache of the conversation expires, the app can
-compact the conversation shortly before that time. The repository event
-`cache_compaction` records each compaction (`detail`: `turn_id`, the turn
-that the compaction follows; `action`: `compacted`, `unchanged` or
-`failed`; `context_tokens`, `compacted_tokens`, `expires_at`, `cost_usd`,
-`error` for `failed`, and the numbers of the cost model: `nothing_usd`,
-`compact_usd`, `longer_usd` and `longer_lifetime`). The turn shows it as a
-`note` part with the name `cache_compaction`. The compaction is no turn:
-the list of turns does not show it, and its calls are not in the `cost` of
-the turn.
-
-`status` of a tool call is `ok`, `failed`, `denied`, `interrupted`,
-`retried`, `background` (the call runs in the background; a
-`background_result` part follows), `running` (the call started and did not
-end) or `no_result`. A page cuts each text at 2000 characters, the final
-text at 16,000. Each cut field `<field>` has `<field>_cut` and
-`<field>_size`. A cut `result` also has `result_end`: the last 200
-characters of the result (TASK-185). A shell command writes its exit code
-there.
-
-The **brief form** (`parts=brief`, TASK-185) is a page for the first view
-of the chat. It cuts the texts of the parts `prompt`, `thinking`,
-`tool_call`, `background_result`, `compaction` and `other` at 200
-characters. The final text, the other `text` parts and the `note` parts
-keep the limits above. Each turn has `parts_brief`: true in the brief
-form, else false. The chat loads the turn (`GET .../turns/{turn_id}`) or
-one part when the operator opens the steps. A page of 10 busy turns is
-about 25 percent of the size of the full page.
-
-A running turn shows the steps that the step store saved. The store saves
-after each step, so a poll of `GET .../turns/{turn_id}` every few seconds
-shows the turn as it runs. The `code_wakes` change events (`turn_started`,
-`turn_ended`) mark the start and the end of a turn: a client refetches the
-page on these events, and does not poll the page while a turn runs.
-
-The app replaces each API key and the link secret with `[redacted]`. It
-does this in each text before it cuts the text, so a cut text never holds
-the start of a secret.
-
-The app parses the history in a worker thread. It keeps the parts of an
-ended turn in a cache (at most 64 turns and 8,000,000 characters). The
-key is the run of the turn and the sequence, change time and size of its
-newest snapshot file. The app reads no history folder that is a symlink.
-
-Errors: 400 `invalid_query`; 404 `agent_not_found`, `turn_not_found` (also
-for a turn of another agent) or `part_not_found`; 409 `not_code_agent`; 503 `not_ready`.
-
-#### Start a new conversation
-
-TASK-88. `POST api/agents/{id}/conversation/new` (no body) starts a new
-conversation of a code agent. It returns
-`{"agent_id": "<agent ID>", "after_turn": <turn ID>}`. `after_turn` is the
-newest turn of the agent, or 0 with no turn.
-
-- The app records the repository event `conversation_new` with
-  `{"after_turn": <turn ID>}`. It moves and deletes no file.
-- The next turn sends no message of a turn up to `after_turn`. It keeps
-  the instructions, the operator section of `AGENTS.md`, the plan, `knowledge/`,
-  `state/` and the wake reasons. Its prompt starts with a note: a new
-  conversation started, `knowledge/` holds the notes of the agent, and
-  `search_conversation_history` finds the earlier turns.
-- The old turns stay in `.hagent/history/`, in git, in the conversation
-  page and in `search_conversation_history`.
-- The update entries of the old conversation do not show again.
-- A pending `resume` reason goes, because it continues the old
-  conversation.
-
-Errors: 404 `agent_not_found`; 409 `not_code_agent` or `turn_running`
-(wait for the end of the turn); 503 `not_ready`.
-
-#### The goal
-
-TASK-100, design-code-first section 11.2. The agent distils its goal from
-the operator instructions. The app keeps it in `.hagent/goal.json` and the
-milestones in `.hagent/plan.json`. The route reads both files. It never
-changes them.
-
-```json
-{
-  "agent_id": "<agent ID>",
-  "enabled": true,
-  "stall_turns": 6,
-  "goal": {
-    "text": "Keep the rooms warm",
-    "criteria": [{"id": "c1", "text": "...", "cites": "<quote of the operator instructions>"}],
-    "operator_sha": "<sha256>",
-    "status": "active",
-    "set_at": "...",
-    "idle_turns": 2,
-    "requests_at_escalation": null,
-    "escalation_reason": "",
-    "needs_operator": false,
-    "claim": null,
-    "first_criteria": [{"id": "c1", "text": "...", "cites": "..."}],
-    "rejected": null,
-    "waits": [{"milestone": "...", "reason": "a week of readings", "at": "...", "turn": 5}],
-    "blocked": {"reason": "no permission for the boiler", "at": "...", "turn": 6},
-    "verdicts": [
-      {"at": "...", "turn": 4, "accepted": false, "faithful": true,
-       "summary": "...", "criteria": [{"id": "c1", "met": false, "reason": "..."}]}
-    ],
-    "history": [{"at": "...", "turn": 3, "event": "set", "detail": "..."}]
-  },
-  "milestones": [{"content": "...", "status": "completed"}],
-  "progress": {"total": 2, "completed": 1, "pending": 1},
-  "turn_numbers": {"3": 1, "4": 2, "5": 3, "6": 4}
-}
-```
-
-- The goal file names each turn by its turn ID (`turn`). `turn_numbers`
-  gives the number within the agent of each turn ID in the goal
-  (TASK-119), so the goal panel shows the same number as the chat. A turn
-  with no number is left out.
-
-- `enabled` is `capabilities.goal`. `goal` is `null` when the agent has
-  no valid goal file.
-- `status` is `active`, `stale`, `done` or `escalated`. The route shows
-  `stale` for a goal of older operator instructions before the next turn
-  marks it.
-- An `escalated` goal waits for the operator (TASK-109). The app
-  escalates a goal with no milestone progress in `turns.goal_stall_turns`
-  turns. `escalation_reason` says why, and `needs_operator` is `true`.
-  The route shows the old reason "no milestone progress in N turns" of a
-  goal file from before TASK-166 as "no plan step completed in N turns".
-  `escalation_request` is the ID of the stall pin: the pinned chat
-  message of the app about the stall (TASK-159), or an empty text. A
-  reply of the operator to that pin, "Resume goal" (`POST
-  .../goal/resume`) or a change of the operator instructions ends it. A
-  goal file from before TASK-159 can hold the ID of an old question; the
-  migration moved a pending one to a pin with the same ID. `requests_at_escalation` is not used since
-  TASK-109.
-- The operator instructions are the operator section of `AGENTS.md`
-  (TASK-109). The route compares the goal with the section that the app
-  wrote last.
-- `history[].event` is `set`, `distilled`, `revised`, `stale`, `claimed`,
-  `done`, `rejected`, `verify_failed`, `waiting`, `wait_ended`,
-  `escalation`, `runaway`, `escalated` or `resumed`. `escalation` holds
-  the reason of a blocker in an old goal file. `runaway`: a runaway
-  limit (the output retries or the loop stop) ended a turn while the
-  verifier rejected its answer.
-- A goal with an empty `text` is a placeholder (TASK-118): no goal is
-  distilled yet, but a distil turn recorded an idle turn or a runaway. Its
-  status is `stale` or `escalated`. `distil_pending` is true when an
-  escalation began in a distil turn: its end asks for a distil again.
-- `blocked` is the last blocker of the old `report_blocked` tool
-  (TASK-118): the reason, and when. TASK-86 removed the tool, so only an
-  older file holds it. The next milestone progress, a new distil or the
-  end of an escalation clears it.
-- `waits` holds the open milestones that wait for time or outside data.
-  `at` and `turn` tell when the first mark was set. A new reason keeps
-  them.
-- `first_criteria` holds the criteria of the last distil. `rejected` is
-  the last rejected claim since then: `at`, `turn`, `criteria` (the
-  criteria that the verifier judged) and `verdict`. The goal judge gets
-  both, so that a criterion that was weakened after a rejection is not
-  faithful.
-- The detail of a `revised` event that changed the criteria holds the old
-  criteria. A revision keeps the `waits` of open milestones and drops
-  an open `claim`. The detail of the `revised` event then says so.
-- `milestones` and `progress` are the plan steps and the count of each
-  status. They stay for compatibility. The UI reads the plan from the plan
-  route (see "The plan"), and the goal view shows no plan steps.
-
-#### The plan
-
-TASK-166. A **plan** is the list of plan steps of the agent. The harness
-`Planning` capability (`capabilities.planning`) gives the agent the plan
-tools. A **plan step** is one item of the plan: a text (`content`) and a
-status. The app keeps the plan in `.hagent/plan.json`. The plan persists
-across turns. The agent tools and the goal file call a plan step a
-"milestone". The route reads the plan file, the plan archive and the goal
-file. It never changes them. It works with the goal capability off.
-
-TASK-170. A **finished plan step** has the status `completed` or
-`cancelled`. At the start of each turn, the app moves the finished plan
-steps out of the plan to the **plan archive**,
-`.hagent/plan-archive.jsonl`. So `steps` holds the open plan steps and the
-plan steps that the last turn finished. Query `archived=1` adds
-`archived`: the archived plan steps, newest first. The route identifies an
-archived plan step by its ID and its content. A plan step with the ID of
-an archived plan step and other content is a different step.
-
-TASK-177. When the plan archive has 4 MiB or more, the next append moves
-it to `.hagent/plan-archive.1.jsonl` and starts a new file. This move
-replaces the older rotated file. The route reads both files. So
-`progress.archived` and `archived` leave out the steps of the older rotated
-file after a second rotation. When the app cannot read an archive file, it
-logs a warning with the agent ID, and the route leaves out the steps of
-that file.
-
-```json
-{
-  "agent_id": "<agent ID>",
-  "enabled": true,
-  "steps": [
-    {"id": "a1b2c3d4", "content": "Fit the model", "status": "completed", "wait": null},
-    {"id": "e5f6a7b8", "content": "Check a week", "status": "pending",
-     "wait": {"reason": "a week of readings", "at": "...", "turn": 5}}
-  ],
-  "progress": {"total": 2, "completed": 1, "pending": 1, "archived": 1},
-  "archived": [
-    {"id": "c9d0e1f2", "content": "Read the sensors", "status": "completed",
-     "archived_at": "...", "turn": 4}
-  ],
-  "turn_numbers": {"4": 2, "5": 3}
-}
-```
-
-- `enabled` is `capabilities.planning`. With it off, the turns load no
-  plan, but the route still shows the plan file.
-- `status` is `pending`, `in_progress`, `completed`, `cancelled` or
-  `blocked`, as the harness writes it.
-- `wait` is the wait mark of an open plan step (`wait_for_milestone`): the
-  reason, and when the first mark was set. The marks are in `waits` of the
-  goal file, so a step has a wait only when the goal file has a mark for
-  its exact text. A `completed` or `cancelled` step has no wait. With no
-  goal file, or with `capabilities.goal` off, each `wait` is `null`: only
-  the goal removes old marks, so the marks of a goal that is off can be
-  stale.
-- `progress` counts the plan steps of each status, and `total` counts all
-  of them. `archived` counts the archived plan steps that are not in the
-  plan now. `total` does not include them.
-- `archived` is only in the response with `archived=1`. It holds at most
-  500 steps. A step has one entry: its newest archive entry. A step that
-  the agent brought back to the plan is not in it. `archived_at` is the
-  time of the archive, and `turn` is the turn ID of the archive, or `null`.
-  Another `archived` value than `0` or `1` gives 400 `invalid_query`.
-- `turn_numbers` gives the number within the agent of each turn ID of a
-  wait, and with `archived=1` of each archived step, as on the goal route.
-
-### Repository of a code agent
-
-TASK-66.13.1. These routes show the repository of a code agent to the
-operator. They are read-only: no route writes to the working tree, moves a
-ref or makes the repository. The **working tree** and **git directory**
-are as in "Code agents". A **tree path** is a path relative to the working
-tree, with `/` between its parts.
-
-| Route | Result |
-|---|---|
-| `GET api/agents/{id}/code/folder?path=<tree path>` | One folder of the working tree. An empty `path` is the tree root. |
-| `GET api/agents/{id}/code/file?path=<tree path>` | One file of the working tree. |
-| `GET api/agents/{id}/code/commits?skip=<n>&limit=<n>` | One page of the commits of `main`, newest first. |
-| `GET api/agents/{id}/code/commits/{sha}` | One commit with its diff. `sha` is the full commit SHA (40 or 64 hexadecimal characters). |
-| `GET api/agents/{id}/code/changes` | The changes that no commit holds, with the diff against HEAD. |
-| `GET api/agents/{id}/code/storage` | The git size of the repository, its warning and the last repack. |
-| `GET api/agents/{id}/code/guarded?limit=<n>` | The changes of the guarded paths with their verdicts, newest first. |
-
-The folder and file routes show the brain folder `.hagent/` (see "Code
-agents") as other files of the tree. The changes route leaves out the
-brain paths and the protected files: the app writes and commits them.
-
-Common errors:
-
-- An unknown agent gives 404 `agent_not_found`. A pipeline agent gives
-  409 `not_code_agent`.
-- A code agent without a repository gives 404 `no_repository`.
-- A failed git command gives 500 with its stable code, 504
-  `git_timeout`, or 409 `invalid_tree` (a `.gitignore` that is not a
-  regular file).
-
-**Path rules.** The code of the agent controls the working tree, and the
-app reads it as root. So:
-
-- A path that is absolute, has an empty, `.` or `..` part, holds a NUL
-  byte, has more than 4096 characters, or has a `.git` part (in any case)
-  gives 400 `invalid_path`.
-- The app opens each folder from the tree root with `O_NOFOLLOW`. It never
-  reads through a symlink.
-- A symlink whose target leaves the tree, or points into `.git`, gives
-  403 `outside_tree`. The app resolves the target as text against the
-  folder of the link. It never looks at a path outside the tree.
-- A path through a symlink in the tree gives 409 `symlink`, with
-  `details.target`: the tree path of the target. Ask for that path
-  instead.
-- A file with more than one hard link, a file on another file system, and
-  an entry that is not a regular file give 409 `refused_file`, with
-  `details.reason` (`hard_link`, `other_device` or `not_a_file`). A folder
-  gives 409 `not_a_file`, and a missing entry 404 `not_found`.
-
-#### List one folder
-
-The listing has the entries of the folder only, folders first, then by
-name (no case). It leaves out each `.git` entry and the temporary files of
-a write.
-
-```json
-{
-  "path": "src",
-  "entries": [
-    {"name": "agent", "path": "src/agent", "kind": "dir", "size": 0, "entries": 2},
-    {"name": "main.py", "path": "src/main.py", "kind": "file", "size": 120, "links": 1},
-    {"name": "out", "path": "src/out", "kind": "symlink", "size": 0, "target": null, "outside": true}
-  ],
-  "count": 3,
-  "offset": 0,
-  "limit": 200,
-  "truncated": false,
-  "next_offset": null,
-  "listing_truncated": false
-}
-```
-
-- `kind` is `file`, `dir`, `symlink` or `other`.
-- `entries` of a folder counts the entries in it, up to 1000.
-- `target` of a symlink is the tree path of its target, or `null` when the
-  target is out of the tree. `outside` is then `true`.
-- `path` is `null` for a name that is not UTF-8. No route can name such an
-  entry.
-- `offset` (0 to 10000) and `limit` (1 to 1000, default 200) page the
-  listing. `next_offset` is the `offset` of the next page, or `null`.
-- `listing_truncated` is `true` when the folder has more than 10000
-  entries. The listing then holds the first 10000 entries only.
-
-#### Read one file
-
-A text file gives `{"path", "kind": "file", "size", "content"}`. The app
-reads at most 1 MiB:
-
-- A file that holds a NUL byte in its first 8000 bytes, or that is not
-  UTF-8, gives `"binary": true` and no `content`.
-- A file above 1 MiB gives `"too_large": true` and no `content`.
-- A symlink in the tree gives `{"path", "kind": "symlink", "target"}`
-  with no content.
-
-#### List the commits
-
-```json
-{
-  "commits": [
-    {"id": "<sha>", "time": "2026-11-28T10:00:00+00:00",
-     "author": {"name": "<agent ID>", "email": "<agent ID>@hagent.invalid"},
-     "subject": "Fix the handler", "message": "Fix the handler\n\nMore text."}
-  ],
-  "skip": 0,
-  "limit": 50,
-  "next_skip": null
-}
-```
-
-`skip` (default 0) and `limit` (1 to 200, default 50) page the log.
-`next_skip` is the `skip` of the next page, or `null`. `subject` is the
-first line of the message, at most 200 characters. `message` has at most
-10000 characters.
-
-The app reads at most 4 MiB of git output for one page. Then it stops git.
-`truncated` is then `true`, and the page holds fewer than `limit` commits.
-`next_skip` continues after the last commit of the page.
-
-#### Show one commit
-
-The fields of a commit in the log, and:
-
-| Field | Meaning |
-|---|---|
-| `parents` | The SHAs of the parent commits. The first commit has none. |
-| `files` | One object for each changed file: `status` (`A`, `M`, `D` or `T`) and `path`. |
-| `diff` | The unified diff against the parent. |
-| `truncated` | `true` when the diff is above 512 KiB. `diff` then holds its start, cut at a line end. |
-
-The app reads at most 512 KiB of the diff from git. Then it stops git.
-
-An unknown commit gives 404 `commit_not_found`.
-
-#### Show the uncommitted changes
-
-| Field | Meaning |
-|---|---|
-| `head` | The SHA of `main`, or `null` before the first commit. |
-| `dirty` | `true` when `files` or `refused` is not empty. |
-| `files` | Each changed file, as in a commit. |
-| `refused` | Each entry that the app does not read: `path` and `reason` (as in the reasons of `protected_file_restored`, or `embedded_repository`). A commit of the agent refuses them too. |
-| `diff` | The unified diff of HEAD against the vetted snapshot, at most 512 KiB. |
-| `truncated` | `true` when the diff is cut. |
-| `file_count` | The number of changed files. |
-| `too_many_files` | `true` above 200 changed files. `files` then holds the first 2000 names by path, with the status `A`, `M` or `D`. `diff` is empty. |
-
-Above 200 changed files, the app makes no diff. It stores no blob and runs
-no git process for each file. It holds the repository lock while it
-reads, and the turn of the agent waits for that lock.
-
-The diff uses the **vetted snapshot** of `git.commit` and `git.diff`
-(design-code-first 5.4): the app reads each file with the path rules, and
-git compares the stored bytes only. Git never reads a file of the working
-tree for this diff. The snapshot leaves out the protected files: the app
-restores them at each sync. The snapshot stores its blobs and its tree in
-the git directory. No ref names them, and `gc.auto` is off. The repack
-(see "Show the git size") keeps them too: the app never removes an object
-from the git directory.
-
-Git runs only with the hardened options of the repository (see "Code
-agents"), never with a pager. Each diff and show has `--no-ext-diff`,
-`--no-textconv` and `--no-color`, and git reads no attribute from the tree.
-
-#### Show the git size
-
-TASK-66.20. The **git size** is the sum of the sizes of the regular files
-of the git directory and of the brain repository (TASK-200), in bytes. The
-route runs no git. `repack` is the last repack of the git directory.
-
-```json
-{
-  "git_bytes": 2500000,
-  "warning_bytes": 536870912,
-  "warning": false,
-  "repack": {"time": "2026-11-29T03:00:12+00:00", "head": "<sha>",
-             "before_bytes": 9000000, "after_bytes": 2500000, "error": null},
-  "push": null
-}
-```
-
-| Field | Meaning |
-|---|---|
-| `git_bytes` | The git size now. |
-| `warning_bytes` | The setting `repo_git_warning_mb` in bytes. |
-| `warning` | `true` when `git_bytes` is above `warning_bytes`. The Code tab then shows a warning. |
-| `repack` | The last repack, or `null` before the first one. `time` is when it ran, `head` the commit of `main` then, `before_bytes` and `after_bytes` the git size before and after. A failed repack has `after_bytes` `null` and the error text in `error`. |
-| `push` | The state of the push to the remote (TASK-66.11), or `null` when the repository never had a remote. See below. |
-
-The **push state** has these fields. Each time is ISO 8601 text, or `null`.
-
-| Field | Meaning |
-|---|---|
-| `url` | The remote of the last attempt. A new URL starts a new state. |
-| `pushed`, `pushed_at` | The commit of `main` that the remote holds, and the time of that push. |
-| `attempt_at` | The time of the last push attempt. |
-| `error` | The error of the last attempt, or `null` after a push that worked. It holds no secret. `public_remote: ...`: the remote is public and the operator did not set `allow_public`. `allow_public` covers the code and the run history (the brain branch). `no_push_secret: ...`: the agent has no push secret. Else the error text of git. |
-| `failures`, `retry_at` | The failed attempts in a row, and the time of the next one. The delay doubles from 60 seconds to at most one hour. |
-| `visibility`, `checked_at` | `public` or `private`: the result of the last public check, and its time. |
-| `changed_at` | The time of the last change of `visibility`. |
-| `brain_ref` | The branch of the remote that gets the brain branch (TASK-228): `refs/heads/brain-<first 12 hex of the root commit>`. A squash makes a new root, so it starts a new branch, and the remote keeps the old branch with its full history. After a push that the remote refused as no fast-forward (for example after a restore), the name also has the first 12 hex of the head. |
-| `brain_pushed`, `brain_pushed_at` | The commit of the brain branch that the remote holds, and the time of that push. |
-| `brain_error` | The error of the last push of the brain branch, or `null` after a push that worked. It holds no secret. A failure of the brain push does not change `error`, `failures` or `retry_at`. The Code tab footer shows it. |
-| `brain_failures`, `brain_retry_at` | The failed brain pushes in a row, and the earliest time of the next one. The delay doubles as for `main`. The next push of `main` or the hourly pass after that time tries again. |
-
-The remote comes from the definition field `remote` (TASK-66.11.1). The
-push secret is an installation token of the GitHub App (see "GitHub
-connection"). Two more errors: `public_check_failed: ...`: the public
-check gave no result, so the app does not push (it fails closed) and
-tries again with backoff. `push_secret_failed: ...`: the app could not
-make an installation token; the text names the GitHub call and its HTTP
-status only.
-
-A **repack** puts each object of the git directory into one new pack, with
-the delta compression of git, and deletes the old packs and the loose
-objects. It removes no object. Each object that no ref names stays in the
-pack. The app runs it under the repository lock, at most once a day at
-03:00 local time, and also after 100 new commits of `main`. Each repack
-has a time limit of 120 seconds. A failed repack waits for the next day.
-The Code tab footer shows the error text of a failed repack.
-
-#### List the guarded changes
-
-TASK-109, TASK-159. A **guarded path** is a path of the working tree that
-the app checks before it accepts a change: `agent.toml`, `AGENTS.md`,
-`env/**` and `.agents/skills/**`. The agent cannot change this list. An
-old `[judge]` table of `agent.toml` has no effect.
-
-Fixed rules of the app accept or reject each change (TASK-159 removed the
-judge model). The app checks a call of a file tool before the tool runs.
-The **diff check** compares the tree with the accepted bytes after each
-command, before each commit, at the start of each turn and before each
-reload at the end of a turn. A rejected change goes back to the accepted
-bytes.
-
-`limit` is 1 to 200. The default is 50.
-
-```json
-{
-  "changes": [
-    {"id": 12, "path": "agent.toml", "source": "command",
-     "verdict": "rejected", "flags": ["core", "reach"],
-     "reason": "the operator section of AGENTS.md ... belongs to the operator",
-     "answers": [],
-     "diff": "--- a/agent.toml\n+++ b/agent.toml\n...", "turn_id": 40,
-     "created_at": "2026-12-02T08:00:00+00:00"}
-  ]
-}
-```
-
-| Field | Meaning |
-|---|---|
-| `source` | `tool` (a checked file tool call), `command`, `commit`, `turn_start` or `reload`. |
-| `verdict` | `accepted` or `rejected`. |
-| `flags` | Facts that the app finds in the change itself, with no model: `reach` (a wider reach of the parsed core, where a missing key takes its default: `mode` set to `live`, a tool group or an outside capability turned on, a higher HA level, a wider HA scope or more services, a new peer, input or allowed model, a new output key or platform in a list with entries, a list of output keys or platforms that becomes empty (an empty list allows each one), a larger or removed limit of `peers`, `budget` or `guardrails`, a new knowledge store or write access to one), `core` (another `[core]` table) and `operator_section` (another operator section of `AGENTS.md`). Older records can also have `judge` and `goal`. The flags do not decide the verdict: the operator reads them. |
-| `reason` | Why the change was rejected, or an empty text. |
-| `answers` | Empty. A record from before TASK-159 holds the answers of the removed judge: `yes`, `no`, `unsure`, or `null` for a failed call. |
-| `diff` | The unified diff of the change, cut at 40,000 characters. A file that the read rules refuse (for example a symlink) has no diff. |
-| `applied` | What the app did with an accepted change, for example `definition version 7`, or an empty text. |
-| `operator_sha` | The SHA-256 of the operator instructions in effect after the decision, or `null` for a record from before this field. An accepted change with the flag `operator_section` changed the section: the UI shows the marker "operator section changed" first. An edit of the operator through the UI never marks an agent change. |
-
-The rules reject:
-
-- a file that the read rules refuse (for example a symlink);
-- a removed `agent.toml` or `AGENTS.md`;
-- an `agent.toml` that is not valid TOML, or a `[core]` table that is not
-  a valid definition or that the definition checks refuse;
-- a change of the operator section of `AGENTS.md` (the text between the
-  operator markers), or a removed marker;
-- a change of `env/uv.lock`, and a change of `env/pyproject.toml` outside
-  `[project].dependencies`;
-- an added, removed or changed entry of `hagent`, `pip` or `uv` in
-  `[project].dependencies`: the app sets these entries;
-- a private skill with the name of a library skill or an app skill.
-
-When the guarded paths hold more than 2,000 files, the diff check accepts
-no change: it writes each changed file back. For a file tool call, the
-rules run before the tool, and the tool does not run.
-
-The app applies an accepted change:
-
-- Another `[core]` table of `agent.toml` is a new definition version.
-- Another `[project].dependencies` list of `env/pyproject.toml` goes
-  through these steps: the rules of each requirement, `uv lock` with the
-  minimum package age, the lock guard, the build and its import check.
-  The app writes `uv.lock`.
-
-A failure takes the change back, and the record is `rejected` with the
-error. The writes of the app (the sync of the definition and of the
-accepted environment files) become the accepted bytes at once, so the
-check never sees them as a change of the agent.
-
-The worker can write the tree while a check runs. So each consumer of a
-guarded path reads the accepted bytes, never the tree: a commit
-(`git.commit` puts the accepted bytes in place of each guarded path), the
-run tree of a reload, the copies of `code.test_invoke`, the `AGENTS.md`
-of the instructions and the private skills of a turn. A change during the
-check is written back and recorded as `rejected` with the reason "the
-file changed during the check". When a check fails, `git.commit`
-and `code.test_invoke` refuse with `Error (guard)`, and a reload keeps
-the old worker (outcome `guard_blocked`).
+- `python -m hagent_app.client_library.generate` writes the modules from
+  the tool list of the app. A test fails when they differ.
 
 ## Agent object
 
@@ -2497,38 +511,14 @@ The API returns an agent as this object:
   "version": 3,
   "created_at": "<time>",
   "updated_at": "<time>",
-  "changed_at": "<time>",
-  "code_commit": {"sha": "<commit SHA>", "at": "<time>"},
-  "private_store": {"id": "<store ID>", "name": "heating_private"},
   "definition": {"name": "Heating", "...": "..."},
-  "parent_agent_id": null,
-  "prompts": {
-    "review_prompt": {"text": "<effective text>", "level": "default"},
-    "summary_instructions": {"text": "<effective text>", "level": "agent"}
-  },
-  "runtime": {
-    "values": {"concurrency.queue_size": 4},
-    "effective": {
-      "models.chat": {"provider": "openai", "model": "gpt-5-mini"},
-      "models.cache_lifetime": null,
-      "concurrency.mode": "queued",
-      "concurrency.queue_size": 4,
-      "...": "..."
-    }
-  }
+  "parent_agent_id": null
 }
 ```
 
 - `version` is the current version.
 - `enabled` is not part of the definition. A change to it adds no version.
-- `private_store` is `null` only if the store is missing.
 - `updated_at` moves when the definition, the name or `enabled` changes.
-- `code_commit` is the last commit by a code agent to its repository: the
-  full SHA and the time. A commit of the app (the brain) or of the
-  operator (the rendered protected files) does not set it. It is `null`
-  until the first commit by the agent, and for a pipeline agent.
-- `changed_at` is the later of `updated_at` and `code_commit.at`. The
-  agents list shows it in the column Changed.
 - `parent_agent_id` names the parent agent of a **sub-agent**: an agent
   that another agent created with its sub-agent tools (design section
   7.6). It is `null` for every other agent. The list returns sub-agents
@@ -2537,42 +527,11 @@ The API returns an agent as this object:
   core of each ancestor, else 422 `definition_invalid` with items of the
   type `exceeds_parent`. A copy of a sub-agent is a sub-agent of the same
   parent.
-- `prompts` holds the effective text of each prompt and the level that
-  supplied it (see "Prompts").
-- `runtime` (TASK-82.2) holds the runtime settings of a code agent: the
-  `[runtime]` table of its last valid `agent.toml` (design-code-first
-  section 6). `values` holds each field that the agent set. `effective`
-  holds each field that the app uses: the value of the agent, else the
-  definition value (`models.chat`), else the default of the app. `null`
-  in `effective` is the installation default (the cache lifetime of the
-  settings, the tool-result threshold of the code turns). `runtime` is
-  `null` for an agent with no declarations (pipeline and machine).
-
-A list returns the same object without `definition`, `prompts` and
-`runtime`.
-
-### Prompts
-
-The summary instructions have three levels, and the wake-up note has one
-(design section 7.1). The wake-up note keeps the name `review_prompt` in
-the API. The first level that sets a text supplies the
-**effective text**. The `level` names that level:
-
-1. `agent`: `summary.instructions` of the definition. The wake-up note has
-   no agent level since TASK-160: the instructions of a conversation
-   trigger take its place.
-2. `settings`: `summary_instructions` of the settings. The wake-up note has
-   no settings level since TASK-255.3: only the removed pipeline harness had
-   the setting `review_prompt`.
-3. `default`: the built-in text of the app.
-
-`null` at a level means "not set". The next level then supplies the text.
-The runtime always adds the size limit of the summary and the rule that the
-history is data after the summary instructions, also after a custom text.
+A list returns the same object without `definition`.
 
 ## Endpoints
 
-All paths are relative to the Ingress base path.
+All paths are relative to the base path of the UI (see "UI files").
 
 ### List agents
 
@@ -2580,11 +539,10 @@ All paths are relative to the Ingress base path.
 
 Returns `{"agents": [<agent without definition>, ...], "unsupported":
 [...]}`. `agents` is sorted by name. An agent in the list has no
-`definition` and no `prompts`. It has two fields of its definition: `kind`
-(`code` or `machine`) and `mode` (`live` or `shadow`).
+`definition`. It has one field of its definition: `kind`.
 
 `unsupported` lists the stored agents of a kind that no harness takes, for
-example a pipeline agent after TASK-255.3: `[{"id", "name", "kind"}]`. The
+example a pipeline agent or a code agent (TASK-255): `[{"id", "name", "kind"}]`. The
 app does not load these agents, and no other route returns them. Their
 rows stay in the database.
 
@@ -2596,19 +554,10 @@ Body: `{"definition": <definition>}`.
 
 The app creates the agent and version 1. It returns the agent with status
 201.
-A model of the definition (chat, summary, job or refusal fallback) that
-the app does not know fails with 422 `definition_invalid`, with the error
-type `model_unknown` at the field (TASK-157). The same check applies to
-each save of a definition: an update, a test invocation with a draft, and
-a change of `[core]` in `agent.toml`.
-
-- A pipeline agent also gets a private store. The store gets the name
-  `<agent name as identifier>_private`, with a number suffix if the name
-  is in use. The app attaches it first, with `read_write` access.
-- A code agent gets no private store: `private_store` is `null`.
-  `knowledge/` in its working tree replaces the store
-  (`docs/design-code-first.md` section 18). A code agent can attach
-  shared stores, under the same store checks.
+A chat model that the app does not know fails with 422
+`definition_invalid`, with the error type `model_unknown` at the field
+(TASK-157). The same check applies to each save of a definition. The UI
+creates a machine agent with "New machine agent".
 
 ### Read an agent
 
@@ -2644,34 +593,16 @@ Body: `{"name": "<name>"}`, or no body. Without a name, the app uses
 `<name> (copy)`, with a number suffix if the name is in use.
 
 The copy starts at version 1, with the current definition of the source.
-The copy of a pipeline agent gets its own new private store. Its
-private-store attachment points to the new store, with the same
-`inject_main` value. The copy of a code agent gets no private store. If the
-source has a private store from an earlier version, the copy does not
-attach it. The other attachments stay. The app returns the copy with
-status 201.
+The app returns the copy with status 201.
 
 ### Delete an agent
 
-`DELETE api/agents/{id}?private_store=keep|delete`
-
-The `private_store` parameter is needed, also for an agent with no private
-store (a code agent). Then the choice has no effect. Without it, the app returns
-`private_store_choice_required` and deletes nothing. The UI asks the user,
-then sends the request again.
-
-- `keep`: the store stays as a normal shared store. Its `private` flag is
-  cleared and it has no owner.
-- `delete`: the app deletes the store, as `DELETE
-  api/knowledge/stores/{store_id}` does: the store is gone at once, and a
-  background prune removes its rows. If other live agents attach it, the
-  app returns `private_store_in_use` and deletes nothing.
+`DELETE api/agents/{id}`
 
 The delete also deletes the sub-agents below the agent, at every depth.
-Their private stores get the same choice. Each deleted agent sends its own
-`deleted` change event.
-
-Returns `{"deleted": true, "private_store": "keep" | "delete"}`.
+Each deleted agent sends its own `deleted` change event. Returns
+`{"deleted": true}`. The app ignores the query parameter `private_store` of
+an earlier version.
 
 The app keeps the versions of a deleted agent, because history records
 refer to them. The name of a deleted agent is free again.
@@ -2724,10 +655,7 @@ Body: `{"base_version": <integer>}`, or no body.
 
 The app adds a new version with the definition of the earlier version. It
 does not remove the versions after it. The app validates the old definition
-again, because a store can be gone. For example, the start-up migration
-of TASK-66.17 deletes the empty private store of a code agent. A restore of
-a version that attaches that store then fails with `definition_invalid`
-and the type `store_not_found`. If the old definition is equal to the
+again. If the old definition is equal to the
 current definition, the app adds no version. `base_version` works as in
 "Edit an agent". Returns the agent.
 
@@ -2735,13 +663,9 @@ current definition, the app adds no version. `base_version` works as in
 
 - `GET api/agents/schema` returns the JSON schema of a definition.
 - `GET api/agents/defaults?kind=<kind>` returns `{"definition":
-  <definition>, "prompts": <prompts>}` with every default value, for a
-  new-agent form. Without `kind`, the route uses the default harness.
-  `budget.daily_usd` is the setting `agent_daily_budget_usd` of that
-  harness.
-  `summary.instructions` stays `null`. `prompts` holds
-  the texts that apply when a definition sets none: the settings text
-  (`level` `settings`) or the built-in default (`level` `default`).
+  <definition>}` with every default value. Without `kind`, the route uses
+  the default harness. `budget.daily_usd` is the setting
+  `agent_daily_budget_usd` of that harness.
 - `GET api/agents/{id}/defaults` returns
   `{"definition": <definition>}`: the **default
   definition** of one agent. It is the definition that "Reset to default"
@@ -2752,27 +676,28 @@ current definition, the app adds no version. `base_version` works as in
 
 `GET api/harnesses` returns the descriptor of each harness (TASK-208.3,
 design section 6.3). A **harness** is the code that runs one agent kind.
-A **harness field** is a definition field that only some harnesses take:
-`operator_instructions`, `library_skills`, `models.jobs` and
-`models.summary`. The UI builds the agent screens, the New agent button and
+A **harness field** is a definition field that a harness must name to take,
+for example `operator_instructions` and `machine.egress`. The machine
+harness is the only harness since TASK-255.4. The UI builds the agent screens, the New agent button and
 the definition view from the descriptors. It never compares a kind with a
 kind name.
 
 ```json
-{"default_kind": "code",
+{"default_kind": "machine",
  "harnesses": [
-  {"kind": "code", "title": "Code",
-   "features": ["conversation", "repository", "shadow_mode", "..."],
-   "definition_fields": ["library_skills", "models.jobs",
+  {"kind": "machine", "title": "Machine",
+   "features": ["inbox", "pins"],
+   "definition_fields": ["machine.egress", "machine.limits",
+                         "machine.notify_critical", "machine.repos",
                          "operator_instructions"],
-   "other_fields": ["models.summary"],
-   "hidden_fields": ["history", "retrieval", "..."],
-   "shown_fields": null,
-   "tabs": ["repository"],
-   "commands": ["goal", "plan", "shadow", "live"],
-   "new_agent_order": 1,
+   "other_fields": [],
+   "hidden_fields": [],
+   "shown_fields": ["name", "kind", "models.chat", "..."],
+   "tabs": ["machine"],
+   "commands": [],
+   "new_agent_order": 0,
    "settings": ["daily_budget_usd", "agent_daily_budget_usd",
-                "allowed_models", "job_models", "..."],
+                "allowed_models", "..."],
    "available": true, "unavailable_reason": null,
    "schema": {"...": "..."}}]}
 ```
@@ -2785,8 +710,8 @@ kind name.
 | `definition_fields` | The harness fields that the kind takes. A definition of the kind cannot set another harness field (422 `definition_invalid`). |
 | `other_fields` | The harness fields of other harnesses. The definition view hides them. |
 | `hidden_fields` | The common fields (paths or path prefixes) that the harness does not read. The definition view hides them. |
-| `shown_fields` | The whitelist of the definition view (TASK-210.13), or `null`. When it is a list, the definition view shows only the rows whose path is in the list. Each entry is one exact row path, not a prefix, and `hidden_fields` is empty. The machine harness has a list: the fields that the machine path reads. The code and pipeline harnesses have `null`. |
-| `tabs` | The screens of the harness below the Code tab, the first one first: `repository`, or `pipeline`, `rules`, `versions` and `workspace`. |
+| `shown_fields` | The whitelist of the definition view (TASK-210.13), or `null`. When it is a list, the definition view shows only the rows whose path is in the list. Each entry is one exact row path, not a prefix, and `hidden_fields` is empty. The machine harness has a list: the fields that the machine path reads. |
+| `tabs` | The screens of the harness, the first one first, for example `machine`. |
 | `commands` | The chat commands that only this harness has. |
 | `new_agent_order` | The order of the harness for the New agent button. A lower number comes first. |
 | `settings` | The harness settings of the harness, by plain name (TASK-208.4, see "Settings scopes"). Each harness has `daily_budget_usd` and `agent_daily_budget_usd`. |
@@ -2842,7 +767,7 @@ result.
 Body (each field is optional):
 
 ```json
-{"keep": {"name": true, "knowledge": true}, "preview": false,
+{"keep": {"name": true}, "preview": false,
  "base_version": 4}
 ```
 
@@ -2851,19 +776,14 @@ The reset target:
 - The agent returns to the definition of `GET api/agents/defaults`,
   but `budget.daily_usd` is `null`: the agent then follows the default
   agent budget of the settings, also after a later change. `keep.name`
-  (default `true`) keeps the agent name. `keep.knowledge`
-  (default `true`) keeps every knowledge attachment. With `false`, only
-  the private store stays attached, with the default attachment settings.
-- The private store always stays attached. A reset never deletes a store
-  or its items, and never changes rules. The UI turns rules off through
-  "Turn a rule off or on" when the person selects that.
+  (default `true`) keeps the agent name.
 
 With `"preview": true`, the app saves nothing and returns:
 
 ```json
 {"preview": true, "version": 4,
  "definition": {"...": "..."},
- "changes": [{"path": "retrieval.mode", "old": "all", "new": "off"}]}
+ "changes": [{"path": "concurrency.queue_size", "old": 20, "new": 10}]}
 ```
 
 `changes` has the format of "Compare two versions".
@@ -2878,306 +798,31 @@ value that is not `true` or `false`), 404 `agent_not_found`, 409
 `name_conflict` (`keep.name` is `false` and another agent has the default
 name), 409 `version_conflict`, 422 `definition_invalid`.
 
-### Cache lifetimes
+### Default skills of a new agent
 
-A **cache lifetime** is how long the provider keeps a prompt cache entry.
-The **lifetime table** says which models support which lifetimes, and what
-a cache write costs for each lifetime. Family rules give the entry of a
-model from its model ID (TASK-156):
-
-| Models | Request form | Lifetimes |
-|---|---|---|
-| OpenAI GPT-5.6 and later (`gpt-6`, `gpt-6.2-sol`, `gpt-7-nova`), directly or through OpenRouter (`openai/<model>`) | `openai_ttl` | `30m`, `12h` |
-| OpenAI GPT-5 to GPT-5.4, only directly | `openai_retention` | `in_memory`, `24h` |
-| OpenAI GPT-5.5 (`gpt-5.5`, `gpt-5.5-mini`), only directly | `openai_retention` | `24h` |
-| Anthropic Claude 3 and later through OpenRouter (`anthropic/claude-*`) | `anthropic_cache_control` | `5m`, `1h` |
-
-An OpenAI rule covers only these shapes of a model ID: the base model
-(`gpt-6`), the sizes `-mini` and `-nano`, a named tier of GPT-5.6 and later
-(one word, for example `-sol`, `-luna`, `-terra` or `-astra`), and a dated
-snapshot of each (`-2026-01-01`). Other variants get no entry, because they
-can refuse the cache field: for example `-pro`, `-codex`, `-search-api`,
-`-chat-latest`, `-realtime`, `-audio` and `-image`.
-
-A rule applies only to a model of the model catalogue (see "Models"), or
-to a model whose twin, undated ID or ID without its OpenRouter variant is
-in the catalogue. So a typing error in a model ID gets no entry.
-
-The app compares the version as integers, so GPT-5.10 is after GPT-5.6. An
-OpenRouter variant suffix (`:free`) does not change the rule. A model that
-no rule covers has no lifetime choice. The `cache_lifetime_overrides`
-setting adds or replaces entries, and an override wins over a rule.
-
-`GET api/agents/cache-lifetimes` returns the effective table:
-
-```json
-{
-  "lifetimes": [{"id": "30m", "label": "30 minutes"}],
-  "models": {
-    "openai:gpt-6-luna": {
-      "form": "openai_ttl",
-      "default": "30m",
-      "default_needs_markers": false,
-      "lifetimes": [
-        {"id": "30m", "write_multiplier": 1.25,
-         "effect": "30 minutes: cache writes cost 1.25x input"},
-        {"id": "12h", "write_multiplier": 2.5,
-         "effect": "12 hours: cache writes cost 2.5x input"}
-      ]
-    }
-  },
-  "default_cache_lifetime": null,
-  "default_cache_lifetimes": {"pipeline": null, "code": "1h"}
-}
-```
-
-- `default_cache_lifetimes` holds the setting `default_cache_lifetime` of
-  each harness, by kind (TASK-208.4). `default_cache_lifetime` is the
-  value of the default harness.
-- `lifetimes` lists every lifetime with its label, in display order.
-- `models` is keyed by `"<provider>:<model>"`. It lists each model of the
-  model catalogue (see "Models") that a rule covers, and each override. A
-  model that the catalogue does not list still gets the entry of its rule.
-  A model that no rule and no override covers has no lifetime choice: its
-  calls use the provider default.
-- `form` is the **request form**, the way that a request names the
-  lifetime: `openai_ttl` (`prompt_cache_options.ttl`, OpenAI GPT-5.6 and
-  later), `openai_retention` (`prompt_cache_retention`, earlier OpenAI
-  models, provider `openai` only) or `anthropic_cache_control`
-  (`cache_control` with a `ttl`, Anthropic models on OpenRouter).
-- `default` is the lifetime that the provider uses when the request names
-  none, or `null` when it is not known.
-- `default_needs_markers` is `true` when the provider caches with the
-  default only if the request has cache markers. Anthropic models cache at
-  5 minutes only at `cache_control` breakpoints, for example from the
-  `Caching` capability of an agent turn. An epoch summary has no markers, so
-  it does not cache there.
-- `write_multiplier` is the cache-write rate as a multiple of the input
-  rate. `effect` is the same fact as text.
-- `default_cache_lifetime` is the setting of the same name.
-
-A save (create, edit, restore) refuses a `models.cache_lifetime` that the
-table does not list for `models.chat`. The error is `definition_invalid`
-with a detail at `["models", "cache_lifetime"]` and the type
-`cache_lifetime_unsupported`. A change of `models.chat` that makes the
-lifetime unsupported fails in the same way. A test invocation with a draft
-definition (`POST api/agents/{id}/test`) refuses it in the same way.
-
-### Library skills
-
-The **skill library** is a set of skills in the Agent Skills format that
-ships with the app (`skills-library/` in the repository, TASK-115). A
-**library skill** is advice on how to build and run an agent. A code agent
-selects library skills with the definition field `library_skills`. Each
-turn loads the selected skills after the private skills and the app
-skills. A private skill of the same name wins. The skills are read-only:
-they are outside the repository of the agent.
-
-A code agent can also select a shared skill (see "Skills"): one that the
-operator installed or wrote (TASK-230).
-
-`GET api/agents/library-skills` returns each skill of the library and each
-shared skill, sorted by name:
-
-```json
-{
-  "skills": [
-    {"name": "agent-notes",
-     "description": "Keep AGENTS.md short ...",
-     "license": null, "id": null, "source": null},
-    {"name": "charts",
-     "description": "Draw charts.",
-     "license": null, "id": "<32 hex>",
-     "source": {"kind": "git", "url": "https://github.com/example/skills",
-                "ref": "HEAD", "path": "skills/charts", "pin": "<commit>"}}
-  ]
-}
-```
-
-- `id` and `source`: the ID and the source of a shared skill (see "Skill
-  object"). `null` for a skill of the library.
-
-- `description` is the `description` field of the frontmatter.
-- `license` is the `license` field of the frontmatter, or `null` for a
-  skill of this repository. `skills-library/README.md` gives the source
-  and the attribution of each adapted skill.
-
-### Test invocation
-
-`POST api/agents/{id}/test`
-
-A **test invocation** runs one agent turn with sample data. It makes no
-change to HA, to knowledge stores or to agent state. The router (task-12)
-runs it outside the queue of the agent. A test therefore never waits for
-real work, and never cancels real work in `restart` mode. The app also
-tests an agent that is turned off.
-
-Body:
-
-```json
-{
-  "definition": {"name": "Heating", "...": "..."},
-  "input": {"text": "Is the room warm enough?", "data": {"reason": "test"}},
-  "states": {"sensor.<room>_temperature": {"state": "19.5", "attributes": {}}}
-}
-```
-
-| Field | Content |
-|---|---|
-| `definition` | Optional. A definition to test before the user saves it. Without it, the app uses the current version. The app validates it as in "Edit an agent", with the knowledge-store checks. It does not save it. |
-| `input.text` | Optional text for the agent. The agent receives it as `text` in the caller data. |
-| `input.data` | Optional JSON object for the agent, as in `hagent.invoke`. |
-| `states` | Optional sample states. Each key is an entity ID. The value has `state` (text) and `attributes` (object). The agent reads these values in place of the state cache: in its inputs and in its HA read tools. Each sample entity also goes into the inputs. |
-
-Rules for the runtime:
-
-- The tool executor checks the scope of each call as usual.
-- The executor does not send a service call to HA. It records the call in
-  the audit log with status `dry_run` and returns a success result to the
-  agent.
-- Tools that write to stores, memory, rules and schedules check their
-  arguments, but do not write.
-- The turn counts against the budget of the agent. The response shows the
-  cost.
-- Rules do not answer a test invocation.
-- The invocation history keeps the test with `dry_run` set. A test result
-  is never a `last_result` fallback.
-
-Response (status 200):
-
-```json
-{
-  "invocation_id": "<32 hex>",
-  "status": "ok",
-  "path": "agent_turn",
-  "result": "The room is warm enough.",
-  "planned_calls": [
-    {"domain": "climate", "service": "set_temperature",
-     "target": {"entity_id": ["climate.<room>"]}, "data": {"temperature": 20},
-     "return_response": false}
-  ],
-  "denied_calls": [],
-  "tool_calls": 3,
-  "tokens": 1200,
-  "cost_usd": 0.0012
-}
-```
-
-- `result` matches `result.type` of the definition.
-- `status` and `path` are as in the invocation result (design section
-  9.2): `ok` with `agent_turn`, or `fallback` or `error` with `fallback`.
-  For `fallback` and `error`, `fallback_reason` says why. For `error`,
-  `error` has `code` and `message`.
-- `planned_calls` lists the service calls that a real turn would send,
-  after the scope check. A planned admin command has a `tool` field.
-- `denied_calls` lists the tool calls that failed, each with the tool
-  arguments, `tool`, `code` (the error code of the executor) and
-  `reason`.
-
-Errors: `agent_not_found`, `definition_invalid`, `invalid_body`, and 503
-`not_ready` when the runtime is not running.
-
-#### Test invocation of a code agent
-
-TASK-68. A test invocation of a code agent runs its
-entry function once on a **one-off worker**: a new sandbox process on a
-copy of the working tree, as `hagent invoke` in a command of the conversation
-does. It never uses the warm worker of the agent.
-
-- The invocation has the kind `call` and the mode `test`. `input.text` and
-  `input.data` are its `text` and `data`.
-- Each call of the code is a dry run. The scope check runs, and no call
-  reaches HA. LLM calls do not run. No output is
-  set, and no shadow write is stored.
-- The code reads `states` in place of the state cache.
-- `definition` applies as for a pipeline agent: the run uses its limits,
-  scopes and result type.
-
-The response has the fields above. `path` is `code`, `result` is the
-`response` of the result, and `tokens` is 0. `tool_calls` is the count of
-calls of the code. A run that fails or returns a result that is not valid
-gives the fallback with `code_failed` or `invalid_result`. A run that
-cannot start (for example no environment build) ends with the status
-`error` and the code of the one-off runner (`unavailable`,
-`environment_missing`). At most 2 test invocations of one agent run at the
-same time: a third one ends with the status `error` and the code
-`test_busy`. `code` holds the run:
-
-```json
-{
-  "code": {
-    "status": "ok",
-    "wall_ms": 41.2,
-    "cpu_ms": 30.1,
-    "stdout": "...",
-    "stderr": "...",
-    "output_cut": false,
-    "notes": [],
-    "result": {"outputs": {}, "response": "done", "attention": null, "log": null},
-    "calls": [{"tool": "ha.call_service", "ok": true, "error": null}]
-  }
-}
-```
-
-- `status` is `ok`, `failed` (an exception or a limit), `invalid` (the
-  result is not valid) or `start_failed`.
-- A failed run also has `exception` and `traceback`, or `limit`. An
-  invalid run has `validation_errors`. A run that did not start has
-  `kind`, `error` and `stderr`.
-- `stdout` and `stderr` hold the last 3000 characters of each.
-  `output_cut` is then true.
+A **skill** is a named set of instructions (see "Skills"). The setting
+`library_skills_default` of the machine harness names the shared skills
+that a new machine agent gets. TASK-255.4 removed the route
+`GET api/agents/library-skills` and the skill library that shipped with the
+app: `GET api/skills` lists the shared skills.
 
 ### Chat
 
-Each agent has one **chat**: the chat messages from the management UI to
-the agent. Each message runs one real agent turn. The invocation has the
-source `chat` and the fixed conversation ID `chat` (design section 9.1).
-The turn has the tools, scopes, budget, history and knowledge
-stores of the agent. Rules do not answer a chat message. The integration
-link refuses the source `chat`, so only these routes make chat turns.
+Each agent has one **chat**: the messages between the operator and the
+agent. The invocation of a chat message has the source `chat` and the fixed
+conversation ID `chat` (design section 9.1). The integration link refuses
+the source `chat`, so only these routes make chat messages.
 
 The chat messages of one agent run one at a time in one **chat queue**.
 The chat queue is outside the concurrency mode of the agent, so a chat
 message does not wait for an invocation from another source (design
 section 9.6). The queue holds at most `router.assist_queue_size` messages.
 
-The turn of each message goes into the one history of the agent (design
-section 13.1). In the history, the chat counts as one conversation, so a
-new epoch keeps the latest chat messages in full.
+The **timeline** of an agent is the list of its invocations from all
+sources, newest first.
 
-The **timeline** of an agent is the list that the chat screen shows: the
-invocations of the agent from all sources, newest first, and a marker at
-the start of each history epoch. Chat messages from an earlier version
-can have other conversation IDs. The timeline shows them as chat messages
-too.
-
-A chat message to a **code agent** (TASK-68) does
-not run an agent turn. The chat screen of a code agent shows its
-conversation turns instead of the timeline (see "Conversation of a code
-agent"). It goes to the conversation of the code agent as a
-`chat` wake reason (see "Wake reasons of a code agent"). The invocation
-stays `running` until a conversation turn that holds the message ends. The
-final text of that turn is the `reply`, with the path `conversation`
-(TASK-71; earlier versions wrote `code`, and migration 1480 changes those
-rows). The trace of the invocation names the turns that held the message
-and the sum of their cost (see "Conversation turns in the inspect
-routes"). A message
-that waits for a turn has the timeline status `pending`, and `code_turn`
-says why. A message that waits when the app stops runs again after the
-restart, and its turn answers it once. When a turn answered the message
-before the app stopped, the invocation ends with the reply of that turn,
-and no second turn runs. With no chat model, the message ends at once with
-the error `code_chat_unavailable`.
-
-A waiting message ends with the status `error` when no turn can come:
-
-- The agent is turned off or deleted: `agent_off`.
-
-The message then leaves the pending wake. A cancel of the invocation also
-removes the message from the pending wake.
-
-The chat, review and compaction actions refuse an agent that is turned
-off with 409 `agent_off`. The read routes also work for an agent that is
+A chat message refuses an agent that is turned off with 409 `agent_off`.
+The read routes also work for an agent that is
 turned off. An unknown agent gets 404 `agent_not_found`.
 
 #### Read the timeline
@@ -3218,33 +863,22 @@ or null on the oldest page.
       "cost_usd": 0.0011,
       "model_calls": null,
       "peer": null,
-      "fork": null
-    },
-    {
-      "type": "epoch",
-      "epoch": 2,
-      "created_at": "2026-11-21T09:00:00+00:00",
-      "anchor": "2026-11-21T09:00:00+00:00",
-      "reasons": ["manual"],
-      "summary": "<summary>",
-      "model": "openai/<model>",
-      "summary_error": null,
-      "trace_invocation_id": "<32 hex or null>"
+      "fork": null,
+      "review": null,
+      "trigger": null
     }
   ]
 }
 ```
 
-An entry with `type` `turn` is one invocation of any source. An entry
-with `type` `epoch` marks the start of a history epoch.
+An entry has the `type` `turn` and is one invocation of any source.
 
 | `status` | Meaning |
 |---|---|
 | `queued` | The invocation waits in its queue. |
-| `pending` | A chat message of a code agent waits for a conversation turn. `code_turn.reason` says why. |
 | `running` | The invocation runs. |
 | `ok` | The invocation ended with a result. `reply` holds it. |
-| `budget` | The budget blocked the turn. The fallback of the definition answered (`fallback_reason` is `budget`). |
+| `budget` | The budget blocked the invocation (`fallback_reason` is `budget`). |
 | `failed` | The invocation failed. `fallback_reason` and `error` say why. |
 | `cancelled` | The invocation was cancelled. |
 
@@ -3252,16 +886,14 @@ with `type` `epoch` marks the start of a history epoch.
   (for example an automation).
 - `reply` is the result of the invocation. Its type follows `result.type`
   of the definition. A fallback result also shows here.
-- `tool_calls` lists the tool calls of the turn in order. `result` holds
-  at most 2000 characters. `result_cut` is then true. The trace holds the
-  full result.
+- `tool_calls` is an empty list and `stop_reason` is null: they belonged to
+  the removed harnesses. `turn_id` is set only for an old invocation.
 - `cost_usd` is the cost of the provider calls of the invocation. While
   the invocation runs, it is the cost so far. For a machine agent, it is
   the cost of the trace of the inbox item, as in "Turns and traces".
 - `model_calls` is the count of the model calls of a machine turn, from the
-  same records. It is null for an invocation with no inbox item: each
-  invocation of another harness, and a trigger that merged into a waiting
-  item.
+  same records. It is null for an invocation with no inbox item, for example
+  a trigger that merged into a waiting item.
 - Some turns of a machine agent have no entry in the timeline. The app puts
   a request decision (`request_decision`), an expired question
   (`question_expired`) and a wake after a definition change or a revert
@@ -3270,66 +902,16 @@ with `type` `epoch` marks the start of a history epoch.
   their cost and model calls.
 - `peer` names the sender of a message from a peer agent (source
   `peer`): `{"agent_id", "agent_name", "depth"}`. It is null for the
-  other sources. A message that an invocation sent is a `peer.send` tool
-  call in `tool_calls`; its `result` holds the receiver as
-  `data.to.name`.
-- `fork` describes a fork (source `fork`, see "Fork tool"): `{"task",
-  "origin", "started_by", "handler"}`. `origin` is `tool` (`self.fork`) or
-  `handler` (a model-call handler with `fork: true`). `started_by` is the
-  invocation that started the fork. `handler` is `{"id", "version"}` for a
-  handler fork, else null. `fork` is null for the other sources. The UI
-  shows a fork as its own thread, closed by default. A fork always shows
-  in the timeline.
-- `review` is the review reason of a review (task-59, see "Event and
-  schedule data"): `trigger`, `instructions_changed` or `manual`, and
-  for an old row also `wake_up` or `schedule`. It is null for every other invocation. The UI labels the
-  row with it, so an old row with the source `review` shows its real
-  reason.
-- `trigger` is the trigger block of a review with the reason `trigger`
-  (TASK-161): `data.review.trigger` of the request, as "Conversation
-  triggers" describes it. It is null for every other invocation. The UI
-  shows it as the trigger card.
-- `code_turn` is set only on a chat message of a code agent that has not
-  ended: `{"state", "reason", "turn_id"}`. `state` is `pending` (the
-  message waits; `reason` says why, for example another turn runs or the
-  daily budget is spent) or `running` (`turn_id` is the conversation turn,
-  see "Code agents"). A `running` message has a `reason` only in an
-  operator turn while the daily budget of the agent is spent (TASK-142):
-  the message runs because a person sent it, and its cost still counts.
-  The UI shows that text.
-- `code_turn.budget` is set on a `pending` message while a spent daily
-  budget blocks its turn (TASK-199). It names one budget:
-  `{"scope", "agent_id", "budget_usd", "spent_usd", "needed_usd",
-  "resets_at", "harness"}`. `scope` is `agent` or `installation`. The
-  `installation` scope is the harness budget: the daily budget of all
-  agents of the harness of the agent (TASK-208.4). When both are spent,
-  the harness budget wins. An operator message skips the agent budgets
-  (TASK-142), so only the harness budget blocks it. An agent budget can be
-  the budget of an ancestor: `agent_id` names the agent that owns it. The
-  harness budget has no `agent_id`. `harness` names the kind of the
-  harness, for example `code`. An agent budget has no `harness`.
-  `needed_usd` is the
-  amount that the next call needs. It is absent when the app does not
-  know it. `spent_usd` holds the recorded cost of the day only. It
-  leaves out open reservations (the amounts that running calls hold), so
-  the text can read "Spent today: $3.10 of $5.00" while the message
-  waits. This is a decision: reservations last only for one call, and a
-  hold shows `needed_usd`. When the budget is free again, the field goes
-  away. The UI
-  then shows "Waiting for more agent budget" or "Waiting for more
-  harness budget", the amounts, and a link to the budget setting. For
-  the harness budget, the link opens the Budget page of the harness in Settings.
+  other sources.
+- `fork` describes an old fork (source `fork`) of a removed harness:
+  `{"task", "origin", "started_by", "handler"}`. It is null for the other
+  sources.
+- `review` is the review reason (see "Event and schedule data"), and
+  `trigger` is the trigger block of a review with the reason `trigger`.
+  Both are null for every other invocation.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
-  refused at once (for example `busy`). That invocation never reached the
-  history. A refused chat message and a refused peer message show.
-- `anchor` is the place of an epoch marker. It is the time of the oldest
-  invocation whose turn wrote into the epoch, or `created_at` if that is
-  earlier. A turn can start an epoch, so `created_at` can be later than
-  that invocation. The marker stays before the turn. The marker shows on
-  the page whose invocations span its anchor.
-- `trace_invocation_id` is the invocation whose trace shows the start of a
-  manual epoch, as in "Read an epoch".
+  refused at once (for example `busy`). A refused chat message and a refused peer message show.
 - The app replaces each API key and the link secret with `[redacted]`.
 
 Errors: 400 `invalid_query` when `limit` or `before` is not valid, or
@@ -4046,116 +1628,6 @@ high`, `channel: alarm_stream`) only when the definition sets
 `machine.notify_critical: true`. The `services` targets get a normal
 notice. Critical notices count against the same runaway limit.
 
-#### Send a message
-
-`POST api/agents/{id}/chat/messages`
-
-```json
-{"text": "Is the <room> warm enough?"}
-```
-
-`text` is 1 to 8000 characters. The app
-submits the invocation and returns at once with status 202:
-
-```json
-{"invocation_id": "<32 hex>"}
-```
-
-For a code agent, the response also has `turn`, in the form of
-`code_turn` of the timeline. The app waits at most 2 seconds for it.
-`state` is `running` (a turn started), `pending` (the message waits;
-`reason` says why), `queued` (an earlier message of the chat still runs)
-or `ended`.
-
-The turn runs in the background. The `invocations` change events and
-"Read the timeline" show its progress.
-
-Errors: 400 `invalid_body`; 404 `agent_not_found`; 409 `agent_off`; 429
-`queue_full` when the chat queue of the agent is full; 503 `not_ready`.
-
-##### Model and effort of one message
-
-A message to a code agent can name its model and its reasoning effort
-(TASK-161). The two fields are optional:
-
-```json
-{"text": "...",
- "model": {"provider": "openrouter", "model": "<model ID>"},
- "reasoning_effort": "high"}
-```
-
-- `model`: `{"provider", "model"}` or `null`. `provider` is `openai` or
-  `openrouter`. `model` is 1 to 200 characters. `null` or no field uses
-  the chat model of the definition (`models.chat`).
-- `reasoning_effort`: `minimal`, `low`, `medium`, `high` or `null`. With
-  no `model`, the effort applies to the chat model of the definition. The
-  app stores that model with the message when it accepts the message. If
-  the definition changes its chat model while the message waits, the turn
-  still uses the stored model.
-- A choice of the chat model of the definition with no effort keeps the
-  effort of the definition.
-
-The app checks the choice before it accepts the message:
-
-- 400 `invalid_body`: a field has a wrong form.
-- 422 `model_choice_unsupported`: the agent is not a code agent.
-- 422 `model_unknown`: the app does not know the model (TASK-157).
-- 422 `model_not_allowed`: the installation setting `allowed_models`
-  does not allow the model.
-- 422 `effort_unsupported`: the profile of the model lists efforts, and
-  the effort is not one of them.
-
-A refused choice never reaches a provider. The app keeps an accepted
-choice on the message. The transcript shows it as `model` on the `chat`
-source.
-
-One turn runs on one model:
-
-- A turn that a message with a choice starts uses that model and effort
-  for each request of the turn. The jobs of the turn that use the chat
-  model use it too.
-- A new turn takes the choice of the oldest waiting message. The
-  messages with another choice wait for the next turn.
-- A message joins a running turn only when it has the same choice as the
-  turn. Another message waits for the next turn.
-- The turn checks the choice again when it starts. A choice that is no
-  longer known or allowed falls back to the chat model of the definition.
-  An effort that the catalogue no longer lists for the model falls back
-  to the default effort. The app logs a warning.
-
-A different model does not use the prompt cache of the agent model. The
-cache expiry compaction after a turn uses the model of that turn, because
-that model holds the cache.
-
-#### Stop the running turn
-
-`POST api/agents/{id}/conversation/stop`
-
-Stops the running conversation turn of a code agent (TASK-161). The app
-cancels the turn. It does not queue the turn again. The chat messages that
-started the turn end with the error `the operator stopped the turn`. A chat
-message that joined the turn after its start goes back to the pending wake
-and starts the next turn. Thus a pin reply that joined the turn is not
-lost. Response (status 200):
-
-```json
-{"agent_id": "<32 hex>", "stopped": true}
-```
-
-When nothing stops, `stopped` is false and `reason` tells why:
-
-| `reason` | Meaning |
-| --- | --- |
-| `idle` | No turn runs. |
-| `ending` | The turn returned, and the app stores its result. The turn ends normally. |
-| `compacting` | Only a cache expiry compaction runs. A Stop does not cancel it. |
-
-```json
-{"agent_id": "<32 hex>", "stopped": false, "reason": "ending"}
-```
-
-Errors: 404 `agent_not_found`; 409 `not_code_agent`.
-
 ### New machine agent
 
 The New machine agent page (TASK-210.30, design-machine section 19). A
@@ -4403,8 +1875,8 @@ The git repositories that a machine registers through its channel
 keeps a mirror of `main` of each one and pushes it to the remote that the
 operator sets in `machine.repos.<name>.remote` of the definition (change it
 with [Edit an agent](#edit-an-agent)). The push uses the GitHub App
-connection and the rules of the push of a code agent (design-code-first
-section 21). Each route gives 404 `not_found` for an agent of another
+connection (see "GitHub connection") and the push rules of
+design-code-first section 21. Each route gives 404 `not_found` for an agent of another
 harness, and 503 `harness_unavailable` while the machine harness does not
 run.
 
@@ -4439,8 +1911,8 @@ run.
   view keeps the full text. The channel view of the machine gets only the
   code and a fixed text.
 - `remote`: `null` with no remote; then no push runs.
-- `push`: the state of the push to the current remote, as in the storage
-  view of a code agent (`pushed`, `error`, `retry_at`, `visibility`).
+- `push`: the state of the push to the current remote (`pushed`, `error`,
+  `retry_at`, `visibility`).
 
 The machine has the channel routes `GET /self/repos`,
 `GET`, `PUT` and `DELETE /self/repos/{name}` and
@@ -4764,8 +2236,8 @@ The errors of the seven routes:
 main HTTP port forwards a call of
 an outside service to the `webhook` port `{name}` of the machine agent
 `{agent}` (TASK-210.6, design-machine section 8). The route is not under
-`api/`, so the Origin check does not apply to it. The Ingress guard applies:
-the caller needs an address of `ingress.allowed_addresses`.
+`api/`, so the Origin check does not apply to it. The address guard
+applies: the caller needs an address of `ingress.allowed_addresses`.
 
 - The port must be `active`: the operator turned on this declaration. Else the
   answer is 404, also for an unknown agent or port. So a caller learns nothing
@@ -4825,7 +2297,7 @@ oldest first (`items`), and the peer and webhook rows:
                   "invocation_id": "<32 hex>"},
    "next_due_at": null}],
  "peers": [
-  {"agent_id": "<agent ID>", "name": "Heating", "kind": "pipeline",
+  {"agent_id": "<agent ID>", "name": "Heating", "kind": "machine",
    "state": "ok", "last_at": "2026-12-11T07:40:00+00:00", "count_24h": 3}],
  "peer_delivery": "a2a",
  "webhooks": [
@@ -4847,8 +2319,8 @@ oldest first (`items`), and the peer and webhook rows:
   longer exists. `state` is `ok` when a message can arrive now. Else it is the
   code of the peer rules: `peer_not_allowed` (the sender does not list this
   agent in `peers.send_to`), `peer_not_found`, `peer_sub_agent`, `peer_off`
-  (the sender or this agent is off) or `tool_off` (the core of a code or
-  pipeline sender turns off the peer tool group). `last_at` and `count_24h`
+  (the sender or this agent is off) or `tool_off` (the core of the
+  sender turns off the peer tool group). `last_at` and `count_24h`
   count the messages of the sender in the last 24 hours, as the hourly limit
   of the pair counts them: the peer invocations and the A2A sends of a machine
   sender to the `a2a` port. `last_at` is `null` when no message came in the
@@ -4959,9 +2431,7 @@ with `tools.peer`. Each tool takes the sender from the invocation. A
 
 A message is an invocation of the receiver with the source `peer`. Its
 caller data holds `peer`: `{"agent_id", "agent_name", "depth",
-"invocation_id"}` of the sender. The turn data and the handler data get
-the same block as `data.peer`, next to `data.text`. On every other source
-the app drops a `peer` key of `data`. The prompt of the receiver shows the
+"invocation_id"}` of the sender. On every other source the app drops a `peer` key of `data`. The prompt of the receiver shows the
 text as a labelled peer message (data, not instructions), not as the
 request text. The integration link refuses this source. The receiver pays for the invocation from its own
 budget. The invocation has no parent invocation, so a cancel of the
@@ -5069,10 +2539,6 @@ The attributes are part of the value:
   against the write-rate bound, sets `value_at` and sends a snapshot to HA.
 - A spec change that clears the value also clears its attributes. A spec
   change that keeps the value keeps them.
-- The outputs of a code result and the rule writes have no attributes. So
-  a value in `outputs` of a result clears the attributes of its key. An
-  agent that sets attributes for a key sets that key with `output.set`
-  only.
 
 `self.list`, the Outputs route and each write of the history have the
 field `attributes`: an object, empty for none.
@@ -5109,7 +2575,7 @@ Unknown keys fail with `invalid_spec`.
 | Tool | Arguments | Result |
 |---|---|---|
 | `self.list` | `kind: "device"` | Each device: `id`, `agent_id`, `key`, `name`, `spec`, `identifier`, `created_at`, `updated_at`. |
-| `self.create` | `kind: "device"`, `spec` | The device. Errors: `invalid_spec`, `sub_agent`, `parallel_agent`, `limit_reached`, `declared_in_agent_toml`, `key_in_use`. |
+| `self.create` | `kind: "device"`, `spec` | The device. Errors: `invalid_spec`, `sub_agent`, `parallel_agent`, `limit_reached`, `key_in_use`. |
 | `self.update` | `kind: "device"`, `item_id`, `spec` | The device. Errors: `not_owner`, `invalid_spec`, `fixed_field` (the key). |
 | `self.delete` | `kind: "device"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the device. Errors: `not_owner`, `device_in_use`. |
 
@@ -5123,7 +2589,6 @@ Unknown keys fail with `invalid_spec`.
   of the entity in HA.
 - Each device change sends the agent snapshot again, as an output change
   does.
-- A code agent declares its devices in `agent.toml` (`[devices.<key>]`).
 
 ### List and delete outputs
 
@@ -5134,27 +2599,20 @@ with `kind: "device"` returns them (TASK-137). The Outputs tab of the UI
 shows this list, in one group for each HA device when the agent has
 managed devices. Each item also has these fields:
 
-- `required`: `true` for a required output (TASK-126, the last valid
-  `agent.toml`). `false` for an optional output, and for each output of
-  an agent that is not a code agent.
+- `required`: `true` when the harness of the agent requires the output, else
+  `false`. The machine harness requires no output.
 - `stale_after_seconds`: the staleness duration of a required output, or
   `null`.
 - `last_live`: the newest live write, or `null`. A live write is a write
   that went to HA: a change or a confirmation. A value from before the
   write history has `id` 0 and no invocation ID.
-- `last_shadow`: the newest shadow write, or `null`. A **shadow write**
-  is a would-be write: a value of a code agent in shadow mode from before
-  TASK-150, or a value of the default call of a conversation command.
-  No shadow write reached HA.
+- `last_shadow`: the newest shadow write, or `null`. A **shadow write** is
+  an old would-be write of the removed code harness. It never reached HA.
 - `entity_id`: the HA entity ID of the output, from the HA entity
   registry (platform `hagent` and the unique ID), or `null` when the
   registry has no such entity.
-- `mode`: `live`, or `shadow` for a code agent in shadow mode. The mode
-  does not change the other fields (TASK-150).
-- `last`: the **current write**: the newest live write, or `null`. A
-  shadow agent sets its outputs for real, so this is the value in HA in
-  both modes. A shadow write is never the current write. The Outputs tab
-  shows this write.
+- `last`: the **current write**: the newest live write, or `null`. The
+  Outputs tab shows this write.
 - `changed_at`: the time when the value in HA changed, or `null`.
 - `freshness`: `fresh`, `stale`, `missing`, `unavailable` or `null`. It
   uses the current write, in this order of check:
@@ -5167,9 +2625,7 @@ managed devices. Each item also has these fields:
      stay for a long time, so the app does not judge its age. The tab
      shows the age from `changed_at` and `last` instead.
   4. `stale`: the output is required, and the current write is older
-     than its staleness duration (TASK-126, see "agent.toml"). A
-     confirmation counts as a write. A newer shadow write from before
-     TASK-150 also counts.
+     than its staleness duration. A confirmation counts as a write.
   5. `fresh`: none of the above.
 
 A write has this form:
@@ -5197,12 +2653,8 @@ is the `before` of the next page, or `null` on the last page. Error:
 unknown key gives an empty list.
 
 The app keeps the write history in the table `output_writes`: one row for
-each live write (`output.set` and the outputs of a code result, in live
-and in shadow mode) and each shadow write. It keeps at most 2000 rows for each output and mode, and
+each write. It keeps at most 2000 rows for each output and mode, and
 deletes the rows of an output with the output.
-When the app adds the table, it copies the earlier shadow writes of the
-outputs that exist. It copies only the newest 2000 rows for each output, and
-no rows of a deleted agent or of a removed output.
 
 `DELETE api/agents/{id}/outputs/{key}` deletes one output. The response is
 `{"deleted": "<key>"}`. HA removes the entity. Errors: `agent_not_found`
@@ -5214,8 +2666,7 @@ Deleting an agent deletes its outputs and their write history.
 
 TASK-245. These routes list the HA entities that the agent changed with
 its service calls, or would change. The /outputs panel of a machine agent
-and the Outputs tab of a code agent show them in the card "Entities the
-agent changed".
+shows them in the card "Entities the agent changed".
 
 Terms:
 
@@ -5223,10 +2674,8 @@ Terms:
   HA action (see `view=actions` in "Audit log"): a call of
   `ha.call_service` or `ha.admin_change` that is not a read. `output.set`
   is not in the list: the outputs list shows the values of the outputs. A
-  denied call is not in the list. A row of status `dry_run` is in the list
-  only when it is a shadow write of a code agent in shadow mode. A test
-  invocation also gives `dry_run`: such a row is not in the list.
-- **Record write**: a value of the testing output of a code-agent runner
+  denied call and a row of status `dry_run` are not in the list.
+- **Record write**: a value of the testing output of the runner
   (design-machine 20.6). A repository with `testing = true` writes each
   service call as one value of the output `<prefix><testing_output>`, and
   does not send it to HA. The app finds such an output by the attributes
@@ -5243,8 +2692,7 @@ Terms:
   call that is not on the admin path. So a call to an area shows its
   entities. A call with no target and an `entity_id` in its data shows
   that entity.
-- **Would change**: a call that reached no HA entity: a record write, or a
-  shadow write.
+- **Would change**: a call that reached no HA entity: a record write.
 
 `GET api/agents/{id}/outputs/changed?days=&limit=&offset=` returns the
 targets of the calls of the agent in the last `days` days, newest first:
@@ -5265,7 +2713,7 @@ targets of the calls of the agent in the last `days` days, newest first:
   or `command`. `entity_id` is the entity ID for the kind `entity`, else
   `null`.
 - `last_status` is the status of the newest call: `ok`, `error`,
-  `pending` (the call has not finished), `dry_run` (a shadow write) or
+  `pending` (the call has not finished), `dry_run` (an old shadow write) or
   `recorded` (a record write). `last_error` is its error text, or `null`.
 - `would_change` is `true` when the newest call reached no HA entity.
   `count` counts the calls in the window. `would_change_count` counts the
@@ -5335,7 +2783,7 @@ Errors: `bad_request` (400) for a bad parameter or a missing `target`,
 `agent_not_found` (404).
 
 The index `tool_audit_ha_change` holds the change rows of each agent, so
-the list does not read the read rows of a machine agent or a code agent.
+the list does not read the read rows of the agent.
 
 ## HA state reads
 
@@ -5362,32 +2810,14 @@ Two optional arguments make each state smaller (a projection):
 | `attributes` | `true` (default), `false`, or a list of at most 50 attribute keys | `true` keeps all attributes. `false` removes the `attributes` object. A list keeps only those keys; a key that the entity does not have is left out. |
 | `times` | `true` (default) or `false` | `false` removes `last_changed`, `last_updated` and `last_reported`. |
 
-A result larger than the summary threshold (4000 characters by default)
-comes back to the fallback turn as a summary and a workspace file (see
-"Large tool results"). A list with all attributes passes the threshold
-quickly. A test measures 50 temperature sensors: 18,284 characters with all
-data, 10,984 with `attributes` false, and 3,134 with `attributes` and
-`times` false. The tool description therefore tells the agent to project a
-bulk read.
-
-A model handler gets at most 20,000 characters of one tool result. For a
-result with a `states` list, the app removes whole items from the end and
-adds `"truncated": <count of removed items>`, so the result stays valid
-JSON. Any other result is cut at the limit and ends with ` [result cut]`.
-
-A model handler that names `ha.get_state` in its tools gets the same tool.
-No rule context item uses `ha.get_state`: rule templates read the states of
-the read scope directly.
+A list with all attributes is large. A test measures 50 temperature
+sensors: 18,284 characters with all data, 10,984 with `attributes` false,
+and 3,134 with `attributes` and `times` false.
 
 ### HA state times
 
 The state cache keeps three times for each entity. `ha.get_state` returns
-all three. `ha.find_entities` returns `last_reported`. Rule templates read
-them as `states.<domain>.<object_id>.last_changed`, `.last_updated` and
-`.last_reported`. The invocation part of the prompt has the line
-`Input times`. It gives `last_changed` and `last_reported` of each input
-entity. The `inputs` object keeps the plain values, so rules and backtests
-do not change.
+all three. `ha.find_entities` returns `last_reported`.
 
 | Time | HA moves it when | Use it to |
 |---|---|---|
@@ -5411,71 +2841,10 @@ The `states` option section sets the interval:
 |---|---|---|
 | `report_refresh_seconds` | 300 | The interval of the `last_reported` refresh, in seconds. 0 turns the refresh off. Any other value must be at least 10: each refresh reads every state from HA. A value that is not a number, or that is between 0 and 10, stops the app at start with a configuration error. |
 
-`states.report_refresh_seconds` is an app option (`hagent/config.yaml`), not
-a setting of the Settings page. A refresh that fails logs a warning the
+`states.report_refresh_seconds` is an app option (`options.json`), not a
+setting of the Settings page. A refresh that fails logs a warning the
 first time, then again after 2, 4, 8 and more failures in a row. The first
 refresh that works after failures logs one line.
-
-## Code sandbox
-
-Design section 19.1 describes the sandbox. Terms:
-
-- **Sandbox**: a set of Linux namespaces with its own file system view.
-  bwrap (bubblewrap) makes it for each run.
-- **Sandbox root file system**: the read-only tree at `/opt/sandbox-root`
-  in the app image. It holds bash, coreutils, Python 3, pandas, numpy and
-  scipy.
-- **Probe**: one tiny command that the app runs in the sandbox at start.
-  Its result tells whether the sandbox works on this system.
-- **Scratch folder**: a new empty folder for one run of a rule script. The
-  app deletes it after the run.
-
-A rule with a python action (design section 10.8) runs its script in the
-sandbox too, in a scratch folder, not in the agent workspace. Such a run
-is not a tool call: it has no audit row and does not count towards
-`runs_per_turn`. Its time limits default to 10 s.
-
-### Sandbox status
-
-`GET api/sandbox` returns the result of the last probe and the default
-limits:
-
-```json
-{
-  "available": true,
-  "reason": null,
-  "checked_at": "2026-11-22T04:00:00+00:00",
-  "mode": "isolated_uid",
-  "rootfs": "/opt/sandbox-root",
-  "limits": {"cpu_seconds": 30, "wall_seconds": 60, "memory_mb": 1024,
-             "processes": 48, "run_memory_mb": 2048, "output_kb": 32,
-             "runs_per_turn": 1000},
-  "min_free_disk_mb": 1024,
-  "memory_guard": {"min_available_mb": 256, "pressure_percent": 20,
-                   "stops": 0, "available_mb": 5222,
-                   "pressure_now_percent": 0.4}
-}
-```
-
-`reason` says why the sandbox does not work, for example a missing program
-or a bwrap error. `mode` is `isolated_uid` when the app runs as root and
-each workspace has its own user, or `same_uid` in a development run
-without root. Without root the sandbox is available only when the
-environment variable `HAGENT_SANDBOX_SAME_UID` is `1` (development only).
-`limits` holds the `sandbox_limits` setting, with the built-in default for
-each value that the setting does not set. `min_free_disk_mb` is the
-`sandbox_min_free_disk_mb` setting or its default. `memory_guard` holds
-the thresholds of the host memory guard (the `sandbox_memory_guard`
-setting with its defaults) and the count of runs that it stopped since
-the start of the app (TASK-189). `available_mb` and `pressure_now_percent`
-are the last reading of the guard (TASK-231.1): the available memory of
-the host in MiB and the memory pressure (`full avg10`, percent). The guard
-reads them each second. Each is `null` when no current reading exists:
-before the first reading, after a failed read, after the guard stops, and
-when the last reading is older than 3 s. `pressure_now_percent` is also
-`null` on a host with no PSI file. The System health page shows them.
-
-`POST api/sandbox/probe` runs the probe again and returns the same object.
 
 ## HA catalogue
 
@@ -5565,400 +2934,13 @@ picker (TASK-231.4):
 - `stale` is true when a command to HA failed or HA is offline. The app
   then returns the last list that it has.
 
-## Knowledge stores
+## Skills
 
-These routes manage knowledge stores, their files and their documents
-(design section 13.4). Task-20 builds the UI screens for them.
-
-Terms:
-
-- **Store**: a named collection of text. Each pipeline agent has a private
-  store. The user creates shared stores. An agent definition attaches stores
-  in `knowledge` (see "Knowledge attachments").
-- **Type of a store**: the agent kind that can use the store, `pipeline` or
-  `code` (TASK-231.6). Agents of two kinds never share a store. Each type
-  has its own embedding model. Machine agents have no stores.
-- **File**: Markdown text that agents and the user write. `MAIN.md` is the
-  main file of a store.
-- **Document**: a file that the user uploads. The app extracts its text,
-  splits it into passages and indexes it. Agents cannot change documents.
-- **Item**: a file or a document. Files and documents share one path
-  namespace in a store.
-- **Path**: the name of an item. A path uses letters, digits, `_`, `-`,
-  `.`, space and `/`. It has no empty, `.` or `..` parts. Paths do not
-  depend on case. In a URL, encode each part of the path.
-- **Item version**: a number that grows by one on each change of an item,
-  also on a delete. A write names the version that the writer read
-  (`base_version`). If the item changed since, the write fails with 409
-  `version_conflict`.
-- **Size**: the UTF-8 bytes of the text of all items in a store. The size
-  limit of a store is 1000 bytes to 1000000000 bytes. The default is
-  1000000 bytes. The option `knowledge.default_size_limit` changes the
-  default for stores that this API creates. A private store that the app
-  creates with an agent starts with 1000000 bytes. The user can change the
-  limit of each store.
-
-Errors of all knowledge routes: 404 `not_found`, 503 `not_ready`. A route
-that takes a kind gives 400 `invalid_query` for an unknown kind, and 422
-`stores_not_supported` for a kind with no stores (`machine`).
-
-### Store object
-
-```json
-{
-  "id": "<store ID>", "name": "heating",
-  "description": "Facts about the heating system.",
-  "private": false, "builtin": false, "owner_agent_id": null,
-  "agent_kind": "code", "copy_of": null,
-  "size_limit": 1000000, "size": 5120, "files": 3, "documents": 1,
-  "created_at": "<time>", "updated_at": "<time>",
-  "attached": [
-    {"agent_id": "<agent ID>", "agent_name": "Heating",
-     "access": "read_write", "inject_main": false}
-  ]
-}
-```
-
-`attached` lists each live agent whose current definition attaches the
-store. A store with `private` true is the private store of
-`owner_agent_id`.
-
-`agent_kind` is the type of the store. `copy_of` is the ID of the original
-when the store is a copy. The upgrade to TASK-231.6 makes a copy of each
-store that agents of two kinds attach: the code agents keep the original,
-and the pipeline agents get the copy. The two stores do not stay equal. The
-original can be deleted, and `copy_of` then names no store.
-
-A store with `builtin` true is a **built-in store**: the app writes its
-content itself on each start. The reference store (`hagent-reference`) is
-the only one. Each type has its own reference store, with the same text. An
-agent can attach the one of its type with `read` access. It holds documents with
-reference text from the documents of the installed app version (design
-section 7.3). People and agents can read and search it. Each change fails
-with 409 `builtin_store`: a file write, an upload, a delete of an item or
-of the store, a restore, and a change of the name, description, size
-limit or type. The `manage` change tools refuse it too.
-
-### List stores
-
-`GET api/knowledge/stores` returns `{"stores": [<store>, ...]}`, sorted by
-name. With `?kind=<kind>`, it returns the stores of that type only.
-
-### Create a store
-
-`POST api/knowledge/stores` with
-`{"name": "heating", "agent_kind": "code", "description": "...",
-"size_limit": 1000000}`. `agent_kind` is the type of the store.
-`description` and `size_limit` are optional. The response is 201 with the
-store. A name has 1 to 64 letters, digits, `_` or `-`, and starts with a
-letter or a digit.
-
-Errors: 409 `name_conflict` (the type has a store with this name; names do
-not depend on case), 422 `invalid_name`, 422 `invalid_size_limit`.
-
-### Read, edit and delete a store
-
-- `GET api/knowledge/stores/{store_id}` returns the store.
-- `PATCH api/knowledge/stores/{store_id}` with any of `name`,
-  `description`, `size_limit` and `agent_kind`. It returns the store. One
-  request is one change: when the app refuses a field, it saves no field. A
-  size limit below the current size fails with 409 `size_limit`. A name that
-  the type of the store has already fails with 409 `name_conflict`.
-
-  `agent_kind` gives the store to another type. `name_conflict` then looks at
-  the stores of the new type. The request fails with 409 `store_in_use` while
-  a live agent attaches the store, or while the store is the private store of
-  a live agent. When texts of the store have no vector of the embedding model
-  of the new type, it fails with 409 `reindex_confirm_required` until
-  `confirm_estimate` is in the body and covers the cost. `details` is then the
-  estimate (see "Embedding model of an agent type"). The app checks the other
-  fields first.
-- `DELETE api/knowledge/stores/{store_id}` deletes the store, its items,
-  their history and their index entries. It returns
-  `{"deleted": "<store ID>"}`. It fails with 409 `store_in_use` while a
-  live agent attaches the store, or while the store is the private store
-  of a live agent. `details.agent_ids` lists the agents. Detach the store
-  first, or delete the agent with its private store.
-
-  The delete marks the store (TASK-221). From the response on, no route
-  and no tool finds the store, and its name is free for a new store. A
-  background prune then removes the items, the history and the index
-  entries in short batches, and last the store row. The prune starts about
-  2 seconds after the delete. After a restart it continues.
-
-To attach a store to an agent, edit the agent definition (`knowledge`).
-
-### List items
-
-`GET api/knowledge/stores/{store_id}/items` returns the items, sorted by
-path:
-
-```json
-{"items": [
-  {"path": "MAIN.md", "kind": "file", "version": 4, "size": 812,
-   "updated_at": "<time>", "updated_by_agent_id": "<agent ID or null>"},
-  {"path": "boiler.pdf", "kind": "document", "version": 1, "size": 40210,
-   "updated_at": "<time>", "updated_by_agent_id": null,
-   "media_type": "application/pdf", "pages": 24}
-]}
-```
-
-`updated_by_agent_id` is `null` for a change by the user.
-
-This route lists every item of the store. The store view of the UI uses
-the folder route below instead.
-
-### List one folder of a store
-
-`GET api/knowledge/stores/{store_id}/folders` lists the top folder of a
-store. `GET api/knowledge/stores/{store_id}/folders/{path}` lists one
-folder below it. Encode each part of the path.
-
-Terms:
-
-- **Folder**: the part of an item path before a `/`. A store has no
-  folder objects. The app finds the folders in the item paths, so a folder
-  exists while an item path passes through it.
-
-The listing is not recursive: it gives the direct entries of the folder
-only.
-
-```json
-{
-  "path": "rooms",
-  "entries": [
-    {"name": "upstairs", "path": "rooms/upstairs", "kind": "dir",
-     "size": 0, "version": null, "updated_at": "<time>",
-     "updated_by_agent_id": null, "entries": 4, "total_bytes": 2210},
-    {"name": "kitchen.md", "path": "rooms/kitchen.md", "kind": "file",
-     "version": 3, "size": 812, "updated_at": "<time>",
-     "updated_by_agent_id": "<agent ID or null>"},
-    {"name": "boiler.pdf", "path": "rooms/boiler.pdf", "kind": "document",
-     "version": 1, "size": 40210, "updated_at": "<time>",
-     "updated_by_agent_id": null, "media_type": "application/pdf",
-     "pages": 24}
-  ],
-  "count": 3,
-  "folders": 1,
-  "items": 6,
-  "offset": 0,
-  "limit": 200,
-  "sort": "name",
-  "order": "asc",
-  "truncated": false,
-  "next_offset": null
-}
-```
-
-Query parameters:
-
-| Parameter | Default | Meaning |
-|---|---|---|
-| `sort` | `name` | `name` (no case), `kind`, `size`, `version`, `updated` or `updated_by`. A folder sorts by its `total_bytes`, with version 0 and no author. `updated_by` puts the changes of the user before the changes of agents, then sorts by name. |
-| `order` | `asc` | `asc` or `desc`. |
-| `offset` | 0 | The first entry of the page. |
-| `limit` | 200 | The most entries of the page, 1 to 1000. |
-
-Folders come first in each order. The name is the second sort key. The
-app sorts all entries of the folder before it cuts the page, so each page
-keeps the order. `count` is the number of direct entries, and `folders`
-is the number of folders among them. `items` is the number of items below
-the folder at all depths. `truncated` is `true` when entries follow the
-page, and `next_offset` is then the `offset` of the next page.
-
-A folder entry has `entries`, the number of items below it at all depths,
-`total_bytes`, the size of these items, and `updated_at`, the newest
-change below it. A file entry and a document entry have the fields of
-"List items" and `name`.
-
-Paths do not depend on case. So `Notes/a.md` and `notes/b.md` are in one
-folder. The first path in path order gives the name of the folder. A file
-can have the name of a folder, for example `notes` next to
-`notes/b.md`: the listing then has both entries.
-
-A folder that no item path passes through gives an empty list, not an
-error. Each request reads the metadata of every item below the folder
-(design section 13.4). Errors: 422 `invalid_path`, 400 `invalid_query`, 404 `not_found`
-for an unknown store.
-
-### Read an item
-
-`GET api/knowledge/stores/{store_id}/items/{path}` returns the item fields
-and its text in `content`. The optional query `section` selects a part:
-
-- a heading, for example `section=Pressure`;
-- a page of a document, for example `section=page 3`;
-- a part of a large item, for example `section=part 2`.
-
-An item with more than 20000 characters returns `part 1` when the request
-names no section. A part response adds `part`, `parts` and
-`next_section`.
-
-Each response of this route has `outline`: the headings of a file, or
-the headings and pages of a document, at most 200 entries. Each entry has
-`heading`, `page` or both. Give `page <page>` as `section` to read a
-page. Give a heading as `heading` (for example `heading=Pressure`) to read
-that heading. `heading` never reads a part or a page, also when the
-heading is `Part 2`. When the request has `heading`, the app ignores
-`section`. The `knowledge.read` tool of the agents
-returns the outline only in a part response.
-
-### Write a file
-
-`PUT api/knowledge/stores/{store_id}/files/{path}` with
-`{"content": "<Markdown>", "base_version": 3}` writes the whole text of a
-file. Omit `base_version` to create a new file. It returns
-`{"store_id": "...", "path": "...", "version": 4, "size": 120}`.
-
-Errors: 409 `version_conflict` (`details.version` is the current version),
-409 `version_required`, 409 `document_read_only` (the path is a document),
-413 `size_limit`, 422 `invalid_path`.
-
-### Delete an item
-
-`DELETE api/knowledge/stores/{store_id}/items/{path}` deletes a file or a
-document. The optional query `base_version` checks the version. The
-response has the version of the delete. The history keeps earlier
-versions, so the user can restore a deleted file. The retention limits in
-"Change history and restore" apply.
-
-### Change history and restore
-
-- `GET api/knowledge/stores/{store_id}/history/{path}` returns
-  `{"versions": [...]}`, newest first. Each version has `version`, `kind`,
-  `change` (`create`, `append`, `replace`, `put`, `delete`, `upload` or
-  `restore <version>`; `replace` is also a new document upload),
-  `deleted`, `author` (`agent` or
-  `user`), `author_agent_id`, `size` and `created_at`.
-- `GET api/knowledge/stores/{store_id}/history/{path}?version=3` returns
-  one version with its text in `content`. Document versions and deletes
-  have `content` set to `null`.
-- `POST api/knowledge/stores/{store_id}/restore` with
-  `{"path": "rooms.md", "version": 3, "base_version": 5}` writes the text
-  of version 3 as a new version. `base_version` is optional. It returns
-  the same object as "Write a file". Only file versions with text can be
-  restored: other versions fail with 409 `not_restorable`.
-
-Retention: the app deletes old versions after each change. It keeps the
-newest version of each path, and at most 50 versions of one path. The text
-of the earlier versions of a store stays in total at or below the store
-size limit. The app deletes the oldest versions first. A version number is
-never used twice.
-
-### Upload a document
-
-`POST api/knowledge/stores/{store_id}/documents?name=<file name>` uploads a
-document. The body is the raw file, not a form. The `Content-Type` header,
-or else the file extension, gives the type:
-
-| Type | Content type | Extensions |
-|---|---|---|
-| PDF with a text layer | `application/pdf` | `.pdf` |
-| Markdown | `text/markdown` | `.md`, `.markdown` |
-| Plain text | `text/plain` | `.txt`, `.text` |
-| HTML | `text/html` | `.html`, `.htm` |
-
-The app changes characters that a path cannot hold to `_`, for example
-`Manual (2019).pdf` becomes `Manual _2019_.pdf`. The response is 201:
-
-```json
-{"store_id": "...", "path": "Manual _2019_.pdf", "version": 1,
- "size": 40210, "media_type": "application/pdf", "pages": 24,
- "sections": 22, "passages": 61}
-```
-
-`PUT api/knowledge/stores/{store_id}/documents/{path}` replaces a document
-with a new upload. The response is 200 with the same object.
-
-The upload limit is 25000000 bytes (option `knowledge.max_upload_bytes`).
-
-Errors: 409 `document_exists` (use PUT), 409 `path_in_use` (a file uses
-the path), 413 `upload_too_large`, 413 `size_limit`, 415
-`unsupported_document`, 422 `extract_failed` (for example a PDF with no
-text layer).
-
-### Search
-
-`GET api/knowledge/search?q=<text>&store_id=<ID>&limit=10` runs the hybrid
-search of `knowledge.search`. Repeat `store_id` to name several stores.
-With no `store_id`, it searches all stores of the type `kind`
-(`&kind=<kind>`). One search uses one embedding model, so it covers the
-stores of one type only. With no `kind`, all named stores must have the same
-type. Otherwise the route fails with 400 `kind_required`. Named stores that
-do not exist, or that have another type than `kind`, are left out. When no
-store is left, the route fails with 404 `not_found`. `limit` is 1 to 50.
-The embedding of the query counts in the budget of the type.
-
-```json
-{"mode": "hybrid", "fallback_reason": null,
- "results": [
-   {"collection": "knowledge", "store_id": "...", "source_id": "boiler.pdf",
-    "title": "boiler.pdf", "page": 12, "heading": "Pressure",
-    "text": "...", "score": 0.0325, "matched": ["keyword", "vector"]}
- ]}
-```
-
-`mode` is `keyword` when the search could not use vectors.
-`fallback_reason` then says why: sqlite-vec did not load, no embedding
-model is set, or the embedding provider failed.
-
-### Status
-
-`GET api/knowledge/status?kind=<kind>` returns the state of the search index
-of one agent type. With no `kind`, it fails with 400 `kind_required`.
-
-```json
-{"kind": "code", "search_mode": "hybrid", "fallback_reason": null,
- "sqlite_vec": true,
- "embedding": {"provider": "openai", "model": "text-embedding-3-small",
-               "dimensions": null},
- "search_embedding": {"provider": "openai",
-                      "model": "text-embedding-3-small", "dimensions": null},
- "pending_embeddings": 0, "last_error": null,
- "budget_skipped_agents": ["<agent ID>"],
- "budget_skipped_texts": [{"agent_id": "<agent ID>", "texts": 12}],
- "entity_catalog": 214}
-```
-
-`embedding` is the chosen model, or `null` when vector search is off.
-`search_embedding` is the model that the search uses. After a change of the
-model, it stays the old model until each text has a vector of the new one.
-A text of an agent in `budget_skipped_agents` does not count for this.
-`search_mode` and `fallback_reason` are about the model that the search uses.
-The last search that asked the provider for a vector decides them. With no
-such search, the last error of the queue for that model decides.
-`last_error` is the last error of the queue, also when the search still works
-with the old model. It is `null` after a batch that worked.
-`pending_embeddings` is the number of texts of the type that wait for a
-vector: the texts of its stores, the history of its agents and, while the
-type has a live agent, the entity catalogue and its reference store.
-`budget_skipped_agents` lists the agents whose budget refused the
-embeddings of their text. `budget_skipped_texts` gives the number of their
-texts with no vector. The app keeps the vectors of the old model while an
-agent is in this list. A refusal that only the open reservations of other
-calls cause is not in the list: the search then stays on the old model until
-the next try. The app embeds the other texts of the type first,
-and tries these agents again later. This does not change `search_mode`. A
-spent budget, a missing key or a provider error of one type does not stop
-the other type. A slow provider call of one type can delay the other type
-when both use the same model: the second queue waits for the call, so that
-the app does not pay two times for an equal text. The delay of one call ends
-at the HTTP timeout of 60 seconds.
-After a failed try, the queue waits `embed_retry_seconds`. Each failed try
-that cost money (a bad response) makes the next wait two times longer, up to
-one hour. Other errors keep the normal wait. A change of the settings or of
-the model and a new budget day end the wait. A search that works with the
-chosen model ends it too, and clears `last_error`. When the next try costs
-money and fails again, later searches do not end the wait.
-`entity_catalog` is the number of HA entities in the search index.
-
-### Skills
-
-The skill library (design section 13.7). A **skill** is a named, versioned
+A **skill** is a named, versioned
 document of instructions in the Agent Skills format: a `SKILL.md` file with
 a YAML front matter (`name`, `description`) and optional other text files.
 A **shared skill** belongs to the operator. An **agent skill** belongs to
-the agent that wrote it with `skill.write`. Only the operator uses these
+an agent of a removed harness that wrote it. Only the operator uses these
 routes. Changes publish events with the topic `skills`.
 
 ### Skill object
@@ -6016,13 +2998,12 @@ skills of one agent.
 and `note` are optional. It returns 201 with the skill detail (see "Read a
 skill"). A shared skill with the same name fails with 409 `name_taken`. An
 invalid skill fails with 422 `invalid_skill` or `invalid_path`, or 413
-`too_large`. The name of a skill that the app ships fails with 409
-`name_taken` too.
+`too_large`.
 
 ### Find a skill
 
-`GET api/skills/find?q=<text>` searches the skill library, the shared skills
-and GitHub (TASK-230). `q` is search words, or the URL of a public GitHub
+`GET api/skills/find?q=<text>` searches the shared skills and GitHub
+(TASK-230). `q` is search words, or the URL of a public GitHub
 repository or of a folder in it. The route saves nothing.
 
 ```json
@@ -6037,8 +3018,7 @@ repository or of a folder in it. The route saves nothing.
 }
 ```
 
-- `source`: `library` (a skill that the app ships), `installed` (a shared
-  skill) or `github`.
+- `source`: `installed` (a shared skill) or `github`.
 - `state`: `available`, `installed`, or `name_taken` (another skill of the
   app has the name, so an install fails).
 - `skill_id`: the ID of the shared skill with this name, or `null`.
@@ -6087,7 +3067,7 @@ A dry run returns 200 with `{"dry_run": true, "name", "description",
 - `commit_link`: true when `ref` is a commit. GitHub shows a commit of a
   fork under the address of the first repository.
 - `model_invocable`: false when the skill sets `disable-model-invocation`. No
-  code agent can load it. An install works.
+  agent gets it by itself. An install works.
 - `warnings`: `[{"file", "threats"}]`, the files with text that looks like
   an attack on an agent.
 - `changed`: false when an update has the content of the current version.
@@ -6151,29 +3131,10 @@ with the same name, or a skill of the app with it, fails with 409
 `DELETE api/skills/{skill_id}` deletes the skill and every version. It
 returns `{"deleted": "<id>"}`. A shared skill in use fails with 409
 `skill_in_use`. `details` names the users: `{"agents": [{"id", "name"}],
-"new_agents_of": ["code"]}`. `agents` are the live agents with the skill in
-`skills`, `library_skills` or a handler. `new_agents_of` are the agent types
+"new_agents_of": ["machine"]}`. `agents` are the live agents with the skill
+in `skills`. `new_agents_of` are the agent types
 with the skill in `library_skills_default`. A skill that is off
 (`enabled: false`) is also in use.
-
-### Skill tools
-
-The `skill` tool group (`tools.skill`) gives the agent:
-
-| Tool | Arguments | Result |
-|---|---|---|
-| `skill.list` | `query` (optional text) | The skills that the agent sees: `name`, `description`, `version`, `owner` (`shared`, `parent` or `own`), `source` and `read_only`. One entry for each name. |
-| `skill.load` | `name`, `version` (optional), `file` (optional) | The `SKILL.md` text, the file names and a `trust` line that names the source. With `file`: the text of that file. |
-| `skill.write` | `name`, `description`, `instructions`, `files` (optional), `note`, `base_version` (optional, 0 for a new skill) | `{"name", "version", "changed"}`. |
-
-The scope is the owner chain of the agent: the shared skills, the skills of
-its parent agents and its own skills. A name outside it fails with
-`skill_not_visible`. `skill.write` writes only the agent's own skills: a
-name that a shared skill or a parent's skill uses fails with
-`skill_read_only`. A new version of `skill.write` replaces all files. The
-audit row of `skill.write` holds the instructions (first 20,000
-characters) and the files (first 4,000 characters each), with `clipped`
-when it cuts text.
 
 ## Models
 
@@ -6183,14 +3144,13 @@ catalogue only informs. It never permits a model: the setting
 `allowed_models` does.
 
 A **known model** is a model that the app can describe (TASK-157): a
-model of the catalogue, a model with a cache lifetime override, a decision
-model of the settings (for a decision call), or a model with a price in
-the price table. A family rule of the cache lifetimes does not make a
+model of the catalogue, a model with a cache lifetime override, or a model
+with a price in the price table. A family rule of the cache lifetimes does not make a
 model known. Each chat or decision call that the app charges to an agent
 needs a known model that `allowed_models` allows. Else the call fails
 before the request: `model_unknown` for a model that the app does not
-know, `model_not_allowed` for a model out of the list. The tool
-`self.list_models` gives an agent the same list as "List the catalogue".
+know, `model_not_allowed` for a model out of the list. The machine channel
+gives an agent the same list as "List the catalogue".
 
 The catalogue joins three sources:
 
@@ -6257,7 +3217,7 @@ The catalogue fills two gaps:
         "window_days": 7,
         "by_purpose": [
           {
-            "purpose": "code_turn",
+            "purpose": "machine",
             "calls": 3807,
             "error_rate": 0.0058,
             "errors": {"refusal": 2, "timeout": 5, "other": 15},
@@ -6270,13 +3230,7 @@ The catalogue fills two gaps:
             "first": "2026-12-02",
             "last": "2026-12-09"
           }
-        ],
-        "outcomes": {
-          "goal_verifier": {"verdicts": 24, "failed": 1,
-                            "acceptance_rate": 0.625},
-          "trajectory_judge": {"reviews": 410, "judged_turns": 96,
-                               "steers": 38, "steers_per_turn": 0.3958}
-        }
+        ]
       }
     }
   ]
@@ -6294,7 +3248,7 @@ Query parameters, each optional:
 | `reasoning` | `true`: only the models that take a reasoning setting. `false`: only the others. |
 | `limit` | At most this many models, 1 to 5000. `total` counts the matches before the limit. |
 | `usage` | `7d` (the default) or `30d`: the window of the `usage` block. `none`: no `usage` field (TASK-222). |
-| `purpose` | Only the figures of this meter purpose, for example `code_sub_agent`. Lowercase letters, digits and `_`, at most 64 characters. |
+| `purpose` | Only the figures of this meter purpose, for example `machine`. Lowercase letters, digits and `_`, at most 64 characters. |
 | `sort` | The order of the models (TASK-226). `price`: the input rate plus the output rate (USD per million tokens), lowest first. A model with no input or no output rate comes last. `tier`: the operator tier (setting `model_labels`): `light`, `standard`, `heavy`, then the models with no tier. Models with the same sort value keep the catalogue order. The app sorts all matches, then applies `limit`. Without `sort`, the catalogue order stays. |
 
 - `sources.genai_prices.snapshot` is the time of the genai-prices data.
@@ -6340,8 +3294,8 @@ row of each provider call is the source. The block holds no agent ID, so
 an agent cannot see the work rhythm of another agent.
 
 The block has `window_days` and `by_purpose`. `by_purpose` holds one
-entry for each **purpose** (the job of a call, for example `code_turn`,
-`code_judge` or `code_sub_agent`), the purpose with the most calls first.
+entry for each **purpose** (the job of a call, for example `machine`), the
+purpose with the most calls first.
 Without the `purpose` filter, it holds at most 5 purposes. Compare models
 only for the same purpose: one model can cost 40 times more per call for
 one purpose than for another.
@@ -6366,45 +3320,6 @@ window for 10 minutes. An index on `provider_calls` (`model`, `purpose`,
 one seek for each model and each purpose, and pages of at most 500 rows.
 Other database work runs between the steps.
 
-The model menu of `delegate_task` (code agents) shows, for each model,
-the operator tier and the mean cost of one call of the purpose
-`code_sub_agent` in the last 7 days, with the call count. The menu is part of the instructions of a
-turn, so these figures change only once a day: a note that changed with
-each turn would end the prompt cache.
-
-`outcomes` (TASK-224) rates the model as the chat model of code agent
-turns. A **goal outcome** is one verdict of the goal verifier on a claim
-of a turn, or one review of the trajectory judge in a turn. The app
-writes one row for each goal outcome, with the invocation ID of the turn
-and the provider and the model of the turn (`models.chat`). The verifier
-and the judge can run on other models (jobs `goal_verify` and
-`trajectory_judge`). Their calls are in `by_purpose` of their own models,
-but the goal outcomes count for the model of the turn. `outcomes` is
-`null` when the window has no goal outcome of the model. The `purpose`
-filter does not change `outcomes`. But when the model has no call of
-that purpose, the whole `usage` block is `null`, and `outcomes` is not
-shown either. A turn that ends on the refusal fallback model still counts
-its goal outcomes for `models.chat`, so the outcomes and the meter can
-disagree for that turn. A judge review that ends after the turn has saved
-its outcomes is lost, so `steers_per_turn` can be a little low.
-
-| Field | Meaning |
-|---|---|
-| `goal_verifier.verdicts` | The claims that the verifier accepted or rejected. Always present. |
-| `goal_verifier.failed` | The claims that the verifier did not judge: the judge model failed, or the turn had no judge model. They do not count in `verdicts`. Always present. |
-| `goal_verifier.acceptance_rate` | The share of accepted claims in `verdicts`, 0 to 1. |
-| `trajectory_judge.reviews` | The reviews of the judge. Always present. |
-| `trajectory_judge.judged_turns` | The turns with one review or more. The judge reviews a turn after each 10 model requests, so a short turn is no judged turn. Always present. |
-| `trajectory_judge.steers` | The reviews that steered the turn. Always present. |
-| `trajectory_judge.steers_per_turn` | `steers` divided by `judged_turns`. |
-
-A rate is `null` below 20 verdicts or 20 judged turns. The rows hold no
-agent ID. The code retention deletes the rows of a turn with the turn
-(setting `code_retention`, `turn_days` and `turns_per_agent`). An index
-on (`model`, `at`) serves the read, in the same short steps as the meter
-rows. A judge review that is still running at the end of a turn records
-nothing.
-
 ### Refresh the catalogue
 
 `POST api/models/catalogue/refresh` fetches the OpenRouter model lists now,
@@ -6417,92 +3332,10 @@ stored copy.
 | 409 | `refresh_disabled` | The option `refresh_openrouter_prices` is off. |
 | 502 | `refresh_failed` | The fetch failed. The message gives the reason. |
 
-### Embedding model of an agent type
-
-Each agent type with knowledge stores has its own embedding model
-(TASK-231.6). Only the operator changes it. It is not in the settings
-object and not in the settings history, so that a restore of old settings
-and a `manage` tool cannot start a paid index.
-
-- `GET api/knowledge/settings/{kind}` returns
-  `{"embedding": <model or null>}`.
-- `GET api/knowledge/settings/{kind}/estimate?provider=openai&model=<model>`
-  returns what a change to that model costs. `dimensions` is optional.
-- `PUT api/knowledge/settings/{kind}` with
-  `{"embedding": {"provider": "openai", "model": "text-embedding-3-small",
-  "dimensions": 512}, "confirm_estimate": {"texts": 1840, "cost_usd": 0.0536}}`
-  selects the model. `provider` is
-  `openai` or `openrouter`. `dimensions` is optional. Send
-  `{"embedding": null}` to turn vector search off: the app keeps the
-  vectors of each model that you chose since the last complete index. It
-  deletes them when each text has a vector of another model. When texts need a vector of the new model, the route fails with
-  409 `reindex_confirm_required` until `confirm_estimate` covers the cost.
-  `details` is then the estimate. Embedding sends text to the provider: the UI must state this
-  when the user selects a model (design section 13.3).
-
-`confirm_estimate` names the amount that the operator saw (TASK-235). Send
-`texts` and `cost_usd` of the estimate with no change. Do not round the cost.
-
-- The app makes a new estimate for each request. When its `cost_usd` is higher
-  than the confirmed one, the route fails again with 409
-  `reindex_confirm_required` and the new estimate. An equal or lower cost needs
-  no new confirmation.
-- When both costs are `null`, the app compares `texts` in the same way. When
-  only one of them is `null`, the app asks again.
-- A change that needs no vector needs no confirmation.
-- The old field `confirm` names no amount. When texts need a vector,
-  `"confirm": true` without `confirm_estimate` fails with 400
-  `confirm_estimate_required`.
-
-The estimate:
-
-```json
-{"embedding": {"provider": "openai", "model": "text-embedding-3-large",
-               "dimensions": null},
- "texts": 1840, "tokens": 412000, "cost_usd": 0.0536,
- "payers": [{"agent_id": null, "texts": 1700, "tokens": 390000,
-             "cost_usd": 0.0507, "over_budget": false},
-            {"agent_id": "<agent ID>", "texts": 140, "tokens": 22000,
-             "cost_usd": 0.0029, "over_budget": true}],
- "budget_usd": 5.0, "budget_left_usd": 4.2}
-```
-
-- `texts` counts the different texts that have no vector of the model. Equal
-  texts share one vector. A vector of the same model that the other type made
-  counts too. `tokens` is the estimate that the budget reservation uses.
-- `over_budget` is true when the agent cannot pay for all of its texts today.
-  Its own budget and the budget of each parent agent count, without open
-  reservations. The change does not wait for these texts.
-- `payers` splits the sum. `agent_id` `null` is the budget of the type. Text
-  that a live agent of the type wrote counts in the budget of that agent.
-- `cost_usd` is `null` when the price is unknown and the option
-  `unknown_price_reserve_usd` is set.
-- `budget_usd` and `budget_left_usd` are the daily budget of the type and its
-  rest of today. The index also uses this budget. When it is spent, the
-  index continues on the next day.
-
-| Status | Code | Reason |
-|---|---|---|
-| 400 | `confirm_estimate_required` | Texts need a vector, and the request has only `confirm: true`. |
-| 409 | `reindex_confirm_required` | Texts need a vector, and `confirm_estimate` is not in the body or names a lower cost. |
-| 422 | `no_api_key` | The provider has no API key. |
-| 422 | `price_unknown` | No price is known, and the option `unknown_price_reserve_usd` is not set. |
-
-The default comes from the options `knowledge.embedding_provider`,
-`knowledge.embedding_model` and `knowledge.embedding_dimensions`. A model
-that the user selects for a type replaces the default.
-
-Other options of the `knowledge` section: `max_upload_bytes`,
-`default_size_limit`, `max_vector_distance` (the cosine distance
-above which a vector match is not a result, 0.75 by default; the right
-value depends on the model), `embed_batch_size`, `embed_retry_seconds` and
-`load_sqlite_vec`.
-
 ## Settings
 
 These routes manage the settings of the installation (design section 7.2).
-The settings area of the UI uses them, and also
-`api/knowledge/settings/{kind}` for the embedding model of a type.
+The settings area of the UI uses them.
 
 Terms:
 
@@ -6511,15 +3344,14 @@ Terms:
 - **Harness setting**: a setting that applies only to the agents of one
   harness (TASK-208.4). The descriptor of the harness lists it (`settings`
   in "Harnesses"). The app stores it under its **scoped name**
-  `<kind>.<name>`, for example `code.job_models`. A harness reads only
+  `<kind>.<name>`, for example `machine.allowed_models`. A harness reads only
   its own scoped names. Two harnesses can have different values of the
   same setting.
 
 - **Stored value**: a value that the user set. `null` means that the user
   set no value.
 - **Default**: the value from the app options. The app uses it when the
-  stored value is `null`. For `summary_instructions`, the default is the
-  built-in text of the app.
+  stored value is `null`.
 - **Hint**: the masked form of an API key: `…` and the last four
   characters. A key with fewer than 20 characters has no hint.
 
@@ -6545,49 +3377,36 @@ The app never writes a key to the log.
     "low_credit_threshold_usd": null,
     "price_overrides": null,
     "...": null,
-    "code.daily_budget_usd": 5.0,
-    "code.job_models": null,
-    "code.refusal_fallback_model": null,
+    "machine.daily_budget_usd": 5.0,
+    "machine.record_retention": null,
     "...": null
   },
   "defaults": {
     "low_credit_threshold_usd": 5.0,
     "price_overrides": {},
     "...": null,
-    "code.daily_budget_usd": 5.0,
-    "code.job_models": {"chat_compaction": {"provider": "openai",
-                                            "model": "gpt-6-luna",
-                                            "reasoning_effort": "low"},
-                        "...": "..."},
-    "code.refusal_fallback_model": {"provider": "openrouter",
-                                    "model": "anthropic/claude-opus-5.5"},
-    "code.code_retention": {"audit_read_days": 14,
-                            "audit_reads_per_agent": 100000,
-                            "turn_days": 400, "turns_per_agent": 20000,
-                            "trace_days": 30, "shadow_write_days": 30},
+    "machine.daily_budget_usd": 5.0,
+    "machine.record_retention": {"audit_read_days": 14,
+                                 "audit_reads_per_agent": 100000,
+                                 "chat_days": 400, "chats_per_agent": 20000},
     "...": null
   },
   "scopes": [
     {"scope": "general", "title": "General",
      "settings": ["low_credit_threshold_usd", "price_overrides", "..."]},
-    {"scope": "code", "title": "Code",
-     "settings": ["code.daily_budget_usd", "..."]},
     {"scope": "machine", "title": "Machine",
      "settings": ["machine.daily_budget_usd", "..."]}
   ],
-  "built_in_decision_models": [
-    {"provider": "openai", "model": "gpt-6-luna"}
-  ],
   "model_label_suggestions": {
     "openai:gpt-6-luna": {"tier": "light",
-                          "note": "the default model of the light jobs and of a sub-agent"}
+                          "note": "a model for light work"}
   }
 }
 ```
 
 `settings` and `defaults` hold each stored name of each scope.
 `model_label_suggestions` (TASK-223) holds suggested labels for the
-setting `model_labels`: the job model defaults of TASK-168. The UI offers
+setting `model_labels`. The UI offers
 them; the app stores none of them. `scopes`
 lists the general scope first, then one scope for each harness in the
 order of `GET api/harnesses`. `scopes[].settings` lists the stored names
@@ -6610,37 +3429,21 @@ The general settings are `low_credit_threshold_usd`, `price_overrides`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
 `anthropic_max_output_tokens`, `compaction_max_output_tokens`,
 `cache_lifetime_overrides`, `pin_notify`,
-`database_warning_mb`, `sandbox_memory_guard`, `stall_threshold_ms` and `model_labels`. Each other setting is a harness setting. A harness
-has a harness setting only when its descriptor lists it. For example, only
-the code harness has `job_models`, `refusal_fallback_model` and
-`code_retention`, and only the machine harness has `trace_limits`. Each
-harness reads only its own settings. TASK-255.3 removed the pipeline
-harness with its settings `review_prompt`, `tool_result_threshold_chars`,
-`tool_result_retention_days`, `rule_backtest_cases`,
-`rule_backtest_seconds` and `pipeline_retention`.
+`database_warning_mb`, `stall_threshold_ms` and `model_labels`. Each other setting is a harness setting. A harness
+has a harness setting only when its descriptor lists it. Each harness reads
+only its own settings. TASK-255 removed the pipeline and code harnesses
+with their settings. The table `code_settings_backup` keeps the last values
+of the code harness.
 
-Retention settings (TASK-66.16) are harness settings. A new retention
-setting goes into the `settings` list of each harness descriptor that
-reads it, and into the table below.
-
-The upgrade to TASK-208.4 (the migration
-`20261209032602_harness_settings`) copies each stored value of a setting
-of the earlier version into each harness that used it. The behaviour does
-not change. `installation_daily_budget_usd` goes into
-`pipeline.daily_budget_usd` and `code.daily_budget_usd`. `job_models` goes to the code harness only:
-no pipeline agent reads it. `decision_models` and `summary_instructions`
-go to both harnesses. The migration does not change the settings history.
-The app reads the setting names of an old history entry as the scoped
-names that took their values (`legacy_names` and `legacy_values` in
-`settings/model.py`). A restore of an old entry therefore works.
-TASK-231.6 removed the setting `no_agent_daily_budget_usd`. An old history
-entry with this name names no setting.
+The app reads the setting names of an old history entry as the names that
+took their values. A name of a removed setting names no setting. A restore
+of an old entry therefore works.
 
 The settings (the plain names):
 
 | Setting | Content |
 |---|---|
-| `daily_budget_usd` | Harness setting. The daily budget of all agents of the harness together, in USD, 0 to 10000. The calls of no agent that the harness pays, for example the embedding of a document, count too (TASK-231.6). When it is spent, the turns of these agents stop until the next day. Agents of another harness continue. The default is the option `installation_daily_budget_usd`. |
+| `daily_budget_usd` | Harness setting. The daily budget of all agents of the harness together, in USD, 0 to 10000. The calls of no agent that the harness pays count too (TASK-231.6). When it is spent, the turns of these agents stop until the next day. Agents of another harness continue. The default is the option `installation_daily_budget_usd`. |
 | `agent_daily_budget_usd` | Harness setting. The default daily budget of an agent of the harness in USD, 0 to 10000. It applies to an agent whose definition has `budget.daily_usd` set to `null`, and it is the budget of a new agent in `GET api/agents/defaults?kind=<kind>`. |
 | `low_credit_threshold_usd` | TASK-186. The credit balance of the OpenRouter account below which HA shows the repair issue `low_credit`, in USD, 0 to 10000. 0 turns the warning off. The default is 5. Only the operator changes it, so that an agent cannot turn off the warning. See "Budgets of all agents today" and `docs/link.md`, "Credit balance". |
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
@@ -6648,51 +3451,22 @@ The settings (the plain names):
 | `openrouter_anthropic_first_party` | `true` sends each OpenRouter call of an `anthropic/*` model to the first-party Anthropic API only (OpenRouter provider routing: order `["anthropic"]`, `allow_fallbacks` `false`). OpenRouter then uses no other upstream provider, such as Amazon Bedrock or Google Vertex. When the Anthropic API is not available, the call fails. `false` lets OpenRouter select the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. Other models and the OpenAI provider get no routing. The default is `true`. |
 | `anthropic_max_output_tokens` | The output token limit (`max_tokens`) of each request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. The meter reserves the same number of output tokens for the request. Thinking tokens count against the limit, so a low value can cut a reply after a long thought (`stop_reason` `max_tokens`). A value above the maximum output of the model is cut to that maximum, in the request and in the reservation. A model with no known maximum (Claude 3, Claude 4.0 and 4.1) gets the Pydantic AI default instead (4,096 without thinking). A model with extended thinking (no adaptive thinking) gets at least its thinking budget plus 4,096, because the API refuses a limit that is not above the budget. A change applies to each chat model that the app builds after it, normally from the next turn. Other providers do not get the setting. The default is `32000`. |
 | `compaction_max_output_tokens` | The output token limit (`max_tokens`) of each on-demand compaction request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. It replaces `anthropic_max_output_tokens` for that request, and the meter reserves it. The summary and the thinking of the model must fit in it: a summary that the limit cuts fails the compaction. The default is `16000`. |
-| `decision_models` | Harness setting. Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models` for the agents of the harness: a decision call of a pipeline agent (a decision action) or of a code agent (`llm.decide`) can use the built-in models and the extra models of its own harness only. A model of another harness fails with `model_unknown`. |
-| `summary_instructions` | Harness setting. Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents of the harness. For a code agent it applies to a manual compaction (`/compact`). A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
-| `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
-| `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
-| `workspace_quota_mb` | The default quota of an agent workspace in MiB, 1 to 100,000. It applies to an agent whose definition has `workspace.quota_mb` set to `null`. The default is 100. |
-| `workspace_max_entries` | The most entries (files, folders and other entries) of one agent workspace, 100 to 1,000,000. The default is 10,000. |
-| `sandbox_limits` | The limits of the code sandbox, as an object with `cpu_seconds`, `wall_seconds`, `memory_mb`, `processes`, `run_memory_mb`, `output_kb` and `runs_per_turn` (ranges as in the definition). A field that is `null` or missing uses the built-in default. Each value is a ceiling: a definition value can only lower it (see "Code sandbox"). |
-| `sandbox_min_free_disk_mb` | The least free space of the data folder in MiB, 100 to 1,000,000. A sandbox run does not start, and a running one stops, below it. The default is 1024. |
-| `sandbox_memory_guard` | General setting (TASK-189). The host memory guard of the sandbox (see "Host memory guard"): an object with 2 fields; each field can be `null` for its default. `min_available_mb` (0 to 1,000,000, default 256): the guard stops the largest guarded run when the available memory of the host is below it. `pressure_percent` (0 to 100, default 20): the guard stops the largest guarded run when the memory pressure (`full avg10`) is above it. 0 turns a check off. Only the operator changes it, so that an agent cannot turn off the guard. A change applies at the next check (within 1 s). |
-| `commit_reminder_hours` | Harness setting of the code harness. The hours after which a code agent with uncommitted changes gets a reminder to commit, 1 to 168. `turns.commit_reminder_hours` of a definition replaces it for one agent. The default is 6. |
-| `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"), and HA shows a repair issue for the agent (link revision 14, `docs/link.md`). The default is 8192. |
-| `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. A change to a model that the app does not know fails with 422 `model_unknown` (TASK-157). When a turn cannot build the fallback model (the app does not know it, or `allowed_models` does not allow it), the turn runs with no fallback, and the app logs one warning. |
-| `job_models` | The default model of each job of a code agent (TASK-168). A **job** is a part of a code turn that makes model calls of its own (see `models.jobs` in "Agent definition"). The value is an object. Each key is a job: `chat_compaction`, `advisor`, `trajectory_judge`, `smart_search`, `file_understanding` or `goal_verify`, or `sub_agent`. `sub_agent` is the model of a sub-agent of `delegate_task` and of a helper of `run_workflow` when the agent names no model; a definition has no such job. Each value is `{"provider", "model", "reasoning_effort"}` (`openai`, `openrouter` or `anthropic`; `reasoning_effort` is optional) or `"chat"`. `"chat"` uses the chat model of the agent (`models.chat`). A job that the object does not name keeps its built-in default. A change replaces the whole stored object, so send each job that must differ from its built-in default. `null` removes the object. The built-in defaults: `{"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}` for `chat_compaction`, `trajectory_judge`, `smart_search`, `file_understanding` and `sub_agent`; `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5", "reasoning_effort": "high"}` for `advisor`; and `"chat"` for `goal_verify`. The goal verifier judges if the work of the agent is correct, so it keeps the chat model. The advisor is the stronger model that the agent asks before a risky change, so its default is above the chat model. A job model in `models.jobs` of a definition replaces the setting for that agent. A change to a model that the app does not know fails with 422 `model_unknown` at `["code.job_models", "<job>"]`. When the app does not know the default model, `allowed_models` does not allow it, or its provider has no API key, the job uses the chat model, and the app logs one warning for each job and model. No job model counts in the context limit of the turns (TASK-167). A save drops the key `compaction` (TASK-174): the job does not exist now. |
-| `allowed_models` | The models that agents may use (TASK-109): a list of at most 200 patterns of `"<provider>/<model>"`, for example `"*"` (each model, the default), `"openai/*"` or `"openrouter/anthropic/claude-*"`. A pattern with no `/` must start with `*`, for example `"*claude*"`: `"claude-*"` can never match, because each model starts with its provider. A save changes an empty list to `["*"]` (TASK-231.5). `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary, job or refusal fallback model is not in the list fails with the error type `model_not_allowed` (for a job model at `["models", "jobs", "<job>"]`). A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
+| `cache_lifetime_overrides` | Entries of the **lifetime table**, keyed by `"<provider>:<model>"`. The table says which prompt cache lifetimes a model supports, and what a cache write costs for each lifetime. The meter reads it for the price of a cache write. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. A lifetime is `in_memory`, `5m`, `30m`, `1h`, `12h` or `24h`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the lifetimes of a model. |
+| `allowed_models` | The models that agents may use (TASK-109): a list of at most 200 patterns of `"<provider>/<model>"`, for example `"*"` (each model, the default), `"openai/*"` or `"openrouter/anthropic/claude-*"`. A pattern with no `/` must start with `*`, for example `"*claude*"`: `"claude-*"` can never match, because each model starts with its provider. A save changes an empty list to `["*"]` (TASK-231.5). `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat model is not in the list fails with the error type `model_not_allowed`. A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
-| `code_retention` | Harness setting of the code harness. The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. The cap can delete turns inside the 366 days of the cost report, and a cap below the turns of one day changes the pacing of turns (see "Retention of code agent rows"). `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
+| `record_retention` | Harness setting (TASK-66.16). The retention of the audit and chat rows of agents (see "Retention of agent rows"). An object with 4 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads in the audit log. `chat_days` (2 to 3,660, default 400) and `chats_per_agent` (100 to 10,000,000, default 20,000): the messages and the invocations. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `trace_limits` | Harness setting of the machine harness (TASK-210.18). The limits of the stored traces of machine agents (see "Turns and traces"). An object with 7 fields; each field can be `null` for its default. `retention_days` (1 to 90, default 7): a span goes this many days after its start. `spans_per_request` (100 to 100,000, default 5,000), `spans_per_hour` (1,000 to 10,000,000, default 50,000) and `spans_per_day` (1,000 to 100,000,000, default 200,000): the app drops and counts the spans of an agent past them. `mib_per_hour` (16 to 1,000,000, default 256): the trace data that the app writes for one agent in one hour; the app drops and counts the spans past it. `agent_mib` (16 to 1,000,000, default 256) and `install_mib` (16 to 1,000,000, default 2,048): the stored data of one agent and of all agents; the oldest traces go first. Each limit only stops a runaway. Only the operator changes it. A change applies to the next request, and to the stored traces at the next hourly prune. |
 | `egress_refused_networks` | Harness setting of the machine harness (TASK-210.40). More networks that the egress proxy refuses for each machine agent, after the DNS answer and also for a listed name (design-machine section 10.2). A list of IPv4 and IPv6 networks in CIDR form, at most 1000. An address with no prefix length is one address (`/32` or `/128`). A save writes the canonical form of each network, for example `2001:db8::/48`. A network with host bits set, a text that is no network and a network twice fail with `settings_invalid`. An IP literal in the egress list of an agent still opens its one address. The default is `[]`. Only the operator changes it, so that an agent cannot open a network of the home. A change applies to the next request, and the proxy closes each open connection to an address in a refused network. |
 | `stall_threshold_ms` | General setting (TASK-231.1). The stall threshold of the stall watch in ms, 500 to 60,000, default 500. A pause of the event loop above it is a stall: the app log gets its stack (see "Diagnostics"). The app applies a change at once. Only the operator changes it, so that an agent cannot hide the stalls that it causes. |
 | `database_warning_mb` | General setting (TASK-219). The used size of the database in MiB above which HA shows the repair issue `database_size`, 0 to 10,000,000. 0 turns the warning off. The default is 4,096. Only the operator changes it. See "Read the database size" and `docs/link.md`, "Database size". |
-| `model_labels` | General setting (TASK-223). The operator label of each model: an object keyed by `<provider>:<model>` (the provider `openai`, `openrouter` or `anthropic`), at most 500 entries. Each label has `tier` (`light`, `standard` or `heavy`, or `null`) and `note` (1 to 200 characters, or `null`); one of them at least. The **tier** is the weight class of the model in the judgement of the operator. A twin (the same model through another provider) does not share the label. The catalogue, `self.list_models` and `llm.list_models` return `tier` and `note` for each model, and the model menu of `delegate_task` shows the tier. The default is `{}`. `model_label_suggestions` of the settings object gives labels for the job model defaults (TASK-168); they are suggestions, not stored values. Only the operator changes it, so that an agent cannot rate the models that it chooses from. A change applies at the next listing or turn. |
-| `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 names of library skills and of shared skills (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the app does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
+| `model_labels` | General setting (TASK-223). The operator label of each model: an object keyed by `<provider>:<model>` (the provider `openai`, `openrouter` or `anthropic`), at most 500 entries. Each label has `tier` (`light`, `standard` or `heavy`, or `null`) and `note` (1 to 200 characters, or `null`); one of them at least. The **tier** is the weight class of the model in the judgement of the operator. A twin (the same model through another provider) does not share the label. The catalogue returns `tier` and `note` for each model. The default is `{}`. `model_label_suggestions` of the settings object gives suggestions, not stored values. Only the operator changes it, so that an agent cannot rate the models that it chooses from. A change applies at the next listing or turn. |
+| `library_skills_default` | Harness setting. The skills of a new machine agent (TASK-210.30): a list of at most 50 names of shared skills, each once. A change applies only to new agents. A name that the app does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is `[]`. |
 
 A change takes effect for the next call. It needs no restart.
 
-Only the operator changes the backstop settings (TASK-109):
-`daily_budget_usd`, `sandbox_limits` and
-`allowed_models`. The rule applies to the scoped name of each harness.
-TASK-159 removed the settings `approvals` and `guard_judge_model`. Only the
-operator changes `pin_notify` (TASK-158) and
-`library_skills_default` (TASK-115) too: it is not a backstop, but it
-sets the skills of each new agent. Only the operator changes
-`low_credit_threshold_usd` (TASK-186), so that an agent cannot turn off
-the low credit warning, `code_retention` (TASK-66.16), so that an agent
-cannot shorten its own audit trail, and `database_warning_mb` (TASK-219),
-so that an agent cannot turn off the database size warning, `trace_limits`
-(TASK-210.18), so that an agent cannot raise its own limits,
-`egress_refused_networks` (TASK-210.40), so that an agent cannot open a
-network of the home,
-`sandbox_memory_guard`
-(TASK-189), so that an agent cannot turn off the host memory guard,
-`stall_threshold_ms` (TASK-231.1), so that an agent cannot hide the stalls
-that it causes, and `model_labels` (TASK-223), so that an agent cannot rate the models that it
-chooses from. The settings service refuses a change by an agent actor,
-and `manage.change_settings` refuses it with `operator_only_setting`.
+Only the operator changes the settings: no agent has a route or a tool for
+them. The settings service also refuses a change by an agent actor for the
+names in `OPERATOR_ONLY_SETTINGS` (`settings/model.py`).
 
 ### Change settings
 
@@ -6702,7 +3476,7 @@ setting, the scoped name of a harness setting. A setting with the value
 `null` returns to its default. The response is the settings object.
 
 ```json
-{"code.daily_budget_usd": 3, "price_overrides": null}
+{"machine.daily_budget_usd": 3, "price_overrides": null}
 ```
 
 A plain name of a harness setting, or a scoped name that the descriptor
@@ -6714,8 +3488,6 @@ of `definition_invalid`; an unknown setting is an error too).
 
 `defaults` holds the default of each setting. A setting is **modified**
 when its stored value is not `null` and differs from its default.
-`summary_instructions` inherits the built-in text, so it is modified when
-its stored value is not `null`.
 
 To reset one setting or some settings, send `null` for each of them with
 `PATCH api/settings`, or use "Reset settings".
@@ -6727,7 +3499,7 @@ To reset one setting or some settings, send `null` for each of them with
 Body (each field is optional):
 
 ```json
-{"settings": ["code.daily_budget_usd"], "api_keys": false,
+{"settings": ["machine.daily_budget_usd"], "api_keys": false,
  "preview": false}
 ```
 
@@ -6761,22 +3533,20 @@ entries first. `limit` is 1 to 200. `before` returns older entries only.
 {"entries": [{
   "id": 7,
   "changed_at": "<time>",
-  "actor": {"kind": "person", "id": "<HA user ID or null>"},
+  "actor": {"kind": "person", "id": null},
   "action": "reset",
-  "names": ["code.daily_budget_usd"],
-  "before": {"code.daily_budget_usd": 3.0, "...": null},
-  "after": {"code.daily_budget_usd": null, "...": null},
+  "names": ["machine.daily_budget_usd"],
+  "before": {"machine.daily_budget_usd": 3.0, "...": null},
+  "after": {"machine.daily_budget_usd": null, "...": null},
   "keys_before": {"openai": true, "openrouter": false},
   "keys_after": {"openai": true, "openrouter": false},
   "restored_from": null
 }]}
 ```
 
-- `actor.kind` is `person` (a request through the management API),
-  `agent` (`manage.change_settings`, with the agent ID in `actor.id`) or
-  `app`. For a person, `actor.id` is the HA user ID from the
-  Ingress header, only when the Supervisor sent the request. Otherwise it
-  is `null`.
+- `actor.kind` is `person` (a request through the management API) or `app`.
+  An old entry can have `agent`. `actor.id` is `null` for a person: the app
+  knows no user. An old entry can hold an HA user ID.
 - `action` is `change`, `reset`, `restore`, `key_set` or `key_delete`.
 - `names` lists the changed settings. A key change names
   `api_key.<provider>`.
@@ -6795,7 +3565,7 @@ Errors: 400 `invalid_body`, 404 `history_not_found`.
 {"users": ["<HA user ID>"], "services": ["notify.mobile_app_<device>"]}
 ```
 
-The app sends one HA notification for each new pin of a code agent (see
+The app sends one HA notification for each new pin of an agent (see
 "Pins"). `users` holds HA user IDs (32 hexadecimal characters), each at
 most once. The app sends to the mobile app phones of the person of each
 user (see "Phones of a user"). `services` holds
@@ -6843,8 +3613,9 @@ Errors: 400 `invalid_body` (the body is not `{"key": ...}`), 404
 
 ## GitHub connection
 
-TASK-66.11.1, design-code-first section 21. The app pushes the repository
-of each code agent with a remote (definition field `remote`) to GitHub. It
+TASK-66.11.1, design-code-first section 21. The app pushes each repository
+of a machine agent with a remote (definition field `machine.repos`) to
+GitHub. It
 uses a private **GitHub App**: an integration that GitHub owns, not a user
 account. The operator makes the App with the **manifest flow**: the browser
 posts a description of the App (the manifest) to GitHub, the operator
@@ -6887,10 +3658,8 @@ Routes:
   false` and a name `hagent-<6 hex>`.
   - `return_url` is the address that GitHub sends the browser back to. It
     must be an `http` or `https` address with no query, no fragment and no
-    user, on the origin of the request (the `Origin` header). On a
-    standalone install, it is the UI origin and its base path. On an HA app
-    install, the UI runs in the Ingress frame of the HA page, so it sends
-    the address of the HA page (the Ingress panel).
+    user, on the origin of the request (the `Origin` header). It
+    is the UI origin and its base path.
   - Errors: 403 `origin_required` (no `Origin` header), 403
     `foreign_return_url`, 400 `invalid_return_url`, 400
     `invalid_organization`, 409 `already_connected`.
@@ -6947,20 +3716,21 @@ Each change of the connection sends the change event `github` `updated`.
 - A path with a file extension and no file: 404 `not_found`.
 - Any other path: `index.html`, so that a deep link opens its screen.
 
-The app adds `<base href="<X-Ingress-Path>/">` to `index.html`. The UI
-router reads its base path from this element, and the UI resolves its
-relative API URLs against it. The app accepts only a plain path of letters,
-digits and `._~-` in `X-Ingress-Path`. It uses `/` for any other value.
+The app adds `<base href="/">` to `index.html`. The UI router reads its
+base path from this element, and the UI resolves its relative API URLs
+against it.
 
 ### Ingress options
 
-The `ingress` section of the app options has these keys:
+The `ingress` section of the app options (`options.json`) sets who can open
+the UI. The name is from the removed HA app install; the keys did not
+change.
 
 | Key | Default | Content |
 |---|---|---|
-| `allowed_addresses` | `["172.30.32.2"]` | The addresses and CIDR networks that can connect. Change it only for local development, for example to `["127.0.0.1"]`. |
+| `allowed_addresses` | `[]` | The addresses and CIDR networks that can connect. With an empty list, the app refuses every request and logs a warning at start. For local development, use `["127.0.0.1", "::1"]`. |
 | `ui_dir` | `""` | The directory of the UI build. An empty value selects `frontend/dist` in the source checkout. |
-| `ui_origins` | `[]` | The origins (`scheme://host[:port]`) at which the operator opens the UI of a standalone install, for the Origin check. `link.host` with the app port and with no port, and loopback names, are always allowed. Add an origin when you open the UI by another name or port, for example `["http://hagent.lan"]`. |
+| `ui_origins` | `[]` | The origins (`scheme://host[:port]`) at which the operator opens the UI, for the Origin check. `link.host` with the app port and with no port, and loopback names, are always allowed. Add an origin when you open the UI by another name or port, for example `["http://hagent.lan"]`. |
 
 ### Provider timeout options
 
@@ -6998,55 +3768,26 @@ The other keys are in `ProvidersConfig` (`app/src/hagent_app/providers/config.py
 
 ## Pins
 
-A code agent **pins** a chat message when it needs a response from the
+An agent **pins** a chat message when it needs a response from the
 operator (TASK-158): a fact or a decision that only the operator has.
 Nothing waits. The agent goes on with its work. The operator replies to
 the pinned message in the chat, replies and unpins it, or unpins it.
 
 Terms:
 
-- **Chat message of the agent**: a message of a code agent in its chat.
-  A **post** is a message that the agent posted with `self.pin`. A **turn
-  reply** is the final text of a conversation turn that ended ok.
-- **Message ID**: `post-<32 hex>` for a post, `turn-<turn ID>` for a turn
-  reply.
+- **Chat message of the agent**: a message that the agent posted. Its
+  **message ID** is `post-<32 hex>`. An old message can have the ID
+  `turn-<turn ID>`.
 - **Pin**: a mark on one chat message of the agent, with a short title.
   The pin is **open** until the operator or the agent unpins it. A
   message has at most one open pin.
 - **Reply**: a chat message of the operator that answers a pin.
 
-### Pin tools
-
-Only code agents have these tools, in a turn (`self__pin`,
-`self__unpin`, `self__list_pins`) and in code (`hagent.self.pin`,
-`hagent.self.unpin`, `hagent.self.list_pins`, and `hagent self pin`).
-
-| Tool | Arguments | Result |
-|---|---|---|
-| `self.pin` | `title` (1 to 120 characters), and either `text` (a new post, at most 8000 characters) or `message_id` | `pin_id`, `message_id`, `new`. An open pin of the same message stays: `new` is false, and the title does not change. |
-| `self.unpin` | `pin_id` | `pin_id`, `changed` (false when the pin was not open). |
-| `self.list_pins` | none | `pins`: the open pins of the agent, each as a pin object. |
-
-- Scope: each tool acts only on the chat messages and the pins of the
-  invocation agent. A message ID or a pin ID of another agent fails with
-  `not_found`, as a missing ID does.
-- An agent has at most 20 open pins. A pin past the limit fails with
-  `pin_limit` and posts nothing.
-- The stall pin of a goal (title "Goal paused: the agent needs the
-  operator") belongs to the app. The app pins it also past the limit.
-  `self.unpin` of the stall pin fails with `stall_pin`. `self.pin` with
-  its title fails with `invalid_arguments`.
-- A dry run (a test invocation) pins nothing. A shadow agent pins for
-  real: a pin reaches the operator, not HA.
-- Each new pin sends one notice (see "Pin notice settings") and a `pins`
-  change event. A runaway guard limits the notices: at most 10 for each
-  agent in one hour. Above the limit, the app logs the pin and sends no
-  notice. The pin itself works.
-- The turn prompt lists the open pins of the agent. The goal verifier
-  accepts the final text of a turn with an open pin (see
-  `turns.goal_stall_turns`).
-- `operator.ask` is removed. A call fails with `tool_removed`, and the
-  message names `self.pin`.
+A machine agent pins a message through its channel ("Chat of a machine
+agent"). An agent has at most 20 open pins. Each new pin sends one notice
+(see "Pin notice settings") and a `pins` change event. A runaway guard
+limits the notices: at most 10 for each agent in one hour. Above the limit,
+the app logs the pin and sends no notice. The pin itself works.
 
 ### Pin object
 
@@ -7058,7 +3799,7 @@ Only code agents have these tools, in a turn (`self__pin`,
  "unpinned_at": null, "unpinned_by": null,
  "message": {"text": "...", "at": "...", "turn_id": 13},
  "reply_count": 1,
- "replies": [{"invocation_id": "<32 hex>", "user_id": "<HA user ID>",
+ "replies": [{"invocation_id": "<32 hex>", "user_id": null,
               "text": "...", "at": "..."}]}
 ```
 
@@ -7070,8 +3811,9 @@ Only code agents have these tools, in a turn (`self__pin`,
   harness request) for a machine agent, else `notice`. `state` is the state of
   the question or the request, and null for a notice. `question` is null for the
   other kinds.
-- `unpinned_by` is `agent`, `operator`, or the HA user ID of the
-  operator.
+- `unpinned_by` is `agent` or `operator`. An old pin can hold an HA user ID.
+- `user_id` of a reply is `null`: the app knows no user. An old reply can
+  hold an HA user ID.
 - `replies` holds the newest 20 replies in a list, and each reply in a
   reply or unpin result.
 
@@ -7081,20 +3823,18 @@ Only code agents have these tools, in a turn (`self__pin`,
 that exist, newest first. Each pin also has `agent_name`.
 
 `GET api/agents/{id}/pins` returns `{"agent_id", "pins"}`: the pins of
-one code agent, newest first. The query `state` is `open` (the default)
-or `all`. `limit` is 1 to 200 (default 50). A pipeline agent gets 404.
+one agent, newest first. The query `state` is `open` (the default)
+or `all`. `limit` is 1 to 200 (default 50).
 
 ### Reply to a pin
 
 `POST api/agents/{id}/pins/{pin_id}/reply` with
 `{"text": "...", "unpin": false}`. `text` is 1 to 8000 characters.
-`unpin` is optional. `model` and `reasoning_effort` are optional, as in
-"Model and effort of one message" (TASK-161).
+`unpin` is optional.
 
 The app sends the text as a chat message of the operator (see "Chat"),
-with `reply_to`: the pin ID, the message ID, the title and the quote. The
-turn prompt shows the pin and the quote in a data frame, apart from the
-text of the operator. Then the app stores the reply, and with
+with `reply_to`: the pin ID, the message ID, the title and the quote. Then
+the app stores the reply, and with
 `unpin: true` it unpins the pin. The answer is 202 with
 `{"invocation_id", "pin"}`.
 
@@ -7109,23 +3849,13 @@ text of the operator. Then the app stores the reply, and with
 pin object. An unpin of a pin that is not open changes nothing and
 returns 200.
 
-### User of a reply
-
-The app records the HA user of the Ingress request (`X-Remote-User-Id`)
-as `user_id` of the reply and as `unpinned_by`. The app trusts this
-header only when the TCP peer is the Supervisor address, `172.30.32.2`.
-From any other peer, the app ignores the header. This applies also when
-`ingress.allowed_addresses` admits more addresses. Without a trusted
-header, `user_id` is `null` and `unpinned_by` is `operator`. Each user of
-the UI can reply and unpin: a pin has no list of users.
-
 ## Integration link
 
 The HA integration connects to the app over a WebSocket, the **integration
 link**. `docs/link.md` describes the link protocol. The management UI does
 not use the link.
 
-`GET api/link/ws` opens the link. It is the only path that the Ingress
+`GET api/link/ws` opens the link. It is the only path that the address
 guard does not check (the exact path, not its subpaths), because HA Core connects from its own address. The
 request must carry `Authorization: Bearer <secret>`. Without the right
 secret, the app answers 401 `unauthorized` and does not open the WebSocket.
@@ -7133,8 +3863,9 @@ secret, the app answers 401 `unauthorized` and does not open the WebSocket.
 ### Set-up information
 
 `GET api/integration` returns what the integration set-up needs. The
-Ingress guard checks this route like every other route, so only HA
-administrators can read the secret.
+address guard checks this route like every other route, so only an allowed
+address can read the secret. The operator enters the values in the set-up of
+the integration in HA.
 
 ```json
 {"host": "<app host name>", "port": 8099, "path": "/api/link/ws",
@@ -7142,7 +3873,7 @@ administrators can read the secret.
  "connections": 1}
 ```
 
-- `host`: the host name of the app on the internal network.
+- `host`: the option `link.host`, else the host name of the container.
 - `secret`: the shared secret. The app creates it on the first start and
   keeps it in the file `link_secret` in the data directory (mode 0600).
 - `protocol` and `revision`: the link protocol version and its revision
@@ -7155,26 +3886,26 @@ The `link` section of the app options has these keys:
 
 | Key | Default | Content |
 |---|---|---|
-| `discovery` | `true` | Send the host, the port and the secret to the Supervisor. HA then offers to set up the integration. It applies only inside an app container. |
-| `supervisor_url` | `"http://supervisor"` | The Supervisor API. |
-| `host` | `""` | The host name for the integration. An empty value selects the host name of the container. |
+| `host` | `""` | The host name or address at which HA reaches the app. An empty value selects the host name of the container. |
 | `refresh_seconds` | `300` | The interval of the full agent refresh on the link (cost today and budget state). |
 | `agent_update_seconds` | `10` | The shortest interval between two reads of the run durations of one agent for the agent snapshot (`docs/link.md`, revision 10). Status changes still send the snapshot at once. 0 reads the durations for each snapshot. |
+
+The keys `discovery` and `supervisor_url` of the removed HA app install have
+no effect. An `options.json` with them still loads.
 
 ## Inspect
 
 The inspect routes are read-only (design section 7.2, "Inspect"). They
-read the records that the runtime writes: invocations, agent turns, the
-tool audit log, provider calls and triggers. The UI reads
-rules, backtests and trials through the rule routes.
+read the records that the runtime writes: invocations, the tool audit log,
+provider calls and triggers. "Turns and traces" gives the turns of a
+machine agent.
 
 Terms:
 
 - **Invocation**: one request to an agent, from any source (design section
   9). The router writes one record for each invocation.
-- **Trace**: the full record of one invocation: the request, the agent
-  turns with their messages, each tool call with its scope decision, each
-  compaction, the result and the cost.
+- **Trace**: the full record of one invocation: the request, each audited
+  tool call, each provider call, the result and the cost.
 - **Scope decision**: `allowed` or `denied`. The executor writes an audit
   row for each denied call and each change to HA. A tool call without an
   audit row passed the scope check, so its decision is `allowed`.
@@ -7209,11 +3940,11 @@ uses `now` as `since`, so that the client clock never counts:
  "invocations": [{"id": "<32 hex>", "agent_id": "<32 hex>",
   "source": "invoke", "source_key": "invoke", "conversation_id": null,
   "dry_run": false, "created_at": "...", "started_at": "...",
-  "finished_at": "...", "status": "ok", "path": "agent_turn",
+  "finished_at": "...", "status": "ok", "path": "machine",
   "fallback_reason": null, "error_code": null, "request_id": null,
   "agent_version": 3, "rule_id": null, "rule_version": null, "rule_detail": null,
-  "pipeline_version": 4, "coalesced_into": null,
-  "turn_id": "<turn ID>", "result_preview": "21.5",
+  "pipeline_version": null, "coalesced_into": null,
+  "turn_id": null, "result_preview": "21.5",
   "cost_usd": 0.0021, "input_tokens": 900, "uncached_input_tokens": 300,
   "cache_read_tokens": 600, "cache_write_tokens": 0, "output_tokens": 40,
   "reasoning_tokens": 12}]}
@@ -7222,9 +3953,9 @@ uses `now` as `since`, so that the client clock never counts:
 | Parameter | Content |
 |---|---|
 | `source` | The source of the invocation, for example `invoke`, `schedule` or `assist`. |
-| `path` | `rule`, `agent_turn`, `fallback`, `code`, `conversation` or `machine`. |
+| `path` | `machine` or `fallback`. Old invocations of the removed harnesses have `rule`, `agent_turn`, `code` or `conversation`. |
 | `status` | `queued`, `running`, `ok`, `fallback`, `error`, `cancelled` or `coalesced`. |
-| `q` | The history search. A text match that ignores case, on the request, the result and the error of the invocation, and on the input and the result of its agent turns. At most 200 characters. |
+| `q` | The history search. A text match that ignores case, on the request, the result and the error of the invocation. At most 200 characters. |
 | `since` | An ISO time with a time zone, in the years 1970 to 9000. Only invocations created at or after it. With `before`, it gives a date range. |
 | `before` | An ISO time. Only invocations created before it. Use the `created_at` of the last item to load the next page. The app converts a time with another offset to UTC first. |
 | `dry_run` | `true` adds test invocations. The default is `false`. |
@@ -7242,8 +3973,7 @@ the invocation (TASK-91). A **provider request ID** is the value of the
 response header `x-request-id` that OpenAI and OpenRouter send. The
 support of the provider finds a request by it. It is `null` when the
 invocation did not end with a provider error, or when the response had no
-such header. Only the conversation turns of code agents set it. The
-provider calls of every invocation have their own `request_id` (see
+such header. The provider calls of every invocation have their own `request_id` (see
 "Read an invocation trace").
 
 `coalesced_into` is the ID of the head of a part (see "Event and schedule
@@ -7264,65 +3994,13 @@ The token fields are the sums of the provider calls of the invocation:
   as output.
 - An invocation without provider calls has 0 in each token field.
 
-#### Conversation turns in the inspect routes
-
-A **conversation turn** is one model run of a code agent (see "Wake
-reasons of a code agent"). Since TASK-71, each conversation turn has an
-invocation row, so that the list, the trace, the summary and the Cost
-view show it:
-
-- `id` is `code-<agent ID>-<turn ID>`. The provider calls and the audit
-  rows of the turn have this invocation ID.
-- `source` is `wake:` and the wake reasons of the turn, joined with `+`,
-  for example `wake:chat+schedule`. No caller can send this source.
-- `path` is `conversation`. `source_key` is `wake`.
-- `status` is `running`, `ok`, `error` (the turn failed: `error_code`
-  `turn_failed`, or `budget` when the daily budget stopped it) or
-  `cancelled` (the app stopped during the turn: `error_code`
-  `interrupted`).
-- `cost_usd` is the sum of the provider calls of the turn when it ended.
-- The list item and the trace have `turn`: `{"turn_id", "reasons",
-  "status", "reloaded", "chat_invocation_ids"}`. `status` is the status of
-  the turn (`running`, `ok`, `failed` or `interrupted`).
-  `chat_invocation_ids` names the chat invocations whose message the turn
-  held.
-
-A chat invocation of a code agent has the path `conversation` too, and
-the list item and the trace have `answered_by`:
-
-```json
-{"turns": [{"invocation_id": "code-<agent ID>-6", "turn_id": 6,
-            "status": "failed"},
-           {"invocation_id": "code-<agent ID>-7", "turn_id": 7,
-            "status": "ok"}],
- "cost_usd": 0.0042, "model_calls": 3, "input_tokens": 900,
- "uncached_input_tokens": 600, "cache_read_tokens": 300,
- "cache_write_tokens": 0, "output_tokens": 80, "reasoning_tokens": 0}
-```
-
-- `turns` lists each turn that held the message, oldest first. A failed
-  turn counts, because its provider calls cost money too.
-- `cost_usd`, `model_calls` and the token fields are the sums of the
-  provider calls of these turns. A turn that held two messages counts in
-  full for each of them.
-- The `cost_usd` and the token fields of the chat invocation itself stay
-  0: the turn rows hold the cost, so that the summary counts each provider
-  call once.
-
-The turn rows of earlier turns come from migration 1480: it writes a row
-for each turn in `code_turns` of an agent that the database holds, with
-the cost from the provider calls. Earlier turns have no tool calls in the
-trace.
-
 #### Run durations in HA
 
-The integration link sends the duration of the last run and of the last
-conversation turn of each agent, with the mean and the 95th percentile
-of the last 100 (TASK-153, `docs/link.md`, "Run durations"). It reads the
-same rows as this route: the duration is `finished_at` minus
-`started_at`. HA shows them as the sensors "Last run duration" and "Last
-turn duration" of the agent device. The turn rows feed only the turn
-sensor.
+The integration link sends the duration of the last run of each agent, with
+the mean and the 95th percentile of the last 100 (TASK-153, `docs/link.md`,
+"Run durations"). It reads the same rows as this route: the duration is
+`finished_at` minus `started_at`. HA shows it as the sensor "Last run
+duration" of the agent device.
 
 ### Invocation summary
 
@@ -7335,8 +4013,8 @@ bucket. A **bucket** is one hour or one local day of the range.
 {"since": "2026-11-20T10:00:00+00:00", "until": "2026-11-21T10:00:00+00:00",
  "bucket": "hour",
  "total": {"count": 40, "cost_usd": 0.42,
-           "by_path": {"rule": 30, "agent_turn": 8, "fallback": 1,
-                       "code": 0, "conversation": 0, "machine": 0,
+           "by_path": {"rule": 0, "agent_turn": 0, "fallback": 1,
+                       "code": 0, "conversation": 0, "machine": 38,
                        "none": 1},
            "by_source": {"invoke": 12, "schedule": 28},
            "by_status": {"ok": 38, "fallback": 1, "running": 1},
@@ -7372,8 +4050,8 @@ bucket. A **bucket** is one hour or one local day of the range.
   invocations".
 - The range is at most 31 days for `hour` and at most 366 days for `day`.
 - `since` and `until` are in the years 1970 to 9000.
-- The retention of code agents (setting `code.code_retention`, TASK-214)
-  deletes old invocation rows. The cap (`turns_per_agent`) can delete rows
+- The retention (setting `machine.record_retention`, TASK-214) deletes old
+  invocation rows. The cap (`chats_per_agent`) can delete rows
   that are older than 8 days. So the counts of a range older than 8 days
   can become smaller. The cap keeps each invocation that a provider call
   names, so `cost_usd` and the token fields do not change.
@@ -7386,38 +4064,17 @@ that is too long.
 
 `GET api/inspect/invocations/{invocation_id}`
 
-The route takes three forms of `invocation_id` (TASK-101):
-
-- 32 hex characters: an invocation of the router.
-- `code-<agent ID>-<turn ID>`: a conversation turn of a code agent (see
-  "Conversation turns in the inspect routes"). The turn ID has 1 to 18
-  digits.
-- `code-<agent ID>-<turn ID>-cache`: the run of a compaction before the
-  prompt cache expired (see "Compaction before the cache expires").
-
-An ID of another form, or an ID with no data, gives 404
-`invocation_not_found`.
-
-The example shows the trace of a pipeline agent. The trace of a
-conversation turn of a code agent has the differences in the list below.
+`invocation_id` is 32 hex characters. Another form, or an ID with no data,
+gives 404 `invocation_not_found`.
 
 ```json
 {"invocation": {"...": "the list fields", "request": {}, "result": 21.5,
                 "error": null},
  "coalesced": {"count": 0, "invocation_ids": []},
- "turns": [{"id": "<turn ID>", "status": "ok", "stop_reason": null,
-   "input": {}, "prompt": "...", "result": 21.5, "messages": [],
-   "usage": {"requests": 2, "tool_calls": 1, "input_tokens": 900,
-             "cache_read_tokens": 600, "cache_write_tokens": 0,
-             "output_tokens": 40},
-   "tool_calls": [{"seq": 1, "tool": "ha.call_service", "arguments": {},
-     "ok": true, "error_code": null, "result": {}, "result_chars": 2,
-     "cut": false, "scope_decision": "allowed", "audit": <audit entry>}],
-   "compactions": [{"id": 1, "kind": "tool_result_cut", "detail": {},
-                    "summary": null}]}],
+ "inbox_items": [{"...": "the inbox items of the invocation"}],
  "audit": [<audit entry>],
  "provider_calls": [{"id": 1, "started_at": "...", "finished_at": "...",
-   "call_type": "chat", "purpose": "turn", "provider": "openai",
+   "call_type": "chat", "purpose": "machine", "provider": "openai",
    "model": "...", "status": "ok", "error": null, "request_id": null,
    "upstream": null,
    "stream": {"streamed": true, "events": 52, "first_event_s": 1.2,
@@ -7438,9 +4095,6 @@ conversation turn of a code agent has the differences in the list below.
    "computed_cost_usd": 0.00122, "provider_cost_usd": null, "drift": null,
    "price_source": "override", "price_version": null,
    "reserved_usd": 0.01}],
- "trials": [{"id": "<32 hex>", "rule_id": "<32 hex>", "version": 2,
-   "status": "agreed", "rule_result": 21.5, "agent_result": 21.5,
-   "cost_usd": 0.0012}],
  "cost": {"total_usd": 0.00122, "input_tokens": 900,
           "uncached_input_tokens": 300, "cache_read_tokens": 600,
           "cache_write_tokens": 0, "output_tokens": 40,
@@ -7453,124 +4107,21 @@ conversation turn of a code agent has the differences in the list below.
 - `coalesced` gives the parts that merged into this invocation (task-57):
   `{"count": <all parts>, "invocation_ids": [...]}`. `invocation_ids` holds
   the first 50, in order. `count` is 0 for most invocations.
-- `turns` lists every agent turn of the invocation, also trial turns, and
-  the model run of each model-call handler (task-51.3). A handler run has
-  `input.handler` (`id`, `version`, `type` `model` and `model`), and
-  `stop_reason` `answered`, `declined` or the error code. A rule answer
-  with a template, decision or python action has no turn.
-- `audit` lists every audit row of the invocation, also the writes of a
-  rule action.
-- `invocation.rule_id` and `invocation.rule_version` name the rule
-  version that answered, or that declined or failed before the agent turn.
-  Only an old invocation of a pipeline agent has them: TASK-255.3 removed
-  the pipeline harness and its rule routes.
-- `invocation.handler_chain` lists each handler that the invocation passed,
-  in order: `{"handler_id", "type", "version", "outcome", "reason",
-  "turn_id", "invocation_id"}`. `type` is the handler type (`rule`,
-  `decision`, `model` or `sub_agent`). `invocation_id` names the sub-agent
-  invocation of a sub-agent handler (task-51.5).
-  `outcome` is `answered`, `declined`, `failed`, `no_match` or `skipped`
-  (the chain reached `guardrails.max_chain_depth`). `reason` is the decline
-  reason or the error, if any (task-51.1). A handler model call that a
-  guardrail refuses fails the handler with the reason `guardrail <code>:
-  ...` (task-51.4). `turn_id` names the turn of a model-call handler run,
-  if it ran (task-51.3). `invocation.pipeline_version` is the pipeline
-  version that the invocation used. Only an old invocation of a pipeline
-  agent has a chain and a pipeline version (TASK-255.3).
-- `invocation.rule_detail` is the decline reason or the error of that rule,
-  or `null` when the rule answered or no rule matched. The app replaces
-  approval action IDs and tags in it with `[redacted]`. An unexpected
-  error has a generic text; the app log has the detail. For example:
-  `python: the script exited with code 1: ...`.
-- `tool_calls[].audit` is the audit row of the call, or `null`.
-- The trace of a conversation turn (TASK-71) has one entry in `turns`. Its
-  `request_id` is the `request_id` of the invocation. Its `id` is the
-  invocation ID, `input` is the wake of the turn, `result` is
-  its final text, `prompt` is empty and `messages` is `null`: the tree of
-  the agent holds the messages (`.hagent/history/`). `usage.requests` is
-  the count of provider calls. `tool_calls` lists each tool call of the
-  run, from the Pydantic AI messages, also the calls of the harness tools
-  that do not go through the tool executor. Each entry is a preview:
-  `arguments` and `result` hold at most 2,000 characters each (`cut` is
-  then `true`; `result_chars` is the full length of the result).
-  `tool_call_id` is the ID of the call in the run. `history` locates the
-  full calls in the tree of the agent: `run_id` (the run in the step
-  store, equal to the invocation ID), `path` (the folder of the run,
-  `.hagent/history/<run ID>`) and `commit` (the brain commit of the turn
-  that holds the run, or `null` when the commit failed or the turn is
-  older than TASK-71). Since TASK-200 the commit is on the branch `brain`
-  of the brain repository. An older turn names a commit of `main`. A
-  squash of the brain repository removes the old commits. For example: `"history": {"run_id":
-  "code-<agent ID>-7", "path": ".hagent/history/code-<agent ID>-7",
-  "commit": "<commit SHA>"}`. The trace of an invocation that is not a
-  conversation turn has no `history`. `calls_pruned` is `true` when the
-  retention rule deleted the tool call index of the turn (TASK-66.16):
-  `tool_calls` is then empty, and `history` still locates the calls.
-  `error_code` is the error code of an executor tool, `retried` for a
-  call that the model must send again, `no_result` for a call that got no
-  result before the run stopped, or `null`. A failed call takes the first
-  unused denied audit row of the same tool and error code: its
-  `scope_decision` is then `denied`.
-- A cache compaction run has no invocation row. The meter records its
-  provider calls under its ID. Its trace comes from these calls and has
-  no `turns`, `audit` or `trials`. `invocation.source` is
-  `cache_compaction` and `invocation.path` is `conversation`.
-  `invocation.created_at` and `invocation.started_at` are the start of
-  the first call. `invocation.finished_at` is the end of the last call.
-  `invocation.status` is `error` when a call failed or the event has the
-  action `failed`, else `ok`.
-  `invocation.cost_usd` is the sum of the calls. `invocation.result` is
-  the detail of the `cache_compaction` event of the run (see "Compaction
-  before the cache expires"), or `null`. `invocation.error` is the
-  `error` of that detail, or `null`. `invocation.compacted_turn` is
-  `{"invocation_id": "code-<agent ID>-<turn ID>", "turn_id": <turn ID>}`:
-  the turn whose conversation the run compacted. A run with no provider
-  call of its agent gives 404.
-- In the trace of a pipeline agent, `tool_calls[].result` is the full
-  result. `cut` is `true` when the model
-  received less: a summary, a result file or a cut result.
-- A compaction of kind `in_turn` records a compaction inside the turn.
-  `detail.strategy` is `clear` or `collapse`. `clear`: the compaction
-  strategy replaced old tool results with a placeholder;
-  `cleared_tool_results` and `tools` name them. `collapse`: the early
-  collapse replaced earlier tool results with their compact form;
-  `collapsed_tool_results`, `tools`, `chars` (the full results) and
-  `kept_chars` (the compact forms) describe it. `tool_calls[].result` and
-  the recorded messages keep the full results in both cases. Two more
-  strategies describe the carried reasoning (design section 13.1).
-  `replay`: the request had replays of earlier turns. `replays`,
-  `replay_chars` (their stored characters), `history_entries` (the
-  entries in the message history, which the recorded messages leave out)
-  and `tail_entries` (the entries in the first user message of the turn)
-  describe it. `replay_off`: the provider refused the request with
-  replays, and the turn ran again without them. `replays`, `replay_chars`,
-  `epoch`, `epoch_marked` (true when later turns of the epoch send no
-  replay) and `error` describe it.
-- The response messages of an OpenAI chat model have
-  `provider_details.input_transformations`: the reasoning items of the
-  input that the model did not see, each with `id`, `action` (`removed`),
-  `reason` and `type`. An empty list means that the model saw each item.
-- A compaction of kind `tool_result_cut` records one large tool result.
-  `detail` holds `tool`, `tool_call_id`, `mode` (the result mode),
-  `action` (`summary`, `preview`, `file` or `cut`), `chars`, `kept_chars`,
-  `file` and `file_bytes` (or `null`), `error` (why no file was kept, or
-  `null`) and `pruned_folders` (result folders that the retention rule
-  deleted). For `summary`, it also holds `summary_source` (`model` or
-  `structural`), `model`, `usage` (`requests`, `input_tokens`,
-  `output_tokens`) and `summary_error`. `summary` holds the summary text.
-- `provider_calls` lists every provider call of the invocation: chat,
-  decision and embedding calls. Each call has the same fields.
-- `purpose` says why the app made the call: `turn`, `review` (a wake-up
-  or a review turn of the fallback; a fork that a review turn starts has
-  `turn`), `summary` (an epoch summary), `tool_summary` (the summary of a
-  large tool result), `decision`, `embedding` (a document passage),
-  `recall` (a search query) or `code_turn` (a conversation turn of a code
-  agent, also its compaction summaries). It is `null` for calls from
+- `inbox_items` lists the inbox items of an invocation of a machine agent
+  (see "Inbox items"). `audit` lists every audit row of the invocation.
+- `invocation` also has the columns of the removed harnesses, for example
+  `rule_id`, `rule_detail`, `handler_chain`, `pipeline_version` and
+  `turn_id`. Only an old invocation has values in them.
+- `provider_calls` lists every provider call of the invocation. Each call
+  has the same fields.
+- `purpose` says why the app made the call: `machine` for a call of a
+  machine agent. Old calls have the purposes of the removed harnesses, for
+  example `turn`, `code_turn` or `embedding`. It is `null` for calls from
   before this field.
 - `cache_hit_ratio` is the cache-read tokens as a share of the input
   tokens. It is `null` when the call has no input tokens.
-- `cache_lifetime` is the prompt cache lifetime of the call (see "Cache
-  lifetimes"). `cache_lifetime_sent` is `true` when the request named it,
+- `cache_lifetime` is the prompt cache lifetime of the call (see the
+  setting `cache_lifetime_overrides`). `cache_lifetime_sent` is `true` when the request named it,
   and `false` when the call used the provider default of the lifetime
   table. A default with `default_needs_markers` counts only for a request
   with cache markers. `cache_lifetime` is `null` when the lifetime is not
@@ -7611,10 +4162,7 @@ conversation turn of a code agent has the differences in the list below.
   level that went out: Pydantic AI can send the nearest level that the
   model accepts (for example `minimal` as `low`). The UI labels it
   "Requested effort". It is `null` when the definition set
-  none, for decision and embedding calls, and for calls from before this
-  field. For a conversation turn of a code agent with
-  `capabilities.thinking` on, it is the effort that the capability sent:
-  `medium` when the definition set none. `reasoning_effort_sent` is `true` when the request carried the
+  none, and for calls from before this field. `reasoning_effort_sent` is `true` when the request carried the
   effort. It is `false` when the model has no reasoning, so the request
   left the effort out.
 - The `cache_write` rate is the rate for the cache lifetime of the call:
@@ -7669,72 +4217,47 @@ conversation turn of a code agent has the differences in the list below.
 
 Errors:
 
-- 410 `invocation_pruned`: the retention rule deleted this conversation
-  turn (TASK-66.16, see "Retention of code agent rows"). `details` holds
-  `id`, `agent_id` and `turn_id`. The UI shows it as a state, not as an
-  error. The provider calls of the turn stay in the cost routes.
 - 404 `invocation_not_found`.
 
-### Retention of code agent rows
+### Retention of agent rows
 
-TASK-66.16. A background task of the app deletes old rows of code agents
-one time each hour, and 5 minutes after the start. Each batch deletes at
-most 1,000 rows in one short transaction. The task waits 50 ms between
-two batches, so a tool call or an audit write waits for at most one
-batch. The setting `code_retention` gives the limits:
+TASK-66.16. A background task of the app deletes old rows one time each
+hour, and 5 minutes after the start. Each batch deletes at most 1,000 rows
+in one short transaction. The task waits 50 ms between two batches, so a
+tool call or an audit write waits for at most one batch. The setting
+`record_retention` gives the limits:
 
 | Rows | The rows go when |
 |---|---|
-| Permitted reads from code in the audit log | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows of the agent |
-| Tool call index of a turn (`tool_calls` of the trace) | the turn started more than `trace_days` ago, or the turn goes |
-| Conversation turns, with their invocation row and their chat links | older than `turn_days`, or past the newest `turns_per_agent` turns of the agent |
-| Would-be writes of shadow mode | older than `shadow_write_days` |
-| Decided harness requests of a machine agent | the chat post of the card is deleted |
-| Chat messages of a machine agent: its posts, and the ended operator messages and answers of its inbox | older than `turn_days`, or past the newest `turns_per_agent` rows of each of the two kinds |
-| Blocked fix attempts (repair issues) | past the newest 200 of the agent |
-| Each row above, the pending wake and the fix attempts | the agent is deleted |
+| Permitted reads in the audit log | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows of the agent |
+| Invocations that ended | older than `chat_days`, or past the newest `chats_per_agent` rows of the agent |
+| Messages of the agent, and the ended operator messages and answers of its inbox | older than `chat_days`, or past the newest `chats_per_agent` rows of each of the two kinds |
+| Decided harness requests | the message of the card is deleted |
+| Each row above | the agent is deleted. An invocation that a provider call names stays until `chat_days` |
 
-A **permitted read** is an audit row of a call from code that the scope
-check allowed, that changes no HA state, writes nothing and is not of an
-audited (`manage`) tool. A service call on the read path of
-`ha.call_service`, for example a forecast with a response, is a permitted
-read. In shadow mode, the audit row of a recorded would-be write is not a
-permitted read. The rule never deletes an audit row of an HA
-change, of an audited tool or of a denied call. The rule keeps a running
-turn, the newest turn of each agent that is not deleted, and each turn
-that a pin names. A deleted turn takes its row in "Invocations" with it.
-The provider calls stay, so the cost totals stay. The cost report then
-shows the cost of the turn under the path `none`.
-
-- The age rule: with the default `turn_days` (400), no turn in the window
-  of the report (366 days) goes by age.
-- The cap: `turns_per_agent` deletes turns by count, also inside that
-  window. An agent with 288 turns each day reaches the default cap
-  (20,000) in about 70 days.
-- The cap can also change the pacing of turns. The wake service reads the
-  turns of the last day. When an agent starts more turns in one day than
-  `turns_per_agent`, a warning can start a turn of its own before 1 day.
-
-The trace of the cache run of a deleted turn (`code-<agent>-<turn>-cache`)
-still answers 200. The app builds it from the provider calls, which stay.
+A **permitted read** is an audit row of a call that the scope check
+allowed, that changes no HA state and writes nothing. The rule never deletes
+an audit row of an HA change or of a denied call, a running invocation, or a
+pinned message. The provider calls stay, so the cost totals stay. The cap
+never deletes an invocation that a provider call names, and no row that is
+newer than 8 days.
 
 ### Audit log
 
 `GET api/inspect/audit?agent_id=&decision=&tool=&before=&limit=&view=`
 
 Returns `{"entries": [<audit entry>]}`, newest first. The full audit log
-holds each change to HA, each denied call, each `manage` tool call
-(level `manage`) and each call from the code of a code agent (origin
-`code`, also a read). `decision=allowed` lists the permitted rows, and
+holds each change to HA, each denied call and each call of a machine through
+its channel (origin `machine`, also a read). Old rows can have the level
+`manage` or the origin `code`. `decision=allowed` lists the permitted rows, and
 `decision=denied` the denied calls only. `before` is an audit row ID: only
-older rows. The retention rule deletes the old permitted reads from code
-(TASK-66.16, see "Retention of code agent rows"). The other rows stay.
+older rows. The retention rule deletes the old permitted reads (see
+"Retention of agent rows"). The other rows stay.
 
 `view` is `all` (the default), `changes` or `actions`. `view=changes` is the "Changes
 to HA" view of the UI: it leaves out each permitted call of a tool that
-does not change HA, for example a `manage` read, and each permitted call
-with the level `read`, for example a call from code on the read path of
-`ha.call_service`. Denied calls stay in this view. The tools that change HA
+does not change HA, and each permitted call with the level `read`, for
+example a call on the read path of `ha.call_service`. Denied calls stay in this view. The tools that change HA
 are `ha.call_service`, `ha.admin_change` and `output.set`.
 
 `view=actions` is the "Other HA actions" list of the Outputs tab
@@ -7744,8 +4267,7 @@ are true:
 
 - Its tool writes to HA: `ha.call_service` or `ha.admin_change`. The
   Outputs tab shows the value writes of `output.set` for each output, so
-  this view leaves them out. A tool that does not reach HA, for example
-  `git.status`, is not an HA action.
+  this view leaves them out.
 - It is not a read. A read is a permitted call with the level `read`, or
   an `ha.call_service` call with `return_response` that is on the read
   path or names a data-only service (`weather.get_forecasts`,
@@ -7755,9 +4277,7 @@ are true:
 The view holds permitted rows (live, shadow and dry run) and denied rows.
 Use `decision=allowed` for the actions that ran or would run, and
 `decision=denied` for the refused attempts. Each entry of this view also
-has `shadow`: `true` for a would-be write of shadow mode (status
-`dry_run` and a row in the shadow log). A test invocation also gives
-`dry_run`, with `shadow` `false`.
+has `shadow`: `true` for an old would-be write of the removed code harness.
 
 ```json
 {"id": 12, "created_at": "...", "finished_at": "...",
@@ -7770,9 +4290,8 @@ has `shadow`: `true` for a would-be write of shadow mode (status
 ```
 
 - `status` is `pending`, `ok`, `error`, `denied` or `dry_run`.
-- `origin` is `code` for a call from the code of a code agent through the
-  client library, `machine` for an HA call from a machine through its
-  channel, else `null`.
+- `origin` is `machine` for an HA call from a machine through its channel.
+  An old row can have `code` or `null`.
 - `previous` is the previous version of the item of an `admin` change.
   `previous_note` says why `previous` is empty, if it is.
 
@@ -7791,7 +4310,6 @@ denied calls of the agent (`limit`, default 100):
         "control": {"all": false, "entities": ["light.<room>"],
                     "domains": []}},
  "tools": [{"name": "ha.call_service", "group": "ha"}],
- "knowledge": [{"store_id": "<32 hex>", "access": "read"}],
  "denied": [<audit entry>]}
 ```
 
@@ -7817,7 +4335,7 @@ TASK-160. The route `api/inspect/schedules` is gone (404).
 ```json
 {"items": [{"id": "<item ID>", "agent_id": "<32 hex>",
    "declared_id": null, "type": "time", "deliver": "conversation",
-   "instructions": "Check the rules of the hall.",
+   "instructions": "Check the hall.",
    "spec": {"type": "time", "cron": "0 4 * * *", "deliver": "conversation"},
    "enabled": true, "run_at": null, "next_due_at": "...",
    "created_at": "...", "updated_at": "...",
@@ -7831,14 +4349,12 @@ TASK-160. The route `api/inspect/schedules` is gone (404).
 - `type` is `time` or `event`. `deliver` is `code` or `conversation`.
   `spec.review` is `true` for a time trigger with the review mark.
   `instructions` is `null` when the trigger has none. `declared_id` is the
-  ID in `agent.toml` of a code agent, else `null`.
+  ID that the agent gave, else `null`.
 - `next_due_at` is the next run of an enabled time trigger, else `null`.
 - `last_run` is for a time trigger, `last_event` for an event trigger.
 - When HA refuses the event type of a trigger, `last_event` has the outcome
   `denied` and a `detail` that starts with `ha_refused:`. The trigger stays
-  enabled and gets no events. The app tries again at each connect to HA. The
-  answers of `self.create`, `self.update` and `self.list` then have `error`
-  with the reason in the trigger.
+  enabled and gets no events. The app tries again at each connect to HA.
 - When the scope of the agent does not permit an event, the outcome is
   `denied` too. The `detail` is then the code of the scope check, for example
   `out_of_scope`. `registry_unavailable` means that the app could not check
@@ -7892,7 +4408,6 @@ panel of a machine agent shows them.
    {"kind": "model", "name": "openai/gpt-5-mini", "calls": 6,
     "cost_usd": 0.0041},
    {"kind": "sub_agents", "name": null, "calls": 2, "cost_usd": 0.0007},
-   {"kind": "embeddings", "name": null, "calls": 3, "cost_usd": 0.0001},
    {"kind": "home_assistant", "name": null, "calls": 14, "cost_usd": 0.0}],
  "sub_agents": true}
 ```
@@ -7904,8 +4419,8 @@ panel of a machine agent shows them.
   is `agent.spent_usd` of "Use of an agent today". It has no reservations.
 - The sources add up to the cost of today. Each provider call is in one
   source: `model` (one entry for each model that the agent itself called),
-  `sub_agents` (each call of a sub-agent) or `embeddings` (the embeddings of
-  the agent itself).
+  `sub_agents` (each call of a sub-agent) or `embeddings` (old embedding
+  calls).
 - `home_assistant` counts the HA calls of the agent itself since the start of
   the budget day, also the refused calls. An HA call costs nothing.
 - A source with no call has no entry.
@@ -7924,11 +4439,9 @@ this one request.
 
 ```json
 {"day": "2026-12-05", "resets_at": "2026-12-06T00:00:00+00:00",
- "harnesses": {"code": {"spent_usd": 53.21, "reserved_usd": 0.12,
-                        "budget_usd": 120.0},
-               "pipeline": {"spent_usd": 0.0, "reserved_usd": 0.0,
-                            "budget_usd": 5.0}},
- "agents": [{"agent_id": "<32 hex>", "kind": "code", "spent_usd": 26.7,
+ "harnesses": {"machine": {"spent_usd": 53.21, "reserved_usd": 0.12,
+                           "budget_usd": 120.0}},
+ "agents": [{"agent_id": "<32 hex>", "kind": "machine", "spent_usd": 26.7,
              "reserved_usd": 0.0, "budget_usd": 50.0}],
  "credit": {"balance_usd": 42.5, "total_usd": 100.0, "used_usd": 57.5,
             "checked_at": "2026-12-05T11:45:00+00:00",
@@ -7941,8 +4454,7 @@ this one request.
   the spend of the agent and of each sub-agent below it, the reservations
   of the calls that run now, and the daily budget.
 - `harnesses` holds the budget of each harness, by kind. A
-  call of no agent, for example the embedding of a document, counts in the
-  harness that pays for it (TASK-231.6). Each agent entry has the `kind` of its
+  call of no agent counts in the harness that pays for it (TASK-231.6). Each agent entry has the `kind` of its
   harness.
 - `day` and `resets_at` are as in "Use of an agent today".
 - The route gives no calls and no tokens. Use the route of one agent for
@@ -7968,33 +4480,29 @@ by local day of HA, with today included:
 
 ```json
 {"since": "2026-10-17",
- "total": {"calls": 40, "cost_usd": 0.42, "embedding_cost_usd": 0.01,
+ "total": {"calls": 40, "cost_usd": 0.42, "embedding_cost_usd": 0.0,
            "input_tokens": 50000, "uncached_input_tokens": 20000,
            "cache_read_tokens": 30000, "cache_write_tokens": 0,
            "output_tokens": 2000, "reasoning_tokens": 500},
  "by_agent": [{"agent_id": "<32 hex>", "...": "the total fields"}],
- "by_kind": [{"kind": "code", "...": "the total fields"}],
+ "by_kind": [{"kind": "machine", "...": "the total fields"}],
  "by_day": [{"day": "2026-11-15", "...": "the total fields"}],
- "by_path": [{"path": "agent_turn", "...": "the total fields"}],
+ "by_path": [{"path": "machine", "...": "the total fields"}],
  "by_type": [{"call_type": "chat", "...": "the total fields"}],
- "by_purpose": [{"purpose": "turn", "...": "the total fields"}],
+ "by_purpose": [{"purpose": "machine", "...": "the total fields"}],
  "by_day_agent": [{"day": "2026-11-15", "agent_id": "<32 hex>",
                    "...": "the total fields"}]}
 ```
 
-- `by_agent` has `agent_id` `null` for cost that belongs to no agent, for
-  example a document embedding.
+- `by_agent` has `agent_id` `null` for cost that belongs to no agent.
 - `by_kind` groups the cost by agent type. Cost that belongs to no agent
   counts for the type that paid (TASK-231.6). `kind` is `null` for such a
   call from before this rule.
-- `path` is the path of the linked invocation: `rule`, `agent_turn`,
-  `fallback`, `code` or `conversation`. A call without an invocation has
-  `embedding` or `other`. An invocation that did not finish has `none`.
-  Before TASK-71, the calls of a conversation turn had no invocation row
-  and showed as `none`. They now show as `conversation`. The totals, the
-  groups by agent, day, type and purpose, and the budget do not change:
-  the budget reads the provider calls, not the invocation rows.
-- `call_type` is `chat`, `decision` or `embedding`.
+- `path` is the path of the linked invocation (see "List invocations"). A
+  call without an invocation has `embedding` or `other`. An invocation that
+  did not finish has `none`.
+- `call_type` is `chat`. Old calls can have `decision` or `embedding`.
+  `embedding_cost_usd` is the cost of the old embedding calls.
 - `purpose` has the values of `purpose` in the trace. `null` groups the
   calls from before that field.
 - `by_day_agent` gives the totals of each agent on each day.
@@ -8197,7 +4705,7 @@ event loop. Terms:
 - **PSS** (proportional set size): RSS with each shared page divided by
   the number of processes that share it. The PSS of all processes adds up
   to the real use. The kernel shows PSS only to a process with ptrace
-  access, so PSS is `null` for the sandbox processes of other users.
+  access, so PSS is `null` for a process that the app cannot read.
 - **Swap**: the memory of a process that the kernel moved to swap.
 - **cgroup**: the kernel group of the container. Its figures split the
   memory of the whole container into anonymous memory (heap and stacks)
@@ -8212,7 +4720,7 @@ event loop. Terms:
   "now": "2026-12-06T18:00:00+00:00",
   "processes": [
     {"pid": 120, "ppid": 1, "name": "python3", "role": "app",
-     "agent_id": null, "uid": 0, "rss_bytes": 409600000,
+     "uid": 0, "rss_bytes": 409600000,
      "rss_anon_bytes": 380000000, "rss_file_bytes": 29600000,
      "swap_bytes": 10240000, "pss_bytes": 399360000,
      "swap_pss_bytes": 10240000}
@@ -8222,10 +4730,7 @@ event loop. Terms:
             "pss_bytes": 520000000, "pss_complete": false},
     "roles": {"app": {"processes": 1, "rss_bytes": 409600000,
                       "swap_bytes": 10240000, "pss_bytes": 399360000,
-                      "pss_complete": true}},
-    "agents": [{"agent_id": "<32 hex>", "processes": 4,
-                "rss_bytes": 95000000, "swap_bytes": 0, "pss_bytes": 2000000,
-                "pss_complete": false}]
+                      "pss_complete": true}}
   },
   "cgroup": {
     "available": true, "version": 2,
@@ -8245,7 +4750,7 @@ event loop. Terms:
   },
   "heap": {"available": true, "heap_bytes": 180000000,
            "in_use_bytes": 65000000, "free_bytes": 110000000,
-           "mapped_bytes": 6000000, "trims": 42},
+           "mapped_bytes": 6000000},
   "allocations": {"enabled": false, "frames": null, "since": null,
                   "traced_bytes": null, "traced_peak_bytes": null,
                   "overhead_bytes": null}
@@ -8257,18 +4762,11 @@ event loop. Terms:
   gives the command line.
 - `role` is one of these:
   - `app`: the app process.
-  - `code_worker`: a process of the process tree of a code worker.
-    `agent_id` names the agent.
-  - `sandbox`: a process that runs as the sandbox user of an agent outside
-    a code worker tree, for example a `sandbox.run` call. `agent_id` names
-    the agent.
-  - `render_worker`: a template worker of the rules.
   - `child`: another process below the app, for example `git`.
   - `other`: any other process of the container, for example the s6
     supervisor.
 - A field is `null` when the kernel does not give it.
-- `totals.all`, each entry of `totals.roles` and each entry of
-  `totals.agents` add up their processes. `pss_complete` is `false` when
+- `totals.all` and each entry of `totals.roles` add up their processes. `pss_complete` is `false` when
   the PSS of one or more of the processes is not known: `pss_bytes` is
   then too low.
 - `cgroup` reads cgroup v2 (`memory.stat`, `memory.current`,
@@ -8297,14 +4795,10 @@ event loop. Terms:
   extensions that is larger than 512 bytes. `heap_bytes` is the size of
   the heaps, `in_use_bytes` the memory in live blocks, `free_bytes` the
   free memory that glibc keeps in its free lists, and `mapped_bytes` the
-  large blocks that glibc maps on their own. `trims` counts the heap trims
-  since the start: after each code turn, the app gives the free pages
-  back to the system (`malloc_trim`, TASK-192). A free page that a trim
-  gave back still counts in `free_bytes`, but not in the RSS. So
-  `free_bytes` does not show the free memory that stays in the RSS. To
-  find it, compare `rss_anon_bytes` of the app process with
+  large blocks that glibc maps on their own. `free_bytes` does not
+  show the free memory that stays in the RSS. To find it, compare `rss_anon_bytes` of the app process with
   `in_use_bytes` plus `mapped_bytes`. When the RSS grows and
-  `in_use_bytes` stays flat, the growth is free memory, not live objects. Without glibc, `heap` is `{"available": false, "trims": 0}`.
+  `in_use_bytes` stays flat, the growth is free memory, not live objects. Without glibc, `heap` is `{"available": false}`.
 - `allocations` is the state of tracemalloc. While it runs, it also has
   `largest` and `growth`:
 
@@ -8387,22 +4881,15 @@ Each later message has this form:
 |---|---|---|
 | `agents` | `created` | `version`, `enabled` |
 | `agents` | `updated` | `version`, `enabled`. The app sends it for an edit, a restore and a change to `enabled`. |
-| `agents` | `deleted` | `private_store`: `keep` or `delete` |
-| `knowledge` | `created`, `updated`, `deleted` | none. `id` is the store ID. |
-| `knowledge` | `file_changed`, `file_deleted`, `item_deleted`, `document_changed` | `path`. `id` is the store ID. |
-| `knowledge` | `settings_changed` | none. `id` is `settings`. |
+| `agents` | `deleted` | none |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
 | `github` | `updated` | none. `id` is `github`. The app sends it after each change of the GitHub connection (TASK-66.11.1). |
-| `rules` | `updated` | `agent_id`, `version`. The app sends it after a rollback or a state change through the API. `id` is the rule ID. |
-| `pipeline` | `updated` | `version`. The app sends it after a pipeline rollback (the route or `self.rollback_pipeline`), a change of the pipeline settings, and an automatic rollback. `id` is the agent ID. The app also sends `rules` `updated` with `agent_id`. A handler change sends only the `rules` events. |
-| `rules` | `deleted` | `agent_id`. The app sends it after a delete through the API. `id` is the rule ID. |
-| `rules` | `backtest_finished` | `agent_id`, `backtest_id`. `id` is the rule ID. |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
-| `workspaces` | `changed` | none. The app sends it after a file of the agent workspace changes through a tool or the API, and after the app removes the workspace. `id` is the agent ID. |
-| `outputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed output: its spec, or its value (`value`). A confirmation sends none. `id` is the agent ID. |
-| `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended`, `cache_compaction_started`, `cache_compaction_ended` | none. The app sends it when a fingerprint of a code agent gets a repair issue or the issue clears, when a conversation turn starts or ends (TASK-66.8.1), and when a compaction before the prompt cache expires starts or ends (TASK-99). `id` is the agent ID. The UI loads the inspect lists again on `turn_started` and `turn_ended`: the turn row changed (TASK-71). |
-| `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when a code agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
+| `outputs` | `created`, `updated`, `deleted`, `value`, `device_created`, `device_updated`, `device_deleted` | `key`. The app sends it after each change of a managed output or device: its spec, or the value of an output (`value`). A confirmation sends none. `id` is the agent ID. |
+| `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when an agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
+| `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |
+| `machine_chat` | the part that changed, for example `state`, `options` or `traced` | `agent_id`. The app sends it after a change of the chat, the inbox, the state or the traces of a machine agent. `id` is the agent ID. |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
 | `pulse` | `tick` | `ms`: the pulse since the last pulse message (the largest lag of the heartbeats after it, or the time that the next heartbeat is overdue). It looks back at most 2 s. `stall_ms`: the stall threshold. The app sends it each second while a WebSocket is open (TASK-231.1). It is no change event: no in-process listener gets it, and the UI loads no data for it. `id` is empty. |
 
@@ -8421,5 +4908,4 @@ Rules for the UI:
   last pulse. With no open socket it shows Connecting or Offline. The
   System health page uses the same rules for the last 120 s.
 
-Later tasks add topics, for example for knowledge stores and rules. They
-add their topics to this table.
+A new topic goes into this table.

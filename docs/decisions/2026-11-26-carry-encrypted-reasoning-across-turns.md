@@ -304,3 +304,5 @@ installation after the release:
 4. **Decision consistency.** Count turns that reverse a decision of the
    turn before, for example a heating target that flips back within one
    hour without an input change, before and after the release.
+
+- 2026-12-18: replaced by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`): the turns in the app are gone. A machine agent holds its own reasoning.

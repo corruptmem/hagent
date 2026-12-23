@@ -1,9 +1,9 @@
-"""The guardrails of each handler model call (ADR 2026-11-22, task-51.4).
+"""The guardrails of each model call of an invocation (task-51.4).
 
-The core of an agent sets limits that its pipeline cannot pass (design
+The core of an agent sets limits that the agent cannot pass (design
 section 7.1). This module enforces one of them outside the agent:
 
-- **Model calls per invocation.** The handlers of one invocation make at
+- **Model calls per invocation.** One invocation makes at
   most ``guardrails.max_model_calls`` model calls. Each retry is a call,
   because the provider bills it. When the value is ``None`` (the default,
   task-52), no limit applies for one invocation. The guard still counts
@@ -16,18 +16,14 @@ request: the app must know the model, and the installation setting
 
 A **guard** (``InvocationGuard``) holds the core of one invocation and its
 call counter. The router starts it for each invocation
-(``start_invocation``) and makes it current around the handler stage. The
-model tools of the fallback (``self.ask_model`` and ``self.decide``) make
-the same guard current around their calls, so they share the counter. The
-fallback turn's own chat calls run without it.
-Backtests and shadow runs set a guard that does not count calls.
+(``start_invocation``). The model tools (``self.ask_model`` and
+``self.decide``) make the same guard current around their calls, so they
+share the counter.
 ``Meter.call`` (``providers/meter.py``) asks the guard before it reserves
 the cost of a chat or decision call.
 
-The meter is the one path to every provider. So a new handler type (for
-example the model handlers of task-51.3) is under the same checks with no
-code of its own. It only has to run inside the handler stage, or inside
-``guarded``.
+The meter is the one path to every provider. So new code is under the same
+checks when it runs inside ``guarded``.
 
 ``GuardrailError`` is a ``ProviderError`` that the retry policy does not
 retry (``providers/retry.py``).
@@ -214,7 +210,6 @@ class InvocationGuard:
 current_guard: ContextVar[InvocationGuard | None] = ContextVar(
     "hagent_guard", default=None
 )
-
 
 # The guard of the whole current invocation, or None. The router sets it
 # when an invocation starts. It is not active by itself: ``guarded`` makes

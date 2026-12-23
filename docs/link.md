@@ -25,11 +25,11 @@ carries.
 - **Managed output**: an HA entity that an agent defines with its `self`
   tools (design section 11, ADR 2026-11-26). The integration creates it
   under the agent device. Only the owning agent sets its value.
-- **Declared input**: an HA entity that a code agent declares in
-  `[inputs]` of `agent.toml` (`docs/design-code-first.md` section 6). The
-  integration creates it under the agent device. A person, an automation
-  or a dashboard sets its value. Each change starts one invocation of the
-  agent code.
+- **Code agent**: an agent of the code harness, which TASK-255.4 removed.
+  An app before that release has code agents. The integration still reads
+  their fields.
+- **Declared input**: an HA entity that a code agent declared. No agent
+  declares inputs since TASK-255.4. See "Declared inputs".
 - **Radio tap**: the part of the integration that reads the advert table
   of each HA Bluetooth scanner and sends new records to the app (revision
   18). See "Radio tap".
@@ -55,18 +55,11 @@ default port is 8099.
 - Both sides send WebSocket pings every 30 seconds.
 
 The app keeps the secret in the file `link_secret` in its data directory.
-Only the owner can read the file (mode 0600). The integration gets the
-secret in one of two ways:
-
-1. Supervisor discovery. When the app runs in a container, it posts its
-   host, port and secret to the Supervisor (`POST /discovery`, service
-   `hagent`). HA then offers the set-up, and the user confirms it. The app
-   configuration must list `hagent` under `discovery`. A discovery never
-   changes an existing config entry. Another app can send a discovery
-   with its own host and secret, so the integration stops the flow with
-   `already_configured` and keeps the existing values.
-2. By hand. The user reads the values from `GET api/integration` in the
-   management API (see `docs/api.md`) and enters them in the config flow.
+Only the owner can read the file (mode 0600). The user reads the host, the
+port and the secret from `GET api/integration` in the management API (see
+`docs/api.md`) and enters them in the config flow of the integration.
+TASK-255.6 removed the Supervisor discovery from the app and from the
+integration.
 
 ## Start of a connection
 
@@ -129,16 +122,16 @@ user deleted while the link was down.
 | `running` | The number of invocations of the agent that run now. |
 | `cost_today_usd` | The spend of the agent today, or `null` if the app does not know it. |
 | `last_result` | The last finished invocation, or `null`. |
-| `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. A code agent in shadow mode has its outputs in the list as in live mode (revision 8, see "Shadow mode"). |
+| `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
 | `devices` | Revision 6. The complete list of the managed devices of the agent (see "Managed devices"). The app sends it in each snapshot that has `outputs`, and leaves it out when it leaves out `outputs`. |
-| `inputs` | Revision 4. The complete list of the declared inputs of the agent, with their values (see "Declared inputs"). An empty list for an agent that is not a code agent. The app leaves the field out when it cannot read the inputs. |
+| `inputs` | Revision 4. The complete list of the declared inputs of the agent, with their values (see "Declared inputs"). The list is always empty since TASK-255.4. |
 | `budgets` | Revision 5. The spent daily budgets that stop the model calls of the agent (TASK-131): the budget of the agent itself, the budget of each parent agent that pays for its calls (a sub-agent), and the budget of the installation. An empty list when every budget is free. The app leaves the field out when it cannot read the budgets. See "Spent budgets". |
 | `last_invocation` | Revision 10. The duration of the last finished invocation of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. |
-| `last_turn` | Revision 10. Code agents only. The duration of the last finished conversation turn of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. A pipeline agent has no `last_turn`. |
-| `pins` | Revision 11. Code agents only. The open pins of the agent: `{"open": <count>, "titles": [...]}`, the titles oldest first (see "Open pins"). The app leaves the field out when it cannot read it. A pipeline agent has no `pins`. |
-| `repo_size` | Revision 14. Code agents only. The git size warning of the agent repository: `{"git_mb": <size>, "warning_mb": <limit>}` while the git directory holds more than the setting `repo_git_warning_mb`, else `null` (see "Repository size"). The app leaves the field out before its first measure after a start. A pipeline agent has no `repo_size`. |
-| `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that three issues turns did not fix (TASK-82.4, `docs/api.md`, "Wake reasons of a code agent"). The reserved fingerprint `churn:issues_turns` stands for fingerprint churn: three issues turns with a reload that did not reduce the failures (TASK-202). The agent still works on them. An empty list when none is blocked. A pipeline agent has no `blocked`. |
+| `last_turn` | Revision 10. Code agents only: the duration of the last conversation turn. The app does not send it since TASK-255.4. |
+| `pins` | Revision 11. The open pins of the agent: `{"open": <count>, "titles": [...]}`, the titles oldest first (see "Open pins"). The app leaves the field out when it cannot read it. |
+| `repo_size` | Revision 14. Code agents only: the git size warning of the agent repository. The app does not send it since TASK-255.4. |
+| `blocked` | Revision 3. Code agents only: the failure classes that the agent did not fix. The app does not send it since TASK-255.4. |
 
 The app sets `status` in this order:
 
@@ -146,8 +139,7 @@ The app sets `status` in this order:
 2. `running`: one or more invocations run.
 3. `budget_spent`: the daily budget of the agent has no money left, or
    `budgets` is not empty.
-4. `error`: the last invocation ended with status `error`, or the code
-   agent has a blocked fingerprint.
+4. `error`: the last invocation ended with status `error`.
 5. `idle`: none of the above.
 
 **Status of a machine agent (revision 16, TASK-210.9).** The state of the
@@ -175,50 +167,41 @@ invocation. If the JSON text of `result` has more than 16000 characters,
 ## Run durations
 
 Revision 10 (TASK-153). A **run** is one finished invocation of an agent:
-a handler run of a code agent, or a pipeline run. A **conversation turn**
-is one model turn of a code agent (`docs/api.md`, "Wake reasons of a code
-agent"). The **duration** of a run or a turn is the time from
-`started_at` to `finished_at` of its row in `invocations`, in seconds.
-The **window** is the last 100 finished runs, or the last 100 finished
-turns.
+an inbox item that the agent finished. The **duration** of a run is the time
+from `started_at` to `finished_at` of its row in `invocations`, in seconds.
+The **window** is the last 100 finished runs.
 
-`last_invocation` holds the runs. `last_turn` holds the turns. A slow
-model turn therefore does not hide the time of the handler. These
-invocations are not runs: dry runs, merged (coalesced) invocations,
-invocations that never started, forks, and each chat invocation of a
-code agent. A code agent never runs a chat in its handler. A
-conversation turn answers the chat, so its time is in `last_turn`. A
-refused chat and a chat that an operator cancelled while it waited are
-not runs either.
+These invocations are not runs: dry runs, merged (coalesced) invocations,
+invocations that never started, and the old conversation turns of code
+agents.
 
 The app reads the durations from the newest 2000 invocations of the agent
 only. So the cost of a read does not grow with the age of the agent.
 
 | Field | Content |
 |---|---|
-| `invocation_id` | The ID of the last run or turn. |
-| `kind` | The invocation kind: the source of the run (for example `schedule`, `event`, `invoke`, `input`, `chat`), or the wake reasons of the turn, joined with `+` (for example `chat+schedule`). |
+| `invocation_id` | The ID of the last run. |
+| `kind` | The invocation kind: the source of the run (for example `schedule`, `event`, `invoke`, `chat`). |
 | `status` | `ok`, `fallback`, `error` or `cancelled`. |
-| `duration_s` | The duration of the last run or turn. |
-| `ended_at` | The end time of the last run or turn (ISO 8601). |
-| `count` | The number of runs or turns in the window. |
+| `duration_s` | The duration of the last run. |
+| `ended_at` | The end time of the last run (ISO 8601). |
+| `count` | The number of runs in the window. |
 | `mean_s` | The mean duration in the window. |
 | `p95_s` | The 95th percentile (nearest rank) of the durations in the window. |
 
-The integration shows each object as a sensor of the agent device:
-"Last run duration" for `last_invocation` and "Last turn duration" for
-`last_turn`. The integration adds the turn sensor only for a code agent,
-that is an agent whose snapshot has `blocked`. Each sensor has the device
+The integration shows the object as the sensor "Last run duration" of the
+agent device. For an app before TASK-255.4, it also shows `last_turn` as
+the sensor "Last turn duration", only for an agent whose snapshot has
+`blocked`. Each sensor has the device
 class `duration`, the state class `measurement` and the unit `s`, so HA
 keeps long-term statistics. The state is the `duration_s` value. The
 other fields are attributes. The state is unknown when the field is
-`null` or not in the snapshot. An app before revision 10 sends neither
-field, so both sensors show unknown. An integration before revision 10
-ignores both fields.
+`null` or not in the snapshot. An integration before revision 10 ignores
+the fields.
 
 ## Open pins
 
-Revision 11 (TASK-158). A code agent **pins** a chat message when it
+Revision 11 (TASK-158). An agent **pins** a chat message when it
 needs a response from the operator (`docs/api.md`, "Pins"). A pin is
 **open** until the operator or the agent unpins it. An agent has at most
 20 open pins.
@@ -232,7 +215,8 @@ pins: a pin, an unpin, and a reply of the operator.
 
 The integration shows the field as the sensor "Open pins" of the agent
 device. It adds the sensor only for a code agent (a snapshot with
-`blocked`), as the turn sensor. The state is `open`, with the state class
+`blocked`), as the turn sensor. So a machine agent has no such sensor yet,
+although its snapshot has the field. The state is `open`, with the state class
 `measurement`. The attribute `titles` holds at most 20 titles, each cut
 to 255 characters. The state is unknown when the field is not in the
 snapshot. An app before revision 11 sends no field, so the sensor shows
@@ -295,12 +279,11 @@ integration before revision 14.
 
 ## Repository size
 
-Revision 14 (TASK-66.21). The **git directory** of a code agent is the
-folder that holds the history of its repository. The app measures it at
-start and every hour. The snapshot field `repo_size` is an object while
-the size is above the setting `repo_git_warning_mb`, and `null` at or
-below it. A change of the state sends the snapshot of the agent at once.
-The sizes are whole MiB, rounded down.
+Revision 14 (TASK-66.21) added the snapshot field `repo_size` for code
+agents: `{"git_mb": <size>, "warning_mb": <limit>}` while the git directory
+of the agent repository was above a limit, else `null`. The app does not
+send the field since TASK-255.4. The integration still reads it from an
+older app.
 
 ## Managed outputs
 
@@ -422,8 +405,6 @@ The integration does this:
   device.
 - An integration before revision 6 ignores both fields: each output stays
   on the agent device.
-- A code agent in shadow mode has its devices as in live mode (revision 8,
-  see "Shadow mode").
 - The action `hagent.invoke` with a managed device, or an entity on it,
   as its target invokes the agent of the device.
 
@@ -454,25 +435,19 @@ boolean, `null`, a list or an object.
 
 ## Shadow mode
 
-Revision 8 (TASK-150). **Shadow mode** is a mode of a code agent
-(`docs/design-code-first.md` section 16). The app records the writes of
-the agent to external entities and does not carry them out. The managed
-outputs and managed devices of an agent are its own entities, not external
-entities. So the snapshot of a shadow agent holds `outputs` and `devices`
-as in live mode, and each `output.set` changes the value in HA.
-
-- A switch between live and shadow mode changes no output entity and no
-  managed device. The entity IDs, names, areas and the HA history stay.
-- The revision adds no field and no message. An integration of each
-  revision applies the snapshot of a shadow agent as the snapshot of a
-  live agent.
-- An app before revision 8 sends empty `outputs` and `devices` lists for
-  a shadow agent. The integration then removes the output entities and
-  the managed devices of the agent, as before.
+Revision 8 (TASK-150) changed the content of the snapshot for code agents in
+shadow mode. In that mode, the app recorded the writes of the agent and did
+not carry them out. TASK-255.4 removed the mode with the code harness. The
+revision added no field and no message, so the integration needs no change.
 
 ## Declared inputs
 
-Revision 4. Each item of `inputs` has these fields:
+Revision 4. **The app has no declared inputs since TASK-255.4.** It sends an
+empty `inputs` list in each snapshot, so the integration removes the old
+input entities. The rest of this section describes the revision for an older
+app. The integration keeps its handling.
+
+Each item of `inputs` has these fields:
 
 | Field | Content |
 |---|---|
@@ -516,10 +491,6 @@ The integration does this:
   keeps the value of the app. A button is the exception: HA Core writes
   the time of the press as the button state before the entity sends the
   command. A refused press thus still changes the button state.
-
-A shadow agent keeps its inputs. A change of an input is the input of a
-person, not a write of the agent. The invocation runs in shadow mode as
-usual.
 
 The app bounds the inputs with the outputs limits of the core: the count
 of the outputs and the inputs together, the key patterns and the
@@ -768,7 +739,7 @@ settings; the app does not send them to the integration. The option
 | Type | When | Fields |
 |---|---|---|
 | `hello` | Once, after the upgrade. | See above. |
-| `agent` | An agent is created or changed, an invocation starts or ends, a managed output or a declared input of the agent changes, the status of a machine agent gets a new value (a chat event alone sends nothing), or the periodic refresh runs (every 300 seconds by default). Revision 10: one more message can follow the end of an invocation, at most 10 seconds later, with fresh durations (see below). | `agent`: the agent snapshot. |
+| `agent` | An agent is created or changed, an invocation starts or ends, a managed output of the agent changes, the status of a machine agent gets a new value (a chat event alone sends nothing), or the periodic refresh runs (every 300 seconds by default). Revision 10: one more message can follow the end of an invocation, at most 10 seconds later, with fresh durations (see below). | `agent`: the agent snapshot. |
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
 | `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
 | `credit` | Revision 12. The low state of the credit balance changed. | `credit`: the credit object (see "Credit balance"). |
@@ -781,7 +752,7 @@ settings; the app does not send them to the integration. The option
 Revision 10 (TASK-153). The start and the end of an invocation (a **run
 mark**) send the `agent` message of the agent at once, as before. The
 fields `status`, `running` and `last_result` are always current. The app
-reads the duration fields (`last_invocation`, `last_turn`) at most once
+reads the duration field (`last_invocation`) at most once
 in each `link.agent_update_seconds` (default 10 seconds). Inside the
 interval, a snapshot holds the durations of the last read. A run mark
 inside the interval adds one more `agent` message at the end of the
@@ -863,7 +834,7 @@ definition too, because the app owns it.
 
 A response with `success` true can still hold `status` `error`, for
 example with the router codes `agent_not_found`, `agent_off`,
-`assist_off`, `code_runtime_missing`, `code_source_unsupported`, `busy` or `queue_full`. The integration turns such a result into an HA error.
+`assist_off`, `busy` or `queue_full`. The integration turns such a result into an HA error.
 
 ### cancel
 
@@ -901,7 +872,11 @@ Revision 4. A declared input changed in HA.
 | `user_id` | The HA user who acted, or `null` for a change without a user (an automation). |
 | `context_id` | The HA context ID of the change, or `null`. |
 
-The app does this:
+The app refuses each valid `input` command since TASK-255.4: no agent
+declares inputs. The error code is `unknown_input`, or `agent_not_found` for
+an agent that does not exist and for a sub-agent.
+
+An older app does this:
 
 1. It checks the key and the value against the last valid declaration of
    the agent. It never trusts the integration. A key that the agent does
@@ -911,16 +886,12 @@ The app does this:
 2. It stores the value, the time, the user ID and the context ID. Then it
    sends an `agent` message.
 3. It starts one invocation with the source `input`. The code gets the
-   kind `input` (`docs/design-code-first.md` section 9.1). The app does
-   not merge input invocations.
+   kind `input`. The app does not merge input invocations.
 4. It answers at once: `{"invocation_id": "<ID>", "status": "queued"}`.
    If the router refuses the invocation at once (for example
    `agent_off`), the data is the result instead. The value stays stored.
    The integration raises an HA error for a result with the status
    `error` or `cancelled`, so HA shows the refusal to the person.
-
-An agent that is not a code agent, and a sub-agent, has no inputs:
-`unknown_input` and `agent_not_found`.
 
 ### radio_records
 
@@ -951,8 +922,8 @@ Error codes of the link:
 | `timeout` | An `invoke` command timed out with `on_timeout: cancel`. |
 | `not_found` | `cancel` found no invocation. |
 | `agent_not_found` | `set_enabled` or `input` found no agent, or `invoke`, `set_enabled` or `input` named a sub-agent. |
-| `unknown_input` | `input` named a key that the agent does not declare, or an agent that is not a code agent. |
-| `invalid_value` | `input` sent a value outside the declaration of the input. |
+| `unknown_input` | `input` named a key that the agent does not declare. The app sends it for each `input` command since TASK-255.4. |
+| `invalid_value` | `input` sent a value outside the declaration of the input. Only an older app sends it. |
 | `not_running` | The router is not running, for example while the app stops. |
 | `internal_error` | An unexpected error. The app log has the details. |
 
@@ -972,7 +943,7 @@ Error codes of the link:
   state. Its attributes hold the full `last_result` object.
 - Managed output entities follow the rules in "Managed outputs".
 - A snapshot with a non-empty `blocked` list raises one HA repair issue
-  for the agent (`code_agent_blocked`, severity warning since TASK-82.4: a
+  for the agent. Only an older app sends the field (`code_agent_blocked`, severity warning since TASK-82.4: a
   notification only). The issue shows
   the count of blocked fingerprints, not their text: agent code controls
   the text, and HA shows the issue as Markdown. An empty list, an
@@ -1039,12 +1010,12 @@ Error codes of the link:
 | HA feature | Link use |
 |---|---|
 | `hagent.invoke` action | `invoke` with the source `invoke`. The action targets one agent device, or one entity of an agent device. |
-| AI Task `GENERATE_DATA` | `invoke` with the source `ai_task`. `text` is the task instructions. `data.task_name` is the task name. A task structure becomes `result_schema`. The app checks the result against it with the safe validator (`docs/design-code-first.md`, section 11.4). A `pattern` uses the ECMA-262 syntax with no look-around, no back-references and no `\Z`, and `$` matches only at the end of the text. A structure with a `vol.Match` pattern in Python syntax that uses one of these features fails with `invalid_schema`. |
+| AI Task `GENERATE_DATA` | `invoke` with the source `ai_task`. `text` is the task instructions. `data.task_name` is the task name. A task structure becomes `result_schema`. The app checks the result against it with the safe validator. A `pattern` uses the ECMA-262 syntax with no look-around, no back-references and no `\Z`, and `$` matches only at the end of the text. A structure with a `vol.Match` pattern in Python syntax that uses one of these features fails with `invalid_schema`. |
 | AI Task `SUPPORT_ATTACHMENTS` | The integration reads the attachment files and sends them in `attachments`. |
 | AI Task `EVALUATE` | `invoke` with the source `ai_task_evaluate`. `data` holds `task_name`, `questions` and `state`. `result_schema` asks for one answer for each question. HA Core 2026.11 adds this feature. On an older HA Core, the entity does not offer it. |
 | Conversation entity | `invoke` with the source `assist` and the HA conversation ID. |
 | Enabled switch | `set_enabled`. |
-| Declared input entities | `input`. |
+| Declared input entities (older app) | `input`. |
 
 ## Who can call an agent
 
@@ -1060,7 +1031,7 @@ actions to each call that reaches the link:
 - A call by any other user fails with `Unauthorized`. The integration does
   not send an `invoke` command to the app.
 
-The rule has one exception: a declared input (revision 4). Each HA user
+The rule has one exception: a declared input (revision 4) of an older app. Each HA user
 who may use the entity may change it, also a user who is not an admin.
 The reasons:
 

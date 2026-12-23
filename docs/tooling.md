@@ -144,7 +144,7 @@ The app keeps the import at its start, for these reasons:
   at each start, these processes do the same work, and the gain is 0.
 - The first model call or the first view of the model catalogue would wait
   for the import, or the app needs the thread and code that waits for it.
-- Six modules of `providers/` and `pipeline/` use the classes of these
+- Some modules of `providers/` use the classes of these
   packages as base classes or in their signatures.
 
 ## How to find a slow test
@@ -191,9 +191,6 @@ Rules for a fast test:
   for example `sleep 3600` and not `sleep 30`.
 - For a check with a step budget, check the budget itself
   (`check_step_budget` of `app/tests/helpers/wait.py`).
-- The reference store of the app holds short documents in the tests. A test
-  that needs the full text adds its module to `_FULL_REFERENCE` in
-  `app/tests/conftest.py`.
 - Run an experiment with a memory limit:
   `systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 <command>`.
 - To check the app source, use `trees_with` of

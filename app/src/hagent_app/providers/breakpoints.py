@@ -12,9 +12,10 @@ Terms:
 
 Pydantic AI puts the moving breakpoint on the last message of the request
 (``openrouter_cache_messages``). In a turn with the early collapse of tool
-results (``pipeline/turns/collapse.py``), that message is the newest tool result in
-full. The next request carries the compact form of that result, so no
-cache entry matches it, and each request writes the whole turn again.
+results, that message is the newest tool result in full. (The removed
+harnesses set ``collapse_keep``. No code sets it since TASK-255.4.) The next
+request carries the compact form of that result, so no cache entry matches it,
+and each request writes the whole turn again.
 
 So, while ``collapse_keep`` holds the keep count of the turn,
 ``OpenRouterChatModel`` does not use ``openrouter_cache_messages`` for the

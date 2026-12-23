@@ -1,0 +1,8 @@
+- Install: hagent no longer runs as an HA app (add-on). The app runs in a container on a Linux host, next to HA (`deploy/standalone/README.md`). An HA app install stays at version 0.6.0, and no update reaches it (TASK-255.6).
+- Install: the app needs the variables `HAGENT_HA_URL` and `HAGENT_HA_TOKEN`. It does not read the Supervisor token any more, and it does not start without the two variables.
+- Install: the unit `hagent.container` uses the default AppArmor and seccomp profiles of Podman. After an update, install the unit again. Then you can remove `/etc/apparmor.d/hagent` and `/etc/hagent/seccomp.json`.
+- Install: the option `ingress.allowed_addresses` is empty by default, and an empty list refuses each request to the UI and the API. The keys `link.discovery` and `link.supervisor_url` have no effect.
+- Integration: HA no longer offers the set-up by itself. Add the integration by hand. An existing entry does not change.
+- Backup: the hot backup for HA is gone. The export and the restore of the data folder stay.
+- API: no request names an HA user. The fields `user_id` and `ended_by_user` stay in the responses with the value `null`.
+- Release: the version is in the file `VERSION`, and the changelog is `CHANGELOG.md` in the top folder.

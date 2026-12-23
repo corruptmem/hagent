@@ -31,10 +31,17 @@ use case. Agents build use-case logic from the generic primitives.
 
 ## Layout
 
-- `app/`: the hagent app (agent runtime and management UI back end).
-- `client/`: the client library `hagent` of code agents. It runs in the
-  sandbox, not in the app. The app generates its tool modules
-  (`python -m hagent_app.client_library.generate`) and builds its wheel.
+- `app/`: the hagent app (the machine harness, the channel of each machine
+  and the management UI back end). A machine is the system container of one
+  agent.
+- `machine-agent/`: the programs in a machine: the default agent and the
+  code-agent runner (`hagent_runner`). The runner runs a repository with
+  `agent.toml` and `handle()`.
+- `client/`: the client library `hagent` for the code of such a repository.
+  It runs in the machine, not in the app. The app generates its tool modules
+  (`python -m hagent_app.client_library.generate`).
+- `deploy/standalone/`: the image and the install guide of the app.
+  `deploy/machine/`: the machine image and the set-up of Incus.
 - `integration/custom_components/hagent/`: the HA integration. HA Core loads
   it with its own interpreter. It must not import the app.
 - `integration/pyproject.toml`: a separate uv project for the integration
@@ -49,7 +56,8 @@ and tooling.
 - `frontend/`: the management UI (React, TanStack, Vite). Read
   `frontend/README.md` before you change it.
 - `backlog/`: work tracking. Use the `backlog` CLI, not direct edits.
-- `docs/design.md`: the design.
+- `docs/design.md`: the design. `docs/design-machine.md`: the design of the
+  machine harness.
 - `docs/api.md`: the management API contract. Update it when you add or
   change a route.
 
@@ -81,7 +89,7 @@ Parallel branches must not edit the same lines. Two rules follow:
 
 - CHANGELOG: each change adds its own fragment file to `changes/`, for
   example `changes/TASK-96.md`. A fragment holds one or more Markdown
-  bullets. Do not edit `hagent/CHANGELOG.md`, and do not add an
+  bullets. Do not edit `CHANGELOG.md`, and do not add an
   `## Unreleased` section. `changes/README.md` gives the rules.
 - Migrations: a new migration file has a timestamp version, the UTC time of
   its creation: `$(date -u +%Y%m%d%H%M%S)_<name>.sql`. The existing
@@ -93,16 +101,16 @@ fragment. `app/tests/test_migrations.py` fails on a new four-digit version
 or on two migrations with the same version.
 
 To release, run `mise run release X.Y.Z`. The task writes the section
-`## X.Y.Z` from the fragments and sets the version in `hagent/config.yaml`.
+`## X.Y.Z` in `CHANGELOG.md` from the fragments and sets the version in the
+file `VERSION`.
 Then it deletes the fragments. It does not commit. Review the diff and
 commit it as `chore: release X.Y.Z`.
 
 ## Rules
 
 - Safety: the app has administrator access to HA. Every tool call must pass
-  the runtime scope check, for HA and for knowledge stores. Each new tool
-  needs a test that proves an out-of-scope call never reaches HA or the
-  store.
+  the runtime scope check. Each new tool needs a test that proves an
+  out-of-scope call never reaches HA.
 - Never commit secrets or `.env` files.
 - Tests must not need a live HA instance or a provider API.
 - The repository is public. Do not commit personal names, entity IDs or
