@@ -29,12 +29,20 @@ button.link { border: 0; padding: 0; color: var(--dim); font-size: 13px; backgro
 button.link:hover { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.operator { margin: 22px 0 8px auto; width: fit-content; max-width: 85%; }
-.operator .text { background: var(--soft); border-radius: 12px; padding: 8px 13px; }
-.operator .under { text-align: right; }
-.agent { margin: 10px 0 18px; }
-.agent b { display: block; }
-.note, .step { color: var(--dim); font-size: 13px; margin: 5px 0; }
+.part { margin: 12px 0; }
+.part > .who { display: flex; gap: 12px; color: var(--dim); font-size: 13px; }
+.part > .who button { margin-left: auto; }
+.part.user { margin: 22px 0 12px auto; width: fit-content; max-width: 88%; }
+.part.user > .text { background: var(--soft); border-radius: 12px; padding: 8px 13px; }
+.part.rewritten { border-left: 3px solid var(--accent); padding-left: 12px; }
+.part .text + .text { margin-top: 8px; }
+.call { border-top: 1px solid var(--line); margin: 18px 0 8px; padding-top: 4px; }
+.fork { border: 1px solid var(--accent); border-radius: 9px; padding: 8px 12px; margin: 14px 0; font-size: 14px; }
+a { color: var(--accent); }
+.note { color: var(--dim); font-size: 13px; margin: 5px 0; }
+#beside { border-top: 1px solid var(--line); padding: 8px 16px 0; max-height: 40dvh; overflow-y: auto; }
+#beside:empty { display: none; }
+#beside .column > div { margin: 6px 0; }
 details { font-size: 13px; margin: 5px 0; color: var(--dim); }
 summary { cursor: pointer; } details[open] > summary { color: var(--text); }
 .bad, .bad summary { color: var(--bad); }
@@ -57,6 +65,7 @@ dialog label > :is(input, select, textarea) { display: block; width: 100%; margi
   <span class="status" id="status" role="status"></span>
 </header>
 <main><div class="column" id="chat"></div></main>
+<div id="beside"></div>
 <form id="send"><div class="column" style="flex:1;display:flex;gap:8px;align-items:end;flex-wrap:wrap">
   <textarea id="text" rows="1" placeholder="Message the agent" aria-label="Message"></textarea>
   <label class="check" title="The agent gets a trigger. It decides if it tells you something.">
@@ -84,106 +93,208 @@ const make = (tag, name, text) => {
 const post = (action, body) => fetch(`/api/${action}`, {
   method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
 }).then(refresh);
-let run = null;      // The number of an earlier chat, or null for the newest one.
-let state = null;
+const pretty = (v) => typeof v === "string" ? v : JSON.stringify(v, null, 2);
+const count = (v) => (v ?? 0).toLocaleString();
+// The address names the shown chat and fork: #chat=2&fork=1. Without it, the page
+// follows the newest fork of the newest chat.
+const place = () => {
+  const q = new URLSearchParams(location.hash.slice(1));
+  const number = (k) => q.has(k) ? Number(q.get(k)) - 1 : null;
+  return { run: number("chat"), fork: number("fork") };
+};
+const link = (text, fork) => {
+  const a = make("a", "", text);
+  a.href = `#chat=${(place().run ?? state.runs.length - 1) + 1}&fork=${fork + 1}`;
+  return a;
+};
+const follow = () => { if (location.hash) location.hash = ""; };
+let state = null, chat = null, seen = "", shown = "";
 const rows = new Map(); // The shown rows: id -> [element, its data as text].
 
-const pretty = (v) => typeof v === "string" ? v : JSON.stringify(v, null, 2);
-const plain = (item) => {
-  // One part of a request or an answer, as short text.
-  if (typeof item !== "object" || item === null) return pretty(item);
-  const parts = Array.isArray(item.content) ? item.content : [item.content ?? item.output ?? item.arguments];
-  const text = parts.map((p) => p?.text ?? p?.input ?? p?.content ?? p).filter((p) => p != null).map(pretty).join("\n");
-  const name = [item.role ?? item.type, item.name].filter(Boolean).join(" ");
-  return `[${name}] ${text}`;
-};
-const input = (r) => r.input ?? r.messages ?? [];
+// A closed part. Its content is made when it opens.
+function fold(title, fill, open = false) {
+  const box = make("details");
+  box.append(make("summary", "", title));
+  box.addEventListener("toggle", () => { if (box.open && box.children.length === 1) box.append(...[fill()].flat()); });
+  if (open) { box.append(...[fill()].flat()); box.open = true; }
+  return box;
+}
+const block = (v) => make("pre", "", pretty(v));
 
-async function openCall(box, call) {
-  const chosen = run ?? state.runs.length - 1;
-  const get = (n) => fetch(`/api/calls/${n}?run=${chosen}`).then((r) => r.json());
-  const [now, before] = await Promise.all([get(call.number), call.number ? get(call.number - 1) : null]);
-  const old = before ? input(before.request).map((i) => JSON.stringify(i)) : [];
-  let same = 0;
-  while (same < old.length && old[same] === JSON.stringify(input(now.request)[same])) same++;
-  const add = (title, text) => {
-    if (!text) return;
-    inner.append(make("h4", "", title), make("pre", "", text));
-  };
-  const inner = make("div", "inner");
-  add(same ? `New since the last call (after ${same} earlier parts)` : "Sent to the model",
-    input(now.request).slice(same).map(plain).join("\n\n"));
-  add("The model answered", Array.isArray(now.output) ? now.output.map(plain).join("\n\n") : pretty(now.output ?? ""));
-  const whole = make("details");
-  whole.append(make("summary", "", "The whole request, with instructions and tools"));
-  whole.addEventListener("toggle", () => {
-    if (whole.children.length === 1) whole.append(make("pre", "", pretty(now.request)));
-  });
-  inner.append(whole);
-  box.querySelector(".inner")?.remove();
-  box.append(inner);
+function argumentsOf(value) {
+  // The arguments of a tool: one line for each short value, else a block.
+  let found = value;
+  if (typeof value === "string") try { found = JSON.parse(value); } catch { return [block(value)]; }
+  if (typeof found !== "object" || found === null || Array.isArray(found)) return [block(found)];
+  return [block(Object.entries(found).map(([k, v]) => `${k}: ${pretty(v)}`).join("\n"))];
+}
+const toolCall = (name, value) => [make("div", "note", `Calls ${name}`), ...argumentsOf(value)];
+const secret = (v) => `${count(v.length)} characters, encrypted: only the provider can read them`;
+
+// The content of one part of the history, for the three APIs. Each form that the
+// page does not know shows as JSON, so nothing stays hidden.
+function content(item) {
+  const found = [];
+  const other = { ...item };
+  const take = (name) => { const v = other[name]; delete other[name]; return v; };
+  for (const label of ["role", "id", "status", "phase", "logprobs", "index", "call_id", "tool_call_id",
+    "tool_use_id", "cache_control", "signature", "caller", "format"]) delete other[label];
+  const type = take("type");
+  if (type === "reasoning" || type === "thinking") {
+    const text = [other.summary, other.content].flat().map((p) => p?.text).filter(Boolean).join("\n\n") || other.thinking;
+    const hidden = other.encrypted_content;
+    ["summary", "content", "thinking", "encrypted_content"].forEach(take);
+    if (text) found.push(fold("Reasoning", () => make("div", "text", text), true));
+    if (hidden) found.push(make("div", "note", `Reasoning: ${secret(hidden)}`));
+    if (!text && !hidden) found.push(make("div", "note", "Reasoning, with no text"));
+  } else if (type === "redacted_thinking") {
+    found.push(make("div", "note", `Reasoning: ${secret(take("data") ?? "")}`));
+  } else if (type === "function_call") {
+    found.push(...toolCall(take("name"), take("arguments")));
+  } else if (type === "tool_use") {
+    found.push(...toolCall(take("name"), take("input")));
+  } else if (type === "function_call_output") {
+    found.push(...result(take("output")));
+  } else if (type === "tool_result") {
+    found.push(...result(take("content")));
+    if (take("is_error")) found.unshift(make("div", "note bad", "The tool failed"));
+  } else if (item.role === "tool") {
+    take("name"); found.push(...result(take("content")));
+  } else {
+    const thought = take("reasoning") ?? take("reasoning_content");
+    if (thought) found.push(fold("Reasoning", () => make("div", "text", thought), true));
+    for (const part of [take("content") ?? [], take("text") ?? []].flat()) {
+      if (typeof part === "string") found.push(make("div", "text", part));
+      else if (typeof part?.text === "string") {
+        found.push(make("div", "text", part.text));
+        if (part.annotations?.length) found.push(block(part.annotations));
+      } else if (item.role && part?.type) found.push(...content(part));
+      else found.push(block(part));
+    }
+    for (const call of take("tool_calls") ?? [])
+      found.push(...(call.function ? toolCall(call.function.name, call.function.arguments) : [block(call)]));
+    for (const each of take("reasoning_details") ?? [])
+      if (each.data || each.signature) found.push(make("div", "note",
+        each.data ? `Reasoning: ${secret(each.data)}` : "The reasoning has a signature of the provider"));
+      else if (!thought) found.push(block(each));
+    if (type && !["message", "text"].includes(type)) other.type = type;
+  }
+  for (const [k, v] of Object.entries(other))
+    if (v === null || v === "" || (Array.isArray(v) && !v.length)) delete other[k];
+  if (Object.keys(other).length) found.push(block(other));
+  return found;
+}
+const result = (v) => {
+  const parts = Array.isArray(v) ? v : [v];
+  return parts.map((p) => block(p?.text ?? p ?? ""));
+};
+
+function kind(item) {
+  const type = item.type, inner = Array.isArray(item.content) ? item.content[0]?.type : null;
+  if (type === "function_call_output" || item.role === "tool" || inner === "tool_result") return "Tool result";
+  if (item.role === "user") return "User";
+  if (item.role === "system" || item.role === "developer") return "Instructions";
+  return "Model";
 }
 
-function drawCall(call) {
-  const u = call.usage, n = (v) => (v ?? 0).toLocaleString();
-  const cached = u.input_tokens_details?.cached_tokens ?? u.cache_read_input_tokens;
-  const failed = call.status && call.status >= 400;
-  const text = call.seconds === null ? "the model is working"
-    : failed ? `failed (${call.status})`
-    : `${n(u.input_tokens ?? u.prompt_tokens)} tokens in${cached ? ` (${n(cached)} cached)` : ""}, `
-      + `${n(u.output_tokens ?? u.completion_tokens)} out, ${call.seconds} s`;
-  const box = make("details", failed ? "bad" : "");
-  box.append(make("summary", "", `Model call: ${text}`));
-  box.addEventListener("toggle", () => { if (box.open) openCall(box, call); });
+function drawItem({ item, by, rewritten }) {
+  const who = kind(item);
+  const box = make("div", `part${who === "User" ? " user" : ""}${rewritten ? " rewritten" : ""}`);
+  const line = make("div", "who");
+  const notes = [who];
+  if (by === "program") notes.push("written by the agent program, not by the model");
+  if (rewritten) notes.push("not like this in the chat before");
+  line.append(make("span", "", notes.join(" · ")));
+  const json = make("button", "link", "JSON");
+  json.onclick = () => {
+    const old = box.querySelector(":scope > pre.json");
+    old ? old.remove() : box.append(make("pre", "json", pretty(item)));
+  };
+  line.append(json);
+  box.append(line);
+  if (who === "Instructions") box.append(fold(`${count(pretty(item.content).length)} characters`, () => content(item)));
+  else box.append(...content(item));
+  const said = who === "User" && state.sent.findLast((m) => JSON.stringify(item).includes(JSON.stringify(m.text).slice(1, -1)));
+  if (said) {
+    const again = make("button", "link", "Try again in a new chat");
+    again.onclick = () => { follow(); post("send", { text: said.text, event: said.event, fresh: true }); };
+    box.append(again);
+  }
   return box;
 }
 
-function drawMessage(m) {
-  if (m.kind === "step") return make("div", "step", `› ${m.text}`);
-  if (m.role === "note") return make("div", "note", m.text);
-  const box = make("div", m.role);
-  if (m.title) box.append(make("b", "", m.title));
-  box.append(make("div", "text", m.text));
-  const under = make("div", "under");
-  if (m.role === "operator") {
-    if (m.event) under.append(make("span", "note", "sent as an event  "));
-    const again = make("button", "link", "Try again in a new chat");
-    again.onclick = () => { run = null; post("send", { text: m.text, event: m.event, fresh: true }); };
-    under.append(again);
-  } else {
-    const told = [m.pin && "pinned", m.notify && `phone notice: ${m.notify}`].filter(Boolean).join(", ");
-    if (told) under.append(make("div", "note", told));
-    if (m.kind === "request") under.append(make("pre", "", pretty(m.ha)));
-    const choices = m.kind === "request" ? ["Approve", "Refuse"] : (m.choices ?? []).map((c) => c.label);
-    if (m.answered) under.append(make("div", "note", `You answered: ${m.answered}`));
-    else if (run === null) choices.forEach((label, i) => {
-      const b = make("button", "", label);
-      b.onclick = () => m.kind === "request" ? post("decide", { id: m.id, approve: i === 0 })
-        : post("answer", { id: m.id, choice: i });
-      under.append(b, " ");
-    });
-  }
-  box.append(under);
+function drawCall(call) {
+  const u = call.usage;
+  const cached = u.input_tokens_details?.cached_tokens ?? u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens;
+  const live = call.seconds === null, failed = !live && !call.complete;
+  const facts = live ? "the model answers now"
+    : [failed && (call.status >= 400 ? `failed (${call.status})` : "stopped before its end"),
+      `${count(u.input_tokens ?? u.prompt_tokens)} tokens in${cached ? ` (${count(cached)} cached)` : ""}`,
+      `${count(u.output_tokens ?? u.completion_tokens)} out`, `${call.seconds} s`].filter(Boolean).join(", ");
+  const effort = call.settings.reasoning?.effort ?? call.settings.reasoning_effort;
+  const box = make("div");
+  const chosen = place().run ?? state.runs.length - 1;
+  const head = fold(`Call ${call.number + 1} · ${call.model.split("/").pop()}${effort ? ` · ${effort}` : ""} · ${facts}`, () => {
+    const inner = make("div", "inner");
+    inner.append(make("h4", "", "The settings of this call"), block(call.settings));
+    for (const name of ["request", "response"]) inner.append(fold(`The whole ${name}, as JSON`, () => {
+      const pre = make("pre", "", "…");
+      fetch(`/api/calls/${call.number}?run=${chosen}`).then((r) => r.json()).then((d) => { pre.textContent = pretty(d[name]); });
+      return pre;
+    }));
+    return inner;
+  });
+  head.classList.add("call"); if (failed) head.classList.add("bad");
+  box.append(head);
+  if (failed) box.append(make("div", "note", "This answer is not a part of the history."));
+  if (call.error) box.append(make("pre", "bad", pretty(call.error)));
+  for (const item of call.output) box.append(drawItem({ item, by: "model" }));
+  if (call.dropped) box.append(make("div", "note", `The agent did not send this field back to the model: ${call.dropped.join(", ")}`));
+  return box;
+}
+
+function drawHead(head) {
+  const box = make("div");
+  const text = head.instructions;
+  if (text) box.append(fold(`Instructions · ${count(pretty(text).length)} characters`, () =>
+    Array.isArray(text) ? text.map((p) => make("pre", "", p.text ?? pretty(p))) : block(text)));
+  box.append(fold(`Tools · ${head.tools.length}`, () => head.tools.map((tool) => {
+    const name = tool.name ?? tool.function?.name ?? tool.type;
+    return fold(name, () => block(tool));
+  })));
+  return box;
+}
+
+function drawLinks({ text, links }) {
+  const box = make("div", "fork");
+  box.append(text);
+  links.forEach(([name, fork]) => box.append(" ", link(name, fork)));
   return box;
 }
 
 function draw() {
-  const entries = [
-    ...state.messages.map((m) => [m.created_at, m.id, m, drawMessage]),
-    ...state.calls.map((c) => [c.created_at, `call-${c.number}`, c, drawCall]),
-  ].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  const entries = [];
+  if (chat) {
+    if (chat.parent !== null) entries.push(["parent", {
+      text: `The history was rewritten here: ${chat.why.join(", ")}.`, links: [["See the chat before that", chat.parent]] }, drawLinks]);
+    entries.push(["head", chat.head, drawHead]);
+    chat.rows.forEach((r, i) => entries.push([`row-${i}`, r, r.type === "call" ? drawCall : drawItem]));
+    chat.children.forEach((c) => entries.push([`child-${c.number}`, {
+      text: `The history was rewritten after this: ${c.why.join(", ")}.`, links: [["Go to the new chat", c.number]] }, drawLinks]));
+  }
   const main = document.querySelector("main");
-  const low = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
-  const keys = new Set(entries.map((e) => e[1]));
+  const now = JSON.stringify([state.runs.length, place(), chat?.number]);
+  const low = now !== shown || main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+  if (now !== shown) { rows.forEach(([e]) => e.remove()); rows.clear(); shown = now; }
+  const keys = new Set(entries.map((e) => e[0]));
   for (const [key, [element]] of rows) if (!keys.has(key)) { element.remove(); rows.delete(key); }
   let last = null;
-  for (const [, key, data, drawer] of entries) {
-    const text = JSON.stringify([data, run]);
+  for (const [key, data, drawer] of entries) {
+    const text = JSON.stringify(data);
     let row = rows.get(key);
     if (!row || row[1] !== text) {
       const element = drawer(data);
-      if (row?.[0].open) element.open = true;
-      row ? row[0].replaceWith(element) : null;
+      if (row) row[0].replaceWith(element);
       rows.set(key, row = [element, text]);
     }
     const next = last ? last.nextSibling : $("chat").firstChild;
@@ -191,45 +302,76 @@ function draw() {
     last = row[0];
   }
   if (low) main.scrollTop = main.scrollHeight;
+}
 
-  const total = state.calls.reduce((s, c) => s + (c.usage.total_tokens
-    ?? (c.usage.input_tokens ?? 0) + (c.usage.output_tokens ?? 0)), 0);
-  $("status").textContent = (!state.connected ? "the agent is starting"
-    : state.busy && run === null ? "working" : "ready") + (total ? ` · ${total.toLocaleString()} tokens` : "");
+function drawBeside() {
+  // What is not in a model call: it waits for the model, for you, or never gets there.
+  const text = JSON.stringify(state.beside);
+  if ($("beside").dataset.text === text) return;
+  $("beside").dataset.text = text;
+  $("beside").replaceChildren();
+  if (!state.beside.length) return;
+  const column = make("div", "column");
+  for (const m of state.beside) {
+    const box = make("div");
+    const title = { waits: "The model has not read this yet", asks: "The agent waits for you",
+      program: "Shown in hagent by the agent program, not by the model" }[m.beside];
+    box.append(make("div", "note", title), make("div", "text", m.text));
+    if (m.beside === "asks") {
+      const request = m.kind === "request";
+      (request ? ["Approve", "Refuse"] : m.choices.map((c) => c.label)).forEach((label, i) => {
+        const b = make("button", "", label);
+        b.onclick = () => request ? post("decide", { id: m.id, approve: i === 0 }) : post("answer", { id: m.id, choice: i });
+        box.append(b, " ");
+      });
+    }
+    column.append(box);
+  }
+  $("beside").append(column);
+}
+
+function drawTop() {
+  const { run } = place();
+  $("status").textContent = (!state.connected ? "the agent is starting" : state.busy && run === null ? "working" : "ready")
+    + (state.tokens ? ` · ${count(state.tokens)} tokens` : "");
   $("setup").textContent = state.model.split("/").pop() + (state.effort ? ` · ${state.effort}` : "");
-  $("stop").hidden = !state.busy || run !== null;
-  const chosen = String(run ?? state.runs.length - 1);
+  $("stop").hidden = !state.busy || (run !== null && run !== state.runs.length - 1);
   const names = state.runs.map((r, i) => `${i + 1}. ${r.text}${r.models.length ? ` (${r.models.map((m) => m.split("/").pop()).join(", ")})` : ""}`);
   if ($("runs").dataset.names !== JSON.stringify(names)) {
     $("runs").dataset.names = JSON.stringify(names);
     $("runs").replaceChildren(...names.map((n, i) => new Option(n, i)));
   }
-  $("runs").value = chosen;
+  $("runs").value = String(run ?? state.runs.length - 1);
 }
 
 async function refresh() {
   try {
-    const wanted = run;
-    const found = await fetch(`/api/state${wanted === null ? "" : `?run=${wanted}`}`).then((r) => r.json());
-    if (wanted !== run) return;
-    state = found;
-    draw();
+    const at = location.hash, { run, fork } = place();
+    const query = new URLSearchParams({ seen });
+    if (run !== null) query.set("run", run);
+    if (fork !== null) query.set("fork", fork);
+    const answer = await fetch(`/api/state?${query}`);
+    if (at !== location.hash) return;
+    if (!answer.ok) { follow(); return; } // The chat of an old address is gone.
+    state = await answer.json();
+    if (at !== location.hash) return;
+    if ("chat" in state) { chat = state.chat; seen = state.version; draw(); }
+    drawTop(); drawBeside();
   } catch { $("status").textContent = "the playground does not answer"; }
 }
 
+window.onhashchange = () => { seen = ""; refresh(); };
 $("runs").onchange = (e) => {
   const n = Number(e.target.value);
-  run = n === state.runs.length - 1 ? null : n;
-  rows.forEach(([element]) => element.remove()); rows.clear();
-  refresh();
+  location.hash = n === state.runs.length - 1 ? "" : `chat=${n + 1}`;
 };
-$("fresh").onclick = () => { run = null; post("reset", {}); $("text").focus(); };
+$("fresh").onclick = () => { follow(); post("reset", {}); $("text").focus(); };
 $("stop").onclick = () => post("stop", {});
 $("send").onsubmit = (e) => {
   e.preventDefault();
   const text = $("text").value.trim();
   if (!text) return;
-  run = null; $("text").value = "";
+  follow(); $("text").value = "";
   post("send", { text, event: $("event").checked });
 };
 $("text").onkeydown = (e) => {

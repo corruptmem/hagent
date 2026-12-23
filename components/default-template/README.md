@@ -28,9 +28,21 @@ mise run play
 ```
 
 The real agent runs as root in a small Debian container with a shell. A small
-program (`playground/hub.py`) takes the place of hagent. The page shows each call
-of the model and each step. Open a call to read what the agent sent and what came
-back.
+program (`playground/hub.py`) takes the place of hagent.
+
+The page is an exact view of the model calls. It shows the instructions, the
+tools, each part that the agent sent and each part that came back, and nothing
+else. Below each line "Call" is the answer to all that is above it. Open the line
+for the settings of the call and for its request and response as JSON.
+
+A call that continues the history adds to the chat. A call that changes the
+history starts a **fork**: a new chat with a link to the one before the change. A
+compaction does this, and also "Stop", new instructions and changed tools. A mark
+at the left shows each part that replaces an older one.
+
+The box above the input field holds what is not in a model call: a message that
+the model did not read yet, a question that waits for you, and a text that the
+program of the agent wrote.
 
 - **Change the agent:** edit `agentd/src/agentd`. The agent starts again by
   itself. A change of `instructions.md` applies from the next message.

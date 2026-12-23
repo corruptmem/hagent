@@ -7,11 +7,13 @@ It serves three things, with only the standard library:
   uses, and it keeps everything in memory;
 - the model addresses at 127.0.0.1:3180. It adds the key, sends the call to the
   provider and records it;
-- the page and its API at port 8000.
+- the page and its API at port 8000. The chat on the page comes only from the
+  recorded model calls (conversation.py).
 """
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -21,12 +23,14 @@ import socketserver
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+
+from conversation import Answer, Conversation, Fork, read_answer
 
 IPC = Path("/hagent/ipc")
 PAGE = Path(__file__).with_name("index.html")
@@ -84,7 +88,14 @@ class Hub:
         return found
 
     def new_run(self) -> None:
-        self.runs.append({"started": now(), "messages": {}, "calls": []})
+        self.runs.append(
+            {
+                "started": now(),
+                "messages": {},
+                "calls": [],
+                "conversation": Conversation(),
+            }
+        )
         self.items = {}
 
     def ident(self, kind: str) -> str:
@@ -106,7 +117,7 @@ class Hub:
         self.changed.notify_all()
         return message
 
-    def put(self, kind: str, data: dict[str, Any], cause: str) -> None:
+    def put(self, kind: str, data: dict[str, Any], cause: str) -> str:
         ident = self.ident("inbox")
         self.items[ident] = {
             "id": ident,
@@ -121,6 +132,7 @@ class Hub:
             "data": data,
         }
         self.changed.notify_all()
+        return ident
 
     # ------------------------------------------------- the channel of the agent
 
@@ -210,19 +222,23 @@ class Hub:
 
     # ------------------------------------------------------- the API of the page
 
-    def state(self, number: int | None) -> dict[str, Any]:
+    def state(self, number: int | None, fork: int | None, seen: str) -> dict[str, Any]:
+        """The state of the page. ``chat`` is absent when the page already has
+        the version ``seen``."""
         run = self.runs[number] if number is not None else self.run
-        calls = [
-            {k: v for k, v in c.items() if k not in {"request", "output"}}
-            for c in run["calls"]
-        ]
-        return {
+        forks = run["conversation"].forks
+        shown = (forks[fork] if fork is not None else forks[-1]) if forks else None
+        size = sum(len(c["raw"]) for c in run["calls"])
+        ended = sum(c["seconds"] is not None for c in run["calls"])
+        version = json.dumps(
+            [run["started"], shown and shown.number, len(forks), ended, size]
+        )
+        state = {
             "model": self.model,
             "effort": self.effort,
             "brief": self.brief,
             "runs": [
                 {
-                    "started": r["started"],
                     "models": sorted({c["model"] for c in r["calls"]}),
                     "text": next(
                         (m["text"] for m in r["messages"].values()), "(empty)"
@@ -230,13 +246,80 @@ class Hub:
                 }
                 for r in self.runs
             ],
-            "messages": list(run["messages"].values()),
-            "calls": calls,
+            "sent": [m for m in run["messages"].values() if m["role"] == "operator"],
+            "tokens": sum(tokens(c["usage"]) for c in run["calls"]),
             "busy": any(
                 i["state"] in {"queued", "leased"} for i in self.items.values()
             ),
             "connected": time.monotonic() - self.last_read < AWAY and not self.held(),
+            "beside": self.beside(run) if run is self.run else [],
+            "version": version,
         }
+        if version != seen:
+            state["chat"] = shown and self.chat(run, shown)
+        return state
+
+    def chat(self, run: dict[str, Any], fork: Fork) -> dict[str, Any]:
+        """One fork as the page shows it, with the facts of each call."""
+        rows = []
+        for row in fork.rows:
+            if row["type"] == "call":
+                call = run["calls"][row["number"]]
+                facts = ("model", "created_at", "status", "usage", "seconds")
+                row = row | {k: call[k] for k in facts}  # noqa: PLW2901
+                if call["seconds"] is None:  # The answer still arrives.
+                    text = bytes(call["raw"]).decode(errors="replace")
+                    row["output"] = read_answer(text).items
+            rows.append(row)
+        return {
+            "number": fork.number,
+            "parent": fork.parent,
+            "why": fork.why,
+            "head": fork.head,
+            "rows": rows,
+            "children": [
+                {"number": f.number, "why": f.why}
+                for f in run["conversation"].forks
+                if f.parent == fork.number
+            ],
+        }
+
+    def recorded(self, run: int, number: int) -> dict[str, Any]:
+        """The request and the response of one call, as they were."""
+        call = self.runs[run]["calls"][number]
+        return {"request": call["request"], "response": call["response"]}
+
+    def beside(self, run: dict[str, Any]) -> list[dict[str, Any]]:
+        """What is not a part of a model call now: a message that no call has
+        yet, a question that waits, and a text that did not come from a model."""
+        found = []
+        read = "\n".join(
+            text
+            for call in run["calls"]
+            for value in (call["request"], call["output"])
+            for text in texts_of(value)
+        )
+        messages = list(self.messages.values())
+        operator = [m["created_at"] for m in messages if m["role"] == "operator"]
+        asked = max(operator, default="")
+        for message in messages:
+            text = message["text"].strip()
+            waits = self.items.get(message.get("item", ""), {}).get("state")
+            asks = message["kind"] == "request" or message.get("choices")
+            if message["role"] == "operator":
+                if waits in {"queued", "leased"} and text not in read:
+                    found.append(message | {"beside": "waits"})
+            elif asks and not message.get("answered"):
+                found.append(message | {"beside": "asks"})
+            elif (
+                message["kind"] != "step"
+                and message["state"] == "final"
+                and message["created_at"] > asked
+                # One message can hold the texts of more than one call.
+                and any(part.strip() not in read for part in text.split("\n\n"))
+            ):
+                found.append(message | {"beside": "program"})
+        return found
 
     def order(self, *, reset: bool) -> None:
         self.orders += 1
@@ -255,12 +338,14 @@ class Hub:
                     self.act("reset", {})
                 text = str(body["text"])
                 event = bool(body.get("event"))
-                self.say("operator", {"text": text, "event": event})
+                message = self.say("operator", {"text": text, "event": event})
                 if event:
                     data = {"trigger": {"trigger_id": "playground"}, "text": text}
-                    self.put("trigger", data, "A trigger of the playground")
+                    cause = "A trigger of the playground"
+                    message["item"] = self.put("trigger", data, cause)
                 else:
-                    self.put("message", {"text": text}, "Operator message")
+                    data = {"text": text}
+                    message["item"] = self.put("message", data, "Operator message")
             case "answer":
                 message = self.messages[body["id"]]
                 choice = message["choices"][int(body["choice"])]
@@ -277,7 +362,6 @@ class Hub:
                 for item in self.items.values():
                     item["state"] = "acked"
                 self.order(reset=False)
-                self.say("note", {"text": "Stopped."})
             case "reset":
                 self.new_run()
                 self.order(reset=True)
@@ -290,37 +374,25 @@ class Hub:
 hub = Hub()
 
 
-def outcome(text: str) -> tuple[Any, dict[str, Any]]:
-    """The output and the usage in the answer of a provider."""
-    events = []
-    for line in text.splitlines():
-        if line.startswith("data: {"):
-            try:
-                events.append(json.loads(line[6:]))
-            except ValueError:
-                continue
-    if not events:
-        try:
-            events = [json.loads(text)]
-        except ValueError:
-            return text, {}
-    usage: dict[str, Any] = {}
-    for event in events:
-        inner = event.get("response") or event.get("message") or {}
-        usage |= event.get("usage") or inner.get("usage") or {}
-        if event.get("type") == "response.completed":
-            return inner.get("output"), usage
-    if "error" in events[-1]:
-        return events[-1]["error"], usage
-    said = []
-    for event in events:
-        said += [
-            choice.get("delta") or choice.get("message")
-            for choice in event.get("choices") or ()
-        ]
-        if event.get("type") in {"content_block_start", "content_block_delta"}:
-            said.append(event.get("content_block") or event.get("delta"))
-    return said or events, usage
+def tokens(usage: dict[str, Any]) -> int:
+    first = usage.get("input_tokens", usage.get("prompt_tokens")) or 0
+    last = usage.get("output_tokens", usage.get("completion_tokens")) or 0
+    return int(first + last)
+
+
+def texts_of(value: Any) -> Iterator[str]:
+    """Each text in ``value``, also in the arguments of a tool call."""
+    if isinstance(value, str):
+        yield value
+        if value.startswith("{"):
+            with contextlib.suppress(ValueError):
+                yield from texts_of(json.loads(value))
+    elif isinstance(value, dict):
+        for each in value.values():
+            yield from texts_of(each)
+    elif isinstance(value, list):
+        for each in value:
+            yield from texts_of(each)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -409,18 +481,22 @@ class ModelHandler(Handler):
             "created_at": now(),
             "status": None,
             "request": body,
-            "output": None,
+            "response": None,
+            "output": [],
             "usage": {},
             "seconds": None,
+            "raw": bytearray(),
         }
         with hub.changed:
-            calls = hub.run["calls"]
-            call["number"] = len(calls)
-            calls.append(call)
+            run = hub.run
+            call["number"] = len(run["calls"])
+            run["calls"].append(call)
+            run["conversation"].start(call["number"], body)
         started = time.monotonic()
         if not key:
             message = f"{variable} is not set where you started the playground"
-            call |= {"status": 401, "output": message, "seconds": 0}
+            call |= {"status": 401, "seconds": 0}
+            run["conversation"].end(call["number"], Answer(error=message))
             self.fail(401, message)
             return
         headers = {"content-type": "application/json", "accept-encoding": "identity"}
@@ -431,7 +507,6 @@ class ModelHandler(Handler):
             headers["x-api-key"] = key
         else:
             headers["authorization"] = f"Bearer {key}"
-        text = b""
         connection = http.client.HTTPSConnection(host, timeout=600)
         try:
             connection.request("POST", f"{base}{rest}", raw, headers)
@@ -443,7 +518,7 @@ class ModelHandler(Handler):
             self.send_header("transfer-encoding", "chunked")
             self.end_headers()
             while part := answer.read1(65536):
-                text += part
+                call["raw"] += part
                 self.wfile.write(f"{len(part):x}\r\n".encode() + part + b"\r\n")
                 self.wfile.flush()
             self.wfile.write(b"0\r\n\r\n")
@@ -451,16 +526,19 @@ class ModelHandler(Handler):
             self.close_connection = True
             if call["status"] is None:
                 call["status"] = 502
-                text = str(err).encode()
+                call["raw"] += str(err).encode()
                 self.fail(502, f"no connection to {host}: {err}")
         finally:
             connection.close()
-            output, usage = outcome(text.decode(errors="replace"))
-            call |= {
-                "output": output,
-                "usage": usage,
-                "seconds": round(time.monotonic() - started, 1),
-            }
+            found = read_answer(call["raw"].decode(errors="replace"))
+            with hub.changed:
+                call |= {
+                    "response": found.response,
+                    "output": found.items,
+                    "usage": found.usage,
+                    "seconds": round(time.monotonic() - started, 1),
+                }
+                run["conversation"].end(call["number"], found)
 
     def fail(self, status: int, message: str) -> None:
         self.send(status, json.dumps({"error": {"message": message}}).encode())
@@ -481,15 +559,16 @@ class PageHandler(Handler):
             return
         url = urlsplit(self.path)
         query = parse_qs(url.query)
-        run = int(query["run"][0]) if "run" in query else None
+        run, fork = (int(query[k][0]) if k in query else None for k in ("run", "fork"))
+        seen = query.get("seen", [""])[0]
         if url.path == "/":
             self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif url.path == "/api/state":
-            self.reply(lambda: hub.state(run))
+            self.reply(lambda: hub.state(run, fork, seen))
         elif found := re.fullmatch(r"/api/calls/(\d+)", url.path):
             number = int(found[1])
             chosen = -1 if run is None else run
-            self.reply(lambda: hub.runs[chosen]["calls"][number])
+            self.reply(lambda: hub.recorded(chosen, number))
         else:
             self.send(404, b"{}")
 

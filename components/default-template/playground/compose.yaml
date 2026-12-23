@@ -19,6 +19,7 @@ services:
     ports: ["${PLAY_BIND:-127.0.0.1}:${PLAY_PORT:-8321}:8000"]
     volumes:
       - ./hub.py:/playground/hub.py:ro
+      - ./conversation.py:/playground/conversation.py:ro
       - ./index.html:/playground/index.html:ro
       - channel:/hagent/ipc
 

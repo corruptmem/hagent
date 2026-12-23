@@ -41,17 +41,18 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "PLR2004"]
+"test_*.py" = ["S101", "PLR2004"]
 
 [tool.mypy]
 python_version = "3.13"
 strict = true
 warn_unreachable = true
-files = ["src", "tests"]
-mypy_path = ["src", "tests"]
+files = ["src", "tests", "../playground/conversation.py", "../playground/tests"]
+mypy_path = ["src", "tests", "../playground"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
-pythonpath = ["src", "tests"]
+pythonpath = ["src", "tests", "../playground"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

@@ -8,4 +8,4 @@ uv sync --frozen --quiet
 uv run --no-sync ruff check . ../image ../playground --config pyproject.toml
 uv run --no-sync ruff format --check . ../image ../playground --config pyproject.toml
 uv run --no-sync mypy
-uv run --no-sync pytest -q -n 4
+uv run --no-sync pytest -c pyproject.toml -q -n 4 tests ../playground/tests

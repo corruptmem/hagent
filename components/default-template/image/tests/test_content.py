@@ -153,7 +153,7 @@ def check(path: Path) -> list[str]:  # noqa: PLR0912 - one step for each rule
         f"closed folder: {n}"
         for n, item in found.items()
         if item.isdir()
-        and item.mode & 0o005 != 0o005  # noqa: PLR2004
+        and item.mode & 0o005 != 0o005
         and not PRIVATE.fullmatch(n)
         and not n.startswith("srv/agent/.git/")
     ]
