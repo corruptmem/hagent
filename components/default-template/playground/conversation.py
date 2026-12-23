@@ -303,6 +303,7 @@ class Fork:
 class Conversation:
     def __init__(self) -> None:
         self.forks: list[Fork] = []
+        self.current: Fork | None = None  # The fork of the newest call.
         self._made: set[str] = set()  # The parts that a model wrote.
         self._detailed: dict[str, Json] = {}  # Such a part -> the row of its call.
         self._open: dict[int, tuple[Fork, Json, int]] = {}
@@ -335,6 +336,7 @@ class Conversation:
         }
         fork.rows.append(row)
         self._open[number] = (fork, row, len(keys))
+        self.current = fork
 
     def end(self, number: int, answer: Answer) -> None:
         """A call ended. Only a complete answer becomes a part of the history."""

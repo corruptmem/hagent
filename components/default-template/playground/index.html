@@ -96,7 +96,7 @@ const post = (action, body) => fetch(`/api/${action}`, {
 const pretty = (v) => typeof v === "string" ? v : JSON.stringify(v, null, 2);
 const count = (v) => (v ?? 0).toLocaleString();
 // The address names the shown chat and fork: #chat=2&fork=1. Without it, the page
-// follows the newest fork of the newest chat.
+// follows the fork of the newest call in the newest chat.
 const place = () => {
   const q = new URLSearchParams(location.hash.slice(1));
   const number = (k) => q.has(k) ? Number(q.get(k)) - 1 : null;

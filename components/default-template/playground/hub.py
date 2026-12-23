@@ -227,7 +227,7 @@ class Hub:
         the version ``seen``."""
         run = self.runs[number] if number is not None else self.run
         forks = run["conversation"].forks
-        shown = (forks[fork] if fork is not None else forks[-1]) if forks else None
+        shown = forks[fork] if fork is not None else run["conversation"].current
         size = sum(len(c["raw"]) for c in run["calls"])
         ended = sum(c["seconds"] is not None for c in run["calls"])
         version = json.dumps(

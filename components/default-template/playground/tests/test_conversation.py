@@ -267,6 +267,24 @@ def test_new_instructions_start_a_fork(api: OpenAI) -> None:
 
 
 @each_api
+def test_the_old_instructions_continue_the_old_fork(api: OpenAI) -> None:
+    (_, two), (_, said) = api.answers()
+    one = [api.user("Hello")]
+    more = [*one, *said, api.user("Again")]
+    last = [*more, *said, api.user("Once more")]
+
+    found = play(
+        (api.request(*one), two),
+        (api.request(*more, instructions="Be short."), two),
+        (api.request(*last), two),
+    )
+
+    assert len(found.forks) == 2
+    # The page follows the newest call, not the newest fork.
+    assert found.current is found.forks[0]
+
+
+@each_api
 def test_a_failed_call_is_no_part_of_the_history(api: OpenAI) -> None:
     (_, two), _ = api.answers()
     request = api.request(api.user("Hello"))
