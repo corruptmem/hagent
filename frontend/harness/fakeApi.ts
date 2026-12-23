@@ -11,14 +11,8 @@ import {
 import defaults from "../src/test/fixtures/defaults.json";
 import harnessFixture from "../src/test/fixtures/harnesses.json";
 import { MACHINE_NEW, templatePreview } from "./seed/machineNew";
-import type { Agent, EmbeddingEstimate } from "../src/api/types";
-import {
-  AGENTS,
-  AGENT_SUMMARIES,
-  ENERGY,
-  MACHINE,
-  versionsOf,
-} from "./seed/agents";
+import type { Agent } from "../src/api/types";
+import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
 import {
   machineAnswer,
   machineOutputs,
@@ -38,18 +32,12 @@ import {
   CATALOG,
   HA_USERS,
   NOTIFY_SERVICES,
-  KNOWLEDGE_STATUS,
   DIAGNOSTICS,
   MEMORY_REPORT,
   SETTINGS,
   SKILLS,
-  STORES,
-  itemHistory,
   outputHistoryOf,
   skillDetail,
-  storeFolder,
-  storeItem,
-  storeItems,
 } from "./seed/misc";
 interface Reply {
   status: number;
@@ -125,8 +113,6 @@ function harnessList() {
 }
 
 type Route = [RegExp, (m: RegExpMatchArray, q: URLSearchParams) => Reply];
-
-const dec = (s: string | undefined) => decodeURIComponent(s ?? "");
 
 /** `?fault=files` on the first page load: the first read of the files of a
  * machine fails. `?fault=budget`: the machine agents spent their budget.
@@ -281,49 +267,6 @@ const GET: Route[] = [
   [/^api\/ha\/catalog$/, () => ok(CATALOG)],
   [/^api\/ha\/users$/, () => ok(HA_USERS)],
   [/^api\/ha\/notify-services$/, () => ok(NOTIFY_SERVICES)],
-  [/^api\/knowledge\/stores$/, () => ok({ stores: STORES })],
-  [
-    /^api\/knowledge\/stores\/(\w+)$/,
-    (m) => {
-      const s = STORES.find((x) => x.id === m[1]);
-      return s ? ok(s) : notFound("The store");
-    },
-  ],
-  [
-    /^api\/knowledge\/stores\/(\w+)\/items$/,
-    (m) => ok({ items: storeItems(m[1] ?? "") }),
-  ],
-  [
-    /^api\/knowledge\/stores\/(\w+)\/folders(?:\/(.*))?$/,
-    (m) => ok(storeFolder(m[1] ?? "", dec(m[2]))),
-  ],
-  [
-    /^api\/knowledge\/stores\/(\w+)\/items\/(.*)$/,
-    (m) => {
-      const i = storeItem(m[1] ?? "", dec(m[2]));
-      return i ? ok(i) : notFound("The item");
-    },
-  ],
-  [
-    /^api\/knowledge\/stores\/(\w+)\/history\/(.*)$/,
-    (m) => ok({ versions: itemHistory(m[1] ?? "", dec(m[2])) }),
-  ],
-  // The waiting texts are those of one agent type.
-  [
-    /^api\/knowledge\/status$/,
-    (_m, q) =>
-      ok({
-        ...KNOWLEDGE_STATUS,
-        pending_embeddings:
-          q.get("kind") === "pipeline"
-            ? 0
-            : KNOWLEDGE_STATUS.pending_embeddings,
-      }),
-  ],
-  [
-    /^api\/knowledge\/settings\/(\w+)$/,
-    () => ok({ embedding: KNOWLEDGE_STATUS.embedding }),
-  ],
   [
     /^api\/skills$/,
     (_m, q) =>
@@ -366,41 +309,6 @@ const GET: Route[] = [
   [/^api\/inspect\/cost$/, (_m, q) => ok(costReport(q))],
 ];
 
-/** The refusal of a new embedding model, with its cost. */
-const REINDEX_CONFIRM: Reply = {
-  status: 409,
-  body: {
-    error: {
-      code: "reindex_confirm_required",
-      message: "Confirm the cost of the new vectors.",
-      details: {
-        embedding: { provider: "openai", model: "text-embedding-3-large" },
-        texts: 18_420,
-        tokens: 6_140_000,
-        cost_usd: 0.8,
-        payers: [
-          {
-            agent_id: null,
-            texts: 12_020,
-            tokens: 4_000_000,
-            cost_usd: 0.52,
-            over_budget: false,
-          },
-          {
-            agent_id: ENERGY,
-            texts: 6400,
-            tokens: 2_140_000,
-            cost_usd: 0.28,
-            over_budget: true,
-          },
-        ],
-        budget_usd: 5,
-        budget_left_usd: 3.2,
-      } satisfies EmbeddingEstimate,
-    },
-  },
-};
-
 /** The reply of the fake API to one request. */
 export function answer(
   method: string,
@@ -419,9 +327,6 @@ export function answer(
     AGENTS[MACHINE] = { ...agent, definition, version: agent.version + 1 };
     return ok(AGENTS[MACHINE]);
   }
-  // A new embedding model asks for a confirmation of its cost.
-  if (method === "PUT" && path.startsWith("api/knowledge/settings/"))
-    return REINDEX_CONFIRM;
   if (method === "POST" && path === "api/skills/import")
     return ok(SKILL_PREVIEW);
   // The New machine agent page (TASK-210.30): any URL is a template.

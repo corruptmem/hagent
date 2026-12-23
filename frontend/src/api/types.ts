@@ -6,10 +6,6 @@ export const PROVIDERS: readonly Provider[] = [
   "openrouter",
   "anthropic",
 ];
-/** The providers of decision models, of the refusal fallback model and of
- * embeddings: Anthropic serves chat models only (TASK-195). */
-export const DECISION_PROVIDERS: readonly Provider[] = ["openai", "openrouter"];
-
 export interface ModelRef {
   provider: Provider;
   model: string;
@@ -154,14 +150,6 @@ export interface HaTools {
   services: HaServices;
   admin: boolean;
 }
-export type StoreAccess = "read" | "read_write";
-
-export interface KnowledgeAttachment {
-  store_id: string;
-  access: StoreAccess;
-  inject_main: boolean;
-}
-
 export type ResultType = "none" | "text" | "structured";
 export type ConcurrencyMode = "queued" | "single" | "restart" | "parallel";
 /** The on-failure result mode (design section 9.7). */
@@ -255,14 +243,12 @@ export interface AgentDefinition {
   result: { type: ResultType; schema: Record<string, unknown> | null };
   tools: {
     self: boolean;
-    knowledge: boolean;
     /** The peer tools: messages to peer agents (task-55). */
     peer: boolean;
     /** The reads of the radio store and the radio triggers (TASK-254.3). */
     radio?: boolean;
     ha: HaTools;
   };
-  knowledge: KnowledgeAttachment[];
   assist: { enabled: boolean };
   budget: {
     /** null: the default agent budget of the settings. */
@@ -657,11 +643,6 @@ export interface AgentDefaults {
   definition: AgentDefinition;
 }
 
-export interface StoreRef {
-  id: string;
-  name: string;
-}
-
 export interface AgentSummary {
   id: string;
   name: string;
@@ -669,7 +650,6 @@ export interface AgentSummary {
   version: number;
   created_at: string;
   updated_at: string;
-  private_store: StoreRef | null;
   /** The parent agent of a sub-agent (task-51.5), else null. */
   parent_agent_id?: string | null;
   /** The kind of the definition (TASK-73). Only the agents list has it. */
@@ -748,184 +728,6 @@ export interface Catalog {
   labels: { id: string; name: string }[];
   domains: string[];
   services: string[];
-}
-
-export type DeleteChoice = "keep" | "delete";
-
-// Knowledge stores (docs/api.md, "Knowledge stores").
-
-export interface StoreAttachment {
-  agent_id: string;
-  agent_name: string;
-  access: StoreAccess;
-  inject_main: boolean;
-}
-
-export interface Store {
-  id: string;
-  name: string;
-  description: string;
-  private: boolean;
-  /** true: the app writes the store on each start. Nobody can change it. */
-  builtin?: boolean;
-  owner_agent_id: string | null;
-  /** The agent type that can use the store (TASK-231.6). */
-  agent_kind: AgentKind | null;
-  /** The ID of the original, when the update copied the store. */
-  copy_of: string | null;
-  size_limit: number;
-  size: number;
-  files: number;
-  documents: number;
-  created_at: string;
-  updated_at: string;
-  attached: StoreAttachment[];
-}
-
-export type ItemKind = "file" | "document";
-
-export interface Item {
-  path: string;
-  kind: ItemKind;
-  version: number;
-  size: number;
-  updated_at: string;
-  updated_by_agent_id: string | null;
-  media_type?: string;
-  pages?: number | null;
-}
-
-/** One entry of the outline of an item: a heading, a page or both. */
-export interface OutlineEntry {
-  heading?: string;
-  page?: number;
-}
-
-export interface ItemContent extends Item {
-  content: string;
-  part?: number;
-  parts?: number;
-  page?: number;
-  section?: string;
-  outline?: OutlineEntry[];
-  next_section?: string | null;
-}
-
-/** The sort columns of a store folder (docs/api.md, "List one folder of a
- * store"). */
-export type StoreFolderSort =
-  "name" | "kind" | "size" | "version" | "updated" | "updated_by";
-
-/** The sort order of a folder listing. */
-export type SortOrder = "asc" | "desc";
-
-/** One direct entry of a store folder: a folder, a file or a document. */
-export interface StoreFolderEntry {
-  name: string;
-  path: string;
-  kind: "dir" | ItemKind;
-  version: number | null;
-  size: number;
-  updated_at: string;
-  updated_by_agent_id: string | null;
-  media_type?: string;
-  pages?: number | null;
-  entries?: number;
-  total_bytes?: number;
-}
-
-/** One page of one store folder. */
-export interface StoreFolder {
-  path: string;
-  entries: StoreFolderEntry[];
-  count: number;
-  folders: number;
-  items: number;
-  offset: number;
-  limit: number;
-  sort: StoreFolderSort;
-  order: SortOrder;
-  truncated: boolean;
-  next_offset: number | null;
-}
-
-export interface ItemVersion {
-  version: number;
-  kind: ItemKind;
-  change: string;
-  deleted: boolean;
-  author: "agent" | "user";
-  author_agent_id: string | null;
-  size: number;
-  created_at: string;
-  content?: string | null;
-}
-
-export interface WriteResult {
-  store_id: string;
-  path: string;
-  version: number;
-  size: number;
-}
-
-export interface UploadResult extends WriteResult {
-  media_type: string;
-  pages: number | null;
-  sections: number;
-  passages: number;
-}
-
-export interface EmbeddingModel {
-  provider: Provider;
-  model: string;
-  dimensions?: number | null;
-}
-
-/** What a change of an embedding model costs (TASK-231.6). */
-export interface EmbeddingEstimate {
-  embedding: EmbeddingModel;
-  /** The texts that need a vector. */
-  texts: number;
-  tokens: number;
-  /** null: the price is unknown. */
-  cost_usd: number | null;
-  /** The parts of the sum. `agent_id` null is the budget of the type. */
-  payers: {
-    agent_id: string | null;
-    texts: number;
-    tokens: number;
-    cost_usd: number | null;
-    /** The agent cannot pay for all of its texts today. */
-    over_budget: boolean;
-  }[];
-  budget_usd: number;
-  budget_left_usd: number;
-}
-
-/** The amount of an estimate that the operator saw and confirmed. */
-export type ConfirmedEstimate = Pick<EmbeddingEstimate, "texts" | "cost_usd">;
-
-/** Texts that wait for the budget of an agent. */
-export interface SkippedTexts {
-  agent_id: string;
-  texts: number;
-}
-
-/** The knowledge search of one agent type. */
-export interface KnowledgeStatus {
-  search_mode: "hybrid" | "keyword";
-  fallback_reason: string | null;
-  sqlite_vec: boolean;
-  /** The chosen model. */
-  embedding: EmbeddingModel | null;
-  /** The model that the search uses: the old one until each text has a
-   * vector of the chosen one. */
-  search_embedding: EmbeddingModel | null;
-  pending_embeddings: number;
-  /** The agents with no budget, and the number of their texts that wait. */
-  budget_skipped_texts: SkippedTexts[];
-  last_error: string | null;
-  entity_catalog: number;
 }
 
 // Settings (docs/api.md, "Settings").

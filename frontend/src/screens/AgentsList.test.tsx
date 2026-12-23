@@ -149,10 +149,10 @@ describe("agents list", () => {
     });
   });
 
-  it("asks what to do with the private store before it deletes", async () => {
+  it("asks before it deletes an agent", async () => {
     const api = fakeApi((call) =>
       call.method === "DELETE"
-        ? { status: 200, body: { deleted: true, private_store: "keep" } }
+        ? { status: 200, body: { deleted: true } }
         : undefined,
     );
     renderApp("/agents");
@@ -160,15 +160,15 @@ describe("agents list", () => {
       await screen.findByRole("button", { name: "Delete" }),
     );
     const dialog = screen.getByRole("dialog", { name: "Delete agent" });
-    expect(dialog).toHaveTextContent("test_agent_private");
+    expect(dialog).toHaveTextContent("Test agent");
     expect(api.calls.some((c) => c.method === "DELETE")).toBe(false);
     await userEvent.click(
-      within(dialog).getByRole("button", { name: "Delete agent, keep store" }),
+      within(dialog).getByRole("button", { name: "Delete agent" }),
     );
     await waitFor(() => {
       expect(api.calls).toContainEqual({
         method: "DELETE",
-        path: `/api/agents/${AGENT_ID}?private_store=keep`,
+        path: `/api/agents/${AGENT_ID}`,
         body: undefined,
       });
     });

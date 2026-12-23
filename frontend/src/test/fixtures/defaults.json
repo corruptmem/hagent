@@ -30,7 +30,6 @@
     },
     "tools": {
       "self": false,
-      "knowledge": true,
       "ha": {
         "read": {
           "all": false,
@@ -59,7 +58,6 @@
       "peer": false,
       "radio": false
     },
-    "knowledge": [],
     "assist": {
       "enabled": false
     },

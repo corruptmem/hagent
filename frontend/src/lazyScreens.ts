@@ -14,10 +14,8 @@ import { preloadHarnessScreens } from "./harnesses/registry";
 const loaders = {
   Settings: () => import("./screens/settings/Settings"),
   Health: () => import("./screens/health/Health"),
-  StoreView: () => import("./screens/knowledge/StoreView"),
   SkillView: () => import("./screens/skills/SkillView"),
   Trace: () => import("./screens/inspect/Trace"),
-  KnowledgeList: () => import("./screens/knowledge/KnowledgeList"),
   SkillsList: () => import("./screens/skills/SkillsList"),
 };
 
@@ -32,17 +30,11 @@ export const Settings = lazy(() =>
 export const Health = lazy(() =>
   load(loaders.Health).then((m) => ({ default: m.Health })),
 );
-export const StoreView = lazy(() =>
-  load(loaders.StoreView).then((m) => ({ default: m.StoreView })),
-);
 export const SkillView = lazy(() =>
   load(loaders.SkillView).then((m) => ({ default: m.SkillView })),
 );
 export const Trace = lazy(() =>
   load(loaders.Trace).then((m) => ({ default: m.Trace })),
-);
-export const KnowledgeList = lazy(() =>
-  load(loaders.KnowledgeList).then((m) => ({ default: m.KnowledgeList })),
 );
 export const SkillsList = lazy(() =>
   load(loaders.SkillsList).then((m) => ({ default: m.SkillsList })),

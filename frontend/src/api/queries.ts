@@ -6,8 +6,6 @@ import type {
   InvocationPage,
   InvocationSummaryParams,
   Provider,
-  SortOrder,
-  StoreFolderSort,
 } from "./types";
 
 export const keys = {
@@ -19,24 +17,12 @@ export const keys = {
   defaults: ["defaults"] as const,
   haUsers: ["ha", "users"] as const,
   notifyServices: ["ha", "notify-services"] as const,
-  knowledge: ["knowledge"] as const,
   skills: ["skills"] as const,
   skillFind: (query: string) => ["skills", "find", query] as const,
   skillList: (owner: string) => ["skills", "list", owner] as const,
   skill: (id: string) => ["skills", id] as const,
   skillVersion: (id: string, version: number) =>
     ["skills", id, "versions", version] as const,
-  stores: ["knowledge", "stores"] as const,
-  store: (id: string) => ["knowledge", "stores", id] as const,
-  items: (id: string) => ["knowledge", "stores", id, "items"] as const,
-  storeFolder: (id: string, path: string, sort: string, order: string) =>
-    ["knowledge", "stores", id, "folder", path, sort, order] as const,
-  item: (id: string, path: string, section: string) =>
-    ["knowledge", "stores", id, "item", path, section] as const,
-  history: (id: string, path: string) =>
-    ["knowledge", "stores", id, "history", path] as const,
-  knowledgeStatus: (kind: string) => ["knowledge", "status", kind] as const,
-  knowledgeSettings: (kind: string) => ["knowledge", "settings", kind] as const,
   settings: ["settings"] as const,
   modelCatalogue: (provider: Provider) =>
     ["models", "catalogue", provider] as const,
@@ -145,67 +131,6 @@ export const skillVersionQuery = (id: string, version: number) =>
   queryOptions({
     queryKey: keys.skillVersion(id, version),
     queryFn: () => api.getSkillVersion(id, version),
-  });
-
-export const storesQuery = () =>
-  queryOptions({ queryKey: keys.stores, queryFn: api.listStores });
-
-export const storeQuery = (id: string) =>
-  queryOptions({ queryKey: keys.store(id), queryFn: () => api.getStore(id) });
-
-export const itemsQuery = (id: string) =>
-  queryOptions({ queryKey: keys.items(id), queryFn: () => api.listItems(id) });
-
-/** The page size of a store folder. */
-export const STORE_FOLDER_PAGE = 200;
-
-/** The pages of one store folder. The keys stay below the store, so the
- * mutations and the change events refresh them. */
-export const storeFolderQuery = (
-  id: string,
-  path: string,
-  sort: StoreFolderSort,
-  order: SortOrder,
-) =>
-  infiniteQueryOptions({
-    queryKey: keys.storeFolder(id, path, sort, order),
-    queryFn: ({ pageParam }) =>
-      api.getStoreFolder(id, path, {
-        sort,
-        order,
-        offset: pageParam,
-        limit: STORE_FOLDER_PAGE,
-      }),
-    initialPageParam: 0,
-    getNextPageParam: (last) => last.next_offset ?? undefined,
-  });
-
-export const itemQuery = (id: string, path: string, section = "") =>
-  queryOptions({
-    queryKey: keys.item(id, path, section),
-    queryFn: () => api.readItem(id, path, section || undefined),
-  });
-
-export const historyQuery = (id: string, path: string) =>
-  queryOptions({
-    queryKey: keys.history(id, path),
-    queryFn: () => api.history(id, path),
-  });
-
-/** The search status, with the waiting texts of one agent type. It loads
- * again while texts wait. */
-export const knowledgeStatusQuery = (kind: string) =>
-  queryOptions({
-    queryKey: keys.knowledgeStatus(kind),
-    queryFn: () => api.knowledgeStatus(kind),
-    refetchInterval: (query) =>
-      query.state.data?.pending_embeddings ? 5000 : false,
-  });
-
-export const knowledgeSettingsQuery = (kind: string) =>
-  queryOptions({
-    queryKey: keys.knowledgeSettings(kind),
-    queryFn: () => api.knowledgeSettings(kind),
   });
 
 export const settingsQuery = () =>

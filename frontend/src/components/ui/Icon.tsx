@@ -8,8 +8,6 @@
 const PATHS = {
   agents:
     "M12 6.6V3.9M10.5 3.3h3M7.8 6.6h8.4a3.6 3.6 0 0 1 3.6 3.6V15a3.6 3.6 0 0 1-3.6 3.6H7.8A3.6 3.6 0 0 1 4.2 15v-4.8a3.6 3.6 0 0 1 3.6-3.6zM9.3 11.95a.65.65 0 1 0 0 1.3.65.65 0 0 0 0-1.3zM14.7 11.95a.65.65 0 1 0 0 1.3.65.65 0 0 0 0-1.3z",
-  knowledge:
-    "M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2zM4 20a2 2 0 0 0 2 2h13v-4M8 7h7",
   skills:
     "M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z",
   inspect: "M3 12h4l3-8 4 16 3-8h4",
@@ -26,26 +24,17 @@ const PATHS = {
   clock: "M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
   // A push pin (TASK-158).
   pin: "M15 3l6 6-3 1-4 4 1 5-2 2-4-6-6 6M9 9l4-4",
-  spark:
-    "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6",
   // TASK-161: the top bar, the chat markers and the composer.
   updown: "M8 9l4-4 4 4M8 15l4 4 4-4",
   plus: "M12 5v14M5 12h14",
-  reply: "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 5 5v5",
-  resume: "M4 12a8 8 0 1 0 3-6.2M4 4v4h4",
   send: "M12 19V5M6 11l6-6 6 6",
   down: "M6 9l6 6 6-6",
   bolt: "M13 3L5 14h6l-1 7 8-11h-6z",
   // TASK-162: the turn-start card, the notes in the steps, the stop box.
-  commit: "M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 12h5.5M15.5 12H21",
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
   error: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v6M12 16.5v.5",
-  flag: "M5 21V4h11l-2 4 2 4H5",
-  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   bell: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0",
-  package: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
   chat: "M4 5h16v11H9l-5 4z",
-  drop: "M4 12h16M8 8l-4 4 4 4",
   // TASK-231.4: the settings.
   sliders: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
   nodes: "M3 12h4.5M16.5 12H21M7.5 8.5h9v7h-9zM12 4v4.5M12 15.5V20",

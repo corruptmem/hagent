@@ -63,7 +63,7 @@ To test the build with the app, run `npm run build`. The app serves
   not retry a 4xx answer (except 408 and 429), because a retry gives the
   same answer.
 - `src/lazyScreens.ts` loads each screen that is not on the first view as
-  its own chunk: the trace, Settings, System health, a knowledge store and
+  its own chunk: the trace, Settings, System health and
   a skill. The router
   imports these screens only from that file. The creation screen of each
   harness is its own chunk too (`src/harnesses/registry.ts`), and
@@ -153,26 +153,9 @@ To test the build with the app, run `npm run build`. The app serves
   button with a fixed position, so a scroll container does not cut it.
 - Never show an API key. The settings API returns only a hint. The key
   field is a password field, and it is empty again after a save.
-- A part of an item (more than 20000 characters) is read-only. A save
-  sends the whole file, so a save of one part would lose the other parts.
-  For the same reason, the editor opens only on the whole text: never on a
-  part, a page or a section.
-- A file in parts opens in the editor only through "Load whole file to
-  edit" (`src/screens/knowledge/wholeFile.ts`, task-54). The UI reads every
-  part from the server again, never from the query cache. The load stops,
-  and no editor opens, when the parts have different versions, the part
-  count changes, or the joined text does not have the UTF-8 size of the
-  item, or a part is not there (404). The save sends the version of the
-  parts as `base_version`. The editor opens at most 10 parts (200,000
-  characters). It refuses a save of a draft above 200,000 characters or
-  above 1,000,000 bytes of JSON body: the app refuses a body above 1 MiB.
-  A textarea gives LF line ends, so a draft compares with the loaded text
-  with LF line ends, and the editor tells the user that a save writes LF. The UI joins the parts itself, so the app needs no
-  second read route that skips the part rule.
 - The inspect screens never show an API key or the link secret. The app
   replaces old approval action IDs before it sends a trace.
-- Encode each part of an item path with `itemPath` in `src/api/client.ts`.
-  Keep the `/` between parts.
+
 - The invocation log (`Invocations`) keeps a fixed end time: `now` of
   the app when the first page loaded, never the browser clock. Its query
   key (`invocation-log`) is not below `inspect`, so a change event does
@@ -209,8 +192,7 @@ To test the build with the app, run `npm run build`. The app serves
 ### Markdown and maths
 
 - `src/components/Markdown.tsx` is the one Markdown renderer. It renders
-  agent replies and the knowledge preview (with `softBreaks`, which joins
-  the lines of a paragraph). It builds React
+  agent replies. It builds React
   elements only (except KaTeX output, see below), so raw HTML shows as
   text. A link opens only an
   `http:`, `https:` or `mailto:` address.
@@ -240,31 +222,6 @@ To test the build with the app, run `npm run build`. The app serves
   most 200 expressions (`MAX_MATHS`); each further expression shows its
   source. Display maths scrolls sideways on a narrow screen.
 
-### File explorer
-
-The knowledge store view uses the file explorer (task-45, task-49) in
-`src/components/explorer/`:
-
-| File             | Content                                                                                                                                |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `Explorer.tsx`   | `Breadcrumbs`, `FolderTable` (sortable columns, row groups, row actions), `FolderPager` ("Load more") and `ExplorerLayout` (the grid). |
-| `FolderTree.tsx` | The folder tree. Each open node calls the `useLevel` hook of the screen, so the tree loads one folder page per open node.              |
-| `hooks.ts`       | `useTreeState` (the open nodes) and `useFolderSort` (the sort of the open folder).                                                     |
-| `FileBody.tsx`   | The text renderers: Markdown through `Markdown`, JSON as a tree, CSV as a table, plain text. Markdown over 64 KiB shows as plain text. |
-| `paths.ts`       | Path helpers and `previewKind`.                                                                                                        |
-
-- The route keeps the open folder and the selected file in the URL search
-  (`path`, `file`).
-- The server sorts and pages each folder (200 entries a page). The screen
-  never loads a whole store.
-- Each screen gives its own columns, its tree hook and its preview. The
-  knowledge preview
-  (`ItemPreview`) reads an item, a part, a page or a section, and moves
-  through the outline of the item.
-- The CSS classes keep the `ws-` prefix. A screen puts the explorer in an
-  element with the `ws` class.
-- Item text is agent-written. It renders through `FileBody` only.
-
 ## Defaults and reset
 
 A setting with no stored value uses its default. `GET api/settings` gives
@@ -274,8 +231,8 @@ the field shows "Revert to default". A revert stores `null`: the setting
 then follows its default, also after an app update changes it.
 
 "Reset all settings" loads a preview from the API and lists each change
-before the person confirms. "Reset all settings" keeps the API keys and the
-embedding model of each agent type unless the person selects them.
+before the person confirms. "Reset all settings" keeps the API keys
+unless the person selects them.
 
 ## Settings pages
 
@@ -295,8 +252,7 @@ scope. At phone width, one page selector takes the place of the sidebar.
 | `agentTypes/`  | The pages of an agent type. `Limits.tsx` holds the pages of number fields. |
 
 To add a page, add it to `pages.ts`. The list names no agent type: an
-agent type shows a page when it has a setting of the page. The Knowledge
-page shows for an agent type with the feature `knowledge_stores`. When the
+agent type shows a page when it has a setting of the page. When the
 descriptors do not load, its URL stays and the screen shows the error.
 
 A card has one save level:
@@ -319,8 +275,6 @@ The pages of an agent type (TASK-231.5):
   decision models. `modelEntries.ts` reads the text that a person types.
   Enter adds a chip, and Save stores the set. A built-in decision model
   has a lock and no remove button.
-- `JobModels.tsx` shows the job models as a table. The edit button opens
-  the row in its place. Each row saves itself.
 - `Skills.tsx` shows the finder of skills, then the skills of the library
   and the installed skills with a switch for new agents. The finder is
   `SkillFinder` (`src/components/skills/`), for each screen that installs
@@ -328,15 +282,6 @@ The pages of an agent type (TASK-231.5):
   (`SkillsPanel` of a machine agent, TASK-210.29). It shows a skill with
   `SkillReview` before Install. The text of a
   skill is hostile: show it with `visible` or `nameText`, never as Markdown.
-- `Knowledge.tsx` shows the search mode, the embedding model in use and the
-  number of texts that wait for a vector, for one agent type
-  (`GET api/knowledge/status?kind=<kind>`). Each agent type has its own
-  model. When new vectors cost money, the app refuses the change with an
-  estimate, and `EstimateDialog` (`src/components/EmbeddingEstimate.tsx`)
-  asks for a confirmation. The request then names the exact `texts` and
-  `cost_usd` of the estimate (`confirmedOf`). When the cost went up, the app
-  refuses again, and the dialog shows the new amount with a note. The settings
-  of a store use the same dialog for a change of its agent type.
 
 An API key shows in masked form with its source. Replace opens an empty
 input. Remove shows only for a key that the settings hold, and it asks for
@@ -602,19 +547,18 @@ Classes for the other patterns:
 
 ## Screens
 
-| Path                              | Screen                       | Content                                                                                                                                                                                                                              |
-| --------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `agents`                          | `AgentsList`                 | The agents and the open pins. Create, copy, turn on or off, delete.                                                                                                                                                                  |
-| `agents/new`, `agents/new/<kind>` | `NewAgentScreen`             | The creation screen of a harness. `agents/new` opens the one of the default harness.                                                                                                                                                 |
-| `agents/<id>`                     | (redirect)                   | Opens the chat of the agent.                                                                                                                                                                                                         |
-| `agents/<id>/chat`                | `Chat`                       | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                                                                                         |
-| `agents/<id>/code`, `versions`    | (redirect)                   | Opens the chat with the Versions panel.                                                                                                                                                                                              |
-| `agents/<id>/report`              | (redirect)                   | Opens the chat with the Report panel, or the trace page with `?trace=<id>`.                                                                                                                                                          |
-| `agents/<id>/invocations/<id>`    | `Trace`                      | One invocation: inputs, each tool call with its scope decision, the inbox item, the result and the cost.                                                                                                                             |
-| `knowledge`, `knowledge/<id>`     | `KnowledgeList`, `StoreView` | The stores and one store in the shared file explorer (see "File explorer").                                                                                                                                                          |
-| `skills`, `skills/<id>`           | `SkillsList`, `SkillView`    | The skills.                                                                                                                                                                                                                          |
-| `health`                          | `Health`                     | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the card of each harness (`health` in `src/harnesses/registry.ts`, for example the machine disks) and the stalls. |
-| `settings/<scope>/<page>`         | `Settings`                   | The settings: General (Appearance, Providers, Pricing, Notifications, System) and the pages of each agent type. See "Settings pages".                                                                                                |
+| Path                              | Screen                    | Content                                                                                                                                                                                                                              |
+| --------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `agents`                          | `AgentsList`              | The agents and the open pins. Create, copy, turn on or off, delete.                                                                                                                                                                  |
+| `agents/new`, `agents/new/<kind>` | `NewAgentScreen`          | The creation screen of a harness. `agents/new` opens the one of the default harness.                                                                                                                                                 |
+| `agents/<id>`                     | (redirect)                | Opens the chat of the agent.                                                                                                                                                                                                         |
+| `agents/<id>/chat`                | `Chat`                    | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                                                                                         |
+| `agents/<id>/code`, `versions`    | (redirect)                | Opens the chat with the Versions panel.                                                                                                                                                                                              |
+| `agents/<id>/report`              | (redirect)                | Opens the chat with the Report panel, or the trace page with `?trace=<id>`.                                                                                                                                                          |
+| `agents/<id>/invocations/<id>`    | `Trace`                   | One invocation: inputs, each tool call with its scope decision, the inbox item, the result and the cost.                                                                                                                             |
+| `skills`, `skills/<id>`           | `SkillsList`, `SkillView` | The skills.                                                                                                                                                                                                                          |
+| `health`                          | `Health`                  | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the card of each harness (`health` in `src/harnesses/registry.ts`, for example the machine disks) and the stalls. |
+| `settings/<scope>/<page>`         | `Settings`                | The settings: General (Appearance, Providers, Pricing, Notifications, System) and the pages of each agent type. See "Settings pages".                                                                                                |
 
 The routes of the removed tabs (TASK-161) redirect:
 

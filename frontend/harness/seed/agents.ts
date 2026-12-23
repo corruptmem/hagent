@@ -20,11 +20,6 @@ export const GARDEN = hexId(0xa001, 5);
 export const NIGHT = hexId(0xa001, 6);
 export const MACHINE = hexId(0xa001, 7);
 
-export const STORE_HOUSE = hexId(0xb001, 1);
-export const STORE_ENERGY = hexId(0xb001, 2);
-export const STORE_EMPTY = hexId(0xb001, 3);
-export const STORE_ASSIST = hexId(0xb001, 4);
-
 const MODEL = {
   provider: "openrouter" as const,
   model: "vendor/model-large",
@@ -78,7 +73,6 @@ const seeds: AgentSeed[] = [
       version: 14,
       created_at: ago(40 * DAY),
       updated_at: ago(3 * HOUR),
-      private_store: null,
     },
     definition: definition({
       name: "Heating",
@@ -108,7 +102,6 @@ const seeds: AgentSeed[] = [
       version: 6,
       created_at: ago(21 * DAY),
       updated_at: ago(2 * DAY),
-      private_store: null,
     },
     definition: definition({
       name: "Lighting",
@@ -125,7 +118,6 @@ const seeds: AgentSeed[] = [
       version: 9,
       created_at: ago(30 * DAY),
       updated_at: ago(26 * HOUR),
-      private_store: { id: STORE_ENERGY, name: "energy_report_private" },
     },
     definition: definition({
       name: "Energy report",
@@ -141,10 +133,6 @@ const seeds: AgentSeed[] = [
           admin: false,
         },
       },
-      knowledge: [
-        { store_id: STORE_ENERGY, access: "read_write", inject_main: true },
-        { store_id: STORE_HOUSE, access: "read", inject_main: false },
-      ],
     }),
   },
   {
@@ -155,7 +143,6 @@ const seeds: AgentSeed[] = [
       version: 22,
       created_at: ago(55 * DAY),
       updated_at: ago(45 * MINUTE),
-      private_store: { id: STORE_ASSIST, name: "assistant_private" },
     },
     definition: definition({
       name: "Assistant",
@@ -171,10 +158,6 @@ const seeds: AgentSeed[] = [
           admin: false,
         },
       },
-      knowledge: [
-        { store_id: STORE_ASSIST, access: "read_write", inject_main: true },
-        { store_id: STORE_HOUSE, access: "read", inject_main: true },
-      ],
     }),
   },
   {
@@ -185,7 +168,6 @@ const seeds: AgentSeed[] = [
       version: 3,
       created_at: ago(70 * DAY),
       updated_at: ago(12 * DAY),
-      private_store: null,
     },
     definition: definition({
       name: "Garden watering",
@@ -202,7 +184,6 @@ const seeds: AgentSeed[] = [
       version: 2,
       created_at: ago(9 * DAY),
       updated_at: ago(9 * DAY),
-      private_store: null,
       parent_agent_id: ASSIST,
     },
     definition: definition({
@@ -220,7 +201,6 @@ const seeds: AgentSeed[] = [
       version: 3,
       created_at: ago(6 * DAY),
       updated_at: ago(5 * HOUR),
-      private_store: null,
     },
     definition: definition({
       name: "House watch",

@@ -106,18 +106,6 @@ const SCREENS = [
       await page.getByRole("list", { name: "Installed skills" }).waitFor();
     },
   ],
-  ["knowledge", "knowledge"],
-  [
-    "knowledge-new",
-    "knowledge",
-    (page) => page.getByRole("button", { name: "New store" }).click(),
-  ],
-  [
-    "knowledge-store-settings",
-    `knowledge/${COPY}`,
-    (page) => page.getByText("Store settings and attached agents").click(),
-  ],
-  ["knowledge-store", `knowledge/${HOUSE}?path=notes&file=notes/tariff.md`],
   ["skills", "skills"],
   ["skill", `skills/${SKILL}`],
   ["settings-appearance", "settings/general/appearance"],
@@ -126,35 +114,10 @@ const SCREENS = [
   ["settings-notifications", "settings/general/notifications"],
   ["settings-system", "settings/general/system"],
   ["health", "health"],
-  ...["budget", "models", "skills", "knowledge", "retention", "network"].map(
-    (page) => [`settings-machine-${page}`, `settings/machine/${page}`],
-  ),
-  [
-    "settings-machine-knowledge-estimate",
-    "settings/machine/knowledge",
-    async (page) => {
-      await page
-        .getByLabel("Embedding model")
-        .last()
-        .fill("text-embedding-3-large");
-      await page.getByRole("button", { name: /^Save\W+Knowledge/ }).click();
-      await page.getByRole("dialog").waitFor();
-    },
-  ],
-  // The fake API refuses each confirmation, as after a higher cost (TASK-235).
-  [
-    "settings-machine-knowledge-estimate-changed",
-    "settings/machine/knowledge",
-    async (page) => {
-      await page
-        .getByLabel("Embedding model")
-        .last()
-        .fill("text-embedding-3-large");
-      await page.getByRole("button", { name: /^Save\W+Knowledge/ }).click();
-      await page.getByRole("button", { name: "Make the vectors" }).click();
-      await page.getByText("The estimate changed").waitFor();
-    },
-  ],
+  ...["budget", "models", "skills", "retention", "network"].map((page) => [
+    `settings-machine-${page}`,
+    `settings/machine/${page}`,
+  ]),
   ...[
     ["found", "pdf"],
     ["limit", "limit"],

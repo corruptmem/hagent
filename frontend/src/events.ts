@@ -58,12 +58,8 @@ export function useChangeEvents(): void {
           void client.invalidateQueries({ queryKey: keys.agents });
           // A new agent needs its budget bar in the agent list (TASK-182).
           void client.invalidateQueries({ queryKey: budgetsKey });
-          // The store list shows which agents attach each store.
-          void client.invalidateQueries({ queryKey: keys.stores });
         } else if (event.topic === "skills") {
           void client.invalidateQueries({ queryKey: keys.skills });
-        } else if (event.topic === "knowledge") {
-          void client.invalidateQueries({ queryKey: keys.knowledge });
         } else if (event.topic === "github") {
           // The GitHub connection changed (TASK-66.11.1).
           void client.invalidateQueries({ queryKey: githubKey });

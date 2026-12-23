@@ -1,8 +1,6 @@
 import { appUrl } from "../base";
 import type {
-  AgentKind,
   ModelCatalogue,
-  SortOrder,
   DiagnosticsPatch,
   DiagnosticsStatus,
   MemoryReport,
@@ -10,7 +8,6 @@ import type {
   AgentDefaults,
   HarnessDescriptor,
   HarnessList,
-  ConfirmedEstimate,
   CostReport,
   InvocationFilters,
   InvocationPage,
@@ -19,17 +16,9 @@ import type {
   Trace,
   AgentDefinition,
   AgentSummary,
-  DeleteChoice,
   Diff,
-  EmbeddingModel,
   HaUsers,
   NotifyServices,
-  Item,
-  ItemContent,
-  ItemVersion,
-  KnowledgeStatus,
-  StoreFolder,
-  StoreFolderSort,
   Provider,
   SettingsResetPreview,
   SettingsResponse,
@@ -41,12 +30,9 @@ import type {
   SkillPreview,
   SkillSearch,
   SkillVersion,
-  Store,
-  UploadResult,
   ValidationIssue,
   Version,
   VersionSummary,
-  WriteResult,
 } from "./types";
 
 /**
@@ -106,17 +92,6 @@ export async function request<T>(
   return send<T>(path, init);
 }
 
-/**
- * Send a file as the raw request body (document upload). The browser sets
- * the content type from the file; with no type, the app uses the file
- * extension.
- */
-async function upload<T>(method: string, path: string, file: Blob): Promise<T> {
-  const headers: Record<string, string> = { ...UI_HEADERS };
-  if (file.type) headers["Content-Type"] = file.type;
-  return send<T>(path, { method, headers, body: file });
-}
-
 /** Send a form with a file part (`multipart/form-data`). The browser sets
  * the content type with its boundary. */
 export function sendForm<T>(path: string, form: FormData): Promise<T> {
@@ -162,27 +137,6 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
 }
 
 const agentPath = (id: string) => `api/agents/${encodeURIComponent(id)}`;
-const storePath = (id: string) =>
-  `api/knowledge/stores/${encodeURIComponent(id)}`;
-
-/** The prefix of a heading in the `section` of `readItem`. */
-export const HEADING = "heading:";
-
-/** Encode each part of an item path, and keep the `/` between parts. */
-export function itemPath(path: string): string {
-  return path.split("/").map(encodeURIComponent).join("/");
-}
-
-export interface StoreChange {
-  name?: string;
-  description?: string;
-  size_limit?: number;
-  /** Another agent type for the store. A change that costs more than
-   * `confirm_estimate` fails with `reindex_confirm_required` and the
-   * estimate. */
-  agent_kind?: AgentKind;
-  confirm_estimate?: ConfirmedEstimate;
-}
 
 export const api = {
   getDiagnostics: () => request<DiagnosticsStatus>("GET", "api/diagnostics"),
@@ -219,11 +173,8 @@ export const api = {
     request<Agent>("PUT", `${agentPath(id)}/enabled`, { enabled }),
   copyAgent: (id: string, name?: string) =>
     request<Agent>("POST", `${agentPath(id)}/copy`, name ? { name } : {}),
-  deleteAgent: (id: string, privateStore: DeleteChoice) =>
-    request<{ deleted: boolean }>(
-      "DELETE",
-      `${agentPath(id)}?private_store=${privateStore}`,
-    ),
+  deleteAgent: (id: string) =>
+    request<{ deleted: boolean }>("DELETE", agentPath(id)),
   listVersions: (id: string) =>
     request<{ versions: VersionSummary[] }>(
       "GET",
@@ -237,12 +188,7 @@ export const api = {
   notifyServices: () =>
     request<NotifyServices>("GET", "api/ha/notify-services"),
 
-  // Knowledge stores
-  listStores: () =>
-    request<{ stores: Store[] }>("GET", "api/knowledge/stores").then(
-      (r) => r.stores,
-    ),
-  getStore: (id: string) => request<Store>("GET", storePath(id)),
+  // Skills
   listSkills: (owner?: string) =>
     request<{ skills: Skill[] }>(
       "GET",
@@ -292,121 +238,6 @@ export const api = {
     request<{ deleted: string }>(
       "DELETE",
       `api/skills/${encodeURIComponent(id)}`,
-    ),
-  createStore: (body: StoreChange & { name: string; agent_kind: AgentKind }) =>
-    request<Store>("POST", "api/knowledge/stores", body),
-  updateStore: (id: string, body: StoreChange) =>
-    request<Store>("PATCH", storePath(id), body),
-  deleteStore: (id: string) =>
-    request<{ deleted: string }>("DELETE", storePath(id)),
-  listItems: (id: string) =>
-    request<{ items: Item[] }>("GET", `${storePath(id)}/items`).then(
-      (r) => r.items,
-    ),
-  getStoreFolder: (
-    id: string,
-    path: string,
-    options: {
-      sort: StoreFolderSort;
-      order: SortOrder;
-      offset: number;
-      limit: number;
-    },
-  ) => {
-    const query = new URLSearchParams({
-      sort: options.sort,
-      order: options.order,
-      offset: String(options.offset),
-      limit: String(options.limit),
-    });
-    const folder = path ? `/${itemPath(path)}` : "";
-    return request<StoreFolder>(
-      "GET",
-      `${storePath(id)}/folders${folder}?${query.toString()}`,
-    );
-  },
-  /** Read an item. A `section` that starts with HEADING reads that
-   * heading, never a part or a page. */
-  readItem: (id: string, path: string, section?: string) => {
-    const query = !section
-      ? ""
-      : section.startsWith(HEADING)
-        ? `?heading=${encodeURIComponent(section.slice(HEADING.length))}`
-        : `?section=${encodeURIComponent(section)}`;
-    return request<ItemContent>(
-      "GET",
-      `${storePath(id)}/items/${itemPath(path)}${query}`,
-    );
-  },
-  putFile: (id: string, path: string, content: string, baseVersion?: number) =>
-    request<WriteResult>("PUT", `${storePath(id)}/files/${itemPath(path)}`, {
-      content,
-      ...(baseVersion === undefined ? {} : { base_version: baseVersion }),
-    }),
-  deleteItem: (id: string, path: string, baseVersion?: number) =>
-    request<{ version: number }>(
-      "DELETE",
-      `${storePath(id)}/items/${itemPath(path)}${
-        baseVersion === undefined ? "" : `?base_version=${baseVersion}`
-      }`,
-    ),
-  history: (id: string, path: string) =>
-    request<{ versions: ItemVersion[] }>(
-      "GET",
-      `${storePath(id)}/history/${itemPath(path)}`,
-    ).then((r) => r.versions),
-  historyVersion: (id: string, path: string, version: number) =>
-    request<ItemVersion>(
-      "GET",
-      `${storePath(id)}/history/${itemPath(path)}?version=${version}`,
-    ),
-  restoreItem: (
-    id: string,
-    path: string,
-    version: number,
-    baseVersion?: number,
-  ) =>
-    request<WriteResult>("POST", `${storePath(id)}/restore`, {
-      path,
-      version,
-      ...(baseVersion === undefined ? {} : { base_version: baseVersion }),
-    }),
-  /** Upload a document. `folder` puts it in a folder of the store. */
-  uploadDocument: (id: string, file: File, folder = "") =>
-    upload<UploadResult>(
-      "POST",
-      `${storePath(id)}/documents?name=${encodeURIComponent(
-        folder ? `${folder}/${file.name}` : file.name,
-      )}`,
-      file,
-    ),
-  replaceDocument: (id: string, path: string, file: File) =>
-    upload<UploadResult>(
-      "PUT",
-      `${storePath(id)}/documents/${itemPath(path)}`,
-      file,
-    ),
-  knowledgeStatus: (kind: string) =>
-    request<KnowledgeStatus>(
-      "GET",
-      `api/knowledge/status?kind=${encodeURIComponent(kind)}`,
-    ),
-  knowledgeSettings: (kind: string) =>
-    request<{ embedding: EmbeddingModel | null }>(
-      "GET",
-      `api/knowledge/settings/${encodeURIComponent(kind)}`,
-    ),
-  /** Choose the embedding model of an agent type. A change that costs more
-   * than `confirmed` fails with `reindex_confirm_required` and the estimate. */
-  setEmbedding: (
-    kind: string,
-    embedding: EmbeddingModel | null,
-    confirmed: ConfirmedEstimate | null = null,
-  ) =>
-    request<{ embedding: EmbeddingModel | null }>(
-      "PUT",
-      `api/knowledge/settings/${encodeURIComponent(kind)}`,
-      { embedding, ...(confirmed ? { confirm_estimate: confirmed } : {}) },
     ),
 
   // Settings

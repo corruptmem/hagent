@@ -50,22 +50,6 @@ function settingsApi(extra: (call: Call) => unknown = () => undefined) {
     if (special) return special as { status: number; body: unknown };
     if (call.method === "GET" && call.path === "/api/settings")
       return ok(makeSettings());
-    if (
-      call.method === "GET" &&
-      call.path.startsWith("/api/knowledge/settings/")
-    )
-      return ok({ embedding: null });
-    if (call.method === "GET" && call.path.startsWith("/api/knowledge/status"))
-      return ok({
-        search_mode: "keyword",
-        search_embedding: null,
-        fallback_reason: "no embedding model",
-        sqlite_vec: true,
-        embedding: null,
-        pending_embeddings: 0,
-        last_error: null,
-        entity_catalog: 3,
-      });
     return undefined;
   });
 }
@@ -103,7 +87,6 @@ const PAGE_NAMES: Record<string, RegExp> = Object.fromEntries(
     "budget",
     "models",
     "skills",
-    "knowledge",
     "retention",
     "network",
   ].map((id) => [id, new RegExp(`^${id}$`, "i")]),
@@ -120,16 +103,6 @@ function patches(api: { calls: Call[] }) {
 }
 
 describe("settings", () => {
-  it("shows no knowledge page", async () => {
-    settingsApi();
-    await openSettings("machine", "budget");
-    const links = screen
-      .getAllByRole("link")
-      .map((a) => a.getAttribute("href"));
-    expect(links).toContain("/settings/machine/budget");
-    expect(links).not.toContain("/settings/machine/knowledge");
-  });
-
   it("shows an unavailable agent type and checks it again", async () => {
     // TASK-210.10 (#7): the check passes now, so the status goes away.
     let checked = false;

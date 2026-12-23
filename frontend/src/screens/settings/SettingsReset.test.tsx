@@ -62,17 +62,6 @@ function settingsApi(
     const special = extra(call);
     if (special) return special as { status: number; body: unknown };
     if (call.method === "GET" && call.path === "/api/settings") return ok(data);
-    if (
-      call.method === "GET" &&
-      call.path.startsWith("/api/knowledge/settings/")
-    )
-      return ok({ embedding: null });
-    if (call.method === "GET" && call.path.startsWith("/api/knowledge/status"))
-      return ok({
-        search_mode: "keyword",
-        search_embedding: null,
-        pending_embeddings: 0,
-      });
     if (call.method === "GET" && call.path === "/api/ha/users")
       return ok({ source: null, reason: "test", users: [] });
     return undefined;

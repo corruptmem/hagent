@@ -6,8 +6,7 @@
  * So a new definition field or setting fails these tests until
  * `src/help.ts` has help text for it and the form shows that text.
  */
-import { screen, within, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { SettingsResponse } from "./api/types";
 import helpSource from "./help.ts?raw";
@@ -20,13 +19,12 @@ import {
   NOTES,
   SETTINGS_FIELDS,
   SETTINGS_SECTIONS,
-  STORE_FIELDS,
   TERMS,
   type FieldText,
 } from "./help";
 import settingNames from "./test/fixtures/settings-names.json";
 import { SCOPES, SETTINGS_WITHOUT_UI, settingsBody } from "./test/settings";
-import { DEFAULTS, STORE_ID, fakeApi } from "./test/fakeApi";
+import { DEFAULTS, fakeApi } from "./test/fakeApi";
 import { renderApp } from "./test/render";
 
 const HELP_FILE = "src/help.ts";
@@ -277,68 +275,6 @@ function checkDefault(key: string, control: HTMLElement) {
   }
 }
 
-describe("help text of the knowledge store forms", () => {
-  const store = {
-    id: STORE_ID,
-    name: "notes",
-    description: "Shared notes.",
-    private: false,
-    owner_agent_id: null,
-    agent_kind: "machine",
-    copy_of: null,
-    size_limit: 1_000_000,
-    size: 0,
-    files: 0,
-    documents: 0,
-    created_at: "2026-11-14T12:00:00+00:00",
-    updated_at: "2026-11-14T12:00:00+00:00",
-    attached: [],
-  };
-  const storeApi = () =>
-    fakeApi((call) => {
-      if (call.method !== "GET") return undefined;
-      if (call.path === "/api/knowledge/stores")
-        return { status: 200, body: { stores: [store] } };
-      if (call.path === `/api/knowledge/stores/${STORE_ID}`)
-        return { status: 200, body: store };
-      if (call.path === `/api/knowledge/stores/${STORE_ID}/items`)
-        return { status: 200, body: { items: [] } };
-      return undefined;
-    });
-
-  function checkForm(form: HTMLElement) {
-    const problems: string[] = [];
-    for (const [key, text] of Object.entries(STORE_FIELDS)) {
-      try {
-        expect(
-          within(form).getByLabelText(text.label),
-        ).toHaveAccessibleDescription(expect.stringContaining(start(text)));
-      } catch {
-        problems.push(`${key}: the control does not show the help text`);
-      }
-    }
-    expect(problems, `see ${HELP_FILE} STORE_FIELDS`).toEqual([]);
-    expect(undescribed(form)).toEqual([]);
-  }
-
-  it("describes each field of the store settings", async () => {
-    storeApi();
-    renderApp(`/knowledge/${STORE_ID}`);
-    const form = await screen.findByRole("form", { name: "Store settings" });
-    checkForm(form);
-  });
-
-  it("describes each field of the new store form", async () => {
-    storeApi();
-    renderApp("/knowledge");
-    await userEvent.click(
-      await screen.findByRole("button", { name: "New store" }),
-    );
-    const form = screen.getByRole("form", { name: "New store" });
-    checkForm(form);
-  });
-});
-
 describe("help module", () => {
   const texts = [
     ...Object.values(DEFINITION_FIELDS).flatMap((t) => [t.help, t.example]),
@@ -348,10 +284,6 @@ describe("help module", () => {
       t.agent,
     ]),
     ...Object.values(TERMS).map((t) => t.text),
-    ...Object.values<FieldText>(STORE_FIELDS).flatMap((t) => [
-      t.help,
-      t.example,
-    ]),
     ...Object.values(SETTINGS_SECTIONS).flatMap((t) => Object.values(t)),
     ...Object.values<FieldText>(SKILL_FIELDS).flatMap((t) => [
       t.help,
@@ -371,7 +303,6 @@ describe("help module", () => {
     const helps = [
       ...Object.values(DEFINITION_FIELDS),
       ...Object.values(SETTINGS_FIELDS),
-      ...Object.values(STORE_FIELDS),
     ].map((t) => t.help);
     expect(helps.filter((h) => !h.trim().endsWith("."))).toEqual([]);
   });

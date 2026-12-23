@@ -123,10 +123,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Let the agent manage its own rules and schedules",
     help: "On: the agent can write, test, turn on and turn off its rules, and create, change and delete its triggers. Off: the agent has none of these tools, but its active rules and triggers continue to run. A change starts a new history epoch.",
   },
-  "tools.knowledge": {
-    label: "Let the agent use its knowledge stores",
-    help: "On: the agent can list, read, search and write the attached stores, with the access of each attachment. Each turn also gets the store descriptions, an index of the store contents and the included MAIN.md files. Off: the attached stores give nothing to the prompt, and the automatic search finds nothing. A change starts a new history epoch.",
-  },
   "tools.peer": {
     label: "Let the agent message peer agents",
     help: "On: the agent can list its peer agents and send them short text messages. A message starts a new invocation of the peer, with the source 'peer'. The agent does not wait for an answer: the peer answers, if it wants to, with a message of its own. Each peer pays for its own work. Off: the agent cannot send messages. It still receives the messages that it accepts. A change starts a new history epoch.",
@@ -256,10 +252,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Home Assistant admin",
     help: "Full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. Admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
   },
-  knowledge: {
-    label: "Attached stores",
-    help: 'The knowledge stores that the agent can use, with the access and the MAIN.md setting of each. The private store of the agent stays attached with read_write access. When you attach or remove a store, or change its access or "Include MAIN.md in every turn", a new history epoch starts.',
-  },
   "assist.enabled": {
     label: "Let people talk to this agent through Assist",
     help: "On: HA lists the agent as an Assist conversation agent. You can then select it in an Assist pipeline or in the HA chat window. Only HA administrators can talk to it. Off: Assist cannot reach the agent. The Chat tab works in both cases.",
@@ -305,7 +297,7 @@ export const DEFINITION_SECTIONS = {
   models: "Models",
   io: "Inputs and outputs",
   tools: "Tools and access",
-  knowledge: "Knowledge",
+  skills: "Skills",
   limits: "Assist, budget and limits",
   guardrails: "Guardrails",
   peers: "Peer agents",
@@ -450,15 +442,15 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   "api_key.openai": {
     label: "OpenAI",
-    help: "The key for chat, decision and embedding calls to OpenAI.",
+    help: "The key for chat and decision calls to OpenAI.",
   },
   "api_key.openrouter": {
     label: "OpenRouter",
-    help: "The key for chat, decision and embedding calls through OpenRouter.",
+    help: "The key for chat and decision calls through OpenRouter.",
   },
   "api_key.anthropic": {
     label: "Anthropic",
-    help: "The key for chat calls to Claude models through the Anthropic API. Claude models there compact the history at the provider, where the agent allows it. Anthropic has no decision models and no embeddings, and the app reads no credit balance for it.",
+    help: "The key for chat calls to Claude models through the Anthropic API. Claude models there compact the history at the provider, where the agent allows it. Anthropic has no decision models, and the app reads no credit balance for it.",
   },
 };
 
@@ -548,34 +540,6 @@ export const DIAGNOSTICS_TEXT = {
   growth:
     "The Python lines whose memory grew most since the previous report. A leak grows in each report.",
 } as const;
-
-// ---------------------------------------------------------- store settings
-
-/**
- * The fields of the knowledge store forms (design section 13.4). These
- * forms have no defaults context, so the text states each default.
- */
-export const STORE_FIELDS = {
-  name: {
-    label: "Name",
-    help: "A short identifier of the store. 1 to 64 letters, digits, _ or -. It starts with a letter or a digit. A change starts a new history epoch for each attached agent.",
-    example: "heating",
-  },
-  description: {
-    label: "Description",
-    help: "What belongs in the store, and what does not. Each attached agent reads it, so that the agent writes each fact to the correct store. A change starts a new history epoch for each attached agent.",
-    example:
-      "Facts about the heating system: equipment, warm-up times, settings that worked. Not occupant preferences.",
-  },
-  agent_kind: {
-    label: "Agent type",
-    help: "The agents that can use the store. Agents of two types never share a store. You can change the type while no agent attaches the store.",
-  },
-  size_limit: {
-    label: "Size limit (bytes)",
-    help: "The maximum total size of the files and documents. A write that goes over it fails. Default: 1,000,000 bytes (1 MB).",
-  },
-} satisfies Record<string, FieldText>;
 
 // ---------------------------------------------------------------- skills
 
@@ -717,12 +681,6 @@ export const INTROS = {
   },
   skill: {
     all: "One skill with its source and its versions.",
-  },
-  knowledge: {
-    all: "Stores of notes and documents that agents read and write.",
-  },
-  store: {
-    all: "The settings, the agents and the items of this store.",
   },
   invocations: {
     all: "Each call to an agent, with its trace.",
@@ -888,9 +846,6 @@ export const NOTES = {
     `The editor shows the whole file, joined from ${parts} parts. A save replaces the whole file.`,
   storeChangedWhileEditing: (version: string) =>
     `Another change saved version ${version} while you edit. A save of your draft fails with a version conflict. Copy your text, then load the current version.`,
-  storeHistory: "Each version of this path, newest first.",
-  explorerTreeMore:
-    "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:
     "The agent answers with its own tools and scopes. Enter sends. Shift+Enter or Alt+Enter starts a new line.",
   chatComposerTouch:
@@ -904,8 +859,6 @@ export const NOTES = {
   requestIdCopied: "Copied the request ID.",
   requestIdCopyFailed:
     "The browser did not copy the request ID. Select the ID and copy it.",
-  embeddingCostChanged: (seen: string) =>
-    `The estimate changed after you confirmed ${seen}. Check the new amount.`,
   modelAdd: "Add a model or pattern, then Enter",
   modelListed: "The list already has this entry.",
   patternInvalid:
@@ -953,13 +906,6 @@ export const MACHINE_BUDGET_TEXT = {
   week: "The agent with its sub-agents. /report shows the agent alone.",
   daily:
     "The budget of this agent for each local day, in USD. An empty field gives the default budget of the settings.",
-} as const;
-
-/** Built-in items: the reference store (task-31.3). */
-export const BUILTIN = {
-  mark: "Built-in",
-  store:
-    "The app writes this store on each start, from the documents of the installed app version. Agents can read and search it. Nobody can change it.",
 } as const;
 
 /**

@@ -16,15 +16,7 @@ import "./harnesses";
 import { NewAgentScreen, NewDefaultAgent } from "./harnesses/NewAgentScreen";
 import { PanelRedirect } from "./harnesses/PanelRedirect";
 import { isInvocationId } from "./api/invocationId";
-import {
-  KnowledgeList,
-  Settings,
-  Health,
-  SkillView,
-  SkillsList,
-  StoreView,
-  Trace,
-} from "./lazyScreens";
+import { Settings, Health, SkillView, SkillsList, Trace } from "./lazyScreens";
 import { chatSearch } from "./screens/chat/views";
 import { PagePending } from "./components/ui";
 
@@ -244,55 +236,6 @@ const skillRoute = createRoute({
   },
 });
 
-const knowledgeRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/knowledge",
-  component: KnowledgeList,
-});
-
-/** The open folder and the selected file of an explorer in the URL. */
-function placeSearch(search: Record<string, unknown>): {
-  path?: string;
-  file?: string;
-} {
-  const result: { path?: string; file?: string } = {};
-  // A hand-written "docs/" or "a//b" has empty parts, which no route
-  // permits: drop them.
-  const clean = (value: string | undefined) =>
-    value?.split("/").filter(Boolean).join("/");
-  const path = clean(searchText(search.path));
-  const file = clean(searchText(search.file));
-  if (path) result.path = path;
-  if (file) result.file = file;
-  return result;
-}
-
-// One store as a file explorer (task-49): `path` is the open folder and `file` the selected item.
-const storeRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/knowledge/$storeId",
-  validateSearch: placeSearch,
-  component: function StorePage() {
-    const { storeId } = storeRoute.useParams();
-    const search = storeRoute.useSearch();
-    const navigate = storeRoute.useNavigate();
-    return (
-      <StoreView
-        key={storeId}
-        storeId={storeId}
-        path={searchText(search.path) ?? ""}
-        file={searchText(search.file) ?? null}
-        onOpen={(place) => {
-          const next: { path?: string; file?: string } = {};
-          if (place.path) next.path = place.path;
-          if (place.file) next.file = place.file;
-          void navigate({ search: next });
-        }}
-      />
-    );
-  },
-});
-
 /** The old URL of a settings tab: `/settings?tab=<scope>` (TASK-208.4). */
 function settingsSearch(search: Record<string, unknown>): { tab?: string } {
   const tab = searchText(search.tab);
@@ -403,8 +346,6 @@ export const routeTree = rootRoute.addChildren([
     agentTraceRoute,
     ...agentMovedRoutes,
   ]),
-  knowledgeRoute,
-  storeRoute,
   skillsRoute,
   skillRoute,
   inspectIndexRoute,

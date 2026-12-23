@@ -43,44 +43,25 @@ import { MAX_TEX } from "./math/limits";
  */
 export function Markdown({
   text,
-  softBreaks = false,
   className,
 }: {
   text: string;
-  /**
-   * Join the lines of a paragraph with a space, as standard Markdown
-   * does (the workspace preview). By default each line break stays, as
-   * a chat reply expects.
-   */
-  softBreaks?: boolean;
   /** An extra class name on the root element. */
   className?: string;
 }) {
   const root = className ? `markdown ${className}` : "markdown";
   return (
     <MarkdownBoundary text={text} className={root}>
-      <Rendered text={text} softBreaks={softBreaks} className={root} />
+      <Rendered text={text} className={root} />
     </MarkdownBoundary>
   );
 }
 
-function Rendered({
-  text,
-  softBreaks,
-  className,
-}: {
-  text: string;
-  softBreaks: boolean;
-  className: string;
-}) {
+function Rendered({ text, className }: { text: string; className: string }) {
   const content = useMemo(
     () =>
-      text.length > MAX_MARKDOWN ? (
-        <PlainText text={text} />
-      ) : (
-        parse(text, softBreaks)
-      ),
-    [text, softBreaks],
+      text.length > MAX_MARKDOWN ? <PlainText text={text} /> : parse(text),
+    [text],
   );
   return <div className={className}>{content}</div>;
 }
@@ -92,9 +73,9 @@ function Rendered({
  */
 let mathsLeft = 0;
 
-function parse(text: string, soft: boolean): ReactNode[] {
+function parse(text: string): ReactNode[] {
   mathsLeft = MAX_MATHS;
-  return blocks(splitLines(text), "b", 0, soft);
+  return blocks(splitLines(text), "b", 0);
 }
 
 /**
@@ -345,12 +326,7 @@ function mathBlock(lines: string[], i: number): [string, number] | null {
   return null;
 }
 
-function blocks(
-  lines: string[],
-  prefix: string,
-  depth: number,
-  soft: boolean,
-): ReactNode[] {
+function blocks(lines: string[], prefix: string, depth: number): ReactNode[] {
   const out: ReactNode[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -433,7 +409,7 @@ function blocks(
       out.push(
         <blockquote key={key}>
           {depth + 1 < MAX_DEPTH ? (
-            blocks(body, `${key}q`, depth + 1, soft)
+            blocks(body, `${key}q`, depth + 1)
           ) : (
             <PlainText text={body.join("\n")} />
           )}
@@ -442,7 +418,7 @@ function blocks(
       continue;
     }
     if (ITEM.test(line)) {
-      const [node, next] = list(lines, i, key, depth, soft);
+      const [node, next] = list(lines, i, key, depth);
       out.push(node);
       i = next;
       continue;
@@ -460,16 +436,16 @@ function blocks(
       para.push(l.trim());
       i += 1;
     }
-    out.push(<p key={key}>{withBreaks(para, key, soft)}</p>);
+    out.push(<p key={key}>{withBreaks(para, key)}</p>);
   }
   return out;
 }
 
 /** The lines of a paragraph, with a line break (or a space) between. */
-function withBreaks(lines: string[], key: string, soft: boolean): ReactNode[] {
+function withBreaks(lines: string[], key: string): ReactNode[] {
   const out: ReactNode[] = [];
   lines.forEach((l, n) => {
-    if (n > 0) out.push(soft ? " " : <br key={`${key}br${String(n)}`} />);
+    if (n > 0) out.push(<br key={`${key}br${String(n)}`} />);
     out.push(...inline(l, `${key}l${String(n)}`));
   });
   return out;
@@ -480,7 +456,6 @@ function list(
   start: number,
   key: string,
   depth: number,
-  soft: boolean,
 ): [ReactNode, number] {
   const first = ITEM.exec(lines[start] ?? "");
   const indent = (first?.[1] ?? "").length;
@@ -528,7 +503,7 @@ function list(
     const itemKey = `${key}i${String(n)}`;
     const content =
       depth + 1 < MAX_DEPTH
-        ? blocks(body, itemKey, depth + 1, soft)
+        ? blocks(body, itemKey, depth + 1)
         : [<PlainText key="t" text={body.join("\n")} />];
     // A tight item shows its text without a paragraph.
     const shown = loose

@@ -81,7 +81,6 @@ export const GITHUB_OFF = {
   app_url: null,
 };
 export const AGENT_ID = "a".repeat(32);
-export const STORE_ID = "b".repeat(32);
 
 export interface Call {
   method: string;
@@ -103,13 +102,9 @@ export function makeAgent(change: Partial<Agent> = {}): Agent {
     version: 2,
     created_at: "2026-11-14T10:00:00+00:00",
     updated_at: "2026-11-14T11:00:00+00:00",
-    private_store: { id: STORE_ID, name: "test_agent_private" },
     definition: {
       ...DEFAULTS,
       name: "Test agent",
-      knowledge: [
-        { store_id: STORE_ID, access: "read_write", inject_main: true },
-      ],
     },
     ...change,
   };

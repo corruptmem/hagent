@@ -34,16 +34,6 @@ export function valueText(
   return unit ? `${String(value)} ${unit}` : String(value);
 }
 
-/** A length of time as short text, for example "8 h" or "5 min". */
-export function durationText(ms: number): string {
-  const minutes = Math.floor(Math.max(0, ms) / 60000);
-  if (minutes < 1) return "less than 1 min";
-  if (minutes < 60) return `${String(minutes)} min`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${String(hours)} h`;
-  return `${String(Math.floor(hours / 24))} d`;
-}
-
 /** The outputs on one device: a managed device, or the agent device. */
 export interface DeviceGroup {
   /** null: the agent device. */
