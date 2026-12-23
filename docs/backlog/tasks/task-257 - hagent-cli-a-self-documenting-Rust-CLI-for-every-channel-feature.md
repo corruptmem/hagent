@@ -1,10 +1,11 @@
 ---
 id: TASK-257
 title: 'hagent-cli: a self-documenting Rust CLI for every channel feature'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-19 01:16'
+updated_date: '2026-12-23 02:27'
 labels:
   - machine
   - cli
@@ -38,3 +39,9 @@ The CLI talks to the channel on the socket /hagent/ipc/hagent.sock (HAGENT_SOCKE
 - [ ] #6 The app build compiles the binary with a pinned Rust toolchain, and the app writes it to /hagent/bin/hagent-cli with an atomic rename
 - [ ] #7 The default agent instructions, /hagent/run/AGENTS.md and design-machine.md name hagent-cli help as the entry point
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator 2026-12-23: build it as components/hagent-cli, and put it into every machine as /hagent/bin/hagent-cli. The default agent is now in hagent-default-template, so its part of AC 7 is a change of that repository.
+<!-- SECTION:NOTES:END -->
