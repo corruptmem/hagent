@@ -9,10 +9,6 @@
           "port": "Port",
           "secret": "Secret"
         }
-      },
-      "hassio_confirm": {
-        "title": "hagent app found",
-        "description": "Connect Home Assistant to the hagent app on {host}?"
       }
     },
     "error": {
@@ -21,10 +17,7 @@
       "protocol": "The app uses another link protocol version. Update the integration or the app."
     },
     "abort": {
-      "already_configured": "This hagent app is already configured.",
-      "cannot_connect": "Cannot connect to the hagent app.",
-      "invalid_auth": "The app refused the secret.",
-      "protocol": "The app uses another link protocol version. Update the integration or the app."
+      "already_configured": "This hagent app is already configured."
     }
   },
   "entity": {
