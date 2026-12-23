@@ -1,7 +1,7 @@
-// The Ingress base path.
+// The base path of the UI.
 //
-// The app adds <base href="<X-Ingress-Path>/"> to index.html. The router
-// uses its path as the base path, and every API URL is relative to it.
+// The app adds <base href="/"> to index.html. The router uses its path as
+// the base path, and every API URL is relative to it.
 // Without the element (the Vite dev server), the base is the site root.
 
 function baseHref(): string {
@@ -9,7 +9,7 @@ function baseHref(): string {
   return element ? element.href : `${window.location.origin}/`;
 }
 
-/** The router base path, without a final slash ("" or "/api/hassio_ingress/x"). */
+/** The router base path, without a final slash ("" for the site root). */
 export function routerBasePath(): string {
   return new URL(baseHref()).pathname.replace(/\/+$/, "");
 }

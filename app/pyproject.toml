@@ -12,18 +12,14 @@ dependencies = [
     # providers/meter.py shields its record in an anyio scope.
     "anyio>=4.16",
     # providers/breakpoints.py overrides private OpenRouterModel methods: a
-    # version bump must pass tests/test_collapse_wire.py.
+    # version bump must pass tests/test_providers_cache.py.
     "pydantic-ai-slim[anthropic,openai,openrouter]>=2.79,<2.80",
     "python-slugify>=8",
-    "sqlite-vec==0.1.9",
-    "pypdf>=7.1.0",
     # 0.x: the interface can change between minor releases, so pin it.
-    "pydantic-ai-harness[code-mode,repair-tool-arguments,skills]==0.79.0",
+    "pydantic-ai-harness[skills]==0.79.0",
     "jsonschema==4.26.0",
     "apscheduler==3.11.3",
-    "sqlalchemy==2.1.8",
     "tzlocal==5.4.5",
-    "jinja2>=3.1.6",
     "opentelemetry-proto>=1.40,<2",
     "protobuf>=6,<8",
     "googleapis-common-protos>=1.70,<2",

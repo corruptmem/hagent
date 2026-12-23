@@ -1,12 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { api } from "../../api/client";
-import {
-  agentsQuery,
-  diagnosticsQuery,
-  keys,
-  memoryReportQuery,
-} from "../../api/queries";
+import { diagnosticsQuery, keys, memoryReportQuery } from "../../api/queries";
 import type {
   CgroupMemory,
   DiagnosticsPatch,
@@ -26,9 +21,6 @@ const SECTION = SETTINGS_SECTIONS.diagnostics;
 
 const ROLE_NAMES: Record<ProcessRole, string> = {
   app: "App",
-  code_worker: "Code workers",
-  sandbox: "Sandbox runs",
-  render_worker: "Template workers",
   child: "Other app children",
   other: "Other processes",
 };
@@ -75,8 +67,6 @@ function SumCells({ sum }: { sum: MemorySum }) {
 }
 
 function MemoryView({ report }: { report: MemoryReport }) {
-  const agents = useQuery(agentsQuery());
-  const names = new Map((agents.data ?? []).map((a) => [a.id, a.name]));
   const cgroup = report.cgroup;
   const growth = report.allocations.growth ?? [];
   return (
@@ -108,14 +98,6 @@ function MemoryView({ report }: { report: MemoryReport }) {
             {Object.entries(report.totals.roles).map(([role, sum]) => (
               <tr key={role}>
                 <th scope="row">{ROLE_NAMES[role as ProcessRole]}</th>
-                <SumCells sum={sum} />
-              </tr>
-            ))}
-            {report.totals.agents.map((sum) => (
-              <tr key={sum.agent_id}>
-                <th scope="row">
-                  Agent {names.get(sum.agent_id) ?? sum.agent_id.slice(0, 8)}
-                </th>
                 <SumCells sum={sum} />
               </tr>
             ))}

@@ -33,12 +33,10 @@ describe("Explain", () => {
     render(
       <div>
         <button type="button">Other</button>
-        <Explain term="rule.trial_agreement" />
+        <Explain term="invocation.path" />
       </div>,
     );
-    await userEvent.click(
-      screen.getByRole("button", { name: "About Trial agreement" }),
-    );
+    await userEvent.click(screen.getByRole("button", { name: "About Path" }));
     expect(screen.getByRole("status")).not.toBeEmptyDOMElement();
     await userEvent.click(screen.getByRole("button", { name: "Other" }));
     expect(screen.getByRole("status")).toBeEmptyDOMElement();
@@ -49,7 +47,7 @@ describe("Explain", () => {
       <table>
         <thead>
           <tr>
-            <ExplainedHeader label="Outcome" term="rollback.outcome" />
+            <ExplainedHeader label="Outcome" term="pipeline.chain" />
           </tr>
         </thead>
       </table>,

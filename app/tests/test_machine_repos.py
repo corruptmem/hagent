@@ -34,12 +34,9 @@ from hagent_app.machine.repos import (
     key_of,
     put_repo,
 )
-from hagent_app.manage.writer import ManageWriterComponent as ManageWriter
 from hagent_app.repos.push import PushOptions
 from hagent_app.repos.remote import PushSecret, RemoteConfig
 from hagent_app.storage import Database
-from hagent_app.tools.manage_change import ChangePlan, _no_person_only_fields
-from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
 from test_machine_mirror import LocalReader, commit, git
@@ -320,14 +317,12 @@ async def test_the_remote_comes_from_the_definition_only(env: Env) -> None:
     assert view["remote"] is None
 
 
-def test_the_definition_field_is_for_machine_agents_only() -> None:
+def test_the_definition_field_takes_github_remotes_only() -> None:
     repos = {"climate-agent": {"remote": {"url": GITHUB}}}
     agent = AgentDefinition.from_json(
         json.dumps(definition(kind="machine", machine={"repos": repos}))
     )
     assert agent.machine.repos["climate-agent"].remote is not None
-    with pytest.raises(ValueError, match=r"machine\.repos"):
-        AgentDefinition.from_json(json.dumps(definition(machine={"repos": repos})))
     bad = {"climate-agent": {"remote": {"url": "https://example.com/x"}}}
     with pytest.raises(ValueError, match="GitHub"):
         AgentDefinition.from_json(
@@ -335,28 +330,6 @@ def test_the_definition_field_is_for_machine_agents_only() -> None:
         )
     plain = AgentDefinition.from_json(json.dumps(definition(kind="machine")))
     assert "repos" not in plain.to_data()["machine"]
-
-
-def test_only_a_person_sets_the_remote_of_a_machine_repository() -> None:
-    settings = MachineRepoSettings.model_validate(
-        {"remote": {"url": GITHUB}}, strict=False
-    )
-    with pytest.raises(StoreError) as found:
-        ManageWriter._keep_machine_repos({}, {"climate-agent": settings})
-    assert found.value.code == "person_only_field"
-    ManageWriter._keep_machine_repos({"x": settings}, {"x": settings})
-    plan = ChangePlan(
-        action="agent.update",
-        target_kind="agent",
-        target_id="a",
-        payload_json="{}",
-        base_json="{}",
-        diff_json=json.dumps(
-            {"changes": [{"path": "machine.repos.x.remote.url", "old": 1, "new": 2}]}
-        ),
-    )
-    with pytest.raises(Exception, match=r"machine\.repos"):
-        _no_person_only_fields(plan)
 
 
 async def test_a_copy_drops_the_remotes(env: Env) -> None:
@@ -424,7 +397,7 @@ async def test_the_maintenance_pass_checks_each_remote(env: Env) -> None:
     async def counted(key: str) -> None:
         calls.append(key)
 
-    env.repos.pusher.maintain = counted  # type: ignore[method-assign, assignment]
+    env.repos.pusher.maintain = counted  # type: ignore[method-assign]
     await env.repos.maintain()
     assert calls == [key_of(env.agent_id, "climate-agent")]
 
@@ -526,7 +499,7 @@ async def test_a_slow_machine_delays_no_other_sync_and_no_maintenance(
     async def counted(key: str) -> None:
         calls.append(key)
 
-    env.repos.pusher.maintain = counted  # type: ignore[method-assign, assignment]
+    env.repos.pusher.maintain = counted  # type: ignore[method-assign]
     env.repos._poll_seconds = 0.02
     env.repos._maintain_seconds = 0.02
     first = commit(env.repo)

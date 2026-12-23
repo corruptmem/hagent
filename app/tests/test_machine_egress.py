@@ -1515,7 +1515,7 @@ async def test_the_number_of_rows_has_a_limit(rig: Rig) -> None:
     assert sum(r["result"] == "allowed" for r in rows) == 1
     assert len(await rig.records(other)) == 2
     # A record that comes after the delete does not stay for ever.
-    await rig.h.agents.delete(other.id, "delete")
+    await rig.h.agents.delete(other.id)
     before = len(await rig.records(other))
     await write(other.id, 1)
     assert len(await rig.records(other)) == before

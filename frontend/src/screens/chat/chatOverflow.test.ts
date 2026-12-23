@@ -35,7 +35,6 @@ describe("the chat column keeps its width (TASK-251)", () => {
     [".markdown", "max-width: 100%"],
     [".chat-thread", "min-width: 0"],
     [".chat-layout.docked > .chat", "min-width: 0"],
-    [".turn-body", "min-width: 0"],
     [".machine-turn", "min-width: 0"],
     [".machine-message", "min-width: 0"],
     [".machine-part", "grid-template-columns: minmax(0, 1fr)"],

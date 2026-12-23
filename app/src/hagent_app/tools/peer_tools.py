@@ -21,8 +21,6 @@ before the submit.
 
 from __future__ import annotations
 
-import uuid
-from dataclasses import dataclass
 from typing import Annotated, Any
 
 from pydantic import StringConstraints
@@ -30,7 +28,6 @@ from pydantic import StringConstraints
 from hagent_app.tools.base import (
     Args,
     Prepared,
-    ShadowEntry,
     Tool,
     ToolContext,
     ToolEnv,
@@ -56,15 +53,6 @@ def _access(env: ToolEnv) -> PeerAccess:
 
 class NoArgs(Args):
     """No arguments."""
-
-
-@dataclass(frozen=True, slots=True)
-class _Send:
-    """The payload of a checked ``peer.send``: the arguments, and the name
-    of the receiver for the result of a recorded message (TASK-146)."""
-
-    args: SendArgs
-    receiver_name: str
 
 
 class PeerList(Tool):
@@ -124,37 +112,10 @@ class PeerSend(Tool):
             "text_chars": len(args.text),
             "depth": delivery.depth,
         }
-        return Prepared(request, _Send(args, delivery.receiver.name))
-
-    def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
-        # The audit request has the length of the text only. A shadow
-        # message keeps the text, so that it can be compared.
-        args = prepared.payload.args
-        request = dict(prepared.request)
-        return [
-            ShadowEntry(
-                kind="peer_message",
-                target=str(request["to"]),
-                arguments={**request, "text": args.text},
-            )
-        ]
-
-    async def recorded_result(
-        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
-    ) -> Any:
-        """The result of a live message that the router queued (TASK-146).
-        The invocation ID is new and starts no invocation."""
-        send: _Send = prepared.payload
-        request = prepared.request
-        return {
-            "invocation_id": uuid.uuid4().hex,
-            "to": {"id": request["to"], "name": send.receiver_name},
-            "depth": request["depth"],
-            "status": "queued",
-        }
+        return Prepared(request, args)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args = prepared.payload.args
+        args: SendArgs = prepared.payload
         return await _access(env).send(ctx.agent, args.to, args.text, ctx.invocation_id)
 
 

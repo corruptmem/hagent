@@ -7,6 +7,14 @@ AG-UI with messages, the inbox, harness requests and OTel traces
 on 2026-12-10 (section 17). The operator has not accepted the other
 TASK-210.15 parts yet.
 
+**The machine harness is the only harness since TASK-255** (ADR 2026-12-18
+"Run machine agents only"). This document names three removed parts where a
+rule or a data shape comes from them: the **code harness** ran the
+repository of a **code agent** in the app, a **pipeline agent** ran
+handlers and rules in the app, and the **`manage` tools** let one agent
+change another. Section numbers of removed parts of `design-code-first.md`
+are in the table of that document.
+
 This document specifies the interface and the rules of the machine
 harness. It does not plan the implementation. The backlog tasks
 TASK-210.3 to TASK-210.8 and TASK-210.16 to TASK-210.19 implement it. Each
@@ -1090,8 +1098,8 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
   stays.
 - The audit log records each REST call and each WebSocket command (not
   each event) with the origin `machine`. A permitted read gets the
-  `code_read` flag, so the retention rule of code agents
-  (`code/retention.py`) deletes it on time.
+  `code_read` flag, so the record retention
+  (`agents/record_retention.py`) deletes it on time.
 - The table stores the origin `machine` as the flag column
   `tool_audit.machine` with the column `origin` NULL. A change of the
   CHECK of `origin` rewrites the whole table and grows the WAL by about
@@ -1260,8 +1268,8 @@ Rules:
   characters. The reply is a task in the state `TASK_STATE_SUBMITTED`
   with the invocation ID as task ID. The other A2A methods return
   `not_supported` for such a receiver.
-- **Senders of other kinds.** A peer message from a code or pipeline
-  agent to a machine agent arrives as an A2A `SendMessage` on its `a2a`
+- **Senders of other kinds.** Each sender is a machine agent since
+  TASK-255. A peer message that comes through the peer service arrives as an A2A `SendMessage` on its `a2a`
   port, or as an inbox item of the kind `peer` when it has no `a2a` port
   (section 7.1). TASK-210.44 built the path on the port (section 18.16).
   When the operator stopped the machine, the message is an inbox item at
@@ -1273,7 +1281,7 @@ Rules:
   (`supportedInterfaces[].url`) to
   `http://127.0.0.1:3180/a2a/<agent>`, so that a stock A2A client in the
   sender calls the channel and not a loopback port of its own machine.
-  The app makes the card of a code or pipeline receiver: its name, its
+  The app makes the card of a receiver with no `a2a` port: its name, its
   description, one skill "message" and the HTTP+JSON interface.
 - **Errors.** `/a2a` errors use the error format of the A2A 1.0.1
   HTTP+JSON binding, with the hagent code (for example
@@ -1633,7 +1641,7 @@ Merges and limits:
   invocation ends with the fallback result and the code `inbox_full`
   (section 18.4). A `question_expired` item goes into the inbox also at
   the limit.
-- The pipeline retention deletes acked, expired and failed items after
+- The agent retention deletes acked, expired and failed items after
   30 days. Operator messages and answers follow the age rule of the agent
   messages (section 18.4).
 - A `kinds` filter does not exist. The agent reads each kind and decides
@@ -1708,7 +1716,6 @@ Values:
 - The declaration changes no limit. The agent must still pick a model
   that `allowed_models` allows. A "Thorough" choice that the agent maps
   to an expensive model is still metered and stops at the budget.
-
 
 #### 5.7.8 Attachments: `/files/...`
 
@@ -1790,7 +1797,7 @@ Limits and storage:
   time never pass a limit together.
 - The hourly file prune deletes the files of a message after the retention
   deleted the message. It also deletes content that has no database row.
-- A deleted agent keeps its files while it has its rows. The pipeline
+- A deleted agent keeps its files while it has its rows. The agent
   retention deletes the rows, and the next file prune deletes the content.
 - The `machine` section of the app options holds the limits (TASK-210.16,
   section 18.4): `file_mib`, `agent_files_gib`, `install_files_gib` and
@@ -2504,9 +2511,8 @@ and `list_present` (section 20).
 
 **Triggers.** A machine agent declares its radio triggers in `agent.toml`
 (`radio_events`, section 20.3). The runner gets the events from
-`GET /radio/events` (section 5.13, TASK-254.4). The self tools and the
-`manage` tools that can make an app trigger belong to the retired
-harnesses (TASK-255).
+`GET /radio/events` (section 5.13, TASK-254.4). The tools that made an app trigger went with
+the other harnesses (TASK-255).
 
 The app scheduler keeps the radio part of the trigger index
 (`scheduler/specs.py`): the spec fields, the debounce and the scope check.
@@ -3162,23 +3168,21 @@ add to them:
   input and result, and forwards `tools/call` and `resources/read`. It
   refuses each other request of a view (`ui/open-link`, `ui/message` and
   the others) with the JSON-RPC error `-32601`.
-- **The Origin check** runs on each standalone install, with or without
-  the machine harness (`ingress/origin.py`). A standalone install has no
+- **The Origin check** runs on each install (`ingress/origin.py`). The UI
+  has no
   login, so the check also stops cross-site requests and DNS rebinding
   from other pages in the browser of the operator. It compares `Host`
   with a list of UI hosts (loopback, `link.host`, `ingress.ui_origins`),
   not with the request itself. It compares `Origin` with `Host`, port
-  included, so a sandbox origin on the same host fails. On an HA app
-  install, it passes each request from the Supervisor address: Ingress
-  forwards the `Origin` and `Host` of the browser (the HA host), and the
-  HA login protects Ingress. `docs/api.md` gives the rules.
+  included, so a sandbox origin on the same host fails. `docs/api.md` gives
+  the rules.
 - **Publish the range.** The sandbox origins are on the host of the UI.
   A container install must publish the port range on the same address as
   the UI port (`deploy/machine/hagent.container.d-machine.conf`).
 - **Run records.** The app stores the folded chat items of a run when
   the run ends (`machine_runs.items`). A chat read folds the events only
   of a run that runs. A running run sends its change event at most once
-  each second. The pipeline retention deletes the runs of a deleted
+  each second. The agent retention deletes the runs of a deleted
   agent. At each start, the app ends each run that an earlier process
   left in `running`.
 - **Browser check.** `scripts/view-isolation/` is a manual check in
@@ -3225,12 +3229,9 @@ TASK-210.39 built this section (`app/src/hagent_app/machine/egress.py`).
 The list is the definition field `machine.egress`. The default is empty: the
 machine can reach no host. Only a person changes it.
 
-- The `manage` tools refuse a create, an update and a copy that gives a list or
-  changes one (`person_only_field`).
 - No channel route writes it. An approved harness request changes only the HA
   scope.
-- A machine agent cannot be a sub-agent, and `agent.toml` of a code agent has no
-  such field. So these writers of a definition cannot set a list either.
+- `agent.toml` of a repository has no such field.
 
 An entry is `host:port` or `*.domain:port`. A save writes each entry in one form.
 
@@ -3332,8 +3333,7 @@ machine agent.
 - A save checks each network. A text that is not a network, a network with host
   bits set (`10.1.2.3/24` in place of `10.1.2.0/24`) and a network that the
   list has already are errors. The limit is 1000 networks: a home needs a few.
-- Only the operator changes the setting. An agent cannot change it, also with
-  the `manage` tools.
+- Only the operator changes the setting. An agent cannot change it.
 
 The **IPv6 forms of an IPv4 address** need no entry. Each address with a
 standard prefix of such a form is not public (see above): IPv4-mapped
@@ -3777,27 +3777,21 @@ it is unavailable when the machine harness does not run (`docs/link.md`,
 revision 16). The order is: turned off, unavailable, `stopped` or `error` (the
 machine is off, section 18.11), budget spent, running, idle.
 
-**Open pins sensor (TASK-210.16).** The link snapshot field `pins`
-(`docs/link.md`, revision 11) is for code agents only now. TASK-210.16
-gives it to machine agents too: open pins, questions and harness
-requests. This needs a new link revision and a change of the
-integration.
-
-**Shadow mode.** The machine harness does not set the feature
-`shadow_mode` in the first version. If a later version adds it, no
-channel response may show the mode (design section 8).
+**Open pins sensor (TASK-210.16).** The snapshot of a machine agent has the
+field `pins` (`docs/link.md`, revision 11). The integration does not show it
+yet: it adds the sensor "Open pins" only for a snapshot with the field
+`blocked`, which no agent has since TASK-255.4. A change of the integration
+can add the sensor for machine agents.
 
 ## 14. Availability check
 
 The machine harness checks its prerequisites at each app start and when
 the operator asks for a check in Settings. Without them, the harness
 reports itself unavailable with a reason, binds no runtime, and the UI
-shows it as unavailable (TASK-208.3). Code and pipeline agents work as
-before.
+shows it as unavailable (TASK-208.3).
 
 | Check | Reason code when it fails |
 |---|---|
-| The install is a standalone install (not under the HA Supervisor). | `app_install` |
 | The Incus API answers on the configured socket or address, with API extensions that the harness needs. | `incus_unreachable` |
 | The app has the access of decision D1 (the project exists, or the app can make it). | `incus_access` |
 | The storage pool exists and has a supported driver (decision D3). | `pool_missing`, `pool_driver` |
@@ -3813,7 +3807,7 @@ delete a machine because of a failed check.
 Implementation (TASK-210.3):
 
 - The check is synchronous and runs before the components start. It
-  reads the install type first, then makes GET requests on the Incus
+  makes GET requests on the Incus
   socket with a time limit of 3 s each.
 - The reason is the code, a colon and one sentence, for example
   `pool_missing: The storage pool 'machines' does not exist.`
@@ -3870,10 +3864,8 @@ records them when the operator accepts this spec.
 
 ## 16. Out of the channel in the first version
 
-- Knowledge stores. A machine agent keeps its knowledge in its machine. The
-  app refuses a definition with an attachment (`stores_not_supported`,
-  TASK-231.6). The app indexes the history of a machine agent for keyword
-  search only, with no embedding.
+- Knowledge stores. A machine agent keeps its knowledge in its machine.
+  TASK-255.5 removed the stores and the search index from the app.
 - Decision models (`llm.decide`). The agent can call a decision model
   through the OpenAI path when the provider offers one there.
 - The `manage`, `memory`, `skill`, `workspace` and `sandbox` tool
@@ -4677,10 +4669,10 @@ option for each one:
   - **Imports.** The worker imports only the standard library, `json_text` and
     `json_body`. Some compiled modules do not load in a sub-interpreter, for
     example `pydantic_core` and the protobuf module.
-  - **Image.** The HA app and the standalone install use the same image. The
+  - **Image.** The
     worker ran with CPython 3.14.8 in a Debian trixie container, with the default
     seccomp profile of Docker, a read-only root and no capabilities. No test ran
-    in the full image or with the AppArmor profile.
+    in the full image.
 
   The limit of 16 KiB comes from a measurement. The worst body of 16 KiB (empty
   lists) stops the event loop for 3.3 ms in the app. The worker adds 0.3 to
@@ -5652,8 +5644,8 @@ adds a skill, switches it on or off, and removes it.
   of a deleted skill.
 - **Version and wake.** Each change saves a version of the machine and wakes the
   agent (section 11.1), also the removal of a skill that was off.
-- **The skills that the app ships** are only for code agents. The finder shows
-  them with this text and no button.
+- **The app ships no skills** since TASK-255.4. The finder searches the
+  installed skills and GitHub.
 
 The panel does not show a skill that the app left out of `/hagent` because of the
 size limit or an unsafe path. Only `skills.json` shows that (section 3.6).
@@ -5801,8 +5793,7 @@ switch. The routes are in `docs/api.md`, "Subscriptions of a machine agent".
   Two grouped queries, bound to the window, read the counts of all peers, and
   one reads the calls of all webhook ports. A row of an agent
   that cannot send now says why: the sender does not list this agent in
-  `peers.send_to`, an agent is off, the sender no longer exists, or the peer
-  tools of a code or pipeline sender are off. The count is the count of the
+  `peers.send_to`, an agent is off, or the sender no longer exists. The count is the count of the
   hourly limit of the pair. "Webhooks" has one row for each `webhook` port:
   its methods, its path prefix, its opt-in state and its forwarded calls.
   The peer lists stay on /permissions, and the opt-in switch stays on
@@ -5926,9 +5917,7 @@ machine cannot connect to the socket, also through its read-only view at
 user of the host cannot connect either: the host directory of the machine has
 mode `700`. Only root of the host can connect.
 
-The app runs as root in the standalone install, so it connects. Machine agents
-run only on the standalone install: the availability check refuses an install
-under the HA Supervisor (`app_install`, section 14). If a later version runs
+The app runs as root in its container, so it connects. If a later version runs
 the app as another user, the allowlist must permit the `uid`, `gid` and
 `mode` fields of the device, set to that user.
 
@@ -5972,12 +5961,12 @@ sends that the channel forwarded to an `a2a` port (`machine_port_calls`,
   `supportedInterfaces` (HTTP+JSON, version 1.0, the channel address) and
   removes `additionalInterfaces` and `signatures`: a signature no longer holds
   after the change.
-- Another receiver (a code or pipeline agent, or a machine agent with no
-  `a2a` port) gets `SendMessage` as a peer invocation. The answer is
+- A machine agent with no
+  `a2a` port gets `SendMessage` as a peer invocation. The answer is
   `{"task": {"id": <invocation>, "contextId": <invocation>, "status":
-  {"state": "TASK_STATE_SUBMITTED"}}}`. A machine receiver gets an inbox item
+  {"state": "TASK_STATE_SUBMITTED"}}}`. The receiver gets an inbox item
   of the kind `peer`.
-- A peer message from a code or pipeline agent to a machine agent with an
+- A peer message that comes through the peer service to a machine agent with an
   `a2a` port arrives as A2A `SendMessage` on the port (TASK-210.44, below).
 
 **A2A errors.** `a2a-sdk` 1.4.1 builds an error of the HTTP+JSON binding as
@@ -6007,7 +5996,7 @@ declaration that changed (`conflict`). So the agent cannot change the port
 between the read of the operator and the switch. The rate of 60 calls in 60 s
 is in memory: a restart of the app starts it again. A call that the opt-in,
 the method, the path or the rate refuses has no record, so that a caller on
-the network cannot fill the table. The pipeline retention deletes old records.
+the network cannot fill the table. The agent retention deletes old records.
 
 After the review of TASK-210.6:
 
@@ -6047,8 +6036,10 @@ forward, the peer messages and the errors) and the Incus tests of TASK-210.6
 in `test_machine_incus.py`. A refused A2A call reaches no port, starts no
 invocation, puts no inbox item and makes no record.
 
-**Peer messages of other senders on the `a2a` port (TASK-210.44).** A code or
-pipeline agent sends a peer message with its `peer` tools. The path:
+**Peer messages of the peer tools on the `a2a` port (TASK-210.44).** The peer
+service sends such a message (`peers/service.py`). Each agent is a machine
+agent since TASK-255 and sends with A2A, so no sender uses this path now. The
+path:
 
 1. The peer service runs the checks of design section 7.7: the peer group of
    the sender, both peer lists, the depth and the hourly limit of the pair. A
@@ -6309,18 +6300,16 @@ data. The app deletes the folder after the fetch.
 
 ### 19.6 Limits
 
-Each save of a definition (the create, an update and the `manage` tools)
+Each save of a definition (the create and an update)
 checks the daily budget against the budget of the machine type, and
 `machine.limits` against the machine settings (`limit_above_setting`). The outer shell clamps again
-when it applies the limits. Only a person sets `machine.limits`: a
-`manage` tool gets `person_only_field`.
+when it applies the limits. Only a person sets `machine.limits`.
 
 ### 19.7 Skills
 
 A machine loads only installed skills (shared skills of the library). The
 setting `library_skills_default` of the machine type names the default
-skills. Its default is empty for the machine type, because the skills that
-the app ships are only for code agents. The page shows the default skills
+skills. Its default is empty. The page shows the default skills
 as chips; "Customise skills" shows the finder and a switch for each
 installed skill. The metadata writer puts each skill into
 `/hagent/skills/<name>/` (section 3.6).
@@ -6334,8 +6323,7 @@ installed skill. The metadata writer puts each skill into
 - The page does not show the port list as port records before the first
   start: the agent declares its ports through the channel (section 5.6).
 - The networks of the host come from the network namespace of the app.
-  When the app runs in a container with its own network (an HA app
-  without host network), the app sees only the networks of the container.
+  When the app runs in a container with its own network, the app sees only the networks of the container.
   A global IPv6 network of the home is then not refused.
 
 ## 20. The code-agent runner (TASK-241.1)
@@ -6664,8 +6652,9 @@ configuration error.
 
 ### 20.8 Procedure for a move
 
-The steps move one code agent into a machine agent. Two code agents go into
-one machine with two `[[repo]]` tables.
+The steps moved the code agents of the removed code harness into machine
+agents (TASK-241). They also apply to an export of an older app. Two code
+agents go into one machine with two `[[repo]]` tables.
 
 1. **Machine agent.** Make the machine agent on the standalone install. Set
    its definition from the code-agent definition (section 20.9). For a
@@ -7001,14 +6990,13 @@ doubles the wait up to 60 s. A refusal of the app (`bad_request`,
 
 The operator sets one remote for each repository in the definition:
 `machine.repos.<name>.remote` with `url`, `push` and `allow_public`. The
-rules are those of the `remote` field of a code agent (design-code-first
-section 21): a GitHub repository over HTTPS only, only a person changes
-it, and a copy of the agent has none. A `manage` tool that changes it gets
-`person_only_field`. The definition change wakes no turn of the agent.
+rules are in design-code-first section 21: a GitHub repository over HTTPS
+only, only a person changes
+it, and a copy of the agent has none. The definition change wakes no turn
+of the agent.
 
-`RemotePusher` pushes `main` of the mirror. It uses a `PushSource`, so
-the code agents and the mirrors share one pusher. Each mirror has no brain
-branch. The backoff, the check of a public repository and the
+`RemotePusher` pushes `main` of the mirror. It reads the mirrors through a
+`PushSource`. The backoff, the check of a public repository and the
 fail-closed rules apply.
 
 The token comes from `GitHubComponent.push_secret_for(url)`. It is an
@@ -7041,16 +7029,13 @@ machine").
   2026-12-13: the Climate machine has one repository with two runner
   folders.
 - **The fetch and the ref update stay inside `GIT_WRITES`.** The export
-  of the app data leaves out `machine-repos/`, but the hot backup of HA
-  copies `/data` with the `backup_exclude` list of `hagent/config.yaml`,
-  and that list does not hold `machine-repos/`. So the backup copies the
-  mirrors. The write gate pauses the fetch while the backup copies, so the
-  backup gets no ref without its objects. A fetch can hold the gate for
-  up to 600 s (the git limit); the pause waits up to 630 s. To drop the
-  gate, first add `machine-repos/` to `backup_exclude`.
+  of the app data pauses the git writes with this gate. The export leaves
+  out `machine-repos/`, so no copy holds the mirrors now: TASK-255.6 removed
+  the hot backup of HA, which copied them. The gate stays, because it is the
+  one rule for each git write of the app. A fetch can hold the gate for
+  up to 600 s (the git limit); the pause waits up to 630 s.
 - **`hagent_app.repos` imports nothing in `__init__`.** The machine
-  harness imports `repos.push`. A package import pulled in the code
-  harness, and the harness reach test refused it.
+  harness imports `repos.push` only.
 
 ### 21.9 Known gaps
 

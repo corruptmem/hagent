@@ -314,7 +314,7 @@ describe("skills screen", () => {
               message: "the skill is in use",
               details: {
                 agents: [{ id: AGENT_ID, name: "Plot agent" }],
-                new_agents_of: ["code"],
+                new_agents_of: ["machine"],
               },
             },
           },
@@ -333,7 +333,7 @@ describe("skills screen", () => {
       }),
     );
     expect(
-      await screen.findByText("Used by: Plot agent, new code agents"),
+      await screen.findByText("Used by: Plot agent, new machine agents"),
     ).toBeInTheDocument();
   });
 

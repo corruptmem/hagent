@@ -398,12 +398,3 @@ def agent_model(model: Model) -> tuple[Model, list[AbstractCapability[Any]]]:
         policy = model.policy
         return model.wrapped, [model_retries(policy), in_flight_retries(policy)]
     return model, []
-
-
-def retrying_like(template: Model, model: Model) -> Model:
-    """``model`` with the retries of ``template``, if ``template`` retries."""
-    if isinstance(template, RetryingModel):
-        return RetryingModel(
-            model, template.policy, sleep=template._sleep, jitter=template._jitter
-        )
-    return model

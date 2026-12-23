@@ -449,21 +449,14 @@ _DEFAULT_SETTING = ".library_skills_default"
 
 def skill_users(conn: sqlite3.Connection, name: str) -> SkillUsers:
     """Who names the shared skill ``name``: the definition of a live agent
-    (``skills`` and ``library_skills``), a model-call handler, and the
-    setting ``library_skills_default`` of an agent type."""
+    (``skills``), and the setting
+    ``library_skills_default`` of an agent type."""
     agents = conn.execute(
         "SELECT a.id, json_extract(v.definition, '$.name') AS name FROM agents a "
         "JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version "
-        "WHERE a.deleted_at IS NULL AND ("
-        "EXISTS (SELECT 1 FROM json_each(v.definition, '$.library_skills') j "
-        "WHERE j.value = :name) "
-        "OR EXISTS (SELECT 1 FROM json_each(v.definition, '$.skills') j "
+        "WHERE a.deleted_at IS NULL AND "
+        "EXISTS (SELECT 1 FROM json_each(v.definition, '$.skills') j "
         "WHERE json_extract(j.value, '$.name') = :name) "
-        "OR EXISTS (SELECT 1 FROM rules r JOIN rule_versions rv "
-        "ON rv.rule_id = r.id AND rv.version IN (r.current_version, r.latest_version), "
-        "json_each(rv.spec, '$.action.skills') j "
-        "WHERE r.agent_id = a.id AND r.deleted_at IS NULL "
-        "AND json_extract(j.value, '$.name') = :name)) "
         "ORDER BY name, a.id",
         {"name": name},
     ).fetchall()

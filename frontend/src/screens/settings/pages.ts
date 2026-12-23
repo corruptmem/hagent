@@ -5,22 +5,10 @@
  * setting of it.
  */
 import type { ComponentType } from "react";
-import type {
-  HarnessDescriptor,
-  ScopedSettings,
-  SettingName,
-} from "../../api/types";
-import { KNOWLEDGE_STORES, hasFeature } from "../../harnesses/descriptors";
-import { KnowledgePage } from "./agentTypes/Knowledge";
-import {
-  BudgetPage,
-  RetentionPage,
-  SandboxPage,
-  WorkspacesPage,
-} from "./agentTypes/Limits";
+import type { ScopedSettings, SettingName } from "../../api/types";
+import { BudgetPage, RetentionPage } from "./agentTypes/Limits";
 import { ModelsPage } from "./agentTypes/Models";
 import { NetworkPage } from "./agentTypes/Network";
-import { PromptsPage } from "./agentTypes/Prompts";
 import { SkillsPage } from "./agentTypes/Skills";
 import { Appearance } from "./general/Appearance";
 import { GitHub } from "./general/GitHub";
@@ -52,9 +40,7 @@ export const GENERAL_PAGES: readonly SettingsPage[] = [
 
 interface AgentTypePage extends SettingsPage {
   /** The page shows when the agent type has one of these settings. */
-  settings?: readonly SettingName[];
-  /** The page shows when the agent type has this feature. */
-  feature?: string;
+  settings: readonly SettingName[];
 }
 
 const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
@@ -68,12 +54,7 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     id: "models",
     title: "Models",
     Content: ModelsPage,
-    settings: [
-      "allowed_models",
-      "job_models",
-      "decision_models",
-      "refusal_fallback_model",
-    ],
+    settings: ["allowed_models"],
   },
   {
     id: "skills",
@@ -81,53 +62,11 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     Content: SkillsPage,
     settings: ["library_skills_default"],
   },
-  // The embedding model of the agent type is not a setting of
-  // `api/settings`.
-  {
-    id: "knowledge",
-    title: "Knowledge",
-    Content: KnowledgePage,
-    feature: KNOWLEDGE_STORES,
-  },
-  {
-    id: "prompts",
-    title: "Prompts",
-    Content: PromptsPage,
-    settings: [
-      "review_prompt",
-      "summary_instructions",
-      "default_cache_lifetime",
-    ],
-  },
-  {
-    id: "workspaces",
-    title: "Workspaces",
-    Content: WorkspacesPage,
-    settings: [
-      "workspace_quota_mb",
-      "workspace_max_entries",
-      "tool_result_threshold_chars",
-      "tool_result_retention_days",
-      "repo_git_warning_mb",
-      "commit_reminder_hours",
-    ],
-  },
-  {
-    id: "sandbox",
-    title: "Sandbox",
-    Content: SandboxPage,
-    settings: [
-      "sandbox_limits",
-      "sandbox_min_free_disk_mb",
-      "rule_backtest_cases",
-      "rule_backtest_seconds",
-    ],
-  },
   {
     id: "retention",
     title: "Retention",
     Content: RetentionPage,
-    settings: ["code_retention", "pipeline_retention", "trace_limits"],
+    settings: ["record_retention", "trace_limits"],
   },
   // TASK-210.40: the refused networks of the egress proxy.
   {
@@ -138,21 +77,8 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
   },
 ];
 
-/** True when only the descriptor of an agent type tells if it has the page
- * `id`. */
-export function needsDescriptor(id: string | undefined): boolean {
-  return AGENT_TYPE_PAGES.some((p) => p.id === id && p.feature !== undefined);
-}
-
 /** The pages of one scope, in the order of the sidebar. */
-export function pagesOf(
-  view: ScopedSettings,
-  harness: HarnessDescriptor | undefined,
-): readonly SettingsPage[] {
+export function pagesOf(view: ScopedSettings): readonly SettingsPage[] {
   if (view.scope.scope === GENERAL) return GENERAL_PAGES;
-  return AGENT_TYPE_PAGES.filter(
-    (page) =>
-      (page.settings !== undefined && hasAny(view, page.settings)) ||
-      (page.feature !== undefined && hasFeature(harness, page.feature)),
-  );
+  return AGENT_TYPE_PAGES.filter((page) => hasAny(view, page.settings));
 }

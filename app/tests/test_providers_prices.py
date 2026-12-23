@@ -108,10 +108,6 @@ async def test_refresh_stores_prices_and_updates_table(
         route("openrouter", "/models"),
         Reply(json_body=_models({"vendor/tiered": TIERED})),
     )
-    env.fake.reply(
-        route("openrouter", "/embeddings/models"),
-        Reply(json_body=_models({"vendor/embed": {"prompt": "0.00000002"}})),
-    )
     now = datetime(2026, 11, 14, 12, 0, tzinfo=UTC)
     clock_value = [now]
     prices = env.component.meter.prices
@@ -126,10 +122,8 @@ async def test_refresh_stores_prices_and_updates_table(
         )
         assert await refresher.refresh_if_stale() is True
         assert prices.openrouter_version == now.isoformat()
-        cost = prices.cost(
-            "openrouter", "vendor/embed", TokenUsage(input_tokens=1_000_000)
-        )
-        assert cost.usd == Decimal("0.02")
+        cost = prices.cost("openrouter", "vendor/tiered", TokenUsage(input_tokens=1000))
+        assert cost.usd > 0
         assert cost.source == "openrouter"
         # Within one day the stored copy is fresh.
         clock_value[0] = now + timedelta(hours=23)
@@ -137,7 +131,7 @@ async def test_refresh_stores_prices_and_updates_table(
         clock_value[0] = now + timedelta(hours=25)
         assert await refresher.refresh_if_stale() is True
     # The price lists are public: the refresh sends no API key.
-    assert len(env.fake.seen) == 4
+    assert len(env.fake.seen) == 2
     for seen in env.fake.seen:
         assert "authorization" not in seen.headers
         assert OPENROUTER_KEY not in str(seen.headers)
@@ -146,9 +140,6 @@ async def test_refresh_stores_prices_and_updates_table(
 async def test_refresh_rejects_empty_lists(providers_env: StartEnv) -> None:
     env = await providers_env()
     env.fake.reply(route("openrouter", "/models"), Reply(json_body={"data": []}))
-    env.fake.reply(
-        route("openrouter", "/embeddings/models"), Reply(json_body={"data": []})
-    )
     async with env.fake.client() as client:
         prices = env.component.meter.prices
         refresher = ModelListRefresher(
@@ -242,12 +233,12 @@ def test_uncached_input_never_goes_below_zero() -> None:
     assert TokenUsage(input_tokens=10, cache_read_tokens=4).uncached_input_tokens == 6
 
 
-async def test_a_stored_embedding_price_needs_no_output_rate(
+async def test_a_stored_embedding_price_is_not_read(
     providers_env: StartEnv,
 ) -> None:
-    """An embedding model has no output, so the list gives no completion
-    rate (TASK-156 review N5 applies to chat models only). A stored copy
-    prices it at the next start too."""
+    """TASK-255.5: the store of an older release still has the prices of
+    embedding models until the next refresh. The app makes no embedding
+    call, so it reads only the chat models."""
     env = await providers_env()
 
     def run(conn: Any) -> None:
@@ -261,7 +252,6 @@ async def test_a_stored_embedding_price_needs_no_output_rate(
     await env.db.run(run)
     stored, _ = await load_stored(env.db)
     prices = PriceTable(openrouter=stored, openrouter_version="v")
-    cost = prices.cost("openrouter", "vendor/embed", TokenUsage(input_tokens=1_000_000))
-    assert cost.usd == Decimal("0.02")
+    assert set(stored) == {"vendor/chat"}
     with pytest.raises(PriceUnknownError):
         prices.cost("openrouter", "vendor/chat", TokenUsage(input_tokens=1000))

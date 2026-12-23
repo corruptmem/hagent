@@ -1,11 +1,9 @@
-"""The checks of the item specs: triggers, rules, outputs and devices.
+"""The checks of the item specs: triggers, outputs and devices.
 
 The scheduler owns the trigger specs: it indexes them, debounces their
 events and runs ``SPEC_CHECKS["trigger"]`` again before each event
 delivery. The self tools, the manage tools and the code declarations check
-a new spec with ``SPEC_CHECKS`` too. TASK-254.3 moved this module out of
-``tools/store_tools.py``, so that the spec checks and the radio trigger
-fields stay when the self tools go (TASK-255).
+a new spec with ``SPEC_CHECKS`` too.
 """
 
 from __future__ import annotations
@@ -63,9 +61,9 @@ type SpecCheck = Callable[[ToolContext, ToolEnv, Spec], dict[str, Any]]
 # A trigger (TASK-160) starts an invocation of its agent. Its type is
 # ``time`` (a cron expression, an interval or a one-off time) or ``event``
 # (HA state changes of named entities, or an HA event type). ``deliver``
-# says where the invocation goes: ``code`` (the handle() function of a code
-# agent, the handlers of a pipeline agent) or ``conversation`` (an LLM turn
-# of the agent). ``instructions`` travels with the invocation.
+# says how the invocation reaches the agent: ``code`` (the source
+# ``schedule`` or ``event``) or ``conversation`` (the source ``review``).
+# ``instructions`` travels with the invocation.
 
 MAX_TIMER_DELAY = 366 * 86_400
 MAX_TRIGGER_DATA_CHARS = 4000
@@ -74,6 +72,13 @@ Note = Annotated[str, StringConstraints(max_length=500)]
 Instructions = Annotated[
     str, StringConstraints(min_length=1, max_length=MAX_INSTRUCTIONS_CHARS)
 ]
+# The limits of the triggers of each agent. The least time between two runs
+# of the time triggers of an agent, in seconds; the most triggers of an
+# agent; and the least debounce of an event trigger, in seconds.
+MIN_INTERVAL_SECONDS = 60
+MAX_SCHEDULES = 20
+DEBOUNCE_SECONDS = 5.0
+
 type Delivery = Literal["code", "conversation"]
 DELIVERIES: tuple[Delivery, ...] = ("code", "conversation")
 EventType = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}$")]
@@ -380,7 +385,7 @@ def _trigger_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     if isinstance(checked, EventTriggerSpec) and checked.radio_events is not None:
         _radio_scope(ctx)
     if isinstance(checked, TimeTriggerSpec) and checked.delay_seconds is not None:
-        minimum = ctx.agent.effective.scheduling.min_interval_seconds
+        minimum = MIN_INTERVAL_SECONDS
         if checked.delay_seconds < minimum:
             raise ScopeDeniedError(
                 "min_interval",
@@ -418,17 +423,6 @@ def _spec_message(err: ValidationError) -> str:
     return "; ".join(parts)
 
 
-def _rule_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
-    """Check a rule spec with the rule checks of the pipeline harness
-    (``ToolEnv.rule_checks``, TASK-208.5)."""
-    if env.rule_checks is None:
-        raise ScopeDeniedError(
-            "not_supported",
-            "rule specs are not supported yet; the runtime cannot check them",
-        )
-    return env.rule_checks.check(ctx, env, spec)
-
-
 def _output_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     """Check a managed output spec (task-64). Sub-agents have no HA
     entities, so they have no outputs."""
@@ -457,13 +451,12 @@ def _device_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     return checked.to_data()
 
 
-# The seam for the spec kinds. A kind without an entry is not supported yet.
-# Rules (task-13): the rule checks of the pipeline harness
-# (``ToolEnv.rule_checks``), checked again before each rule run.
-# The scheduler runs the trigger check again before each event delivery.
+# The checks of the spec kinds that code declarations use. A kind without
+# an entry is not supported: TASK-255.3 removed the rule checks with the
+# pipeline harness. The scheduler runs the trigger check again before each
+# event delivery.
 SPEC_CHECKS: dict[StateKind, SpecCheck] = {
     "trigger": _trigger_spec,
-    "rule": _rule_spec,
     "output": _output_spec,
     "device": _device_spec,
 }

@@ -6,43 +6,25 @@ only as a hint (see ``keys.py``).
 
 from __future__ import annotations
 
-import dataclasses
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
-from hagent_app.agents.prompts import DEFAULTS
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
-from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, unknown_message
+from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
 from hagent_app.providers.config import PROVIDERS, Provider, ProvidersConfig
 from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
-from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
-    DEFAULT_CODE_RETENTION,
-    DEFAULT_COMMIT_REMINDER_HOURS,
     DEFAULT_DATABASE_WARNING_MB,
-    DEFAULT_JOB_MODELS,
-    DEFAULT_PIPELINE_RETENTION,
-    DEFAULT_REFUSAL_FALLBACK_MODEL,
-    DEFAULT_REPO_GIT_WARNING_MB,
-    DEFAULT_RULE_BACKTEST_CASES,
-    DEFAULT_RULE_BACKTEST_SECONDS,
-    DEFAULT_SANDBOX_LIMITS,
-    DEFAULT_SANDBOX_MEMORY_GUARD,
-    DEFAULT_SANDBOX_MIN_FREE_DISK_MB,
+    DEFAULT_RECORD_RETENTION,
     DEFAULT_STALL_THRESHOLD_MS,
-    DEFAULT_TOOL_RESULT_RETENTION_DAYS,
-    DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
     DEFAULT_TRACE_LIMITS,
-    DEFAULT_WORKSPACE_MAX_ENTRIES,
-    DEFAULT_WORKSPACE_QUOTA_MB,
     GENERAL_SETTINGS,
     MODEL_LABEL_SUGGESTIONS,
-    USER_ID,
+    OPERATOR,
     Actor,
     HistoryEntry,
     SettingsPatchError,
@@ -51,11 +33,7 @@ from hagent_app.settings.model import (
     setting_names,
     split_name,
 )
-from hagent_app.skills_library import (
-    DEFAULT_LIBRARY_SKILLS,
-    SharedNames,
-    unknown_names,
-)
+from hagent_app.skills_library import SharedNames, unknown_names
 
 if TYPE_CHECKING:
     from hagent_app.settings.component import SettingsComponent
@@ -65,18 +43,6 @@ _BASE = "/api/settings"
 _KEY = _BASE + "/keys/{provider:" + "|".join(PROVIDERS) + "}"
 _ENTRY = _BASE + "/history/{entry_id:[0-9]{1,12}}"
 _MAX_HISTORY = 200
-
-
-def request_actor(request: web.Request) -> Actor:
-    """The person of a management request.
-
-    The HA user ID comes from the Ingress header, and only when the
-    Supervisor sent the request. Otherwise the ID is ``None``.
-    """
-    user_id = request.headers.get(USER_HEADER, "").strip()
-    if request.remote == SUPERVISOR_ADDRESS and USER_ID.fullmatch(user_id):
-        return Actor("person", user_id)
-    return Actor("person")
 
 
 def history_json(entry: HistoryEntry) -> dict[str, Any]:
@@ -130,11 +96,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
         "settings": service.stored_values(),
         "defaults": setting_defaults(base),
         "scopes": setting_scopes(),
-        "built_in_decision_models": [
-            dataclasses.asdict(m) for m in DEFAULT_DECISION_MODELS
-        ],
-        # TASK-223: suggested labels, from the job model defaults. Not
-        # stored values.
+        # TASK-223: suggested labels, not stored values.
         "model_label_suggestions": {
             key: dict(label) for key, label in MODEL_LABEL_SUGGESTIONS.items()
         },
@@ -164,31 +126,11 @@ def _harness_defaults(base: ProvidersConfig) -> dict[str, Any]:
     return {
         "daily_budget_usd": base.installation_daily_budget_usd,
         "agent_daily_budget_usd": base.agent_daily_budget_usd,
-        "decision_models": [dict(m) for m in base.decision_models],
-        "review_prompt": DEFAULTS["review_prompt"],
-        "summary_instructions": DEFAULTS["summary_instructions"],
-        "workspace_quota_mb": DEFAULT_WORKSPACE_QUOTA_MB,
-        "tool_result_threshold_chars": DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
-        "tool_result_retention_days": DEFAULT_TOOL_RESULT_RETENTION_DAYS,
-        "workspace_max_entries": DEFAULT_WORKSPACE_MAX_ENTRIES,
-        "sandbox_limits": dict(DEFAULT_SANDBOX_LIMITS),
-        "sandbox_min_free_disk_mb": DEFAULT_SANDBOX_MIN_FREE_DISK_MB,
-        "rule_backtest_cases": DEFAULT_RULE_BACKTEST_CASES,
-        "rule_backtest_seconds": DEFAULT_RULE_BACKTEST_SECONDS,
-        "repo_git_warning_mb": DEFAULT_REPO_GIT_WARNING_MB,
-        "commit_reminder_hours": DEFAULT_COMMIT_REMINDER_HOURS,
-        "code_retention": dict(DEFAULT_CODE_RETENTION),
-        "pipeline_retention": dict(DEFAULT_PIPELINE_RETENTION),
+        "record_retention": dict(DEFAULT_RECORD_RETENTION),
         "trace_limits": dict(DEFAULT_TRACE_LIMITS),
         "egress_refused_networks": [],
-        "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
-        "job_models": {
-            job: dict(value) if isinstance(value, dict) else value
-            for job, value in DEFAULT_JOB_MODELS.items()
-        },
         "allowed_models": list(DEFAULT_ALLOWED_MODELS),
-        "library_skills_default": list(DEFAULT_LIBRARY_SKILLS),
-        "default_cache_lifetime": base.default_cache_lifetime,
+        "library_skills_default": [],
     }
 
 
@@ -204,7 +146,6 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         "pin_notify": {"users": [], "services": []},
         "database_warning_mb": DEFAULT_DATABASE_WARNING_MB,
-        "sandbox_memory_guard": dict(DEFAULT_SANDBOX_MEMORY_GUARD),
         "stall_threshold_ms": DEFAULT_STALL_THRESHOLD_MS,
         "model_labels": {},
     }
@@ -218,63 +159,13 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
     return defaults
 
 
-# The harness settings that name a chat model. A save refuses a model that
-# the app does not know (TASK-157, ``model_unknown``).
-MODEL_SETTINGS = ("refusal_fallback_model",)
-
-
-class SettingsModelUnknownError(ValueError):
-    """A settings change names a model that the app does not know."""
-
-    code = "model_unknown"
-
-    def __init__(self, details: list[dict[str, Any]]) -> None:
-        self.details = details
-        super().__init__("; ".join(d["msg"] for d in details))
-
-
-def unknown_model_details(
-    known: Callable[[str, str], bool] | None, changes: Mapping[str, Any]
-) -> list[dict[str, Any]]:
-    """The errors (API format) of each model setting of ``changes`` that
-    names a model that the app does not know. ``None`` (a reset) and
-    ``"off"`` name no model."""
-    if known is None:
-        return []
-    out: list[dict[str, Any]] = []
-    named: list[tuple[list[str], Mapping[str, Any]]] = []
-    for name, value in changes.items():
-        setting = split_name(name)[1]
-        if setting in MODEL_SETTINGS and isinstance(value, Mapping):
-            named.append(([name], value))
-        # TASK-168: a map of job to a model or "chat".
-        if setting == "job_models" and isinstance(value, Mapping):
-            named.extend(
-                ([name, str(job)], entry)
-                for job, entry in value.items()
-                if isinstance(entry, Mapping)
-            )
-    for loc, value in named:
-        provider, model = str(value["provider"]), str(value["model"])
-        if not known(provider, model):
-            out.append(
-                {
-                    "loc": loc,
-                    "msg": unknown_message(provider, model),
-                    "type": "model_unknown",
-                }
-            )
-    return out
-
-
 def check_skill_names(shared: SharedNames | None, changes: Mapping[str, Any]) -> None:
     """Refuse a default set (``library_skills_default``) with a name that is
-    no library skill and no shared skill (TASK-230). Raise
-    ``SettingsPatchError``."""
+    no installed skill (TASK-230). Raise ``SettingsPatchError``."""
     details = [
         {
             "loc": [name],
-            "msg": f"no skill of the library and no installed skill is {unknown!r}",
+            "msg": f"no installed skill is {unknown!r}",
             "type": "unknown_library_skill",
         }
         for name, value in changes.items()
@@ -297,17 +188,12 @@ async def apply_settings_change(
     ``PATCH api/settings`` and ``manage.change_settings`` use it.
     ``expected`` is the compare-and-swap of ``SettingsService.update``.
     Return the ID of the history row, or ``None`` for no change. Raise
-    ``SettingsModelUnknownError`` when a model setting names a model that
-    the app does not know (``SettingsComponent.model_known``), and
     ``SettingsPatchError`` when a default set names a skill that the app
     does not have.
     """
     if not changes:
         return None
     check_skill_names(component.shared_skills, changes)
-    details = unknown_model_details(component.model_known, changes)
-    if details:
-        raise SettingsModelUnknownError(details)
     entry_id = await component.service().update(changes, actor, expected=expected)
     component.publish_change()
     return entry_id
@@ -351,15 +237,11 @@ class SettingsApi:
                 422, "settings_invalid", "the settings are not valid", err.details
             ) from err
         try:
-            await apply_settings_change(
-                self._component, patch.changes(), request_actor(request)
-            )
+            await apply_settings_change(self._component, patch.changes(), OPERATOR)
         except SettingsPatchError as err:
             raise ApiError(
                 422, "settings_invalid", "the settings are not valid", err.details
             ) from err
-        except SettingsModelUnknownError as err:
-            raise ApiError(422, err.code, str(err), err.details) from err
         return json_response(self._body())
 
     async def put_key(self, request: web.Request) -> web.Response:
@@ -372,14 +254,14 @@ class SettingsApi:
             value = check_key(raw["key"])
         except KeyFormatError as err:
             raise ApiError(422, "invalid_key", str(err)) from None
-        await self._component.service().set_key(provider, value, request_actor(request))
+        await self._component.service().set_key(provider, value, OPERATOR)
         self._component.publish_change()
         return json_response(self._body())
 
     async def delete_key(self, request: web.Request) -> web.Response:
         self._body()
         provider = cast("Provider", request.match_info["provider"])
-        await self._component.service().set_key(provider, None, request_actor(request))
+        await self._component.service().set_key(provider, None, OPERATOR)
         self._component.publish_change()
         return json_response(self._body())
 
@@ -427,9 +309,7 @@ class SettingsApi:
                     ],
                 }
             )
-        changed = await service.reset(
-            chosen, api_keys=api_keys, actor=request_actor(request)
-        )
+        changed = await service.reset(chosen, api_keys=api_keys, actor=OPERATOR)
         if changed:
             self._component.publish_change()
         return json_response(self._body())
@@ -461,7 +341,7 @@ class SettingsApi:
         entry_id = int(request.match_info["entry_id"])
         try:
             changed = await self._component.service().restore(
-                entry_id, to=to, actor=request_actor(request)
+                entry_id, to=to, actor=OPERATOR
             )
         except KeyError as err:
             raise ApiError(

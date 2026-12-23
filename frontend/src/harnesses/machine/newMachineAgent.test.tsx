@@ -9,15 +9,14 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { MachineCreate, TemplatePreview } from "../../api/machineNew";
-import type { HarnessList, LibrarySkill } from "../../api/types";
+import type { Skill } from "../../api/types";
 import { NEW_AGENT_TEXT, NEW_MACHINE_TEXT as TEXT } from "../../help";
 import {
   AGENT_ID,
-  HARNESSES,
-  LIBRARY_SKILLS,
   MACHINE_NEW,
   fakeApi,
   makeAgent,
+  makeSkill,
   type Call,
 } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
@@ -26,36 +25,11 @@ const URL_TEXT = "https://git.example.com/owner/planner.git";
 const MAIN = `3f9c2a1${"0".repeat(33)}`;
 const DEV = `8d41e07${"0".repeat(33)}`;
 
-function available(): HarnessList {
-  return {
-    default_kind: "machine",
-    harnesses: HARNESSES.harnesses.map((h) =>
-      h.kind === "machine"
-        ? { ...h, available: true, unavailable_reason: null }
-        : h,
-    ),
-  };
-}
-
 const FINGERPRINT = "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8";
-const INSTALLED: LibrarySkill = {
-  name: "tariff-math",
-  description: "Tariffs.",
-  license: null,
-  id: "c".repeat(32),
-  source: {
-    kind: "operator",
-    url: null,
-    ref: null,
-    path: null,
-    pin: null,
-  },
-};
-const OTHER: LibrarySkill = {
-  ...INSTALLED,
-  name: "door-checks",
-  id: "d".repeat(32),
-};
+const INSTALLED: Skill[] = [
+  makeSkill({ id: "c".repeat(32), name: "tariff-math" }),
+  makeSkill({ id: "d".repeat(32), name: "door-checks" }),
+];
 
 function preview(ref: string): TemplatePreview {
   return {
@@ -89,16 +63,10 @@ function preview(ref: string): TemplatePreview {
 }
 
 function setUp() {
-  const list = available();
   const created = makeAgent({ version: 1 });
   return fakeApi((call: Call) => {
-    if (call.method === "GET" && call.path === "/api/harnesses")
-      return { status: 200, body: list };
-    if (call.method === "GET" && call.path === "/api/agents/library-skills")
-      return {
-        status: 200,
-        body: { skills: [...LIBRARY_SKILLS, INSTALLED, OTHER] },
-      };
+    if (call.method === "GET" && call.path === "/api/skills?owner=shared")
+      return { status: 200, body: { skills: INSTALLED } };
     if (call.method === "POST" && call.path === "/api/machine/template/check") {
       const body = call.body as { ref: string | null };
       return { status: 200, body: preview(body.ref ?? "main") };
@@ -171,7 +139,13 @@ describe("the New machine agent page (TASK-210.30)", () => {
       { name: "tariff-math", version: null },
     ]);
     expect(body.definition.budget.daily_usd).toBe(0.5);
-    expect(body.definition.machine.limits).toBeUndefined();
+    // No own limits: the machine defaults hold no value (the fixture is
+    // the default definition of a machine agent since TASK-255.3).
+    expect(
+      Object.values(body.definition.machine.limits ?? {}).every(
+        (v) => v === null,
+      ),
+    ).toBe(true);
   });
 
   it("shows the template before Create and sends the shown commit", async () => {
@@ -241,9 +215,7 @@ describe("the New machine agent page (TASK-210.30)", () => {
     const el = await form(container);
     await userEvent.type(within(el).getByLabelText("Name"), "Planner");
     await userEvent.click(within(el).getByLabelText(TEXT.skills));
-    // Only installed skills: the shipped library skills do not show.
     const list = await within(el).findByRole("list", { name: TEXT.installed });
-    expect(within(list).queryByText("agent-notes")).toBeNull();
     await userEvent.click(
       within(list).getByRole("switch", { name: /tariff-math/ }),
     );

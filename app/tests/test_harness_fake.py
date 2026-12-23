@@ -14,19 +14,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import Agent
 from hagent_app.app import AppContext
 from hagent_app.config import Config
-from hagent_app.harness.descriptor import DESCRIPTORS, Feature, HarnessDescriptor
+from hagent_app.harness.descriptor import DESCRIPTORS, HarnessDescriptor
 from hagent_app.harness.interface import BaseHarness, HarnessRun
-from hagent_app.pipeline.turns import TurnInput, TurnResult
-from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
 from hagent_app.router.models import CHAT_SOURCE, HARNESS_UNAVAILABLE
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
-from pydantic import ValidationError
 
 FAKE = HarnessDescriptor(kind="fake", title="Fake", features=frozenset())
 
@@ -56,22 +52,6 @@ class FakeHarness(BaseHarness):
         self.cancelled_ids.append(run.invocation_id)
 
 
-class NoTurns:
-    """The turn component of the router: no fake agent may use it."""
-
-    class _History:
-        async def get(self, turn_id: str) -> TurnRecord | None:
-            return None
-
-    @property
-    def history(self) -> NoTurns._History:
-        return self._History()
-
-    async def run_turn(self, agent: Agent, turn: TurnInput, **_: object) -> TurnResult:
-        msg = "a fake agent never runs a pipeline turn"
-        raise AssertionError(msg)
-
-
 @dataclass
 class Env:
     h: Harness
@@ -86,7 +66,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         async with harness(tmp_path) as h:
             config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
             ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-            router = make_router(NoTurns())
+            router = make_router()
             fake = FakeHarness()
             router.harnesses.bind(fake)
             await router.start(ctx)
@@ -101,12 +81,6 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
 async def test_the_agents_service_makes_an_agent_of_the_fake_kind(env: Env) -> None:
     agent = await env.h.agent(kind="fake")
     assert agent.definition.kind == "fake"
-    # The fake harness has no private store and no shadow mode: the
-    # surface asks the features, not the kind.
-    assert agent.private_store is None
-    assert not DESCRIPTORS.has(agent.definition, Feature.SHADOW_MODE)
-    with pytest.raises(ValidationError, match="mode 'shadow'"):
-        await env.h.agent(kind="fake", mode="shadow")
 
 
 async def test_a_wake_reaches_the_fake_harness(env: Env) -> None:
@@ -177,7 +151,6 @@ async def test_a_harness_with_a_failed_prerequisite_refuses(env: Env) -> None:
     DESCRIPTORS.register(replace(FAKE, prerequisite=lambda _config: reason))
     DESCRIPTORS.check(None)
     assert DESCRIPTORS.unavailable_reason(FAKE.kind) == reason
-    assert DESCRIPTORS.unavailable_reason("code") is None
     result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
     assert result.status == "error"
     assert result.error_code == HARNESS_UNAVAILABLE

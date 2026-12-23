@@ -133,8 +133,8 @@ def test_only_the_old_default_becomes_null(migrated: sqlite3.Connection) -> None
 def test_the_other_fields_stay(migrated: sqlite3.Connection) -> None:
     expected = _written(None)
     assert _stored(migrated, A, 2) == expected
-    assert _stored(migrated, B, 2) == expected
     assert _builtin(migrated, B) == expected
+    assert _stored(migrated, B, 2) == expected
 
 
 def test_every_definition_loads_with_the_new_default(

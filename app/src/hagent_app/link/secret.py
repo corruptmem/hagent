@@ -2,8 +2,8 @@
 
 The app creates the secret on the first start and keeps it in the data
 directory. Only the owner can read the file (mode 0600). The integration
-receives the secret through the config flow: by Supervisor discovery, or by
-hand from ``GET api/integration``.
+receives the secret through the config flow: the operator copies it from
+``GET api/integration``.
 """
 
 from __future__ import annotations

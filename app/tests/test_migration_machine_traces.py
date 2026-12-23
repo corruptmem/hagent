@@ -7,11 +7,9 @@ exists gets its trace row.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
@@ -21,6 +19,7 @@ VERSION = 20261210110031
 NOW = "2026-12-10T00:00:00.000000+00:00"
 LATER = "2026-12-10T01:00:00.000000+00:00"
 DEFINITION = {
+    "kind": "machine",
     "name": "Box",
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
@@ -60,7 +59,7 @@ def _usage(conn: sqlite3.Connection) -> int:
 def test_the_migration_adds_the_traces(tmp_path: Path) -> None:
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, before(tmp_path, VERSION))
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, DEFINITION)
     conn.execute(
         "INSERT INTO machine_inbox (agent_id, kind, cause, cause_text, state,"
         " attempt, trace_id, span_id, data, created_at, updated_at)"

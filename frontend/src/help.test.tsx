@@ -6,8 +6,7 @@
  * So a new definition field or setting fails these tests until
  * `src/help.ts` has help text for it and the form shows that text.
  */
-import { screen, within, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { SettingsResponse } from "./api/types";
 import helpSource from "./help.ts?raw";
@@ -18,18 +17,14 @@ import {
   SKILL_FIELDS,
   SKILL_TEXT,
   NOTES,
-  PIPELINE_FIELDS,
-  PIPELINE_TEXT,
   SETTINGS_FIELDS,
   SETTINGS_SECTIONS,
-  STORE_FIELDS,
   TERMS,
-  TEST_FIELDS,
   type FieldText,
 } from "./help";
 import settingNames from "./test/fixtures/settings-names.json";
 import { SCOPES, SETTINGS_WITHOUT_UI, settingsBody } from "./test/settings";
-import { DEFAULTS, STORE_ID, fakeApi } from "./test/fakeApi";
+import { DEFAULTS, fakeApi } from "./test/fakeApi";
 import { renderApp } from "./test/render";
 
 const HELP_FILE = "src/help.ts";
@@ -44,12 +39,6 @@ function start(text: FieldText): string {
  * The controls whose description is missing or empty. Each control of a
  * form must name a help text with `aria-describedby`.
  */
-const LUNA = {
-  provider: "openai" as const,
-  model: "gpt-6-luna",
-  reasoning_effort: "low" as const,
-};
-
 function undescribed(container: HTMLElement): string[] {
   return [...container.querySelectorAll<HTMLElement>("input, select, textarea")]
     .filter((el) => {
@@ -106,7 +95,6 @@ function settings(): SettingsResponse {
     settings: {
       price_overrides: { "openai:test-model": { input: 1, output: 2 } },
       model_labels: { "openai:test-model": { tier: "light", note: "fast" } },
-      decision_models: [{ provider: "openrouter", model: "vendor/model" }],
     },
     defaults: {
       daily_budget_usd: 5,
@@ -118,32 +106,13 @@ function settings(): SettingsResponse {
       openrouter_anthropic_first_party: true,
       anthropic_max_output_tokens: 32000,
       compaction_max_output_tokens: 16000,
-      decision_models: [],
-      review_prompt: "Built-in review prompt.",
-      summary_instructions: "Built-in summary instructions.",
       cache_lifetime_overrides: {},
-      workspace_quota_mb: 100,
-      tool_result_threshold_chars: 4000,
-      tool_result_retention_days: 7,
-      workspace_max_entries: 10000,
-      sandbox_limits: {
-        cpu_seconds: 30,
-        wall_seconds: 60,
-        memory_mb: 1024,
-        processes: 8,
-        run_memory_mb: 4096,
-        output_kb: 32,
-        runs_per_turn: 10,
-      },
-      code_retention: {
+      record_retention: {
         audit_read_days: 14,
         audit_reads_per_agent: 100000,
-        turn_days: 400,
-        turns_per_agent: 20000,
-        trace_days: 30,
-        shadow_write_days: 30,
+        chat_days: 400,
+        chats_per_agent: 20000,
       },
-      pipeline_retention: { turn_days: 30, turns_per_agent: 2000 },
       trace_limits: {
         retention_days: 7,
         spans_per_request: 5000,
@@ -155,29 +124,6 @@ function settings(): SettingsResponse {
       },
       egress_refused_networks: [],
       database_warning_mb: 4096,
-      sandbox_memory_guard: { min_available_mb: 256, pressure_percent: 20 },
-      sandbox_min_free_disk_mb: 1024,
-      rule_backtest_cases: 50,
-      rule_backtest_seconds: 120,
-      commit_reminder_hours: 6,
-      repo_git_warning_mb: 512,
-      refusal_fallback_model: {
-        provider: "openrouter",
-        model: "anthropic/claude-opus-5.5",
-      },
-      job_models: {
-        chat_compaction: LUNA,
-        advisor: {
-          provider: "openrouter",
-          model: "anthropic/claude-opus-5.5",
-          reasoning_effort: "high",
-        },
-        trajectory_judge: LUNA,
-        smart_search: LUNA,
-        file_understanding: LUNA,
-        goal_verify: "chat",
-        sub_agent: LUNA,
-      },
       allowed_models: ["*"],
       library_skills_default: ["agent-notes", "systematic-debugging"],
       pin_notify: { users: [], services: [] },
@@ -214,9 +160,6 @@ function settingsApi() {
         return ok(settings());
       case "/api/ha/notify-services":
         return ok({ stale: false, services: [] });
-      case "/api/knowledge/settings/code":
-      case "/api/knowledge/settings/pipeline":
-        return ok({ embedding: null });
       case "/api/ha/users":
         return ok({
           source: "auth",
@@ -261,17 +204,7 @@ describe("help text of the settings screen", () => {
       ["general", ["providers", "pricing", "notifications", "system"]],
       ...SCOPES.slice(1).map(({ scope }): [string, string[]] => [
         scope,
-        [
-          "budget",
-          "models",
-          "skills",
-          "knowledge",
-          "prompts",
-          "workspaces",
-          "sandbox",
-          "retention",
-          "network",
-        ],
+        ["budget", "models", "skills", "retention", "network"],
       ]),
     ];
     for (const [scope, pages] of PAGES) {
@@ -342,68 +275,6 @@ function checkDefault(key: string, control: HTMLElement) {
   }
 }
 
-describe("help text of the knowledge store forms", () => {
-  const store = {
-    id: STORE_ID,
-    name: "notes",
-    description: "Shared notes.",
-    private: false,
-    owner_agent_id: null,
-    agent_kind: "pipeline",
-    copy_of: null,
-    size_limit: 1_000_000,
-    size: 0,
-    files: 0,
-    documents: 0,
-    created_at: "2026-11-14T12:00:00+00:00",
-    updated_at: "2026-11-14T12:00:00+00:00",
-    attached: [],
-  };
-  const storeApi = () =>
-    fakeApi((call) => {
-      if (call.method !== "GET") return undefined;
-      if (call.path === "/api/knowledge/stores")
-        return { status: 200, body: { stores: [store] } };
-      if (call.path === `/api/knowledge/stores/${STORE_ID}`)
-        return { status: 200, body: store };
-      if (call.path === `/api/knowledge/stores/${STORE_ID}/items`)
-        return { status: 200, body: { items: [] } };
-      return undefined;
-    });
-
-  function checkForm(form: HTMLElement) {
-    const problems: string[] = [];
-    for (const [key, text] of Object.entries(STORE_FIELDS)) {
-      try {
-        expect(
-          within(form).getByLabelText(text.label),
-        ).toHaveAccessibleDescription(expect.stringContaining(start(text)));
-      } catch {
-        problems.push(`${key}: the control does not show the help text`);
-      }
-    }
-    expect(problems, `see ${HELP_FILE} STORE_FIELDS`).toEqual([]);
-    expect(undescribed(form)).toEqual([]);
-  }
-
-  it("describes each field of the store settings", async () => {
-    storeApi();
-    renderApp(`/knowledge/${STORE_ID}`);
-    const form = await screen.findByRole("form", { name: "Store settings" });
-    checkForm(form);
-  });
-
-  it("describes each field of the new store form", async () => {
-    storeApi();
-    renderApp("/knowledge");
-    await userEvent.click(
-      await screen.findByRole("button", { name: "New store" }),
-    );
-    const form = screen.getByRole("form", { name: "New store" });
-    checkForm(form);
-  });
-});
-
 describe("help module", () => {
   const texts = [
     ...Object.values(DEFINITION_FIELDS).flatMap((t) => [t.help, t.example]),
@@ -413,24 +284,12 @@ describe("help module", () => {
       t.agent,
     ]),
     ...Object.values(TERMS).map((t) => t.text),
-    ...Object.values<FieldText>(STORE_FIELDS).flatMap((t) => [
-      t.help,
-      t.example,
-    ]),
-    ...Object.values<FieldText>(TEST_FIELDS).flatMap((t) => [
-      t.help,
-      t.example,
-    ]),
     ...Object.values(SETTINGS_SECTIONS).flatMap((t) => Object.values(t)),
     ...Object.values<FieldText>(SKILL_FIELDS).flatMap((t) => [
       t.help,
       t.example,
     ]),
     ...Object.values(SKILL_TEXT),
-    ...Object.values<FieldText>(PIPELINE_FIELDS).map((t) => t.help),
-    ...Object.values(PIPELINE_TEXT).map((t) =>
-      typeof t === "function" ? t("<value>") : t,
-    ),
     ...Object.values(NOTES).flatMap((t) =>
       typeof t === "string"
         ? [t]
@@ -444,9 +303,6 @@ describe("help module", () => {
     const helps = [
       ...Object.values(DEFINITION_FIELDS),
       ...Object.values(SETTINGS_FIELDS),
-      ...Object.values(STORE_FIELDS),
-      ...Object.values(TEST_FIELDS),
-      ...Object.values(PIPELINE_FIELDS),
     ].map((t) => t.help);
     expect(helps.filter((h) => !h.trim().endsWith("."))).toEqual([]);
   });

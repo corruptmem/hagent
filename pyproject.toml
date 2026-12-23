@@ -1,8 +1,8 @@
 # uv workspace root. Shared tool settings live here.
 #
 # - app/: the hagent app (agent runtime).
-# - client/: the client library ``hagent`` of code agents. It runs in the
-#   sandbox, in the environment of each code agent, not in the app.
+# - client/: the client library ``hagent`` for the code of an agent
+#   repository. It runs in the machine of the agent, not in the app.
 # - integration/custom_components/hagent/: the HA integration. It runs inside
 #   HA Core's interpreter. Everything targets Python 3.14, the version HA Core
 #   requires, so app and integration stay consistent.
@@ -22,6 +22,9 @@ dev = [
     "pytest-xdist>=3.8",
     "pyyaml>=6.0.3",
     "ruff>=0.14",
+    # Only app/tests/test_scheduler_jobstore.py uses it: the control test
+    # runs the SQLAlchemy job store of APScheduler.
+    "sqlalchemy==2.1.8",
     "types-jsonschema>=4.26",
     "types-protobuf>=7.35.1.20261122",
     "types-pyyaml>=6.0",

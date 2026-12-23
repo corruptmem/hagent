@@ -345,39 +345,6 @@ a.ghost.icon-only {
   background: var(--hg-color-divider);
 }
 
-/* The agent tabs: a segmented control. */
-.agent-tabs {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--hg-track-fill);
-}
-
-.agent-tabs a {
-  display: inline-flex;
-  align-items: center;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 7px;
-  color: var(--hg-color-text-muted);
-  font-size: 13.5px;
-  font-weight: var(--hg-font-weight-medium);
-  text-decoration: none;
-}
-
-.agent-tabs a:hover {
-  color: var(--hg-color-text);
-}
-
-.agent-tabs a.active {
-  background: var(--hg-selected-fill);
-  box-shadow:
-    0 1px 2px var(--hg-shadow-color),
-    0 0 0 1px var(--hg-color-border);
-  color: var(--hg-color-text);
-}
-
 /* The status pill of the top bar (TASK-231.1): a dot, a word and the
  * current pause. Its popover opens below it, on the right. */
 .status-pill-wrap {
@@ -705,18 +672,6 @@ main.main-chat {
   /* The place of the tabs on a page with no tabs: no second row. */
   .topbar > span:empty {
     display: none;
-  }
-
-  .agent-tabs {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    justify-content: stretch;
-  }
-
-  .agent-tabs a {
-    flex: 1 1 0;
-    justify-content: center;
-    min-height: 40px;
   }
 
   main {
@@ -1440,38 +1395,6 @@ button.explain-button {
   padding: 0;
 }
 
-/* The place of the chat turns while the first page loads (TASK-185): a
-   static outline of two turns, with no text and no motion. */
-.turns-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-6);
-  padding: var(--hg-space-4) 0;
-}
-
-.turns-skeleton-row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-4);
-}
-
-.turns-skeleton .bone {
-  height: 14px;
-  border-radius: 7px;
-  background: var(--hg-color-neutral-tint);
-}
-
-.turns-skeleton .bone.op {
-  align-self: flex-end;
-  width: 40%;
-  height: 36px;
-  border-radius: 12px;
-}
-
-.turns-skeleton .bone.short {
-  width: 55%;
-}
-
 .spinner {
   flex: none;
   width: 20px;
@@ -1685,12 +1608,6 @@ fieldset .empty-state,
   color: var(--hg-color-text);
 }
 
-.attached {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
 /* ------------------------------------------------------------ Tables */
 
 .table-wrap {
@@ -1703,101 +1620,7 @@ fieldset .empty-state,
   box-shadow: var(--hg-elevation-card);
 }
 
-/* The cards that replace a wide table on a phone and in the side panel of
-   the chat views (TASK-183): Triggers and Knowledge. Outputs has its own
-   cards (outputs.css). */
-.data-cards {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-2);
-}
-
-.data-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--hg-color-border);
-  border-radius: 8px;
-  background: var(--hg-tile-fill);
-}
-
-.data-card-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2);
-  overflow-wrap: break-word;
-  min-width: 0;
-}
-
-.data-card-head > :first-child {
-  margin-right: auto;
-}
-
-.data-card-tags {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-}
-
-.data-card-main {
-  margin: 0;
-  overflow-wrap: break-word;
-  min-width: 0;
-}
-
-.data-card-facts {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  align-items: baseline;
-  gap: 2px 12px;
-  margin: 0;
-  font-size: 0.875rem;
-}
-
-.data-card-facts > div {
-  display: contents;
-}
-
-.data-card-facts dt {
-  color: var(--hg-color-text-muted);
-}
-
-.data-card-facts dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: break-word;
-}
-
-/* Why a trigger got no event (TASK-233). The reason can hold a long word. */
-.trigger-denied {
-  min-width: 16rem;
-  overflow-wrap: anywhere;
-}
-
-.trigger-denied > p {
-  margin: 0 0 4px;
-}
-
-.data-card .trigger-denied {
-  min-width: 0;
-}
-
 /* At phone width a link in a card is a touch target of 44 px (TASK-106). */
-@media (max-width: 720px) {
-  .data-card a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-  }
-}
 
 table.data {
   width: 100%;
@@ -1844,15 +1667,6 @@ table.data thead th {
     max-height: 78vh;
     overflow: auto;
   }
-}
-
-/* A long value stays on one line and shows its end on demand (title). */
-table.data td.truncate,
-table.data .truncate {
-  max-width: 28ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 table.data tbody tr:last-child td {
@@ -2035,10 +1849,6 @@ summary:hover {
 
 /* ------------------------------------------------------------ Misc */
 
-.knowledge .table-wrap {
-  margin-bottom: var(--hg-space-2);
-}
-
 /* ------------------------------------------------------------ Chat */
 
 /* The chat panel (task-44): a scroll box with a virtual list, and the
@@ -2078,14 +1888,6 @@ summary:hover {
   width: 100%;
 }
 
-/* The one goal line above the chat of a code agent (TASK-145). */
-/* The goal and plan views of a code agent: long criteria, quotes and plan
-   steps wrap at phone width. */
-.goal-view,
-.plan-view {
-  overflow-wrap: anywhere;
-}
-
 .chat-older {
   display: flex;
   align-items: center;
@@ -2101,81 +1903,13 @@ summary:hover {
   padding-bottom: var(--hg-space-3);
 }
 
-.chat-context {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--hg-space-2);
-  margin: 0;
-  font-size: var(--hg-font-size-s);
-}
-
-.chat-context meter {
-  width: 6rem;
-}
-
 .chat-thread button.link {
   color: var(--hg-color-primary-text);
   text-decoration: underline;
 }
 
-.chat-message {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-2);
-}
-
-.chat-bubble {
-  max-width: min(88%, 720px);
-  padding: var(--hg-space-2) var(--hg-space-3);
-  border-radius: var(--hg-radius-card);
-  overflow-wrap: anywhere;
-}
-
-.chat-bubble.user {
-  align-self: flex-end;
-  border-bottom-right-radius: var(--hg-radius-s);
-  background: var(--hg-color-primary-tint);
-}
-
-.chat-bubble.user.pending {
-  border: 1px dashed var(--hg-color-border-control);
-}
-
 .chat-user-text {
   white-space: pre-wrap;
-}
-
-.chat-bubble.user .chat-meta {
-  justify-content: flex-end;
-  margin-top: var(--hg-space-1);
-}
-
-.chat-bubble.agent {
-  align-self: flex-start;
-  min-width: min(100%, 240px);
-  border: var(--hg-card-border);
-  border-bottom-left-radius: var(--hg-radius-s);
-  background: var(--hg-color-surface);
-  box-shadow: var(--hg-elevation-card);
-}
-
-.chat-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2);
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-  white-space: normal;
-}
-
-.chat-bubble.agent > .chat-meta {
-  margin-bottom: var(--hg-space-2);
-}
-
-.chat-reply {
-  margin: 0;
 }
 
 /* A system row: one line that opens to its result. */
@@ -2200,110 +1934,12 @@ summary:hover {
   background: var(--hg-color-neutral-tint);
 }
 
-.chat-system-line {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--hg-space-2);
-  min-width: 0;
-}
-
-.chat-system-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--hg-color-text-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat-system-time {
-  flex: none;
-  color: var(--hg-color-text-muted);
-}
-
-.chat-system-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-2);
-  margin: var(--hg-space-1) 0 0 var(--hg-space-3);
-  padding: var(--hg-space-2) var(--hg-space-3);
-  border-left: 2px solid var(--hg-color-divider);
-  font-size: var(--hg-font-size-m);
-}
-
-.chat-tools {
-  margin-top: var(--hg-space-2);
-}
-
-.chat-tools ul {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
 /* Messages to peer agents (task-55): one line each, below the row. */
-/* A fork (task-58): its own thread, marked by an accent line. */
-.chat-fork {
-  border-left: 2px solid var(--hg-color-info-text);
-}
-
-.chat-fork-origin {
-  flex: none;
-  color: var(--hg-color-text-muted);
-  font-family: var(--hg-font-family-code);
-}
-
-.chat-peer-sent {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-1);
-  margin: var(--hg-space-1) 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: var(--hg-font-size-s);
-}
-
-.chat-peer-text {
-  overflow-wrap: anywhere;
-}
-
-.chat-tool > summary {
-  cursor: pointer;
-  font-size: var(--hg-font-size-s);
-}
-
-.chat-tool[open] {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-1);
-}
 
 .chat-epoch {
   display: flex;
   flex-direction: column;
   gap: var(--hg-space-2);
-}
-
-.chat-epoch-line {
-  border-top: 2px dashed var(--hg-color-border-control);
-}
-
-.chat-epoch-body {
-  align-self: center;
-  width: min(100%, 720px);
-  text-align: center;
-}
-
-.chat-epoch-body .chat-meta {
-  justify-content: center;
-}
-
-.chat-epoch-body details {
-  text-align: start;
 }
 
 .show-more-fade {
@@ -2330,54 +1966,9 @@ summary:hover {
   background: var(--hg-color-surface);
 }
 
-.chat-composer {
-  padding: var(--hg-space-2) var(--hg-space-3);
-  border-top: 1px solid var(--hg-color-divider);
-  background: var(--hg-color-surface);
-}
-
-.chat-composer-row {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--hg-space-2);
-}
-
-.chat-composer textarea {
-  flex: 1;
-  min-width: 0;
-  min-height: 44px;
-  max-height: 40vh;
-  resize: none;
-}
-
-.chat-composer .help {
-  display: block;
-  margin-top: var(--hg-space-1);
-}
-
-.chat-actions {
-  margin-bottom: var(--hg-space-3);
-}
-
-.chat-actions .toolbar {
-  margin-bottom: 0;
-}
-
-.chat-actions > .help {
-  margin: var(--hg-space-1) 0 0;
-}
-
 @media (max-width: 720px) {
   .chat-scroll {
     padding: 0 var(--hg-space-2);
-  }
-
-  .chat-bubble {
-    max-width: 94%;
-  }
-
-  .chat-system-time {
-    display: none;
   }
 }
 
@@ -2497,398 +2088,8 @@ summary:hover {
 }
 
 /* ------------------------------------------------ Workspace explorer */
-/* task-45. Every rule is scoped to .ws, so other screens do not change. */
-
-.ws .ws-quota {
-  justify-content: space-between;
-}
-
-.ws .ws-quota-text {
-  flex: 1 1 18rem;
-  min-width: 0;
-}
-
-.ws .ws-quota-text p {
-  margin: var(--hg-space-1) 0 0;
-}
-
-.ws .ws-quota-entries {
-  margin-left: var(--hg-space-3);
-  color: var(--hg-color-text-muted);
-  white-space: nowrap;
-}
-
-.ws .ws-quota-bar {
-  height: 8px;
-  overflow: hidden;
-  border-radius: var(--hg-radius-pill);
-  background: var(--hg-color-neutral-tint);
-}
-
-.ws .ws-quota-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: var(--hg-radius-pill);
-  background: var(--hg-color-primary-fill);
-}
-
-.ws .ws-quota-bar > span.mid {
-  background: var(--hg-color-warning);
-}
-
-.ws .ws-quota-bar > span.high {
-  background: var(--hg-color-error);
-}
-
-.ws .ws-crumbs ol {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--hg-space-1);
-  margin: 0 0 var(--hg-space-3);
-  padding: 0;
-  list-style: none;
-  font-size: var(--hg-font-size-s);
-}
-
-.ws .ws-crumbs li + li::before {
-  margin-right: var(--hg-space-1);
-  color: var(--hg-color-text-muted);
-  content: "/";
-}
-
-.ws .ws-crumbs button.link {
-  color: var(--hg-color-primary-text);
-}
-
-.ws .ws-crumbs [aria-current="page"] {
-  font-weight: var(--hg-font-weight-medium);
-}
-
-.ws .ws-explorer {
-  display: grid;
-  grid-template-areas: "tree main";
-  grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr);
-  gap: var(--hg-space-4);
-  align-items: start;
-}
-
-.ws .ws-explorer > .ws-tree {
-  grid-area: tree;
-}
-
-.ws .ws-explorer > .ws-main {
-  grid-area: main;
-  min-width: 0;
-}
-
-.ws .ws-explorer > .ws-no-file {
-  grid-column: 2;
-  min-width: 0;
-}
-
-/* The preview comes above a long table, so it stays in view. */
-.ws .ws-explorer.ws-has-preview {
-  grid-template-areas:
-    "tree preview"
-    "tree main";
-}
-
-.ws .ws-explorer > .ws-preview {
-  grid-area: preview;
-  min-width: 0;
-}
-
-@media (min-width: 1600px) {
-  .ws .ws-explorer.ws-has-preview {
-    grid-template-areas: "tree main preview";
-    grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr) minmax(0, 1fr);
-  }
-}
-
-.ws .ws-tree {
-  max-height: 70vh;
-  overflow: auto;
-  padding: var(--hg-space-2);
-  border: var(--hg-card-border);
-  border-radius: var(--hg-radius-card);
-  background: var(--hg-color-surface);
-  font-size: var(--hg-font-size-s);
-}
-
-.ws .ws-tree ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.ws .ws-tree ul ul {
-  padding-left: var(--hg-space-4);
-}
-
-.ws .ws-tree-row {
-  display: flex;
-  align-items: center;
-  gap: var(--hg-space-1);
-  min-height: 28px;
-}
-
-.ws .ws-tree-row button.link {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ws .ws-tree .ws-tree-toggle {
-  flex: none;
-  width: 1.25rem;
-  color: var(--hg-color-text-muted);
-  text-align: center;
-}
-
-.ws .ws-tree [aria-current="page"] {
-  color: var(--hg-color-primary-text);
-  font-weight: var(--hg-font-weight-bold);
-}
-
-.ws .ws-table .ws-name {
-  min-width: 8rem;
-}
-
-.ws .ws-table .ws-name button.link {
-  color: var(--hg-color-primary-text);
-  font-weight: var(--hg-font-weight-medium);
-  overflow-wrap: break-word;
-}
-
-.ws .ws-table .ws-name button.ws-file {
-  color: var(--hg-color-text);
-  font-weight: var(--hg-font-weight-normal);
-}
-
-.ws .ws-table .ws-turn-id {
-  display: block;
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-  overflow-wrap: break-word;
-}
-
-.ws .ws-table .ws-size,
-.ws .ws-table .ws-time {
-  white-space: nowrap;
-}
-
-.ws .ws-table .ws-actions {
-  white-space: nowrap;
-}
-
-.ws .ws-table .ws-actions button + button {
-  margin-left: var(--hg-space-1);
-}
-
-.ws .ws-table tr.ws-day th {
-  padding-top: var(--hg-space-3);
-  background: var(--hg-color-surface-sunken);
-  color: var(--hg-color-text);
-}
-
-.ws .ws-more {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-3);
-}
-
-.ws .ws-preview {
-  padding: var(--hg-space-3) var(--hg-space-4);
-  border: var(--hg-card-border);
-  border-radius: var(--hg-radius-card);
-  background: var(--hg-color-surface);
-}
-
-.ws .ws-preview-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--hg-space-2);
-}
-
-.ws .ws-preview-title {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.ws .ws-preview-meta code {
-  overflow-wrap: anywhere;
-}
-
-.ws .ws-copy-field {
-  width: 100%;
-  font-family: var(--hg-font-family-code);
-}
-
-.ws .ws-view {
-  display: flex;
-  gap: var(--hg-space-4);
-  margin: var(--hg-space-2) 0;
-}
-
-.ws .ws-view label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hg-space-1);
-}
-
-.ws pre.ws-text,
-.ws .ws-json,
-.ws .ws-csv,
-.ws .ws-md {
-  max-height: 60vh;
-  overflow: auto;
-}
-
-.ws pre.ws-text {
-  margin: var(--hg-space-2) 0;
-  padding: var(--hg-space-2) var(--hg-space-3);
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-sunken);
-  color: var(--hg-color-text);
-  font-family: var(--hg-font-family-code);
-  font-size: var(--hg-font-size-s);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.ws .ws-csv {
-  overflow-x: auto;
-}
-
-.ws .ws-csv table.data td,
-.ws .ws-md .md-table td {
-  white-space: nowrap;
-}
-
-.ws .ws-json {
-  padding: var(--hg-space-2) var(--hg-space-3);
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-sunken);
-  font-family: var(--hg-font-family-code);
-  font-size: var(--hg-font-size-s);
-}
-
-.ws .ws-json details {
-  margin: 0;
-}
-
-.ws .ws-json summary {
-  padding: 0;
-  color: var(--hg-color-text);
-  font-weight: var(--hg-font-weight-normal);
-}
-
-.ws .ws-json-children {
-  padding-left: var(--hg-space-4);
-}
-
-.ws .ws-json-leaf {
-  overflow-wrap: anywhere;
-}
-
-.ws .ws-json-key {
-  color: var(--hg-color-primary-text);
-}
-
-.ws .ws-json-string {
-  color: var(--hg-color-success-text);
-}
-
-.ws .ws-json-number,
-.ws .ws-json-bool {
-  color: var(--hg-color-info-text);
-}
-
-.ws .ws-json-null,
-.ws .ws-json-summary {
-  color: var(--hg-color-text-muted);
-}
-
-@media (max-width: 720px) {
-  /* One column: the preview, then the tree and the table. */
-  .ws .ws-explorer,
-  .ws .ws-explorer.ws-has-preview {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .ws .ws-explorer > .ws-preview {
-    order: -1;
-  }
-
-  .ws .ws-tree {
-    max-height: 30vh;
-  }
-
-  .ws .ws-quota-entries {
-    display: block;
-    margin-left: 0;
-  }
-}
-
-/* The knowledge item preview in the shared explorer (task-49). */
-.ws .item-actions,
-.ws .item-nav,
-.ws .item-parts,
-.ws .item-pages {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2);
-}
-
-.ws .item-actions,
-.ws .item-nav {
-  margin: var(--hg-space-2) 0;
-}
-
-.ws .item-nav select {
-  max-width: 100%;
-}
-
-.ws .item-editor textarea {
-  width: 100%;
-  box-sizing: border-box;
-}
-
-.ws .item-history {
-  margin-top: var(--hg-space-3);
-}
-
-.ws .item-history > summary {
-  cursor: pointer;
-  font-weight: var(--hg-font-weight-medium);
-}
-
-.ws .store-items > .toolbar {
-  position: static;
-}
-
-.ws .ws-quota-partial {
-  color: var(--hg-color-warning-text);
-}
 
 /* ------------------------------------------------- Invocation activity log */
-
-.activity.has-panel {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--hg-space-4);
-  align-items: start;
-}
-
-.activity[data-layout="phone"].has-panel {
-  display: block;
-}
 
 .activity-main {
   min-width: 0;
@@ -3225,51 +2426,6 @@ summary:hover {
   margin: var(--hg-space-2) 0 0;
 }
 
-.trace-panel {
-  position: sticky;
-  top: 0;
-  min-width: 0;
-  max-height: 100vh;
-  overflow-y: auto;
-  padding: var(--hg-space-3);
-  border: var(--hg-card-border);
-  border-radius: var(--hg-radius-card);
-  background: var(--hg-color-bg);
-  box-shadow: var(--hg-elevation-card);
-}
-
-.trace-panel.full {
-  position: fixed;
-  z-index: 20;
-  inset: 0;
-  max-height: none;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-}
-
-.trace-panel-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-3);
-  margin-bottom: var(--hg-space-2);
-}
-
-.trace-panel-header h2 {
-  flex: 1 1 auto;
-  margin: 0;
-}
-
-.trace.compact details > summary {
-  cursor: pointer;
-}
-
-/* The panel moves the focus to its heading; the heading is no control. */
-.trace-panel-header h2:focus {
-  outline: none;
-}
-
 /* ------------------------------------------------------------ Pipeline */
 
 /* The facts of the core and of the current version (task-51.6). */
@@ -3289,7 +2445,6 @@ summary:hover {
   overflow-wrap: anywhere;
 }
 
-.pipeline-reason,
 .chain-reason {
   min-width: 16rem;
   overflow-wrap: anywhere;
@@ -3299,11 +2454,6 @@ summary:hover {
    the absolute label takes the page as its box and widens the page. */
 th.hidden-label {
   position: relative;
-}
-
-.pipeline-diff {
-  padding-left: var(--hg-space-4);
-  overflow-wrap: anywhere;
 }
 
 @media (max-width: 720px) {
@@ -3318,42 +2468,9 @@ th.hidden-label {
 
 /* ------------------------------------------------------------ Task-56 */
 
-/* The location line above the title of a screen. */
-.breadcrumb {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2);
-  margin-bottom: var(--hg-space-1);
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-m);
-}
-
-.breadcrumb a {
-  color: var(--hg-color-primary-text);
-  text-decoration: none;
-}
-
-.breadcrumb a:hover {
-  text-decoration: underline;
-}
-
-.breadcrumb [aria-current="page"] {
-  color: var(--hg-color-text);
-}
-
-.agent-view > .page-header {
-  min-height: 40px;
-  margin-bottom: var(--hg-space-2);
-}
-
 @media (max-width: 720px) {
   .page-header h1 {
     font-size: var(--hg-font-size-xl);
-  }
-
-  .agent-view .tabs {
-    margin-bottom: var(--hg-space-3);
   }
 }
 
@@ -3364,110 +2481,12 @@ button.small {
   font-size: var(--hg-font-size-m);
 }
 
-/* The chat tab (task-56): one line of introduction and the actions, then
- * the conversation, which fills the rest of the window. */
-.chat-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--hg-space-2) var(--hg-space-4);
-  margin-bottom: var(--hg-space-3);
-}
-
-.chat-head p.intro {
-  flex: 1 1 320px;
-  margin: 0;
-}
-
-.chat-head .chat-actions {
-  margin: 0;
-}
-
-.chat-actions-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2);
-}
-
-.chat-actions-row .actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2);
-}
-
 .chat-scroll {
   padding: var(--hg-space-3) var(--hg-space-4) 0;
 }
 
 .chat-row {
   padding-bottom: var(--hg-space-2);
-}
-
-.chat-message {
-  gap: var(--hg-space-1);
-}
-
-.chat-bubble {
-  max-width: min(85%, 760px);
-  padding: var(--hg-space-2) var(--hg-space-3);
-  border-radius: 16px;
-}
-
-.chat-bubble.user {
-  border-bottom-right-radius: var(--hg-radius-s);
-  background: var(--hg-color-primary-tint-strong);
-}
-
-.chat-bubble.agent {
-  min-width: 0;
-  border-color: transparent;
-  border-bottom-left-radius: var(--hg-radius-s);
-  background: var(--hg-color-surface-sunken);
-  box-shadow: none;
-}
-
-.chat-bubble.agent.status-failed,
-.chat-bubble.agent.status-budget {
-  border-color: var(--hg-color-error-text, var(--hg-color-border-control));
-}
-
-.chat-meta {
-  gap: var(--hg-space-1) var(--hg-space-2);
-  line-height: var(--hg-line-height-condensed);
-}
-
-.chat-bubble.user .chat-meta {
-  margin-top: 2px;
-}
-
-.chat-bubble.agent > .chat-meta {
-  margin-bottom: 0;
-}
-
-.chat-bubble.agent > .chat-foot {
-  margin-top: var(--hg-space-2);
-}
-
-/* Tool calls come before the reply, as one quiet line each. */
-.chat-bubble.agent > .chat-tools {
-  margin: 0 0 var(--hg-space-2);
-  padding-bottom: var(--hg-space-2);
-  border-bottom: 1px solid var(--hg-color-divider);
-}
-
-.chat-tool > summary {
-  color: var(--hg-color-text-muted);
-}
-
-.chat-tool > summary code {
-  font-size: var(--hg-font-size-s);
-}
-
-.chat-tool > summary .chip {
-  margin-left: var(--hg-space-1);
 }
 
 /* A day line above the first entry of each day. */
@@ -3494,63 +2513,22 @@ button.small {
   padding: 0 var(--hg-space-2);
 }
 
-.chat-system-source {
-  flex: none;
-  min-width: 72px;
-  color: var(--hg-color-text-muted);
-  font-weight: var(--hg-font-weight-medium);
-}
-
-.chat-system-title {
-  color: var(--hg-color-text);
-}
-
 .chat-epoch {
   gap: var(--hg-space-1);
   margin: var(--hg-space-2) 0;
-}
-
-.chat-epoch-line {
-  border-top: 1px dashed var(--hg-color-border-control);
-}
-
-.chat-composer {
-  padding: var(--hg-space-2);
-}
-
-.chat-composer textarea {
-  min-height: 40px;
 }
 
 @media (max-width: 720px) {
   .chat-scroll {
     padding: var(--hg-space-2) var(--hg-space-2) 0;
   }
-
-  .chat-bubble {
-    max-width: 92%;
-  }
-
-  .chat-system-time {
-    display: inline;
-  }
-
-  .chat-system-source {
-    min-width: 0;
-  }
-
-  .chat-head p.intro {
-    display: none;
-  }
 }
 
-.chat-system,
-.chat-tool {
+.chat-system {
   margin: 0;
 }
 
-.chat-system > summary,
-.chat-tool > summary {
+.chat-system > summary {
   font-weight: var(--hg-font-weight-normal);
 }
 
@@ -3754,74 +2732,9 @@ dl.figures dd small {
   font-size: var(--hg-font-size-s);
 }
 
-/* The day chart of the cost screen. */
-.day-chart {
-  margin: 0 0 var(--hg-space-4);
-  padding: var(--hg-space-3) var(--hg-space-4);
-  border: var(--hg-card-border);
-  border-radius: var(--hg-radius-card);
-  background: var(--hg-color-surface);
-}
-
-.day-chart-bars {
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  height: 96px;
-}
-
-.day-chart-bar {
-  display: flex;
-  flex: 1;
-  align-items: flex-end;
-  height: 100%;
-}
-
-.day-chart-bar > span {
-  width: 100%;
-  min-height: 1px;
-  border-radius: 2px 2px 0 0;
-  background: var(--hg-color-primary);
-}
-
-.day-chart figcaption {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--hg-space-2);
-  margin-top: var(--hg-space-1);
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-}
-
 /* The share of the total cost: a small bar and a percentage. */
 td.share {
   white-space: nowrap;
-}
-
-.share-bar {
-  display: inline-block;
-  width: 64px;
-  height: 6px;
-  margin-right: var(--hg-space-2);
-  overflow: hidden;
-  border-radius: 3px;
-  background: var(--hg-color-neutral-tint);
-  vertical-align: middle;
-}
-
-.share-bar > span {
-  display: block;
-  height: 100%;
-  background: var(--hg-color-primary);
-}
-
-.cost-table td:first-child {
-  white-space: nowrap;
-}
-
-details.cost-more > summary {
-  margin-top: var(--hg-space-4);
-  font-size: var(--hg-font-size-l);
 }
 
 table.data td.num,
@@ -3877,23 +2790,6 @@ table.data th.num {
   position: relative;
 }
 
-/* A closed section with secondary settings. */
-details.section-details {
-  margin: var(--hg-space-5) 0 0;
-  padding: var(--hg-space-2) var(--hg-space-4);
-  border: var(--hg-card-border);
-  border-radius: var(--hg-radius-card);
-  background: var(--hg-color-surface);
-}
-
-details.section-details > summary {
-  font-size: var(--hg-font-size-l);
-}
-
-details.section-details[open] > summary {
-  margin-bottom: var(--hg-space-3);
-}
-
 .trace-head {
   display: flex;
   flex-wrap: wrap;
@@ -3927,411 +2823,11 @@ td.token-cell .formula {
   white-space: nowrap;
 }
 
-/* Peer messages (task-55) in the task-56 chat look: an indented quiet
- * line under the agent bubble. */
-.chat-peer-sent {
-  margin-left: var(--hg-space-4);
-  color: var(--hg-color-text-muted);
-}
-
 /* ------------------------------------------------------------ Code view */
-
-/* The repository of a code agent (TASK-66.13.1). */
-/* The sections of the code view: a segmented control. */
-.code-sections {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  margin-bottom: var(--hg-space-4);
-  padding: 3px;
-  border: 1px solid var(--hg-color-border);
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-sunken);
-}
-
-.code-sections button {
-  min-height: var(--hg-control-height-s);
-  border-color: transparent;
-  border-radius: var(--hg-radius-s);
-  background: none;
-  box-shadow: none;
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-}
-
-.code-sections button:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--hg-color-hover);
-  color: var(--hg-color-text);
-}
-
-/* The git size of the repository (TASK-66.20). */
-.code-footer {
-  margin-top: var(--hg-space-4);
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-}
-
-/* The failure of the run history backup (TASK-228): one line, cut with an
- * ellipsis on a phone. The title holds the whole line. */
-.code-footer-line {
-  overflow: hidden;
-  color: var(--hg-color-warning-text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.code-sections button.active,
-.code-sections button.active:hover:not(:disabled) {
-  border-color: var(--hg-color-border);
-  background: var(--hg-color-surface);
-  box-shadow: 0 1px 2px var(--hg-shadow-color);
-  color: var(--hg-color-text);
-}
-
-/* Files: one column (TASK-107). The breadcrumbs, then the folder table
- * or the open file. No part grows past the screen. */
-.code-files-view,
-.code-file {
-  min-width: 0;
-}
-
-.code-file-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2) var(--hg-space-3);
-  margin-bottom: var(--hg-space-3);
-}
-
-.code-file-title {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-/* The title takes the focus only as a start point for the keyboard. It is
- * not a control, so it shows no focus ring. */
-.code-file-title:focus {
-  outline: none;
-}
-
-.code-file-head button {
-  margin-left: auto;
-}
-
-/* The gutter and the text scroll together in one box. */
-.code-source {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  max-height: 70vh;
-  overflow: auto;
-  border: 1px solid var(--hg-color-divider);
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-code);
-}
-
-.code-source pre.content {
-  border: none;
-  border-radius: 0;
-  background: none;
-}
-
-.code-source pre {
-  margin: 0;
-  max-height: none;
-  overflow: visible;
-}
-
-/* The gutter has the same top padding as the text, so each number stays
- * on its line. */
-.code-gutter {
-  padding: var(--hg-space-2);
-  color: var(--hg-color-text-muted);
-  text-align: right;
-  user-select: none;
-  border-right: 1px solid var(--hg-color-divider);
-}
-
-.code-source .code-text {
-  white-space: pre;
-  overflow-wrap: normal;
-  border: 0;
-}
-
-.code-diff pre {
-  max-height: 70vh;
-  padding: var(--hg-space-2) 0;
-  white-space: pre;
-  overflow: auto;
-  overflow-wrap: normal;
-}
-
-/* Each diff line is a block with a full-width tint. */
-.code-diff pre > span {
-  display: block;
-  min-width: max-content;
-  padding: 0 var(--hg-space-3);
-}
-
-.code-diff pre > .new {
-  background: var(--hg-color-diff-add);
-  color: var(--hg-color-text);
-}
-
-.code-diff pre > .old {
-  background: var(--hg-color-diff-del);
-  color: var(--hg-color-text);
-}
-
-.code-diff .hunk {
-  margin: var(--hg-space-1) 0;
-  background: var(--hg-color-diff-hunk);
-  color: var(--hg-color-primary-text);
-}
-
-.code-diff .meta {
-  color: var(--hg-color-text-muted);
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-/* The commit list and the open commit. A column never grows past the
- * screen: a long diff line scrolls inside its box. */
-.code-commits {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--hg-space-4);
-}
-
-.code-commits table.data td:first-child {
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-  white-space: nowrap;
-}
-
-.code-commit {
-  min-width: 0;
-  padding: var(--hg-space-4);
-  border: var(--hg-card-border);
-  border-radius: var(--hg-radius-card);
-  background: var(--hg-color-surface);
-  box-shadow: var(--hg-elevation-card);
-}
-
-.code-files {
-  list-style: none;
-  padding-left: 0;
-}
-
-.code-message {
-  white-space: pre-wrap;
-}
-
-/* The chat of a code agent as a transcript (TASK-72, TASK-73). A turn is
- * a block on the left with a rail: its steps as quiet one-line rows, then
- * the reply in full size, then a footer. */
-.transcript-turns,
-.transcript-items,
-.transcript-parts,
-.transcript-invocations {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.transcript-divider {
-  margin: var(--hg-space-5) 0 0;
-  padding-top: var(--hg-space-2);
-  border-top: 1px dashed var(--hg-color-divider);
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-  text-align: center;
-}
-
-.transcript-turns {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-5);
-  padding: var(--hg-space-3) 0;
-}
-
-.transcript-turn {
-  gap: var(--hg-space-3);
-}
-
-.chat-bubble.agent.transcript-agent {
-  width: min(100%, 820px);
-  max-width: 100%;
-  padding: 0 0 0 var(--hg-space-4);
-  border: none;
-  border-left: 2px solid var(--hg-color-border);
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
-}
-
-.transcript-agent.status-failed {
-  border-left-color: var(--hg-color-error);
-}
-
-.transcript-agent.status-running {
-  border-left-color: var(--hg-color-primary);
-}
-
-.transcript-agent.status-interrupted {
-  border-left-color: var(--hg-color-warning);
-}
-
-.transcript-parts {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.transcript-step > summary {
-  min-height: 26px;
-  padding: 2px var(--hg-space-2);
-  margin-left: calc(-1 * var(--hg-space-2));
-  overflow: hidden;
-  border-radius: var(--hg-radius-s);
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.transcript-step > summary:hover {
-  background: var(--hg-color-hover);
-  color: var(--hg-color-text);
-}
-
-.transcript-step[open] {
-  padding-bottom: var(--hg-space-2);
-}
-
-.transcript-step[open] > summary {
-  color: var(--hg-color-text);
-}
-
-.step-ok {
-  display: inline-flex;
-  color: var(--hg-color-success-text);
-}
-
-.step-category {
-  color: var(--hg-color-text-muted);
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-.step-tool {
-  color: var(--hg-color-text);
-  font-weight: var(--hg-font-weight-medium);
-}
-
-/* The steps between two texts as one summary line (TASK-104). The line
- * wraps on a narrow screen. */
-.transcript-items {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-1);
-}
-
-.transcript-group > summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-1) var(--hg-space-2);
-  min-height: 28px;
-  padding: 2px var(--hg-space-2);
-  margin-left: calc(-1 * var(--hg-space-2));
-  border-radius: var(--hg-radius-s);
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-}
-
-.transcript-group > summary:hover {
-  background: var(--hg-color-hover);
-  color: var(--hg-color-text);
-}
-
-.transcript-group > summary .chip {
-  margin-left: 0;
-}
 
 .group-line {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-.transcript-group[open] > .transcript-parts {
-  padding-left: var(--hg-space-3);
-  border-left: 1px solid var(--hg-color-divider);
-}
-
-.transcript-parts > li,
-.transcript-items > li {
-  min-width: 0;
-}
-
-/* A model other than the model of the turn: a small outlined tag. */
-.step-model {
-  display: inline-block;
-  max-width: 100%;
-  padding: 0 var(--hg-space-1);
-  overflow: hidden;
-  border: 1px solid var(--hg-color-accent-text);
-  border-radius: var(--hg-radius-s);
-  color: var(--hg-color-accent-text);
-  font-family: var(--hg-font-family-code);
-  font-size: var(--hg-font-size-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: middle;
-}
-
-.turn-model {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-family: var(--hg-font-family-code);
-  font-size: var(--hg-font-size-xs);
-}
-
-.turn-model.side {
-  color: var(--hg-color-accent-text);
-}
-
-.step-args {
-  min-width: 0;
-  overflow: hidden;
-  font-family: var(--hg-font-family-code);
-  font-size: var(--hg-font-size-xs);
-  text-overflow: ellipsis;
-}
-
-.transcript-agent .chat-reply {
-  margin-top: var(--hg-space-2);
-  font-size: var(--hg-font-size-l);
-  line-height: 1.6;
-}
-
-.transcript-text {
-  margin: var(--hg-space-1) 0;
-  font-size: var(--hg-font-size-s);
-}
-
-.transcript-agent > .chat-foot {
-  margin-top: var(--hg-space-2);
-}
-
-.transcript-wake-label {
-  margin-bottom: var(--hg-space-1);
-}
-
-.transcript-wake-label strong {
-  color: var(--hg-color-text);
-  font-weight: var(--hg-font-weight-semibold);
 }
 
 /* A wake source that is not a message of the operator (TASK-104): a
@@ -4344,96 +2840,13 @@ td.token-cell .formula {
   --wake-tint: var(--hg-color-neutral-tint);
 }
 
-.chat-bubble.user.wake {
-  border-left: 3px solid var(--wake-text);
-  background: var(--wake-tint);
-  font-size: var(--hg-font-size-s);
-}
-
-.chat-bubble.user.wake .icon {
-  color: var(--wake-text);
-}
-
 .wake p {
   margin: var(--hg-space-1) 0 0;
-}
-
-.wake > .chat-tool > summary {
-  min-height: 0;
-  padding: var(--hg-space-1) 0 0;
-  font-size: var(--hg-font-size-s);
-}
-
-.wake-schedule {
-  --wake-text: var(--hg-color-info-text);
-  --wake-tint: var(--hg-color-info-tint);
-}
-
-.wake-error {
-  --wake-text: var(--hg-color-error-text);
-  --wake-tint: var(--hg-color-error-tint);
-}
-
-.wake-attention {
-  --wake-text: var(--hg-color-warning-text);
-  --wake-tint: var(--hg-color-warning-tint);
-}
-
-.wake-agent_toml {
-  --wake-text: var(--hg-color-accent-text);
-  --wake-tint: color-mix(in srgb, var(--hg-color-accent-text) 12%, transparent);
-}
-
-.wake-app_note {
-  --wake-text: var(--hg-color-text-muted);
-  --wake-tint: var(--hg-color-neutral-tint);
-}
-
-/* A reminder, a resumed turn or dropped reasons: neutral and dashed. */
-.wake-other {
-  border-left-style: dashed;
 }
 
 .wake pre {
   max-width: 100%;
   overflow-x: auto;
-}
-
-.transcript-invocations {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--hg-space-2);
-  font-size: var(--hg-font-size-s);
-}
-
-.transcript-compaction {
-  padding-top: var(--hg-space-1);
-  border-top: 1px dashed var(--hg-color-border);
-}
-
-.step-thought {
-  min-width: 0;
-  overflow: hidden;
-  font-style: italic;
-  text-overflow: ellipsis;
-}
-
-/* A thinking part without text (TASK-103): the summary line of a step,
- * without the chevron. The padding puts the label under the labels of the
- * other steps. */
-.transcript-step-plain {
-  display: flex;
-  align-items: center;
-  min-height: 26px;
-  padding: 2px var(--hg-space-2) 2px calc(var(--hg-space-2) + 16px);
-  margin-left: calc(-1 * var(--hg-space-2));
-  font-size: var(--hg-font-size-s);
-}
-
-/* The expanded reasoning summary: Markdown in a muted style. */
-.markdown.transcript-thinking {
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
 }
 
 /* The provider call table (TASK-73): the model stays on one line, and the
@@ -4509,34 +2922,11 @@ a.agent-name:hover {
 }
 
 /* A second, quiet line in a table cell, cut to one line. */
-.cell-sub {
-  display: block;
-  max-width: 60ch;
-  overflow: hidden;
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* ------------------------------------------------- Long forms (TASK-73) */
 
 /* At phone width the store tools are one compact row: their help texts
  * stay for a screen reader (aria-describedby) but take no room. */
-@media (max-width: 720px) {
-  .store-items > .toolbar .help {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
-  .store-items > .toolbar {
-    gap: var(--hg-space-2);
-  }
-}
 
 /* The provider request ID of a failed provider request (TASK-91). */
 .request-id {
@@ -4562,7 +2952,7 @@ a.agent-name:hover {
 
 /* ------------------------------------------------- Pins (TASK-158) */
 
-/* The open pins above the chat of a code agent, and on the home screen. */
+/* The open pins above the chat, and on the home screen. */
 .pinned-list {
   margin-bottom: var(--hg-space-2);
   padding: var(--hg-space-2) var(--hg-space-3);
@@ -4587,9 +2977,7 @@ a.agent-name:hover {
 
 /* A long title or text with no spaces (a URL, an entity ID) wraps at
    phone width. */
-.pinned-list a,
-.pin-mark .meta,
-.pinned-bar-title {
+.pinned-list a {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -4599,14 +2987,6 @@ a.agent-name:hover {
 .pinned-list h2 {
   margin: 0 0 var(--hg-space-1);
   font-size: var(--hg-font-size-m);
-}
-
-.chat-post {
-  padding-left: var(--hg-space-2);
-}
-
-.pin-flash {
-  outline: 2px solid var(--hg-color-focus);
 }
 
 /* The quoted pin of a reply of the operator. */
@@ -4629,7 +3009,6 @@ a.agent-name:hover {
   }
 
   button.small,
-  button.reset-field,
   table.data td .actions button.small,
   table.data td.actions button.small,
   table.data td .actions button.icon-button {
@@ -4649,11 +3028,7 @@ a.agent-name:hover {
   }
 
   /* The collapsible lines of the chat and the transcript. */
-  .chat-system > summary,
-  .chat-tool > summary,
-  .wake > .chat-tool > summary,
-  .transcript-step > summary,
-  .transcript-group > summary {
+  .chat-system > summary {
     min-height: 44px;
   }
 
@@ -4661,11 +3036,6 @@ a.agent-name:hover {
    * links in two rows do not meet. A card table has no rows. */
   table.data:not(.cards) td {
     height: 44px;
-  }
-
-  /* A tree row is 44 px high for the same reason. */
-  .ws .ws-tree-row {
-    min-height: 44px;
   }
 
   /* A label around a check box or a radio button is its touch target. */
@@ -4697,12 +3067,6 @@ a.agent-name:hover {
 
   .status-pill-link {
     height: 44px;
-  }
-
-  a.health-aside-link {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
   }
 
   /* The popover keeps a 12 px gutter on a narrow window: it is right
@@ -4762,15 +3126,6 @@ a.agent-name:hover {
     right: var(--hg-space-1);
   }
 
-  /* The path crumbs of a folder: more room around each "/". */
-  .ws .ws-crumbs ol {
-    gap: var(--hg-space-2);
-  }
-
-  .ws .ws-crumbs li + li::before {
-    margin-right: var(--hg-space-2);
-  }
-
   /* A row with a text link (for example "Use inherited text" below a
    * text area) is 44 px high, so the text area does not cover the link. */
   .row:has(> button.link) {
@@ -4782,15 +3137,6 @@ a.agent-name:hover {
   button.show-raw-toggle {
     z-index: 2;
     min-width: 44px;
-  }
-
-  /* A name in the folder tree fills its row: it cuts its text, so it
-   * also cuts an ::after box. */
-  .ws .ws-tree-row button.link:not(.ws-tree-toggle) {
-    display: block;
-    flex: 1 1 auto;
-    min-height: 44px;
-    text-align: left;
   }
 
   .filter-chips {
@@ -4832,24 +3178,17 @@ a.agent-name:hover {
   button.link:not(.show-raw-toggle, .ws-tree-toggle),
   table.data td a,
   a.agent-name,
-  .breadcrumb a,
-  .chat-meta a,
-  .card-actions a,
-  .trace-panel-header a {
+  .card-actions a {
     position: relative;
   }
 
   button.explain-button::after,
   .switch input[type="checkbox"]::after,
   .filter-chips .filter-chip::after,
-  .code-sections button::after,
   button.link:not(.show-raw-toggle, .ws-tree-toggle)::after,
   table.data td a::after,
   a.agent-name::after,
-  .breadcrumb a::after,
-  .chat-meta a::after,
-  .card-actions a::after,
-  .trace-panel-header a::after {
+  .card-actions a::after {
     position: absolute;
     top: 50%;
     left: 50%;
@@ -4864,28 +3203,15 @@ a.agent-name:hover {
   button.link:not(.show-raw-toggle, .ws-tree-toggle)::after,
   table.data td a::after,
   a.agent-name::after,
-  .breadcrumb a::after,
-  .chat-meta a::after,
-  .card-actions a::after,
-  .trace-panel-header a::after {
+  .card-actions a::after {
     height: max(100%, 44px);
   }
 
   /* A filter chip and a section button: wider than 44 px, so only 5 px
    * more above and below. */
-  .filter-chips .filter-chip::after,
-  .code-sections button::after {
+  .filter-chips .filter-chip::after {
     width: 100%;
     height: calc(100% + 10px);
-  }
-
-  /* A tree toggle is a 44 px square: the tree box scrolls, so it would
-   * cut an ::after box at its edge. */
-  .ws .ws-tree .ws-tree-toggle {
-    display: inline-flex;
-    justify-content: center;
-    width: 44px;
-    min-height: 44px;
   }
 }
 
@@ -4997,12 +3323,6 @@ main.main-chat .chat-thread {
   margin-left: auto;
 }
 
-/* The model chip and its picker. */
-.model-picker {
-  position: relative;
-  min-width: 0;
-}
-
 .model-chip {
   max-width: 260px;
   min-height: 32px;
@@ -5026,40 +3346,6 @@ main.main-chat .chat-thread {
   height: 3px;
   border-radius: 50%;
   background: currentcolor;
-}
-
-.model-popover {
-  top: auto;
-  bottom: calc(100% + 8px);
-  width: 380px;
-}
-
-.model-note {
-  margin: 4px 8px 8px;
-}
-
-.model-efforts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin: 6px 8px;
-}
-
-.chip-toggle {
-  min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--hg-color-border);
-  border-radius: var(--hg-radius-pill);
-  background: transparent;
-  color: var(--hg-color-text);
-  font-size: var(--hg-font-size-s);
-}
-
-.chip-toggle[aria-pressed="true"] {
-  border-color: var(--hg-color-primary);
-  background: var(--hg-color-primary-tint);
-  color: var(--hg-color-primary-text);
 }
 
 .model-search {
@@ -5136,40 +3422,6 @@ main.main-chat .chat-thread {
   overflow-y: auto;
 }
 
-/* A slash-command view (TASK-183): a side panel next to the chat in a
- * wide window (SIDE_PANEL_QUERY in screens/chat/views.ts, 1000 px), a
- * full-screen modal in a narrow one. The head stays at the top while the
- * view scrolls, so the close button is always there. */
-.view-head {
-  position: sticky;
-  /* Above the raised controls of a view (Show raw: 2). */
-  z-index: 5;
-  top: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 calc(-1 * var(--hg-space-4)) var(--hg-space-2);
-  padding: var(--hg-space-2) var(--hg-space-4);
-  border-bottom: 1px solid var(--hg-color-divider);
-  background: var(--hg-color-bg);
-}
-
-.view-head h2 {
-  flex: 1;
-  margin: 0;
-  font-size: var(--hg-font-size-l);
-}
-
-/* The script moves the focus to the title; it is no control. */
-.view-head h2:focus {
-  outline: none;
-}
-
-.view-slash {
-  color: var(--hg-color-text-muted);
-  font-family: var(--hg-font-family-code);
-}
-
 .chat-layout.docked {
   display: flex;
   align-items: flex-start;
@@ -5178,24 +3430,6 @@ main.main-chat .chat-thread {
 .chat-layout.docked > .chat {
   flex: 1 1 0;
   min-width: 0;
-}
-
-.chat-side {
-  position: sticky;
-  top: var(--hg-topbar-height);
-  flex: 0 0 clamp(420px, 42vw, 720px);
-  height: calc(100vh - var(--hg-topbar-height));
-  height: calc(100dvh - var(--hg-topbar-height));
-  padding: 0 var(--hg-space-4) var(--hg-space-4);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border-left: 1px solid var(--hg-color-divider);
-  background: var(--hg-color-bg);
-}
-
-/* The views in the panel take their phone layout (@container rules). */
-.chat-side-body {
-  container-type: inline-size;
 }
 
 .view-modal {
@@ -5207,10 +3441,6 @@ main.main-chat .chat-thread {
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--hg-color-bg);
-}
-
-.view-modal > .view-head {
-  padding-top: calc(var(--hg-space-2) + env(safe-area-inset-top));
 }
 
 /* The segmented control of the report. */
@@ -5345,24 +3575,6 @@ main.main-chat .chat-thread {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .model-picker {
-    flex: 0 1 auto;
-  }
-
-  .model-popover {
-    position: fixed;
-    right: 8px;
-    bottom: 120px;
-    left: 8px;
-    width: auto;
-    max-width: none;
-  }
-
-  .trigger-fields > div {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-  }
-
   .agent-avatar.large {
     width: 28px;
     height: 28px;
@@ -5372,29 +3584,6 @@ main.main-chat .chat-thread {
 .agent-avatar.large {
   width: 28px;
   height: 28px;
-}
-
-.pipeline-nav {
-  margin-bottom: var(--hg-space-4);
-}
-
-.pipeline-nav a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  padding: 0 12px;
-  border-radius: 7px;
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-  text-decoration: none;
-}
-
-.pipeline-nav a[aria-current="page"] {
-  background: var(--hg-color-surface);
-  box-shadow:
-    0 1px 2px var(--hg-shadow-color),
-    0 0 0 1px var(--hg-color-border);
-  color: var(--hg-color-text);
 }
 
 /* TASK-161: the touch targets of the top bar, the composer, the views and
@@ -5407,13 +3596,9 @@ main.main-chat .chat-thread {
   }
 
   button.ghost.agent-menu-button,
-  .agent-tabs a,
   button.ghost.model-chip,
-  .composer-stop,
   .segmented button,
   .segmented .segmented-option,
-  .pipeline-nav a,
-  .chip-toggle,
   .menu-item.small {
     min-height: 44px;
   }
@@ -5424,10 +3609,6 @@ main.main-chat .chat-thread {
     justify-content: center;
   }
 
-  .agent-tabs {
-    padding: 0;
-  }
-
   button.ghost.icon-only,
   a.ghost.icon-only,
   .composer-send {
@@ -5435,11 +3616,6 @@ main.main-chat .chat-thread {
     min-width: 44px;
     height: 44px;
     min-height: 44px;
-  }
-
-  .pipeline-nav {
-    display: flex;
-    overflow-x: auto;
   }
 }
 
@@ -5450,18 +3626,6 @@ main.main-chat .chat-thread {
 }
 
 /* ------------------------------------------- Refined chat (TASK-161b) */
-
-/* The chat as on the design boards Refined-Chat, Refined-States and
- * Refined-Triggers: a calm column, card bubbles of the operator, marker
- * pills, one summary bar of the steps of each turn, and the composer. */
-
-.transcript-turns {
-  gap: 22px;
-}
-
-.transcript-turn {
-  gap: 10px;
-}
 
 .spacer {
   flex: 1;
@@ -5506,667 +3670,6 @@ main.main-chat .chat-thread {
     color: var(--hg-color-text);
     animation: none;
   }
-}
-
-/* A marker pill on a divider line. */
-.turn-marker {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0;
-}
-
-.turn-marker::before,
-.turn-marker::after {
-  flex: 1;
-  height: 1px;
-  background: var(--hg-color-divider);
-  content: "";
-}
-
-.marker-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 26px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--hg-radius-pill);
-  background: var(--hg-step-fill);
-  color: var(--hg-color-text-muted);
-  font: inherit;
-  font-size: var(--hg-font-size-xs);
-}
-
-button.marker-pill {
-  cursor: pointer;
-}
-
-button.marker-pill:hover {
-  color: var(--hg-color-text);
-}
-
-.marker-pill code {
-  padding: 0;
-  background: none;
-  color: var(--hg-color-text);
-  font-size: var(--hg-font-size-xs);
-}
-
-.marker-pill .chevron,
-.turn-steps-toggle .chevron {
-  display: inline-flex;
-  transition: transform var(--hg-duration-fast) var(--hg-easing);
-}
-
-.marker-pill[aria-expanded="true"] .chevron,
-.turn-steps-toggle[aria-expanded="true"] .chevron {
-  transform: rotate(90deg);
-}
-
-/* The trigger card under its marker. */
-.trigger-card {
-  margin: -8px 0 0;
-  padding: 12px 16px 6px;
-  border: 0;
-  border-radius: 12px;
-  background: var(--hg-card-fill);
-  box-shadow: var(--hg-elevation-card);
-}
-
-.trigger-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding-bottom: 10px;
-}
-
-.trigger-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--hg-color-surface-sunken);
-  color: var(--hg-color-text-muted);
-}
-
-.trigger-title {
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-.trigger-title code {
-  padding: 0;
-  background: none;
-  font-weight: var(--hg-font-weight-medium);
-  overflow-wrap: anywhere;
-}
-
-.trigger-chip {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: var(--hg-radius-pill);
-  background: var(--hg-color-surface-sunken);
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-xs);
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-.trigger-chip.accent {
-  background: var(--hg-color-primary-tint);
-  color: var(--hg-color-primary-text);
-}
-
-.trigger-rows {
-  margin: 0;
-}
-
-.trigger-row {
-  display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
-  gap: 12px;
-  padding: 8px 0;
-  border-top: 1px solid var(--hg-color-divider);
-}
-
-.trigger-row dt {
-  font-size: var(--hg-font-size-s);
-}
-
-.trigger-row dd {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.trigger-row p {
-  margin: 0;
-  white-space: pre-wrap;
-}
-
-.trigger-row code {
-  padding: 0;
-  background: none;
-  font-size: var(--hg-font-size-s);
-}
-
-.trigger-ids {
-  display: block;
-  margin-top: 4px;
-  color: var(--hg-color-text-muted);
-}
-
-.trigger-data {
-  color: var(--hg-color-text-muted);
-}
-
-.trigger-changes {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.trigger-changes li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
-  gap: 12px;
-  align-items: baseline;
-  padding: 3px 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.trigger-entity {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A message of the operator: a card bubble on the right. */
-.op-message {
-  display: flex;
-  flex-direction: column;
-  align-self: flex-end;
-  align-items: flex-end;
-  max-width: 78%;
-}
-
-.op-bubble {
-  padding: 10px 14px;
-  border-radius: 14px 14px 4px 14px;
-  background: var(--hg-color-surface);
-  box-shadow: var(--hg-elevation-card);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.op-bubble.pending {
-  opacity: 0.75;
-}
-
-.reply-line + .op-bubble {
-  border-radius: 16px 4px 16px 16px;
-}
-
-.op-meta {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 4px;
-  margin: 4px 0 0;
-  font-size: var(--hg-font-size-xs);
-  text-align: right;
-}
-
-/* The reply line above a reply to a pin. */
-.reply-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  min-height: 0;
-  margin: 0 0 6px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--hg-color-text-muted);
-  font: inherit;
-  font-size: var(--hg-font-size-s);
-  text-align: left;
-  cursor: pointer;
-}
-
-.reply-curve {
-  flex: none;
-  fill: none;
-  stroke: var(--hg-color-border);
-  stroke-linecap: round;
-  stroke-width: 1.6;
-}
-
-.reply-what {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 5px;
-  color: var(--hg-color-primary-text);
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-.reply-pin {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 3px 10px 3px 8px;
-  border-radius: var(--hg-radius-pill);
-  background: var(--hg-color-primary-tint);
-  color: var(--hg-color-text);
-}
-
-.reply-pin > .icon {
-  color: var(--hg-color-primary-text);
-}
-
-.reply-pin-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.reply-pin-text strong {
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-/* The body of a turn of the agent. */
-.turn-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.turn-body .chat-reply {
-  margin: 0;
-  font-size: var(--hg-font-size-m);
-  line-height: 1.55;
-}
-
-.turn-body .chat-reply > :first-child {
-  margin-top: 0;
-}
-
-.turn-body .chat-reply > :last-child {
-  margin-bottom: 0;
-}
-
-.turn-foot {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  font-size: var(--hg-font-size-xs);
-}
-
-.turn-body .chat-post {
-  padding-left: 0;
-}
-
-/* The summary bar of the steps of a turn. */
-.turn-steps {
-  overflow: hidden;
-  border-radius: 10px;
-  background: var(--hg-step-fill);
-}
-
-.turn-steps.live {
-  border-radius: 12px;
-}
-
-.turn-steps-bar {
-  display: flex;
-  align-items: center;
-  padding-right: 6px;
-}
-
-.turn-steps-toggle {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  min-height: 36px;
-  padding: 0 12px;
-  border: 0;
-  background: transparent;
-  color: var(--hg-color-text-muted);
-  font: inherit;
-  font-size: var(--hg-font-size-s);
-  text-align: left;
-  cursor: pointer;
-}
-
-.turn-steps-toggle:hover {
-  background: var(--hg-color-hover);
-}
-
-.turn-steps-toggle .spinner {
-  width: 12px;
-  height: 12px;
-}
-
-.steps-title {
-  color: var(--hg-color-text);
-  font-weight: var(--hg-font-weight-medium);
-  white-space: nowrap;
-}
-
-.fail-chip {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--hg-radius-pill);
-  background: var(--hg-color-error-tint);
-  color: var(--hg-color-error-text);
-  font-size: var(--hg-font-size-xs);
-  font-weight: var(--hg-font-weight-semibold);
-  white-space: nowrap;
-}
-
-.turn-steps-toggle .meta {
-  overflow: hidden;
-  font-size: var(--hg-font-size-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The model in the step bar is meta text, as on the boards:
- * "gpt-6.2-sol · $0.48". */
-.turn-steps-toggle .turn-model {
-  min-width: 0;
-  font-family: inherit;
-  font-size: inherit;
-}
-
-.steps-stop {
-  min-height: 28px;
-  font-size: var(--hg-font-size-s);
-}
-
-.turn-steps-body {
-  padding: 2px 12px 10px 32px;
-}
-
-.step-groups {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.step-group {
-  border-top: 1px solid var(--hg-color-divider);
-}
-
-.step-group-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 34px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--hg-color-text);
-  font: inherit;
-  font-size: var(--hg-font-size-s);
-  text-align: left;
-  cursor: pointer;
-}
-
-.step-group-row:hover .step-group-label {
-  text-decoration: underline;
-}
-
-.step-group-label {
-  flex: 1;
-  min-width: 0;
-}
-
-.step-group.running .step-group-label {
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-.step-group-row .meta {
-  font-size: var(--hg-font-size-xs);
-  white-space: nowrap;
-}
-
-.step-mark {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-}
-
-.step-mark.ok {
-  background: var(--hg-color-success-tint);
-  color: var(--hg-color-success);
-}
-
-.step-mark.failed {
-  background: var(--hg-color-error-tint);
-  color: var(--hg-color-error);
-}
-
-.step-mark .spinner {
-  width: 10px;
-  height: 10px;
-}
-
-.step-details {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: 0 0 10px 28px;
-  padding: 0;
-  list-style: none;
-}
-
-.step-detail {
-  overflow: hidden;
-  color: var(--hg-color-text-muted);
-  font-family: var(--hg-font-family-code);
-  font-size: var(--hg-font-size-xs);
-  text-overflow: ellipsis;
-  white-space: pre;
-}
-
-.step-detail.tone-add {
-  color: var(--hg-color-success-text);
-}
-
-.step-detail.tone-error {
-  color: var(--hg-color-error-text);
-}
-
-.step-calls {
-  margin: 0 0 10px 28px;
-  padding: 0;
-  list-style: none;
-}
-
-.steps-side {
-  margin: 6px 0 0;
-  font-size: var(--hg-font-size-xs);
-}
-
-.steps-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 6px;
-  font-size: var(--hg-font-size-s);
-}
-
-.steps-foot .chat-tool {
-  margin: 0;
-}
-
-/* The pinned bar: a calm card at the top of the chat. */
-.pinned-bar {
-  position: sticky;
-  z-index: 2;
-  top: 0;
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  margin: 14px 0 0;
-  padding: 10px 12px 10px 14px;
-  border: 0;
-  border-radius: 12px;
-  background: var(--hg-card-fill);
-  box-shadow: var(--hg-elevation-card);
-}
-
-.pin-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin-top: 2px;
-  border-radius: 7px;
-  background: var(--hg-color-primary-tint);
-  color: var(--hg-color-primary-text);
-}
-
-.pinned-bar-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.pinned-bar-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-}
-
-.pinned-bar-head strong {
-  color: var(--hg-color-primary-text);
-  font-size: var(--hg-font-size-xs);
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-.pinned-bar-head .meta {
-  font-size: var(--hg-font-size-xs);
-}
-
-.pinned-bar-step {
-  display: inline-flex;
-}
-
-.pinned-bar-step .ghost.icon-only {
-  width: 24px;
-  min-height: 24px;
-}
-
-.icon.flip {
-  transform: rotate(180deg);
-}
-
-.pinned-bar-title {
-  display: block;
-  max-width: 100%;
-  margin-top: 1px;
-  padding: 0;
-  overflow: hidden;
-  border: 0;
-  background: none;
-  color: var(--hg-color-text);
-  font: inherit;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.pinned-bar-title:hover {
-  text-decoration: underline;
-}
-
-.pinned-bar-actions {
-  display: flex;
-  flex: none;
-  gap: 2px;
-}
-
-.ghost.accent {
-  color: var(--hg-color-primary-text) !important;
-  font-weight: var(--hg-font-weight-medium);
-}
-
-/* A pinned message: the accent ring, the badge and the actions. */
-.pinned-message {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: var(--hg-color-surface);
-  box-shadow: 0 0 0 1.5px var(--hg-color-focus);
-}
-
-.pinned-message .turn-foot {
-  display: none;
-}
-
-.pin-mark {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-}
-
-.pin-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: var(--hg-radius-pill);
-  background: var(--hg-color-primary-tint);
-  color: var(--hg-color-primary-text);
-  font-size: var(--hg-font-size-xs);
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-.pin-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin: 2px -6px -4px;
-}
-
-.pin-actions > .meta {
-  margin: 0;
-  font-size: var(--hg-font-size-xs);
-}
-
-.pin-flash {
-  outline: 2px solid var(--hg-color-focus);
-  outline-offset: 2px;
 }
 
 /* The composer: a rounded box, the text on top, the toolbar below. */
@@ -6239,210 +3742,13 @@ button.marker-pill:hover {
   font-size: var(--hg-font-size-s);
 }
 
-.context-ring {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.context-ring circle {
-  fill: none;
-  stroke-width: 4;
-}
-
-.context-ring .ring-track {
-  stroke: var(--hg-color-divider);
-}
-
-.context-ring .ring-fill {
-  stroke: var(--hg-color-primary);
-  stroke-linecap: round;
-}
-
-.context-ring.tone-mid .ring-fill {
-  stroke: var(--hg-color-warning);
-}
-
-.context-ring.tone-high .ring-fill {
-  stroke: var(--hg-color-error);
-}
-
-/* The reply strip at the top of the composer box. */
-.composer .pin-reply-strip {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 8px 8px 0;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--hg-color-primary-tint);
-  color: var(--hg-color-primary-text);
-  font-size: var(--hg-font-size-s);
-}
-
-.pin-reply-what {
-  flex: 1;
-  min-width: 0;
-  padding: 0;
-  overflow: hidden;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.pin-reply-what strong {
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-.pin-reply-strip .ghost.icon-only {
-  width: 26px;
-  min-height: 26px;
-}
-
-.pin-reply-unpin {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 28px;
-  padding: 0 8px;
-  color: var(--hg-color-text);
-  font-size: var(--hg-font-size-s);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.pin-reply-unpin input {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  accent-color: var(--hg-color-primary-fill);
-}
-
-@media (max-width: 720px) {
-  .op-message {
-    max-width: 88%;
-  }
-
-  .trigger-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
-  }
-
-  .trigger-changes li {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 2px 10px;
-  }
-
-  .turn-steps-body {
-    padding-left: 12px;
-  }
-
-  .turn-steps-toggle .turn-model,
-  .turn-steps-toggle .turn-model + .dot {
-    display: none;
-  }
-
-  .pinned-bar {
-    gap: 10px;
-    padding: 8px 6px 8px 10px;
-  }
-}
-
-/* The plain buttons of the refined chat: no frame, no shadow, and no
- * hover fill of the default button. */
-button.marker-pill,
-button.turn-steps-toggle,
-button.step-group-row,
-button.pinned-bar-title,
-button.reply-line,
-button.pin-reply-what {
-  justify-content: flex-start;
-  min-height: 0;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  font-weight: var(--hg-font-weight-normal);
-  line-height: inherit;
-}
-
-button.marker-pill {
-  min-height: 26px;
-  border-radius: var(--hg-radius-pill);
-}
-
-button.turn-steps-toggle {
-  min-height: 36px;
-}
-
-button.step-group-row {
-  min-height: 34px;
-}
-
-button.step-group-row:hover:not(:disabled),
-button.pinned-bar-title:hover:not(:disabled),
-button.reply-line:hover:not(:disabled),
-button.pin-reply-what:hover:not(:disabled) {
-  background: transparent;
-}
-
-button.marker-pill:hover:not(:disabled) {
-  background: var(--hg-color-surface-sunken);
-}
-
-button.turn-steps-toggle:hover:not(:disabled) {
-  background: var(--hg-color-hover);
-}
-
-/* The parts of the head of the pinned bar do not break inside. */
-.pinned-bar-head {
-  flex-wrap: wrap;
-  row-gap: 0;
-}
-
-.pinned-bar-head > strong,
-.pinned-bar-head > .meta {
-  white-space: nowrap;
-}
-
-/* The model chip shrinks with an ellipsis; "Unpin after sending" keeps
- * its width. */
-.composer .model-picker {
-  min-width: 0;
-}
-
 .composer .model-chip {
   max-width: 100%;
-}
-
-.composer .pin-reply-unpin {
-  flex: none;
-}
-
-.pin-missing .pin-text {
-  margin-top: 4px;
-  font-size: 13px;
-  white-space: pre-wrap;
 }
 
 /* Touch targets of 44 px on a phone. A transparent border grows the tap
  * area of a small pill or a round button; the visible shape stays. */
 @media (max-width: 720px) {
-  button.marker-pill {
-    border: 9px solid transparent;
-    background-clip: padding-box;
-    min-height: 44px;
-    margin-block: -9px;
-  }
-
   /* The Send button keeps its 32 px circle (a background or a glow would
    * fill a transparent border). An absolute ::after box gives the 44 px
    * tap area. Its centre is as far from the right edge of the composer
@@ -6462,77 +3768,10 @@ button.turn-steps-toggle:hover:not(:disabled) {
     inset: -7px;
     content: "";
   }
-
-  button.turn-steps-toggle,
-  .turn-steps-bar .steps-stop,
-  .pinned-bar-actions button,
-  .pin-actions button,
-  button.pinned-bar-title,
-  button.reply-line {
-    min-height: 44px;
-  }
-
-  .pinned-bar-actions .icon-only,
-  .pin-actions .icon-only {
-    min-width: 44px;
-  }
 }
 
 /* The pinned bar on a phone: the head with the pin steps on the first
  * row; the title with Reply and Unpin on the second row. */
-@media (max-width: 720px) {
-  .pinned-bar {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "icon head head"
-      "icon title actions"
-      "icon missing missing";
-    align-items: center;
-    column-gap: 10px;
-    row-gap: 0;
-  }
-
-  .pinned-bar > .pin-icon {
-    grid-area: icon;
-    align-self: start;
-  }
-
-  .pinned-bar-main {
-    display: contents;
-  }
-
-  .pinned-bar-head {
-    grid-area: head;
-    flex-wrap: nowrap;
-  }
-
-  .pinned-bar-head .pinned-bar-step {
-    margin-left: auto;
-  }
-
-  .pinned-bar-head .pinned-bar-step button {
-    min-width: 44px;
-    min-height: 44px;
-  }
-
-  button.pinned-bar-title {
-    grid-area: title;
-    display: block;
-    overflow: hidden;
-    text-align: left;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .pinned-bar .pin-missing {
-    grid-area: missing;
-  }
-
-  .pinned-bar-actions {
-    grid-area: actions;
-  }
-}
 
 /* ------------------------------------------- Chat redesign (TASK-162) */
 
@@ -6576,381 +3815,6 @@ button.turn-steps-toggle:hover:not(:disabled) {
 .chip.tone-info {
   background: var(--hg-color-info-tint);
   color: var(--hg-color-info-text);
-}
-
-/* A square icon tile in front of a section or a note. */
-.tile {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--hg-color-surface-sunken);
-  color: var(--hg-color-text-muted);
-}
-
-.tile.tone-primary {
-  background: var(--hg-color-primary-tint);
-  color: var(--hg-color-primary-text);
-}
-
-.tile.tone-warning {
-  background: var(--hg-color-warning-tint);
-  color: var(--hg-color-warning-text);
-}
-
-.tile.tone-error {
-  background: var(--hg-color-error-tint);
-  color: var(--hg-color-error-text);
-}
-
-.tile.tone-success {
-  background: var(--hg-color-success-tint);
-  color: var(--hg-color-success-text);
-}
-
-.tile.tone-info {
-  background: var(--hg-color-info-tint);
-  color: var(--hg-color-info-text);
-}
-
-/* The turn-start pill: the parts with dots between them. */
-.marker-pill {
-  max-width: calc(100% - 40px);
-  flex-wrap: wrap;
-  justify-content: center;
-  row-gap: 0;
-  padding: 3px 12px;
-  line-height: 20px;
-}
-
-.pill-part {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-/* The turn-start card: one section per source. */
-.start-card {
-  display: flex;
-  flex-direction: column;
-  margin: -8px 0 0;
-  padding: 4px 16px;
-  border-radius: 12px;
-  background: var(--hg-card-fill);
-  box-shadow: var(--hg-elevation-card);
-}
-
-.start-section {
-  padding: 12px 0;
-}
-
-.start-section + .start-section {
-  border-top: 1px solid var(--hg-color-divider);
-}
-
-.start-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding-bottom: 6px;
-}
-
-.start-title {
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-.start-title code {
-  padding: 0;
-  background: none;
-  font-weight: var(--hg-font-weight-medium);
-}
-
-/* The rows line up with the title, after the icon tile. */
-.start-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding-left: 32px;
-}
-
-/* A label above its value, at every width. */
-.start-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.start-row dt {
-  font-size: var(--hg-font-size-s);
-}
-
-.start-row dt code {
-  padding: 0;
-  background: none;
-}
-
-.start-row dd {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.start-row code,
-.start-files code,
-.change-row code {
-  padding: 0;
-  background: none;
-  font-size: var(--hg-font-size-s);
-}
-
-.start-link {
-  align-self: flex-start;
-  font-size: var(--hg-font-size-s);
-}
-
-.quote {
-  margin: 0;
-  padding: 2px 0 2px 10px;
-  border-left: 2px solid var(--hg-color-border);
-  color: var(--hg-color-text);
-  white-space: pre-wrap;
-}
-
-/* The case of an error: plain code text, as on the boards. */
-.start-case {
-  max-height: 14em;
-  margin: 0;
-  padding: 0;
-  overflow: auto;
-  background: none;
-  font-size: var(--hg-font-size-code);
-  white-space: pre-wrap;
-}
-
-.start-changes,
-.start-files,
-.change-lines,
-.fold-list {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.start-changes li,
-.start-files li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
-  min-width: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.change-lines {
-  color: var(--hg-color-text-muted);
-  font-family: var(--hg-font-family-code);
-  font-size: var(--hg-font-size-code);
-}
-
-.change-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
-  min-width: 0;
-  padding: 2px 0;
-}
-
-.fold-link {
-  align-self: flex-start;
-  margin-top: 2px;
-  font-size: var(--hg-font-size-s);
-}
-
-.fold-list {
-  padding: 4px 0 0 10px;
-  border-left: 2px solid var(--hg-color-divider);
-}
-
-.error-text {
-  padding: 0;
-  background: none;
-  color: var(--hg-color-error-text);
-  white-space: pre-wrap;
-}
-
-.truncate {
-  display: inline-block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: bottom;
-  white-space: nowrap;
-}
-
-/* The pipeline trigger card: a label above its value (TASK-162). */
-.trigger-row {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
-}
-
-.trigger-row dt {
-  font-size: var(--hg-font-size-s);
-}
-
-/* A stopped or failed turn: one plain sentence in a red box. */
-.stop-box {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: var(--hg-color-error-tint);
-  color: var(--hg-color-error-text);
-}
-
-.stop-box > .icon {
-  flex: none;
-  margin-top: 3px;
-}
-
-.stop-box p {
-  margin: 0;
-  color: var(--hg-color-text);
-}
-
-.stop-box strong {
-  color: var(--hg-color-error-text);
-}
-
-/* A note between the groups of steps, in time order. */
-.step-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 6px 0;
-}
-
-.step-note .tile {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-}
-
-.step-note-body {
-  flex: 1;
-  min-width: 0;
-}
-
-.step-note-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.step-note-title {
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-  font-weight: var(--hg-font-weight-semibold);
-}
-
-.step-note-text {
-  font-size: var(--hg-font-size-s);
-  overflow-wrap: anywhere;
-}
-
-.step-note-text > :first-child {
-  margin-top: 0;
-}
-
-.step-note-text > :last-child {
-  margin-bottom: 0;
-}
-
-.step-note-count {
-  flex: none;
-}
-
-/* The status next to Send and its popover. */
-.status-wrap {
-  position: relative;
-  display: inline-flex;
-}
-
-button.status-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--hg-radius-pill);
-  background: none;
-  box-shadow: none;
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-xs);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-button.status-button:hover:not(:disabled),
-button.status-button[aria-expanded="true"] {
-  background: var(--hg-color-hover);
-  color: var(--hg-color-text);
-}
-
-.status-ring {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.status-ring circle {
-  fill: none;
-  stroke-width: 4;
-}
-
-.status-ring .ring-track {
-  stroke: var(--hg-color-divider);
-}
-
-.status-ring .ring-fill {
-  stroke: var(--hg-color-primary);
-  stroke-linecap: round;
-}
-
-.status-ring.tone-warning .ring-fill {
-  stroke: var(--hg-color-warning);
-}
-
-.status-ring.tone-error .ring-fill {
-  stroke: var(--hg-color-error);
-}
-
-.status-divider {
-  width: 1px;
-  height: 14px;
-  background: var(--hg-color-border);
-}
-
-.status-budget {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.status-budget .meter-bar {
-  width: 28px;
 }
 
 /* The budget of an agent in the agent list (TASK-182): the bar of the
@@ -7001,82 +3865,6 @@ button.status-button[aria-expanded="true"] {
   border-radius: var(--hg-radius-pill) 0 0 var(--hg-radius-pill);
 }
 
-.pop-label .pop-link {
-  margin-left: 8px;
-}
-
-/* The popover is in a portal on the body (TASK-162 review): fixed to the
- * screen, placed above the composer by StatusPopover. */
-.status-pop {
-  position: fixed;
-  z-index: 30;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: min(320px, calc(100vw - 24px));
-  padding: 14px 16px;
-  border-radius: 14px;
-  background: var(--hg-popover-fill);
-  box-shadow: var(--hg-elevation-menu);
-  font-size: var(--hg-font-size-s);
-}
-
-.pop-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pop-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 10px;
-  border-top: 1px solid var(--hg-color-divider);
-}
-
-.pop-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-}
-
-.pop-title {
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-xs);
-  font-weight: var(--hg-font-weight-semibold);
-  letter-spacing: var(--hg-letter-spacing-caps);
-  text-transform: uppercase;
-}
-
-.pop-head .link,
-.pop-link {
-  min-height: 0;
-  font-size: var(--hg-font-size-s);
-}
-
-.pop-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.pop-line {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.pop-label {
-  color: var(--hg-color-text-muted);
-}
-
-.pop-value {
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
 /* The composer is exactly as wide as the column of the chat. */
 .composer,
 .composer-box {
@@ -7092,13 +3880,6 @@ button.status-button[aria-expanded="true"] {
 
 .composer-row > * {
   flex-shrink: 0;
-}
-
-/* The model picker gives way first: its name shortens with an
- * ellipsis, so that the status and Send stay whole at 390 px. */
-.composer-row > .model-picker {
-  flex-shrink: 1;
-  min-width: 0;
 }
 
 .composer-row .model-chip {
@@ -7118,28 +3899,6 @@ button.status-button[aria-expanded="true"] {
 }
 
 @media (max-width: 720px) {
-  .start-card {
-    padding: 2px 12px;
-  }
-
-  .start-rows {
-    padding-left: 0;
-  }
-
-  .status-pop {
-    width: auto;
-  }
-
-  /* The touch target of the status button. */
-  button.status-button {
-    min-height: 44px;
-    padding: 0 6px;
-  }
-
-  .status-budget .meter-bar {
-    display: none;
-  }
-
   /* At phone width the model name has the room. The picker shows the
    * effort when it opens. */
   .composer-row .model-chip > .dot,
@@ -7222,35 +3981,10 @@ button.status-button[aria-expanded="true"] {
   backdrop-filter: var(--hg-glass-blur);
 }
 
-/* The pin bar floats over the chat that moves behind it. */
-:root[data-scheme="dark"] .pinned-bar {
-  -webkit-backdrop-filter: var(--hg-glass-blur);
-  backdrop-filter: var(--hg-glass-blur);
-}
-
-/* A box of the chat with no border gets the hairline of a card. */
-:root[data-scheme="dark"]
-  :is(.start-card, .trigger-card, .pinned-bar, .composer-box) {
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.08),
-    var(--hg-elevation-card);
-}
-
 :root[data-scheme="dark"] .composer-box:focus-within {
   box-shadow:
     0 0 0 1px rgba(130, 130, 238, 0.55),
     var(--hg-elevation-card);
-}
-
-:root[data-scheme="dark"]
-  :is(.turn-steps, .marker-pill, .agent-tabs, .segmented) {
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-}
-
-/* The message of the operator: the violet bubble of the boards. */
-:root[data-scheme="dark"] .op-bubble {
-  background: var(--hg-bubble);
-  box-shadow: 0 0 0 1px var(--hg-bubble-edge);
 }
 
 /* The page has no plain colour, so a toolbar with a fill shows as a strip. */
@@ -7536,37 +4270,11 @@ button.status-button[aria-expanded="true"] {
 .agent-unavailable {
   margin: 8px 16px 0;
 }
-
-/* The AG-UI runs of a machine agent in the chat (TASK-210.5). */
-.agui-runs,
-.agui-run {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-2);
-}
-.agui-tools > summary,
-.agui-reasoning > summary {
-  cursor: pointer;
-  color: var(--hg-color-text-muted);
-}
-.agui-reasoning-text {
-  white-space: pre-wrap;
-  margin: 0.25rem 0 0;
-}
 .agui-view-card {
   border: 1px dashed var(--hg-color-border);
   border-radius: 6px;
   padding: 0.5rem 0.75rem;
   overflow-wrap: anywhere;
-}
-.agui-error,
-.agui-interrupt {
-  margin: 0;
-}
-.chat-run-origin {
-  display: block;
-  font-size: 0.85em;
-  margin-bottom: 0.25rem;
 }
 .agui-view-frame {
   display: block;
@@ -7591,18 +4299,6 @@ button.status-button[aria-expanded="true"] {
 
 .health .page-header {
   margin-bottom: 0;
-}
-
-.health-pair {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--hg-space-4);
-}
-
-@media (max-width: 900px) {
-  .health-pair {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .card.health-card {
@@ -7632,10 +4328,6 @@ button.status-button[aria-expanded="true"] {
 
 .health-aside {
   color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-xs);
-}
-
-.health-aside-link {
   font-size: var(--hg-font-size-xs);
 }
 
@@ -8176,15 +4868,13 @@ button.pinned-label:hover {
 }
 
 /* The tools of the composer have the frame of a small button. */
-.composer-row > :is(.composer-slash, .composer-attach, .model-chip),
-.composer-row > .model-picker > .model-chip {
+.composer-row > :is(.composer-slash, .composer-attach, .model-chip) {
   border: 1px solid var(--hg-color-border) !important;
   border-radius: 7px !important;
   background: var(--hg-button-fill);
 }
 
-.composer-row > :is(.composer-slash, .composer-attach, .model-chip):hover,
-.composer-row > .model-picker > .model-chip:hover {
+.composer-row > :is(.composer-slash, .composer-attach, .model-chip):hover {
   background: var(--hg-button-fill-hover);
 }
 
@@ -8208,18 +4898,10 @@ button.pinned-label:hover {
     padding-inline: 8px;
   }
 
-  .composer-row .context-ring {
-    padding-inline: 2px;
-  }
-
   /* The name of the agent needs the room of the top bar. */
   .topbar-start,
   .topbar-end {
     gap: var(--hg-space-1);
-  }
-
-  .topbar:has(.agent-tabs) :is(.status-pill-ms, .agent-avatar) {
-    display: none;
   }
 
   .agents-empty :is(button, .button) {
@@ -8864,11 +5546,6 @@ button.machine-permission-add {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-}
-
-.machine-permissions .machine-screen-model,
-.machine-permissions-section .chat-model {
-  margin-bottom: 4px;
 }
 
 /* /subscriptions: one row for each trigger. */
@@ -10926,8 +7603,7 @@ i.theme-window-card {
 }
 
 .set-chip code,
-.skill-name code,
-.job-table td code {
+.skill-name code {
   padding: 0;
   background: none;
   font-size: var(--hg-font-size-s);
@@ -10970,65 +7646,11 @@ i.theme-window-card {
   font-size: var(--hg-font-size-s);
 }
 
-.model-fields {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--hg-space-2);
-}
-
-.model-fields > select {
-  flex: 0 1 170px;
-  min-width: 0;
-}
-
-.model-fields > input {
-  flex: 1 1 200px;
-  min-width: 0;
-}
-
-/* Models: one row for each job. The row opens in its place. */
-.job-table th:nth-child(1) {
-  width: 42%;
-}
-
-.job-table thead th:nth-child(3) {
-  width: 92px;
-}
-
-.setting-table table.job-table tbody :is(th, td) {
-  padding-block: 10px;
-  vertical-align: middle;
-}
-
-.setting-table table.job-table tbody th {
-  background: none;
-  color: var(--hg-color-text);
-  font-size: inherit;
-  font-weight: var(--hg-font-weight-semibold);
-  text-align: left;
-  white-space: normal;
-}
-
-.setting-table table.job-table .job-open > * {
-  vertical-align: top;
-}
-
-.job-help,
 .skill-help {
   display: block;
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
   font-weight: var(--hg-font-weight-normal);
-}
-
-.job-model {
-  overflow-wrap: anywhere;
-}
-
-.job-edit > form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-2);
 }
 
 .effort {
@@ -11038,11 +7660,6 @@ i.theme-window-card {
   background: var(--hg-color-neutral-tint);
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
-}
-
-.effort-high {
-  background: var(--hg-color-primary-tint);
-  color: var(--hg-color-primary-text);
 }
 
 /* Skills: one row for each installed skill, with its switch. */
@@ -11241,40 +7858,6 @@ i.theme-window-card {
 
 .skill-review summary {
   overflow-wrap: anywhere;
-}
-
-/* Knowledge: the state of the search in three tiles. */
-.stat-tiles {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--hg-space-3);
-  margin: 0;
-}
-
-.stat-tiles > div {
-  display: flex;
-  flex-direction: column-reverse;
-  justify-content: flex-end;
-  gap: 2px;
-  padding: 12px 14px;
-  border: 1px solid var(--hg-color-divider);
-  border-radius: 10px;
-  background: var(--hg-color-surface-sunken);
-}
-
-.stat-tiles dt {
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-}
-
-.stat-tiles dd {
-  margin: 0;
-  font-weight: var(--hg-font-weight-semibold);
-  overflow-wrap: anywhere;
-}
-
-.stat-tiles + .health-line {
-  margin-top: var(--hg-space-3);
 }
 
 /* A table of inputs in a card, with its add button below. */
@@ -11550,11 +8133,6 @@ i.theme-window-card {
     min-height: 44px;
   }
 
-  .stat-tiles {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--hg-space-2);
-  }
-
   .set-chip {
     min-height: 46px;
   }
@@ -11562,39 +8140,6 @@ i.theme-window-card {
   .set-chip button {
     width: 44px;
     min-height: 44px;
-  }
-
-  .model-fields > :is(input, select) {
-    flex: 1 1 100%;
-  }
-
-  /* A job: its name and the edit button, then the model and the effort. */
-  .setting-table table.job-table tbody tr {
-    grid-template-columns: minmax(0, 1fr) auto 44px;
-    align-items: center;
-  }
-
-  .setting-table table.job-table tbody tr > th:first-child {
-    display: block;
-    grid-column: 1 / 3;
-    width: auto;
-    height: auto;
-    padding: 0;
-    border: 0;
-  }
-
-  .setting-table table.job-table tbody :is(td, td.col-remove) {
-    grid-column: auto;
-    padding: 0;
-  }
-
-  .setting-table table.job-table tbody td.col-remove {
-    grid-row: 1;
-    grid-column: 3;
-  }
-
-  .setting-table table.job-table tbody .job-open > :is(th, td) {
-    grid-column: 1 / -1;
   }
 
   .settings-content button.icon-button {

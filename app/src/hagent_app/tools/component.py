@@ -9,33 +9,19 @@ from hagent_app.agents import AgentReader
 from hagent_app.http.events import ChangeEvents
 from hagent_app.tools.audit import AuditLog
 from hagent_app.tools.base import (
-    SandboxSource,
     ServiceCallObserver,
     Tool,
     ToolEnv,
-    WorkspaceSource,
 )
 from hagent_app.tools.executor import ToolExecutor, tools_with
-from hagent_app.tools.manage import ManageReader
-from hagent_app.tools.manage_change import ManageWriter
 from hagent_app.tools.monitor import ScopeMonitor
 from hagent_app.tools.registry import HARegistry, RegistryHandle
-from hagent_app.tools.shadow import ShadowLog
 from hagent_app.tools.stores import (
-    AgentStateStore,
-    EntitySearch,
-    ForkAccess,
-    HistoryStore,
-    KnowledgeStores,
     ModelCaller,
     OutputAccess,
     PeerAccess,
     PinAccess,
-    PipelineStore,
     RadioAccess,
-    RuleChecks,
-    SkillAccess,
-    SubAgentAccess,
 )
 
 if TYPE_CHECKING:
@@ -47,50 +33,29 @@ class ToolsUnavailableError(RuntimeError):
 
 
 class ToolsComponent:
-    """Owns the tool executor. Later tasks plug in their stores here.
+    """Owns the tool executor. Other components plug in their stores here
+    before the app starts.
 
-    Task-10 calls ``executor()`` in each agent turn. Task-11, task-10 and
-    task-13 to task-15 set ``knowledge``, ``history`` and ``agent_state``
-    before the app starts. Task-11 also sets ``entities``, the ranked entity
-    search of ``ha.find_entities``. Task-15 sets
-    ``calls``, which sees each agent service call (own-write detection).
-    Task-31 sets ``manage``, the read view of the ``manage`` tools, and
-    ``manage_writer``, the write path of the ``manage`` change tools.
-    Task-35 sets ``workspaces``, the analysis workspace of each agent.
-    Task-36 sets ``sandbox``, the code sandbox. Task-51.1 sets ``pipeline``,
-    the pipeline service of the ``self`` pipeline tools. Task-51.2 sets
-    ``skills``, the skill library of the ``skill`` tools and the prompt.
+    Task-15 sets ``calls``, which sees each agent
+    service call (own-write detection). Task-51.3 sets ``models``, the
+    model calls of the ``llm`` tools. Task-55 sets ``peers``. TASK-158 sets
+    ``pins``. Task-64 sets ``outputs``.
     """
 
     name = "tools"
 
     def __init__(self, events: ChangeEvents | None = None) -> None:
         self._events = events
-        self.knowledge: KnowledgeStores | None = None
-        self.history: HistoryStore | None = None
-        self.agent_state: AgentStateStore | None = None
-        self.pipeline: PipelineStore | None = None
-        self.entities: EntitySearch | None = None
         self.calls: ServiceCallObserver | None = None
-        self.manage: ManageReader | None = None
-        self.manage_writer: ManageWriter | None = None
-        self.workspaces: WorkspaceSource | None = None
-        self.sandbox: SandboxSource | None = None
-        self.skills: SkillAccess | None = None
-        # The model calls of self.ask_model and self.decide (task-51.3).
+        # The model calls of the llm tools (task-51.3).
         self.models: ModelCaller | None = None
-        # The sub-agents of the invocation agent (task-51.5).
-        self.sub_agents: SubAgentAccess | None = None
         # The messages to peer agents (task-55).
         self.peers: PeerAccess | None = None
         # The pins of chat messages (TASK-158).
         self.pins: PinAccess | None = None
-        # The forks of ``self.fork`` (task-58): the pipeline harness.
-        self.forks: ForkAccess | None = None
-        # The tools of the harnesses and the rule checks of the self state
-        # tools (TASK-208.5): ``app.py`` gives those of the pipeline harness.
+        # The tools of the harnesses (TASK-208.5). No built-in harness has
+        # tools of its own since TASK-255.3.
         self.harness_tools: tuple[Tool, ...] = ()
-        self.rule_checks: RuleChecks | None = None
         # The managed outputs of ``output.set`` (task-64).
         self.outputs: OutputAccess | None = None
         # The reads of the radio store (TASK-254.3).
@@ -124,31 +89,15 @@ class ToolsComponent:
             known_entities=_StateIds(ctx),
         )
         self.registry.add_reload_listener(self.monitor.on_reload)
-        shadow_log = ShadowLog(ctx.db)
         env = ToolEnv(
             ha=ctx.ha,
             states=ctx.states,
             registry=self.registry,
-            knowledge=self.knowledge,
-            history=self.history,
-            agent_state=self.agent_state,
-            pipeline=self.pipeline,
-            entities=self.entities,
             calls=self.calls,
-            manage=self.manage,
-            manage_writer=self.manage_writer,
-            workspaces=self.workspaces,
-            sandbox=self.sandbox,
-            skills=self.skills,
             models=self.models,
-            sub_agents=self.sub_agents,
             peers=self.peers,
             pins=self.pins,
-            forks=self.forks,
-            rule_checks=self.rule_checks,
             outputs=self.outputs,
-            shadow=shadow_log,
-            shadow_overlay=shadow_log,
             radio=self.radio,
         )
         self._executor = ToolExecutor(

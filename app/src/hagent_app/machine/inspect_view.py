@@ -2,7 +2,7 @@
 
 The trace of an invocation of a machine agent shows the inbox item of the
 invocation (``machine/inbox.py``). The app binds the view to the inspect
-component and to the manage component (``harness/views.py``).
+component (``harness/views.py``).
 """
 
 from __future__ import annotations

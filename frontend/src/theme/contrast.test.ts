@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { luminance, parseColor } from "./haTheme";
+import { luminance, parseColor } from "../test/color";
 
 /**
  * WCAG 2.2 AA contrast of the token pairs that the components use, in the

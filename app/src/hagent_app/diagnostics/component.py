@@ -14,12 +14,11 @@ below it, it calls ``on_database_change``: the link then sends the
 Plug it in first in ``default_components()``, so that the stall watch also
 sees the start of the other components::
 
-    diagnostics = DiagnosticsComponent(code=code)
+    diagnostics = DiagnosticsComponent()
     http.add_routes(diagnostics.routes())
 
-The routes are for the operator only. No agent tool and no call of a code
-worker reaches them: the component gives no handle to the tools, and the
-sandbox has no network.
+The routes are for the operator only. No agent tool reaches them:
+the component gives no handle to the tools.
 """
 
 from __future__ import annotations
@@ -51,14 +50,12 @@ from hagent_app.diagnostics.loop_watch import (
 from hagent_app.diagnostics.memory import (
     CGROUP_ROOT,
     PROC_ROOT,
-    Owners,
     memory_report,
 )
 from hagent_app.http.errors import ApiError, json_response, read_json
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
-    from hagent_app.code.runtime import CodeRuntime
 
 _LOG = logging.getLogger(__name__)
 _BASE = "/api/diagnostics"
@@ -80,7 +77,6 @@ class DiagnosticsComponent:
     def __init__(  # noqa: PLR0913 - keyword options, most for the tests
         self,
         *,
-        runtime: Callable[[], CodeRuntime | None] | None = None,
         watch: LoopWatch | None = None,
         proc_root: Path = PROC_ROOT,
         cgroup_root: Path = CGROUP_ROOT,
@@ -88,11 +84,8 @@ class DiagnosticsComponent:
         database_check_seconds: float = DATABASE_CHECK_SECONDS,
         database_first_seconds: float = DATABASE_FIRST_SECONDS,
         stall_threshold_ms: Callable[[], int] | None = None,
-        save_stall_threshold_ms: (
-            Callable[[int, web.Request], Awaitable[None]] | None
-        ) = None,
+        save_stall_threshold_ms: (Callable[[int], Awaitable[None]] | None) = None,
     ) -> None:
-        self._runtime = runtime
         # TASK-231.1: the setting ``stall_threshold_ms``, and the call that
         # stores a new value (``PATCH api/settings``).
         self._stall_ms = stall_threshold_ms
@@ -233,29 +226,10 @@ class DiagnosticsComponent:
                 _LOG.exception("cannot read the database size")
             await asyncio.sleep(self._check_seconds)
 
-    async def _owners(self) -> Owners:
-        chains: dict[int, str] = {}
-        runtime = self._runtime() if self._runtime is not None else None
-        if runtime is not None:
-            for agent_id, worker in runtime.live_workers().items():
-                pid = worker.chain_pid
-                if pid is not None:
-                    chains[pid] = agent_id
-        uids: dict[int, str] = {}
-        if self._ctx is not None:
-            rows = await self._ctx.db.run(
-                lambda conn: conn.execute(
-                    "SELECT uid, agent_id FROM sandbox_uids"
-                ).fetchall()
-            )
-            uids = {int(uid): str(agent_id) for uid, agent_id in rows}
-        return Owners(app_pid=os.getpid(), worker_chains=chains, sandbox_uids=uids)
-
     async def memory(self, top: int) -> dict[str, Any]:
         """The memory report, with the allocation sites when tracing."""
-        owners = await self._owners()
         report = await asyncio.to_thread(
-            memory_report, owners, self._proc, self._cgroup
+            memory_report, os.getpid(), self._proc, self._cgroup
         )
         allocations = (
             await asyncio.to_thread(self.trace.report, top)
@@ -298,7 +272,7 @@ class DiagnosticsComponent:
         if stall is not None:
             ms = round(float(stall) * 1000)
             if self._save_stall_ms is not None:
-                await self._save_stall_ms(ms, request)
+                await self._save_stall_ms(ms)
                 self.apply_stall_threshold()
             else:
                 self.watch.stall_seconds = ms / 1000

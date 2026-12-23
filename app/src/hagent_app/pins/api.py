@@ -1,11 +1,9 @@
 """The pin routes of the management API (``docs/api.md``, "Pins").
 
 The ``IngressGuard`` middleware checks every request first, as for every
-other management route. Each HA user who can open the management UI can
-reply to a pin and unpin it. The routes take the HA user only from the
-``X-Remote-User-Id`` header of a Supervisor (Ingress) request
-(``http/users.py``). A request with no trusted user still works; the app
-then records no user.
+other management route. Each person who can open the management UI can
+reply to a pin and unpin it. The UI has no login, so the app records no
+user: ``unpinned_by`` is ``operator``.
 """
 
 from __future__ import annotations
@@ -17,10 +15,9 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app import json_text
-from hagent_app.chat import model_choice
 from hagent_app.chat.api import MAX_TEXT, REDACTED
+from hagent_app.chat.model_choice import refuse_model_choice
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
 
 if TYPE_CHECKING:
     from hagent_app.pins.component import PinsComponent
@@ -55,16 +52,6 @@ class PinsApi:
             text = text.replace(json.dumps(secret)[1:-1], REDACTED)
         return json_response(text=text, status=status)
 
-    def _user(self, request: web.Request) -> str | None:
-        """The HA user of the request, or ``None`` if the app cannot trust it."""
-        if (
-            request.remote != SUPERVISOR_ADDRESS
-            and not self._component.trust_any_peer()
-        ):
-            return None
-        value = request.headers.get(USER_HEADER, "").strip()
-        return value or None
-
     async def open_pins(self, _request: web.Request) -> web.Response:
         """GET: the open pins of all agents, newest first."""
         return self._json({"pins": await self._component.open_pins()})
@@ -88,6 +75,7 @@ class PinsApi:
         body = await read_json(request)
         if not isinstance(body, dict):
             raise ApiError(400, "invalid_body", "the body must be an object")
+        refuse_model_choice(body)
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             raise ApiError(400, "invalid_body", "text must be non-empty text")
@@ -103,8 +91,6 @@ class PinsApi:
             request.match_info["pin_id"],
             text,
             unpin=unpin,
-            user=self._user(request),
-            choice=model_choice.parse(body),
         )
         return self._json(sent, status=202)
 
@@ -113,6 +99,5 @@ class PinsApi:
         pin = await self._component.unpin_by_operator(
             request.match_info["agent_id"],
             request.match_info["pin_id"],
-            self._user(request),
         )
         return self._json(pin)

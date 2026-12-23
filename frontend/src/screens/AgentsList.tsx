@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-table";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
-import { ApiError, api } from "../api/client";
+import { api } from "../api/client";
 import { agentsQuery, costQuery, keys } from "../api/queries";
 import { openPinsQuery, pinCounts } from "../api/pins";
 import { budgetsTodayQuery, type BudgetUse } from "../api/usage";
@@ -18,7 +18,7 @@ import { BudgetBar } from "../components/BudgetBar";
 import { usd, used } from "../components/budget";
 import { PinnedList } from "./PinnedList";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
-import type { AgentSummary, DeleteChoice } from "../api/types";
+import type { AgentSummary } from "../api/types";
 import { NewAgentButton } from "../harnesses/NewAgentButton";
 import {
   newAgentHarness,
@@ -34,7 +34,7 @@ import {
   StatusChip,
   TableWrap,
 } from "../components/ui";
-import { AGENTS_TEXT, BUDGET_TEXT, NOTES, PIN_TEXT, SUB_AGENTS } from "../help";
+import { AGENTS_TEXT, BUDGET_TEXT, PIN_TEXT, SUB_AGENTS } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -106,10 +106,7 @@ function SubAgentTree({
   );
 }
 
-/**
- * The kind, mode and state of an agent as chips below its name (TASK-73).
- * An older app sends no kind or mode: then the list shows only the state.
- */
+/** The kind and the state of an agent as chips below its name (TASK-73). */
 function AgentChips({ agent }: { agent: AgentSummary }) {
   // The title of the harness of the agent (TASK-208.3).
   const harness = useHarness(agent.kind);
@@ -121,13 +118,7 @@ function AgentChips({ agent }: { agent: AgentSummary }) {
           Unavailable
         </StatusChip>
       ) : null}
-      {agent.mode === "shadow" ? (
-        <StatusChip tone="warning" title={NOTES.shadowMode}>
-          Shadow
-        </StatusChip>
-      ) : agent.mode === "live" && agent.enabled ? (
-        <StatusChip tone="success">Live</StatusChip>
-      ) : null}
+      {agent.enabled ? <StatusChip tone="success">Live</StatusChip> : null}
       {agent.enabled ? null : <StatusChip>Disabled</StatusChip>}
     </span>
   );
@@ -245,13 +236,7 @@ export function AgentsList() {
     onError,
   });
   const remove = useMutation({
-    mutationFn: ({
-      agent,
-      choice,
-    }: {
-      agent: AgentSummary;
-      choice: DeleteChoice;
-    }) => api.deleteAgent(agent.id, choice),
+    mutationFn: (agent: AgentSummary) => api.deleteAgent(agent.id),
     onSuccess: async () => {
       setDeleting(null);
       await refresh();
@@ -368,8 +353,8 @@ export function AgentsList() {
           ),
         }),
         column.accessor("version", { header: "Version", sortFn: "basic" }),
-        column.accessor((row) => row.changed_at ?? row.updated_at, {
-          id: "changed_at",
+        column.accessor((row) => row.updated_at, {
+          id: "updated_at",
           header: "Changed",
           sortFn: "alphanumeric",
           cell: (info) => (
@@ -457,35 +442,20 @@ export function AgentsList() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  remove.mutate({ agent: deleting, choice: "keep" });
-                }}
-              >
-                Delete agent, keep store
-              </button>
-              <button
-                type="button"
                 className="danger"
                 onClick={() => {
-                  remove.mutate({ agent: deleting, choice: "delete" });
+                  remove.mutate(deleting);
                 }}
               >
-                Delete agent and store
+                Delete agent
               </button>
             </>
           }
         >
           <p>
             Delete <strong>{deleting.name}</strong>? Its versions stay in the
-            history. What happens to its private store
-            {deleting.private_store ? ` (${deleting.private_store.name})` : ""}?
+            history.
           </p>
-          {actionError instanceof ApiError &&
-          actionError.code === "private_store_in_use" ? (
-            <p className="muted">
-              Other agents attach the private store. Keep it instead.
-            </p>
-          ) : null}
         </Dialog>
       ) : null}
       {agents.isPending ? (

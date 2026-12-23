@@ -1,13 +1,12 @@
 """File modes of the app data folder (review-36 M2).
 
-The sandbox runs as other users in the same container. bwrap reaches the
-workspace folders by path, so the data folder must let other users pass
-through it (the search bit). It must not let them list it or read the
-files in it. So:
+The data folder holds secrets, so no other user may list it or read its
+files:
 
 - the app process uses the file mode creation mask 077: each new file is
   for the app user only;
-- at start, the data folder gets mode 0711 (search only for others);
+- at start, the data folder gets mode 0711 (search only for others: a
+  program of another user can open a folder below it by its path);
 - at start, each existing file at the top of the data folder loses its
   group and other bits (the database, the scheduler store, the link
   secret).

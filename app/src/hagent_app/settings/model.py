@@ -16,12 +16,11 @@ the API never returns their value (see ``keys.py``).
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import (
-    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -30,14 +29,7 @@ from pydantic import (
     model_validator,
 )
 
-from hagent_app.agents.definition import (
-    MAX_LIBRARY_SKILLS,
-    REMOVED_JOB,
-    DefaultJob,
-    SandboxLimits,
-    SkillName,
-)
-from hagent_app.agents.prompts import MAX_PROMPT_CHARS
+from hagent_app.agents.definition import SkillName
 from hagent_app.common.egress_hosts import HostError, parse_networks
 from hagent_app.harness.descriptor import DESCRIPTORS, UnknownKindError
 from hagent_app.providers.allowed_models import (
@@ -46,83 +38,26 @@ from hagent_app.providers.allowed_models import (
     AllowedModelEntry,
 )
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
-from hagent_app.providers.reasoning import ReasoningEffort
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
 # A notify service of HA, without the ``notify.`` domain (TASK-158).
 NOTIFY_SERVICE = re.compile(r"[a-z0-9_]{1,128}")
 PRICE_KEY = re.compile(r"[a-z0-9_-]+:\S+")
-# The default quota of an agent workspace in MiB (design section 13.5).
-DEFAULT_WORKSPACE_QUOTA_MB = 100
-# The default size in characters above which the runtime summarises a tool
-# result and keeps the full result in a workspace file (design section 13.6).
-DEFAULT_TOOL_RESULT_THRESHOLD_CHARS = 4_000
-# The default age in days after which the runtime deletes those files.
-DEFAULT_TOOL_RESULT_RETENTION_DAYS = 7
-# The default limit of entries (files and folders) in one agent workspace.
-DEFAULT_WORKSPACE_MAX_ENTRIES = 10_000
-# The built-in limits of the code sandbox (design section 19.1). The
-# ``sandbox_limits`` setting and the agent definition replace each one.
-DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
-    "cpu_seconds": 30,
-    "wall_seconds": 60,
-    "memory_mb": 1024,
-    # Runaway guards only (TASK-187): RLIMIT_NPROC counts threads, and a
-    # test runner or rg on 6 CPUs starts dozens of them. The kernel bound of
-    # a run is processes x memory_mb of address space (48 GiB), so this
-    # value stays low: the memory sampler of the launcher is the real bound.
-    "processes": 48,
-    # The private memory (RAM and swap) of all processes of one run (the
-    # launcher samples it), and the address space of a worker. 2048 MiB is
-    # about a third of a host with 6 GB of RAM.
-    "run_memory_mb": 2048,
-    "output_kb": 32,
-    "runs_per_turn": 1000,
-}
-# The host memory guard of the sandbox (TASK-189, ``sandbox/host_guard.py``).
-# The guard stops the largest one-off sandbox run when the available memory
-# of the host falls below ``min_available_mb``, or when the memory pressure
-# (PSI ``full avg10``, percent) passes ``pressure_percent``. 0 turns a check
-# off. At 20 % pressure, all tasks of the host wait for memory for 2 s of
-# each 10 s: the host swaps hard.
-DEFAULT_SANDBOX_MEMORY_GUARD: dict[str, int] = {
-    "min_available_mb": 256,
-    "pressure_percent": 20,
-}
-# The least free space of the data folder (MiB) that a sandbox run leaves.
-# A run does not start, and a running one stops, below it.
-DEFAULT_SANDBOX_MIN_FREE_DISK_MB = 1024
-# The retention of the audit and trace rows of code agents (TASK-66.16,
-# ``code/retention.py``). Each value is a default of a field of the
-# ``code_retention`` setting. The floors of ``CodeRetention`` keep the reads
-# of the app: the rate limits of turns and the shadow overlay look back one
-# day.
-DEFAULT_CODE_RETENTION: dict[str, int] = {
-    # Permitted reads from code in tool_audit.
+# The most skills of the default set of a new agent (TASK-210.30).
+MAX_DEFAULT_SKILLS = 50
+# The retention of the audit rows and of the chat rows (TASK-66.16,
+# ``agents/record_retention.py``). Each value is a default of a field of the
+# ``record_retention`` setting. The floors of ``RecordRetention`` keep the
+# reads of the app.
+DEFAULT_RECORD_RETENTION: dict[str, int] = {
+    # Permitted reads of agents in tool_audit.
     "audit_read_days": 14,
     "audit_reads_per_agent": 100_000,
-    # Conversation turns: code_turns, code_turn_chats, the turn rows of
-    # invocations and the goal outcomes of the turns. The cost report looks
-    # back at most 366 days: the age limit keeps that window, the cap does
-    # not (the cost of a pruned turn moves to the path 'none'). A cap below
-    # the turns of one day changes the pacing of wakes.py, which reads the
-    # turns of the last day.
-    "turn_days": 400,
-    "turns_per_agent": 20_000,
-    # The tool call index of a turn (code_turn_tool_calls).
-    "trace_days": 30,
-    # The would-be writes of shadow mode (code_shadow_writes).
-    "shadow_write_days": 30,
-}
-# The retention of the turns of live pipeline agents (TASK-219,
-# ``pipeline/retention.py``). Each value is a default of a field of the
-# ``pipeline_retention`` setting. One turn can hold about 1 MB (its model
-# messages and tool results). The age limit equals the default window of
-# the invocation records and the backtests (30 days). The cap bounds the
-# turns of an agent that runs often.
-DEFAULT_PIPELINE_RETENTION: dict[str, int] = {
-    "turn_days": 30,
-    "turns_per_agent": 500,
+    # The chat messages and the chat invocations. The cost report looks back
+    # at most 366 days: the age limit keeps that window, the cap does not
+    # (the cost of a pruned invocation moves to the path 'none').
+    "chat_days": 400,
+    "chats_per_agent": 20_000,
 }
 # The limits of the stored spans of machine agents (TASK-210.18,
 # ``machine/traces.py``, design-machine 5.11.3). Each value is a default of
@@ -149,43 +84,6 @@ DEFAULT_DATABASE_WARNING_MB = 4096
 DEFAULT_STALL_THRESHOLD_MS = 500
 MIN_STALL_THRESHOLD_MS = 500
 MAX_STALL_THRESHOLD_MS = 60_000
-# The default limits of a backtest of a python rule (design section 10.8):
-# the most matched cases, and the most clock time of the whole backtest.
-DEFAULT_RULE_BACKTEST_CASES = 50
-DEFAULT_RULE_BACKTEST_SECONDS = 120
-# The default refusal fallback model of code agents (TASK-90): the model
-# that gets a turn request that the chat model refuses. "off" turns it off.
-DEFAULT_REFUSAL_FALLBACK_MODEL: dict[str, str] = {
-    "provider": "openrouter",
-    "model": "anthropic/claude-opus-5.5",
-}
-REFUSAL_FALLBACK_OFF = "off"
-# The default model of each job of a code agent that models.jobs leaves
-# unset, and of a sub-agent with no named model (TASK-168). "chat" uses
-# the chat model of the agent. The goal verifier judges correctness, so it
-# keeps the chat model. The advisor is the stronger model that the agent
-# asks before a risky change, so it defaults to a model above the chat
-# model.
-JOB_CHAT = "chat"
-_LIGHT_JOB_MODEL: dict[str, str] = {
-    "provider": "openai",
-    "model": "gpt-6-luna",
-    "reasoning_effort": "low",
-}
-_ADVISOR_MODEL: dict[str, str] = {
-    "provider": "openrouter",
-    "model": "anthropic/claude-opus-5.5",
-    "reasoning_effort": "high",
-}
-DEFAULT_JOB_MODELS: dict[str, dict[str, str] | str] = {
-    "chat_compaction": dict(_LIGHT_JOB_MODEL),
-    "advisor": dict(_ADVISOR_MODEL),
-    "trajectory_judge": dict(_LIGHT_JOB_MODEL),
-    "smart_search": dict(_LIGHT_JOB_MODEL),
-    "file_understanding": dict(_LIGHT_JOB_MODEL),
-    "goal_verify": JOB_CHAT,
-    "sub_agent": dict(_LIGHT_JOB_MODEL),
-}
 # TASK-223: the operator label of a model (setting ``model_labels``). The
 # key is ``<provider>:<model>``; a twin (the same model through another
 # provider) does not share the label. The **tier** is the weight class of
@@ -194,25 +92,18 @@ MODEL_LABEL_KEY = re.compile(r"(openai|openrouter|anthropic):\S{1,200}")
 MODEL_TIERS = ("light", "standard", "heavy")
 MAX_MODEL_LABELS = 500
 MAX_MODEL_NOTE_CHARS = 200
-# The suggested labels of the settings UI: the job model defaults of
-# TASK-168 state the same judgement (a light model for the light jobs, a
-# heavy model for the advisor). They are suggestions, never stored values:
-# the operator adds them.
+# The suggested labels of the settings UI. They are suggestions, never
+# stored values: the operator adds them.
 MODEL_LABEL_SUGGESTIONS: dict[str, dict[str, str]] = {
-    f"{_LIGHT_JOB_MODEL['provider']}:{_LIGHT_JOB_MODEL['model']}": {
+    "openai:gpt-6-luna": {
         "tier": "light",
-        "note": "the default model of the light jobs and of a sub-agent",
+        "note": "a model for light work",
     },
-    f"{_ADVISOR_MODEL['provider']}:{_ADVISOR_MODEL['model']}": {
+    "openrouter:anthropic/claude-opus-5.5": {
         "tier": "heavy",
-        "note": "the default advisor model",
+        "note": "a model for heavy work",
     },
 }
-# TASK-82.1: the default git size warning is far above normal use.
-DEFAULT_REPO_GIT_WARNING_MB = 8192
-# The default time (hours) of a dirty working tree of a code agent before
-# the waker adds a commit reminder (TASK-82.1).
-DEFAULT_COMMIT_REMINDER_HOURS = 6
 
 # Setting scopes (TASK-208.4). A **general setting** applies to the whole
 # installation: the provider settings and the UX settings. A **harness
@@ -220,7 +111,7 @@ DEFAULT_COMMIT_REMINDER_HOURS = 6
 # harness names its harness settings (``HarnessDescriptor.settings``), and
 # each harness has the budget settings. The store keeps a harness setting
 # under its **scoped name** ``<kind>.<name>``, for example
-# ``code.job_models``. A harness reads only its own scoped names.
+# ``machine.allowed_models``. A harness reads only its own scoped names.
 #
 # The general settings, in display order.
 GENERAL_SETTINGS = (
@@ -233,8 +124,6 @@ GENERAL_SETTINGS = (
     "cache_lifetime_overrides",
     "pin_notify",
     "database_warning_mb",
-    # TASK-189: the memory of the host is one for all harnesses.
-    "sandbox_memory_guard",
     # TASK-231.1: the stall threshold of the stall watch.
     "stall_threshold_ms",
     # TASK-223: the operator tier and note of each model.
@@ -246,7 +135,6 @@ GENERAL_SETTINGS = (
 OPERATOR_ONLY_SETTINGS = frozenset(
     {
         "daily_budget_usd",
-        "sandbox_limits",
         "allowed_models",
         "library_skills_default",
         # TASK-158: the targets of the pin notices.
@@ -254,17 +142,13 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         # TASK-186: an agent must not turn off the low credit warning.
         "low_credit_threshold_usd",
         # TASK-66.16: an agent must not shorten its own audit trail.
-        "code_retention",
-        # TASK-219: an agent must not shorten its own turns, nor turn off
-        # the database size warning.
-        "pipeline_retention",
+        "record_retention",
+        # TASK-219: an agent must not turn off the database size warning.
         "database_warning_mb",
         # TASK-210.18: an agent must not change what the operator sees of it.
         "trace_limits",
         # TASK-210.40: an agent must not open a network of the home.
         "egress_refused_networks",
-        # TASK-189: an agent must not turn off the host memory guard.
-        "sandbox_memory_guard",
         # TASK-231.1: an agent must not hide the stalls that it causes.
         "stall_threshold_ms",
         # TASK-223: the tier is the judgement of the operator. An agent
@@ -272,54 +156,6 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "model_labels",
     }
 )
-# The settings before TASK-208.4, and the scoped names that took their
-# values. The migration ``20261209032602_harness_settings`` copies each
-# stored value into each of these names, and an old history entry reads
-# the same way. An empty tuple: the setting is gone (TASK-82.1, TASK-231.6).
-LEGACY_SETTINGS: dict[str, tuple[str, ...]] = {
-    "installation_daily_budget_usd": (
-        "pipeline.daily_budget_usd",
-        "code.daily_budget_usd",
-    ),
-    # TASK-231.6: each call of no agent pays from the budget of an agent type.
-    "no_agent_daily_budget_usd": (),
-    "agent_daily_budget_usd": (
-        "pipeline.agent_daily_budget_usd",
-        "code.agent_daily_budget_usd",
-    ),
-    "decision_models": ("pipeline.decision_models", "code.decision_models"),
-    "default_cache_lifetime": (
-        "pipeline.default_cache_lifetime",
-        "code.default_cache_lifetime",
-    ),
-    "review_prompt": ("pipeline.review_prompt",),
-    "summary_instructions": (
-        "pipeline.summary_instructions",
-        "code.summary_instructions",
-    ),
-    "workspace_quota_mb": ("pipeline.workspace_quota_mb", "code.workspace_quota_mb"),
-    "workspace_max_entries": (
-        "pipeline.workspace_max_entries",
-        "code.workspace_max_entries",
-    ),
-    "tool_result_threshold_chars": ("pipeline.tool_result_threshold_chars",),
-    "tool_result_retention_days": ("pipeline.tool_result_retention_days",),
-    "sandbox_limits": ("pipeline.sandbox_limits", "code.sandbox_limits"),
-    "sandbox_min_free_disk_mb": (
-        "pipeline.sandbox_min_free_disk_mb",
-        "code.sandbox_min_free_disk_mb",
-    ),
-    "rule_backtest_cases": ("pipeline.rule_backtest_cases",),
-    "rule_backtest_seconds": ("pipeline.rule_backtest_seconds",),
-    "code_agents": (),
-    "max_workers": (),
-    "repo_git_warning_mb": ("code.repo_git_warning_mb",),
-    "refusal_fallback_model": ("code.refusal_fallback_model",),
-    "job_models": ("code.job_models",),
-    "allowed_models": ("pipeline.allowed_models", "code.allowed_models"),
-    "library_skills_default": ("code.library_skills_default",),
-    "code_retention": ("code.code_retention",),
-}
 
 
 def scoped(kind: str, name: str) -> str:
@@ -348,48 +184,12 @@ def operator_only(name: str) -> bool:
     return split_name(name)[1] in OPERATOR_ONLY_SETTINGS
 
 
-def legacy_values(values: Mapping[str, Any]) -> dict[str, Any]:
-    """``values`` with each setting name before TASK-208.4 replaced by its
-    scoped names. A scoped name in ``values`` wins over a copied value."""
-    out: dict[str, Any] = {}
-    for name, value in values.items():
-        for target in LEGACY_SETTINGS.get(name, ()):
-            out.setdefault(target, value)
-    out.update({n: v for n, v in values.items() if n not in LEGACY_SETTINGS})
-    return out
-
-
-def legacy_names(names: Iterable[str]) -> tuple[str, ...]:
-    """``names`` with each setting name before TASK-208.4 replaced by its
-    scoped names."""
-    out: list[str] = []
-    for name in names:
-        for target in LEGACY_SETTINGS.get(name, (name,)):
-            if target not in out:
-                out.append(target)
-    return tuple(out)
-
-
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
 # TASK-195: an output token limit (``max_tokens``) of a request. Claude
 # models give at most 128,000 output tokens.
 OutputTokens = Annotated[int, Field(ge=1024, le=128_000)]
 Rate = Annotated[float, Field(ge=0, le=100000, allow_inf_nan=False)]
 Multiplier = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
-
-
-def _not_blank(value: str) -> str:
-    if not value.strip():
-        msg = "the text is blank; use null to clear it"
-        raise ValueError(msg)
-    return value
-
-
-PromptText = Annotated[
-    str,
-    Field(min_length=1, max_length=MAX_PROMPT_CHARS),
-    AfterValidator(_not_blank),
-]
 
 
 class _Strict(BaseModel):
@@ -421,23 +221,8 @@ class CacheLifetimeEntry(_Strict):
     default_needs_markers: bool = False
 
 
-class DecisionModelEntry(_Strict):
-    """An extra decision model."""
-
-    provider: Literal["openai", "openrouter"]
-    model: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
-
-
-class JobModelEntry(_Strict):
-    """The default model of a job of a code agent (TASK-168)."""
-
-    provider: Literal["openai", "openrouter", "anthropic"]
-    model: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
-    reasoning_effort: ReasoningEffort | None = None
-
-
 class PinNotifySettings(_Strict):
-    """The targets of the notice of a new pin of a code agent (TASK-158).
+    """The targets of the notice of a new pin (TASK-158).
 
     - ``users``: HA user IDs (32 hexadecimal characters). The notice goes
       to their phones (the person chain of the phone notifier).
@@ -493,50 +278,20 @@ class ModelLabel(_Strict):
         return self
 
 
-class SandboxMemoryGuard(_Strict):
-    """The host memory guard of the sandbox (TASK-189,
-    ``sandbox/host_guard.py``). Each field can be null: the built-in
-    default (``DEFAULT_SANDBOX_MEMORY_GUARD``) applies. 0 turns a check off.
+class RecordRetention(_Strict):
+    """The retention of the audit rows and of the chat rows (TASK-66.16,
+    ``agents/record_retention.py``). Each field can be null: the built-in
+    default (``DEFAULT_RECORD_RETENTION``) applies. A row goes when it is
+    older than the days or past the count of its agent.
 
-    It is a general setting: the memory of the host is one for all
-    harnesses.
-    """
-
-    min_available_mb: Annotated[int, Field(ge=0, le=1_000_000)] | None = None
-    pressure_percent: Annotated[int, Field(ge=0, le=100)] | None = None
-
-
-class CodeRetention(_Strict):
-    """The retention of the audit and trace rows of code agents
-    (TASK-66.16, ``code/retention.py``). Each field can be null: the
-    built-in default (``DEFAULT_CODE_RETENTION``) applies. A row goes when
-    it is older than the days or past the count of its agent.
-
-    It is a setting of the code harness (TASK-208.4): its stored name is
-    ``code.code_retention``.
+    It is a setting of the machine harness: its stored name is
+    ``machine.record_retention``.
     """
 
     audit_read_days: Annotated[int, Field(ge=1, le=3660)] | None = None
     audit_reads_per_agent: Annotated[int, Field(ge=1000, le=100_000_000)] | None = None
-    turn_days: Annotated[int, Field(ge=2, le=3660)] | None = None
-    turns_per_agent: Annotated[int, Field(ge=100, le=10_000_000)] | None = None
-    trace_days: Annotated[int, Field(ge=1, le=3660)] | None = None
-    shadow_write_days: Annotated[int, Field(ge=2, le=3660)] | None = None
-
-
-class PipelineRetention(_Strict):
-    """The retention of the turns of live pipeline agents (TASK-219,
-    ``pipeline/retention.py``). Each field can be null: the built-in
-    default (``DEFAULT_PIPELINE_RETENTION``) applies. A turn goes when it is
-    older than ``turn_days``, or past the newest ``turns_per_agent`` turns
-    of its agent. The cap never deletes a turn of the last day.
-
-    It is a setting of the pipeline harness: its stored name is
-    ``pipeline.pipeline_retention``.
-    """
-
-    turn_days: Annotated[int, Field(ge=1, le=3660)] | None = None
-    turns_per_agent: Annotated[int, Field(ge=10, le=10_000_000)] | None = None
+    chat_days: Annotated[int, Field(ge=2, le=3660)] | None = None
+    chats_per_agent: Annotated[int, Field(ge=100, le=10_000_000)] | None = None
 
 
 class TraceLimits(_Strict):
@@ -577,8 +332,6 @@ class GeneralPatch(_Strict):
     # TASK-219: the used size of the database (MiB) above which HA shows a
     # repair issue. 0 turns the warning off.
     database_warning_mb: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
-    # TASK-189: the host memory guard of the sandbox.
-    sandbox_memory_guard: SandboxMemoryGuard | None = None
     # TASK-231.1: the stall threshold of the stall watch, in ms.
     stall_threshold_ms: (
         Annotated[int, Field(ge=MIN_STALL_THRESHOLD_MS, le=MAX_STALL_THRESHOLD_MS)]
@@ -631,45 +384,13 @@ class HarnessPatch(_Strict):
     allowed_models: (
         Annotated[list[AllowedModelEntry], Field(max_length=MAX_ENTRIES)] | None
     ) = None
-    # TASK-168: the default model of each job that ``models.jobs`` leaves
-    # unset, and of a sub-agent (``sub_agent``): a model, or "chat". A job
-    # that the map does not name keeps its built-in default
-    # (``DEFAULT_JOB_MODELS``).
-    job_models: dict[DefaultJob, JobModelEntry | Literal["chat"]] | None = None
-    decision_models: list[DecisionModelEntry] | None = Field(
-        default=None, max_length=100
-    )
-    # The refusal fallback model (TASK-90): a model, or "off".
-    refusal_fallback_model: DecisionModelEntry | Literal["off"] | None = None
-    default_cache_lifetime: CacheLifetime | None = None
-    review_prompt: PromptText | None = None
-    summary_instructions: PromptText | None = None
-    workspace_quota_mb: Annotated[int, Field(ge=1, le=100_000)] | None = None
-    workspace_max_entries: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
-    tool_result_threshold_chars: Annotated[int, Field(ge=500, le=1_000_000)] | None = (
-        None
-    )
-    tool_result_retention_days: Annotated[int, Field(ge=1, le=365)] | None = None
-    # The default limits of the code sandbox (design section 19.1). Each
-    # field of the object can be null: the built-in default applies.
-    sandbox_limits: SandboxLimits | None = None
-    sandbox_min_free_disk_mb: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
-    # The limits of a backtest of a python rule (design section 10.8).
-    rule_backtest_cases: Annotated[int, Field(ge=1, le=1000)] | None = None
-    rule_backtest_seconds: Annotated[int, Field(ge=10, le=3600)] | None = None
-    # The git size warning of an agent repository (design-code-first 5.3).
-    repo_git_warning_mb: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
-    # TASK-82.1: the dirty time of a working tree before a commit reminder.
-    commit_reminder_hours: Annotated[int, Field(ge=1, le=168)] | None = None
-    # TASK-115: the library skills of a new agent. ``None``: the built-in
-    # default set (``skills_library.DEFAULT_LIBRARY_SKILLS``).
+    # TASK-210.30: the skills of a new agent. ``None``: the default of the
+    # harness (``HarnessDescriptor.setting_defaults``).
     library_skills_default: (
-        Annotated[list[SkillName], Field(max_length=MAX_LIBRARY_SKILLS)] | None
+        Annotated[list[SkillName], Field(max_length=MAX_DEFAULT_SKILLS)] | None
     ) = None
-    # TASK-66.16: the retention of the audit and trace rows of code agents.
-    code_retention: CodeRetention | None = None
-    # TASK-219: the retention of the turns of live pipeline agents.
-    pipeline_retention: PipelineRetention | None = None
+    # TASK-66.16: the retention of the audit rows and of the chat rows.
+    record_retention: RecordRetention | None = None
     # TASK-210.18: the limits of the stored spans of machine agents.
     trace_limits: TraceLimits | None = None
     # TASK-210.40: more networks that the egress proxy refuses for each machine
@@ -692,15 +413,6 @@ class HarnessPatch(_Strict):
     def _empty_allows_each(cls, value: list[str] | None) -> list[str] | None:
         """Change an empty list to ``["*"]``: each model."""
         return list(DEFAULT_ALLOWED_MODELS) if value == [] else value
-
-    @field_validator("job_models", mode="before")
-    @classmethod
-    def _drop_removed_job(cls, value: Any) -> Any:
-        """Drop the removed job ``compaction`` (TASK-174): an old client or
-        an old stored row can still name it."""
-        if isinstance(value, dict) and REMOVED_JOB in value:
-            return {k: v for k, v in value.items() if k != REMOVED_JOB}
-        return value
 
     @model_validator(mode="after")
     def _check(self) -> HarnessPatch:
@@ -817,8 +529,8 @@ class Actor:
     """Who made a settings change.
 
     ``kind`` is ``person`` (the management UI), ``agent`` or ``app``.
-    ``id`` is the HA user ID or the agent ID, or ``None`` when the app does
-    not know it.
+    ``id`` is the agent ID. A person has ``None``: the management UI has no
+    login. An older entry can hold an HA user ID.
     """
 
     kind: ActorKind
@@ -826,6 +538,8 @@ class Actor:
 
 
 APP_ACTOR = Actor("app")
+# A change through the management UI.
+OPERATOR = Actor("person")
 
 
 @dataclass(frozen=True, slots=True)

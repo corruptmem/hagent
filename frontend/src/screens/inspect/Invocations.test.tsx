@@ -93,14 +93,15 @@ afterEach(() => {
 });
 
 describe("invocation activity log", () => {
-  it("shows dense rows with the key facts and a link to the trace panel", async () => {
+  it("shows dense rows with the key facts and a link to the trace page", async () => {
     window.localStorage.clear();
-    renderWith({ rows: makeLog(4) }, `/agents/${AGENT_ID}/report`);
+    renderWith({ rows: makeLog(4) }, `/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const first = rows(list)[0];
     if (!first) throw new Error("no row");
-    // Row 1 is a rule answer: the rule name comes from the rule routes.
-    expect(await within(first).findByText("Rule: warm room")).toBeVisible();
+    // Row 1 is a rule answer. The rule routes went with the pipeline
+    // harness (TASK-255.3), so the row names no rule.
+    expect(await within(first).findByText("Rule")).toBeVisible();
     expect(within(first).getByText("schedule")).toBeInTheDocument();
     expect(within(first).getByText("ok")).toBeInTheDocument();
     expect(within(first).getByText("1.5 s")).toBeInTheDocument();
@@ -120,7 +121,7 @@ describe("invocation activity log", () => {
     const link = within(first).getAllByRole("link")[0];
     expect(link).toHaveAttribute(
       "href",
-      `/agents/${AGENT_ID}/report?trace=${logId(1)}`,
+      `/agents/${AGENT_ID}/invocations/${logId(1)}`,
     );
 
     // The token counts can be hidden; the browser keeps the choice.
@@ -136,7 +137,7 @@ describe("invocation activity log", () => {
     const machine = log[1];
     if (!machine) throw new Error("no row");
     machine.path = "machine";
-    renderWith({ rows: log }, `/agents/${AGENT_ID}/report`);
+    renderWith({ rows: log }, `/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const second = rows(list)[1];
     if (!second) throw new Error("no row");
@@ -165,78 +166,19 @@ describe("invocation activity log", () => {
       result_preview: null,
       coalesced_into: head.id,
     };
-    renderWith({ rows: log }, `/agents/${AGENT_ID}/report`);
+    renderWith({ rows: log }, `/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const row = rows(list)[1];
     if (!row) throw new Error("no row");
     expect(within(row).getByText("coalesced")).toBeInTheDocument();
     expect(
       within(row).getByRole("link", { name: `into ${head.id.slice(0, 8)}` }),
-    ).toHaveAttribute("href", `/agents/${AGENT_ID}/report?trace=${head.id}`);
-  });
-
-  it("shows the cost of the turns that answered a chat message, and the reasons of a turn (TASK-71)", async () => {
-    window.localStorage.clear();
-    const log = makeLog(2);
-    const chat = log[0];
-    const turn = log[1];
-    if (!chat || !turn) throw new Error("no rows");
-    const tokens = {
-      input_tokens: 900,
-      cache_read_tokens: 300,
-      cache_write_tokens: 0,
-      output_tokens: 80,
-      uncached_input_tokens: 600,
-      reasoning_tokens: 0,
-    };
-    log[0] = {
-      ...chat,
-      source: "chat",
-      path: "conversation",
-      cost_usd: 0,
-      answered_by: {
-        turns: [{ invocation_id: "code-a-7", turn_id: 7, status: "ok" }],
-        cost_usd: 0.0042,
-        model_calls: 3,
-        ...tokens,
-      },
-    };
-    log[1] = {
-      ...turn,
-      id: "code-a-7",
-      source: "wake:chat+schedule",
-      path: "conversation",
-      cost_usd: 0.0042,
-      ...tokens,
-      turn: {
-        turn_id: 7,
-        reasons: ["schedule", "chat"],
-        status: "ok",
-        reloaded: false,
-        chat_invocation_ids: [chat.id],
-      },
-    };
-    renderWith({ rows: log }, `/agents/${AGENT_ID}/report`);
-    const list = await screen.findByRole("list", { name: "Invocations" });
-    const [first, second] = rows(list);
-    if (!first || !second) throw new Error("no row");
-    expect(within(first).getAllByText("Conversation")[0]).toBeInTheDocument();
-    expect(within(first).getByText("$0.0042")).toHaveAttribute(
-      "title",
-      "Cost of the 1 conversation turn that answered it",
-    );
-    expect(
-      within(first).getByText(/600 in · 300 cached · 80 out/),
-    ).toBeInTheDocument();
-    expect(
-      within(second).getByText("turn: schedule, chat"),
-    ).toBeInTheDocument();
-    expect(within(second).getByText("$0.0042")).toBeInTheDocument();
+    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations/${head.id}`);
   });
 
   it("shows the summary of the range and filters the list to a bucket", async () => {
     const api = fakeApi(logApi({ rows: makeLog(400, Date.now(), 120_000) }));
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     const summary = await screen.findByRole("region", {
       name: "Activity summary",
     });
@@ -283,7 +225,7 @@ describe("invocation activity log", () => {
 
   it("sends the filter chips, the date range and the history search", async () => {
     const api = fakeApi(logApi({ rows: makeLog(30) }));
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     await screen.findByRole("list", { name: "Invocations" });
     const source = screen.getByRole("group", { name: "Source" });
     await userEvent.click(
@@ -343,7 +285,7 @@ describe("invocation activity log", () => {
   it("stays small with 5000 invocations: virtual rows and pages on scroll", async () => {
     const state = { rows: makeLog(5000, Date.now(), 15_000) };
     const api = fakeApi(logApi(state));
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     expect(screen.getByText(/^100 invocations loaded/)).toBeInTheDocument();
     // Only the rows in view (600 px fallback height) and a margin render.
@@ -385,7 +327,7 @@ describe("invocation activity log", () => {
 
   it("loads the next page with the Load more button", async () => {
     const api = fakeApi(logApi({ rows: makeLog(150) }));
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     await screen.findByText(/^100 invocations loaded/);
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
     await screen.findByText(/^150 invocations loaded, the end of the list/);
@@ -395,7 +337,7 @@ describe("invocation activity log", () => {
   it("offers a button for new invocations when the list is scrolled", async () => {
     const state = { rows: makeLog(250) };
     const api = fakeApi(logApi(state));
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     scrollTo(list, 100 * ROW - 600);
     await screen.findByText(/^200 invocations loaded/);
@@ -424,7 +366,7 @@ describe("invocation activity log", () => {
   it("updates the list live while it shows the newest page", async () => {
     const state = { rows: makeLog(3) };
     fakeApi(logApi(state));
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     expect(rows(list)).toHaveLength(3);
     const newer = makeInvocation({
@@ -442,36 +384,6 @@ describe("invocation activity log", () => {
       ).toHaveLength(4);
     });
   });
-  it("shows a new conversation turn of a code agent live (TASK-71)", async () => {
-    const state = { rows: makeLog(3) };
-    fakeApi(logApi(state));
-    renderApp(`/agents/${AGENT_ID}/report`);
-    const list = await screen.findByRole("list", { name: "Invocations" });
-    expect(rows(list)).toHaveLength(3);
-    const turn = makeInvocation({
-      id: "code-a-1",
-      created_at: await justNow(),
-      source: "wake:schedule",
-      path: "conversation",
-      status: "running",
-      result_preview: "turn running",
-    });
-    state.rows = [turn, ...state.rows];
-    const socket = FakeWebSocket.instances[0];
-    if (!socket) throw new Error("no socket");
-    act(() => {
-      if (!ready.has(socket)) {
-        ready.add(socket);
-        socket.emit({ topic: "events", action: "ready", id: "" });
-      }
-      socket.emit({
-        topic: "code_wakes",
-        action: "turn_started",
-        id: AGENT_ID,
-      });
-    });
-    expect(await screen.findByText("turn running")).toBeInTheDocument();
-  });
 
   it("shows the end of a running invocation without a person's action", async () => {
     const state = { rows: makeLog(3) };
@@ -487,11 +399,16 @@ describe("invocation activity log", () => {
       }),
     };
     const api = fakeApi(logApi(state));
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const first = rows(list)[0];
     if (!first) throw new Error("no row");
     expect(within(first).getByText("running")).toBeInTheDocument();
+    // The first load of the new rows is no event: wait for it to end.
+    await waitFor(() => {
+      expect(freshCalls(api.calls)).toHaveLength(1);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
     const pages = pageCalls(api.calls).length;
     state.rows[0] = {
       ...state.rows[0],
@@ -525,7 +442,7 @@ describe("review fixes of the activity log", () => {
     const api = fakeApi(
       logApi({ rows: rows3, now: () => appTime(Date.now() + ahead) }),
     );
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     // The rows "in the future" of the browser show.
     expect(rows(list)).toHaveLength(3);
@@ -545,7 +462,7 @@ describe("review fixes of the activity log", () => {
     // cannot end the wait early.
     timing.summaryMs = 60_000;
     const api = fakeApi(logApi({ rows: makeLog(3) }));
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     await screen.findByRole("region", { name: "Activity summary" });
     await waitFor(() => {
       expect(freshCalls(api.calls)).toHaveLength(1);
@@ -581,10 +498,10 @@ describe("review fixes of the activity log", () => {
   it("stops loading pages by itself after a failed page, and the button tries again", async () => {
     const state = { rows: makeLog(250), failPages: 1 };
     const api = fakeApi(logApi(state));
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     scrollTo(list, 100 * ROW - 600);
-    expect(await screen.findByRole("alert")).toHaveTextContent("page failed");
+    expect(await screen.findByText(/page failed/)).toBeInTheDocument();
     // The list stays, and a new scroll does not try again.
     expect(rows(list).length).toBeGreaterThan(0);
     scrollTo(list, 100 * ROW - 500);
@@ -594,195 +511,26 @@ describe("review fixes of the activity log", () => {
     await screen.findByText(/^200 invocations loaded/);
     expect(pageCalls(api.calls)).toHaveLength(3);
   });
-
-  it("gives the focus back to the row when the panel closes", async () => {
-    renderWith({ rows: makeLog(5) }, `/agents/${AGENT_ID}/report`);
-    const list = await screen.findByRole("list", { name: "Invocations" });
-    const row = rows(list)[2];
-    const link = row ? within(row).getAllByRole("link")[0] : undefined;
-    if (!link) throw new Error("no row link");
-    await userEvent.click(link);
-    const panel = await screen.findByRole("complementary");
-    await userEvent.click(within(panel).getByRole("link", { name: "Close" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("complementary")).toBeNull();
-    });
-    expect(link).toHaveFocus();
-  });
 });
 
-describe("the trace side panel", () => {
-  it("opens from a row, keeps tool calls and provider calls closed, and closes", async () => {
+describe("the rows of the activity log", () => {
+  it("opens the trace page from a press on a row", async () => {
     const { router } = renderWith(
       { rows: makeLog(5) },
-      `/agents/${AGENT_ID}/report`,
+      `/agents/${AGENT_ID}/chat?view=report`,
     );
     const list = await screen.findByRole("list", { name: "Invocations" });
     const row = rows(list)[1];
     if (!row) throw new Error("no row");
     // A press on the row (not only on its link) opens the trace.
     await userEvent.click(within(row).getByText("answer 2"));
-    const panel = await screen.findByRole("complementary", {
-      name: "Invocation trace",
-    });
-    expect(router.state.location.search).toEqual({ trace: logId(2) });
-    expect(row.firstElementChild).toHaveAttribute("aria-current", "true");
-    expect(within(panel).getByRole("heading", { name: "Trace" })).toHaveFocus();
-    await within(panel).findByText("Tool calls: 2, 1 denied");
-    // Closed: the tables are not in the page.
-    expect(
-      within(panel).queryByRole("table", { name: "Tool calls" }),
-    ).toBeNull();
-    expect(
-      within(panel).queryByRole("table", { name: "Provider calls" }),
-    ).toBeNull();
-    expect(within(panel).queryByLabelText("Model messages")).toBeNull();
-
-    await userEvent.click(within(panel).getByText("Tool calls: 2, 1 denied"));
-    const calls = within(panel).getByRole("table", { name: "Tool calls" });
-    // A large result opens on request only.
-    expect(within(calls).queryByLabelText("Tool result")).toBeNull();
-    await userEvent.click(within(calls).getByText("ok · 11 characters"));
-    expect(within(calls).getByLabelText("Tool result")).toBeInTheDocument();
-    await userEvent.click(
-      within(panel).getByText("1 provider call: openai/test-model"),
-    );
-    expect(
-      within(panel).getByRole("table", { name: "Provider calls" }),
-    ).toBeInTheDocument();
-
-    expect(
-      within(panel).getByRole("link", { name: "Open full page" }),
-    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations/${logId(2)}`);
-    await userEvent.click(within(panel).getByRole("link", { name: "Close" }));
     await waitFor(() => {
-      expect(screen.queryByRole("complementary")).toBeNull();
-    });
-    expect(router.state.location.search).toEqual({});
-  });
-
-  it("opens from a deep link and closes on Escape", async () => {
-    const { router } = renderWith(
-      { rows: makeLog(5) },
-      `/agents/${AGENT_ID}/report?trace=${logId(3)}`,
-    );
-    const panel = await screen.findByRole("complementary", {
-      name: "Invocation trace",
+      expect(router.state.location.pathname).toBe(
+        `/agents/${AGENT_ID}/invocations/${logId(2)}`,
+      );
     });
     expect(
-      await within(panel).findByRole("link", { name: "Open full page" }),
-    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations/${logId(3)}`);
-    // The list stays next to the panel at desktop width.
-    expect(
-      await screen.findByRole("list", { name: "Invocations" }),
-    ).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(screen.queryByRole("complementary")).toBeNull();
-    });
-    expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/report`);
-  });
-
-  it("closes an open explanation on Escape before the panel", async () => {
-    renderWith(
-      { rows: makeLog(5) },
-      `/agents/${AGENT_ID}/report?trace=${logId(3)}`,
-    );
-    await screen.findByRole("complementary", { name: "Invocation trace" });
-    const about = (
-      await screen.findAllByRole("button", { name: "About Path" })
-    )[0];
-    if (!about) throw new Error("no explanation");
-    await userEvent.click(about);
-    expect(about).toHaveAttribute("aria-expanded", "true");
-    await userEvent.keyboard("{Escape}");
-    expect(about).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByRole("complementary")).toBeInTheDocument();
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(screen.queryByRole("complementary")).toBeNull();
-    });
-  });
-
-  it("opens the trace of a conversation turn from its row (TASK-101)", async () => {
-    const turnId = `code-${AGENT_ID}-7`;
-    const turn = makeInvocation({
-      id: turnId,
-      created_at: new Date(Date.now() - 5_000).toISOString(),
-      source: "wake:chat",
-      path: "conversation",
-      turn_id: null,
-      result_preview: "the turn reply",
-      turn: {
-        turn_id: 7,
-        reasons: ["chat"],
-        status: "ok",
-        reloaded: false,
-        chat_invocation_ids: [],
-      },
-    });
-    const { router } = renderWith(
-      { rows: [turn, ...makeLog(2)] },
-      `/agents/${AGENT_ID}/report`,
-    );
-    const list = await screen.findByRole("list", { name: "Invocations" });
-    const row = rows(list)[0];
-    if (!row) throw new Error("no row");
-    await userEvent.click(within(row).getByText("the turn reply"));
-    const panel = await screen.findByRole("complementary", {
-      name: "Invocation trace",
-    });
-    expect(router.state.location.search).toEqual({ trace: turnId });
-    expect(
-      await within(panel).findByRole("heading", {
-        name: /conversation turn 7 \(chat\)/,
-      }),
-    ).toBeInTheDocument();
-    // The tool calls and the provider calls of the turn.
-    expect(
-      await within(panel).findByText("Tool calls: 2, 1 denied"),
-    ).toBeInTheDocument();
-    expect(
-      within(panel).getByText("1 provider call: openai/test-model"),
-    ).toBeInTheDocument();
-  });
-
-  it("opens the trace of a cache compaction run from a deep link", async () => {
-    renderWith(
-      { rows: makeLog(2) },
-      `/agents/${AGENT_ID}/report?trace=code-${AGENT_ID}-7-cache`,
-    );
-    expect(
-      await screen.findByRole("complementary", { name: "Invocation trace" }),
-    ).toBeInTheDocument();
-  });
-
-  it("ignores a trace parameter that is not an invocation ID", async () => {
-    renderWith({ rows: makeLog(2) }, `/agents/${AGENT_ID}/report?trace=x`);
-    await screen.findByRole("list", { name: "Invocations" });
-    expect(screen.queryByRole("complementary")).toBeNull();
-  });
-
-  it("fills the screen at phone width and hides the list", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === "(max-width: 720px)",
-      media: query,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-    }));
-    renderWith(
-      { rows: makeLog(5) },
-      `/agents/${AGENT_ID}/report?trace=${logId(4)}`,
-    );
-    const panel = await screen.findByRole("complementary", {
-      name: "Invocation trace",
-    });
-    expect(panel).toHaveClass("trace-panel", "full");
-    expect(within(panel).getByRole("heading", { name: "Trace" })).toHaveFocus();
-    expect(document.querySelector(".activity-main")).not.toBeVisible();
-    await userEvent.click(within(panel).getByRole("link", { name: "Close" }));
-    expect(
-      await screen.findByRole("list", { name: "Invocations" }),
+      await screen.findByRole("table", { name: "Provider calls" }),
     ).toBeVisible();
   });
 
@@ -793,7 +541,7 @@ describe("the trace side panel", () => {
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
     }));
-    renderWith({ rows: makeLog(3) }, `/agents/${AGENT_ID}/report`);
+    renderWith({ rows: makeLog(3) }, `/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const item = within(list).getAllByRole("listitem")[0];
     expect(item).toHaveStyle({ height: "84px" });
@@ -814,7 +562,7 @@ describe("the trace side panel", () => {
   });
 
   it("keeps the one-line row at desktop width", async () => {
-    renderWith({ rows: makeLog(3) }, `/agents/${AGENT_ID}/report`);
+    renderWith({ rows: makeLog(3) }, `/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const item = within(list).getAllByRole("listitem")[0];
     expect(item).toHaveStyle({ height: `${String(ROW)}px` });

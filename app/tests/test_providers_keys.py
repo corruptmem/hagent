@@ -50,8 +50,6 @@ def _assert_no_key(text: str) -> None:
 def _routes(fake: FakeProviders) -> None:
     fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
     fake.reply(openrouter_alpha("/decisions"), Reply("decision-openrouter"))
-    fake.reply(route("openai", "/embeddings"), Reply("embeddings-openai"))
-    fake.reply(route("openrouter", "/embeddings"), Reply("embeddings-openrouter"))
     fake.reply(route("openai", "/responses"), Reply("chat-openai-stream"))
     fake.reply(route("openrouter", "/chat/completions"), Reply("chat-openrouter"))
 
@@ -64,16 +62,6 @@ async def _use_every_call_type(component: ProvidersComponent) -> None:
         await component.decisions.decide(
             DecisionRequest(model, VALUES, QUESTIONS), agent_id="a1"
         )
-    await component.embeddings.embed(
-        "openai", "text-embedding-3-small", ["a", "b"], agent_id="a1"
-    )
-    await component.embeddings.embed(
-        "openrouter",
-        "openai/text-embedding-3-small",
-        ["a", "b"],
-        agent_id=None,
-        harness="code",
-    )
     async with Agent(
         component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
     ).run_stream("hi") as result:

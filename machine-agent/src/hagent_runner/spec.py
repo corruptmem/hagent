@@ -1,8 +1,8 @@
 """The parts of ``agent.toml`` that the runner reads (design-code-first 6).
 
-The app checks the full file (``hagent_app.code.agent_toml``). The runner
-cannot import the app, so it reads only what it needs, with the same rules
-for these parts:
+The runner reads only what it needs. The rules are those of the removed code
+harness of the app (TASK-255.4), so a repository of that harness runs
+unchanged:
 
 - ``entry`` (default ``agent:handle``) and ``invocation`` (``dict`` or
   ``typed``);
@@ -10,9 +10,9 @@ for these parts:
   ``every_seconds`` and ``at``) and event triggers (exactly one of
   ``entities``, ``event_type`` and ``radio_events``, TASK-254.4). The old
   names ``[[schedules]]`` and ``[[subscriptions]]`` of the versions
-  before TASK-160 read as triggers with the same IDs, as the parser of
-  the app does. ``[wake]`` and the default wake trigger of an old file
-  deliver to the conversation, so the runner does not run them.
+  before TASK-160 read as triggers with the same IDs. ``[wake]``
+  and the default wake trigger of an old file deliver to the
+  conversation, so the runner does not run them.
 - ``[outputs]`` and ``[devices]``: the managed outputs and devices.
 - ``[inputs]``: read only to name the gap: a machine has no inputs.
 """

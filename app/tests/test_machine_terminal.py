@@ -312,7 +312,7 @@ async def test_a_stopped_machine_opens_no_terminal(env: Env) -> None:
 
 
 async def test_only_machine_agents_have_a_terminal(env: Env) -> None:
-    env.reader.kind = "code"
+    env.reader.kind = "other"
     async with env.open() as ws:
         assert (await _text(ws))["code"] == "agent_not_found"
     assert env.fake.execs == []

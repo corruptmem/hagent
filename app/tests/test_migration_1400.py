@@ -10,15 +10,13 @@ the first copy.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
-from hagent_app.agents import store
-from hagent_app.envs import EnvFiles, EnvStore, template
-from hagent_app.storage import Database, connect, migrate
+from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
+from helpers.migrations import DROP_CODE_HARNESS, before
 
 NOW = "2026-11-28T00:00:00+00:00"
 CODE_DEFINITION = {
@@ -40,37 +38,20 @@ def _db_at_1390(tmp_path: Path) -> sqlite3.Connection:
     return conn
 
 
-async def test_code_agents_stay_and_get_the_template_on_first_use(
-    tmp_path: Path,
-) -> None:
+def test_code_agents_stay_and_the_environment_table_is_empty(tmp_path: Path) -> None:
     conn = _db_at_1390(tmp_path)
-    created = old_agent(conn, store.parse_definition(json.dumps(CODE_DEFINITION)))
+    agent_id = old_agent(conn, CODE_DEFINITION).id
     conn.execute(
         "INSERT INTO code_repo_events (agent_id, kind, path, created_at)"
         " VALUES (?, 'protected_file_restored', 'env/uv.lock', ?)",
-        (created.id, NOW),
+        (agent_id, NOW),
     )
     assert not conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name = 'code_envs'"
     ).fetchone()
-    migrate(conn, default_source())
-    agent = store.get_agent(conn, created.id)
-    assert agent.definition.kind == "code"
+    migrate(conn, before(tmp_path, DROP_CODE_HARNESS))
+    kind = conn.execute("SELECT kind FROM agents WHERE id = ?", (agent_id,))
+    assert kind.fetchone()[0] == "code"
     assert conn.execute("SELECT count(*) FROM code_repo_events").fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM code_envs").fetchone()[0] == 0
-    conn.commit()
     conn.close()
-
-    db = await Database.open(tmp_path / "db.sqlite")
-    try:
-        files = template()
-        assert await EnvStore(db).ensure(created.id) == files
-        newer = EnvFiles(files.pyproject + b"# newer\n", files.lock)
-        assert await EnvStore(db, source=lambda: newer).ensure(created.id) == files
-        record = await EnvStore(db).get(created.id)
-        assert record is not None
-        assert record.files == files
-        assert record.digest == files.digest
-        assert (record.built_digest, record.build, record.error) == (None, None, None)
-    finally:
-        await db.close()

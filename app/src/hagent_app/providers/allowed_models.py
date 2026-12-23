@@ -32,8 +32,7 @@ A **known model** (TASK-157) is a model that the model catalogue lists
 when the list of decision models holds it. The provider refuses a call of
 an agent to a model that it does not know (``ModelUnknownError``), before
 any request. A save also refuses a model that the app does not know
-(error type ``model_unknown``): the definition check, the pipeline writes
-of an agent and the setting of the refusal fallback model. The family
+(error type ``model_unknown``). The family
 rules of the cache table do not make a model known: they match each ID of
 a family, also a typing error.
 """
@@ -104,33 +103,17 @@ class ModelUnknownError(ProviderError):
 def _definition_models(
     definition: AgentDefinition,
 ) -> list[tuple[tuple[str | int, ...], str, str]]:
-    """The location, provider and model of each model of ``definition``:
-    the chat, summary, job and refusal fallback models."""
-    found: list[tuple[tuple[str | int, ...], str, str]] = []
-    models = definition.models
-    found.append((("models", "chat"), models.chat.provider, models.chat.model))
-    if models.summary is not None:
-        found.append(
-            (("models", "summary"), models.summary.provider, models.summary.model)
-        )
-    found += [
-        (("models", "jobs", job), ref.provider, ref.model)
-        for job, ref in models.jobs.items()
-    ]
-    fallback = models.refusal_fallback
-    if fallback is not None and not isinstance(fallback, str):
-        found.append(
-            (("models", "refusal_fallback"), fallback.provider, fallback.model)
-        )
-    return found
+    """The location, provider and model of the chat model of
+    ``definition``."""
+    chat = definition.models.chat
+    return [(("models", "chat"), chat.provider, chat.model)]
 
 
 def definition_errors(
     patterns: Sequence[str], definition: AgentDefinition
 ) -> list[dict[str, Any]]:
     """The errors (API format) of each model of ``definition`` that
-    ``patterns`` does not allow: the chat, summary, job and refusal
-    fallback models."""
+    ``patterns`` does not allow."""
     return [
         {
             "loc": list(loc),

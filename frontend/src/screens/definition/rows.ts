@@ -5,7 +5,7 @@
  */
 import { showsField, under } from "../../harnesses/descriptors";
 import type { HarnessDescriptor } from "../../api/types";
-import type { AgentDefinition, DefaultJob, ModelRef } from "../../api/types";
+import type { AgentDefinition } from "../../api/types";
 import { getPath } from "../../definition";
 import {
   DEFINITION_FIELDS,
@@ -25,7 +25,7 @@ export const SECTIONS: Section[] = [
   {
     id: "general",
     title: SECTION.general,
-    prefixes: ["name", "kind", "mode", "instructions"],
+    prefixes: ["name", "kind", "instructions"],
   },
   { id: "models", title: SECTION.models, prefixes: ["models"] },
   { id: "guardrails", title: SECTION.guardrails, prefixes: ["guardrails"] },
@@ -37,45 +37,25 @@ export const SECTIONS: Section[] = [
   {
     id: "tools",
     title: SECTION.tools,
-    prefixes: [
-      "tools",
-      "workspace",
-      "tool_results",
-      "history",
-      "sandbox",
-      "turns",
-    ],
+    prefixes: ["tools"],
   },
   { id: "peers", title: SECTION.peers, prefixes: ["peers"] },
   // The notices of a machine agent (TASK-210.16).
   { id: "notices", title: SECTION.notices, prefixes: ["machine"] },
   {
-    id: "knowledge",
-    title: SECTION.knowledge,
-    prefixes: ["knowledge", "retrieval", "skills"],
+    id: "skills",
+    title: SECTION.skills,
+    prefixes: ["skills"],
   },
   {
     id: "limits",
     title: SECTION.limits,
     prefixes: ["assist", "budget", "concurrency", "on_failure"],
   },
-  {
-    id: "scheduling",
-    title: SECTION.scheduling,
-    prefixes: ["scheduling"],
-  },
-  {
-    id: "prompts",
-    title: SECTION.prompts,
-    prefixes: ["summary.instructions"],
-  },
 ];
 
-/**
- * The paths that the view does not show as a row. The operator
- * instructions and the library skills have their own controls.
- */
-const OWN_CONTROL = new Set(["operator_instructions", "library_skills"]);
+/** The brief has its own control, so the view does not show it as a row. */
+const OWN_CONTROL = new Set(["operator_instructions"]);
 
 /** The section of a row path. */
 export function sectionOf(path: string): string | undefined {
@@ -97,63 +77,26 @@ export function rowsOf(
   );
 }
 
-/** A model reference as "provider / model", or null. */
-function modelText(value: unknown, withEffort: boolean): string | null {
-  if (typeof value !== "object" || value === null) return null;
-  const ref = value as {
-    provider?: unknown;
-    model?: unknown;
-    reasoning_effort?: unknown;
-  };
-  if (typeof ref.provider !== "string" || typeof ref.model !== "string")
-    return null;
-  const effort =
-    withEffort && typeof ref.reasoning_effort === "string"
-      ? `, effort ${ref.reasoning_effort}`
-      : "";
-  return `${ref.provider} / ${ref.model}${effort}`;
+/** A model reference as "provider / model", or undefined. */
+function modelText(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const ref = value as { provider?: unknown; model?: unknown };
+  return typeof ref.provider === "string" && typeof ref.model === "string"
+    ? `${ref.provider} / ${ref.model}`
+    : undefined;
 }
 
 /**
  * The value of a row as a short text, or undefined when the generic
  * readable form fits better (lists of objects, JSON values).
  */
-/** The installation default of each job (the setting job_models over its
- * built-in defaults, TASK-168). */
-export type JobDefaults = Partial<Record<DefaultJob, ModelRef | "chat">>;
-
-/** The text of an unset job: the settings default, with the model that it
- * names when the settings are at hand. */
-function jobDefaultText(value: ModelRef | "chat" | undefined): string {
-  if (value === undefined) return "Settings default";
-  if (value === "chat") return "Settings default (chat model)";
-  const effort = value.reasoning_effort ? `, ${value.reasoning_effort}` : "";
-  return `Settings default (${value.model}${effort})`;
-}
-
 export function rowText(
   path: string,
   d: AgentDefinition,
   agentName?: (id: string) => string,
-  jobDefaults?: JobDefaults,
 ): string | undefined {
   const value = getPath(d, path);
-  if (path === "models.chat") return modelText(value, false) ?? undefined;
-  if (path === "models.summary")
-    return value === null
-      ? "Fallback model"
-      : (modelText(value, true) ?? undefined);
-  if (path.startsWith("models.jobs."))
-    return value === null || value === undefined
-      ? jobDefaultText(
-          jobDefaults?.[path.slice("models.jobs.".length) as DefaultJob],
-        )
-      : (modelText(value, true) ?? undefined);
-  if (path === "models.refusal_fallback") {
-    if (value === "off") return "off";
-    if (value === null || value === undefined) return "Settings default";
-    return modelText(value, true) ?? undefined;
-  }
+  if (path === "models.chat") return modelText(value);
   if (path === "budget.daily_usd" && value === null) return "Settings default";
   if ((path === "peers.send_to" || path === "peers.accept_from") && agentName)
     return Array.isArray(value) && value.length

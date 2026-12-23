@@ -1,7 +1,7 @@
 """The forms of a git remote URL, and the redaction of a secret in a text.
 
-The agent repositories of code agents (``repos/remote.py``) and the template
-repositories of machine agents (``machine/template.py``) use the same rules.
+The remotes of the push (``repos/remote.py``) and the template repositories of
+machine agents (``machine/template.py``) use the same rules.
 This module is shared: it imports no harness package.
 """
 

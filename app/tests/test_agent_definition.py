@@ -1,14 +1,13 @@
 """Validation of every agent definition field (design section 7.1)."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition, default_definition_data
 from helpers.agents import definition
 from pydantic import ValidationError
-
-STORE = "a" * 32
 
 
 def _parse(data: dict[str, Any]) -> AgentDefinition:
@@ -17,7 +16,6 @@ def _parse(data: dict[str, Any]) -> AgentDefinition:
 
 def test_defaults_match_the_design() -> None:
     d = _parse(definition())
-    assert d.models.summary_model == d.models.chat
     assert d.skills == ()
     assert "models" not in d.to_data()["guardrails"]
     assert d.guardrails.max_chain_depth == 10
@@ -26,18 +24,12 @@ def test_defaults_match_the_design() -> None:
     assert d.result.type == "text"
     assert d.tools.ha.access_level == "none"
     assert not d.tools.ha.enabled
-    assert d.retrieval.mode == "off"
-    assert d.retrieval.result_count == 5
-    assert d.retrieval.token_limit == 1000
     assert d.assist.enabled is False
     # None: the default agent budget of the settings (task-20).
     assert d.budget.daily_usd is None
-    assert d.budget.max_tool_calls == 10_000
     assert d.concurrency.mode == "queued"
     assert d.concurrency.queue_size == 10
     assert d.on_failure.mode == "last_result"
-    assert d.scheduling.min_interval_seconds == 60
-    assert d.scheduling.max_schedules == 20
     # TASK-160 removed the minimum wake-up: a time trigger replaces it.
     assert "wake_up" not in d.to_data()
 
@@ -78,10 +70,6 @@ def test_default_data_round_trips() -> None:
 
 VALID: list[tuple[str, dict[str, Any]]] = [
     (
-        "summary model",
-        definition(models__summary={"provider": "openrouter", "model": "x/y"}),
-    ),
-    (
         "allowlist",
         definition(
             guardrails__models=[
@@ -99,7 +87,6 @@ VALID: list[tuple[str, dict[str, Any]]] = [
         definition(
             guardrails__max_chain_depth=3,
             guardrails__max_model_calls=0,
-            guardrails__max_pipeline_changes_per_day=5,
             guardrails__sub_agent_depth=2,
             # Sub-agents need a daily budget of the parent (task-51.5).
             budget__daily_usd=1.0,
@@ -129,8 +116,6 @@ VALID: list[tuple[str, dict[str, Any]]] = [
         ),
     ),
     ("ha admin", definition(tools__ha={"level": "admin"})),
-    ("knowledge", definition(knowledge=[{"store_id": STORE, "access": "read_write"}])),
-    ("parallel without outputs", definition(concurrency__mode="parallel")),
     ("fixed on_failure", definition(on_failure={"mode": "fixed", "value": {"t": 20}})),
     # TASK-159: the app drops the approval rules of an older definition,
     # also rules that the older release refused.
@@ -325,30 +310,13 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         definition(tools__ha={"read": {"all": True}}, outputs=["light.a", "light.b"]),
         "tools.ha",
     ),
-    ("tool group not bool", definition(tools__memory="yes"), "tools.memory"),
-    # Knowledge stores
-    ("bad store id", definition(knowledge=[{"store_id": "x"}]), "knowledge.0.store_id"),
-    (
-        "bad access",
-        definition(knowledge=[{"store_id": STORE, "access": "write"}]),
-        "knowledge.0.access",
-    ),
-    (
-        "store twice",
-        definition(knowledge=[{"store_id": STORE}, {"store_id": STORE}]),
-        "",
-    ),
+    ("tool group not bool", definition(tools__peer="yes"), "tools.peer"),
     # Retrieval
-    ("bad recall mode", definition(retrieval__mode="sometimes"), "retrieval.mode"),
-    ("zero results", definition(retrieval__result_count=0), "retrieval.result_count"),
-    ("low token limit", definition(retrieval__token_limit=50), "retrieval.token_limit"),
     # Assist
     ("assist not bool", definition(assist__enabled="yes"), "assist.enabled"),
     # Budget
     ("negative budget", definition(budget__daily_usd=-1), "budget.daily_usd"),
     ("budget as text", definition(budget__daily_usd="0.5"), "budget.daily_usd"),
-    ("zero tool calls", definition(budget__max_tool_calls=0), "budget.max_tool_calls"),
-    ("few tokens", definition(budget__max_tokens=10), "budget.max_tokens"),
     # Concurrency
     ("unknown mode", definition(concurrency__mode="burst"), "concurrency.mode"),
     ("zero queue", definition(concurrency__queue_size=0), "concurrency.queue_size"),
@@ -361,21 +329,6 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "on_failure",
     ),
     # Scheduling limits
-    (
-        "zero interval",
-        definition(scheduling__min_interval_seconds=0),
-        "scheduling.min_interval_seconds",
-    ),
-    (
-        "negative schedules",
-        definition(scheduling__max_schedules=-1),
-        "scheduling.max_schedules",
-    ),
-    (
-        "negative debounce",
-        definition(scheduling__debounce_seconds=-1),
-        "scheduling.debounce_seconds",
-    ),
     # Skills and guardrails
     ("bad skill name", definition(skills=[{"name": "Bad Name"}]), "skills.0.name"),
     (
@@ -429,48 +382,6 @@ def test_definition_is_frozen() -> None:
         d.budget.daily_usd = 99  # type: ignore[misc]
     assert isinstance(d.tools.ha.control.entities, tuple)
     assert isinstance(d.inputs.entities, tuple)
-    assert isinstance(d.knowledge, tuple)
-
-
-def test_the_trajectory_judge_switch_is_for_code_agents_only() -> None:
-    """TASK-242: ``trajectory_judge.enabled`` is a harness field of code
-    agents. It is on by default. Another kind refuses it off, and its dump
-    leaves the field out."""
-    code = AgentDefinition.model_validate(definition(kind="code"))
-    assert code.trajectory_judge.enabled
-    assert code.to_data()["trajectory_judge"] == {"enabled": True}
-    off = AgentDefinition.model_validate(
-        definition(kind="code", trajectory_judge={"enabled": False})
-    )
-    assert not off.trajectory_judge.enabled
-    assert AgentDefinition.from_json(off.to_json()) == off
-    for kind in ("pipeline", "machine"):
-        other = AgentDefinition.model_validate(definition(kind=kind))
-        assert "trajectory_judge" not in other.to_data()
-        with pytest.raises(ValidationError, match=r"trajectory_judge\.enabled"):
-            AgentDefinition.model_validate(
-                definition(kind=kind, trajectory_judge={"enabled": False})
-            )
-
-
-@pytest.mark.parametrize("flag", [True, False])
-def test_the_model_never_maps_the_old_judge_flag(flag: bool) -> None:
-    """TASK-242: the model drops ``capabilities.trajectory_judge`` and
-    maps it to nothing. An agent can send the old key (in ``[core]`` or a
-    patch), so only the one migration maps it."""
-    for switch in (True, False):
-        loaded = AgentDefinition.model_validate(
-            definition(
-                kind="code",
-                capabilities={"trajectory_judge": flag},
-                trajectory_judge={"enabled": switch},
-            )
-        )
-        assert loaded.trajectory_judge.enabled is switch
-        assert "capabilities" not in loaded.to_data()
-    assert AgentDefinition.model_validate(
-        definition(kind="code", capabilities={"trajectory_judge": flag})
-    ).trajectory_judge.enabled
 
 
 def test_an_empty_outputs_list_next_to_the_new_form_is_dropped() -> None:
@@ -482,3 +393,17 @@ def test_an_empty_outputs_list_next_to_the_new_form_is_dropped() -> None:
     assert loaded.tools.ha.read.all
     assert loaded.tools.ha.control.empty
     assert "outputs" not in loaded.to_data()
+
+
+def test_a_definition_with_each_old_field_still_loads() -> None:
+    """The file is the stored definition of a machine agent before TASK-255.4,
+    with each field of the removed harnesses. It loads, and the text of the
+    next save has none of them."""
+    path = Path(__file__).parent / "fixtures" / "machine_definition_0_6.json"
+    old = json.loads(path.read_text(encoding="utf-8"))
+    made = AgentDefinition.from_json(json.dumps(old))
+    assert made.tools.ha.control.entities == ("light.a",)
+    data = made.to_data()
+    assert not {"mode", "library_skills", "remote", "trajectory_judge"} & set(data)
+    assert set(data) < set(old)
+    assert AgentDefinition.from_json(json.dumps(data)) == made

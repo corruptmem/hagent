@@ -6,11 +6,11 @@
 2. Apply the concurrency mode of the agent to its queue (section 9.6).
 3. When the invocation starts, read the agent snapshot. The invocation
    keeps it to the end, so that a change takes effect only between
-   invocations. Collect the input values.
+   invocations.
 4. Hand the invocation to the harness of the agent (TASK-208.1). If the
    harness cannot give a result, return the fallback (section 9.7).
-5. Record the path, the result, the cost, the definition version and the
-   rule version in ``invocations``.
+5. Record the path, the result, the cost and the definition version in
+   ``invocations``.
 
 The ``invocations`` table is also the persistent queue. After a restart,
 the router runs the queued invocations again, and records the running ones
@@ -20,34 +20,25 @@ Terms:
 
 - **Lane**: the queue of one agent, or of one Assist conversation.
 - **Active job**: a running invocation that nobody cancelled.
-- **Fork**: an invocation with the source ``fork`` that runs outside the
-  lanes (task-58, ``router/slots.py``). The harness of the agent decides
-  what a fork does.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from aiohttp import web
-
 from hagent_app.agents import Agent, AgentDefinition, AgentReader
 from hagent_app.agents.bounds import ancestor_errors
-from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
-from hagent_app.agents.service import DefinitionCheck
+from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.common.reviews import (
     REVIEW_KEY,
     TRIGGER_REVIEW,
     WAKE_UP_SOURCE,
-    FollowUp,
-    review_epoch,
 )
 from hagent_app.common.triggers import merge_trigger
 from hagent_app.guardrails.runtime import (
@@ -62,7 +53,6 @@ from hagent_app.harness.interface import (
     Harness,
     HarnessRuntimes,
 )
-from hagent_app.http.errors import ApiError
 from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.providers.meter import (
     OperatorTurn,
@@ -71,10 +61,9 @@ from hagent_app.providers.meter import (
 )
 from hagent_app.providers.prices import from_pusd
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
-from hagent_app.router import coalesce, outage, store
-from hagent_app.router.api import RouterApi
+from hagent_app.router import coalesce, store
 from hagent_app.router.config import REMOVED_OPTIONS, RouterConfig
-from hagent_app.router.errors import ForkError, RouterNotRunningError
+from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import (
     AGENT_NOT_FOUND,
     AGENT_OFF,
@@ -84,10 +73,6 @@ from hagent_app.router.models import (
     CHAT_SOURCE,
     EXCEEDS_PARENT,
     FALLBACK_ERROR,
-    FOLLOW_UP_FAILED,
-    FORK_KEY,
-    FORK_LIMIT,
-    FORK_SOURCE,
     HARNESS_UNAVAILABLE,
     NO_LAST_RESULT,
     NOT_RUNNING,
@@ -96,21 +81,17 @@ from hagent_app.router.models import (
     PEER_KEY,
     PEER_SOURCE,
     QUEUE_FULL,
+    REMOVED_SOURCES,
     FallbackReason,
     InvocationRequest,
     InvocationResult,
 )
-from hagent_app.router.overlay import StateOverlay, sample_state
-from hagent_app.router.slots import ForkSlots
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.config import Config
-    from hagent_app.ha import State
-    from hagent_app.ha.state_cache import OutageView
     from hagent_app.http.events import ChangeEvent, ChangeEvents
     from hagent_app.storage import Database
-    from hagent_app.tools import StateView, ToolsComponent
 
 _LOG = logging.getLogger(__name__)
 
@@ -136,12 +117,9 @@ def _mode_refusal(
     ``operator``: the typed operator flag of the invocation."""
     if mode == "single" and lane.busy:
         return BUSY, "the agent is busy (mode single)"
-    # A chat message that the budget holds still counts (TASK-151): the
-    # pending wake keeps a bounded number of chat messages. A flagged
-    # message counts only the held flagged messages. So held unflagged
-    # messages never refuse it while only the agent budget is spent
-    # (TASK-142). Each kind has its own bound. With the default size
-    # (10), the sum stays below the chat limit of the pending wake (50).
+    # An invocation that the harness holds still counts (TASK-151). A
+    # flagged message counts only the held flagged messages, so held
+    # unflagged messages never refuse it (TASK-142).
     held = lane.held(operator=operator)
     if mode == "queued" and (lane.busy or held) and len(lane.waiting) + held >= size:
         return QUEUE_FULL, f"the queue holds {size}"
@@ -158,7 +136,7 @@ def _set_merge(
     Only the agent lane in mode ``queued`` merges. A conversation lane and
     the other modes never merge.
     """
-    concurrency = agent.effective.concurrency
+    concurrency = agent.definition.concurrency
     lane.max_changes = concurrency.coalesce_max_changes
     if (
         request.conversation_id
@@ -174,10 +152,10 @@ def _set_merge(
 def _join_trigger_fire(job: _Job, request: InvocationRequest) -> None:
     """Merge a further fire of a conversation trigger into the waiting
     review ``job`` (TASK-160): its changes or events, its count and its
-    missed count join the trigger block, as a code agent merges them in
-    its pending wake (``merge_trigger``). Only memory changes, as for a
-    merge of the router (``_add_part``): the stored row of the waiting job
-    keeps the first block, so a restart loses the joined fires."""
+    missed count join the trigger block (``merge_trigger``). Only memory
+    changes, as for a merge of the router (``_add_part``): the stored row of
+    the waiting job keeps the first block, so a restart loses the joined
+    fires."""
     head = job.request.data.get(REVIEW_KEY)
     fire = request.data.get(REVIEW_KEY)
     if not (isinstance(head, Mapping) and isinstance(fire, Mapping)):
@@ -213,7 +191,7 @@ type ActivityListener = Callable[[str, int], None]
 
 @dataclass(eq=False, slots=True)
 class _Job:
-    """One invocation in a lane, or one test invocation."""
+    """One invocation in a lane."""
 
     id: str
     request: InvocationRequest
@@ -222,23 +200,6 @@ class _Job:
     # "cancelled" (restart mode or ``cancel``) or "app_stopped".
     cancel_reason: str | None = None
     agent: Agent | None = None
-    dry_run: bool = False
-    # A test invocation: the snapshot to use, and the sample states.
-    agent_override: Agent | None = None
-    samples: Mapping[str, State] = field(default_factory=dict)
-    states: StateView | None = None
-    # The turn of the invocation (``HarnessRun.record_turn``): its ID and
-    # the follow-ups that the router submits when the job ends.
-    turn_id: str | None = None
-    follow_ups: tuple[FollowUp, ...] = ()
-    # A follow-up of a turn (a review after a change of instructions). It
-    # waits as in mode ``queued`` in every mode, and mode ``restart`` never
-    # cancels it.
-    follow_up: bool = False
-    # The handler chain of the invocation (``HandlerStep.to_data``).
-    chain: tuple[dict[str, Any], ...] = ()
-    # The pipeline version that the rule stage read, if it ran.
-    pipeline_version: int | None = None
     # The live guard of the parent invocation that waits for this sub-agent
     # invocation (task-51.5), or None. Never a context variable: the job
     # task must not inherit a guard from the task that submitted it.
@@ -249,19 +210,12 @@ class _Job:
     # ``queued`` until this job ends: then they become ``coalesced`` (or
     # ``cancelled``), or, after a stop, they run again on the next start.
     parts: list[_Job] = field(default_factory=list)
-    # A fork (task-58): it runs outside the lanes. ``fork_body`` is the
-    # object that the harness gave with the fork; the router does not read
-    # it.
-    fork: bool = False
-    fork_body: Any = None
-    # The parts of a test invocation for ``TestOutcome`` (``keep_test``).
-    test_parts: dict[str, Any] = field(default_factory=dict)
     # The guard of the ancestors that ``_admit`` found, for the fallback
     # turn of a sub-agent (task-51.5).
     parent_guard_run: InvocationGuard | None = None
-    # A chat message of a code agent that the budget holds in the pending
-    # wake (TASK-151). It stays running, but it does not hold its lane. It
-    # holds the lane again when a turn takes it (``_take_lane``).
+    # The harness holds the invocation (``HarnessRun.release``, TASK-151),
+    # for example a message in the inbox of a machine agent. It stays
+    # running, but it does not hold its lane.
     released: bool = False
 
 
@@ -287,37 +241,8 @@ class _JobRun:
         return self.job.request
 
     @property
-    def dry_run(self) -> bool:
-        return self.job.dry_run
-
-    @property
-    def fork(self) -> bool:
-        return self.job.fork
-
-    @property
-    def fork_body(self) -> Any:
-        return self.job.fork_body
-
-    @property
-    def states(self) -> StateView | None:
-        return self.job.states
-
-    @property
     def parent_guard(self) -> InvocationGuard | None:
         return self.job.parent_guard_run
-
-    async def inputs(self) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
-        return await self.router._inputs(self.agent, self.job.samples)
-
-    def record_chain(
-        self, chain: tuple[dict[str, Any], ...], pipeline_version: int | None
-    ) -> None:
-        self.job.chain = chain
-        self.job.pipeline_version = pipeline_version
-
-    def record_turn(self, turn_id: str, follow_ups: tuple[FollowUp, ...]) -> None:
-        self.job.turn_id = turn_id
-        self.job.follow_ups = follow_ups
 
     async def finish(self, status: str, **fields: Any) -> InvocationResult:
         router = self.router
@@ -332,17 +257,8 @@ class _JobRun:
         router = self.router
         return await router._finish(router._refusal(self.job, code, message))
 
-    async def wait_for_ha(self) -> bool:
-        return await self.router._wait_for_ha(self.job)
-
     def release(self) -> None:
         self.router._release(self.job)
-
-    def take_lane(self) -> None:
-        self.router._take_lane(self.job)
-
-    def keep_test(self, **parts: Any) -> None:
-        self.job.test_parts.update(parts)
 
 
 @dataclass(eq=False, slots=True)
@@ -360,8 +276,6 @@ class _Lane:
         return (
             job.request.source in self.coalesce
             and coalesce.merge_key(job.request) is not None
-            and not job.follow_up
-            and not job.dry_run
             and job.cancel_reason is None
         )
 
@@ -388,7 +302,7 @@ class _Lane:
         return [j for j in self.running if j.cancel_reason is None and not j.released]
 
     def held(self, *, operator: bool = False) -> int:
-        """The running chat messages that the budget holds (TASK-151).
+        """The running invocations that the harness holds (TASK-151).
         ``operator``: count only the messages with the operator flag."""
         return sum(
             1
@@ -422,39 +336,24 @@ class InvocationHandle:
         return await asyncio.shield(self._future)
 
 
-@dataclass(frozen=True, slots=True)
-class TestOutcome:
-    """The result of a test invocation and the parts that its harness kept
-    (``HarnessRun.keep_test``)."""
-
-    result: InvocationResult
-    # The agent turn and its history record (the pipeline harness), or
-    # ``None``.
-    turn: Any = None
-    record: Any = None
-    # The test run of a code agent (TASK-68), or ``None``.
-    code: Any = None
-
-
 class RetryingChatModels:
-    """The chat model factory of ``TurnsComponent``, with retries.
+    """A chat model factory with retries.
 
-    It wraps each ``MeteredModel`` in a ``RetryingModel``. The router sets
-    ``policy`` from its options when it starts.
+    It wraps each ``MeteredModel`` in a ``RetryingModel``. The app gives it
+    to the tools (``ModelAccess``). The router sets ``policy`` from its
+    options when it starts.
     """
 
-    def __init__(self, factory: Callable[[Any, str, str | None], Any]) -> None:
+    def __init__(self, factory: Callable[[Any, str], Any]) -> None:
         self._factory = factory
         self.policy = RetryPolicy()
 
-    def __call__(
-        self, ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
-    ) -> Any:
-        return RetryingModel(self._factory(ref, agent_id, cache_lifetime), self.policy)
+    def __call__(self, ref: Any, agent_id: str, /) -> Any:
+        return RetryingModel(self._factory(ref, agent_id), self.policy)
 
 
 class RouterComponent:
-    """The router. List it after ``turns`` in ``default_components``.
+    """The router.
 
     Task-15 (scheduler) and task-17 (``hagent.invoke``, AI Task, Assist)
     call ``submit`` or ``invoke``. The app binds the harness runtimes
@@ -466,46 +365,27 @@ class RouterComponent:
     def __init__(
         self,
         *,
-        tools: ToolsComponent | None = None,
         models: RetryingChatModels | None = None,
     ) -> None:
-        self._tools = tools
         self._models = models
-        # The outside check of a definition save (task-29: the cache
-        # lifetime). A test invocation with a draft runs it too.
-        self.definition_check: DefinitionCheck | None = None
         # The harness runtimes by kind (TASK-208.1). The router hands each
         # invocation to the harness of its agent and never checks the kind.
         # The app binds them (TASK-208.5).
         self.harnesses = HarnessRuntimes()
-        # The code runtime of code agents (task-66.4), or None. The code
-        # harness reads it. With the setting code_agents off it is not
-        # enabled, and the code harness refuses each invocation as before.
-        self._code: Any = None
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
         self._lanes: dict[str, _Lane] = {}
-        self._free: set[_Job] = set()
         self._lock = asyncio.Lock()
         self._listeners: list[ResultListener] = []
         self._activity: list[ActivityListener] = []
-        self._follow_ups: set[asyncio.Task[None]] = set()
-        self._forks: ForkSlots[_Job] = ForkSlots()
-        # The change events of the agents (task-58): a fork stops when its
-        # agent or an ancestor is turned off or deleted. Set by the app.
+        # The running calls of ``Harness.changed``.
+        self._changes: set[asyncio.Task[None]] = set()
+        # The change events of the agents, for ``Harness.changed``. Set by
+        # the app.
         self.agent_events: ChangeEvents | None = None
         self._unsubscribe: Callable[[], None] | None = None
         self._stopping = False
-
-    @property
-    def code(self) -> Any:
-        """The code runtime that the code harness uses, or ``None``."""
-        return self._code
-
-    @code.setter
-    def code(self, value: Any) -> None:
-        self._code = value
 
     # ------------------------------------------------------------ lifecycle
 
@@ -523,7 +403,6 @@ class RouterComponent:
         self._ctx = ctx
         self._reader = AgentReader(ctx.db)
         self._lock = asyncio.Lock()
-        self._forks = ForkSlots(self._config.max_forks_per_agent)
         self._stopping = False
         if self.agent_events is not None and self._unsubscribe is None:
             self._unsubscribe = self.agent_events.subscribe(self._on_agent_change)
@@ -542,8 +421,6 @@ class RouterComponent:
             self._unsubscribe()
             self._unsubscribe = None
         jobs = [j for lane in self._lanes.values() for j in lane.running]
-        jobs += list(self._free)
-        jobs += list(self._forks)
         for job in jobs:
             if job.task is not None and not job.task.done():
                 job.cancel_reason = job.cancel_reason or "app_stopped"
@@ -551,8 +428,8 @@ class RouterComponent:
         tasks = [j.task for j in jobs if j.task is not None]
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        if self._follow_ups:
-            await asyncio.gather(*list(self._follow_ups), return_exceptions=True)
+        if self._changes:
+            await asyncio.gather(*list(self._changes), return_exceptions=True)
         for lane in self._lanes.values():
             heads = [*lane.waiting, *jobs]
             for job in [*lane.waiting, *(p for j in heads for p in j.parts)]:
@@ -561,20 +438,9 @@ class RouterComponent:
                         self._refusal(job, NOT_RUNNING, "the app stops; it runs later")
                     )
         self._lanes.clear()
-        self._free.clear()
-        self._forks.clear()
         self._ctx = None
 
     # ------------------------------------------------------------ interface
-
-    def routes(self) -> list[web.RouteDef]:
-        """The routes for ``HttpServer.add_routes``: the test invocation."""
-        return RouterApi(self._running).routes()
-
-    def _running(self) -> RouterComponent:
-        if self._ctx is None or self._stopping:
-            raise ApiError(503, "not_ready", "the agent runtime is not running")
-        return self
 
     def add_result_listener(self, listener: ResultListener) -> None:
         """Call ``listener`` with each final result, also of resumed runs.
@@ -588,9 +454,9 @@ class RouterComponent:
         """Call ``listener(agent_id, running)`` when an invocation starts or ends.
 
         ``running`` is the number of invocations of the agent that run now,
-        in every lane of the agent (also Assist lanes). Test invocations do
-        not count. Task-17 uses it for the status sensor. ``listener`` is a
-        plain function. It must be fast.
+        in every lane of the agent (also Assist lanes). The link
+        uses it for the status sensor. ``listener`` is a plain function. It
+        must be fast.
         """
         self._activity.append(listener)
 
@@ -629,46 +495,6 @@ class RouterComponent:
         """
         return await self._submit(request, parent_guard=parent_guard)
 
-    async def submit_follow_up(
-        self, agent_id: str, follow_up: FollowUp, *, after: str | None = None
-    ) -> InvocationHandle:
-        """Accept a follow-up invocation of a turn (design section 13.1).
-
-        A follow-up waits as in mode ``queued`` in every concurrency mode: it
-        never cancels other work, a busy lane never refuses it, and mode
-        ``restart`` never cancels it. If the same follow-up is already queued
-        or running for the agent, return the handle of that invocation.
-        ``after`` names the invocation that asked for it.
-        """
-        caller = dict(follow_up.caller)
-        if after is not None:
-            caller["after_invocation"] = after
-        request = InvocationRequest(
-            agent_id, follow_up.source, data=follow_up.data, caller=caller
-        )
-        return await self._submit(request, follow_up=True)
-
-    def _same_follow_up(self, request: InvocationRequest) -> _Job | None:
-        # A review after a change of instructions is the same review when
-        # it names the same epoch, also across sources: a queued row of an
-        # earlier version has the source ``review`` (task-59 L2).
-        epoch = review_epoch(request.data)
-        for lane in self._lanes.values():
-            for job in [*lane.running, *lane.waiting]:
-                if (
-                    not job.follow_up
-                    or job.cancel_reason is not None
-                    or job.request.agent_id != request.agent_id
-                ):
-                    continue
-                if epoch is not None and review_epoch(job.request.data) == epoch:
-                    return job
-                if job.request.source == request.source and dict(
-                    job.request.data
-                ) == dict(request.data):
-                    return job
-        return None
-
     def _waiting_trigger_turn(self, request: InvocationRequest) -> _Job | None:
         """The waiting job of the same conversation trigger, or ``None``
         (TASK-160). A conversation delivery to a pipeline agent is a review,
@@ -701,7 +527,6 @@ class RouterComponent:
         self,
         request: InvocationRequest,
         *,
-        follow_up: bool = False,
         parent_guard: InvocationGuard | None = None,
     ) -> InvocationHandle:
         if self._ctx is None:
@@ -712,7 +537,6 @@ class RouterComponent:
             uuid.uuid4().hex,
             request,
             asyncio.get_running_loop().create_future(),
-            follow_up=follow_up,
             parent_guard=parent_guard,
         )
         handle = InvocationHandle(job.id, job.future)
@@ -720,12 +544,11 @@ class RouterComponent:
             if self._stopping:
                 msg = "the router is not running"
                 raise RouterNotRunningError(msg)
-            same = self._same_follow_up(request) if follow_up else None
-            if same is None and (same := self._waiting_trigger_turn(request)):
+            same = self._waiting_trigger_turn(request)
+            if same is not None:
                 # Synchronous, so the job cannot start between the look-up
                 # and the merge.
                 _join_trigger_fire(same, request)
-            if same is not None:
                 return InvocationHandle(same.id, same.future)
             agent = await self._agents().get(request.agent_id)
             if agent is not None:
@@ -745,12 +568,10 @@ class RouterComponent:
             # A mergeable invocation merges into the waiting one with the
             # same merge key (task-57). It takes no queue slot, so the queue
             # limit does not refuse it.
-            merges = not follow_up and lane.merge_target(job) is not None
-            # A follow-up waits as in mode queued, with no size limit (see
-            # ``submit_follow_up``).
+            merges = lane.merge_target(job) is not None
             refusal = (
                 None
-                if follow_up or merges
+                if merges
                 else _mode_refusal(mode, size, lane, operator=request.operator)
             )
             if refusal is not None:
@@ -762,16 +583,16 @@ class RouterComponent:
             # lanes, under the lock, so the same lane object goes back.
             self._lanes[request.queue_key] = lane
             # The target can start during the insert: look again.
-            target = None if follow_up else lane.merge_target(job)
+            target = lane.merge_target(job)
             if target is not None:
                 self._add_part(lane, target, job)
                 return handle
-            if mode == "restart" and not follow_up:
-                # A follow-up (a review) is never cancelled by a restart.
-                # Nor is a peer message (task-55 review L2): the sender got
-                # "queued" and does not learn of a loss.
+            if mode == "restart":
+                # A peer message is never cancelled by a restart (task-55
+                # review L2): the sender got "queued" and does not learn of
+                # a loss.
                 for other in [*lane.running, *lane.waiting]:
-                    if not other.follow_up and other.request.source != PEER_SOURCE:
+                    if other.request.source != PEER_SOURCE:
                         self._cancel_job(lane, other, "cancelled")
             lane.waiting.append(job)
             self._pump(lane)
@@ -854,8 +675,7 @@ class RouterComponent:
     async def cancel(self, invocation_id: str) -> bool:
         """Cancel a queued or running invocation. Return false if unknown.
 
-        The invocation records ``cancelled`` and writes nothing more. A fork
-        can be cancelled too.
+        The invocation records ``cancelled`` and writes nothing more.
         """
         for lane in self._lanes.values():
             for job in [*lane.running, *lane.waiting]:
@@ -863,42 +683,17 @@ class RouterComponent:
                     self._cancel_job(lane, job, "cancelled")
                     self._pump(lane)
                     return True
-        for job in self._forks:
-            if job.id == invocation_id and job.cancel_reason is None:
-                self._cancel_fork(job)
-                return True
         return False
 
-    def _cancel_fork(self, job: _Job) -> None:
-        job.cancel_reason = "cancelled"
-        if job.task is not None:
-            job.task.cancel()
-
-    def _cancel_forks_of(self, invocation_id: str) -> None:
-        """Cancel the forks that a sub-agent invocation started. Never raises.
-
-        A fork of a main invocation is independent of it, but the work of a
-        sub-agent belongs to the call of its parent (task-58 review L3).
-        """
-        for job in list(self._forks):
-            if (
-                job.cancel_reason is None
-                and _fork_starter(job.request) == invocation_id
-            ):
-                self._cancel_fork(job)
-
     def _on_agent_change(self, event: ChangeEvent) -> None:
-        """Check the running forks when an agent changes (task-58), and tell
-        the harness of the agent (``Harness.changed``, TASK-210.3)."""
+        """Tell the harness of the agent about its change
+        (``Harness.changed``, TASK-210.3)."""
         if event.topic != "agents" or self._stopping:
             return
         loop = asyncio.get_running_loop()
-        tasks = [loop.create_task(self._harness_changed(event.action, event.id))]
-        if any(True for _ in self._forks):
-            tasks.append(loop.create_task(self._check_forks()))
-        for task in tasks:
-            self._follow_ups.add(task)
-            task.add_done_callback(self._follow_ups.discard)
+        task = loop.create_task(self._harness_changed(event.action, event.id))
+        self._changes.add(task)
+        task.add_done_callback(self._changes.discard)
 
     async def _harness_changed(self, action: str, agent_id: str) -> None:
         """Hand one agent change to the harness of the agent. A deleted
@@ -917,93 +712,7 @@ class RouterComponent:
         except Exception:
             _LOG.exception("the harness of agent %s failed on %s", agent_id, action)
 
-    async def _check_forks(self) -> None:
-        """Cancel each fork whose agent or an ancestor is off or deleted."""
-        try:
-            reader = self._agents()
-            for job in list(self._forks):
-                if job.cancel_reason is not None:
-                    continue
-                agent = await reader.get(job.request.agent_id)
-                if agent is None or not agent.enabled:
-                    self._cancel_fork(job)
-                    continue
-                if agent.parent_agent_id is None:
-                    continue
-                try:
-                    chain = await reader.ancestors(agent.id)
-                except AgentNotFoundError:
-                    self._cancel_fork(job)
-                    continue
-                if not chain or any(not a.enabled for a in chain):
-                    self._cancel_fork(job)
-        except Exception:
-            _LOG.exception("cannot check the running forks")
-
     # ------------------------------------------------------------ forks
-
-    def fork_count(self, agent_id: str) -> int:
-        """The number of forks of ``agent_id`` that run now (task-58)."""
-        return self._forks.count(agent_id)
-
-    def fork_room(self, agent_id: str) -> tuple[int, int]:
-        """The running forks of the agent and the limit (``ForkAccess``)."""
-        return self._forks.count(agent_id), self._forks.limit
-
-    async def submit_fork(
-        self, request: InvocationRequest, *, body: Any = None
-    ) -> InvocationHandle:
-        """Start the fork ``request`` and return its handle at once (task-58).
-
-        ``request`` has the source ``fork``. The fork runs outside the lanes
-        of the agent: it never waits for, blocks or cancels a main
-        invocation, and mode ``restart`` never cancels it. Each agent runs
-        at most ``router.max_forks_per_agent`` forks. The harness of the
-        agent runs the fork; it reads ``body`` (``HarnessRun.fork_body``).
-        When the fork ends, the router tells the harness
-        (``Harness.fork_ended``). Raise ``ForkError`` if the fork cannot
-        start. The fork ID is the invocation ID of the handle.
-        """
-        if self._ctx is None:
-            raise ForkError(NOT_RUNNING, "the router is not running")
-        agent_id = request.agent_id
-        job = _Job(
-            uuid.uuid4().hex,
-            request,
-            asyncio.get_running_loop().create_future(),
-            fork=True,
-            fork_body=body,
-        )
-        async with self._lock:
-            if self._stopping:
-                raise ForkError(NOT_RUNNING, "the router is not running")
-            agent = await self._agents().get(agent_id)
-            if agent is None:
-                raise ForkError(AGENT_NOT_FOUND, "the agent does not exist")
-            if not agent.enabled:
-                raise ForkError(AGENT_OFF, "the agent is turned off")
-            if not self._forks.take(agent_id, job):
-                limit = self._forks.limit
-                raise ForkError(
-                    FORK_LIMIT,
-                    f"the agent runs {limit} forks; the limit is "
-                    f"router.max_forks_per_agent ({limit}). Wait for a fork "
-                    "to end",
-                )
-            job.parent_agent_id = agent.parent_agent_id
-            try:
-                await self._db().run(
-                    lambda c: store.insert(c, job.id, request, status="queued")
-                )
-            except BaseException:
-                self._forks.release(agent_id, job)
-                raise
-            job.task = asyncio.create_task(self._run(job), name=f"fork-{job.id}")
-            job.task.add_done_callback(lambda _t: self._forks.release(agent_id, job))
-        # The count of the status sensor stays that of the main thread, but
-        # the event tells the management UI that a new invocation exists.
-        self._notify_activity(agent_id)
-        return InvocationHandle(job.id, job.future)
 
     def _cancel_children(self, invocation_id: str) -> None:
         """Cancel the queued and running sub-agent invocations that an
@@ -1028,65 +737,6 @@ class RouterComponent:
         db = self._db()
         return await db.run(lambda c: store.get(c, invocation_id))
 
-    async def test(
-        self,
-        agent_id: str,
-        *,
-        definition: AgentDefinition | None = None,
-        text: str | None = None,
-        data: Mapping[str, Any] | None = None,
-        states: Mapping[str, Mapping[str, Any]] | None = None,
-    ) -> TestOutcome:
-        """Run a test invocation: one dry-run agent turn with sample data.
-
-        The test does not use the queue, so it never waits for, or cancels,
-        real work. Tools check the scope as usual, but do not change HA or a
-        store. ``states`` replace the state cache for this turn.
-        """
-        if self._ctx is None or self._stopping:
-            msg = "the router is not running"
-            raise RouterNotRunningError(msg)
-        reader = self._agents()
-        if definition is not None:
-            agent = await reader.check_draft(agent_id, definition)
-            errors = self.definition_check(definition) if self.definition_check else []
-            if errors:
-                msg = "the agent definition is not valid"
-                raise DefinitionInvalidError(msg, errors)
-            agent = replace(agent, definition=definition)
-        else:
-            found = await reader.get(agent_id)
-            if found is None:
-                msg = f"no agent with ID {agent_id!r}"
-                raise AgentNotFoundError(msg)
-            agent = found
-        # A draft test ran a definition that no version holds. The marker
-        # tells history readers that agent_version is only the base.
-        caller = {"draft": True} if definition is not None else {}
-        request = InvocationRequest(
-            agent_id, "test", text=text, data=data or {}, caller=caller
-        )
-        samples = {
-            eid: sample_state(eid, value) for eid, value in (states or {}).items()
-        }
-        job = _Job(
-            uuid.uuid4().hex,
-            request,
-            asyncio.get_running_loop().create_future(),
-            dry_run=True,
-            agent_override=agent,
-            samples=samples,
-            states=StateOverlay(self._ctx.states, samples) if samples else None,
-        )
-        await self._db().run(
-            lambda c: store.insert(c, job.id, request, status="queued", dry_run=True)
-        )
-        self._free.add(job)
-        job.task = asyncio.create_task(self._run(job))
-        job.task.add_done_callback(lambda _t: self._free.discard(job))
-        result = await asyncio.shield(job.future)
-        return TestOutcome(result, **job.test_parts)
-
     # ------------------------------------------------------------ lanes
 
     def _mode(self, agent: Agent, request: InvocationRequest) -> tuple[Mode, int]:
@@ -1094,10 +744,10 @@ class RouterComponent:
             # Assist runs the messages of one conversation in order. The
             # chat of an agent is one conversation, so its messages run one
             # at a time, outside the concurrency mode of the agent. A chat
-            # message of a code agent that the budget holds frees the
-            # queue (TASK-151, ``_release``).
+            # message that the harness holds frees the queue (TASK-151,
+            # ``_release``).
             return "queued", self._config.assist_queue_size
-        concurrency = agent.effective.concurrency
+        concurrency = agent.definition.concurrency
         if request.source == PEER_SOURCE and concurrency.mode == "restart":
             # A peer message never cancels the work of another agent
             # (task-55): it waits as in mode queued.
@@ -1114,25 +764,16 @@ class RouterComponent:
             self._start(lane, job)
 
     def _release(self, job: _Job) -> None:
-        """Free the lane of a running chat message of a code agent that the
-        budget or a provider wait holds (TASK-151, TASK-169). The message
-        keeps its place in the pending wake of the agent, so the next
-        message starts after it in the same order. In a budget hold, a
-        flagged message can then start an operator turn. The job
-        stays in ``running``, so a stop or a cancel still finds it."""
+        """Free the lane of a running invocation that its harness holds
+        (TASK-151, ``HarnessRun.release``), so the next message starts after
+        it in the same order. The job stays in ``running``, so a stop or a
+        cancel still finds it."""
         if job.released or self._stopping:
             return
         job.released = True
         lane = self._lanes.get(job.request.queue_key)
         if lane is not None and job in lane.running:
             self._pump(lane)
-
-    def _take_lane(self, job: _Job) -> None:
-        """A turn takes the held chat message ``job`` (TASK-151). The job
-        holds its lane again, so the router sends no other chat message
-        until the turn ends: no unheld message joins the turn. Other jobs of
-        the lane that started while the job was held keep running."""
-        job.released = False
 
     def _start(self, lane: _Lane, job: _Job) -> None:
         lane.running.add(job)
@@ -1147,66 +788,6 @@ class RouterComponent:
             if not lane.running and not lane.waiting:
                 self._lanes.pop(lane.key, None)
         self._notify_activity(job.request.agent_id)
-        self._start_follow_ups(job)
-
-    def _start_follow_ups(self, job: _Job) -> None:
-        """Submit the follow-up invocations of the turn of a finished job.
-
-        The lane has freed the job, so a follow-up never cancels or waits
-        for the turn that asked for it. It goes through ``submit`` like any
-        other invocation: in mode ``restart`` it cancels the next running
-        job, in mode ``single`` a busy lane refuses it. Never raises.
-        """
-        try:
-            if job.dry_run or self._stopping:
-                return
-            for follow_up in job.follow_ups:
-                task = asyncio.create_task(self._submit_follow_up(job, follow_up))
-                self._follow_ups.add(task)
-                task.add_done_callback(self._follow_ups.discard)
-        except Exception:
-            _LOG.exception("cannot start the follow-ups of invocation %s", job.id)
-
-    async def _submit_follow_up(self, job: _Job, follow_up: FollowUp) -> None:
-        """Submit one follow-up. Log and record a failure; never raise."""
-        try:
-            handle = await self.submit_follow_up(
-                job.request.agent_id, follow_up, after=job.id
-            )
-        except Exception as err:
-            _LOG.exception("cannot submit a follow-up of invocation %s", job.id)
-            try:
-                request = InvocationRequest(
-                    job.request.agent_id,
-                    follow_up.source,
-                    data=follow_up.data,
-                    caller={**follow_up.caller, "after_invocation": job.id},
-                )
-            except ValueError:
-                return
-            await self._record_failed_follow_up(request, err)
-            return
-        if handle.done():
-            result = await handle.result()
-            if result.status == "error":
-                _LOG.warning(
-                    "the %s follow-up of invocation %s was refused: %s",
-                    follow_up.source,
-                    job.id,
-                    result.error_code,
-                )
-
-    async def _record_failed_follow_up(
-        self, request: InvocationRequest, err: Exception
-    ) -> None:
-        """Record a follow-up that ``submit`` could not take, as an error."""
-        try:
-            failed = _Job(
-                uuid.uuid4().hex, request, asyncio.get_running_loop().create_future()
-            )
-            await self._refuse(failed, FOLLOW_UP_FAILED, f"{type(err).__name__}: {err}")
-        except Exception:
-            _LOG.exception("cannot record a failed follow-up of %s", request.agent_id)
 
     def _cancel_job(self, lane: _Lane, job: _Job, reason: str) -> None:
         job.cancel_reason = reason
@@ -1224,8 +805,7 @@ class RouterComponent:
         # in the tasks that it starts (for example the summary update).
         current_invocation.set(job.id)
         # Set explicitly for each job (TASK-142): a job that an operator
-        # turn submits (a follow-up, a sub-agent message) does not inherit
-        # the operator turn.
+        # turn submits does not inherit the operator turn.
         current_operator.set(
             OperatorTurn(job.request.agent_id) if job.request.operator else None
         )
@@ -1245,16 +825,14 @@ class RouterComponent:
             # The sub-agent invocations that this one sent stop too, and
             # theirs in turn (task-51.5).
             self._cancel_children(job.id)
-            if job.request.source == "parent":
-                self._cancel_forks_of(job.id)
             harness = self._harness_of(job)
             if (
                 job.cancel_reason == "app_stopped"
                 and harness is not None
                 and harness.keeps_on_stop(_JobRun(self, job))
             ):
-                # The harness keeps the invocation (TASK-68: a chat message
-                # waits in the pending wake of a code agent). The row stays
+                # The harness keeps the invocation (a chat message
+                # waits in the inbox of a machine agent). The row stays
                 # running, so the next start resumes it (``_recover``) and
                 # the reply reaches it.
                 if not job.future.done():
@@ -1275,8 +853,6 @@ class RouterComponent:
             result = await asyncio.shield(
                 self._fallback(job, "runtime_unavailable", error=repr(err))
             )
-        if job.fork:
-            await asyncio.shield(self._fork_ended(job.request, result, job.agent))
         await asyncio.shield(self._settle_parts(job, result))
         self._deliver(job, result)
 
@@ -1284,7 +860,7 @@ class RouterComponent:
         self, job: _Job
     ) -> tuple[Agent | None, tuple[str, str] | None, InvocationGuard | None]:
         """The agent of the job, or the refusal. Also the parent guard."""
-        agent = job.agent_override or await self._agents().get(job.request.agent_id)
+        agent = await self._agents().get(job.request.agent_id)
         if agent is None:
             return None, (AGENT_NOT_FOUND, "the agent does not exist"), None
         job.parent_agent_id = agent.parent_agent_id
@@ -1294,11 +870,11 @@ class RouterComponent:
         if harness_refusal is not None:
             return agent, harness_refusal, None
         # The agent and its definition can change while the job waits.
-        refusal = None if job.dry_run else _agent_refusal(agent, job.request)
+        refusal = _agent_refusal(agent, job.request)
         if refusal is not None:
             return agent, refusal, None
         job.agent = agent
-        if job.request.source == PEER_SOURCE and not job.dry_run:
+        if job.request.source == PEER_SOURCE:
             # The link can change while the message waits (task-55 review
             # L1): the receiver pays for it only if it still holds.
             refusal = await self._peer_refusal(agent, job.request)
@@ -1310,42 +886,6 @@ class RouterComponent:
         # current cores of its ancestors, and its calls pass their guards.
         refusal, parent_guard = await self._sub_agent_guard(agent, job)
         return agent, refusal, parent_guard
-
-    async def _wait_for_ha(self, job: _Job) -> bool:
-        """Wait for the end of an HA outage before a handler that reads HA
-        state runs (TASK-136). Return False if HA is still not current after
-        ``outage.HA_WAIT_SECONDS``.
-
-        Only the sources in ``outage.HA_WAIT_SOURCES`` wait: no caller waits for
-        them. The lane of the agent waits too, so the invocations that
-        arrive in this time merge by the concurrency mode of the agent. An
-        app stop cancels the wait. After the outage episode expired
-        (``OUTAGE_BOUND``), nothing waits: the handler runs, and a failure
-        counts as an agent error.
-        """
-        states = self.outages()
-        if states is None or job.request.source not in outage.HA_WAIT_SOURCES:
-            return True
-        if outage.no_wait(states):
-            return True
-        _LOG.info("invocation %s waits for HA", job.id)
-        with contextlib.suppress(TimeoutError):
-            async with asyncio.timeout(outage.HA_WAIT_SECONDS):
-                await states.wait_current()
-        if not outage.no_wait(states):
-            _LOG.warning(
-                "invocation %s: HA was not reachable for %g s",
-                job.id,
-                outage.HA_WAIT_SECONDS,
-            )
-            return False
-        return True
-
-    def outages(self) -> OutageView | None:
-        """The HA outage view of the state cache, or ``None``."""
-        ctx = self._ctx
-        states: OutageView | None = None if ctx is None else ctx.states
-        return states
 
     async def _execute(self, job: _Job) -> InvocationResult:
         agent, refusal, parent_guard = await self._admit(job)
@@ -1395,10 +935,9 @@ class RouterComponent:
             return (PARENT_NOT_FOUND, str(err)), None
         if not chain:
             return (PARENT_NOT_FOUND, "the parent of the sub-agent is deleted"), None
-        if not job.dry_run and (off := next((a for a in chain if not a.enabled), None)):
+        if off := next((a for a in chain if not a.enabled), None):
             return (PARENT_OFF, f"the ancestor {off.name!r} is turned off"), None
-        store_id = agent.private_store.id if agent.private_store else None
-        errors = ancestor_errors(chain, agent.definition, store_id)
+        errors = ancestor_errors(chain, agent.definition)
         if errors:
             first = errors[0]
             path = ".".join(str(p) for p in first["loc"])
@@ -1412,47 +951,6 @@ class RouterComponent:
             return None, live
         return None, ancestor_guards([(a.id, a.definition) for a in chain])
 
-    async def _inputs(
-        self, agent: Agent, samples: Mapping[str, State]
-    ) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
-        """The current values of the input entities (design section 9.4).
-
-        The second item holds ``last_changed`` and ``last_reported`` of each
-        known input entity. Only the prompt shows it: rules keep the plain
-        values.
-        """
-        ctx = self._ctx
-        assert ctx is not None  # noqa: S101 - only called while running
-        if not ctx.states.ready:
-            with contextlib.suppress(TimeoutError):
-                async with asyncio.timeout(self._config.state_wait_seconds):
-                    await ctx.states.wait_ready()
-        ids = list(agent.definition.inputs.entities)
-        ids += self._device_entities(agent.definition.inputs.devices)
-        values: dict[str, Any] = {}
-        times: dict[str, dict[str, str]] = {}
-        for entity_id in [*ids, *samples]:
-            state = samples.get(entity_id) or ctx.states.get(entity_id)
-            values[entity_id] = None if state is None else state.state
-            if state is not None:
-                times[entity_id] = {
-                    "last_changed": state.last_changed.isoformat(),
-                    "last_reported": state.last_reported.isoformat(),
-                }
-        return values, times
-
-    def _device_entities(self, devices: Iterable[str]) -> list[str]:
-        devices = list(devices)
-        if not devices or self._tools is None or self._tools.registry is None:
-            return []
-        snapshot = self._tools.registry.last()
-        if snapshot is None:
-            return []
-        found: set[str] = set()
-        for device_id in devices:
-            found |= snapshot.all_entities_of_device(device_id)
-        return sorted(found)
-
     # ------------------------------------------------------------ results
 
     def _result(self, job: _Job, status: Any, **fields: Any) -> InvocationResult:
@@ -1462,13 +960,6 @@ class RouterComponent:
             agent_id=job.request.agent_id,
             status=status,
             agent_version=None if agent is None else agent.version,
-            dry_run=job.dry_run,
-            pipeline_version=(
-                job.pipeline_version
-                if job.pipeline_version is not None
-                else (None if agent is None else agent.pipeline_version)
-            ),
-            handler_chain=job.chain,
             parent_agent_id=job.parent_agent_id,
             source=job.request.source,
             **fields,
@@ -1490,19 +981,16 @@ class RouterComponent:
                 "cancelled",
                 error_code=CANCELLED,
                 error="the invocation was cancelled",
-                turn_id=job.turn_id,
             )
         )
 
     async def _fallback(
         self, job: _Job, reason: FallbackReason, **fields: Any
     ) -> InvocationResult:
-        agent = job.agent or job.agent_override
+        agent = job.agent
         if agent is None:
             agent = await self._agents().get(job.request.agent_id)
-        # No caller waits for a fork (task-58), so ``on_failure`` does not
-        # apply: a failed fork never shows the result of another one.
-        definition = None if agent is None or job.fork else agent.effective
+        definition = None if agent is None else agent.definition
         result = await fallback_result(
             self._db(),
             self._result(job, "fallback", **fields),
@@ -1537,19 +1025,19 @@ class RouterComponent:
         reader = self._agents()
         resumed = 0
         for row in rows:
-            # A fork never resumes in a lane (task-58): it records the
-            # fallback with ``app_restart``, as a running invocation does.
-            fork = row.request.source == FORK_SOURCE
-            # A chat message of a code agent waits in the pending wake of
-            # its agent through a restart (TASK-68): it runs again, and its
-            # wait finds the same message.
+            # A fork or a test invocation of an earlier version never runs
+            # again: it records the fallback with ``app_restart``, as a
+            # running invocation does.
+            old = row.dry_run or row.request.source in REMOVED_SOURCES
+            # The harness can resume a chat message after a restart: its
+            # item still waits in the inbox of the agent.
             resume = (
                 row.status == "running"
-                and not row.dry_run
+                and not old
                 and row.request.source == CHAT_SOURCE
                 and await self._resumes(reader, row.request)
             )
-            if (row.status == "running" and not resume) or row.dry_run or fork:
+            if (row.status == "running" and not resume) or old:
                 version = (
                     None
                     if row.agent_version is None
@@ -1565,21 +1053,11 @@ class RouterComponent:
                     dry_run=row.dry_run,
                     source=row.request.source,
                 )
-                definition = None if version is None or fork else version.definition
-                if definition is not None:
-                    # The runtime settings of the agent (TASK-82.2) hold the
-                    # on-failure result of a code agent.
-                    current = await reader.get(row.request.agent_id)
-                    if current is not None and current.runtime is not None:
-                        definition = current.runtime.apply(definition)
+                definition = None if version is None or old else version.definition
                 result = await fallback_result(
                     db, base, row.request, definition, "app_restart"
                 )
                 result = await self._finish(result)
-                if fork:
-                    # The harness learns that the fork ended: the pipeline
-                    # harness adds the marker to the main history.
-                    await self._fork_ended(row.request, result, None)
                 for listener in list(self._listeners):
                     try:
                         listener(result)
@@ -1590,8 +1068,6 @@ class RouterComponent:
                 row.id,
                 row.request,
                 asyncio.get_running_loop().create_future(),
-                # A follow-up keeps its queued semantics after a restart.
-                follow_up="after_invocation" in row.request.caller,
             )
             lane = self._lanes.setdefault(
                 row.request.queue_key, _Lane(row.request.queue_key)
@@ -1638,23 +1114,7 @@ class RouterComponent:
                 HARNESS_UNAVAILABLE,
                 f"no harness runs agents of the kind {kind!r} on this install",
             )
-        return harness.refusal(agent, job.request, dry_run=job.dry_run)
-
-    async def _fork_ended(
-        self,
-        request: InvocationRequest,
-        result: InvocationResult,
-        agent: Agent | None,
-    ) -> None:
-        """Tell the harness of the agent that a fork ended. Never raises."""
-        try:
-            if agent is None:
-                agent = await self._agents().get(request.agent_id)
-            harness = None if agent is None else self.harnesses.find(agent)
-            if harness is not None:
-                await harness.fork_ended(request, result)
-        except Exception:
-            _LOG.exception("cannot end fork %s", result.invocation_id)
+        return harness.refusal(agent, job.request)
 
     def _harness_of(self, job: _Job) -> Harness | None:
         """The harness of the admitted agent of ``job``, or ``None``."""
@@ -1671,12 +1131,6 @@ class RouterComponent:
             msg = "the router is not running"
             raise RouterNotRunningError(msg)
         return self._reader
-
-
-def _fork_starter(request: InvocationRequest) -> Any:
-    """The invocation that started the fork ``request``, or ``None``."""
-    block = request.caller.get(FORK_KEY)
-    return block.get("started_by") if isinstance(block, Mapping) else None
 
 
 async def fallback_result(
@@ -1721,6 +1175,5 @@ __all__ = [
     "RetryingChatModels",
     "RouterComponent",
     "RouterNotRunningError",
-    "TestOutcome",
     "fallback_result",
 ]

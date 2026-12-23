@@ -5,10 +5,8 @@ import {
 } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { ApiError } from "./client";
-import type { AgentKind, HarnessList } from "./types";
-import { agentQuery, agentsQuery, harnessesQuery } from "./queries";
-import { transcriptHeadQuery } from "./transcript";
-import { storedHarnesses } from "./harnessStore";
+import type { AgentKind } from "./types";
+import { agentQuery, agentsQuery } from "./queries";
 
 /** The `localStorage` key of the kinds of the agents that this browser
  * saw (TASK-185). */
@@ -32,7 +30,7 @@ function saveKinds(kinds: Record<string, AgentKind>): void {
   try {
     window.localStorage.setItem(KINDS_KEY, JSON.stringify(kinds));
   } catch {
-    // The kind is only a hint for the prefetch.
+    // The kind is only a hint for the first view.
   }
 }
 
@@ -79,69 +77,6 @@ export function knownKind(
 
 function isGone(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
-}
-
-/** The screen shows the error of its own query. */
-function ignore(): void {
-  // Nothing to do.
-}
-
-/**
- * Start the request of the newest turns of a chat at once (TASK-185). The
- * chat screen waits for the agent to pick its view, so without this the
- * conversation request starts only after the agent request ends: two
- * round trips in series. With a known kind, both requests start
- * together. With no known kind, the conversation request waits for the
- * agent: a pipeline agent never reads the conversation.
- *
- * The router runs the loader again on each change of the search (for
- * example `?view=`). With `staleTime: "static"` the query fetches only
- * when the cache holds no data, so these runs send no request. The screen refetches stale data
- * itself when it mounts.
- */
-export function prefetchChat(client: QueryClient, agentId: string): void {
-  const head = () => {
-    client
-      .query({ ...transcriptHeadQuery(agentId), staleTime: "static" })
-      .catch(ignore);
-  };
-  const kind = knownKind(client, agentId);
-  if (kind !== undefined) {
-    readsConversation(client, kind, head);
-    return;
-  }
-  client
-    .query({ ...agentQuery(agentId), staleTime: "static" })
-    .then((agent) => {
-      rememberKind(agentId, agent.definition.kind);
-      readsConversation(client, agent.definition.kind, head);
-    })
-    .catch((error: unknown) => {
-      if (isGone(error)) forgetKind(agentId);
-    });
-}
-
-/**
- * Call `then` when an agent of `kind` reads a conversation: its harness has
- * the feature `conversation` (TASK-208.3). The descriptors come from the
- * cache (or the stored copy), else from their request.
- */
-function readsConversation(
-  client: QueryClient,
-  kind: AgentKind,
-  then: () => void,
-): void {
-  const decide = (list: HarnessList | undefined) => {
-    const harness = list?.harnesses.find((h) => h.kind === kind);
-    if (harness?.features.includes("conversation")) then();
-  };
-  const cached =
-    client.getQueryData(harnessesQuery().queryKey) ?? storedHarnesses();
-  if (cached) {
-    decide(cached);
-    return;
-  }
-  client.query(harnessesQuery()).then(decide).catch(ignore);
 }
 
 /**

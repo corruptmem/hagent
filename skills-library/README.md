@@ -2,21 +2,18 @@
 
 This folder holds the **library skills**. A library skill is advice on how
 to build and run an agent. The advice stays true if hagent changes. So a
-library skill names no hagent tool and no hagent file layout. For the
-mechanics of hagent, a library skill points to the **app skills** in
-`app/src/hagent_app/code/skills/`.
+library skill names no hagent tool and no hagent file layout. "See the app
+skills" in a skill text means the mechanics of the harness that runs the
+agent.
 
 Each skill is a folder with a `SKILL.md` file in the Agent Skills format
 (agentskills.io). The audience is an agent that works alone, in turns,
 with no person to pair with.
 
-The app serves the library read-only (TASK-115). Each code agent selects
-library skills with the definition field `library_skills`, and a new code
-agent gets the installation setting `library_skills_default`. Each turn
-loads the selected skills after the private skills and the app skills.
-The decision record
-`docs/decisions/2026-12-02-ship-the-skill-library-with-the-app.md` gives
-the rules. A new skill does not join the selection of an existing agent.
+**The app does not read this folder since TASK-255.4**, and the image does
+not hold it. The code harness served it. To use a skill for a machine agent,
+import it as a shared skill on the Skills page (`POST api/skills/import`,
+`docs/api.md`) from the public repository, and add it to the agent.
 
 ## Skills
 
@@ -55,15 +52,6 @@ the rules. A new skill does not join the selection of an existing agent.
 - No model IDs of a provider. They change too often.
 - Our own skills use ASD-STE100 style. An adapted skill can keep the
   wording of its source.
-- Do not remove or rename a skill without a migration that changes the
-  definition field `library_skills` of each agent and the stored setting
-  `library_skills_default`. The save of a definition refuses a name that
-  the library does not have, so an old name blocks each save of the agent
-  until it goes. A turn skips the name. A create or a reset leaves the
-  name out of the default set and logs a warning.
-- Do not remove a skill of the default set (`DEFAULT_LIBRARY_SKILLS`)
-  without a change of that list. The image build and the app start check
-  that the folder holds each skill of it.
 - Each skill passes the artifact scanner of the harness.
   `app/tests/test_skills_library.py` checks the format, the scanner, the
   rules above and this table.

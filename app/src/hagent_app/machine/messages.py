@@ -893,7 +893,6 @@ class Messages:
         ident: str,
         choice_id: Any,
         text: Any,
-        user: str | None,
     ) -> tuple[dict[str, Any], dict[str, str]]:
         """Record the answer of the operator to an open question. Return the
         question message and the chosen choice. Raise ``MessageError``:
@@ -930,7 +929,8 @@ class Messages:
                 answer = {
                     "choice": chosen["id"],
                     "text": text or None,
-                    "user_id": user,
+                    # Always null: the UI has no login (TASK-255.6).
+                    "user_id": None,
                     "at": now,
                 }
                 conn.execute(
@@ -953,7 +953,7 @@ class Messages:
         )
 
     async def answered(
-        self, agent_id: str, ident: str, invocation_id: str, text: str, by: str | None
+        self, agent_id: str, ident: str, invocation_id: str, text: str
     ) -> dict[str, Any]:
         """The chat took the answer: unpin the question by the operator and
         store the reply of the pin with the invocation ID."""
@@ -969,11 +969,10 @@ class Messages:
                     agent_id,
                     pin_id,
                     invocation_id=invocation_id,
-                    user_id=by,
                     text=text,
                     at=now,
                 )
-                pin_store.unpin(conn, agent_id, pin_id, by or "operator", now)
+                pin_store.unpin(conn, agent_id, pin_id, "operator", now)
 
         await self._db.run(run)
         self._pins_changed(agent_id, "unpinned")

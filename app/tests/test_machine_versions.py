@@ -26,7 +26,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, store
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import AppContext
-from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.server import HttpServer
@@ -62,11 +62,12 @@ from hagent_app.machine.versions import (
 )
 from hagent_app.storage import Database
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.no_machines import NO_MACHINES
+from helpers.other_kind import other_kind
 from helpers.router import make_router
 from helpers.tools import harness
 from helpers.wait import WAIT_SECONDS, polls, wait_until
 
-SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="t", data_dir=Path())  # noqa: S106
 AGENT = "v1"
 START = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 GIB = 1024**3
@@ -712,7 +713,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = make_router(cast("Any", object()))
+        router = make_router()
         router.agent_events = h.agents._events
         machine = MachineComponent(router.harnesses)
         http = HttpServer()
@@ -727,7 +728,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             await api.close()
             await router.stop()
             await machine.stop()
-            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+            await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
 
 def _snaps(env: Env, agent_id: str) -> list[str]:
@@ -819,10 +820,11 @@ async def test_the_export_route_streams_the_version_without_exclusions(
 async def test_the_version_routes_refuse_an_agent_of_another_harness(
     env: Env,
 ) -> None:
-    agent = await env.h.agent()
-    assert not MACHINE.owns(agent.definition)
-    response = await env.api.get(f"/api/agents/{agent.id}/machine/versions")
-    assert response.status == 404
+    with other_kind() as kind:
+        agent = await env.h.agent(kind=kind)
+        assert not MACHINE.owns(agent.definition)
+        response = await env.api.get(f"/api/agents/{agent.id}/machine/versions")
+        assert response.status == 404
 
 
 # ------------------------------------------------------- review fixes

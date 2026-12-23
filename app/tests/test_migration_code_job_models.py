@@ -8,10 +8,9 @@ import json
 import sqlite3
 from pathlib import Path
 
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from helpers.agents import definition
+from helpers.agents import definition, old_agent
 
 MIGRATION = "20261204124430_code_job_models.sql"
 REVERT = (
@@ -35,24 +34,24 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, str, str]:
     summary model, as the release before the migration stored them."""
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, default_source())
-    code = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(kind="code")))
-    )
-    pipeline = store.create_agent(
-        conn,
-        store.parse_definition(
-            json.dumps(definition(name="Pipe", models__summary=SUMMARY))
-        ),
+    code = old_agent(conn, definition(kind="code")).id
+    # The release before the migration stored a pipeline agent with no kind.
+    pipeline = old_agent(conn, definition(name="Pipe")).id
+    conn.execute(
+        "UPDATE agent_versions SET definition = json_set(json_remove(definition, "
+        "'$.kind', '$.models.jobs'), '$.models.summary', json(?)) "
+        "WHERE agent_id = ?",
+        (json.dumps(SUMMARY), pipeline),
     )
     # The old release stored the summary model of a code agent, and had no
     # field models.jobs.
     conn.execute(
         "UPDATE agent_versions SET definition = json_remove(json_set(definition, "
         "'$.models.summary', json(?)), '$.models.jobs') WHERE agent_id = ?",
-        (json.dumps(SUMMARY), code.id),
+        (json.dumps(SUMMARY), code),
     )
     conn.commit()
-    return conn, code.id, pipeline.id
+    return conn, code, pipeline
 
 
 def test_code_agents_lose_the_summary_model(tmp_path: Path) -> None:
@@ -61,11 +60,6 @@ def test_code_agents_lose_the_summary_model(tmp_path: Path) -> None:
     assert _summary(conn, code) is None
     # A pipeline agent keeps its summary model.
     assert _summary(conn, pipeline) == SUMMARY
-    # The changed definition is valid, and each job runs on the chat model.
-    got = store.get_agent(conn, code).definition
-    assert got.models.summary is None
-    assert got.models.job("chat_compaction") == got.models.chat
-    assert got.models.job("goal_verify") == got.models.chat
 
 
 def test_the_revert_file_puts_the_summary_model_back(tmp_path: Path) -> None:

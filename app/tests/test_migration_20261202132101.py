@@ -3,22 +3,19 @@
 The test builds a database at the migration before it, with the turns of
 two code agents. Their turn IDs interleave. Then it applies the migration
 and checks that each agent counts its own turns 1, 2, 3 in the order of the
-turn IDs, and that the next turn of the wake service gets the next number.
+turn IDs, and that a number is unique within its agent.
 """
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import store
-from hagent_app.code import wake_store
-from hagent_app.code.wakes import Wake
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
+from helpers.migrations import DROP_CODE_HARNESS, before
 
 VERSION = 20261202132101
 
@@ -42,8 +39,7 @@ def _db_before(path: Path) -> sqlite3.Connection:
 
 
 def _agent(conn: sqlite3.Connection, name: str) -> str:
-    definition = store.parse_definition(json.dumps({**DEFINITION, "name": name}))
-    return old_agent(conn, definition).id
+    return old_agent(conn, {**DEFINITION, "name": name}).id
 
 
 def _turn(conn: sqlite3.Connection, agent_id: str) -> int:
@@ -71,19 +67,9 @@ def test_each_agent_counts_its_own_turns(tmp_path: Path) -> None:
     order = [one, two, two, one, two, one]
     ids = [_turn(conn, agent) for agent in order]
     conn.commit()
-    migrate(conn, default_source())
+    migrate(conn, before(tmp_path, DROP_CODE_HARNESS))
     assert _numbers(conn, one) == [(ids[0], 1), (ids[3], 2), (ids[5], 3)]
     assert _numbers(conn, two) == [(ids[1], 1), (ids[2], 2), (ids[4], 3)]
-    # The wake service gives the next turn the next number of its agent.
-    new = wake_store.start_turn(conn, two, "t", Wake())
-    assert _numbers(conn, two)[-1] == (new, 4)
-    first = wake_store.start_turn(conn, _agent(conn, "Three"), "t", Wake())
-    assert (
-        conn.execute("SELECT number FROM code_turns WHERE id = ?", (first,)).fetchone()[
-            0
-        ]
-        == 1
-    )
     # A number is unique within its agent.
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE code_turns SET number = 1 WHERE id = ?", (ids[3],))

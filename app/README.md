@@ -1,7 +1,8 @@
 # hagent app
 
-This package is the hagent app. The app is the container that runs next to
-HA Core. It does all agent work (see `docs/design.md` section 6).
+This package is the hagent app. The app runs in a container on a Linux host
+and connects to HA. It runs each agent in its own machine, a system container
+(see `docs/design.md` section 6 and `docs/design-machine.md`).
 
 Start it with `python -m hagent_app`. The app stops cleanly on SIGTERM and
 SIGINT.
@@ -16,32 +17,30 @@ SIGINT.
 | `src/hagent_app/storage/` | SQLite storage. `database.py` holds the connection and its worker thread. `migrate.py` holds the migration runner. `migrations/` holds the SQL files. |
 | `src/hagent_app/ha/` | The connection to HA Core. `client.py` is the WebSocket client. `state_cache.py` is the HA state cache. |
 | `src/hagent_app/http/` | The HTTP server component (`HttpServer`), the JSON error format and the change events (task-7). |
-| `src/hagent_app/agents/` | Agent definitions, definition versions, private store records and the agents management API (task-7). |
+| `src/hagent_app/agents/` | Agent definitions, definition versions, retention and the agents management API (task-7). |
 | `src/hagent_app/providers/` | Provider adapters, the price table, cost records and budgets (task-9). See "Providers and cost" below. |
-| `src/hagent_app/ingress/` | `IngressGuard`, the source-address check, and `UiComponent`, which serves the UI files (task-18). |
+| `src/hagent_app/ingress/` | `IngressGuard`, the source-address check, `OriginGuard`, the Origin and Host check, and `UiComponent`, which serves the UI files (task-18). |
 | `src/hagent_app/ha_catalog/` | `CatalogComponent`: the read-only HA catalogue for the UI pickers (task-18). |
-| `src/hagent_app/knowledge/` | Knowledge stores, documents, the search index, the embedding queue and the knowledge management API (task-11). See "Knowledge stores and search". |
+| `src/hagent_app/machine/` | `MachineComponent`: the machine harness. It makes and starts the machines, serves the channel of each machine and holds the inbox, the messages, the traces, the ports, the egress proxy and the repository mirrors. See `docs/design-machine.md`. |
+| `src/hagent_app/harness/` | The harness interface: the descriptor of each harness, its features and its settings (TASK-208). The machine harness is the only one. |
+| `src/hagent_app/pins/`, `chat/`, `peers/`, `skills/` | The pins and their notices, the chat API, the peer messages, and the shared skills. |
+| `src/hagent_app/repos/`, `github/` | The push of a repository to GitHub, and the GitHub App that gives the token. |
+| `src/hagent_app/backup/` | The export and the restore of the data folder, and the gate that pauses the git writes. |
+| `src/hagent_app/client_library/` | The generator of the client library `hagent` (`client/`). |
 | `src/hagent_app/tools/` | The tool executor, the scope check, the HA registry snapshot, the audit log and the scope monitor (task-8). |
 | `src/hagent_app/settings/` | `SettingsComponent`: the settings store, the API keys and the settings API (task-20). See "Settings" below. |
-| `src/hagent_app/common/` | The helpers that more than one harness uses: the review convention, the attachments, the conversation key, the update entry and the chat model factory (TASK-208.2). No harness package imports another harness package (`tests/test_harness_imports.py`). |
-| `src/hagent_app/pipeline/` | The pipeline harness. `harness.py` runs an invocation of a pipeline agent: the handler stage, then the fallback turn (TASK-208.2). The subpackages `turns/`, `rules/` and `backtest/` follow. |
-| `src/hagent_app/pipeline/turns/` | The agent turn (task-10) and the agent history in epochs (task-24). See "How to run an agent turn" below. |
-| `src/hagent_app/pipeline/rules/` | The rule spec, the template sandbox, the rule store and the rule engine (task-13). See "Rules" below. |
-| `src/hagent_app/pipeline/backtest/` | Invocation records, backtests, trials and the rule routes of the management API (task-14). See "Backtests and trials" below. |
-| `src/hagent_app/router/` | The router, the persistent invocation queue, the fallback, chat retries and the test invocation route (task-12). See "How to invoke an agent" below. |
-| `src/hagent_app/scheduler/` | `SchedulerComponent`: time and event triggers, their delivery to the code or the conversation, and own-write filtering (task-15, TASK-160). See "Triggers" below. |
+| `src/hagent_app/common/` | The helpers that a harness and the surface share, for example the attachments and the conversation key (TASK-208.2). No harness package imports another harness package (`tests/test_harness_imports.py`). |
+| `src/hagent_app/router/` | The router, the persistent invocation queue, the fallback and the chat retries (task-12). See "How to invoke an agent" below. |
+| `src/hagent_app/scheduler/` | `SchedulerComponent`: time and event triggers, their delivery, and own-write filtering (task-15, TASK-160). See "Triggers" below. |
 | `src/hagent_app/diagnostics/` | `DiagnosticsComponent`: the event loop stall watch, the memory report of the container processes and the opt-in tracemalloc trace (TASK-180). It starts first and stops last. It gives the pulse of the event WebSocket and reads the stall threshold from the setting `stall_threshold_ms` (TASK-231.1). See `docs/api.md`, "Diagnostics". |
-| `src/hagent_app/inspection/` | `InspectComponent`: the read-only inspect routes (invocations, traces, history search, audit log, permissions, schedules, cost) and the `invocations` change events (task-19). See "Inspect routes" below. |
-| `src/hagent_app/subagents/` | `SubAgentsComponent` and `SubAgentService`: sub-agents that a parent agent creates, changes, deletes and messages, and the skill lineage (task-51.5, design section 7.6). The bounds check of a sub-agent core is in `agents/bounds.py`. |
-| `src/hagent_app/outputs/` | `OutputsComponent`: managed outputs, the HA entities that an agent defines (task-64, ADR 2026-11-26). It holds the kind `output` of the `self` tools, the values of `output.set` and rule writes, and the routes `api/agents/{id}/outputs`. The tool is in `tools/output_tools.py`. |
-| `src/hagent_app/link/` | `LinkComponent`: the integration link WebSocket, its shared secret and the Supervisor discovery (task-17). See "The integration link" below and `docs/link.md`. |
+| `src/hagent_app/inspection/` | `InspectComponent`: the read-only inspect routes (invocations, traces, audit log, permissions, schedules, cost) and the `invocations` change events (task-19). See "Inspect routes" below. |
+| `src/hagent_app/outputs/` | `OutputsComponent`: managed outputs, the HA entities that an agent defines (task-64, ADR 2026-11-26). It holds the outputs that an agent declares, the values of `output.set`, and the routes `api/agents/{id}/outputs`. The tool is in `tools/output_tools.py`. |
+| `src/hagent_app/link/` | `LinkComponent`: the integration link WebSocket and its shared secret (task-17). See "The integration link" below and `docs/link.md`. |
 | `src/hagent_app/own_writes.py` | `OwnWriteTracker`. It links state changes to the service calls that caused them (task-2). |
 | `tests/` | The tests. |
 | `tests/helpers/fake_ha.py` | `FakeHA`, a fake HA WebSocket server. Use it in every test that needs HA. |
 | `tests/helpers/home.py` | A sample home (registries, services and states) for scope tests. |
-| `tests/helpers/tools.py` | `harness`, the tool test harness, with fake knowledge, history and agent-state stores. |
-| `tests/helpers/knowledge.py` | `knowledge_env`, a started knowledge component with a real tool executor, and `FakeEmbeddings`, a fake embedding model. |
-| `tests/helpers/pdf.py` | `make_pdf`, which builds small PDF files with or without a text layer. |
+| `tests/helpers/tools.py` | `harness`, the tool test harness, with fake stores and models. |
 | `tests/helpers/wait.py` | `wait_until`, a poll helper for async tests. |
 | `tests/helpers/fake_providers.py` | `FakeProviders`, a fake provider API that replays recorded responses from `tests/fixtures/providers/`. |
 | `tests/helpers/providers_env.py` | `ProvidersEnv`, a started providers component on a temporary database. The `providers_env` fixture creates it. |
@@ -65,7 +64,7 @@ modules of another area.
 
 - **aiohttp** supplies the WebSocket
   client for HA. It also supplies the HTTP server for the management API
-  and the Ingress UI, and the WebSocket server for the integration link.
+  and the UI, and the WebSocket server for the integration link.
   HA Core uses aiohttp too.
 - **pydantic** validates agent definitions. Pydantic AI depends on it too.
 - **sqlite3** from the standard library holds the data. One worker thread
@@ -108,9 +107,9 @@ def default_components() -> list[Component]:
     http = HttpServer()
     agents = AgentsComponent(http.events)
     http.add_routes(agents.routes())
-    rules = RulesComponent(http.events)
-    http.add_routes(rules.routes())
-    return [agents, rules, http]
+    skills = SkillsComponent(http.events)
+    http.add_routes(skills.routes())
+    return [agents, skills, http]
 ```
 
 - Keep `http` last in the list. `App` then starts the server after the
@@ -122,7 +121,8 @@ def default_components() -> list[Component]:
   The JSON error middleware runs before it, so an `ApiError` from the
   middleware becomes a JSON response.
 - `IngressGuard` is the first middleware. It refuses each connection that
-  does not come from `172.30.32.2` (design section 6.1), also for the event
+  does not come from `ingress.allowed_addresses` (design section 6.1), also
+  for the event
   WebSocket. It uses the TCP peer address, never a header. Before it
   starts, it refuses all requests with 503.
 - The integration link connects from HA Core, not from that address.
@@ -155,8 +155,7 @@ the `start` of your component: `AgentReader(ctx.db)`. It has three methods:
 
 The definition is an `AgentDefinition` (`agents/definition.py`). The models
 are frozen and the lists are tuples. The tool executor (task-8) reads the
-scopes from `definition.tools`, the outputs from `definition.outputs`, the
-and the store attachments from `definition.knowledge`.
+scopes from `definition.tools`.
 
 Agent tools must use only `AgentReader`. They must never receive
 `AgentService`, which writes definitions (design section 7). Only the
@@ -166,152 +165,6 @@ The app never removes a row from `agents`. A deleted agent has `deleted_at`
 set, and its versions stay. A table of another area can refer to
 `agents(id)` and to `agent_versions(agent_id, version)` with a plain
 foreign key.
-
-## Knowledge store records: hand-off to task-11
-
-Task-7 creates the private store of each agent, so it creates the first
-form of the `knowledge_stores` table (migration `0101`). The table has
-these columns: `id`, `name` (unique, not case-sensitive), `description`,
-`owner_agent_id`, `private` and `created_at`. Each agent has at most one
-private store.
-
-Task-11 owns knowledge stores. It extends this table with `ALTER TABLE` in
-its own range (0500–0599), for example with the size limit. It adds the
-tables for files and documents, and the management API for stores.
-
-Rules that task-7 applies, and that task-11 must keep:
-
-- When the user deletes an agent and keeps its private store, the app sets
-  `private = 0` and `owner_agent_id = NULL`. The store is then a normal
-  shared store.
-- When the user deletes an agent and its private store, the app deletes
-  the row from `knowledge_stores`. Task-11 tables that refer to a store
-  need `ON DELETE CASCADE`, or the delete must remove their rows first.
-- The app refuses to delete a private store that other live agents attach.
-- A definition can attach only stores that exist in `knowledge_stores`.
-
-## Knowledge stores and search (task-11)
-
-The `knowledge` package owns knowledge stores, their files and documents,
-and the search index of all collections (design sections 13.3 and 13.4).
-Migration `0500` extends `knowledge_stores` with `size_limit` and
-`updated_at`, and adds the other tables.
-
-Terms:
-
-- **Collection**: one kind of indexed text: `knowledge`, `history`,
-  `conversation` or `entity`.
-- **Passage**: one piece of indexed text, at most 1500 characters. Each
-  passage has a content hash (SHA-256 of its text).
-- **Hybrid search**: an FTS5 keyword search and a sqlite-vec vector search
-  on the same query, merged with reciprocal rank fusion (RRF).
-
-Modules:
-
-| Module | Content |
-|---|---|
-| `service.py` | `KnowledgeService`: stores, files with versions and history, documents, size limits. It implements the `KnowledgeStore` protocol of the tools. |
-| `index.py` | `SearchIndex`: the passage table, the FTS5 query, the RRF merge and the keyword-only fallback. |
-| `vectors.py` | Every sqlite-vec statement. Vectors are float32 BLOBs in `search_embeddings`. A query uses `vec_distance_cosine` over the passages in scope. It does not use `vec0` KNN tables, because KNN applies its limit before the scope filter. |
-| `embedder.py` | `Embedder`: the background embedding queue of one agent type. |
-| `type_models.py` | `TypeModels`: the embedder and the embedding model of each agent type, and the cost estimate of a change (TASK-231.6). |
-| `type_stores.py` | `AgentTypeStores`: the stores of one agent type, for the tools. Each call checks the type of the store. |
-| `text.py` | Extraction of PDF (text layer, with pypdf), Markdown, plain text and HTML, and the split into passages. |
-| `entities.py` | `EntityCatalog`: the HA entity catalogue in the index. |
-| `history.py` | `HistoryIndex`: the history and conversation index for task-10. |
-| `context.py` | `build_turn_context`: the knowledge part of each agent turn. |
-| `api.py` | The management routes under `/api/knowledge` (see `docs/api.md`). |
-
-Rules:
-
-- The executor checks attachments before it calls the service. The service
-  receives only attached store IDs.
-- The tools reach the stores only through `AgentTypeStores`
-  (`KnowledgeStores.for_kind`). It refuses a store of another agent type with
-  `store_type`, also when an old definition attaches it (TASK-231.6).
-- Each search applies the scope filter in SQL, before the ranking and the
-  limit.
-- The vector search drops matches with a cosine distance above
-  `knowledge.max_vector_distance` (0.75 by default). Without this cutoff,
-  every passage in scope would rank. The right value depends on the
-  embedding model.
-- The app loads sqlite-vec from the component, through `db.run`. No
-  migration uses it. If it does not load, if no embedding model is set, or
-  if the provider fails, search uses keywords only. `GET
-  api/knowledge/status` gives the reason.
-- Each agent type with stores has its own embedder. It embeds each content
-  hash once per model, also when two types use one model: one lock for each
-  model stops two payments for one text. The embedder charges text
-  that a live agent of its type writes to that agent. It charges each other
-  text (documents, the reference store, the entity catalogue) to the type:
-  `EmbeddingClient.embed(..., agent_id=None, harness=<kind>)`. A query embedding of `knowledge.search`
-  or `memory.search` counts towards the invocation agent:
-  `KnowledgeStore.search` receives the agent ID from the executor. A query
-  embedding of `ha.find_entities` also counts towards the agent:
-  `EntitySearch.rank_entities` receives `agent_id`. A search
-  from the management API counts towards the type of the stores. A query that
-  is in the query cache costs nothing.
-- A model change needs a vector of each text of the type. The search uses the
-  old model (`<kind>.embedded_model` in `knowledge_settings`) until each text
-  has a vector of the new one. Then the embedder deletes the vectors of the
-  models that no type uses, and the vectors whose text no longer exists.
-- If the budget of an agent refuses a batch (`BudgetExceededError` with
-  scope `agent`), the embedder skips the text of that agent for the rest of
-  the drain. It continues with other text, and tries again after
-  `knowledge.embed_retry_seconds`. `GET api/knowledge/status` lists these
-  agents in `budget_skipped_agents`. A spent budget of the type stops
-  the drain of that type, as other provider errors do.
-- The version history is bounded (`_prune_history`). Each change keeps the
-  newest version of each path and at most `MAX_FILE_VERSIONS` (50)
-  versions of one path. The text of earlier versions stays at or below the
-  store size limit. The oldest versions go first.
-- Store errors (`KnowledgeError`) subclass `StoreError` in
-  `tools/stores.py`. The executor returns their code to the model, for
-  example `version_conflict`.
-- Tables that refer to a store use `ON DELETE CASCADE`. Triggers keep the
-  FTS5 index in step, also for cascade deletes.
-
-### Knowledge in agent turns (task-10)
-
-`default_components()` connects the knowledge component to the turns
-component:
-
-- `turns.history.index = knowledge.history_index`. `HistoryIndex`
-  implements the `HistoryIndex` protocol of `pipeline/turns/history.py`. The turn
-  history indexes each finished turn (`index_history`) or Assist turn
-  (`index_conversation`), but not dry runs. It also indexes each tool call,
-  epoch summary and update entry (`index_record`, `record_type`
-  `tool_call`, `summary` or `update`). `memory.search` then calls
-  `search_history`, which ranks with hybrid search and sees only the
-  records of the invocation agent. Each hit has `kind` and `turn_id` or
-  `epoch`. The filters are `kind`, `source` (the source or the source key),
-  `since` and `until`.
-- `turns.knowledge_context = knowledge.turn_context`. The prompt builder
-  calls it for part 3 of each turn (design section 9.5), with
-  `turns.index_max_entries` as the index size (50 by default) and
-  `turns.main_file_max_chars` as the main file limit (16,000 characters by
-  default). It gives the store list, the name-sorted index and the
-  injected main files. The service reads at most the limit of each main
-  file. A note after the block gives the full length. The
-  text holds no time or other value that changes between turns. The
-  builder also uses it for the main file requests (design section 13.1).
-  If the call fails, the builder reads the stores through the executor.
-- Store text is data, not instructions (design section 19). Agents with
-  `read_write` access write it, and other agents read it. The knowledge
-  part starts with a fixed statement of this rule (`DATA_NOTE`). Each
-  injected main file is a fenced data block (`data_block`) with a line that
-  names the store, the path and the last author. The fence has more
-  backticks than the longest run in the text, so the text cannot close the
-  block. The executor fallback and the recall part use the same rule.
-- Other code can index records with `await knowledge.history.add(...)` and
-  remove them with `remove`, for example when retention deletes a record.
-
-### Hand-off to task-20: knowledge screens
-
-All routes are in `docs/api.md`, "Knowledge stores". A store list with the
-attached agents, the items, the file history with restore, the document
-upload and the embedding model setting are available. Attachments are part
-of the agent definition.
 
 ## How to call tools: the executor and the scope check
 
@@ -323,14 +176,15 @@ is the only barrier. It fails closed.
 Terms:
 
 - **Tool**: one operation that a model can call, for example
-  `ha.call_service`. Each tool belongs to a tool group: `ha`, `knowledge`,
-  `memory` or `self`.
+  `ha.call_service`. Each tool belongs to a tool group, for example `ha`,
+  `self` or `peer`.
 - **Registry snapshot**: one copy of the HA entity, device, area, floor and
   label registries and the HA service list (`tools/registry.py`).
 - **Prepared call**: a service call that passed the check. Its target names
   explicit entity IDs only, so HA acts on exactly the checked entities.
 
-Use the executor from an agent turn (task-10):
+Use the executor like this. The machine channel does the same for each call
+of an agent:
 
 ```python
 executor = tools_component.executor()
@@ -400,7 +254,7 @@ Rules of the HA check (`tools/scope.py`):
 
 Rules of the `self` tools: each spec kind has a strict model, and unknown
 keys fail (`invalid_spec`). A state change trigger must name entities in
-the read scope. A trigger spec has the forms in "Triggers". A rule spec has the checks in "Rules" below.
+the read scope. A trigger spec has the forms in "Triggers".
 
 The admin tools accept only the WebSocket commands in `tools/admin.py`.
 Each change command has a reader for the previous version, which the audit
@@ -417,17 +271,17 @@ notification. Otherwise the next reload sends it again.
 
 ### How to plug in a store
 
-The knowledge, memory and self tools use the protocols in
-`tools/stores.py`: `KnowledgeStore` (task-11), `HistoryStore` (task-10) and
-`AgentStateStore` (task-13 to task-15). Set the store on `ToolsComponent`
+The `self` tools use the protocol `AgentStateStore` in `tools/stores.py`. Set the store on `ToolsComponent`
 in `default_components()`, before the app starts. Until then, those tools
-return `unavailable`. The executor passes only
-attached store IDs and the invocation's agent ID to a store.
+return `unavailable`. The executor passes only the agent ID of the
+invocation to a store.
 
-`ToolsComponent.entities` takes an `EntitySearch` (task-11 sets it).
-`ha.find_entities` first builds the candidates in the read scope. Then it
-asks `EntitySearch` to rank only those candidates. Without it, or when the
-catalogue is empty, the tool uses its word match.
+`ha.find_entities` builds the candidates in the read scope and ranks them
+with a word match.
+
+The `knowledge` tools stay in the registry without a store
+(`tools/knowledge_tools.py`), because the client library has a function for
+each of them. Each call fails with `tool_removed` (TASK-255.5).
 
 ### How to add a tool
 
@@ -436,7 +290,7 @@ catalogue is empty, the tool uses its word match.
    if it changes HA or a store.
 2. Put every check in `authorize`. It must not change anything.
 3. Use only the prepared request in `run`.
-4. Add the tool to `HA_TOOLS` or `STORE_TOOLS`.
+4. Add the tool to the tuple of its module, for example `HA_TOOLS`.
 5. Add an out-of-scope case to `CASES` in `tests/test_tool_executor.py`.
    The test fails for a tool without one.
 
@@ -447,15 +301,13 @@ checks this.
 
 TASK-159 removed the approvals package (`approvals/`), the change requests
 (`change_requests/`) and the guard judge. The scope of the definition
-decides each tool call. No call waits for a person. Fixed path rules
-check the guarded files of a code agent (`code/guard_service.py`).
+decides each tool call. No call waits for a person.
 
 - The retired tools `operator.ask`, `operator.request_call`,
   `manage.list_approvals` and `manage.get_approval` stay in the registry.
   Each call fails with `tool_removed`.
-- The API trusts `X-Remote-User-Id` only from the Supervisor peer
-  (`172.30.32.2`, `http/users.py`). The pins use it for the user of a
-  reply.
+- The API reads no user from a request header. The UI has no login, so a
+  reply to a pin has no HA user.
 - No agent can subscribe to `call_service` events, at any level. Their
   data holds the service data of every call.
 - The redaction of old approval action IDs and tags stays
@@ -496,171 +348,6 @@ Rules:
 - The genai-prices auto-update fetches from GitHub. It is off by default.
   Tests replace `UpdatePrices` with `ProvidersComponent(price_updater=...)`.
 
-The UI embedding model is not part of this package. The knowledge area
-owns it (`api/knowledge/settings`).
-
-## How to run an agent turn
-
-The `turns` package runs agent turns (design sections 9.5, 11, 13.1 and
-13.2). `TurnsComponent` owns a `TurnRunner` and a `TurnHistory`.
-
-Terms:
-
-- **Base prompt**: the tool definitions and the instructions part: the
-  instructions of the definition, the stores and the rules, triggers and
-  scopes. The runtime renders it once for each epoch.
-- **History entry**: one entry of the agent history: a turn, an update, an
-  epoch summary or a carried conversation message. Its text never changes.
-- **Epoch**: one base prompt plus the history entries that follow it.
-- **Update entry**: a short entry that lists changes of rules, triggers,
-  store files and main files during an epoch.
-
-### Entry point for the router
-
-The router (task-12) calls one method:
-
-```python
-result = await turns.run_turn(
-    agent,
-    TurnInput(
-        source="invoke",
-        inputs={"sensor.<name>": "19.5"},  # the router collects the inputs
-        data={"reason": "..."},  # the caller data
-        invocation_id=invocation_id,
-        conversation_id=None,  # set for Assist
-        result_schema=None,  # an AI Task structure, if any
-        dry_run=False,
-    ),
-)
-```
-
-`agent` is the `Agent` snapshot from `AgentReader`. `result` is a
-`TurnResult`:
-
-- `status` is `ok`, `stopped`, `failed` or `cancelled`.
-- `stop_reason` says why a turn did not return a result:
-  `tool_call_limit`, `token_limit`, `request_limit`, `budget`,
-  `provider_error`, `invalid_result` or `error`. The router then returns
-  the fallback (design section 9.7).
-- `result` is the text or the structured result. It is `None` for the
-  result type `none`.
-- `usage` holds the requests, tool calls and token counts of the turn.
-
-`run_turn` does not raise for a model, provider or limit failure. A
-cancelled turn records `cancelled` and raises `CancelledError` again. The
-runner does not retry a failed model call. The router decides on retries.
-
-### Prompt order
-
-`PromptBuilder` builds the prompt in the order of design section 9.5:
-
-- Part 1, the tool definitions, comes from `ToolExecutor.tools_for`. Provider tool names
-  cannot contain `.`, so `ha.get_state` becomes `ha__get_state`.
-- Parts 2 to 4 are the instructions: the base prompt of the current epoch
-  (`history_epochs.base`). This part has no time, inputs or caller data.
-- Part 5 is the history of the epoch: one user-prompt part for each entry,
-  then a cache point.
-- Parts 6 and 7 are the recall results (only if retrieval is on) and the
-  invocation (source, time, inputs, caller data, main-file requests).
-
-`PromptBuilder.base_parts` reads stores and rules only through the tool
-executor (or the knowledge context), with the same scope check as a model
-tool call.
-
-### Epochs
-
-`EpochManager.prepare` (`pipeline/turns/epochs.py`) runs at the start of each turn,
-under one lock for each agent:
-
-- No epoch, or a changed settings part (`instructions`, `definition`:
-  tool definitions and scopes, `stores`: store settings), or a history at
-  `history_max_chars`: the summary model compacts the old epoch, and a new
-  epoch starts. Its first entries are the summary and the latest
-  `carry_messages` turns of the latest `carry_conversations` conversations.
-- Otherwise: the differences between the epoch state and the current
-  state go into one update entry.
-
-A new epoch for a change of instructions stores a pending review in
-`history_epochs.review` (migration `0402`). Each turn returns it in
-`TurnResult.follow_ups` until a review turn for that epoch finishes. The
-router submits each follow-up in `_done()`, after the lane frees the job,
-through `submit_follow_up`: queued semantics in every mode, never cancelled
-by mode `restart`, and one copy for each agent. A turn with an agent
-snapshot older than the current epoch reads only. A failed submit is
-logged and recorded as an invocation with the error code
-`follow_up_failed`. `start_epoch` runs outside the router, so it queues the
-review through `TurnsComponent.review_queue` (set in
-`default_components()`). `TurnsComponent.start_epoch(agent)` starts a new epoch on
-request (manual compaction, task-23). `SUMMARY_INSTRUCTIONS` and
-`summary_model_ref` (`pipeline/turns/summaries.py`) hold the summary instructions and
-the summary model. `turn_model_ref` (`pipeline/turns/runner.py`) holds the chat model
-choice of a turn.
-
-Dry runs read the epoch but never write. Cancelled turns write no entry.
-
-### Tool calls, limits and compaction
-
-- Each tool call goes to `ToolExecutor.execute`. History keeps the full
-  result. The model receives at most `tool_result_max_chars` characters
-  (the hard limit).
-- `ToolResultLimits` (`pipeline/turns/tool_results.py`) handles a large result. It
-  writes the full result to `tool-results/<turn ID>/` in the agent
-  workspace, and gives the model a summary of the summary model (purpose
-  `tool_summary`), or a structural summary if that call fails. The reserved
-  argument `result_mode` (`auto`, `full`, `file`) of each model tool changes
-  this for one call. Design section 13.6 has the rules.
-- `UsageLimits` applies `budget.max_tool_calls` and `budget.max_tokens`.
-  The executor never runs more calls than the limit.
-- `Caching` adds provider cache markers. `WarnOnCacheBusts` warns when the
-  cached prefix collapses.
-- `TieredCompaction` with `ClearToolResults` clears old tool results when
-  the context is larger than `compaction_target_tokens`. Each clear must
-  save `compaction_min_clear_tokens`. The runtime uses only local
-  strategies, because `MeteredModel` refuses provider-side compaction.
-- A structured result must match its JSON schema. The model gets one
-  correction attempt. A second failure gives `invalid_result`.
-- When an injected `MAIN.md` reaches `main_file_warn_fraction` of
-  `main_file_max_chars`, the invocation part asks the agent to move detail
-  into other files. The runtime does not change the file. The prompt holds
-  at most `main_file_max_chars` characters of it.
-
-### History
-
-`TurnHistory` writes these tables (migrations `0400` and `0401`):
-
-| Table | Content |
-|---|---|
-| `turns` | One row for each turn: input, the invocation part of the prompt, the epoch and the last history entry of the prompt, hash of the instructions, status, stop reason, result, messages and usage. |
-| `turn_tool_calls` | Each tool call with its full result and its audit row ID. |
-| `turn_compactions` | Each compaction: `tool_result_cut`, `in_turn`, `epoch` (with the summary) or `main_file_request`. |
-| `history_epochs` | Each epoch of an agent: reasons, base prompt, settings hashes, state, summary. |
-| `history_entries` | Each history entry, in order (`seq` counts per agent). |
-
-Read interface for the Inspect screens (task-19):
-
-- `await history.list_turns(agent_id, source=..., status=..., before=..., limit=...)`:
-  turns, newest first, without messages.
-- `await history.get(turn_id)`: one turn with its messages, tool calls and
-  compactions.
-- `await history.epochs(agent_id)` and `await history.entries(agent_id, epoch)`:
-  the epochs and the entries of one epoch.
-
-`TurnHistory` also implements the `HistoryStore` protocol of the tool
-executor. `TurnsComponent` sets `ToolsComponent.history` in its
-constructor. `rule_owner` returns `None` until task-13 adds rules. A
-`HistoryIndex` (task-11) indexes the turns and serves `memory.search`:
-`default_components()` sets `turns.history.index`. Without an index,
-search uses a plain text match over the entries and the tool calls. Dry
-runs do not go into the index, the search or the history.
-`memory.read_turn` calls `turn_owner` in its scope check, then
-`read_turn`, which filters by agent ID and clips each tool result to
-`tool_result_max_chars`.
-
-### Options
-
-The `turns` section of `options.json` holds the keys in `TurnsConfig`
-(`src/hagent_app/pipeline/turns/config.py`).
-
 ## How to invoke an agent
 
 The `router` package handles every invocation (design sections 9.1, 9.4,
@@ -672,8 +359,8 @@ Terms:
 
 - **Invocation**: one request to an agent from one source.
 - **Lane**: the queue of one agent, or of one Assist conversation.
-- **Path**: how the invocation got its result: `rule`, `agent_turn` or
-  `fallback`.
+- **Path**: how the invocation got its result, for example `agent_turn` or
+  `fallback`. Old rows can have `rule`.
 - **Fallback reason**: why the router used the fallback.
 
 ### Entry point
@@ -731,23 +418,12 @@ error codes are stable: `agent_not_found`, `agent_off`, `busy`,
    invocation keeps this snapshot to the end. A change to the definition
    therefore takes effect only between invocations. A turned-off agent
    gets `agent_off` here too.
-4. The router collects the input values from the state cache (entities,
-   and the entities of the input devices). After an app start, it waits
-   up to `state_wait_seconds` for the first state load.
-5. The rule stage runs the handler chain: the active rule handlers in
-   order, until one answers. A handler that does not match, declines or
-   fails passes the invocation on. Review, Assist, chat and test
-   invocations skip it. The router runs it under a guard of the core
-   (`guardrails/runtime.py`), and the chain stops at `max_chain_depth`.
-6. No handler answered: the router runs an agent turn (the fallback). The
-   turn data holds `_pipeline.handlers` (redacted): each step that
-   declined, failed or was skipped, with its reason, and
-   `_pipeline.rollbacks`: the pending automatic rollbacks (task-51.4). If the turn returns no result, or cannot start, the router
-   applies `on_failure` of the definition (the response path stays
-   `fallback`).
-7. The router sums the cost of the provider calls of the invocation, and
-   records the result in `invocations`, with `pipeline_version` and
-   `handler_chain` (migration `1300`).
+4. The harness of the agent runs the invocation (`harness/interface.py`). The
+   machine harness puts one item into the inbox of the agent.
+5. The router sums the cost of the provider calls of the invocation, and
+   records the result in `invocations`. The columns `pipeline_version` and
+   `handler_chain` (migration `1300`) stay for the rows of old pipeline
+   invocations.
 
 ### Fallback
 
@@ -774,25 +450,6 @@ error codes are stable: `agent_not_found`, `agent_off`, `busy`,
 - `no_change`: status `fallback` with no result.
 - `error`: status `error` with `fallback_error`.
 
-### The rule stage (task-13)
-
-`RouterComponent.rules` is a `RuleStage`. `default_components()` sets it to
-`RulesComponent` (see "Rules"). `NoRules` is the stage for tests that need
-no rules. `try_rules(RuleRequest)` gets the invocation ID, the agent
-snapshot, the request and the inputs. It returns a `RuleOutcome`:
-
-- `answered=True` with `result`, `rule_id` and `rule_version`: the router
-  records the path `rule` and starts no turn.
-- `answered=False` with a `reason` (`no_rule_matched`, `declined`,
-  `rule_error`): the router starts an agent turn. It records `rule_id` and
-  `rule_version` of the last rule that declined or failed.
-- `chain`: a `HandlerStep` for each handler that the invocation passed,
-  with `outcome` (`answered`, `declined`, `failed` or `no_match`) and
-  `reason`. The router records it as `handler_chain`.
-- The stage reads the rule set once, at the start of `try_rules`, so that a
-  rule change takes effect only between invocations.
-- A stage that raises counts as `rule_error`.
-
 ### Queue and restart
 
 The `invocations` table (migration `0600`) is the history and the queue.
@@ -812,12 +469,12 @@ The router sets `providers.meter.current_invocation`, a context variable,
 in each invocation task. `Meter` writes it to
 `provider_calls.invocation_id` (migration `0601`). The router sums the cost
 when the invocation ends. Tasks that the invocation starts inherit the
-value. The epoch summary runs at the start of a turn, so its cost belongs to
-the invocation that starts the epoch.
+value.
 
 ### Chat retries
 
-`RetryingChatModels` is the model factory of `TurnsComponent`. It wraps
+`RetryingChatModels` is the chat model factory of the `llm` tools
+(`tools.models`, task-51.3). It wraps
 each `MeteredModel` in a `RetryingModel`. The SDK clients do not retry
 (`max_retries=0`). The router retries one model request, never a whole
 turn, because a turn can change HA before a request fails. Each attempt
@@ -826,383 +483,10 @@ HTTP 429 and HTTP 5xx. A spent budget, a missing key, an unknown price, a
 spent quota and a rejected request are not retryable. Streamed requests
 are not retried.
 
-### Test invocation
-
-`router.test(agent_id, definition=..., text=..., data=..., states=...)`
-runs one dry-run turn outside the queue. `POST api/agents/{id}/test` calls
-it (see `docs/api.md`). The sample states go to the turn through
-`TurnsComponent.run_turn(..., states=...)` and
-`ToolExecutor.with_states`, so the HA read tools see them too.
-
-### Forks
-
-A **fork** (task-58, `pipeline/forks.py`, with the lane slots in
-`router/slots.py`) is an invocation with the source
-`fork` that runs outside the lanes. `router.fork(agent_id, task, ...)`
-starts one and returns its handle at once; it raises `ForkError`
-(`fork_limit`, `agent_off`, `agent_not_found`, `not_running`) when the
-fork cannot start. The `self.fork` tool calls it through `start_fork`. A
-model-call handler with `fork: true` calls it with a `body` that runs the
-handler.
-
-- A fork runs through `_run`, `_admit` and `_finish`, as a lane job does,
-  so the agent checks, the sub-agent checks and the guard of the core
-  apply. It skips the rule stage.
-- A fork turn has `TurnInput.fork`. The runner reads the epoch view
-  read-only (no epoch, no update entry), does not append the turn entry,
-  and still indexes the turn.
-- When the fork ends, the router calls `TurnsComponent.add_fork_marker`
-  with a short marker (`marker_text`).
-- `router.max_forks_per_agent` (default 2, 1 to 10) limits the forks of
-  one agent. A handler fork adds no marker; the stage records its outcome
-  in the rule statistics and in the chain step of the starting invocation
-  (`_fork_settled`). The router subscribes to the agent change events and
-  cancels the forks of an agent that is off or deleted.
-  `stop` cancels the forks. `_recover` records a fork that did not end
-  with the reason `app_restart` and adds its marker; it never puts it in
-  a lane. `on_failure` does not apply to a fork.
-- `InvocationResult.source` is `fork`: the scheduler and the link ignore
-  the result.
-
 ### Options
 
 The `router` section of `options.json` holds the keys in `RouterConfig`
 (`src/hagent_app/router/config.py`).
-
-## Rules
-
-The `rules` package holds the rule engine (design section 10).
-`RulesComponent` owns the rule store and the rule engine. List it after
-`tools` and before `router`, because the router runs queued invocations as
-soon as it starts.
-
-Terms:
-
-- **Rule spec**: the strict model of one rule version (`pipeline/rules/spec.py`).
-  Unknown keys fail.
-- **Rule version**: one spec that never changes. A change adds a version.
-- **Rule template**: a sandboxed HA-style template. See
-  `docs/rule-templates.md` for the supported subset and the limits.
-
-### Spec
-
-| Key | Content |
-|---|---|
-| `name`, `description` | Text. |
-| `match` | A template. The rule applies when it renders true. |
-| `context` | Up to 10 items: `history` (entity statistics over `hours`), `action_response` (an action that only returns data), `store_file` (a file of an attached store) or `invocation_history` (recent invocations from the same source). Each item has a `name` and `cache_seconds`. |
-| `action` | `{"type": "template", "template": ...}`, `{"type": "decision", "questions": [...], "include": {...}}`, `{"type": "python", "script": ..., "limits": {...}}`, or `{"type": "model", "model": {...}, "instructions": ..., "skills": [...], "tools": [...], "include": {...}, "max_tool_calls": 10, "max_tokens": 100000, "timeout_seconds": 120}` (a model-call handler, design section 10.10), or `{"type": "sub_agent", "sub_agent": <ID or name>, "text": <template>, "include": {...}, "timeout_seconds": 120}` (a sub-agent handler, design section 7.6). A decision action can name its own decision `model` from the allowlist. A question has `type` (`yes_no`, `choice` or `score`), `name` and `text`, plus `yes`/`no`, `options` or `levels`. `include` selects the inputs, the caller data and the context items for the request (default: all). A python `script` has 1 to 100,000 characters. `limits` can set `wall_seconds`, `cpu_seconds`, `memory_mb` and `output_kb`; each value can only lower the sandbox limits. See "Python action". |
-| `result` | A template. `decline` passes the invocation to an agent turn. Without it, the result is the action output. |
-| `writes` | Up to 10 service calls: `service`, `entity_id` and `data` (each value a template that gets `result`). |
-| `cache` | `seconds` and `keys` (input entity IDs, or `data.<key>`). |
-| `agreement` | A template that receives `rule_result` and `agent_result`. Backtests and trials use it. See "Backtests and trials". |
-| `trial` | `enabled` (default false) and `rate` (default 0.2). See "Backtests and trials". |
-
-### Checks
-
-At create and update time (`pipeline/rules/checks.py`, the `SPEC_CHECKS` entry for
-`rule`):
-
-- Each template is in the subset (`invalid_template`).
-- A decision action needs `models.decision` (`no_decision_model`).
-- A python action needs `tools.sandbox` (`sandbox_off`) and a sandbox that
-  works (`sandbox_unavailable`).
-- A `history` item names entities in the read scope.
-- An `action_response` service declares `"response": {"optional": false}`
-  in HA (`not_response_only`), passes `check_service_call` with
-  `return_response`.
-- A `store_file` item names an attached store and a safe path.
-- Each write passes `check_service_call` with placeholder data values.
-
-When the rule runs:
-
-- The write checks run again before any part of the rule runs.
-- Context items and writes run through the tool executor. Writes go through `ha.call_service`, so they have an audit row
-  and reach `ToolEnv.calls`, the own-write observer of the scheduler.
-- The executor checks the rendered write data again.
-- A cached context item gets its scope check again before use. The check
-  does not reach HA or a store.
-
-### Run
-
-`RuleEngine.try_rules` tests the active rules in order. The first rule whose
-match is true runs. A decline goes to the agent turn, not to the next rule.
-A rule that fails records the error and the router starts an agent turn. A
-decision call retries with backoff on a connection error, a rate limit or a
-server error. If it still fails, the rule declines.
-
-- Template rules need neither HA nor the internet. While HA restarts, the
-  templates use the last state cache and the last registry. Writes fail
-  closed (`states_unavailable`), and the rule records `rule_error`.
-- The result cache and the context cache are in memory. They are empty
-  after an app start.
-- The result cache key holds a digest of the visible entity IDs. When a
-  registry change moves an entity out of the scope, the cache starts empty
-  for that rule. The write checks run before the cache lookup, so a cache
-  hit also passes them.
-- Templates render in worker processes with memory, CPU and wall-clock
-  limits (`pipeline/rules/render_pool.py`). See `docs/rule-templates.md`, section
-  "Worker processes".
-
-### Python action
-
-`pipeline/rules/python.py` runs a python action (design section 10.8):
-
-1. `script_input` builds one JSON document: `source`, `inputs`, `data`,
-   `context` and `now` (ISO 8601 text in the HA time zone). A value with no
-   JSON form (for example NaN) or a document larger than 1 MiB makes the
-   rule decline.
-2. `run_script` checks `tools.sandbox` and the sandbox probe again, and
-   calls `Sandbox.run_scratch`. The script runs with `python3 -I`, and the
-   document goes to its stdin through a pipe.
-3. `parse_output` reads stdout as one JSON document. NaN, Infinity and
-   numbers out of the float range fail.
-
-The script runs in a new empty scratch folder
-(`<data folder>/sandbox-rules/<agent ID>-<random>`) at `/workspace`. The
-folder belongs to the outer UID of the agent, has a quota of 16 MiB and
-100 entries, and goes away after the run. The sandbox component removes
-left-over folders at start. A scratch run does not hold the workspace lock
-and does not count towards `runs_per_turn`. All other parts of a sandbox
-run apply: the UID, the rlimits, the seccomp filter, the network
-namespace, the quota watch and the disk guard.
-
-Only one scratch run of each agent runs at a time (`_scratch_lock`). A
-cancelled run waits up to 2 s for the killed chain, and the service tries
-the removal of the folder twice. Without root, the removal gives the owner
-bits back to folders that the code locked. The sandbox component removes
-scratch folders older than one hour every 15 minutes. A backtest of a
-python rule has a default limit of `rule_backtest_cases` (50) and a time
-budget of `rule_backtest_seconds` (120 s); at the budget it ends with the
-status `time_limit` (migration `1131`). An unexpected error of a rule
-stores a generic text; the log keeps the detail.
-
-The time limits default to 10 s for a rule (`PYTHON_WALL_SECONDS`,
-`PYTHON_CPU_SECONDS`). The other limits come from the sandbox limits of the
-agent (`SandboxHandle.limits_for`). `rule_limits` takes the lower value of
-each pair.
-
-Each failure makes the rule decline, with a reason that starts with
-`python:`: a limit that stopped the run (`wall_time` shows as "timed out"),
-output past the output limit, an exit code that is not 0 (with the end of
-stderr), stdout that is not one JSON document, the sandbox turned off or
-not available. The backtest evaluator runs the same steps with the
-recorded values and with `now` at the time of the past invocation.
-
-### Store and versions
-
-Migration `0700` holds `rules`, `rule_versions` and `rule_stats`.
-Migration `1130` adds the decline reason: `rule_stats.last_decline` and
-`last_decline_at`, and `invocations.rule_detail` (the decline reason or the
-error of the rule, for the trace).
-
-- `self.create` writes version 1 in the state `draft`. `self.update`
-  writes the next version, makes it current and sets `draft`.
-  `self.set_enabled` sets `active` or `off`. `self.set_rule_state` sets
-  `active`, `shadow` or `off` (design section 10.9). Only active rules
-  answer. `RuleStore.active_rules` reads the state `active` only, so a
-  shadow rule never reaches `RuleEngine.try_rules`.
-- `self.rollback_rule` makes an older version current. Its statistics
-  continue. `self.reorder_rules` takes each rule ID of the agent once.
-- `self.delete` marks the rule as deleted. Its versions and statistics stay
-  for history.
-- `rule_stats` counts `matched`, `answered`, `declined`, `cache_hits`,
-  `errors` and `cost_pusd` for each version. `memory.rule_stats` reads
-  them through `TurnHistory.rules`. `RuleStore.version_extras` adds the
-  backtest, trial and shadow figures (task-14, task-42).
-  `RuleStore.coverage` gives the rule coverage of an agent:
-  `memory.rule_stats` without `rule_id` and
-  `GET api/agents/{id}/rules/coverage` read it.
-
-Every SQL statement for an agent's rules filters by the agent ID.
-
-### Options
-
-The `rules` section of `options.json` holds the keys in `RulesConfig`
-(`src/hagent_app/pipeline/rules/config.py`): decision retries, the render time limit
-and the cache size.
-
-## Backtests and trials
-
-The `backtest` package lets an agent test a rule before and after it turns
-the rule on (design sections 10.1 and 10.7). `BacktestComponent` owns three
-parts:
-
-- **Invocation records**: the inputs, the full input states, the context
-  values and the decision answers of each invocation that a rule can answer.
-- **Backtests**: a run of one rule version against recorded history. It
-  writes nothing.
-- **Trials**: a dry-run agent turn next to a rule that answered, on a
-  sample of matches.
-
-Terms:
-
-- **Dry run**: a run in which tools check the scope and record changes, but
-  do not make them (`ToolContext.dry_run`).
-- **Agreement template**: the `agreement` template of a rule. It receives
-  `rule_result` and `agent_result`. Without it, two results agree when they
-  have the same JSON form.
-- **Item key** and **request key**: the keys of a context value and of a
-  decision answer in a record. See `pipeline/backtest/records.py`.
-
-### Wiring
-
-`default_components` builds `BacktestComponent` before `RulesComponent`:
-
-- `RulesComponent` gets `backtest.decision_source()`. It records each
-  decision answer for its invocation (`current_invocation`).
-- `BacktestComponent.start` replaces `RuleEngine.context` with
-  `RecordingContextCollector`, sets `RuleStore.version_extras` (backtest and
-  trial figures in the rule statistics) and `AgentStateStores.backtests`
-  (the `self.backtest_rule` tool).
-- The router uses `BacktestComponent` as its rule stage.
-  `BacktestComponent.try_rules` calls `RulesComponent.try_rules` and writes
-  the record also when no rule is active. A draft rule can then run a
-  backtest on invocations from before it existed.
-
-List it after `rules` and `turns` and before `router`. `pipeline/rules/stage.py` has
-no backtest code.
-
-### Records and retention
-
-Migration `0750` holds `invocation_records`, `rule_backtests`,
-`rule_backtest_cases` and `rule_trials`. Migration `1150` adds the rule
-state `shadow`, `rule_shadow_runs`, `rule_backtests.answered` and
-`rule_backtest_cases.seen`. The component deletes records and
-backtest cases older than `backtest.retention_days` (30) at start and every
-`backtest.purge_hours` (6). It never keeps less than `backtest.max_days`.
-The `invocations` and `turns` tables stay.
-
-### Backtest
-
-`Backtester.run(agent, rule_id, BacktestOptions(...))` runs one backtest.
-`POST api/agents/{id}/rules/{rule_id}/backtests` and the tool
-`self.backtest_rule` call it. `docs/api.md` ("Run a backtest") gives the
-steps and the replay rules. Points for maintainers:
-
-- `DryRunEvaluator` (`pipeline/backtest/evaluate.py`) repeats the steps of
-  `RuleEngine._answer` with a fixed clock, recorded input states and
-  `HistoryContext`. A change to the live steps needs the same change here.
-  `test_the_dry_run_matches_the_live_rule` compares the two.
-- The evaluator uses the tool executor and a tool context with `dry_run`
-  set. It calls the executor only for reads
-  (`ha.get_statistics`, `knowledge.read`). For each write, it runs the
-  `authorize` step of `ha.call_service` on the rendered data, as the
-  executor does for a live write. It records the
-  write in the case and never sends it, so a backtest adds no audit row.
-- It never calls `RuleStore.record` and never uses the live result cache.
-- It never calls an `action_response` action again. It takes the response
-  from `turn_tool_calls` of the turn, or skips the case.
-- A history without a record (from before `0750`) takes the input values
-  from `turns.input`.
-- The runner runs in its own task and sets `current_invocation` to the
-  backtest ID, so the cost of its decision requests is exact.
-  `BudgetExceededError` stops it with the status `budget`.
-- One backtest at a time runs for each rule (`backtest_running`).
-- `utcnow()` reads the real time. Use `now()` in rules that backtests test.
-
-### Trials
-
-`TrialRunner` (`pipeline/backtest/trials.py`) starts a trial when a rule with
-`trial.enabled` answers and `BacktestComponent.sample()` is below
-`trial.rate`:
-
-- The trial runs `TurnsComponent.run_turn` with `TurnInput.dry_run`, in its
-  own task, with the trial ID as `current_invocation`. The caller does not
-  wait for it.
-- It reads the agent and installation budgets first. A spent budget ends
-  the trial with the status `budget`, and no turn runs.
-- One trial at a time runs for each rule. `stop()` cancels running trials.
-- A later backtest also compares with the result of a finished trial.
-
-### Shadow runs
-
-`ShadowRunner` (`pipeline/backtest/shadow.py`) runs the rules in the state `shadow`
-(design section 10.9):
-
-- `BacktestComponent.try_rules` calls `ShadowRunner.capture` when no active
-  rule answered and the agent has shadow rules. It keeps a copy of the
-  scoped states (`RuleEngine.scoped_states`), at most 64 invocations.
-- The router calls `BacktestComponent.turn_finished` after the agent turn.
-  It does not wait. A turn that failed or a dry run drops the capture.
-- Each run calls `DryRunEvaluator.evaluate` with `view` set to the copy.
-  So the shadow run never sends a write and never touches the live
-  statistics or the result cache.
-- Each run has its own task and its own `current_invocation`. It reads the
-  budgets first for a decision or python action. `stop()` cancels running
-  runs, and each cancelled run records `cancelled`.
-- Migration `1150` holds `rule_shadow_runs`. A run with no match writes no
-  row. The run reads the rule again first (`_still_shadow`) and checks the
-  budget only after the match (`after_match` of `evaluate`). A cancel
-  before the match writes no row.
-- `insert_shadow_run` caps each JSON value at 4,000 characters and keeps
-  the newest 500 rows of a version. `records.purge` deletes old rows, and
-  `delete_agent` deletes the rows of the agent.
-- At most 2 python shadow runs run at a time. Simulation renders use the
-  render pool owner `<agent ID>:sim` (`evaluate.sim_owner`).
-
-### Template tests
-
-`TemplateTester` (`pipeline/backtest/simulate.py`) serves `self.test_template`. It
-renders one template through `TemplateEngine` with the scoped view of the
-agent. It never calls the tool executor. A past invocation comes from
-`runner.past_invocation`, with the recorded input states over the current
-states, as a backtest replays it. The tool checks in `authorize` that the
-agent owns the rule and the invocation.
-
-### Options
-
-The `backtest` section of `options.json` holds the keys in
-`BacktestConfig` (`src/hagent_app/pipeline/backtest/config.py`).
-
-## Pipeline
-
-The `pipeline` package holds the agent-owned pipeline (ADR 2026-11-22,
-design section 7.4). `agents/pipeline.py` holds the data model
-(`PipelineConfig`: `handlers` and `settings`). The agent snapshot
-(`Agent.pipeline`, `Agent.pipeline_version`) holds the current version,
-so an invocation keeps it to the end.
-
-- `pipeline/store.py`: SQL functions on `pipeline_versions` (migration
-  `1300`). `record` adds a version from the rule tables when the pipeline
-  changed. `RuleStore` calls it in the transaction of each rule write.
-  `rollback` sets the rule tables back to an older version and records it.
-- `change_author` is a context variable with the author of a change. The
-  rule store reads it before `Database.run`. The tool executor sets
-  `agent` for each `self` tool, the `manage` writer sets `agent:<ID>`, the
-  rule routes set `user`, and the default is `app`.
-- `PipelineService` serves the tools (`ToolsComponent.pipeline`) and the
-  routes of `PipelineComponent` (`api/agents/{id}/pipeline`). It checks
-  the pipeline settings against the model allowlist of the live core in
-  the write transaction.
-- `pipeline/tools.py`: the `self` pipeline tools, with
-  `self.change_pipeline` (several handler changes in one transaction,
-  `RuleStore.apply_changes`). `tools/model_tools.py` holds
-  `self.ask_model` and `self.decide`.
-- `pipeline/models.py`: `ModelAccess`, the one path from the pipeline to a
-  model (task-51.3). `run_handler` runs a model-call handler: a Pydantic
-  AI run with the model, instructions, skills and tools of the handler,
-  and the output tools `answer` and `decline`. Its tool calls go through
-  the executor that the caller gives (a dry-run context in backtests and
-  shadow runs). A live run records a
-  turn row. `ask` and `decide` serve the two model tools. `RulesComponent`
-  owns one instance, and `default_components` sets its model factory
-  (`RetryingChatModels`), decision client, turn history and skill
-  library. `ToolsComponent.models` is the same instance.
-- `pipeline/handover.py`: the one-off handover at start. Each agent of
-  the notice `migration_1300_unused_review_models` that still has its
-  migrated review schedule gets an active model-call handler on the old
-  review model (wake-up note, `tools: ["*"]`), and the schedule loses
-  `review: true`. `PipelineComponent.start` runs it before it logs and
-  deletes the notice. A second start finds no migrated schedule.
-- The handler type comes from the action type (`pipeline/rules/spec.py`,
-  `handler_type`): `rule`, `decision`, `model` or `sub_agent`. The rule stage records
-  it in each `HandlerStep`, and `PipelineService.get` lists it in
-  `handlers`.
-- `record` refuses a version by an agent past
-  `guardrails.max_pipeline_changes_per_day` (the last 24 hours) with
-  `change_limit`. `check_core` refuses a rollback target that the current
-  core forbids.
 
 ## Guardrails
 
@@ -1210,25 +494,24 @@ The `guardrails` package enforces the core outside the agent (task-51.4,
 design section 7.5).
 
 - `runtime.py`: `InvocationGuard` and the context variable
-  `current_guard`. The router sets a guard around the handler stage;
-  backtests set one that counts no calls. `Meter.call` calls
+  `current_guard`. The router sets a guard for each invocation. `Meter.call`
+  calls
   `check_call` before each reservation: a chat or decision call needs a
   model that the core allows, a rate under its price limit, and a free
   slot of `max_model_calls` (when it is null, the default, no limit
   applies). Else it raises `GuardrailError`, which the retry policy never
   retries.
-- `pipeline/rollback.py`: the detection on the `invocations` table, the revert
-  through `pipeline/store.rollback` (author `app`) and the audit rows of
-  `pipeline_rollbacks` (migration `1330`), which are also the notices.
-- `pipeline/guardrails.py`: `GuardrailsComponent`. A router result listener
-  runs the detection in a background task. It is the `fallback_notices`
-  hook of the pipeline harness, and it serves `GET api/agents/{id}/pipeline/rollbacks`.
 
 ## Triggers
 
 The `scheduler` package runs the triggers of the agents (design sections
 12 and 14, TASK-160). `SchedulerComponent` starts after the router. It
 submits each invocation through `RouterComponent.submit`.
+
+No part of the app creates a trigger for a machine agent now. The code-agent
+runner runs the triggers of `agent.toml` in the machine
+(`docs/design-machine.md` section 20.3). The scheduler still runs the trigger
+rows that the table `scheduler_items` holds.
 
 Terms:
 
@@ -1241,11 +524,8 @@ Terms:
 - **Code delivery**: an invocation with the source `schedule` (time) or
   `event`. The data has the block `trigger`, and the old blocks
   `schedule` or `subscription`.
-- **Conversation delivery**: a turn of the model without the code. A
-  pipeline agent gets an invocation with the source `review` and the
-  reason `trigger` (`_review_request`). A code agent gets a wake with the
-  reason `trigger` (`scheduler.conversation`, bound to
-  `CodeComponent.wake_trigger`).
+- **Conversation delivery**: an invocation with the source `review` and the
+  reason `trigger` (`_review_request`).
 - **Job**: one APScheduler entry: `item:<item ID>` for a time trigger.
 - **Own write**: a state change that a service call of the subscriber
   caused.
@@ -1362,9 +642,7 @@ TASK-160) is dropped from the job store at start. Its old runs in
 ### Agent state store
 
 `SchedulerStateStore` is `ToolsComponent.agent_state`. It handles the kind
-`trigger`. `default_components()` sets
-`scheduler.state_store.rules` to `RulesComponent.agent_state`, which
-handles the kind `rule`, and `scheduler.state_store.outputs` to
+`trigger`. `default_components()` sets `scheduler.state_store.outputs` to
 `OutputsComponent`, which handles the kind `output` (task-64).
 
 The component follows `agents` change events. A deleted agent loses its
@@ -1384,8 +662,6 @@ describes them.
 
 - The component reads the tables of other areas with plain SQL in
   `inspection/queries.py`. It never writes.
-- It never reads the `rules` and `rule_versions` tables. The UI reads
-  rules through the rule routes of `pipeline/backtest/api.py`.
 - Each payload passes `scheduler.redact.redact`, so that an approval
   action ID never reaches the UI.
 - Each response replaces the current API keys and the link secret with
@@ -1408,7 +684,7 @@ that the two sides cannot drift apart.
 
 Rules:
 
-- `LINK_PATH` (`/api/link/ws`) is the only path that the Ingress guard does
+- `LINK_PATH` (`/api/link/ws`) is the only path that `IngressGuard` does
   not check. The upgrade request must carry `Authorization: Bearer
   <secret>`. Otherwise the app answers 401 and does not open the
   WebSocket. `test_link.py` proves both points.
@@ -1427,21 +703,18 @@ Rules:
   or ends. The link then sends the agent snapshot with the new status.
 - `set_enabled` uses `AgentService`. The link is a management surface, not
   an agent tool.
-- Inside an app container, the link posts its host, port and secret to the
-  Supervisor (`POST /discovery`, service `hagent`). `hagent/config.yaml`
-  lists `hagent` under `discovery`.
 
 The `link` section of `options.json` holds the keys in `LinkConfig`
 (`src/hagent_app/link/config.py`).
 
 ### Attachments
 
-`InvocationRequest.attachments` and `TurnInput.attachments` hold
+`InvocationRequest.attachments` holds
 `Attachment` objects (`common/attachments.py`). The request refuses types
 outside
 `ATTACHMENT_TYPES` and more than `ATTACHMENT_MAX_BYTES` in total. The
-runner gives images and PDF files to the model as `BinaryContent`, and text
-files as text marked as data. The queue row keeps the attachments as
+inbox item lists the files, and the agent reads them through the channel. The
+queue row keeps the attachments as
 base64, so a resumed invocation still has them.
 
 ## How to use the HA client and the state cache
@@ -1477,8 +750,7 @@ folder, for three reasons:
 
 - The rate: about 500 records a second live. The app database writes go
   through one worker thread that every agent uses.
-- The size: several GB. The backup leaves the `radio` folder out
-  (`hagent/config.yaml`), and the database snapshot does not include it.
+- The size: several GB. The export leaves the `radio` folder out.
 - The lifetime: the data is a cache of what the tap sends. A deleted file
   costs only history.
 
@@ -1667,9 +939,42 @@ development host. The revert took 8 seconds. The write-ahead log grew to the
 size of the database, so the disk needs two times the size of the database as
 free space.
 
+Migration `20261218224337_drop_pipeline` (TASK-255.3) has a revert file.
+The migration copies the settings of the pipeline harness to the table
+`pipeline_settings_backup` and deletes them. Then it drops the tables of
+the pipeline harness: the rules with their versions, statistics, backtests,
+trials and shadow runs, the pipeline turns, the agent history, the
+pipeline versions and rollbacks, and the changes of the manage tools. The
+release before it does not start without these tables. The revert file
+`src/hagent_app/storage/revert/20261218224337_drop_pipeline.sql` builds
+them again, empty, puts the settings back and removes the row of the
+migration. Run it with `sqlite3 -bail` and the steps above. The rows of the
+dropped tables are gone: a pipeline agent of the older release starts with
+no rules, no history and no turns. A stored pipeline agent stays in the
+tables `agents` and `agent_versions`, so the older release finds it again.
+
+Migration `20261222231504_drop_code_harness` (TASK-255.4) has a revert file.
+The migration copies the settings of the code harness to the table
+`code_settings_backup` and deletes them. Then it drops the tables of the code
+harness. The revert file
+`src/hagent_app/storage/revert/20261222231504_drop_code_harness.sql` builds
+the tables again, empty, and puts the settings back. A code agent of the
+older release starts with no turns, no invocation records and no approved
+environment.
+
+Migration `20261223002654_drop_knowledge` (TASK-255.5) has a revert file too.
+The migration drops the tables of the knowledge stores and of the search
+index. The revert file
+`src/hagent_app/storage/revert/20261223002654_drop_knowledge.sql` builds them
+again, empty. The documents and the embedding models are gone.
+
+To go back over more than one migration, run the revert files from the newest
+to the oldest. Run each with `sqlite3 -bail` and the steps above. A copy of
+the data folder from before the update is the only way back with all rows.
+
 ## How to add configuration keys
 
-The Supervisor writes the app options to `/data/options.json`. The core keys
+The operator writes the app options to `/data/options.json`. The core keys
 are in `Config`: `port` and `log_level`. Environment variables override
 them (see `load_config`).
 
@@ -1686,11 +991,9 @@ config = ctx.config.section("scheduler", SchedulerConfig)
 ```
 
 Missing keys take the defaults of the dataclass. Unknown keys cause
-`ConfigError`. The Supervisor writes only the keys of the option schema
-in `hagent/config.yaml`. To let the user set a key on the Configuration
-tab, add it to `options`/`schema` there and to
-`hagent/translations/en.yaml`. `test_app_package.py` checks that each
-schema key is a field of the section dataclass.
+`ConfigError`. So do not remove a key that an `options.json` can hold: keep
+the field and ignore it. Describe a new key in the option table of
+`deploy/standalone/README.md`.
 
 ## Providers and cost
 
@@ -1701,10 +1004,8 @@ each call type:
 |---|---|---|
 | Chat | A Pydantic AI `Model` | `ProvidersComponent.chat_model(provider, model, agent_id=...)` returns a `MeteredModel` around `OpenAIResponsesModel` or `OpenRouterModel`. |
 | Decision | `DecisionClient.decide(request, agent_id=...)` | `DecisionAdapter`. It calls `POST /v1/decisions` (OpenAI) or `POST /api/alpha/decisions` (OpenRouter) directly. |
-| Embedding | `EmbeddingClient.embed(provider, model, texts, agent_id=...)` | `EmbeddingAdapter`. It calls `POST <base>/embeddings` on either provider. |
 
-`agent_id=None` charges a call to the installation only, for example a
-document embedding.
+`agent_id=None` charges a call to the installation only.
 
 Terms:
 
@@ -1724,9 +1025,9 @@ Rules:
   OpenAI it comes from the price table. For OpenRouter calls the meter also
   stores the computed cost and the drift between the two.
 - Money columns hold integer pico-USD (1e-12 USD).
-- The budget day is the local date of the app. The Supervisor sets the time
-  zone of the app to the time zone of HA, so budgets reset at local
-  midnight in the home. `Meter` takes a `clock` argument for tests.
+- The budget day is the local date of the app. The variable `TZ` in the env file sets
+  the time zone of the app. With the time zone of the home, budgets reset at
+  local midnight there. `Meter` takes a `clock` argument for tests.
 - A call with no known price fails with `PriceUnknownError` before any
   HTTP request. Set `unknown_price_reserve_usd` to reserve a fixed amount
   instead.
@@ -1742,7 +1043,7 @@ Rules:
   does not retry it. It retries a stream only before the first event.
   Native compaction (`HagentResponsesModel.compact_messages`) uses a copy
   of the SDK client with the request limit as read timeout, under the same
-  deadline. Decisions and embeddings do not stream and keep a 60 s read
+  deadline. Decisions do not stream and keep a 60 s read
   timeout. For the cost of a failed stream, see the docstring of
   `providers/chat.py`.
 - Code reads the keys through a `KeySource`. In the app it is the
@@ -1768,18 +1069,20 @@ Rules:
 The `providers` option keys are in `ProvidersConfig`
 (`src/hagent_app/providers/config.py`).
 
-The test fixtures are real responses with redacted IDs. Chat and embedding
+The test fixtures are real responses with redacted IDs. Chat
 fixtures come from `spikes/task-9/record_fixtures.py`. Decision fixtures
 come from `spikes/task-5/samples/`.
 ## Ingress options
 
-The `ingress` section of `options.json` has two keys (see
+The `ingress` section of `options.json` has three keys (see
 `docs/api.md`, "Ingress options"):
 
 - `allowed_addresses`: the addresses and CIDR networks that can connect.
-  The default is `["172.30.32.2"]`. For local development, set it to
-  `["127.0.0.1", "::1"]`. The app logs a warning when the list differs
-  from the default.
+  The default is the empty list: the app then refuses each UI and API
+  request and logs a warning. For local development, set it to
+  `["127.0.0.1", "::1"]`.
+- `ui_origins`: more origins of the UI, for the Origin and Host check of the
+  API.
 - `ui_dir`: the directory of the UI build. An empty value selects
   `frontend/dist` in the source checkout. See `frontend/README.md`.
 
@@ -1788,13 +1091,14 @@ Tests that connect to an app from `default_components()` must allow
 
 ## Development settings
 
-Outside an app container, set these environment variables:
+Set these environment variables. `HAGENT_HA_URL` and `HAGENT_HA_TOKEN` are
+necessary:
 
 | Variable | Meaning | Default |
 |---|---|---|
 | `HAGENT_DATA_DIR` | The data directory. | `/data` |
-| `HAGENT_HA_URL` | The HA WebSocket URL. | `ws://supervisor/core/websocket` |
-| `HAGENT_HA_TOKEN` | The access token. | the value of `SUPERVISOR_TOKEN` |
+| `HAGENT_HA_URL` | The HA WebSocket URL, for example `ws://192.0.2.5:8123/api/websocket`. | none: the app does not start |
+| `HAGENT_HA_TOKEN` | The access token. | none: the app does not start |
 | `HAGENT_PORT` | The HTTP port. | `8099` |
 | `HAGENT_LOG_LEVEL` | The log level. | `INFO` |
 | `HAGENT_OPENAI_API_KEY` | The OpenAI API key. | the `providers` option |

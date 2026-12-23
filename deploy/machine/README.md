@@ -3,7 +3,7 @@
 This guide adds the machine harness to a standalone install
 (`../standalone/README.md`). The machine harness runs each machine agent
 in an unprivileged Incus system container. `docs/design-machine.md` gives
-the design. An HA app install cannot run machines.
+the design.
 
 ## Terms
 

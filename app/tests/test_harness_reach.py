@@ -27,30 +27,26 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import hagent_app
-from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
+from hagent_app.harness.kinds import MACHINE
 
 ROOT = Path(hagent_app.__file__).parent
 PACKAGE = "hagent_app"
-HARNESSES = tuple(d.kind for d in (PIPELINE, CODE, MACHINE))
+HARNESSES = (MACHINE.kind,)
 # The modules that wire the harnesses together.
 STOPS = ("app", "__main__")
 
 type Edge = tuple[str, str, str]
 
-# The edges that stay, with the reason. Each value is a reason, not a rule.
-RECORDED: dict[Edge, str] = {
-    (
-        "pipeline",
-        "hagent_app.harness.kinds",
-        "hagent_app.machine.check",
-    ): "the availability check of the machine descriptor; the machine "
-    "package belongs to TASK-210.4",
-    (
-        "code",
-        "hagent_app.harness.kinds",
-        "hagent_app.machine.check",
-    ): "the availability check of the machine descriptor; the machine "
-    "package belongs to TASK-210.4",
+# The edges between two harnesses that stay, with the reason. The app has
+# one built-in harness (TASK-255.4), so the dictionary is empty.
+RECORDED: dict[Edge, str] = {}
+
+# The edges from a surface module to a module of a harness that stay, with
+# the reason.
+SURFACE_RECORDED: dict[tuple[str, str], str] = {
+    ("hagent_app.harness.kinds", "hagent_app.machine.check"): (
+        "the availability check of the machine descriptor"
+    ),
 }
 
 
@@ -279,10 +275,9 @@ def surface_reach(
 
 
 def test_the_conversation_parts_load_no_harness_module() -> None:
-    """The recorded edges (``RECORDED``) stay allowed, with their reasons."""
-    recorded = {(module, target) for _own, module, target in RECORDED}
+    """The edges of ``SURFACE_RECORDED`` stay allowed."""
     reached = surface_reach(ROOT, PACKAGE, CONVERSATION_PARTS, HARNESSES)
-    found = sorted(reached - recorded)
+    found = sorted(reached - SURFACE_RECORDED.keys())
     assert found == [], "a conversation part loads a harness module: " + ", ".join(
         " -> ".join(edge) for edge in found
     )
@@ -294,14 +289,13 @@ def test_the_conversation_parts_load_no_harness_module() -> None:
 # ``harness/turns.py``, the inspect views of ``harness/views.py`` and the
 # handles that the app binds (for example the backtest reader of the manage
 # component).
-BOUNDARY_PARTS = ("pins", "inspection", "tools", "knowledge", "manage")
+BOUNDARY_PARTS = ("pins", "inspection", "tools")
 
 
 def test_the_boundary_parts_load_no_harness_module() -> None:
-    """The recorded edges (``RECORDED``) stay allowed, with their reasons."""
-    recorded = {(module, target) for _own, module, target in RECORDED}
+    """The edges of ``SURFACE_RECORDED`` stay allowed."""
     reached = surface_reach(ROOT, PACKAGE, BOUNDARY_PARTS, HARNESSES)
-    found = sorted(reached - recorded)
+    found = sorted(reached - SURFACE_RECORDED.keys())
     assert found == [], "a surface part loads a harness module: " + ", ".join(
         " -> ".join(edge) for edge in found
     )

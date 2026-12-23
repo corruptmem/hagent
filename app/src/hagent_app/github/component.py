@@ -57,7 +57,7 @@ from hagent_app.github.flow import (
 )
 from hagent_app.github.jwt import PrivateKeyError, app_jwt
 from hagent_app.github.store import CredentialStore, GitHubCredentials
-from hagent_app.repos.remote import TOKEN_USER, PushSecret, RemoteConfig
+from hagent_app.repos.remote import TOKEN_USER, PushSecret
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -119,8 +119,6 @@ class GitHubComponent:
         self._mint = asyncio.Lock()
         self._write = asyncio.Lock()
         self._epoch = 0
-        # The remote of an agent (the app binds the repos component).
-        self.remote: Callable[[str], RemoteConfig | None] = lambda _id: None
         # Called after each change of the connection (the change event).
         self.on_change: Callable[[], None] | None = None
 
@@ -327,19 +325,6 @@ class GitHubComponent:
                 raise GitHubError("connection_changed", msg)
             self._tokens[repositories] = (made.token, made.expires_at)
             return made.token
-
-    async def push_secret(self, agent_id: str) -> PushSecret | None:
-        """The push secret of an agent: ``None`` with no installation (the
-        pusher then records ``no_push_secret``), else a token. The token
-        covers only the repository of the remote of the agent, when the
-        remote names one."""
-        creds = self.credentials()
-        if creds is None or creds.installation_id is None:
-            return None
-        remote = self.remote(agent_id)
-        name = None if remote is None else repository_name(remote.url)
-        token = await self.token(() if name is None else (name,))
-        return PushSecret("token", token, TOKEN_USER)
 
     async def push_secret_for(self, url: str) -> PushSecret | None:
         """The push secret of one GitHub remote (TASK-241.7: the mirror of a

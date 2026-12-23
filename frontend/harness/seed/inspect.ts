@@ -2,30 +2,15 @@ import type {
   AuditEntry,
   CostReport,
   CostTotals,
-  HaLevel,
-  HaScope,
-  HaTools,
   InvocationCounts,
   InvocationListItem,
   InvocationPath,
   InvocationStatus,
   InvocationSummaryReport,
-  Permissions,
   ProviderCall,
   Trace,
-  TraceToolCall,
-  Triggers,
 } from "../../src/api/types";
-import {
-  AGENTS,
-  ASSIST,
-  ENERGY,
-  GARDEN,
-  HEATING,
-  LIGHTING,
-  MACHINE,
-  NIGHT,
-} from "./agents";
+import { AGENTS, ASSIST, ENERGY, HEATING, LIGHTING, NIGHT } from "./agents";
 import {
   DAY,
   HOUR,
@@ -59,7 +44,7 @@ const PROFILES: Profile[] = [
       ["schedule", "schedule:morning"],
       ["chat", "chat"],
     ],
-    paths: ["code", "code", "code", "conversation"],
+    paths: ["machine"],
     model: "vendor/model-large",
   },
   {
@@ -69,7 +54,7 @@ const PROFILES: Profile[] = [
       ["event", "event:sun.sun"],
       ["schedule", "schedule:bed_time"],
     ],
-    paths: ["code"],
+    paths: ["machine"],
     model: "vendor/model-large",
   },
   {
@@ -80,7 +65,7 @@ const PROFILES: Profile[] = [
       ["chat", "chat"],
       ["event", "event:sensor.meter_power"],
     ],
-    paths: ["agent_turn", "rule", "rule"],
+    paths: ["machine"],
     model: "vendor/model-large",
   },
   {
@@ -91,14 +76,14 @@ const PROFILES: Profile[] = [
       ["chat", "chat"],
       ["review", "review:wake_up"],
     ],
-    paths: ["agent_turn", "agent_turn", "rule", "fallback"],
+    paths: ["machine", "machine", "fallback"],
     model: "vendor/model-mini",
   },
   {
     agent: NIGHT,
     perDay: 1,
     sources: [["sub_agent", "sub_agent"]],
-    paths: ["agent_turn"],
+    paths: ["machine"],
     model: "vendor/model-mini",
   },
 ];
@@ -111,22 +96,10 @@ const PREVIEWS = [
   "Turned on the hall light (dusk at 16:02).",
   "The front door is locked.",
   "Peak use 3.1 kW at 18:40 (oven and kettle).",
-  "Rule answered: the heating stays in eco mode.",
   "Fell back to the last result: the model timed out.",
-  "Shadow: would turn off the stair light at 23:00.",
 ];
 
-function tokens(path: InvocationPath | null) {
-  if (path === "rule" || path === "code") {
-    return {
-      input_tokens: 0,
-      cache_read_tokens: 0,
-      cache_write_tokens: 0,
-      output_tokens: 0,
-      uncached_input_tokens: 0,
-      reasoning_tokens: 0,
-    };
-  }
+function tokens() {
   const input = Math.round(4000 + random() * 60000);
   const cached = Math.round(input * pick(random, [0, 0.4, 0.7, 0.85, 0.92]));
   const write = random() < 0.2 ? Math.round(input * 0.1) : 0;
@@ -151,10 +124,7 @@ function buildInvocations(): InvocationListItem[] {
       n += 1;
       const created = NOW - Math.round(random() * span * DAY) - MINUTE;
       const [source, key] = pick(random, p.sources);
-      let path: InvocationPath | null =
-        source === "chat" && AGENTS[p.agent]?.definition.kind === "code"
-          ? "conversation"
-          : pick(random, p.paths);
+      let path = pick(random, p.paths);
       const roll = random();
       let status: InvocationStatus = "ok";
       let error: string | null = null;
@@ -162,16 +132,16 @@ function buildInvocations(): InvocationListItem[] {
       if (roll < 0.05) {
         status = "error";
         error = pick(random, ["provider_error", "timeout", "tool_error"]);
-      } else if (roll < 0.09 && path !== "code") {
+      } else if (roll < 0.09) {
         status = "fallback";
         path = "fallback";
         fallback = "model_timeout";
       } else if (roll < 0.11) {
         status = "coalesced";
       }
-      const t = tokens(path);
+      const t = tokens();
       const cost =
-        path === "rule" || path === "code" || status === "coalesced"
+        status === "coalesced"
           ? 0
           : round(
               (t.uncached_input_tokens * 2 +
@@ -180,8 +150,7 @@ function buildInvocations(): InvocationListItem[] {
                 t.output_tokens * 10) /
                 1e6,
             );
-      const duration =
-        path === "rule" || path === "code" ? 120 : 2500 + random() * 30000;
+      const duration = 2500 + random() * 30000;
       const id = hexId(0xc001, n);
       out.push({
         id,
@@ -198,26 +167,14 @@ function buildInvocations(): InvocationListItem[] {
         fallback_reason: fallback,
         error_code: error,
         agent_version: AGENTS[p.agent]?.version ?? 1,
-        rule_id:
-          path === "rule" ? (RULE_IDS[n % RULE_IDS.length] ?? null) : null,
-        rule_version: path === "rule" ? 3 : null,
+        rule_id: null,
+        rule_version: null,
         rule_detail: null,
-        turn_id: path === "agent_turn" ? `turn-${String(n)}` : null,
+        turn_id: null,
         cost_usd: cost,
         ...t,
         ...(status === "coalesced"
           ? { coalesced_into: hexId(0xc001, Math.max(1, n - 1)) }
-          : {}),
-        ...(path === "conversation"
-          ? {
-              turn: {
-                turn_id: 100 + (n % 60),
-                reasons: source === "chat" ? ["chat"] : ["error"],
-                status: "ok",
-                reloaded: random() < 0.3,
-                chat_invocation_ids: [],
-              },
-            }
           : {}),
         result_preview:
           status === "error"
@@ -244,13 +201,6 @@ function buildInvocations(): InvocationListItem[] {
   out.sort((a, b) => b.created_at.localeCompare(a.created_at));
   return out;
 }
-
-export const RULE_IDS = [
-  hexId(0xe001, 1),
-  hexId(0xe001, 2),
-  hexId(0xe001, 3),
-  hexId(0xe001, 4),
-];
 
 export const INVOCATIONS = buildInvocations();
 
@@ -426,61 +376,10 @@ function audit(i: InvocationListItem, n: number, denied: boolean): AuditEntry {
 export function traceOf(id: string): Trace | undefined {
   const i = INVOCATIONS.find((x) => x.id === id);
   if (!i) return undefined;
-  const model =
-    i.path === "agent_turn" ||
-    i.path === "conversation" ||
-    i.path === "fallback";
+  const model = i.path !== null;
   const calls = model ? [providerCall(i, 0), providerCall(i, 1)] : [];
   const allowed = audit(i, 1, false);
   const denied = audit(i, 2, true);
-  const toolCalls: TraceToolCall[] = model
-    ? [
-        {
-          seq: 1,
-          created_at: i.started_at ?? i.created_at,
-          tool: "ha.get_states",
-          arguments: {
-            entity_ids: ["sensor.hall_temperature", "climate.living_room"],
-          },
-          ok: true,
-          error_code: null,
-          result: {
-            "sensor.hall_temperature": { state: "19.4", unit: "°C" },
-            "climate.living_room": { state: "heat", temperature: 19.5 },
-          },
-          result_chars: 142,
-          cut: false,
-          scope_decision: "allowed",
-          audit: null,
-        },
-        {
-          seq: 2,
-          created_at: i.started_at ?? i.created_at,
-          tool: "ha.call_service",
-          arguments: allowed.request,
-          ok: true,
-          error_code: null,
-          result: { ok: true },
-          result_chars: 11,
-          cut: false,
-          scope_decision: "allowed",
-          audit: allowed,
-        },
-        {
-          seq: 3,
-          created_at: i.started_at ?? i.created_at,
-          tool: "ha.call_service",
-          arguments: denied.request,
-          ok: false,
-          error_code: "scope",
-          result: { error: "scope" },
-          result_chars: 17,
-          cut: false,
-          scope_decision: "denied",
-          audit: denied,
-        },
-      ]
-    : [];
   const costs = calls.reduce(
     (s, c) => ({
       input: s.input + (c.costs?.input ?? 0),
@@ -504,67 +403,9 @@ export function traceOf(id: string): Trace | undefined {
             },
       result: i.result_preview ?? null,
       error: i.status === "error" ? (i.result_preview ?? null) : null,
-      handler_chain:
-        i.path === "rule" || i.path === "agent_turn"
-          ? [
-              {
-                handler_id: RULE_IDS[0] ?? "",
-                type: "rule",
-                version: 3,
-                outcome: i.path === "rule" ? "answered" : "declined",
-                reason: i.path === "rule" ? null : "no matching state",
-                turn_id: null,
-              },
-            ]
-          : [],
-      pipeline_version: i.path === "rule" || i.path === "agent_turn" ? 6 : null,
     },
-    turns: model
-      ? [
-          {
-            id: i.turn_id ?? `turn-${i.id.slice(-4)}`,
-            agent_version: i.agent_version ?? 1,
-            source: i.source,
-            dry_run: false,
-            started_at: i.started_at ?? i.created_at,
-            finished_at: i.finished_at,
-            status: i.status === "error" ? "error" : "ok",
-            stop_reason: null,
-            error: i.status === "error" ? "provider_error" : null,
-            input: { text: "Is any window open upstairs?" },
-            prompt: "You are the home assistant agent. Answer briefly.",
-            result: i.result_preview ?? null,
-            messages: [
-              {
-                kind: "request",
-                parts: [{ content: "Is any window open upstairs?" }],
-              },
-              { kind: "response", parts: [{ content: i.result_preview }] },
-            ],
-            usage: {
-              requests: calls.length,
-              tool_calls: toolCalls.length,
-              input_tokens: i.input_tokens,
-              cache_read_tokens: i.cache_read_tokens,
-              cache_write_tokens: i.cache_write_tokens,
-              output_tokens: i.output_tokens,
-            },
-            tool_calls: toolCalls,
-            compactions: [],
-            history:
-              i.path === "conversation"
-                ? {
-                    run_id: `code-${i.agent_id}-${String(i.turn?.turn_id ?? 0)}`,
-                    path: `.hagent/runs/${String(i.turn?.turn_id ?? 0)}.jsonl`,
-                    commit: "4f1c2a9",
-                  }
-                : null,
-          },
-        ]
-      : [],
     audit: model ? [allowed, denied] : [],
     provider_calls: calls,
-    trials: [],
     cost: {
       total_usd: i.cost_usd,
       input_tokens: i.input_tokens,
@@ -654,347 +495,5 @@ export function costReport(params: URLSearchParams): CostReport {
         return { day: d, agent_id, ...totals(r) };
       },
     ),
-  };
-}
-
-const AUDIT_TOOLS: [string, string, unknown][] = [
-  [
-    "ha.call_service",
-    "control",
-    {
-      domain: "climate",
-      service: "set_temperature",
-      target: { entity_id: "climate.living_room" },
-      data: { temperature: 20.5 },
-    },
-  ],
-  [
-    "ha.call_service",
-    "control",
-    {
-      domain: "light",
-      service: "turn_on",
-      target: { entity_id: "light.hall" },
-    },
-  ],
-  [
-    "ha.call_service",
-    "control",
-    {
-      domain: "lock",
-      service: "lock",
-      target: { entity_id: "lock.front_door" },
-    },
-  ],
-  ["manage.automation", "admin", { action: "update", id: "evening_lights" }],
-  [
-    "ha.call_service",
-    "control",
-    {
-      domain: "cover",
-      service: "open_cover",
-      target: { entity_id: "cover.garage" },
-    },
-  ],
-];
-
-export const AUDIT: AuditEntry[] = Array.from({ length: 60 }, (_, n) => {
-  const [tool, level, request] = pick(
-    () => (n % AUDIT_TOOLS.length) / AUDIT_TOOLS.length,
-    AUDIT_TOOLS,
-  );
-  const denied = n % 9 === 4;
-  const agent = [HEATING, LIGHTING, ASSIST, ENERGY][n % 4] ?? HEATING;
-  return {
-    id: 9000 - n,
-    created_at: ago(n * 3 * HOUR + 7 * MINUTE),
-    finished_at: ago(n * 3 * HOUR + 7 * MINUTE - 900),
-    agent_id: agent,
-    agent_version: AGENTS[agent]?.version ?? 1,
-    invocation_id: INVOCATIONS[n * 3]?.id ?? null,
-    tool,
-    level,
-    request,
-    decision: denied ? "denied" : "allowed",
-    reason_code: denied ? "scope" : null,
-    reason: denied ? "cover.garage is outside the control scope" : null,
-    status: denied ? "denied" : n % 13 === 6 ? "error" : "ok",
-    error: n % 13 === 6 ? "Service call failed: entity unavailable" : null,
-    context_id: denied ? null : `01JDCTX${String(n).padStart(19, "0")}`,
-    previous:
-      tool === "manage.automation"
-        ? {
-            alias: "Evening lights",
-            trigger: [{ platform: "sun", event: "sunset" }],
-          }
-        : { state: "off" },
-    previous_note: null,
-  };
-});
-
-export function auditList(params: URLSearchParams) {
-  const agent = params.get("agent_id");
-  const decision = params.get("decision");
-  const entries = AUDIT.filter(
-    (a) =>
-      (!agent || a.agent_id === agent) &&
-      (!decision || a.decision === decision),
-  );
-  // view=actions (TASK-125): only HA writes, each with a shadow mark. The
-  // seed has no reads of ha.call_service.
-  if (params.get("view") === "actions")
-    return {
-      entries: entries
-        .filter((a) => ["ha.call_service", "ha.admin_change"].includes(a.tool))
-        .map((a) => ({ ...a, shadow: false })),
-    };
-  return { entries };
-}
-
-export function triggersOf(params: URLSearchParams): Triggers {
-  const agent = params.get("agent_id");
-  const base = {
-    declared_id: null,
-    instructions: null,
-    next_due_at: null,
-    run_at: null,
-  };
-  const items: Triggers["items"] = [
-    {
-      ...base,
-      id: hexId(0xf001, 1),
-      agent_id: ENERGY,
-      type: "time",
-      deliver: "code",
-      spec: {
-        type: "time",
-        cron: "0 7 * * *",
-        deliver: "code",
-        note: "Daily energy report",
-      },
-      enabled: true,
-      next_due_at: ago(-19 * HOUR),
-      created_at: ago(30 * DAY),
-      updated_at: ago(5 * DAY),
-      last_run: {
-        due_at: ago(5 * HOUR),
-        at: ago(5 * HOUR - 2000),
-        status: "ok",
-        invocation_id: INVOCATIONS[4]?.id ?? null,
-        result_status: "ok",
-      },
-      last_event: null,
-    },
-    {
-      ...base,
-      id: hexId(0xf001, 2),
-      agent_id: HEATING,
-      type: "event",
-      deliver: "code",
-      spec: {
-        type: "event",
-        entity_ids: ["sensor.hall_temperature"],
-        deliver: "code",
-      },
-      enabled: true,
-      created_at: ago(40 * DAY),
-      updated_at: ago(40 * DAY),
-      last_run: null,
-      last_event: {
-        event_type: "state_changed",
-        entity_id: "sensor.hall_temperature",
-        origin: "LOCAL",
-        received_at: ago(4 * MINUTE),
-        outcome: "invoked",
-        detail: null,
-        invocation_id: INVOCATIONS[1]?.id ?? null,
-      },
-    },
-    {
-      ...base,
-      id: hexId(0xf001, 3),
-      agent_id: LIGHTING,
-      type: "time",
-      deliver: "code",
-      spec: { type: "time", delay_seconds: 39600, note: "Bed time" },
-      enabled: true,
-      run_at: ago(-11 * HOUR),
-      next_due_at: ago(-11 * HOUR),
-      created_at: ago(21 * DAY),
-      updated_at: ago(2 * DAY),
-      last_run: {
-        due_at: ago(13 * HOUR),
-        at: ago(13 * HOUR),
-        status: "missed",
-        missed_count: 2,
-        invocation_id: null,
-        result_status: null,
-      },
-      last_event: null,
-    },
-    {
-      ...base,
-      id: hexId(0xf001, 4),
-      agent_id: GARDEN,
-      type: "time",
-      deliver: "code",
-      spec: { type: "time", cron: "30 5 * * *", deliver: "code" },
-      enabled: false,
-      created_at: ago(70 * DAY),
-      updated_at: ago(12 * DAY),
-      last_run: {
-        due_at: ago(12 * DAY),
-        at: ago(12 * DAY),
-        status: "ok",
-        invocation_id: null,
-        result_status: "error",
-        result_code: "tool_error",
-      },
-      last_event: null,
-    },
-    {
-      ...base,
-      id: `wakeup-${ASSIST}`,
-      agent_id: ASSIST,
-      type: "time",
-      deliver: "conversation",
-      instructions:
-        "Check the rules against the instructions and the last day of history. " +
-        "Report what you changed.",
-      spec: {
-        type: "time",
-        every_seconds: 21600,
-        deliver: "conversation",
-        note: "The minimum wake-up of the core (TASK-160).",
-      },
-      enabled: true,
-      next_due_at: ago(-2 * HOUR),
-      created_at: ago(30 * DAY),
-      updated_at: ago(30 * DAY),
-      last_run: {
-        due_at: ago(4 * HOUR),
-        at: ago(4 * HOUR),
-        status: "submitted",
-        invocation_id: INVOCATIONS[20]?.id ?? null,
-        result_status: "ok",
-      },
-      last_event: null,
-    },
-    // Events that the app did not deliver (TASK-233).
-    ...[HEATING, ENERGY, MACHINE].flatMap((agent_id, n) => [
-      {
-        ...base,
-        id: hexId(0xf002, n),
-        agent_id,
-        type: "event" as const,
-        deliver: "conversation" as const,
-        spec: {
-          type: "event",
-          event_type: "test_button_pressed",
-          deliver: "conversation",
-        },
-        enabled: true,
-        created_at: ago(2 * DAY),
-        updated_at: ago(2 * DAY),
-        last_run: null,
-        last_event: {
-          event_type: "test_button_pressed",
-          entity_id: null,
-          origin: "external",
-          received_at: ago(2 * HOUR),
-          outcome: "denied",
-          detail:
-            "ha_refused: unauthorized: Home Assistant does not permit a " +
-            "subscription to test_button_pressed for this user",
-          invocation_id: null,
-        },
-      },
-      {
-        ...base,
-        id: hexId(0xf003, n),
-        agent_id,
-        type: "event" as const,
-        deliver: "code" as const,
-        spec: {
-          type: "event",
-          entity_ids: ["binary_sensor.test_window"],
-          deliver: "code",
-        },
-        enabled: true,
-        created_at: ago(2 * DAY),
-        updated_at: ago(2 * DAY),
-        last_run: null,
-        last_event: {
-          event_type: "state_changed",
-          entity_id: "binary_sensor.test_window",
-          origin: "external",
-          received_at: ago(3 * HOUR),
-          outcome: "denied",
-          detail: "out_of_scope",
-          invocation_id: null,
-        },
-      },
-    ]),
-  ];
-  return {
-    items: items.filter((s) => !agent || s.agent_id === agent),
-    runs: [],
-    events: [],
-  };
-}
-
-/** The summary level of the app (TASK-248): admin, control (a control
- * target), read (only read targets) or none. */
-function levelOf(ha: HaTools | undefined): HaLevel {
-  const has = (s: HaScope) =>
-    s.all || s.entities.length > 0 || s.domains.length > 0;
-  if (!ha) return "none";
-  if (ha.admin) return "admin";
-  if (has(ha.control)) return "control";
-  return has(ha.read) ? "read" : "none";
-}
-
-export function permissionsOf(id: string): Permissions {
-  const agent = AGENTS[id];
-  const ha = agent?.definition.tools.ha;
-  return {
-    agent_id: id,
-    version: agent?.version ?? 1,
-    registry_stale: false,
-    ha: {
-      level: levelOf(ha),
-      services: ha?.services ?? { any: false, allow: [] },
-      read: {
-        all: ha?.read.all ?? false,
-        entities: [
-          "sensor.hall_temperature",
-          "sensor.bedroom_temperature",
-          "climate.living_room",
-          "climate.bedroom",
-          "binary_sensor.window_landing",
-        ],
-        domains: ha?.read.domains ?? [],
-      },
-      control: {
-        all: false,
-        entities: ["climate.living_room", "climate.bedroom", "climate.study"],
-        domains: ["climate"],
-      },
-    },
-    tools: [
-      { name: "ha.get_states", group: "ha" },
-      { name: "ha.call_service", group: "ha" },
-      { name: "ha.history", group: "ha" },
-      { name: "knowledge.search", group: "knowledge" },
-      { name: "knowledge.write", group: "knowledge" },
-      { name: "memory.remember", group: "memory" },
-      { name: "workspace.write_file", group: "workspace" },
-      { name: "sandbox.run_python", group: "sandbox" },
-    ],
-    knowledge: (agent?.definition.knowledge ?? []).map((k) => ({
-      store_id: k.store_id,
-      access: k.access,
-    })),
-    denied: AUDIT.filter((a) => a.decision === "denied" && a.agent_id === id),
   };
 }

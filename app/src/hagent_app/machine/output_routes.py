@@ -3,8 +3,7 @@
 A **managed output** is an HA entity that the agent defines (ADR
 2026-11-26, design section 11). A **managed device** is an HA device that
 groups such outputs (TASK-137). The routes use ``OutputsComponent``, the
-store of the ``self`` tools and of ``output.set`` of the code harness. So
-the rules are the same for each harness:
+store that the tool ``output.set`` uses too. The rules:
 
 - own outputs only: the agent ID comes from the socket (section 3.1),
   never from the path or the body. A key of another agent is an unknown
@@ -20,7 +19,7 @@ change that the write causes. The runner of a repository adds it to its own
 writes, so that its event triggers mark the change as ``own``.
 ``POST /outputs/values`` writes the values of many outputs in one
 transaction: one bad value or ``rate_limited`` stores nothing, as for
-``output.set`` of the code harness.
+the tool ``output.set``.
 
 ``PUT`` makes or changes an output or a device. The path holds the key.
 The body holds the other fields of the spec. ``key`` and ``platform``

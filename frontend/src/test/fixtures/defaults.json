@@ -1,8 +1,7 @@
 {
   "definition": {
     "name": "New agent",
-    "kind": "pipeline",
-    "mode": "live",
+    "kind": "machine",
     "instructions": "Describe what the agent is for.",
     "operator_instructions": null,
     "models": {
@@ -10,34 +9,12 @@
         "provider": "openai",
         "model": "gpt-5-mini",
         "reasoning_effort": null
-      },
-      "summary": null,
-      "cache_lifetime": null,
-      "refusal_fallback": null,
-      "jobs": {
-        "chat_compaction": null,
-        "advisor": null,
-        "trajectory_judge": null,
-        "smart_search": null,
-        "file_understanding": null,
-        "goal_verify": null
       }
     },
     "guardrails": {
       "max_chain_depth": 10,
       "max_model_calls": null,
-      "max_pipeline_changes_per_day": 50,
       "sub_agent_depth": 0,
-      "rollback": {
-        "enabled": true,
-        "window_seconds": 86400,
-        "min_invocations": 30,
-        "max_failure_rate_increase": 0.2,
-        "max_fallback_rate_increase": 0.3,
-        "max_cost_ratio": 2.0,
-        "min_cost_increase_usd": 0.001,
-        "max_new_cost_usd": 0.01
-      },
       "max_outputs": 100,
       "max_output_changes": 120,
       "output_keys": [],
@@ -53,8 +30,6 @@
     },
     "tools": {
       "self": false,
-      "knowledge": true,
-      "memory": true,
       "ha": {
         "read": {
           "all": false,
@@ -80,26 +55,14 @@
         },
         "admin": false
       },
-      "manage": false,
-      "workspace": false,
-      "sandbox": false,
-      "skill": false,
       "peer": false,
       "radio": false
-    },
-    "knowledge": [],
-    "retrieval": {
-      "mode": "off",
-      "result_count": 5,
-      "token_limit": 1000
     },
     "assist": {
       "enabled": false
     },
     "budget": {
-      "daily_usd": null,
-      "max_tool_calls": 10000,
-      "max_tokens": 200000
+      "daily_usd": null
     },
     "concurrency": {
       "mode": "queued",
@@ -112,45 +75,7 @@
       "mode": "last_result",
       "value": null
     },
-    "scheduling": {
-      "min_interval_seconds": 60,
-      "max_schedules": 20,
-      "debounce_seconds": 5.0
-    },
-    "summary": {
-      "instructions": null
-    },
-    "history": {
-      "reasoning_turn_max_chars": 20000,
-      "reasoning_epoch_max_chars": 100000
-    },
-    "workspace": {
-      "quota_mb": null,
-      "eviction": "lru"
-    },
-    "tool_results": {
-      "summaries": true,
-      "threshold_chars": null,
-      "retention_days": null,
-      "collapse": true,
-      "keep_full": 1,
-      "collapse_unverified_providers": false
-    },
-    "sandbox": {
-      "cpu_seconds": null,
-      "wall_seconds": null,
-      "memory_mb": null,
-      "processes": null,
-      "run_memory_mb": null,
-      "output_kb": null,
-      "runs_per_turn": null
-    },
-    "turns": {
-      "commit_reminder_hours": null,
-      "goal_stall_turns": 6
-    },
     "skills": [],
-    "library_skills": null,
     "peers": {
       "send_to": [],
       "accept_from": [],
@@ -158,17 +83,13 @@
       "max_per_hour": 12
     },
     "machine": {
-      "notify_critical": false
-    }
-  },
-  "prompts": {
-    "review_prompt": {
-      "text": "This is a review turn: one of your triggers delivers to this conversation, or a review was asked for. Check that your pipeline (your rule handlers), triggers and store files still serve your current instructions. Do these steps:\n\n1. Read the statistics of your rules: how often each rule answered, failed or passed the invocation on to the next handler or to you.\n2. Read your recent history: what you did, the results, errors and corrections from the user.\n3. Compare your rules, triggers and store files with your current instructions. Find what is wrong, missing, out of date or not used.\n4. Change, add or remove rules, triggers and store files where necessary. Do not make a change that the evidence does not support.\n5. Return a short report: what you checked, what you changed and why, and the open items for the next review.",
-      "level": "default"
-    },
-    "summary_instructions": {
-      "text": "You compact the history of a home automation agent. The history holds the turns of the agent from all sources (automations, schedules, events, reviews, Assist and chat), the changes of its rules and store files, and the summary of the epoch before. Write one summary that replaces this history. Keep the facts that later turns can need: patterns, decisions, results, errors, open items, and what each conversation was about. Name the source of each fact when it matters. Drop repeated detail.",
-      "level": "default"
+      "egress": [],
+      "notify_critical": false,
+      "limits": {
+        "memory_mib": null,
+        "cpus": null,
+        "disk_gib": null
+      }
     }
   }
 }

@@ -10,7 +10,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from hagent_app.code.conversation_tools import TURN_TOOL_NAMES
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness import ArtifactScanner, Skills
@@ -33,7 +32,7 @@ HAGENT_WORDS = {
     "state/",
     "requests/",
 }
-for _name in CODE_TOOL_NAMES | TURN_TOOL_NAMES:
+for _name in CODE_TOOL_NAMES:
     HAGENT_WORDS |= {_name, _name.replace(".", "_")}
 
 

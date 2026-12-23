@@ -1,19 +1,14 @@
 // The mode word and the initials of an agent in the top bar (TASK-161).
 
-export type AgentModeWord = "off" | "shadow" | "live";
+export type AgentModeWord = "off" | "live";
 
-/** The mode of an agent for the drop-down: off, shadow or live. */
-export function agentMode(agent: {
-  enabled: boolean;
-  mode?: string | undefined;
-}): AgentModeWord {
-  if (!agent.enabled) return "off";
-  return agent.mode === "shadow" ? "shadow" : "live";
+/** The mode of an agent for the drop-down: off or live. */
+export function agentMode(agent: { enabled: boolean }): AgentModeWord {
+  return agent.enabled ? "live" : "off";
 }
 
 export const MODE_WORD: Record<AgentModeWord, string> = {
   off: "Off",
-  shadow: "Shadow",
   live: "Live",
 };
 

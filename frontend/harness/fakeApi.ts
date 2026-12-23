@@ -4,8 +4,6 @@
 // as "[harness] no route" in the browser console.
 
 import {
-  CACHE_LIFETIMES,
-  LIBRARY_SKILLS,
   SKILL_PREVIEW,
   SKILL_SEARCH,
   SKILL_SEARCH_LIMITED,
@@ -13,14 +11,8 @@ import {
 import defaults from "../src/test/fixtures/defaults.json";
 import harnessFixture from "../src/test/fixtures/harnesses.json";
 import { MACHINE_NEW, templatePreview } from "./seed/machineNew";
-import type { Agent, EmbeddingEstimate } from "../src/api/types";
-import {
-  AGENTS,
-  AGENT_SUMMARIES,
-  ENERGY,
-  MACHINE,
-  versionsOf,
-} from "./seed/agents";
+import type { Agent } from "../src/api/types";
+import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
 import {
   machineAnswer,
   machineOutputs,
@@ -31,59 +23,22 @@ import {
   machineWeek,
 } from "./seed/machine";
 import {
-  chatTimeline,
-  conversation,
-  conversationTurn,
-  goalView,
-  planView,
-  PINNED_TURN,
-  PIN_QUESTION,
-} from "./seed/chat";
-import {
-  auditList,
   costReport,
   invocationPage,
   invocationSummary,
-  permissionsOf,
-  triggersOf,
   traceOf,
 } from "./seed/inspect";
 import {
   CATALOG,
   HA_USERS,
   NOTIFY_SERVICES,
-  KNOWLEDGE_STATUS,
-  PIPELINE_VERSIONS,
-  ROLLBACKS,
-  SANDBOX,
   DIAGNOSTICS,
   MEMORY_REPORT,
   SETTINGS,
   SKILLS,
-  STORES,
-  itemHistory,
   outputHistoryOf,
-  outputsOf,
-  pipelineOf,
-  pipelineStats,
-  ruleDetail,
-  RULES,
   skillDetail,
-  storeFolder,
-  storeItem,
-  storeItems,
-  workspaceFile,
-  workspaceFolder,
 } from "./seed/misc";
-import {
-  CODE_CHANGES,
-  CODE_STORAGE,
-  COMMITS,
-  codeFile,
-  codeFolder,
-  codeLog,
-} from "./seed/repo";
-
 interface Reply {
   status: number;
   body: unknown;
@@ -137,8 +92,8 @@ function catalogueOf(provider: string | null) {
   };
 }
 
-// The fixture is an HA app install, which has no machines. The harness
-// shows a standalone install, so that the machine agent runs.
+// The fixture is a host without Incus, which has no machines. The harness
+// shows a host with Incus, so that the machine agent runs.
 // `?fault=unavailable` (TASK-210.10) keeps the reason of the fixture, and
 // "Check again" then answers `restart_needed`.
 const RESTART_NEEDED =
@@ -157,40 +112,11 @@ function harnessList() {
   };
 }
 
-// Two open pins of each agent: a question of the agent to the operator.
-function pinOf(agentId: string, n: 1 | 2) {
-  const first = n === 1;
-  return {
-    id: `pin-${String(n)}`,
-    agent_id: agentId,
-    message_id: first ? `turn-${String(PINNED_TURN)}` : "turn-150",
-    title: first
-      ? "Hold or blend the hall sensor?"
-      : "Keep the Saturday boost?",
-    pinned_at: first ? "2026-11-30T11:22:00Z" : "2026-11-30T09:00:00Z",
-    open: true,
-    unpinned_at: null,
-    unpinned_by: null,
-    message: {
-      text: first
-        ? PIN_QUESTION
-        : "Saturday mornings now skip the boost. Keep that?",
-      at: first ? "2026-11-30T11:22:00Z" : "2026-11-30T09:00:00Z",
-      turn_id: first ? PINNED_TURN : 150,
-    },
-    reply_count: 0,
-    replies: [],
-  };
-}
-
 type Route = [RegExp, (m: RegExpMatchArray, q: URLSearchParams) => Reply];
-
-const dec = (s: string | undefined) => decodeURIComponent(s ?? "");
 
 /** `?fault=files` on the first page load: the first read of the files of a
  * machine fails. `?fault=budget`: the machine agents spent their budget.
- * `?fault=brain-push`: the push of the run history of a code agent failed
- * (TASK-228). */
+ */
 const FAULT = new URLSearchParams(location.search).get("fault");
 
 /** `?empty=1` on the first page load (TASK-231.2): the agents list is
@@ -202,8 +128,6 @@ const EMPTY =
 const GET: Route[] = [
   [/^api\/agents$/, () => ok({ agents: EMPTY ? [] : AGENT_SUMMARIES })],
   [/^api\/agents\/defaults$/, () => ok(defaults)],
-  [/^api\/agents\/cache-lifetimes$/, () => ok(CACHE_LIFETIMES)],
-  [/^api\/agents\/library-skills$/, () => ok({ skills: LIBRARY_SKILLS })],
   [
     /^api\/agents\/(\w+)$/,
     (m) =>
@@ -247,10 +171,7 @@ const GET: Route[] = [
     (m) =>
       ok({
         agent_id: m[1],
-        pins:
-          m[1] === MACHINE
-            ? machinePins()
-            : [pinOf(m[1] ?? "", 1), pinOf(m[1] ?? "", 2)],
+        pins: machinePins(),
       }),
   ],
   [/^api\/pins$/, () => ok({ pins: [] })],
@@ -262,7 +183,7 @@ const GET: Route[] = [
           status: 504,
           body: { error: { code: "timeout", message: "no answer in time" } },
         };
-      const body = m[1] === MACHINE ? machineAnswer(m[2] ?? "", q) : undefined;
+      const body = machineAnswer(m[2] ?? "", q);
       return body === undefined ? notFound("The route") : ok(body);
     },
   ],
@@ -274,21 +195,6 @@ const GET: Route[] = [
     },
   ],
   [/^api\/models\/catalogue$/, (_m, q) => ok(catalogueOf(q.get("provider")))],
-  [
-    /^api\/agents\/(\w+)\/chat\/timeline$/,
-    (m, q) => ok(chatTimeline(m[1] ?? "", q.get("before"))),
-  ],
-  [
-    /^api\/agents\/(\w+)\/conversation$/,
-    (m, q) =>
-      ok(
-        conversation(
-          m[1] ?? "",
-          q.has("before") ? Number(q.get("before")) : null,
-          q.get("parts") === "brief",
-        ),
-      ),
-  ],
   // The use of an agent today (TASK-162).
   [
     /^api\/agents\/(\w+)\/usage\/today$/,
@@ -297,12 +203,9 @@ const GET: Route[] = [
         agent_id: m[1],
         day: new Date().toISOString().slice(0, 10),
         resets_at: new Date(Date.now() + 6 * 3600_000).toISOString(),
-        agent:
-          m[1] === MACHINE
-            ? { spent_usd: 0.0049, reserved_usd: 0, budget_usd: 0.25 }
-            : { spent_usd: 26.5, reserved_usd: 0.2, budget_usd: 50 },
+        agent: { spent_usd: 0.0049, reserved_usd: 0, budget_usd: 0.25 },
         harness: {
-          kind: m[1] === MACHINE ? "machine" : "code",
+          kind: "machine",
           spent_usd: FAULT === "budget" ? 120 : 53.21,
           reserved_usd: 0,
           budget_usd: 120,
@@ -336,8 +239,7 @@ const GET: Route[] = [
         day: new Date().toISOString().slice(0, 10),
         resets_at: new Date(Date.now() + 6 * 3600_000).toISOString(),
         harnesses: {
-          pipeline: { spent_usd: 12.1, reserved_usd: 0, budget_usd: 40 },
-          code: { spent_usd: 36.43, reserved_usd: 7.1, budget_usd: 120 },
+          machine: { spent_usd: 36.43, reserved_usd: 7.1, budget_usd: 120 },
         },
         agents: AGENT_SUMMARIES.slice(0, rows.length).map((a, i) => ({
           agent_id: a.id,
@@ -347,134 +249,11 @@ const GET: Route[] = [
       });
     },
   ],
-  [/^api\/agents\/(\w+)\/conversation\/goal$/, (m) => ok(goalView(m[1] ?? ""))],
-  [/^api\/agents\/(\w+)\/conversation\/plan$/, (m) => ok(planView(m[1] ?? ""))],
-  [
-    /^api\/agents\/(\w+)\/conversation\/turns\/(\d+)$/,
-    (m) => {
-      const t = conversationTurn(m[1] ?? "", Number(m[2]));
-      return t ? ok(t) : notFound("The turn");
-    },
-  ],
-  [
-    /^api\/agents\/(\w+)\/conversation\/turns\/(\d+)\/parts\/(\d+)$/,
-    (m) => {
-      const t = conversationTurn(m[1] ?? "", Number(m[2]));
-      const part = t?.parts.find((p) => p.index === Number(m[3]));
-      return part ? ok({ turn_id: t?.id, part }) : notFound("The part");
-    },
-  ],
-  [
-    /^api\/agents\/(\w+)\/code\/folder$/,
-    (_m, q) => ok(codeFolder(q.get("path") ?? "")),
-  ],
-  [
-    /^api\/agents\/(\w+)\/code\/file$/,
-    (_m, q) => {
-      const f = codeFile(q.get("path") ?? "");
-      return f ? ok(f) : notFound("The file");
-    },
-  ],
-  [
-    /^api\/agents\/(\w+)\/code\/commits$/,
-    (_m, q) => ok(codeLog(Number(q.get("skip") ?? "0"))),
-  ],
-  [
-    /^api\/agents\/(\w+)\/code\/commits\/(\w+)$/,
-    (m) => {
-      const c = COMMITS.find((x) => x.id.startsWith(m[2] ?? "-"));
-      return c ? ok(c) : notFound("The commit");
-    },
-  ],
-  [/^api\/agents\/(\w+)\/code\/changes$/, () => ok(CODE_CHANGES)],
-  [
-    /^api\/agents\/(\w+)\/code\/storage$/,
-    () =>
-      ok(
-        FAULT === "brain-push"
-          ? {
-              ...CODE_STORAGE,
-              push: {
-                brain_error:
-                  "git push took longer than 1800 seconds\nhint: see the log",
-              },
-            }
-          : CODE_STORAGE,
-      ),
-  ],
-  [
-    /^api\/agents\/(\w+)\/workspace$/,
-    () =>
-      ok({
-        files: [],
-        count: 0,
-        truncated: false,
-        used_bytes: 0,
-        quota_bytes: 0,
-        max_entries: 0,
-        quota_mb: 50,
-        quota_source: "settings",
-      }),
-  ],
-  [
-    /^api\/agents\/(\w+)\/workspace\/folders(?:\/(.*))?$/,
-    (m) => ok(workspaceFolder(dec(m[2]))),
-  ],
-  [
-    /^api\/agents\/(\w+)\/workspace\/files\/(.*)$/,
-    (m) => ok(workspaceFile(dec(m[2]))),
-  ],
-  [/^api\/agents\/(\w+)\/pipeline$/, (m) => ok(pipelineOf(m[1] ?? ""))],
-  [/^api\/agents\/(\w+)\/pipeline\/stats$/, () => ok(pipelineStats())],
-  [
-    /^api\/agents\/(\w+)\/pipeline\/versions$/,
-    () => ok({ versions: PIPELINE_VERSIONS }),
-  ],
-  [
-    /^api\/agents\/(\w+)\/pipeline\/rollbacks$/,
-    () => ok({ rollbacks: ROLLBACKS }),
-  ],
-  [/^api\/agents\/(\w+)\/rules$/, () => ok({ rules: RULES })],
-  [
-    /^api\/agents\/(\w+)\/rules\/coverage$/,
-    () =>
-      ok({
-        days: 7,
-        since: "2026-11-23T12:00:00+00:00",
-        invocations: 120,
-        answered_by_rules: 70,
-        share: 0.58,
-        by_source: [],
-        rules: [],
-      }),
-  ],
-  [
-    /^api\/agents\/(\w+)\/rules\/(\w+)$/,
-    (m) => {
-      const r = ruleDetail(m[2] ?? "");
-      return r ? ok(r) : notFound("The rule");
-    },
-  ],
-  [
-    /^api\/agents\/(\w+)\/rules\/(\w+)\/backtests$/,
-    () => ok({ backtests: [] }),
-  ],
-  [/^api\/agents\/(\w+)\/rules\/(\w+)\/trials$/, () => ok({ trials: [] })],
-  [
-    /^api\/agents\/(\w+)\/rules\/(\w+)\/shadow-runs$/,
-    () => ok({ shadow_runs: [] }),
-  ],
-  [
-    /^api\/agents\/(\w+)\/outputs$/,
-    (m) =>
-      ok(
-        m[1] === MACHINE ? machineOutputs() : { items: outputsOf(m[1] ?? "") },
-      ),
-  ],
+  [/^api\/agents\/(\w+)\/outputs$/, () => ok(machineOutputs())],
   [
     /^api\/agents\/(\w+)\/outputs\/(\w+)\/history$/,
     (m, q) => {
-      const all = outputHistoryOf(m[1] ?? "", m[2] ?? "");
+      const all = outputHistoryOf(m[2] ?? "");
       const before = Number(q.get("before") ?? Infinity);
       const limit = Number(q.get("limit") ?? 100);
       const page = all.filter((w) => w.id < before).slice(0, limit);
@@ -488,49 +267,6 @@ const GET: Route[] = [
   [/^api\/ha\/catalog$/, () => ok(CATALOG)],
   [/^api\/ha\/users$/, () => ok(HA_USERS)],
   [/^api\/ha\/notify-services$/, () => ok(NOTIFY_SERVICES)],
-  [/^api\/knowledge\/stores$/, () => ok({ stores: STORES })],
-  [
-    /^api\/knowledge\/stores\/(\w+)$/,
-    (m) => {
-      const s = STORES.find((x) => x.id === m[1]);
-      return s ? ok(s) : notFound("The store");
-    },
-  ],
-  [
-    /^api\/knowledge\/stores\/(\w+)\/items$/,
-    (m) => ok({ items: storeItems(m[1] ?? "") }),
-  ],
-  [
-    /^api\/knowledge\/stores\/(\w+)\/folders(?:\/(.*))?$/,
-    (m) => ok(storeFolder(m[1] ?? "", dec(m[2]))),
-  ],
-  [
-    /^api\/knowledge\/stores\/(\w+)\/items\/(.*)$/,
-    (m) => {
-      const i = storeItem(m[1] ?? "", dec(m[2]));
-      return i ? ok(i) : notFound("The item");
-    },
-  ],
-  [
-    /^api\/knowledge\/stores\/(\w+)\/history\/(.*)$/,
-    (m) => ok({ versions: itemHistory(m[1] ?? "", dec(m[2])) }),
-  ],
-  // The waiting texts are those of one agent type.
-  [
-    /^api\/knowledge\/status$/,
-    (_m, q) =>
-      ok({
-        ...KNOWLEDGE_STATUS,
-        pending_embeddings:
-          q.get("kind") === "pipeline"
-            ? 0
-            : KNOWLEDGE_STATUS.pending_embeddings,
-      }),
-  ],
-  [
-    /^api\/knowledge\/settings\/(\w+)$/,
-    () => ok({ embedding: KNOWLEDGE_STATUS.embedding }),
-  ],
   [
     /^api\/skills$/,
     (_m, q) =>
@@ -558,7 +294,6 @@ const GET: Route[] = [
   [/^api\/machine\/new$/, () => ok(MACHINE_NEW)],
   [/^api\/settings$/, () => ok(SETTINGS)],
   [/^api\/harnesses$/, () => ok(harnessList())],
-  [/^api\/sandbox$/, () => ok(SANDBOX)],
   [/^api\/machine\/pool$/, () => ok(machinePool(FAULT === "pool"))],
   [/^api\/diagnostics$/, () => ok(DIAGNOSTICS)],
   [/^api\/diagnostics\/memory$/, () => ok(MEMORY_REPORT)],
@@ -571,49 +306,8 @@ const GET: Route[] = [
       return t ? ok(t) : notFound("The invocation");
     },
   ],
-  [/^api\/inspect\/audit$/, (_m, q) => ok(auditList(q))],
-  [/^api\/inspect\/triggers$/, (_m, q) => ok(triggersOf(q))],
   [/^api\/inspect\/cost$/, (_m, q) => ok(costReport(q))],
-  [
-    /^api\/inspect\/agents\/(\w+)\/permissions$/,
-    (m) => ok(permissionsOf(m[1] ?? "")),
-  ],
 ];
-
-/** The refusal of a new embedding model, with its cost. */
-const REINDEX_CONFIRM: Reply = {
-  status: 409,
-  body: {
-    error: {
-      code: "reindex_confirm_required",
-      message: "Confirm the cost of the new vectors.",
-      details: {
-        embedding: { provider: "openai", model: "text-embedding-3-large" },
-        texts: 18_420,
-        tokens: 6_140_000,
-        cost_usd: 0.8,
-        payers: [
-          {
-            agent_id: null,
-            texts: 12_020,
-            tokens: 4_000_000,
-            cost_usd: 0.52,
-            over_budget: false,
-          },
-          {
-            agent_id: ENERGY,
-            texts: 6400,
-            tokens: 2_140_000,
-            cost_usd: 0.28,
-            over_budget: true,
-          },
-        ],
-        budget_usd: 5,
-        budget_left_usd: 3.2,
-      } satisfies EmbeddingEstimate,
-    },
-  },
-};
 
 /** The reply of the fake API to one request. */
 export function answer(
@@ -633,9 +327,6 @@ export function answer(
     AGENTS[MACHINE] = { ...agent, definition, version: agent.version + 1 };
     return ok(AGENTS[MACHINE]);
   }
-  // A new embedding model asks for a confirmation of its cost.
-  if (method === "PUT" && path.startsWith("api/knowledge/settings/"))
-    return REINDEX_CONFIRM;
   if (method === "POST" && path === "api/skills/import")
     return ok(SKILL_PREVIEW);
   // The New machine agent page (TASK-210.30): any URL is a template.

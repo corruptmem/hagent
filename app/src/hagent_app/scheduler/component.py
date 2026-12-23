@@ -3,25 +3,18 @@
 Design section 12. Terms:
 
 - **Trigger**: an item of an agent that starts an invocation of it. A
-  pipeline agent makes one with the ``self`` tools; ``agent.toml`` declares
-  the triggers of a code agent. A **time trigger** fires at a cron
-  expression, at a fixed interval, or once (a one-off time). An **event
-  trigger** fires on HA state changes of named entities or on an HA event
-  type, after its debounce.
-- **Delivery**: where the invocation of a trigger goes. ``code`` invokes
-  the code: the source ``schedule`` (a time trigger) or ``event`` (an
-  event trigger) goes to handle() of a code agent or to the handlers of a
-  pipeline agent. ``conversation`` starts an LLM turn without the code: a
-  code agent gets a ``trigger`` wake reason (``conversation``, set by the
-  app); a pipeline agent gets an invocation with the source ``review`` and
-  the review reason ``trigger``, which skips the handlers. The
-  ``instructions`` of the trigger travel with each delivery.
+  **time trigger** fires at a cron expression, at a fixed interval, or once
+  (a one-off time). An **event trigger** fires on HA state changes of named
+  entities or on an HA event type, after its debounce.
+- **Delivery**: how the invocation of a trigger reaches the agent.
+  ``code`` gives the source ``schedule`` (a time trigger) or ``event`` (an
+  event trigger). ``conversation`` gives the source ``review`` and the
+  review reason ``trigger``. The harness of the agent decides what each
+  source starts. The ``instructions`` of the trigger travel with each
+  delivery.
 - **Review mark**: a time trigger with code delivery and ``review: true``
   marks its invocations as reviews (task-59): the data gets ``review``
-  with the reason ``schedule``. The invocation keeps the source
-  ``schedule`` and goes through the handlers, so a handler that matches
-  ``data.review`` answers it. If it reaches the fallback, the fallback gets
-  the effective wake-up note as its request text.
+  with the reason ``schedule``.
 - **Job**: one APScheduler entry. The job ID is ``item:<item ID>`` for a
   time trigger.
 - **Own write**: a state change that a service call of the subscriber
@@ -62,10 +55,8 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from hagent_app.agents import Agent, AgentReader
-from hagent_app.common.author import change_author
 from hagent_app.common.reviews import REVIEW_KEY, TRIGGER_REVIEW, WAKE_UP_SOURCE
 from hagent_app.ha.client import HACommandError, HATooLargeError
-from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.own_writes import Classified, OwnWriteTracker
 from hagent_app.router.models import InvocationRequest, InvocationResult
@@ -75,8 +66,11 @@ from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
 from hagent_app.scheduler.jobstore import WriteBehindJobStore, load_rows
 from hagent_app.scheduler.redact import redact
 from hagent_app.scheduler.specs import (
+    DEBOUNCE_SECONDS,
     DENIED_EVENT_TYPES,
+    MAX_SCHEDULES,
     MAX_TIMER_DELAY,
+    MIN_INTERVAL_SECONDS,
     RADIO_EVENT_TYPE,
     SPEC_CHECKS,
     check_radio_trigger,
@@ -90,7 +84,6 @@ from hagent_app.storage import transaction
 from hagent_app.tools.base import ToolContext, ToolEnv
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import (
-    AgentStateStore,
     Guard,
     ItemStore,
     StateKind,
@@ -107,10 +100,6 @@ _LOG = logging.getLogger(__name__)
 
 type Clock = Callable[[], datetime]
 type Payload = tuple[Mapping[str, Any], str]
-# The conversation delivery of a code agent (TASK-160): the agent, the
-# trigger block of the wake reason. The app sets it to the wake service.
-type ConversationSink = Callable[[Agent, dict[str, Any]], Awaitable[None]]
-
 JOB_FUNC = "hagent_app.scheduler.component:fire_job"
 TICK_SECONDS = 0.5
 PRUNE_SECONDS = 3600.0
@@ -245,7 +234,7 @@ def _schedule_request(
         "missed_count": count,
     }
     if item.declared_id is not None:
-        # A code agent matches on the ID of its agent.toml.
+        # The ID that an old agent.toml gave the trigger.
         schedule["id"] = item.declared_id
         schedule["item_id"] = item.id
     for key in ("cron", "every_seconds", "note"):
@@ -275,10 +264,8 @@ def _review_request(
     *,
     debounce: float | None = None,
 ) -> InvocationRequest:
-    """The conversation delivery of a trigger to a pipeline agent: the
-    source ``review`` with the reason ``trigger`` skips the handlers. The
-    instructions are the request text; without them the effective wake-up
-    note applies (``agents/prompts.py``)."""
+    """The conversation delivery of a trigger: the source ``review`` with the
+    reason ``trigger``. The instructions are the request text."""
     block = trigger_block(item, due, count, debounce=debounce)
     if extra:
         block.update(extra)
@@ -334,7 +321,7 @@ class _Sub:
     entity_ids: frozenset[str]
     include_own_writes: bool
     debounce: float
-    # The ID in agent.toml of a code agent (task-66.6), or None.
+    # The ID that an old agent.toml gave the trigger, or None.
     declared_id: str | None = None
     pending: list[Classified[Payload]] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
@@ -395,28 +382,21 @@ class _CallObserver:
 
 
 class SchedulerStateStore:
-    """The ``AgentStateStore`` of the ``self`` tools.
+    """The ``AgentStateStore`` of triggers, outputs and devices.
 
-    It holds schedules and subscriptions. Rules belong to task-13: set
-    ``rules`` to its store. Until then, rule calls fail with
-    ``not_supported``.
+    It holds the triggers. The rules went with the pipeline harness
+    (TASK-255.3): a rule call fails with ``not_supported``.
     """
 
     def __init__(self, component: SchedulerComponent) -> None:
         self._component = component
-        self.rules: AgentStateStore | None = None
         # The managed outputs (task-64): ``OutputsComponent``.
         self.outputs: ItemStore | None = None
-
-    def _rules(self) -> AgentStateStore:
-        if self.rules is None:
-            raise StoreError("not_supported", "rules are not supported yet")
-        return self.rules
 
     def _other(self, kind: StateKind) -> ItemStore | None:
         """The store of a kind that the scheduler does not hold."""
         if kind == "rule":
-            return self._rules()
+            raise StoreError("not_supported", "rules went with the pipeline harness")
         if kind in {"output", "device"}:
             if self.outputs is None:
                 raise StoreError("not_supported", "outputs are not supported yet")
@@ -425,11 +405,8 @@ class SchedulerStateStore:
 
     async def owner(self, kind: StateKind, item_id: str) -> str | None:
         if kind == "rule":
-            # The tools call owner() inside the scope check. With no rule
-            # store, no agent owns a rule: the tools return not_owner.
-            if self.rules is None:
-                return None
-            return await self.rules.owner(kind, item_id)
+            # No agent owns a rule since TASK-255.3.
+            return None
         if kind in {"output", "device"}:
             if self.outputs is None:
                 return None
@@ -503,51 +480,13 @@ class SchedulerStateStore:
             return
         await self._component.delete_item(agent_id, kind, item_id, guard=guard)
 
-    async def reorder_rules(self, agent_id: str, rule_ids: Sequence[str]) -> list[str]:
-        """Set the order of the agent's rules (task-13)."""
-        return await self._rules().reorder_rules(agent_id, rule_ids)
-
-    async def apply_changes(
-        self, agent_id: str, changes: Sequence[Mapping[str, Any]], *, reason: str
-    ) -> dict[str, Any]:
-        """Apply several handler changes as one pipeline version (task-51.3)."""
-        return await self._rules().apply_changes(agent_id, changes, reason=reason)
-
-    async def rollback_rule(
-        self, agent_id: str, rule_id: str, version: int
-    ) -> dict[str, Any]:
-        """Roll one of the agent's rules back (task-13)."""
-        return await self._rules().rollback_rule(agent_id, rule_id, version)
-
-    async def backtest_rule(
-        self, agent: Any, rule_id: str, options: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        """Run a backtest of one of the agent's rules (task-14)."""
-        return await self._rules().backtest_rule(agent, rule_id, options)
-
-    async def set_rule_state(
-        self, agent_id: str, rule_id: str, state: Any, *, guard: Any = None
-    ) -> dict[str, Any]:
-        """Set the state of one of the agent's rules (task-42)."""
-        return await self._rules().set_rule_state(agent_id, rule_id, state, guard=guard)
-
-    async def invocation_owner(self, invocation_id: str) -> str | None:
-        """The agent of an invocation (task-42)."""
-        return await self._rules().invocation_owner(invocation_id)
-
-    async def test_template(
-        self, agent: Any, options: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        """Render one rule template for the agent (task-42)."""
-        return await self._rules().test_template(agent, options)
-
 
 class SchedulerComponent:
     """Runs the time triggers and the event triggers (design section 12).
 
-    ``default_components()`` sets ``tools.agent_state`` to ``state_store``
-    and ``tools.calls`` to ``calls``. Start the component after the router:
-    the missed-run policy submits invocations during ``start``.
+    ``default_components()`` sets ``tools.calls`` to ``calls``. Start the
+    component after the router: the missed-run policy submits invocations
+    during ``start``.
     """
 
     name = "scheduler"
@@ -576,9 +515,6 @@ class SchedulerComponent:
         self._scheduler: AsyncIOScheduler | None = None
         self._store: WriteBehindJobStore | None = None
         self._agents: dict[str, Agent] = {}
-        # The conversation delivery of a code agent (TASK-160). Without it,
-        # such a delivery records ``skipped_unavailable``.
-        self.conversation: ConversationSink | None = None
         self._subs: dict[str, _Sub] = {}
         self._by_entity: dict[str, set[str]] = {}
         self._ha_subs: dict[str, Subscription] = {}
@@ -962,62 +898,21 @@ class SchedulerComponent:
         if not _to_conversation(item):
             request = _schedule_request(item, source, due, count)
             await self._submit(request, item.id, source, due, count)
-        elif has(agent.definition, Feature.CONVERSATION):
-            await self._wake(agent, item, trigger_block(item, due, count), due, count)
         else:
             request = _review_request(item, due, count, None)
             await self._submit(request, item.id, source, due, count)
-
-    async def _wake(
-        self,
-        agent: Agent,
-        item: store.Item,
-        block: dict[str, Any],
-        due: datetime,
-        count: int,
-    ) -> tuple[str, str | None]:
-        """Give a trigger to the conversation of a code agent: a
-        ``trigger`` wake reason. Return the status of the run row and the
-        error code. The run counts as submitted, so the minimum interval
-        applies to it as to a code delivery."""
-        at = _iso(self._clock())
-        status = "submitted"
-        code: str | None = None
-        sink = self.conversation
-        try:
-            if sink is None:
-                status, code = "skipped_unavailable", "no_conversation"
-            else:
-                await sink(agent, block)
-        except Exception as err:
-            _LOG.warning("cannot wake agent %s for a trigger: %s", agent.id, err)
-            status, code = "skipped_unavailable", type(err).__name__
-        await self._db.run(
-            lambda c: store.insert_run(
-                c,
-                agent_id=agent.id,
-                item_id=item.id,
-                source=_run_source(item),
-                due_at=_iso(due),
-                at=at,
-                status=status,
-                missed_count=count,
-                result_code=code,
-            )
-        )
-        return status, code
 
     async def _wait_for_slot(self, agent: Agent) -> float | None:
         """The seconds until the agent may have its next schedule run.
 
         ``None`` when it may run now. The minimum interval
-        (``scheduling.min_interval_seconds``) counts from the last schedule
+        (``MIN_INTERVAL_SECONDS``) counts from the last schedule
         run of the agent.
         """
         last = await self._db.run(lambda c: store.last_scheduled_run(c, agent.id))
         if last is None:
             return None
-        minimum = agent.effective.scheduling.min_interval_seconds
+        minimum = MIN_INTERVAL_SECONDS
         left = minimum - (self._clock() - _parse(last)).total_seconds()
         return left if left > 0 else None
 
@@ -1212,22 +1107,6 @@ class SchedulerComponent:
         own = {item.id for item in items}
         return {k: v for k, v in found.items() if k in own}
 
-    async def next_conversation(self, agent_id: str) -> datetime | None:
-        """The earliest next due time of the enabled time triggers of the
-        agent that deliver to the conversation, or ``None``. The cache
-        check of the wake service uses it (TASK-160)."""
-        if self._scheduler is None:
-            return None
-        items = await self._db.run(lambda c: store.list_items(c, agent_id=agent_id))
-        times: list[datetime] = []
-        for item in items:
-            if not (item.enabled and _is_time(item) and _to_conversation(item)):
-                continue
-            job = self._scheduler.get_job(f"item:{item.id}")
-            if job is not None and job.next_run_time is not None:
-                times.append(job.next_run_time)
-        return min(times, default=None)
-
     # ---------------------------------------------------- agent changes
 
     def _on_change(self, event: ChangeEvent) -> None:
@@ -1251,21 +1130,6 @@ class SchedulerComponent:
     async def get_item(self, item_id: str) -> store.Item | None:
         """One item, or ``None``."""
         return await self._db.run(lambda c: store.get_item(c, item_id))
-
-    async def agent_items(self, agent_id: str) -> list[store.Item]:
-        """Each trigger of one agent, oldest first."""
-        return await self._db.run(lambda c: store.list_items(c, agent_id=agent_id))
-
-    def tool_env(self) -> ToolEnv | None:
-        """The tool environment of the scope checks, or ``None`` before the
-        tools start."""
-        return self._tool_env()
-
-    def check_schedule(self, agent: Agent, spec: Mapping[str, Any]) -> None:
-        """Check the time limits of a time trigger for the definition of ``agent``:
-        the minimum interval, and a cron expression that fires. Raise
-        ``StoreError``."""
-        self._check_schedule(agent, spec)
 
     async def _owned(self, agent_id: str, kind: str, item_id: str) -> store.Item:
         item = await self.get_item(item_id)
@@ -1326,7 +1190,7 @@ class SchedulerComponent:
     def _check_schedule(self, agent: Agent, spec: Mapping[str, Any]) -> str | None:
         """Check the time limits of a schedule. Return the timer due time."""
         now = self._clock()
-        minimum = agent.effective.scheduling.min_interval_seconds
+        minimum = MIN_INTERVAL_SECONDS
         kind = time_kind(spec)
         if kind == "timer":
             if "delay_seconds" in spec:
@@ -1366,27 +1230,21 @@ class SchedulerComponent:
             )
         return None
 
-    async def create_item(  # noqa: PLR0913 - keyword-only options
+    async def create_item(
         self,
         agent_id: str,
         kind: str,
         spec: Mapping[str, Any],
         *,
         guard: Guard | None = None,
-        declared_id: str | None = None,
-        limits: Agent | None = None,
     ) -> dict[str, Any]:
         """Create a trigger, within the definition limits.
 
         ``guard`` runs in the same database call as the insert.
-        ``declared_id`` is the ID of the item in agent.toml (task-66.6).
-        ``limits`` is the agent whose scheduling limits apply, for the
-        sync of a new agent.toml whose runtime is not stored yet
-        (TASK-82.2). Else the stored agent applies.
         """
-        agent = limits if limits is not None else await self._agent(agent_id)
+        agent = await self._agent(agent_id)
         run_at = self._check_spec(agent, spec)
-        limit = agent.effective.scheduling.max_schedules
+        limit = MAX_SCHEDULES
         now = _iso(self._clock())
 
         def insert(conn: Any) -> store.Item:
@@ -1401,7 +1259,6 @@ class SchedulerComponent:
                 run_at=run_at,
                 limit=limit,
                 now=now,
-                declared_id=declared_id,
             )
 
         try:
@@ -1414,7 +1271,7 @@ class SchedulerComponent:
         await self._activate(item)
         return self._public(item)
 
-    async def update_item(  # noqa: PLR0913 - keyword-only options
+    async def update_item(
         self,
         agent_id: str,
         kind: str,
@@ -1422,28 +1279,13 @@ class SchedulerComponent:
         spec: Mapping[str, Any],
         *,
         guard: Guard | None = None,
-        limits: Agent | None = None,
     ) -> dict[str, Any]:
         """Replace the spec of an item that the agent owns.
 
-        ``guard`` runs in the same transaction as the update. ``limits``
-        is as for ``create_item``.
-
-        A **protected** item (``spec.protected``, set by the review handover
-        of task-51.3) keeps its cadence: the agent itself (the ``self``
-        tools, author ``agent``) cannot change it. Another agent through
-        the ``manage`` tools, in its scope, can. The agent can
-        still turn it off or delete it.
+        ``guard`` runs in the same transaction as the update.
         """
-        current = await self._owned(agent_id, kind, item_id)
-        if current.spec.get("protected") is True and change_author.get() == "agent":
-            raise StoreError(
-                "protected",
-                "this trigger runs a model-call handler that the upgrade made "
-                "from your old review loop; only the user can change its "
-                "cadence. You can turn it off or delete it.",
-            )
-        agent = limits if limits is not None else await self._agent(agent_id)
+        await self._owned(agent_id, kind, item_id)
+        agent = await self._agent(agent_id)
         run_at = self._check_spec(agent, spec)
         now = _iso(self._clock())
 
@@ -1530,9 +1372,7 @@ class SchedulerComponent:
         """The debounce of an event trigger: the definition value is a floor.
         A radio trigger on all devices has a higher floor
         (``radio_debounce_floor``)."""
-        agent = self._agents.get(agent_id)
-        floor = 0.0 if agent is None else agent.effective.scheduling.debounce_seconds
-        floor = max(floor, radio_debounce_floor(spec))
+        floor = max(DEBOUNCE_SECONDS, radio_debounce_floor(spec))
         return max(float(spec.get("debounce_seconds") or 0.0), floor)
 
     def _index(self, item: store.Item) -> None:
@@ -1876,14 +1716,6 @@ class SchedulerComponent:
         }
         now = self._clock()
         debounce = self._debounce(agent.id, item.spec)
-        if has(agent.definition, Feature.CONVERSATION):
-            block = trigger_block(item, now, debounce=debounce) | changes
-            status, code = await self._wake(agent, item, block, now, 1)
-            if status == "submitted":
-                await record("delivered")
-            else:
-                await record("dropped", code)
-            return
         request = _review_request(item, now, 1, changes, debounce=debounce)
         handle, code = await self._submit(request, item.id, WAKE_UP_SOURCE, now, 1)
         if handle is None:
@@ -1970,7 +1802,7 @@ class SchedulerComponent:
             items.append(entry)
         subscription: dict[str, Any] = {"id": sub.item_id, "event_type": sub.event_type}
         if sub.declared_id is not None:
-            # A code agent matches on the ID of its agent.toml.
+            # The ID that an old agent.toml gave the trigger.
             subscription |= {"id": sub.declared_id, "item_id": sub.item_id}
         trigger = spec_block(
             sub.item_id, sub.declared_id, sub.spec, debounce=sub.debounce

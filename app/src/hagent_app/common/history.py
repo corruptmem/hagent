@@ -1,9 +1,6 @@
-"""History helpers that the harnesses share: the conversation key and the
-text of an update entry."""
+"""The conversation key of an invocation."""
 
 from __future__ import annotations
-
-from collections.abc import Sequence
 
 
 def conversation_key(source: str, conversation_id: str | None) -> str:
@@ -18,8 +15,3 @@ def conversation_key(source: str, conversation_id: str | None) -> str:
         return source
     prefix = "chat" if source == "chat" else "assist"
     return f"{prefix}:{conversation_id}"
-
-
-def update_entry(lines: Sequence[str], at: str) -> str:
-    """The text of one update entry."""
-    return "\n".join([f"### Update | {at}", *lines])

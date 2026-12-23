@@ -159,3 +159,5 @@ The rules of a fork:
   `app/src/hagent_app/rules/stage.py` (`_fork_model`).
 - Revisit when agents need a fork result in the main thread, a fork
   limit for each agent, or forks of forks.
+
+- 2026-12-18: replaced by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`): forked turns are gone with the pipeline harness.

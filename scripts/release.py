@@ -4,7 +4,7 @@
 Each change adds one fragment file to ``changes/`` (see ``changes/README.md``).
 A fragment holds the CHANGELOG entry of the change: one or more Markdown
 bullets. Parallel branches add different files, so their merges do not
-conflict on ``hagent/CHANGELOG.md``.
+conflict on ``CHANGELOG.md``.
 
 Usage:
 
@@ -12,7 +12,7 @@ Usage:
     scripts/release.py --check
 
 ``VERSION`` writes the section ``## VERSION`` from all fragments, sets the
-version in ``hagent/config.yaml`` and deletes the fragments. It does not
+version in the file ``VERSION`` and deletes the fragments. It does not
 commit. ``--check`` only checks the files and exits with 1 on a problem.
 
 The script uses only the standard library.
@@ -26,13 +26,13 @@ import sys
 from pathlib import Path
 
 CHANGES = Path("changes")
-CHANGELOG = Path("hagent/CHANGELOG.md")
-CONFIG = Path("hagent/config.yaml")
+CHANGELOG = Path("CHANGELOG.md")
+# One line: the version. ``deploy/standalone/build.sh`` tags the image with it.
+VERSION_FILE = Path("VERSION")
 TITLE = "# Changelog\n"
 
 _FRAGMENT = re.compile(r"^TASK-\d+(\.\d+)*(-\d+)?\.md$")
 _VERSION = re.compile(r"^\d+\.\d+\.\d+$")
-_CONFIG_VERSION = re.compile(r'^version: "(?P<version>[^"]+)"$', re.MULTILINE)
 _HEADING = re.compile(r"^## (?P<version>.+)$", re.MULTILINE)
 
 
@@ -66,17 +66,17 @@ def check_fragment(path: Path) -> list[str]:
     return problems
 
 
-def config_version(root: Path) -> str:
-    """The version in ``hagent/config.yaml``."""
-    found = _CONFIG_VERSION.findall((root / CONFIG).read_text(encoding="utf-8"))
-    if len(found) != 1:
-        msg = f"{CONFIG} must have exactly one version line, found {len(found)}"
+def current_version(root: Path) -> str:
+    """The version in ``VERSION``."""
+    version = (root / VERSION_FILE).read_text(encoding="utf-8").strip()
+    if _VERSION.match(version) is None:
+        msg = f"{VERSION_FILE} must hold one version, X.Y.Z, found {version!r}"
         raise ReleaseError(msg)
-    return str(found[0])
+    return version
 
 
 def check(root: Path) -> list[str]:
-    """The problems of the CHANGELOG, the config and the fragments."""
+    """The problems of the CHANGELOG, the version and the fragments."""
     problems: list[str] = []
     changelog = (root / CHANGELOG).read_text(encoding="utf-8")
     headings = _HEADING.findall(changelog)
@@ -86,7 +86,7 @@ def check(root: Path) -> list[str]:
             f"fragment file in {CHANGES}/ instead"
         )
     try:
-        version = config_version(root)
+        version = current_version(root)
     except ReleaseError as err:
         problems.append(str(err))
     else:
@@ -94,7 +94,7 @@ def check(root: Path) -> list[str]:
             top = headings[0] if headings else None
             problems.append(
                 f"the top section of {CHANGELOG} ({top}) is not the version "
-                f"in {CONFIG} ({version})"
+                f"in {VERSION_FILE} ({version})"
             )
     for path in fragments(root):
         problems.extend(check_fragment(path))
@@ -113,7 +113,7 @@ def release(root: Path, version: str) -> list[Path]:
     problems = check(root)
     if problems:
         raise ReleaseError("\n".join(problems))
-    current = config_version(root)
+    current = current_version(root)
     if _parse(version) <= _parse(current):
         msg = f"version {version} is not above the current version {current}"
         raise ReleaseError(msg)
@@ -133,11 +133,7 @@ def release(root: Path, version: str) -> list[Path]:
         f"{TITLE}\n## {version}\n\n{entries}\n{rest}", encoding="utf-8"
     )
 
-    config_path = root / CONFIG
-    config = config_path.read_text(encoding="utf-8")
-    config_path.write_text(
-        _CONFIG_VERSION.sub(f'version: "{version}"', config), encoding="utf-8"
-    )
+    (root / VERSION_FILE).write_text(f"{version}\n", encoding="utf-8")
     for path in used:
         path.unlink()
     return used
@@ -167,10 +163,10 @@ def main(argv: list[str] | None = None) -> int:
         print(err, file=sys.stderr)
         return 1
     print(f"Wrote {CHANGELOG} section {args.version} from {len(used)} fragments.")
-    print(f"Set {CONFIG} to {args.version}. Deleted the fragments.")
+    print(f"Set {VERSION_FILE} to {args.version}. Deleted the fragments.")
     print(
         "Review the diff, then commit: "
-        f"git add -A {CHANGES} {CHANGELOG} {CONFIG} && "
+        f"git add -A {CHANGES} {CHANGELOG} {VERSION_FILE} && "
         f'git commit -m "chore: release {args.version}"'
     )
     return 0

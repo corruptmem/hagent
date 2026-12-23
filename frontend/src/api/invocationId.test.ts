@@ -1,30 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { isInvocationId } from "./invocationId";
 
-const AGENT = "a".repeat(32);
+const ID = "0123456789abcdef".repeat(2);
 
 describe("isInvocationId", () => {
-  it("accepts the three forms", () => {
-    expect(isInvocationId("0".repeat(32))).toBe(true);
-    expect(isInvocationId(`code-${AGENT}-7`)).toBe(true);
-    expect(isInvocationId(`code-${AGENT}-7-cache`)).toBe(true);
-  });
-
-  it("refuses other values", () => {
-    for (const bad of [
-      undefined,
-      7,
+  it("accepts 32 hex characters only", () => {
+    expect(isInvocationId(ID)).toBe(true);
+    for (const value of [
+      ID.toUpperCase(),
+      ID.slice(1),
+      `${ID}0`,
+      // The ID of a turn of the removed code harness.
+      `code-${ID}-12`,
+      `../${ID}`,
       "",
-      "A".repeat(32),
-      "0".repeat(31),
-      "code-xyz-1",
-      `code-${AGENT}-`,
-      `code-${AGENT}-x`,
-      `code-${AGENT}-1-cachex`,
-      `code-${AGENT}-1-other`,
-      `code-${AGENT}-${"1".repeat(19)}`,
-    ]) {
-      expect(isInvocationId(bad)).toBe(false);
-    }
+      null,
+      7,
+    ])
+      expect(isInvocationId(value)).toBe(false);
   });
 });

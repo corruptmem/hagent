@@ -32,13 +32,13 @@ export type Freshness = "fresh" | "stale" | "missing" | "unavailable" | null;
 
 /** An output with its state (`GET api/agents/{id}/outputs`). */
 export interface OutputState extends ManagedOutput {
-  /** true for a required output of a code agent (TASK-126). */
+  /** true for a required output (TASK-126). */
   required: boolean;
   /** The staleness duration of a required output in seconds, else null. */
   stale_after_seconds: number | null;
   last_live: OutputWrite | null;
   last_shadow: OutputWrite | null;
-  /** The mode of the agent: shadow for a code agent in shadow mode. */
+  /** The mode of the writes: shadow for an agent in testing mode. */
   mode: "live" | "shadow";
   /** The newest write of the mode of the agent, never of the other mode. */
   last: OutputWrite | null;

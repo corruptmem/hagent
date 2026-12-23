@@ -4,8 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { NOTES } from "../../help";
-import { harnessOf } from "../../test/fakeApi";
 import { ChatComposer } from "./ChatComposer";
+
+const COMMANDS = [{ name: "goal", help: "The goal", view: "goal" }];
 
 function Box({
   onSubmit,
@@ -23,7 +24,7 @@ function Box({
       boxRef={ref}
       text={text}
       setText={setText}
-      harness={harnessOf("code")}
+      commands={COMMANDS}
       disabled={disabled}
       pending={pending}
       error={null}

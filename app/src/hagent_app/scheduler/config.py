@@ -17,8 +17,7 @@ class SchedulerConfig:
     - ``own_write_ttl_seconds``: how long the app keeps the context ID of a
       finished agent service call.
     - ``timezone``: the IANA time zone of cron schedules. Empty selects the
-      local time zone of the app. The Supervisor sets it to the time zone
-      of HA.
+      local time zone of the app (``TZ``).
     - ``job_store``: the file name of the APScheduler job store in the data
       directory.
     - ``retention_days``: the app deletes rows of ``scheduler_runs`` and

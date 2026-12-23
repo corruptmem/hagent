@@ -8,7 +8,6 @@ scheduler, the chat and each harness read it.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from typing import Any
 
 # Reviews (task-59, ADR 2026-11-24 "Make reviews a convention"). The source
@@ -43,29 +42,3 @@ def review_reason(source: str, data: Mapping[str, Any]) -> str | None:
     if isinstance(review, Mapping) and isinstance(review.get("reason"), str):
         return str(review["reason"])
     return "wake_up" if source == WAKE_UP_SOURCE else None
-
-
-# The review reason of the review after a change of instructions.
-REVIEW_REASON = "instructions_changed"
-
-
-def review_epoch(data: Mapping[str, Any]) -> int | None:
-    """The epoch of a review invocation after a change of instructions."""
-    review = data.get("review")
-    if not isinstance(review, Mapping) or review.get("reason") != REVIEW_REASON:
-        return None
-    epoch = review.get("epoch")
-    return epoch if isinstance(epoch, int) else None
-
-
-@dataclass(frozen=True, slots=True)
-class FollowUp:
-    """An invocation that the router submits after the turn's job ends.
-
-    The router submits it when the lane has freed the job, so that it never
-    cancels or waits for the turn that asked for it (design section 13.1).
-    """
-
-    source: str
-    data: Mapping[str, Any] = field(default_factory=dict)
-    caller: Mapping[str, Any] = field(default_factory=dict)

@@ -1,7 +1,6 @@
 """The ``hagent`` program (TASK-84).
 
-A command of a code turn (the ``run_command`` tool) runs ``hagent``. Each
-subcommand sends one call over the channel of the command
+Each subcommand sends one call over the channel of the command
 (``hagent._socket``). The app runs it through its tool executor, as a call
 from code: the scope check, the audit log and the budget apply. The app
 has no approvals (TASK-159).
@@ -10,8 +9,6 @@ The safe defaults:
 
 - A write is a dry run unless the subcommand gets ``--live``: the app
   records it and does not make it. ``HAGENT_LIVE=1`` has the same effect.
-- ``hagent invoke`` runs the entry function in test mode: each write is a
-  dry run, always.
 
 ``hagent --help`` lists the subcommands. ``hagent <group> <command> --help``
 gives the arguments, the defaults, the live rule and an example. ``--json``
@@ -175,17 +172,6 @@ COMMANDS: tuple[Command, ...] = (
         "hagent operator request-call --tool ha.call_service --live",
         summary="Removed (TASK-159): each call fails. Call the tool directly.",
     ),
-    Command(
-        ("logs", "invocations"),
-        "logs.invocations",
-        "hagent logs invocations --status failed --limit 5",
-    ),
-    Command(
-        ("logs", "read"),
-        "logs.read",
-        "hagent logs read --invocation-id INVOCATION_ID",
-    ),
-    Command(("logs", "errors"), "logs.errors", "hagent logs errors"),
     # TASK-254.3: the reads of the radio store.
     Command(("radio", "scanners"), "radio.list_scanners", "hagent radio scanners"),
     Command(
@@ -205,22 +191,7 @@ COMMANDS: tuple[Command, ...] = (
         "--since 2026-12-18T10:00:00+00:00 --resolution minute",
     ),
     Command(("radio", "present"), "radio.list_present", "hagent radio present"),
-    Command(
-        ("invoke",),
-        "code.test_invoke",
-        'hagent invoke --kind event --data \'{"entity_id": '
-        '"sensor.room_a_temperature", "new_state": {"state": "19.5"}}\'',
-        summary=(
-            "Run the entry function of the working tree once, in test mode, "
-            "on a synthetic invocation (--kind, --text, --data, --caller) or "
-            "on a recorded invocation (--invocation-id). Each write is a dry "
-            "run and LLM calls do not run. Prints the result, the would-be "
-            "writes, the calls, the output and the time."
-        ),
-    ),
 )
-# The tools whose calls never write outside a test: no --live option.
-NO_LIVE = frozenset({"code.test_invoke"})
 # The tools that call a model: they run without --live (the app runs them in
 # a dry run too) and count toward the daily budget.
 MODEL_TOOLS = frozenset({"llm.ask", "llm.decide"})
@@ -232,7 +203,6 @@ GROUPS = {
     "peer": "List the peer agents and send them a message.",
     "operator": "Removed tools. Use hagent self pin to ask the operator.",
     "self": "Pin a chat message for the operator, and list or unpin your pins.",
-    "logs": "Read the invocation records of the agent code.",
     "radio": "Read the radio store: the Bluetooth scanners, devices and history.",
 }
 LIVE_RULE = (
@@ -245,19 +215,11 @@ MODEL_RULE = (
     "This command calls a model. It runs without --live and counts toward the "
     "daily budget of the agent. It has no --live option."
 )
-TEST_RULE = (
-    "Live rule: the run is always a test: each write of the code is a dry run, "
-    "and LLM calls do not run. It has no --live option."
-)
 
 
 def _writes(command: Command) -> bool:
     """True for a command whose write is a dry run unless ``--live``."""
-    return (
-        bool(TOOLS[command.tool]["writes"])
-        and command.tool not in NO_LIVE
-        and command.tool not in MODEL_TOOLS
-    )
+    return bool(TOOLS[command.tool]["writes"]) and command.tool not in MODEL_TOOLS
 
 
 def _flag(name: str) -> str:
@@ -301,9 +263,7 @@ def _parsed(arg: dict[str, Any]) -> Any:
 
 
 def _epilog(command: Command, spec: dict[str, Any]) -> str:
-    if command.tool in NO_LIVE:
-        rule = TEST_RULE
-    elif command.tool in MODEL_TOOLS:
+    if command.tool in MODEL_TOOLS:
         rule = MODEL_RULE
     elif spec["writes"]:
         rule = LIVE_RULE
@@ -372,7 +332,7 @@ def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="hagent",
         description=(
-            "Call the tools of this code agent from a command. Each call goes "
+            "Call the tools of this agent from a command. Each call goes "
             "through the app: scope check, audit log and budget. A write is a "
             "dry run unless you add --live (or set HAGENT_LIVE=1). Use "
             "'hagent <group> <command> --help' "

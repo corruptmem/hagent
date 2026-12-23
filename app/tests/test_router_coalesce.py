@@ -3,7 +3,9 @@
 In mode ``queued``, waiting invocations of one agent with the same merge key
 (the source and the subscription or schedule ID) merge into one invocation.
 The router fixtures come from ``test_router``: ``FakeTurns`` scripts the
-agent turns, so no test calls a provider or HA.
+agent turns, so no test calls a provider or HA. TASK-255.3 removed the
+pipeline harness with its rule stage and its export of invocations, and
+their cases.
 """
 
 from __future__ import annotations
@@ -16,14 +18,11 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import Concurrency
-from hagent_app.common.reviews import FollowUp
 from hagent_app.inspection import queries as inspect_queries
-from hagent_app.pipeline.stage import RuleOutcome, RuleRequest
-from hagent_app.pipeline.turns import TurnHistory
 from hagent_app.router import InvocationRequest, InvocationResult
 from hagent_app.router import store as router_store
 from hagent_app.router.coalesce import COALESCED_KEY, MAX_SCHEDULES, merge, merge_key
-from helpers.router import make_router
+from helpers.turns_harness import turns_router
 from helpers.wait import wait_until
 from pydantic import ValidationError
 from test_router import Env, env, req, started
@@ -261,15 +260,6 @@ async def test_a_burst_merges_into_one_waiting_invocation(env: Env) -> None:
         "count": 19,
         "invocation_ids": [r.invocation_id for r in results],
     }
-    # The agent's export leaves the parts out: the head holds their data.
-    exported = await TurnHistory(env.h.db).invocations(
-        agent.id, "2000-01-01", None, 100
-    )
-    assert {e["invocation_id"] for e in exported} == {
-        first.invocation_id,
-        head.invocation_id,
-    }
-    assert exported[0]["coalesced_into"] is None
 
 
 async def test_the_trace_lists_at_most_50_merged_ids(env: Env) -> None:
@@ -288,41 +278,6 @@ async def test_the_trace_lists_at_most_50_merged_ids(env: Env) -> None:
     assert trace is not None
     assert trace["coalesced"]["count"] == 59
     assert len(trace["coalesced"]["invocation_ids"]) == 50
-
-
-async def test_two_subscriptions_never_merge(env: Env) -> None:
-    """Each subscription has its own rule, and each rule sees its event."""
-    answered: list[str] = []
-
-    class Stage:
-        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-            data = request.request.turn_data
-            sub = data.get("subscription", {}).get("id")
-            schedule = data.get("schedule", {}).get("id")
-            answered.append(f"{request.request.source}:{sub or schedule}")
-            return RuleOutcome(answered=True, result="ok", rule_id="r")
-
-    await env.router.stop()
-    await env.restart_router(Stage())
-    agent = await env.agent(concurrency={"mode": "queued", "queue_size": 5})
-    env.turns.gated = True
-    busy = await env.router.submit(req(agent, "busy", source="review"))
-    await started(env.turns, 1)
-    handles = [
-        await env.router.submit(ev(agent, "binary_sensor.motion", "on", sub="S1")),
-        await env.router.submit(ev(agent, "binary_sensor.door", "on", sub="S2")),
-        await env.router.submit(sched(agent, "T1")),
-        await env.router.submit(sched(agent, "T2")),
-        await env.router.submit(ev(agent, "binary_sensor.motion", "off", sub="S1")),
-        await env.router.submit(sched(agent, "T1", "10:05")),
-    ]
-    env.turns.calls[0].release.set()
-    await busy.result()
-    results = [await h.result() for h in handles]
-    assert [r.status for r in results] == ["ok"] * 4 + ["coalesced"] * 2
-    assert results[4].coalesced_into == handles[0].invocation_id
-    assert results[5].coalesced_into == handles[2].invocation_id
-    assert answered == ["event:S1", "event:S2", "schedule:T1", "schedule:T2"]
 
 
 async def test_non_mergeable_sources_keep_their_order(env: Env) -> None:
@@ -360,13 +315,11 @@ async def test_non_mergeable_sources_keep_their_order(env: Env) -> None:
     ]
 
 
-async def test_follow_ups_and_peer_messages_never_merge(env: Env) -> None:
+async def test_peer_messages_never_merge(env: Env) -> None:
     agent = await env.agent(concurrency={"mode": "queued", "queue_size": 5})
     env.turns.gated = True
-    first = await env.router.submit(req(agent, "busy"))
+    await env.router.submit(req(agent, "busy"))
     await started(env.turns, 1)
-    up = FollowUp(source="review", data={"reason": "instructions"})
-    follow = await env.router.submit_follow_up(agent.id, up, after=first.invocation_id)
     peers = [
         await env.router.submit(
             InvocationRequest(
@@ -379,10 +332,7 @@ async def test_follow_ups_and_peer_messages_never_merge(env: Env) -> None:
         for n in range(2)
     ]
     lane = env.router._lanes[agent.id]
-    assert [j.id for j in lane.waiting] == [
-        follow.invocation_id,
-        *(p.invocation_id for p in peers),
-    ]
+    assert [j.id for j in lane.waiting] == [p.invocation_id for p in peers]
     assert all(not j.parts for j in lane.waiting)
     await env.router.stop()
 
@@ -469,7 +419,7 @@ async def test_a_stop_while_the_head_runs_keeps_its_parts(env: Env) -> None:
     # The next start runs the parts again, merged into one invocation.
     env.turns.gated = False
     seen: list[InvocationResult] = []
-    env.router = make_router(env.turns)
+    env.router = turns_router(env.turns)
     env.router.add_result_listener(seen.append)
     await env.router.start(env.ctx)
     await wait_until(lambda: len(seen) == 1)
@@ -558,7 +508,7 @@ async def test_recovery_merges_the_waiting_rows(env: Env) -> None:
             )
         )
     seen: list[InvocationResult] = []
-    env.router = make_router(env.turns)
+    env.router = turns_router(env.turns)
     env.router.add_result_listener(seen.append)
     await env.router.start(env.ctx)
     await wait_until(lambda: len(seen) == 1)
@@ -567,43 +517,3 @@ async def test_recovery_merges_the_waiting_rows(env: Env) -> None:
     assert env.turns.calls[0].turn.data[COALESCED_KEY]["count"] == 2
     for invocation_id in ids[1:]:
         await _coalesced(env, invocation_id, ids[0])
-
-
-async def test_a_rule_that_matched_one_event_matches_the_burst(env: Env) -> None:
-    """The handler stage receives the merged data with the single shape."""
-
-    def matches(data: Any) -> bool:
-        # A rule written for one event: any change of light.a to "on".
-        return any(
-            c["entity_id"] == "light.a" and c["new_state"]["state"] == "on"
-            for c in data["changes"]
-        )
-
-    seen: list[dict[str, Any]] = []
-
-    class Stage:
-        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-            data = request.request.turn_data
-            seen.append(data)
-            if matches(data):
-                return RuleOutcome(answered=True, result="lit", rule_id="r1")
-            return RuleOutcome(answered=False, reason="no_match")
-
-    await env.router.stop()
-    await env.restart_router(Stage())
-    agent = await env.agent()
-    single = await env.router.invoke(ev(agent, "light.a", "on"))
-    assert (single.path, single.result) == ("rule", "lit")
-
-    env.turns.gated = True
-    busy = await env.router.submit(req(agent, "busy"))
-    await started(env.turns, 1)
-    head = await env.router.submit(ev(agent, "light.b", "on"))
-    await env.router.submit(ev(agent, "light.a", "on"))
-    await env.router.submit(ev(agent, "light.b", "off"))
-    env.turns.calls[0].release.set()
-    await busy.result()
-    burst = await head.result()
-    assert (burst.path, burst.result) == ("rule", "lit")
-    assert len(env.turns.calls) == 1
-    assert seen[-1]["latest"]["light.b"] == {"state": "off", "attributes": {}}

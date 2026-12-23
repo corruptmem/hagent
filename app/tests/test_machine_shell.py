@@ -19,7 +19,7 @@ from typing import Any
 
 import aiohttp
 import pytest
-from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.config import Config
 from hagent_app.machine import states
 from hagent_app.machine.allowlist import (
     BIN_DEVICE,
@@ -1115,8 +1115,6 @@ async def test_the_check_reports_each_reason(shell: Shell) -> None:
         assert found is not None
         return found.split(":", 1)[0]
 
-    supervisor = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
-    assert (await asyncio.to_thread(check, supervisor) or "").startswith("app_install")
     assert await reason(incus_socket="/nonexistent/incus.sock") == "incus_unreachable"
     assert await reason(memory_mib=0) == "incus_access"
     assert await reason(project="other") == "incus_access"

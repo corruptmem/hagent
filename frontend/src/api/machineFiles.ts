@@ -54,8 +54,8 @@ const fsPath = (agentId: string) =>
 export const machineEntryPath = (dir: string, entry: MachineDirEntry) =>
   `${dir === "/" ? "" : dir}/${entry.token ?? entry.name}`;
 
-/** The app and the Ingress proxy take 8,190 bytes in the first line of a
- * request. Above it, their answer is no answer of the API. */
+/** The app takes 8,190 bytes in the first line of a request. Above it, the
+ * answer is no answer of the API. */
 const MAX_URL = 8000;
 
 /** The address of a download. */

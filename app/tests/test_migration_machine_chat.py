@@ -9,12 +9,10 @@ stay), and that the router writes and reads the path ``machine``.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import store
 from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.storage import Database, connect, migrate
@@ -23,6 +21,7 @@ from helpers.agents import old_agent
 
 VERSION = 20261209092108
 DEFINITION = {
+    "kind": "machine",
     "name": "Box",
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
@@ -59,7 +58,7 @@ def _finish(
 async def test_the_migration_adds_only_a_flag_column(tmp_path: Path) -> None:
     path = tmp_path / "db.sqlite"
     conn = _db_before(path)
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, DEFINITION)
     # Before the migration, finish() of this release cannot run: write the
     # row as the old release did.
     conn.execute(

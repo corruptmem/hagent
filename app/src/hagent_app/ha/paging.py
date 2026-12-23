@@ -25,14 +25,11 @@ Rules:
   ``MAX_GROWTH`` times longer and at least ``MIN_WINDOW``.
 - **Limit.** When the pages of one read pass the limit of the caller, the
   read stops with ``HAResultTooLargeError``. The error names a shorter
-  period or fewer entities. ``MAX_TOTAL`` (32 MiB) is the limit for a read
-  into a workspace file: about 0.25 GB of Python objects, and below the
-  1,000,000 rows of a file (``workspace.output.MAX_ROWS``; a minimal history
-  row has 35 characters). ``INLINE_TOTAL`` (4 MiB) is the limit for an
+  period or fewer entities. ``MAX_TOTAL`` (32 MiB) is the limit of a
+  read with no other limit: about 0.25 GB of Python objects.
+  ``INLINE_TOTAL`` (4 MiB) is the limit for an
   answer that goes back in the tool result or in the HTTP answer to a
-  machine. A larger
-  answer is of no use there: the channel of a code agent carries at most
-  4 MiB, and the JSON dump of the answer holds the event loop (124 ms for
+  machine: the JSON dump of the answer holds the event loop (124 ms for
   4 MiB of history). A read also stops after ``MAX_PAGES`` pages, with the
   same error: an empty period of a scope of 10,000 entities needs one page
   for each group of 50.

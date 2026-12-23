@@ -25,6 +25,7 @@ from hagent_app.common.egress_hosts import (
     parse_networks,
 )
 from helpers.agents import definition
+from helpers.other_kind import other_kind
 from pydantic import ValidationError
 
 
@@ -362,11 +363,10 @@ def test_the_definition_refuses_a_wrong_list() -> None:
             _machine(egress)
 
 
-@pytest.mark.parametrize("kind", ["code", "pipeline"])
-def test_another_kind_has_no_list(kind: str) -> None:
-    """The data of the other kinds does not change: the ``[core]`` table of each
-    code agent comes from it."""
-    with pytest.raises(ValidationError, match=r"machine\.egress"):
-        _machine(["example.com:443"], kind)
-    data = AgentDefinition.from_json(json.dumps(definition(kind=kind))).to_data()
+def test_another_kind_has_no_list() -> None:
+    """The definition of a kind with no egress list does not hold the field."""
+    with other_kind() as kind:
+        with pytest.raises(ValidationError, match=r"machine\.egress"):
+            _machine(["example.com:443"], kind)
+        data = AgentDefinition.from_json(json.dumps(definition(kind=kind))).to_data()
     assert "egress" not in data["machine"]

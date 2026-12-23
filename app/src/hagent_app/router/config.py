@@ -6,9 +6,6 @@ from dataclasses import dataclass
 
 from hagent_app.config import ConfigError
 
-# The range of ``max_forks_per_agent``.
-MAX_FORKS_RANGE = (1, 10)
-
 
 @dataclass(frozen=True, slots=True)
 class RouterConfig:
@@ -28,14 +25,8 @@ class RouterConfig:
     - ``retry_in_flight_max_delay``: the longest wait before a retry of
       such a request. The app waits for the ``Retry-After`` of the error,
       and does not retry when it asks for a longer wait.
-    - ``state_wait_seconds``: after an app start, an invocation waits at
-      most this long for the first load of the HA state cache before it
-      collects its inputs.
     - ``assist_queue_size``: the queue size of one Assist conversation,
       and of the one chat queue of an agent.
-    - ``max_forks_per_agent``: the most forks (task-58) that one agent runs
-      at the same time. A fork runs outside the queue of the agent. A fork
-      over the limit is refused (``fork_limit``). 1 to 10.
     """
 
     retry_attempts: int = 3
@@ -43,9 +34,7 @@ class RouterConfig:
     retry_max_delay: float = 20.0
     retry_in_flight_attempts: int = 8
     retry_in_flight_max_delay: float = 120.0
-    state_wait_seconds: float = 60.0
     assist_queue_size: int = 10
-    max_forks_per_agent: int = 2
 
     def __post_init__(self) -> None:
         attempts: object = self.retry_in_flight_attempts
@@ -55,16 +44,10 @@ class RouterConfig:
         if self.retry_in_flight_max_delay < 0:
             msg = "router.retry_in_flight_max_delay must not be negative"
             raise ConfigError(msg)
-        low, high = MAX_FORKS_RANGE
-        value: object = self.max_forks_per_agent
-        if isinstance(value, bool) or not isinstance(value, int):
-            msg = "router.max_forks_per_agent must be an integer"
-            raise ConfigError(msg)
-        if not low <= value <= high:
-            msg = f"router.max_forks_per_agent must be {low} to {high}"
-            raise ConfigError(msg)
 
 
 # Router options that an earlier version had. The router ignores them, so
 # an old ``options.json`` does not stop the app (task-33).
-REMOVED_OPTIONS = frozenset({"chat_max_lanes"})
+REMOVED_OPTIONS = frozenset(
+    {"chat_max_lanes", "max_forks_per_agent", "state_wait_seconds"}
+)

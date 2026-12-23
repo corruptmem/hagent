@@ -12,14 +12,11 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
 
 import pytest
-from aiohttp.test_utils import make_mocked_request
-from hagent_app.settings.api import request_actor
 from test_settings import APPROVER, NEW_KEY, Env, _start, _stop
 
-BUDGETS = {"pipeline.daily_budget_usd": 3.0, "pipeline.agent_daily_budget_usd": 0.2}
+BUDGETS = {"machine.daily_budget_usd": 3.0, "machine.agent_daily_budget_usd": 0.2}
 PIN_NOTIFY = {"users": [APPROVER], "services": []}
 
 
@@ -60,11 +57,11 @@ async def test_defaults_hold_every_setting(tmp_path: Path) -> None:
 async def test_reset_one_setting(env: Env) -> None:
     await _seed(env)
     status, body = await env.request(
-        "POST", "/api/settings/reset", {"settings": ["pipeline.agent_daily_budget_usd"]}
+        "POST", "/api/settings/reset", {"settings": ["machine.agent_daily_budget_usd"]}
     )
     assert status == 200, body
-    assert body["settings"]["pipeline.agent_daily_budget_usd"] is None
-    assert body["settings"]["pipeline.daily_budget_usd"] == 3.0
+    assert body["settings"]["machine.agent_daily_budget_usd"] is None
+    assert body["settings"]["machine.daily_budget_usd"] == 3.0
     assert body["keys"]["openai"]["source"] == "settings"
     assert env.events[-1].topic == "settings"
 
@@ -74,11 +71,11 @@ async def test_reset_many_settings(env: Env) -> None:
     status, body = await env.request(
         "POST",
         "/api/settings/reset",
-        {"settings": ["pipeline.daily_budget_usd", "pipeline.agent_daily_budget_usd"]},
+        {"settings": ["machine.daily_budget_usd", "machine.agent_daily_budget_usd"]},
     )
     assert status == 200, body
-    assert body["settings"]["pipeline.daily_budget_usd"] is None
-    assert body["settings"]["pipeline.agent_daily_budget_usd"] is None
+    assert body["settings"]["machine.daily_budget_usd"] is None
+    assert body["settings"]["machine.agent_daily_budget_usd"] is None
     assert body["settings"]["pin_notify"] == PIN_NOTIFY
 
 
@@ -163,7 +160,7 @@ async def test_restore_undoes_a_reset_but_never_a_key(env: Env) -> None:
         "POST", f"/api/settings/history/{reset_id}/restore", {"to": "before"}
     )
     assert status == 200, body
-    assert body["settings"]["pipeline.daily_budget_usd"] == 3.0
+    assert body["settings"]["machine.daily_budget_usd"] == 3.0
     assert body["settings"]["pin_notify"] == PIN_NOTIFY
     assert body["settings"]["genai_prices_auto_update"] is True
     # The key stays deleted: a restore never changes keys.
@@ -197,32 +194,16 @@ async def test_history_pages(env: Env) -> None:
     assert (status, body["error"]["code"]) == (400, "invalid_query")
 
 
-def test_request_actor_trusts_the_user_header_only_from_the_supervisor() -> None:
-    def request(peer: str, user: str) -> Any:
-        transport = Mock()
-        transport.get_extra_info.return_value = (peer, 1234)
-        return make_mocked_request(
-            "PATCH",
-            "/api/settings",
-            headers={"X-Remote-User-Id": user},
-            transport=transport,
-        )
-
-    assert request_actor(request("172.30.32.2", APPROVER)).id == APPROVER
-    assert request_actor(request("127.0.0.1", APPROVER)).id is None
-    assert request_actor(request("172.30.32.2", "not-an-id")).id is None
-
-
 async def test_concurrent_changes_keep_each_other(env: Env) -> None:
     service = env.settings.service()
     await asyncio.gather(
-        service.update({"pipeline.daily_budget_usd": 1.0}),
-        service.update({"pipeline.agent_daily_budget_usd": 2.0}),
+        service.update({"machine.daily_budget_usd": 1.0}),
+        service.update({"machine.agent_daily_budget_usd": 2.0}),
         service.reset(["pin_notify"]),
     )
     stored = service.stored_values()
-    assert stored["pipeline.daily_budget_usd"] == 1.0
-    assert stored["pipeline.agent_daily_budget_usd"] == 2.0
+    assert stored["machine.daily_budget_usd"] == 1.0
+    assert stored["machine.agent_daily_budget_usd"] == 2.0
     newest = (await service.history(limit=1))[0]
-    assert newest.after["pipeline.daily_budget_usd"] == 1.0
-    assert newest.after["pipeline.agent_daily_budget_usd"] == 2.0
+    assert newest.after["machine.daily_budget_usd"] == 1.0
+    assert newest.after["machine.agent_daily_budget_usd"] == 2.0

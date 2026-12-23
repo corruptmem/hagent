@@ -1,11 +1,6 @@
 /** The entries of the model chips: their texts and what a person types. */
 import { NOTES } from "../../../help";
-import {
-  DECISION_PROVIDERS,
-  PROVIDERS,
-  type ModelRef,
-  type Provider,
-} from "../../../api/types";
+import { PROVIDERS, type Provider } from "../../../api/types";
 
 /** The pattern that allows each model. */
 export const ANY_MODEL = "*";
@@ -45,15 +40,4 @@ export function splitPattern(entry: string): {
   return provider
     ? { provider, model: entry.slice(slash + 1) }
     : { model: entry };
-}
-
-/** A decision model as a person types it: `<provider>:<model>`. A name
- * `<vendor>/<model>` with no provider is a model of OpenRouter. */
-export function parseDecisionModel(typed: string): Parsed<ModelRef> {
-  const text = typed.trim();
-  const named = providerOf(text, DECISION_PROVIDERS);
-  if (named && !/\s/.test(named.model)) return { value: named };
-  return /^[^\s:/]+\/\S+$/.test(text)
-    ? { value: { provider: "openrouter", model: text } }
-    : { problem: NOTES.decisionModelInvalid };
 }

@@ -5,7 +5,7 @@ The machine registers a repository through the channel
 (``PUT /self/repos/{name}`` with ``{path}``). The app then keeps a mirror of
 its ``main`` (``mirror.py``) and pushes the mirror to the remote that the
 operator set in the definition (``machine.repos.<name>.remote``) with the
-push machinery of code agents (``repos/push.py``, TASK-66.11). The push
+push machinery of ``repos/push.py`` (TASK-66.11). The push
 secret never enters the machine.
 
 Rules:
@@ -30,8 +30,7 @@ Rules:
 - The machine sees only the code of a sync error and a fixed text. The
   text of git can name paths of the app; it stays in the management view
   and the log.
-- The pusher key of a repository is ``<agent ID>/<name>``. The push has no
-  brain branch.
+- The pusher key of a repository is ``<agent ID>/<name>``.
 """
 
 from __future__ import annotations
@@ -224,12 +223,6 @@ def delete_repo(conn: sqlite3.Connection, agent_id: str, name: str) -> bool:
 # ---------------------------------------------------------------- pusher
 
 
-@dataclass(frozen=True, slots=True)
-class _Paths:
-    git_dir: Path
-    brain_dir: Path
-
-
 def key_of(agent_id: str, name: str) -> str:
     return f"{agent_id}/{name}"
 
@@ -240,8 +233,7 @@ def _split(key: str) -> tuple[str, str]:
 
 
 class _Source:
-    """The mirrors as a push source of ``RemotePusher`` (``PushSource``).
-    A mirror has no brain branch: ``brain_dir`` never exists."""
+    """The mirrors as a push source of ``RemotePusher`` (``PushSource``)."""
 
     def __init__(self, mirror: Mirror, locks: Callable[[str], asyncio.Lock]) -> None:
         self._mirror = mirror
@@ -251,23 +243,12 @@ class _Source:
     def root(self) -> Path:
         return self._mirror.root
 
-    def paths(self, agent_id: str) -> _Paths:
-        paths = self._mirror.paths(*_split(agent_id))
-        return _Paths(paths.mirror, paths.folder / "no-brain")
+    def git(self, key: str) -> Git:
+        paths = self._mirror.paths(*_split(key))
+        return Git(paths.mirror, paths.home)
 
-    def git(self, agent_id: str) -> Git:
-        paths = self._mirror.paths(*_split(agent_id))
-        return Git(paths.mirror, paths.home, paths.home, bare=True)
-
-    def brain_git(self, agent_id: str) -> Git:
-        return self.git(agent_id)
-
-    def lock(self, agent_id: str) -> asyncio.Lock:
-        return self._locks(agent_id)
-
-    async def brain_head(self, agent_id: str) -> str | None:
-        del agent_id
-        return None
+    def lock(self, key: str) -> asyncio.Lock:
+        return self._locks(key)
 
 
 # --------------------------------------------------------------- service

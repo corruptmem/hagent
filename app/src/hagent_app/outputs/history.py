@@ -3,11 +3,8 @@
 Terms:
 
 - **Write**: one value that a writer sent for one output. A live write
-  goes to HA. A code agent in shadow mode makes live writes too: the
-  outputs are its own entities (TASK-150). A **shadow write** is a
-  would-be write that reached no HA entity: a write of a code agent in
-  shadow mode before TASK-150, or a recorded write of the default call of
-  a conversation command.
+  goes to HA. A **shadow write** is a row of the removed shadow mode: no
+  value reached HA. The app writes no such row now.
 - **Confirmation**: a live write of the current value with the same
   attributes. It does not change the value in HA, but it counts as a write
   of the output (TASK-108).
@@ -15,9 +12,8 @@ Terms:
   write carries. Each row keeps them; an empty object is stored as NULL.
 
 The outputs component writes the live rows in the transaction of the
-value. The shadow log writes the shadow rows with its own rows. Each
-insert keeps at most ``MAX_ROWS_PER_OUTPUT`` rows for the output and the
-mode (live or shadow), so the table cannot grow without a bound.
+value. Each insert keeps at most ``MAX_ROWS_PER_OUTPUT`` rows for the output and the
+kind of write (live or shadow), so the table cannot grow without a bound.
 """
 
 from __future__ import annotations

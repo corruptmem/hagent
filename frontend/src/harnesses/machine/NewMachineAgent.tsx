@@ -6,7 +6,7 @@ import {
   type MachineNew,
   type TemplatePreview,
 } from "../../api/machineNew";
-import { librarySkillsQuery } from "../../api/queries";
+import { skillsQuery } from "../../api/queries";
 import type { AgentDefinition } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { nameText } from "../../components/plainText";
@@ -484,8 +484,7 @@ function BranchIcon() {
 }
 
 /** The finder and the installed skills, each with a switch for this
- * agent. A machine loads only installed skills: the list leaves out the
- * skills that ship with the app. */
+ * agent. */
 function SkillPicker({
   names,
   onChange,
@@ -493,8 +492,7 @@ function SkillPicker({
   names: readonly string[];
   onChange: (names: readonly string[]) => void;
 }) {
-  const library = useQuery(librarySkillsQuery());
-  const installed = (library.data ?? []).filter((s) => s.id !== null);
+  const library = useQuery(skillsQuery("shared"));
   return (
     <div className="new-machine-skills">
       <SkillFinder
@@ -511,7 +509,7 @@ function SkillPicker({
             <span>{TEXT.onForAgent}</span>
           </div>
           <ul className="skill-list" aria-label={TEXT.installed}>
-            {installed.map((skill) => {
+            {library.data.map((skill) => {
               const checked = names.includes(skill.name);
               const label = sourceLabel(skill.source);
               return (

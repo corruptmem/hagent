@@ -28,19 +28,26 @@ from hagent_app.http.events import ChangeEvents
 from hagent_app.radio.store import RadioEvent
 from hagent_app.scheduler import SchedulerComponent
 from hagent_app.scheduler import store as sched_store
-from hagent_app.scheduler.specs import RADIO_EVENT_TYPE
+from hagent_app.scheduler.specs import RADIO_EVENT_TYPE, SPEC_CHECKS
 from hagent_app.storage import Database
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
+from hagent_app.tools.scope import ScopeDeniedError
+from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
-from helpers.router import with_pipeline_tools
+from helpers.scheduling import keep_limits, set_limits
 from helpers.wait import wait_until
 from test_scheduler import FakeRouter
 
 IDENTITY = "phone_a"
-RADIO = {"tools__self": True, "tools__radio": True}
+RADIO = {"tools__radio": True}
 SPECS = "hagent_app.scheduler.specs"
+
+
+@pytest.fixture(autouse=True)
+def limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    keep_limits(monkeypatch)
 
 
 @pytest.fixture
@@ -80,20 +87,27 @@ class Env:
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("name", f"Agent {uuid.uuid4().hex[:6]}")
+        set_limits(changes)
         data = definition(**changes)
         return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
 
-    async def call(self, agent: Agent, tool: str, args: dict[str, Any]) -> ToolResult:
-        current = await self.agents.get(agent.id)
-        ctx = ToolContext(current, invocation_id="inv-1")
-        return await self.tools.executor().execute(ctx, tool, args)
-
     async def trigger(self, agent: Agent, **spec: Any) -> ToolResult:
-        return await self.call(
-            agent,
-            "self.create",
-            {"kind": "trigger", "spec": {"type": "event", **spec}},
-        )
+        """Create an event trigger, as the declarations of a code agent do.
+
+        TASK-255.3 removed the tool ``self.create``. The declarations of a
+        code agent (``code/declarations.py``) run the same spec check and
+        write to the same state store. The result keeps the form of a tool
+        result."""
+        current = await self.agents.get(agent.id)
+        env = self.tools.executor().env
+        try:
+            checked = SPEC_CHECKS["trigger"](
+                ToolContext(current), env, {"type": "event", **spec}
+            )
+            data = await self.scheduler.state_store.create(agent.id, "trigger", checked)
+        except (StoreError, ScopeDeniedError) as err:
+            return ToolResult(ok=False, error_code=err.code, error=err.message)
+        return ToolResult(ok=True, data=data)
 
 
 @pytest.fixture
@@ -112,12 +126,11 @@ async def radio_env(ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
         options={"scheduler": {"timezone": "UTC"}},
     )
     events = ChangeEvents()
-    tools = with_pipeline_tools(ToolsComponent(events))
+    tools = ToolsComponent(events)
     router = FakeRouter()
     scheduler = SchedulerComponent(router, tools, events)
     radio = FakeRadio()
     scheduler.radio = radio
-    tools.agent_state = scheduler.state_store
     client = HAClient(ha.url, ha.token, backoff_initial=0.05, backoff_max=0.1)
     app = App(config, [tools, scheduler], client=client)
     ctx = await app.start()
@@ -193,7 +206,7 @@ async def test_a_radio_trigger_needs_the_radio_group(
     home: FakeHA, tmp_path: Path
 ) -> None:
     async with radio_env(home, tmp_path) as env:
-        agent = await env.agent(tools__self=True)
+        agent = await env.agent()
         result = await env.trigger(agent, radio_events=["device_new"])
         assert result.error_code == "tool_off"
 

@@ -25,12 +25,9 @@ from hagent_app.agents.models import (
     DefinitionInvalidError,
     FieldChange,
     ResetKeep,
-    StoreChoice,
 )
-from hagent_app.harness.descriptor import takes
-from hagent_app.harness.kinds import DEFAULT_KIND
+from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
 from hagent_app.http.events import ChangeEvents
-from hagent_app.skills_library import SharedNames, known_names
 from hagent_app.storage import Database, transaction
 
 if TYPE_CHECKING:
@@ -97,15 +94,6 @@ class AgentReader:
         """The live sub-agents of an agent, sorted by name."""
         return await self._db.run(lambda c: store.sub_agents(c, parent_id))
 
-    async def check_draft(self, agent_id: str, definition: AgentDefinition) -> Agent:
-        """Check a draft definition as an edit would, but save nothing.
-
-        Return the live agent. Raise ``AgentNotFoundError`` or
-        ``DefinitionInvalidError``. A test invocation of an unsaved
-        definition uses this.
-        """
-        return await self._db.run(lambda c: store.check_draft(c, agent_id, definition))
-
 
 class AgentSwitch:
     """Turn agents on or off, and nothing else.
@@ -153,7 +141,7 @@ class AgentKinds:
     """The kind of each agent in memory (TASK-208.4), for the sync readers
     of the harness settings (the providers). The kind of an agent is fixed
     when the agent is made. ``load`` reads every agent, and the service
-    adds each new agent. An unknown agent reads as the default kind."""
+    adds each new agent. An unknown agent reads as ``UNKNOWN_AGENT_KIND``."""
 
     def __init__(self) -> None:
         self._kinds: dict[str, str] = {}
@@ -168,28 +156,24 @@ class AgentKinds:
 
     def __call__(self, agent_id: str) -> str:
         """The kind of ``agent_id``."""
-        return self._kinds.get(agent_id, DEFAULT_KIND)
+        return self._kinds.get(agent_id, UNKNOWN_AGENT_KIND)
 
 
 class AgentService:
     """Create, change and delete agents. For the management API only."""
 
-    def __init__(  # noqa: PLR0913 - keyword-only options
+    def __init__(
         self,
         db: Database,
         events: ChangeEvents,
         check: DefinitionCheck | None = None,
         *,
-        library_default: Callable[[str], tuple[str, ...]] | None = None,
-        shared_skills: SharedNames | None = None,
         kinds: AgentKinds | None = None,
     ) -> None:
         self._db = db
         self._events = events
         self._kinds = kinds
         self._check = check
-        self._library_default = library_default
-        self._shared_skills = shared_skills
         self.reader = AgentReader(db)
 
     def check(self, definition: AgentDefinition) -> None:
@@ -213,6 +197,11 @@ class AgentService:
         """Every live agent."""
         return await self._db.run(store.list_agents)
 
+    async def unsupported_agents(self) -> list[dict[str, str]]:
+        """The live agents of a kind that no harness takes (TASK-255.3):
+        the ID, the name and the kind of each."""
+        return await self._db.run(store.unsupported_agents)
+
     async def get(self, agent_id: str) -> Agent:
         """One live agent. Raise ``AgentNotFoundError``."""
         return await self._db.run(lambda c: store.get_agent(c, agent_id))
@@ -224,13 +213,12 @@ class AgentService:
         parent_agent_id: str | None = None,
         also: Callable[[sqlite3.Connection, str], None] | None = None,
     ) -> Agent:
-        """Create an agent. A pipeline agent gets its private store.
+        """Create an agent.
 
         ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
         ``also`` writes the rows of the caller in the same transaction
         (``store.create_agent``).
         """
-        definition = self._with_library(definition)
         self.check(definition)
         agent = await self._db.run(
             lambda c: store.create_agent(
@@ -239,23 +227,6 @@ class AgentService:
         )
         self._publish("created", agent)
         return agent
-
-    def _with_library(self, definition: AgentDefinition) -> AgentDefinition:
-        """A new or reset code agent with no ``library_skills`` gets the
-        installation default set (TASK-115), without the names that the
-        library does not have. An empty list stays empty."""
-        if (
-            not takes(definition, "library_skills")
-            or definition.library_skills is not None
-        ):
-            return definition
-        names = self._library_default(definition.kind) if self._library_default else ()
-        # A stored default set can name a skill that a later release
-        # removed: leave it out, so the create does not fail on a field
-        # that the operator did not set.
-        return definition.model_copy(
-            update={"library_skills": known_names(names, self._shared_skills)}
-        )
 
     async def update(
         self,
@@ -314,7 +285,7 @@ class AgentService:
     async def copy(
         self, agent_id: str, name: str | None = None, base_version: int | None = None
     ) -> Agent:
-        """Copy an agent. A pipeline copy gets its own private store."""
+        """Copy an agent."""
         agent = await self._db.run(
             lambda c: store.copy_agent(c, agent_id, name, base_version=base_version)
         )
@@ -340,23 +311,18 @@ class AgentService:
     async def delete(
         self,
         agent_id: str,
-        private_store: StoreChoice | None,
         base_version: int | None = None,
     ) -> list[str]:
-        """Delete an agent. ``private_store`` must be ``keep`` or ``delete``.
+        """Delete an agent.
 
         The sub-agents below it go too: each gets its own event. Return the
         IDs of every deleted agent, the agent first.
         """
         deleted = await self._db.run(
-            lambda c: store.delete_agent(
-                c, agent_id, private_store, base_version=base_version
-            )
+            lambda c: store.delete_agent(c, agent_id, base_version=base_version)
         )
         for one in deleted:
-            self._events.publish(
-                TOPIC, "deleted", one, {"private_store": private_store}
-            )
+            self._events.publish(TOPIC, "deleted", one)
         return deleted
 
     async def versions(self, agent_id: str) -> list[AgentVersion]:
@@ -395,7 +361,6 @@ class AgentService:
         agent, target = await self._db.run(
             lambda c: store.reset_target(c, agent_id, defaults, keep)
         )
-        target = self._with_library(target)
         return agent, target, store.diff_definitions(agent.definition, target)
 
     async def reset(
@@ -412,8 +377,6 @@ class AgentService:
 
         def run(conn: Any) -> tuple[Agent, bool]:
             _, target = store.reset_target(conn, agent_id, defaults, keep)
-            # A reset code agent gets the default set, as a new one does.
-            target = self._with_library(target)
             self.check(target)
             return store.update_agent(conn, agent_id, target, base_version=base_version)
 

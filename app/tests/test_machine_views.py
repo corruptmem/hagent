@@ -32,7 +32,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.app import AppContext
-from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.server import HttpServer
 from hagent_app.ingress.origin import OriginGuard
@@ -42,11 +42,12 @@ from hagent_app.machine.origins import VIEW_CSP, Tokens, proxy_page
 from hagent_app.tools.audit import AuditLog
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.fake_mcp import VIEW_HTML, FakeAgent, fake_mcp
+from helpers.no_machines import NO_MACHINES
+from helpers.other_kind import other_kind
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
-SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="t", data_dir=Path())  # noqa: S106
 UI = "X-Hagent-UI"
 
 
@@ -154,7 +155,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = make_router(cast("Any", object()))
+        router = make_router()
         router.agent_events = h.agents._events
         machine = MachineComponent(
             router.harnesses, tools=cast("Any", _Tools(AuditLog(h.db)))
@@ -174,7 +175,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             await api.close()
             await router.stop()
             await machine.stop()
-            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+            await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
 
 # ------------------------------------------------------------ tokens
@@ -283,7 +284,7 @@ async def test_a_deleted_agent_frees_its_sandbox_origin(env: Env) -> None:
     one = await env.machine_agent(mcp=False)
     view = await env.view(one.id)
     name = machine_name(env.machine._machines().config, one.id)
-    await env.h.agents.delete(one.id, "delete")
+    await env.h.agents.delete(one.id)
     await wait_until(lambda: name not in env.fake.instances)
     async with aiohttp.ClientSession() as session:
         with pytest.raises(aiohttp.ClientConnectionError):
@@ -299,11 +300,12 @@ async def test_a_deleted_agent_frees_its_sandbox_origin(env: Env) -> None:
 
 
 async def test_views_only_for_machine_agents(env: Env) -> None:
-    pipeline = await env.h.agent()
-    response = await env.api.get(f"/api/agents/{pipeline.id}/machine/view")
-    assert response.status == 404
-    response = await env.mcp(pipeline.id, {"method": "resources/read"})
-    assert response.status == 404
+    with other_kind() as kind:
+        other = await env.h.agent(kind=kind)
+        response = await env.api.get(f"/api/agents/{other.id}/machine/view")
+        assert response.status == 404
+        response = await env.mcp(other.id, {"method": "resources/read"})
+        assert response.status == 404
     assert env.agent.mcp_requests == []
 
 

@@ -11,15 +11,18 @@ import json
 import sqlite3
 from pathlib import Path
 
-from hagent_app.agents import store
-from hagent_app.code.goal import STALL_QUESTION
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from helpers.agents import definition
+from helpers.agents import definition, old_agent
 from helpers.migrations import REMOVE_APPROVALS, before
 
 MIGRATION = "20261205011418_code_pins.sql"
 MARK = "-- The migration of the open questions."
+# The question of a goal stall, as the code harness wrote it.
+STALL_QUESTION = (
+    "The agent paused its goal: {reason}. Goal: {goal} What should the agent "
+    "do now? Your reply to this pin resumes the goal."
+)
 USER_A = "a" * 32
 USER_B = "b" * 32
 USER_C = "c" * 32
@@ -50,10 +53,10 @@ def _question(  # noqa: PLR0913, PLR0917 - one column each
 def _db(tmp_path: Path) -> tuple[sqlite3.Connection, tuple[str, int]]:
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, before(tmp_path, REMOVE_APPROVALS))
-    agent = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(kind="code")))
-    )
-    return conn, (agent.id, agent.version)
+    # The store reads the agents.kind column of a later schema
+    # (TASK-255.3), so the test writes the agent with plain SQL.
+    agent = old_agent(conn, definition(kind="code")).id
+    return conn, (agent, 1)
 
 
 def test_open_questions_become_pinned_posts(tmp_path: Path) -> None:

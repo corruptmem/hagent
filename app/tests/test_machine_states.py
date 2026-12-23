@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from hagent_app.agents.retention import prune_machine_ended_batch
 from hagent_app.http.errors import ApiError
 from hagent_app.machine import component as component_module
 from hagent_app.machine import states
@@ -27,8 +28,8 @@ from hagent_app.machine.states import (
     start_time,
     status_of,
 )
-from hagent_app.pipeline.retention import prune_machine_ended_batch
 from hagent_app.storage.database import transaction
+from helpers.other_kind import other_kind
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from test_machine_harness import Env, _env
@@ -493,7 +494,7 @@ def test_the_start_time_of_incus_has_nanoseconds_and_a_zero_time() -> None:
 
 async def test_a_deleted_agent_gets_no_record(host: Host) -> None:
     app = await _running(host)
-    await host.h.agents.delete(host.agent_id, "delete")
+    await host.h.agents.delete(host.agent_id)
     host.running = False
     await app.look()
     assert len(await host.found()) == 1
@@ -901,8 +902,8 @@ async def test_the_sensor_status_follows_the_machine(env: Env) -> None:
     # The next work starts it.
     await env.machine.ensure(agent.id)
     assert await status(agent) == "running"
-    pipeline = await env.h.agent()
-    assert await status(pipeline) is None
+    with other_kind() as kind:
+        assert await status(await env.h.agent(kind=kind)) is None
 
 
 async def test_a_machine_agent_is_unavailable_without_the_harness(

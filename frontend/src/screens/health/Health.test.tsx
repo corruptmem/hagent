@@ -8,7 +8,6 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { SandboxStatus } from "../../api/types";
 import { DIAGNOSTICS, fakeApi } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { barHeight, chartTop } from "../../pulse";
@@ -18,31 +17,6 @@ import { PulseChart } from "./PulseChart";
 // The System health page and the status pill (TASK-231.1).
 
 const ok = (body: unknown) => ({ status: 200, body });
-
-const SANDBOX: SandboxStatus = {
-  available: true,
-  reason: null,
-  checked_at: "2026-12-06T17:00:00+00:00",
-  mode: "isolated_uid",
-  rootfs: "/opt/sandbox-root",
-  limits: {
-    cpu_seconds: 30,
-    wall_seconds: 60,
-    memory_mb: 1024,
-    processes: 48,
-    run_memory_mb: 2048,
-    output_kb: 32,
-    runs_per_turn: 1000,
-  },
-  min_free_disk_mb: 1024,
-  memory_guard: {
-    min_available_mb: 256,
-    pressure_percent: 20,
-    stops: 0,
-    available_mb: 5222,
-    pressure_now_percent: 0.4,
-  },
-};
 
 const STALLED = {
   ...DIAGNOSTICS,
@@ -72,12 +46,8 @@ const STALLED = {
 
 function api() {
   return fakeApi((call) => {
-    if (call.method === "GET" && call.path === "/api/sandbox")
-      return ok(SANDBOX);
     if (call.method === "GET" && call.path === "/api/diagnostics")
       return ok(STALLED);
-    if (call.method === "POST" && call.path === "/api/sandbox/probe")
-      return ok({ ...SANDBOX, checked_at: "2026-12-06T18:00:00+00:00" });
     return undefined;
   });
 }
@@ -128,14 +98,14 @@ describe("the machine pool (TASK-210.32)", () => {
 
   it("shows no card while the machine harness does not run", async () => {
     pool({ available: false, problems: [] });
-    await screen.findByRole("region", { name: "Code sandbox" });
+    await screen.findByRole("region", { name: "Database" });
     expect(screen.queryByRole("region", { name: "Machine disks" })).toBeNull();
   });
 });
 
 describe("System health", () => {
-  it("shows the live pulse, memory, database, sandbox and stalls", async () => {
-    const calls = api();
+  it("shows the live pulse, the database and the stalls", async () => {
+    api();
     renderApp("/health");
     await screen.findByRole("heading", { name: "System health" });
     ready([...Array.from({ length: 100 }, () => 8), 120, 12]);
@@ -168,41 +138,11 @@ describe("System health", () => {
         .textContent,
     ).toContain("Slow. The longest pause in the last 2 minutes was 200 ms.");
 
-    const memory = await screen.findByRole("region", { name: "Memory" });
-    await waitFor(() => {
-      expect(memory.textContent).toContain("5.1 GiB");
-    });
-    expect(memory.textContent).toContain("Free on the host");
-    expect(memory.textContent).toContain("Reserved memory");
-    expect(memory.textContent).toContain("256 MiB");
-    expect(memory.textContent).toContain("0.4 %");
-    expect(memory.textContent).toContain("Memory pressure limit");
-    expect(memory.textContent).toContain(
-      "No sandbox run stopped for memory since start.",
-    );
-
     const database = screen.getByRole("region", { name: "Database" });
     await waitFor(() => {
       expect(database.textContent).toContain("6.8 MB");
     });
     expect(database.textContent).toContain("Under the 4.0 GiB warning.");
-
-    const sandbox = screen.getByRole("region", { name: "Code sandbox" });
-    await waitFor(() => {
-      expect(sandbox.textContent).toContain(
-        "Works, with one user per workspace.",
-      );
-    });
-    await userEvent.click(
-      within(sandbox).getByRole("button", { name: "Check again" }),
-    );
-    await waitFor(() => {
-      expect(
-        calls.calls.some(
-          (c) => c.method === "POST" && c.path === "/api/sandbox/probe",
-        ),
-      ).toBe(true);
-    });
 
     const stalls = screen.getByRole("region", { name: "Stalls" });
     expect(stalls.textContent).toContain("Pauses longer than 500 ms");

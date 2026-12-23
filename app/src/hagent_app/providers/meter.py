@@ -5,9 +5,9 @@ Terms:
 - **Reservation**: the expected cost of a call, held against the budgets
   before the call starts. Parallel calls see each other's reservations, so
   they cannot spend more than the budget together.
-- **Budget day**: the local date. The Supervisor sets the time zone of the
-  app to the time zone of HA, so budgets reset at local midnight in the
-  home. The ``clock`` argument replaces the time source in tests.
+- **Budget day**: the local date. The operator sets the time zone of the
+  app (``TZ``) to the time zone of the home, so budgets reset at local
+  midnight there. The ``clock`` argument replaces the time source in tests.
 
 Each adapter wraps a provider call in ``Meter.call``:
 
@@ -83,17 +83,12 @@ The next reservation then sees the higher spend.
 **Holds** (TASK-131, TASK-164). A refused reservation stores a hold
 (``budget_holds``): the payer, the amount that did not fit and the time.
 While the rest of the budget is smaller than that amount, the budget
-counts as spent (``spent_budgets``), and the waker starts no turn. Every
-``HOLD_CHECK_INTERVAL`` the waker checks each hold with rest: it estimates
-the next call of each held agent, and ``settle_hold`` deletes the hold when
-the sum of the estimates fits the rest, or stores that sum and the time.
-``settle_hold`` is a compare and set on ``held_at``, so a refusal during
-the check is not lost. An app start deletes all holds.
+counts as spent (``spent_budgets``). A hold counts for
+``HOLD_CHECK_INTERVAL``: after that, only the rest of the budget counts, so
+one large refused call does not stop an agent for the rest of the day. An
+app start deletes all holds.
 
-Two refusals store no hold: a refused call of no agent, and a refused call of
-the embedding queue (``hold=False``, TASK-235). The queue tries again each
-minute, so it would set a new hold time before each check, and the check would
-never run. Its estimate also says nothing about the next turn of an agent.
+A refused call of no agent stores no hold.
 """
 
 from __future__ import annotations
@@ -117,7 +112,7 @@ import anyio
 from hagent_app.common.traces import TraceContext, current_trace, touch
 from hagent_app.guardrails import runtime as guardrails_runtime
 from hagent_app.harness.descriptor import DESCRIPTORS
-from hagent_app.harness.kinds import DEFAULT_KIND
+from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import (
@@ -139,11 +134,9 @@ from hagent_app.storage import Database, transaction
 
 _LOG = logging.getLogger(__name__)
 
-# The time from a refusal of a daily budget (``budget_holds.held_at``) to
-# the next budget check of the hold (TASK-164, ``settle_hold``). The check
-# runs while the rest is more than 0. It estimates the next call of each
-# held agent with no turn and no provider call. So a hold from an older,
-# higher estimate cannot hold an agent for the rest of the day.
+# The time that a refusal of a daily budget (``budget_holds.held_at``)
+# counts (TASK-164). So a hold from an older, higher estimate cannot hold an
+# agent for the rest of the day.
 HOLD_CHECK_INTERVAL = timedelta(minutes=30)
 
 # The invocation that causes the current provider calls (task-12). The
@@ -171,10 +164,8 @@ class OperatorTurn:
 
 
 # The operator turn of the current provider calls, or None (TASK-142). Only
-# the entry points of person-started turns set it: the waker for a turn of
-# chat messages, the router for a chat invocation, and the chat route for a
-# manual compaction. Each entry point of agent work sets it explicitly (to
-# None when no person started the work), so a task that inherits the
+# the router sets it, for a chat invocation. It sets it explicitly for each
+# job (to None when no person started the work), so a task that inherits the
 # context does not keep the value.
 current_operator: ContextVar[OperatorTurn | None] = ContextVar(
     "hagent_current_operator", default=None
@@ -291,36 +282,6 @@ class SpentBudget:
             data["harness"] = self.harness
         return data
 
-    def wait_data(self) -> dict[str, Any]:
-        """The JSON form for a chat message that waits for this budget
-        (TASK-199): ``to_data`` and the amount that the next call needs,
-        when the meter knows it."""
-        data = self.to_data()
-        if self.needed_usd is not None:
-            data["needed_usd"] = float(self.needed_usd)
-        return data
-
-
-# The spent budget that blocks a waiting chat message (TASK-199): the agent
-# ID and the operator flag of the message give the JSON form of
-# ``SpentBudget.wait_data``, or ``None`` when no budget blocks it.
-type BudgetWait = Callable[[str, bool], Awaitable[dict[str, Any] | None]]
-
-
-def blocking_budget(
-    spent: Sequence[SpentBudget], *, operator: bool
-) -> SpentBudget | None:
-    """The spent budget that a waiting chat message shows (TASK-199). The
-    installation budget wins over an agent budget. An operator message
-    skips the agent budgets (TASK-142): only the installation budget
-    blocks it. ``None`` when no budget blocks the message."""
-    for budget in spent:
-        if budget.scope == "installation":
-            return budget
-    if operator:
-        return None
-    return spent[0] if spent else None
-
 
 @dataclass(slots=True)
 class MeteredCall:
@@ -434,13 +395,13 @@ class Meter:
 
     async def kind_of(self, agent_id: str) -> str:
         """The kind of ``agent_id`` (``agents.kind``). An unknown agent is
-        of the default kind."""
+        of ``UNKNOWN_AGENT_KIND``."""
         row = await self._db.run(
             lambda c: c.execute(
                 "SELECT kind FROM agents WHERE id = ?", (agent_id,)
             ).fetchone()
         )
-        return DEFAULT_KIND if row is None else str(row[0])
+        return UNKNOWN_AGENT_KIND if row is None else str(row[0])
 
     async def harness_payer_of(self, agent_id: str) -> str:
         """The harness payer of ``agent_id``."""
@@ -675,12 +636,10 @@ class Meter:
         amount_pusd: int,
         priced: bool,
         needed_pusd: int | None = None,
-        *,
-        hold: bool = True,
     ) -> Reservation:
         """Reserve ``amount_pusd``. Raise ``BudgetExceededError``. The hold of a
         refusal has ``needed_pusd``, when the caller can make a cheaper call,
-        else the amount. With ``hold`` false, a refusal stores no hold.
+        else the amount.
 
         In an operator turn of ``spec.agent_id`` (``current_operator``),
         only the installation budget applies (TASK-142).
@@ -708,12 +667,8 @@ class Meter:
 
         found = await self._db.run(run)
         if isinstance(found, BudgetExceededError):
-            if not hold or spec.agent_id is None or found.payer is None:
-                # A refused call of no agent stores no refusal: one large
-                # upload must not stop the turns of the agents of the type
-                # while its budget still has money for them (TASK-231.6).
-                # The same applies to the text of an agent in the embedding
-                # queue (TASK-235).
+            if spec.agent_id is None or found.payer is None:
+                # A refused call of no agent stores no refusal.
                 raise found
             # After the transaction: a row inside it would roll back with
             # the refusal (TASK-131).
@@ -734,8 +689,8 @@ class Meter:
         installation. A budget is spent while its rest is 0 or less. A new
         budget day, a higher budget or freed reservations make it free
         again. A budget is also spent while a refusal of today
-        (``budget_holds``) needed more than the rest, until a budget check
-        deletes the hold (``settle_hold``, TASK-164). Empty when every
+        (``budget_holds``) needed more than the rest, for
+        ``HOLD_CHECK_INTERVAL`` (TASK-164). Empty when every
         budget is free."""
         return await self._spent(await self.payers(agent_id))
 
@@ -756,7 +711,10 @@ class Meter:
                 )
             }
         )
-        payers = [harness_payer(k) for k in sorted(kinds | {DEFAULT_KIND})]
+        # Only the registered harnesses: a stored agent of a removed kind
+        # (TASK-255.3) has no budget to show.
+        known = (kinds | {UNKNOWN_AGENT_KIND}) & set(DESCRIPTORS.kinds())
+        payers = [harness_payer(k) for k in sorted(known)]
         return await self._spent(payers)
 
     async def _spent(self, payers: Sequence[str]) -> list[SpentBudget]:
@@ -764,6 +722,7 @@ class Meter:
         day = self.today()
         budgets = [(p, await self._budget_of(p)) for p in payers]
         resets_at = self.resets_at()
+        now = self._clock()
 
         def run(conn: sqlite3.Connection) -> list[SpentBudget]:
             found: list[SpentBudget] = []
@@ -771,11 +730,11 @@ class Meter:
                 spent, held = _totals(conn, day, payer)
                 rest = budget - spent - held
                 row = conn.execute(
-                    "SELECT needed_pusd FROM budget_holds"
+                    "SELECT needed_pusd, held_at FROM budget_holds"
                     " WHERE payer = ? AND budget_day = ?",
                     (_payer_key(payer), day),
                 ).fetchone()
-                needed = None if row is None else int(row[0])
+                needed = None if row is None or _hold_over(row[1], now) else int(row[0])
                 if rest > 0 and (needed is None or rest >= needed):
                     continue
                 kind = harness_kind(payer)
@@ -822,73 +781,6 @@ class Meter:
             return to_pusd(self.harness_budget_usd(kind))
         return to_pusd(await self.agent_budget_usd(payer))
 
-    async def due_holds(self) -> list[DueHold]:
-        """The holds of today that are due for a budget check (TASK-164):
-        the hold is ``HOLD_CHECK_INTERVAL`` old or older, and the rest of
-        the budget is more than 0. A budget with no rest stays spent with no
-        check. A hold time that the app cannot read is due."""
-        day = self.today()
-        now = self._clock()
-        rows = await self._db.run(
-            lambda c: c.execute(
-                "SELECT payer, held_at FROM budget_holds WHERE budget_day = ?",
-                (day,),
-            ).fetchall()
-        )
-        due = [
-            DueHold(_payer_of(key), str(held_at))
-            for key, held_at in rows
-            if _hold_due(held_at, now)
-        ]
-        budgets = [(h, await self._budget_of(h.payer)) for h in due]
-
-        def run(conn: sqlite3.Connection) -> list[DueHold]:
-            found: list[DueHold] = []
-            for hold, budget in budgets:
-                spent, held = _totals(conn, day, hold.payer)
-                if budget - spent - held > 0:
-                    found.append(hold)
-            return found
-
-        return await self._db.run(run)
-
-    async def settle_hold(self, hold: DueHold, needed_pusd: int | None) -> bool | None:
-        """The budget check of ``hold`` (TASK-164, from ``due_holds``).
-        ``needed_pusd`` is the sum of the known estimates of the next call
-        of the agents that the hold stops, or ``None`` for a plain expiry.
-        Delete the hold when there is no estimate or when the estimate fits
-        the rest, and return True. Else store the estimate and the time of
-        the check, and return False.
-
-        Compare and set: the meter changes the hold only while its
-        ``held_at`` is still the time that ``due_holds`` read. A refusal
-        after that read sets a newer hold, and the check then changes
-        nothing and returns ``None``."""
-        day = self.today()
-        now = self._clock().isoformat()
-        budget = await self._budget_of(hold.payer)
-        key = _payer_key(hold.payer)
-        args = (key, day, hold.held_at)
-
-        def run(conn: sqlite3.Connection) -> bool | None:
-            with transaction(conn):
-                spent, held = _totals(conn, day, hold.payer)
-                if needed_pusd is None or spent + held + needed_pusd <= budget:
-                    cur = conn.execute(
-                        "DELETE FROM budget_holds"
-                        " WHERE payer = ? AND budget_day = ? AND held_at = ?",
-                        args,
-                    )
-                    return True if cur.rowcount else None
-                cur = conn.execute(
-                    "UPDATE budget_holds SET needed_pusd = ?, held_at = ?"
-                    " WHERE payer = ? AND budget_day = ? AND held_at = ?",
-                    (needed_pusd, now, *args),
-                )
-                return False if cur.rowcount else None
-
-        return await self._db.run(run)
-
     def resets_at(self, now: datetime | None = None) -> datetime:
         """The start of the next budget day: the next local midnight."""
         return next_budget_day(self._clock() if now is None else now)
@@ -915,10 +807,9 @@ class Meter:
         estimate: TokenUsage,
         *,
         needed_pusd: int | None = None,
-        hold: bool = True,
     ) -> AsyncIterator[MeteredCall]:
         """Reserve, run the block, then record the call. See the module docstring
-        and ``reserve`` (``needed_pusd``, ``hold``).
+        and ``reserve`` (``needed_pusd``).
 
         Inside the handler stage, the guardrails of the core check the call
         first (``guardrails/runtime.py``). A refused call raises
@@ -933,7 +824,7 @@ class Meter:
             prices=self.prices,
         )
         amount, priced = self.estimate(spec, estimate)
-        reservation = await self.reserve(spec, amount, priced, needed_pusd, hold=hold)
+        reservation = await self.reserve(spec, amount, priced, needed_pusd)
         call = MeteredCall(
             spec,
             reservation,
@@ -1156,26 +1047,10 @@ def _payer_key(payer: str) -> str:
     return f"agent:{payer}"
 
 
-@dataclass(frozen=True, slots=True)
-class DueHold:
-    """A hold that is due for a budget check (TASK-164): the payer (an
-    agent ID or a harness payer) and ``held_at`` as stored."""
-
-    payer: str
-    held_at: str
-
-
-def _payer_of(key: str) -> str:
-    """The payer of a ``budget_holds.payer`` (``_payer_key``)."""
-    if harness_kind(key) is not None:
-        return key
-    return key.removeprefix("agent:")
-
-
-def _hold_due(held_at: str, now: datetime) -> bool:
-    """True when a hold of ``held_at`` is due for a budget check
-    (``HOLD_CHECK_INTERVAL``). A time that the app cannot read or compare
-    is due."""
+def _hold_over(held_at: str, now: datetime) -> bool:
+    """True when a hold of ``held_at`` counts no more
+    (``HOLD_CHECK_INTERVAL``), also with a time that the app cannot read or
+    compare."""
     try:
         return now - datetime.fromisoformat(held_at) >= HOLD_CHECK_INTERVAL
     except TypeError, ValueError:
@@ -1325,12 +1200,12 @@ def _totals(conn: sqlite3.Connection, day: str, payer: str) -> tuple[int, int]:
     where, args = ("budget_day = ?", [day])
     kind = harness_kind(payer)
     if kind is not None:
-        # An agent ID with no agents row reads as the default kind.
+        # An agent ID with no agents row reads as ``UNKNOWN_AGENT_KIND``.
         where += (
             " AND CASE WHEN agent_id IS NULL THEN harness ELSE COALESCE("
             "(SELECT a.kind FROM agents AS a WHERE a.id = agent_id), ?) END = ?"
         )
-        args.extend([DEFAULT_KIND, kind])
+        args.extend([UNKNOWN_AGENT_KIND, kind])
     else:
         where += " AND " + _SUBTREE
         args.append(payer)

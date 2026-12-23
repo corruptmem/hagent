@@ -7,9 +7,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from hagent_app.code.conversation import error_text
 from hagent_app.config import ConfigError
-from hagent_app.pipeline.models import _call_error
 from hagent_app.providers.errors import (
     ProviderHTTPError,
     error_label,
@@ -26,7 +24,6 @@ from hagent_app.providers.retry import (
     jittered,
     model_retries,
     retryable,
-    retrying_like,
 )
 from hagent_app.router.config import RouterConfig
 from pydantic_ai import Agent
@@ -84,15 +81,6 @@ def test_agent_model_moves_the_retries_to_a_capability() -> None:
     assert isinstance(in_flight, InFlightRetries)
     assert in_flight.max_attempts == NO_WAIT.in_flight_attempts
     assert agent_model(inner) == (inner, [])
-
-
-def test_retrying_like_copies_the_policy() -> None:
-    inner = Script().model()
-    other = WrapperModel(inner)
-    copied = retrying_like(RetryingModel(inner, NO_WAIT), other)
-    assert isinstance(copied, RetryingModel)
-    assert (copied.wrapped, copied.policy) == (other, NO_WAIT)
-    assert retrying_like(inner, other) is other
 
 
 @pytest.mark.parametrize(
@@ -367,10 +355,6 @@ async def test_retrying_model_adds_jitter_to_an_in_flight_wait() -> None:
     model = RetryingModel(script.model(), NO_WAIT, sleep=sleep, jitter=lambda: 0.5)
     assert (await Agent(model).run("hi")).output == "ok"
     assert sleeps == [3.75, 0.75 * 2 * IN_FLIGHT_BASE_DELAY]
-    # retrying_like keeps the jitter.
-    copy = retrying_like(model, script.model())
-    assert isinstance(copy, RetryingModel)
-    assert copy._jitter is model._jitter
 
 
 async def test_retrying_model_gives_up_an_in_flight_402() -> None:
@@ -404,17 +388,6 @@ def test_router_config_checks_the_in_flight_options() -> None:
         RouterConfig(retry_in_flight_attempts=0)
     with pytest.raises(ConfigError, match="retry_in_flight_max_delay"):
         RouterConfig(retry_in_flight_max_delay=-1)
-
-
-def test_the_turn_error_names_the_reason() -> None:
-    """AC #2: a code agent turn and a pipeline model call start their error
-    with the reason, so a cut of a long error keeps it."""
-    text = error_text(quota_error())
-    assert text.startswith("ModelQuotaExceededError (in_flight_budget_exhausted): ")
-    call_error = _call_error(quota_error())
-    assert str(call_error).startswith(
-        "provider_error: ModelQuotaExceededError (in_flight_budget_exhausted): "
-    )
 
 
 async def test_capability_retries_an_in_flight_402_when_a_stream_opens(

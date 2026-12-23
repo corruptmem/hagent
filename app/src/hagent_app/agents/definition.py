@@ -1,14 +1,12 @@
 """The agent definition: the fields of design section 7.1, with validation.
 
 An agent definition is the **core** of an agent: the configuration that the
-user owns and the agent cannot change (ADR 2026-11-22). The agent owns its
-pipeline of handlers apart from it (``agents/pipeline.py``). Each change
+user owns and the agent cannot change (ADR 2026-11-22). Each change
 creates a new version (``agents/store.py``). The models are frozen, and every
 collection is a tuple, so that a reader cannot change a definition in place.
 
 Validation checks formats and the rules between fields. It does not check
 that HA entities exist, because HA can be down and entities come and go.
-The service layer checks the knowledge-store IDs against the database.
 """
 
 from __future__ import annotations
@@ -34,14 +32,11 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
-from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
 
-from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.common.egress_hosts import MAX_ENTRIES, HostError, parse_entry
-from hagent_app.harness.descriptor import DESCRIPTORS, RUNTIME_FIELDS, Feature
-from hagent_app.harness.kinds import DEFAULT_KIND, MACHINE
-from hagent_app.providers.cache import CacheLifetime
+from hagent_app.harness.descriptor import DESCRIPTORS, Feature
+from hagent_app.harness.kinds import LEGACY_KIND, MACHINE
 from hagent_app.providers.reasoning import ReasoningEffort
 
 _LOG = logging.getLogger(__name__)
@@ -51,20 +46,13 @@ _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 _SLUG = re.compile(r"^[a-z0-9_]+$")
 _SERVICE = re.compile(r"^(?P<domain>[a-z0-9_]+)\.(?P<service>[a-z0-9_]+|\*)$")
 _REGISTRY_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
-_STORE_ID = re.compile(r"^[a-f0-9]{32}$")
 _CRON_FIELD = re.compile(r"^[0-9*/,-]+$")
 _SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _AGENT_ID = re.compile(r"^[a-f0-9]{32}$")
 
 TOOL_GROUPS = (
     "self",
-    "knowledge",
-    "memory",
     "ha",
-    "manage",
-    "workspace",
-    "sandbox",
-    "skill",
     "peer",
     "radio",
 )
@@ -151,13 +139,11 @@ EntityId = Annotated[str, _match(_ENTITY_ID, "entity ID")]
 Slug = Annotated[str, _match(_SLUG, "identifier")]
 RegistryId = Annotated[str, _match(_REGISTRY_ID, "registry ID")]
 ServiceName = Annotated[str, _match(_SERVICE, "service name (domain.service)")]
-StoreId = Annotated[str, _match(_STORE_ID, "knowledge store ID")]
 AgentId = Annotated[str, _match(_AGENT_ID, "agent ID")]
 Cron = Annotated[str, AfterValidator(_cron)]
 ModelName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
 ]
-
 
 EntityList = Annotated[
     tuple[EntityId, ...], Field(max_length=MAX_LIST), AfterValidator(_no_duplicates)
@@ -179,19 +165,6 @@ AgentIdList = Annotated[
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-
-_REMOVED_MODELS_NOTED: list[bool] = []
-
-
-def _note_removed_models() -> None:
-    """Log once per process that a definition held ``guardrails.models``."""
-    if not _REMOVED_MODELS_NOTED:
-        _REMOVED_MODELS_NOTED.append(True)
-        _LOG.info(
-            "a definition holds guardrails.models; TASK-157 removed the model "
-            "allowlist, so the field is ignored"
-        )
 
 
 # ---------------------------------------------------------------- models
@@ -225,139 +198,10 @@ class ModelRef(_Model):
     reasoning_effort: ReasoningEffort | None = None
 
 
-# The jobs of a code agent that make model calls of their own (TASK-143),
-# in the order of ``ModelJobs``. Each one is a field of ``models.jobs``.
-JOB_NAMES = (
-    "chat_compaction",
-    "advisor",
-    "trajectory_judge",
-    "smart_search",
-    "file_understanding",
-    "goal_verify",
-)
-type ModelJob = Literal[
-    "chat_compaction",
-    "advisor",
-    "trajectory_judge",
-    "smart_search",
-    "file_understanding",
-    "goal_verify",
-]
-
-
-# TASK-174: the removed job. Old definitions and old ``job_models`` settings
-# can still name it; the models drop it on load.
-REMOVED_JOB = "compaction"
-
-
-# TASK-168: the keys of the installation setting ``job_models``: each job,
-# and ``sub_agent``, the default model of a sub-agent of ``delegate_task``
-# (and of a workflow helper) when the agent names no model. A definition
-# has no ``sub_agent`` job: the agent chooses a model at each delegation.
-SUB_AGENT_JOB: Literal["sub_agent"] = "sub_agent"
-type DefaultJob = ModelJob | Literal["sub_agent"]
-
-
-class ModelJobs(_Model):
-    """The model of each job of a code agent (TASK-143).
-
-    A **job** is a part of a code turn that sends model calls of its own.
-    Each field is optional. ``None`` uses the installation default of the
-    job (the setting ``job_models``, TASK-168), else the chat model
-    (``models.chat``) with its reasoning effort. Read a job model with
-    ``Models.job``.
-
-    - ``chat_compaction``: the epoch summary of a manual compaction
-      (``POST /api/agents/{id}/chat/compact``).
-    - ``advisor``: the harness ``Advisor``.
-    - ``trajectory_judge``: the harness ``TrajectoryJudge``.
-    - ``smart_search``: the harness ``SmartSearch``.
-    - ``file_understanding``: Pydantic AI ``FileUnderstanding``.
-    - ``goal_verify``: the goal verifier (design-code-first 11.2).
-
-    TASK-174 removed the job ``compaction``: since TASK-167 the turn
-    compaction is a reset with no model call, or the provider compaction
-    with the chat model. The validator drops the key from old data (an old
-    client, an old definition version or an old agent.toml).
-    """
-
-    chat_compaction: ModelRef | None = None
-    advisor: ModelRef | None = None
-    trajectory_judge: ModelRef | None = None
-    smart_search: ModelRef | None = None
-    file_understanding: ModelRef | None = None
-    goal_verify: ModelRef | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _drop_compaction(cls, data: Any) -> Any:
-        """Drop the removed job ``compaction`` (TASK-174) from old data."""
-        if isinstance(data, Mapping) and REMOVED_JOB in data:
-            return {k: v for k, v in data.items() if k != REMOVED_JOB}
-        return data
-
-    def items(self) -> list[tuple[ModelJob, ModelRef]]:
-        """Each job that has a model, with the model, in field order."""
-        out: list[tuple[ModelJob, ModelRef]] = []
-        for name in JOB_NAMES:
-            ref = getattr(self, name)
-            if ref is not None:
-                out.append((name, ref))  # type: ignore[arg-type]
-        return out
-
-
 class Models(_Model):
-    """The fallback model, the summary model and the job models.
-
-    ``chat`` is the **fallback model**: the model of each agent turn (design
-    section 9.5). The fallback is the part of the core that receives every
-    invocation that no handler of the pipeline answers.
-
-    ``summary`` is the low-cost model for compaction summaries of a
-    pipeline agent. If it is not set, the runtime uses ``chat`` with its
-    reasoning effort. Read it with ``summary_model``. A code agent has no
-    summary model (TASK-143): it sets a model for each job in ``jobs``
-    instead. A job with no model uses the installation default of the job
-    (TASK-168), else ``chat``. Read it with ``job``.
-
-    ``cache_lifetime`` is the prompt cache lifetime of the chat model
-    (design section 16). ``None`` uses the default of the settings, else the
-    provider default. The summary model uses it where it supports it. The
-    agents service checks it against the lifetime table at save, because
-    the table can change.
-
-    ``refusal_fallback`` is the **refusal fallback model** of a code agent
-    (TASK-90): the model that gets a request of a conversation turn that the
-    chat model refuses, after the automatic recovery (``code/refusal.py``).
-    ``None`` uses the installation setting ``refusal_fallback_model``.
-    ``"off"`` turns it off for the agent. It is not the fallback model of
-    the pipeline (``chat``).
-
-    Other models (for example the decision model of rule handlers) are not
-    here. The pipeline chooses them (``agents/pipeline.py``). Each model
-    call can use each model that the app knows and that the installation
-    setting ``allowed_models`` allows (TASK-157).
-    """
+    """The models of an agent. ``chat`` is the chat model."""
 
     chat: ModelRef
-    summary: ModelRef | None = None
-    cache_lifetime: CacheLifetime | None = None
-    refusal_fallback: ModelRef | Literal["off"] | None = None
-    jobs: ModelJobs = ModelJobs()
-
-    @property
-    def summary_model(self) -> ModelRef:
-        """The model for compaction summaries of a pipeline agent."""
-        return self.summary or self.chat
-
-    def job(self, name: ModelJob, default: ModelRef | None = None) -> ModelRef:
-        """The model of the job ``name`` of a code agent: the job model of
-        the definition (TASK-143), else ``default`` (the installation default
-        of the job, TASK-168), else the chat model."""
-        ref: ModelRef | None = getattr(self.jobs, name)
-        if ref is not None:
-            return ref
-        return default if default is not None else self.chat
 
 
 class Inputs(_Model):
@@ -675,20 +519,6 @@ def convert_legacy_ha(data: Any) -> Any:
 class Tools(_Model):
     """The tool groups that the agent can use (design section 8).
 
-    ``manage`` reads the management data of the whole installation: every
-    agent, the settings and the HA catalogue. It is off by default.
-
-    ``workspace`` turns on the workspace tools and the ``output_file``
-    argument of the data tools (design section 13.5). It is off by default.
-
-    ``sandbox`` turns on ``sandbox.run``: bash and Python code in an
-    isolated sandbox on the workspace files (design section 19.1). It
-    needs ``workspace``. It is off by default.
-
-    ``skill`` turns on ``skill.list``, ``skill.load`` and ``skill.write``
-    (design section 13.7). It is off by default. The fallback skills of
-    the definition (``AgentDefinition.skills``) load without it.
-
     ``peer`` turns on ``peer.list`` and ``peer.send``: messages to the
     peer agents of ``AgentDefinition.peers`` (task-55). It is off by
     default. An agent receives messages without it.
@@ -701,29 +531,13 @@ class Tools(_Model):
     """
 
     self_: bool = Field(default=False, alias="self")
-    knowledge: bool = True
-    memory: bool = True
     ha: HATools = HATools()
-    manage: bool = False
-    workspace: bool = False
-    sandbox: bool = False
-    skill: bool = False
     peer: bool = False
     radio: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True
     )
-
-    @model_validator(mode="after")
-    def _check_sandbox(self) -> Self:
-        if self.sandbox and not self.workspace:
-            msg = (
-                "the sandbox tool group needs the workspace tool group: the "
-                "workspace is the only folder that sandbox code can write"
-            )
-            raise ValueError(msg)
-        return self
 
     def enabled(self, group: str) -> bool:
         """True if the tool group is on."""
@@ -736,8 +550,6 @@ class Tools(_Model):
 
 SkillName = Annotated[str, Field(max_length=64), _match(_SKILL_NAME, "skill name")]
 MAX_SKILL_REFS = 20
-# The most library skills that one code agent selects (TASK-115).
-MAX_LIBRARY_SKILLS = 50
 
 
 class SkillRef(_Model):
@@ -763,182 +575,14 @@ class SkillRef(_Model):
         return data
 
 
-class KnowledgeAttachment(_Model):
-    """One attached knowledge store (design section 13.4)."""
-
-    store_id: StoreId
-    access: Literal["read", "read_write"] = "read"
-    inject_main: bool = False
-
-
-class Retrieval(_Model):
-    """Automatic recall (design section 13.3)."""
-
-    mode: Literal["off", "assist", "all"] = "off"
-    result_count: int = Field(default=5, ge=1, le=50)
-    token_limit: int = Field(default=1000, ge=100, le=20000)
-
-
-class WorkspaceConfig(_Model):
-    """The analysis workspace of the agent (design section 13.5).
-
-    ``quota_mb`` is the most data in MiB that the workspace can hold.
-    ``None`` uses the ``workspace_quota_mb`` setting.
-
-    ``eviction`` (task-50): ``lru`` removes the least recently used files
-    before a write that would pass the quota or the entry limit. Pinned
-    files and files under ``keep/`` stay. ``off`` refuses such a write.
-    """
-
-    quota_mb: int | None = Field(default=None, ge=1, le=100_000)
-    eviction: Literal["lru", "off"] = "lru"
-
-
-class ToolResults(_Model):
-    """Large tool results (design section 13.6).
-
-    ``summaries`` turns automatic summaries on. A tool result larger than
-    the threshold then goes in full to a file in the agent's workspace, and
-    the model receives a summary with the file path. Off: the model
-    receives each result in full, up to the hard limit of the app options.
-    ``threshold_chars`` is the threshold in characters. ``None`` uses the
-    ``tool_result_threshold_chars`` setting. The hard limit caps it.
-    ``retention_days``: the runtime deletes result files of turns older than
-    this. ``None`` uses the ``tool_result_retention_days`` setting.
-    ``collapse`` turns on the early collapse of tool results inside a turn
-    (``pipeline/turns/collapse.py``). Each tool result goes in full to the next
-    model request. When it is no longer one of the ``keep_full`` newest
-    results, later requests carry a fixed compact form instead. Off: each
-    request carries every earlier result as the model first received it.
-    The runtime skips the collapse for a chat model whose prompt cache form
-    is not verified with it (``providers/breakpoints.py``,
-    ``collapse_unverified``). ``collapse_unverified_providers`` forces the
-    collapse there too, for a live check.
-    """
-
-    summaries: bool = True
-    threshold_chars: int | None = Field(default=None, ge=500, le=1_000_000)
-    retention_days: int | None = Field(default=None, ge=1, le=365)
-    collapse: bool = True
-    keep_full: int = Field(default=1, ge=1, le=5)
-    collapse_unverified_providers: bool = False
-
-
-class SandboxLimits(_Model):
-    """Limits of the code sandbox (design section 19.1).
-
-    The ``sandbox_limits`` setting uses the same model. Its value, or else
-    the built-in default (``DEFAULT_SANDBOX_LIMITS`` in
-    ``settings/model.py``), is a ceiling: a definition value can only lower
-    it. Each ``None`` in the definition uses the ceiling.
-
-    ``memory_mb`` is the address space of each process. ``processes`` is
-    the most tasks of a run: RLIMIT_NPROC counts each thread as a task.
-    ``run_memory_mb`` bounds the private memory of all processes of one
-    run: the launcher samples it and stops the run above it (TASK-187). It
-    no longer lowers the process limit.
-    """
-
-    cpu_seconds: int | None = Field(default=None, ge=1, le=600)
-    wall_seconds: int | None = Field(default=None, ge=1, le=600)
-    memory_mb: int | None = Field(default=None, ge=256, le=8192)
-    processes: int | None = Field(default=None, ge=1, le=1024)
-    run_memory_mb: int | None = Field(default=None, ge=256, le=32_768)
-    output_kb: int | None = Field(default=None, ge=1, le=1024)
-    runs_per_turn: int | None = Field(default=None, ge=1, le=10_000)
-
-
-# The stop limits of a code turn that TASK-80.2 removed, and the operator
-# goal that TASK-100 removed (the agent distils its goal from the operator
-# instructions). An old definition that holds them still loads.
-REMOVED_TURN_FIELDS = frozenset(
-    {
-        "turns_per_day",
-        "max_tokens",
-        "max_minutes",
-        "max_tool_calls",
-        "goal",
-        # TASK-82.4: fixed internal pacing of the issues turns replaces them
-        # (``code/wakes.py``).
-        "error_interval_minutes",
-        "error_turns_per_day",
-        "fix_attempts",
-        "fix_quiet_hours",
-        "attention_interval_minutes",
-        "attention_turns_per_day",
-    }
-)
-
-
-# The default of ``turns.commit_reminder_hours`` before TASK-82.1.
-_OLD_COMMIT_REMINDER_HOURS = 6
-
-
-class TurnLimits(_Model):
-    """The turn settings of a code agent
-    (design-code-first 11.1, 12 and 13). A pipeline agent ignores them.
-
-    The pacing of the issues turns (errors, invalid results, attention
-    requests and warnings) has fixed internal values, not settings
-    (TASK-82.4, ``code/wakes.py``).
-
-    - ``commit_reminder_hours``: a dirty tree for this time adds the wake
-      reason ``commit_reminder``. ``None`` (the default) uses the setting
-      ``commit_reminder_hours`` of the code harness (TASK-82.1). The old
-      default 6 reads as ``None``, so an agent that kept the old default
-      follows the setting, whose default is also 6.
-    - ``goal_stall_turns``: the ok turns in a row with an open goal and no
-      milestone progress after which the goal escalates (TASK-100): the
-      agent must ask the operator through a request instead of going on.
-      A turn that a runaway limit ends while the goal verifier rejects its
-      answer also counts (TASK-118).
-      The agent distils the goal from the operator instructions; the
-      operator sets no goal.
-
-    A turn has no stop limit of its own (TASK-80.2): no wall time, token or
-    tool call limit, and no limit of the turns of all reasons. The budgets
-    and ``DetectLoops`` stop a turn. An old definition with a removed field
-    (``REMOVED_TURN_FIELDS``) still loads: the field is dropped, so the
-    next save leaves it out.
-    """
-
-    commit_reminder_hours: int | None = Field(default=None, ge=1, le=168)
-    goal_stall_turns: int = Field(default=6, ge=1, le=100)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _drop_removed(cls, data: Any) -> Any:
-        if isinstance(data, dict) and REMOVED_TURN_FIELDS & data.keys():
-            data = {k: v for k, v in data.items() if k not in REMOVED_TURN_FIELDS}
-        if (
-            isinstance(data, dict)
-            and data.get("commit_reminder_hours") == _OLD_COMMIT_REMINDER_HOURS
-        ):
-            data = {k: v for k, v in data.items() if k != "commit_reminder_hours"}
-        return data
-
-
 class Assist(_Model):
     """Assist exposure (design section 15). Off by default."""
 
     enabled: bool = False
 
 
-# The turn limits of the budget (TASK-82.1). They are harness fields
-# (``budget.max_tool_calls`` and ``budget.max_tokens``): only a kind that
-# takes them has a value. For another kind, the definition drops them, so
-# the next save leaves them out.
-TURN_LIMIT_FIELDS = ("max_tool_calls", "max_tokens")
-DEFAULT_MAX_TOOL_CALLS = 10_000
-DEFAULT_MAX_TOKENS = 200_000
-
-
 class Budget(_Model):
-    """The daily cost limit and the limits for one agent turn.
-
-    ``max_tool_calls`` and ``max_tokens`` are harness fields (TASK-82.1):
-    a kind that takes them always has a value (the default fills it). A
-    kind that does not take them has ``None``, and no dump holds them.
+    """The daily cost limit.
 
     ``daily_usd`` ``None`` means the default agent budget of the settings
     (USD 0.50 unless the user changes it). ``GET api/agents/defaults`` fills
@@ -946,28 +590,6 @@ class Budget(_Model):
     """
 
     daily_usd: float | None = Field(default=None, ge=0, le=1000)
-    max_tool_calls: int | None = Field(default=None, ge=1, le=1_000_000)
-    max_tokens: int | None = Field(default=None, ge=1000, le=10_000_000)
-
-    @model_serializer(mode="wrap")
-    def _leave_out_turn_limits(self, handler: SerializerFunctionWrapHandler) -> Any:
-        """Leave out a turn limit that the kind does not take (``None``)."""
-        data = handler(self)
-        if isinstance(data, dict):
-            for key in TURN_LIMIT_FIELDS:
-                if key in data and data[key] is None:
-                    del data[key]
-        return data
-
-    @property
-    def tool_calls_limit(self) -> int:
-        """``max_tool_calls``, or its default when the kind takes no value."""
-        return self.max_tool_calls or DEFAULT_MAX_TOOL_CALLS
-
-    @property
-    def tokens_limit(self) -> int:
-        """``max_tokens``, or its default when the kind takes no value."""
-        return self.max_tokens or DEFAULT_MAX_TOKENS
 
 
 type CoalesceSource = Literal["event", "schedule"]
@@ -1022,21 +644,6 @@ class OnFailure(_Model):
         return self
 
 
-class Scheduling(_Model):
-    """Limits for self-scheduled invocations (design section 12)."""
-
-    min_interval_seconds: int = Field(default=60, ge=1, le=86_400)
-    max_schedules: int = Field(default=20, ge=0, le=1000)
-    debounce_seconds: float = Field(default=5.0, ge=0, le=3600)
-
-
-PromptText = Annotated[
-    str,
-    StringConstraints(min_length=1, max_length=MAX_PROMPT_CHARS),
-    AfterValidator(_not_blank),
-]
-
-
 class Peers(_Model):
     """Messages between peer agents (task-55, ADR 2026-11-24).
 
@@ -1060,46 +667,6 @@ class Peers(_Model):
     max_per_hour: int = Field(default=12, ge=1, le=120)
 
 
-class RollbackLimits(_Model):
-    """The limits of the automatic pipeline rollback (task-51.4).
-
-    After an agent changes its pipeline, the app compares the invocations
-    of the changed pipeline with the invocations before the change. It
-    counts only invocations that pass the handler stage (not chat, Assist,
-    reviews, wake-ups, tests or dry runs). When a rate rises past its limit,
-    the app makes the last good pipeline version current again and tells
-    the fallback the reason in its next invocation.
-
-    - ``enabled``: false turns the automatic rollback off.
-    - ``window_seconds``: how long the app watches a change. A change that
-      passes this time with no rollback is a good version.
-    - ``min_invocations``: the fewest invocations after the change, and
-      before it, that the comparison needs. The app also waits a quarter of
-      the window after a change, and needs the lower confidence bound of
-      a rise to pass its limit.
-    - ``max_failure_rate_increase``: the largest rise in the share of
-      invocations with a failed handler or a failed result (0 to 1).
-    - ``max_fallback_rate_increase``: the largest rise in the share of
-      invocations that go to the fallback (0 to 1).
-    - ``max_cost_ratio``: the largest ratio of the mean cost per invocation
-      after the change to the mean cost before it.
-    - ``min_cost_increase_usd``: a cost rise smaller than this, per
-      invocation, never causes a rollback.
-    - ``max_new_cost_usd``: when the mean cost before the change is zero
-      (for example a rule-only agent), the ratio does not apply; the rise
-      must pass this mean cost per invocation instead.
-    """
-
-    enabled: bool = True
-    window_seconds: int = Field(default=86_400, ge=600, le=30 * 86_400)
-    min_invocations: int = Field(default=30, ge=1, le=1000)
-    max_failure_rate_increase: float = Field(default=0.2, ge=0, le=1)
-    max_fallback_rate_increase: float = Field(default=0.3, ge=0, le=1)
-    max_cost_ratio: float = Field(default=2.0, ge=1, le=100)
-    min_cost_increase_usd: float = Field(default=0.001, ge=0, le=10)
-    max_new_cost_usd: float = Field(default=0.01, ge=0, le=10)
-
-
 # A pattern of output keys: the key characters (design-code-first 7.1),
 # with ``*`` and ``?``.
 _OUTPUT_KEY_PATTERN = re.compile(r"[a-z0-9_*?]{1,64}")
@@ -1109,22 +676,15 @@ OutputKeyPattern = Annotated[str, _match(_OUTPUT_KEY_PATTERN, "output key patter
 class Guardrails(_Model):
     """The limits of the core that the agent cannot change (design 7.1).
 
-    - ``models`` (removed, TASK-157): the old per-agent model allowlist.
-      An agent may call each model that the app knows and that the
-      installation setting ``allowed_models`` allows. A definition that
-      still holds the field loads: the field is dropped with one log line.
     - ``max_chain_depth``: the most handlers that one invocation passes.
     - ``max_model_calls``: the most model calls of handlers in one
       invocation. ``None`` (the default) sets no limit for one invocation:
       the daily budget still applies (task-52).
-    - ``max_pipeline_changes_per_day``: the most pipeline versions that the
-      agent makes in one day.
     - ``sub_agent_depth``: the nesting depth of sub-agents. 0 means that
       the agent cannot create sub-agents. A depth of 1 or more needs
       ``budget.daily_usd``.
-    - ``rollback``: the limits of the automatic pipeline rollback.
     - ``max_outputs``: the most managed outputs that the agent defines with
-      the ``self`` tools or in agent.toml (task-64).
+      the ``/outputs`` routes (task-64).
     - ``max_output_changes``: the most output values that the agent changes
       in 60 s (TASK-241.5). A write past the bound fails with
       ``rate_limited`` and stores nothing. A confirmation of an unchanged
@@ -1134,23 +694,14 @@ class Guardrails(_Model):
       (design-code-first 7.1). A new output needs a key that matches one of
       the patterns (``*`` and ``?`` as in shell patterns) and one of the
       platforms. Empty (the default) permits each key or platform.
-    - The declared inputs of a code agent (TASK-83) count against
-      ``max_outputs`` together with its outputs, and pass the same
-      allowlist. The input platforms are ``button``, ``select``,
-      ``number``, ``text`` and ``switch``.
 
     The app enforces the limits outside the agent (task-51.4,
     ``guardrails/``). Task-51.5 enforces ``sub_agent_depth``.
     """
 
-    # Removed (TASK-157). Old data can still hold it: the validator drops it,
-    # and no output (data, JSON, schema) shows it.
-    models: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
     max_chain_depth: int = Field(default=10, ge=1, le=50)
     max_model_calls: int | None = Field(default=None, ge=0, le=100_000)
-    max_pipeline_changes_per_day: int = Field(default=50, ge=0, le=1000)
     sub_agent_depth: int = Field(default=0, ge=0, le=3)
-    rollback: RollbackLimits = RollbackLimits()
     max_outputs: int = Field(default=100, ge=0, le=500)
     max_output_changes: int = Field(default=120, ge=0, le=2000)
     output_keys: Annotated[
@@ -1185,54 +736,6 @@ class Guardrails(_Model):
         if self.output_platforms and platform not in self.output_platforms:
             return f"the platform {platform} is not in guardrails.output_platforms"
         return None
-
-    @model_validator(mode="after")
-    def _drop_models(self) -> Self:
-        """Drop the removed model allowlist (TASK-157) from old data: an old
-        client, an old definition version or an old agent.toml."""
-        if self.models is not None:
-            _note_removed_models()
-            object.__setattr__(self, "models", None)
-        return self
-
-
-class Summary(_Model):
-    """The epoch summary (design section 13.1).
-
-    ``instructions`` replaces the summary instructions of the settings and
-    the built-in default for this agent. ``None`` uses them.
-    """
-
-    instructions: PromptText | None = None
-
-
-class History(_Model):
-    """The carried reasoning of the agent history (design section 13.1).
-
-    After a turn, the history can keep the final model response of the
-    turn with the encrypted reasoning of the provider. Later turns of the
-    same epoch get it again after the turn entry, when the fallback model
-    is the same. The bounds count the characters of the stored response
-    JSON, which holds the encrypted reasoning. Characters are not tokens.
-
-    - ``reasoning_turn_max_chars``: a turn whose response is larger keeps
-      no reasoning. 0 turns the carried reasoning off.
-    - ``reasoning_epoch_max_chars``: when the stored reasoning of the epoch
-      reaches this size, later turns of the epoch keep none. 0 turns the
-      carried reasoning off.
-
-    The runtime checks both bounds only when it writes. A stored response
-    stays in the prompt until the epoch ends, so the provider prompt cache
-    keeps working.
-    """
-
-    reasoning_turn_max_chars: int = Field(default=20_000, ge=0, le=1_000_000)
-    reasoning_epoch_max_chars: int = Field(default=100_000, ge=0, le=10_000_000)
-
-    @property
-    def carries_reasoning(self) -> bool:
-        """True when neither bound is 0."""
-        return self.reasoning_turn_max_chars > 0 and self.reasoning_epoch_max_chars > 0
 
 
 Name = Annotated[
@@ -1274,17 +777,15 @@ def _known_kind(value: Any) -> Any:
     )
 
 
-# The kinds of agent (design-code-first section 17): the kinds of the
-# registered harnesses (ADR 2026-12-08, ``hagent_app.harness``). The JSON
-# schema names the built-in kinds.
+# The kinds of agent: the kinds of the registered harnesses (ADR 2026-12-08,
+# ``hagent_app.harness``). The JSON schema names the built-in kinds.
 type AgentKind = Annotated[
     str,
     BeforeValidator(_known_kind),
     WithJsonSchema({"enum": list(DESCRIPTORS.kinds()), "type": "string"}),
 ]
 
-
-# The remote of a code agent (TASK-66.11.1): a repository on GitHub, over
+# The remote of a repository (TASK-66.11.1): a repository on GitHub, over
 # HTTPS. The app pushes only to GitHub (design-code-first 21).
 _GITHUB_REPO = re.compile(
     r"https://github\.com/(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/"
@@ -1304,15 +805,14 @@ def _github_url(text: str) -> str:
 
 
 class RemoteSettings(_Model):
-    """The remote of a code agent (design-code-first 21, TASK-66.11).
+    """The remote of a machine repository (design-machine 21, TASK-66.11).
 
     - ``url``: the GitHub repository, ``https://github.com/<owner>/<repo>``.
       The GitHub App of the installation must be installed on it.
-    - ``push``: after each commit, the app pushes ``main`` and the brain
-      branch (the run history) there.
+    - ``push``: after each sync that moves ``main``, the app pushes it
+      there.
     - ``allow_public``: the second confirmation of the operator for a public
-      repository. Only the operator sets the remote: the app rejects each
-      change of ``[core.remote]`` by the agent.
+      repository. Only the operator sets the remote.
     """
 
     url: Annotated[str, Field(max_length=300), AfterValidator(_github_url)]
@@ -1402,44 +902,84 @@ class MachineFields(_Model):
     ] = Field(default_factory=dict)
 
 
-class TrajectoryJudgeSwitch(_Model):
-    """The operator switch of the trajectory judge of a code agent
-    (TASK-242). The trajectory judge is the harness ``TrajectoryJudge``: a
-    side model that reviews the turn and can steer the agent.
+# The definition fields that the app removed. Stored definitions, old
+# versions, machine templates and API clients can hold them. Each path is
+# dropped before the validation (``drop_removed_fields``), so such data
+# still loads, and the next save leaves the field out.
+REMOVED_FIELDS = (
+    # TASK-255.5: the knowledge stores.
+    "knowledge",
+    "tools.knowledge",
+    # TASK-255.4: the fields of the code harness.
+    "mode",
+    "library_skills",
+    "models.cache_lifetime",
+    "models.jobs",
+    "models.refusal_fallback",
+    "remote",
+    "sandbox",
+    "scheduling",
+    "trajectory_judge",
+    "turns",
+    "workspace",
+    "budget.max_tokens",
+    "budget.max_tool_calls",
+    # TASK-255.4: the fields that only the pipeline harness read.
+    "guardrails.max_pipeline_changes_per_day",
+    "guardrails.rollback",
+    "history",
+    "models.summary",
+    "retrieval",
+    "summary",
+    "tool_results",
+    "tools.manage",
+    "tools.memory",
+    "tools.sandbox",
+    "tools.skill",
+    "tools.workspace",
+    # TASK-82.1, TASK-157, TASK-159, TASK-160.
+    "approval",
+    "capabilities",
+    "guardrails.models",
+    "wake_up",
+    "worker",
+)
 
-    ``enabled`` is on by default. Only a person changes it: the field is
-    not in the ``[core]`` table of ``agent.toml`` (``repos/render.py``,
-    ``NOT_IN_CORE``), and the manage tools refuse a change of it
-    (``PERSON_ONLY_FIELDS``, ``manage/writer.py``)."""
 
-    enabled: bool = True
-
-
-# The modes of a code agent (design-code-first section 16). ``live`` carries
-# out each write. ``shadow`` runs the code on real invocations and records
-# each write, but carries out none.
-type AgentMode = Literal["live", "shadow"]
+def drop_removed_fields(data: Any) -> Any:
+    """``data`` with no field of ``REMOVED_FIELDS``. This is a pure function
+    on JSON data. Data with no such field passes unchanged."""
+    if not isinstance(data, Mapping):
+        return data
+    out: Mapping[str, Any] = data
+    for path in REMOVED_FIELDS:
+        head, _, key = path.partition(".")
+        if head not in out:
+            continue
+        if not key:
+            out = {k: v for k, v in out.items() if k != head}
+            continue
+        part = out[head]
+        if isinstance(part, Mapping) and key in part:
+            kept = {k: v for k, v in part.items() if k != key}
+            out = {**out, head: kept}
+    return out
 
 
 class AgentDefinition(_Model):
     """One version of the core of an agent (design section 7.1).
 
     The core is the part of an agent that the user owns and the agent
-    cannot change. ``instructions``, ``models.chat`` and ``skills`` are the
-    fallback instructions, model and skills. The agent owns its pipeline
-    separately (``agents/pipeline.py``).
+    cannot change.
 
-    ``kind`` is fixed when the agent is made. For a ``code`` agent,
-    ``instructions`` is the first text of ``AGENTS.md`` in the agent
-    repository, and ``operator_instructions`` is the text of the protected
-    file ``OPERATOR.md`` (design-code-first sections 5 and 7). ``mode`` is
-    ``live`` or, for a ``code`` agent only, ``shadow`` (design-code-first
-    section 16).
+    ``kind`` is fixed when the agent is made.
     """
 
     name: Name
-    kind: AgentKind = DEFAULT_KIND
-    mode: AgentMode = "live"
+    # A definition with no kind is of the removed pipeline harness
+    # (TASK-255.3). The default fails the kind check, so such a definition
+    # is not valid.
+    kind: AgentKind = Field(default=LEGACY_KIND, validate_default=True)
     instructions: Instructions
     operator_instructions: OperatorInstructions | None = None
     models: Models
@@ -1447,117 +987,14 @@ class AgentDefinition(_Model):
     inputs: Inputs = Inputs()
     result: ResultType = ResultType()
     tools: Tools = Tools()
-    knowledge: Annotated[tuple[KnowledgeAttachment, ...], Field(max_length=100)] = ()
-    retrieval: Retrieval = Retrieval()
-    # The removed approval rules (TASK-159). Old data (an old client, an old
-    # definition version or an old agent.toml ``[core]``) still loads: the
-    # field takes any value, and ``_drop_approval`` clears it, so no dump
-    # and no JSON schema holds it.
-    approval: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
     assist: Assist = Assist()
     budget: Budget = Budget()
     concurrency: Concurrency = Concurrency()
     on_failure: OnFailure = OnFailure()
-    scheduling: Scheduling = Scheduling()
-    # Removed by TASK-160: read and dropped (``_drop_wake_up``).
-    wake_up: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
-    summary: Summary = Summary()
-    history: History = History()
-    workspace: WorkspaceConfig = WorkspaceConfig()
-    tool_results: ToolResults = ToolResults()
-    sandbox: SandboxLimits = SandboxLimits()
-    # Removed by TASK-82.1: the fixed internal limits and capabilities of
-    # ``code/fixed.py`` replace them. Old data still loads: the fields
-    # take any value, and ``_drop_fixed`` clears them.
-    worker: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
-    turns: TurnLimits = TurnLimits()
-    capabilities: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
-    # TASK-242: the operator switch of the trajectory judge. A migration
-    # mapped the old flag ``capabilities.trajectory_judge`` to it once
-    # (``20261212045621_trajectory_judge_switch.sql``). The model does not
-    # map the old flag: an agent could send it.
-    trajectory_judge: TrajectoryJudgeSwitch = TrajectoryJudgeSwitch()
     skills: Annotated[tuple[SkillRef, ...], Field(max_length=MAX_SKILL_REFS)] = ()
-    # The library skills of a code agent (TASK-115): names of skills in the
-    # skill library of the app. Each turn loads them read-only. ``None`` at
-    # a create: the app sets the installation default set. ``None`` after
-    # that: no library skill.
-    library_skills: (
-        Annotated[tuple[SkillName, ...], Field(max_length=MAX_LIBRARY_SKILLS)] | None
-    ) = None
     peers: Peers = Peers()
     # The fields of a machine agent (TASK-210.16).
     machine: MachineFields = MachineFields()
-    # The remote of a code agent (TASK-66.11.1). ``None``: no push.
-    remote: RemoteSettings | None = None
-
-    @model_validator(mode="after")
-    def _drop_approval(self) -> Self:
-        """Drop the removed approval rules (TASK-159) from old data."""
-        if self.approval is not None:
-            object.__setattr__(self, "approval", None)
-        return self
-
-    @model_validator(mode="after")
-    def _drop_wake_up(self) -> Self:
-        """Drop the removed minimum wake-up (TASK-160) from old data: an
-        old client, an old definition version or an old ``[core]`` table.
-        A time trigger with ``deliver = "conversation"`` replaces it."""
-        if self.wake_up is not None:
-            object.__setattr__(self, "wake_up", None)
-        return self
-
-    @model_validator(mode="after")
-    def _drop_fixed(self) -> Self:
-        """Drop the removed worker limits and capability flags (TASK-82.1)
-        from old data."""
-        if self.worker is not None:
-            object.__setattr__(self, "worker", None)
-        if self.capabilities is not None:
-            object.__setattr__(self, "capabilities", None)
-        return self
-
-    @model_validator(mode="after")
-    def _turn_limits(self) -> Self:
-        """A kind that takes the turn limits of the budget gets their
-        defaults. Another kind drops them (TASK-82.1)."""
-        budget = self.budget
-        update: dict[str, Any] = {}
-        defaults = {
-            "max_tool_calls": DEFAULT_MAX_TOOL_CALLS,
-            "max_tokens": DEFAULT_MAX_TOKENS,
-        }
-        for key, default in defaults.items():
-            value = getattr(budget, key)
-            if DESCRIPTORS.takes(self, f"budget.{key}"):
-                if value is None:
-                    update[key] = default
-            elif value is not None:
-                update[key] = None
-        if update:
-            object.__setattr__(self, "budget", budget.model_copy(update=update))
-        return self
-
-    @model_validator(mode="after")
-    def _runtime_fields(self) -> Self:
-        """A kind that does not take the runtime settings gets their
-        defaults (TASK-82.2). A code agent sets them in the ``[runtime]``
-        table of its ``agent.toml``. The next save of an old definition
-        leaves them out (``_leave_out_runtime``)."""
-        for path in RUNTIME_FIELDS:
-            if DESCRIPTORS.takes(self, path):
-                continue
-            if path == "models.cache_lifetime":
-                if self.models.cache_lifetime is not None:
-                    models = self.models.model_copy(update={"cache_lifetime": None})
-                    object.__setattr__(self, "models", models)
-                continue
-            default = (
-                type(self).model_fields[path].get_default(call_default_factory=True)
-            )
-            if getattr(self, path) != default:
-                object.__setattr__(self, path, default)
-        return self
 
     @model_validator(mode="after")
     def _machine_assist(self) -> Self:
@@ -1570,10 +1007,9 @@ class AgentDefinition(_Model):
         return self
 
     @model_serializer(mode="wrap")
-    def _leave_out_runtime(self, handler: SerializerFunctionWrapHandler) -> Any:
-        """Leave out each runtime setting that the kind does not take
-        (TASK-82.2), and the egress allowlist of another kind: the ``[core]``
-        table of a code agent must not change (TASK-210.39)."""
+    def _leave_out_machine(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """Leave out each field of ``machine`` that the kind does not take,
+        and the repository settings of an agent with none."""
         data = handler(self)
         if not isinstance(data, dict):
             return data
@@ -1586,49 +1022,7 @@ class AgentDefinition(_Model):
         # none stays the same (TASK-241.7).
         if isinstance(machine, dict) and not machine.get("repos"):
             machine.pop("repos", None)
-        if not DESCRIPTORS.takes(self, "trajectory_judge.enabled"):
-            data.pop("trajectory_judge", None)
-        # No remote: no key, so the dump of each agent with no remote stays
-        # the same (TASK-66.11.1).
-        if data.get("remote") is None:
-            data.pop("remote", None)
-        for path in RUNTIME_FIELDS:
-            if DESCRIPTORS.takes(self, path):
-                continue
-            if path == "models.cache_lifetime":
-                models = data.get("models")
-                if isinstance(models, dict):
-                    models.pop("cache_lifetime", None)
-                continue
-            data.pop(path, None)
         return data
-
-    @model_validator(mode="after")
-    def _check_library(self) -> Self:
-        names = self.library_skills or ()
-        if names and not DESCRIPTORS.takes(self, "library_skills"):
-            msg = _not_a_field("library_skills", self.kind)
-            raise ValueError(msg)
-        if len(set(names)) != len(names):
-            msg = "a library skill is named twice"
-            raise ValueError(msg)
-        return self
-
-    @model_validator(mode="after")
-    def _check_models(self) -> Self:
-        """The job models are for code agents, the summary model is for
-        pipeline agents (TASK-143)."""
-        if self.models.jobs.items() and not DESCRIPTORS.takes(self, "models.jobs"):
-            msg = _not_a_field("models.jobs", self.kind)
-            raise ValueError(msg)
-        if self.models.summary is not None and not DESCRIPTORS.takes(
-            self, "models.summary"
-        ):
-            msg = _not_a_field("models.summary", self.kind)
-            if DESCRIPTORS.takes(self, "models.jobs"):
-                msg += ": the kind sets a model for each job in models.jobs"
-            raise ValueError(msg)
-        return self
 
     @model_validator(mode="after")
     def _check_machine_repos(self) -> Self:
@@ -1654,36 +1048,16 @@ class AgentDefinition(_Model):
         if self.machine.egress and not DESCRIPTORS.takes(self, "machine.egress"):
             msg = _not_a_field("machine.egress", self.kind)
             raise ValueError(msg)
-        if self.remote is not None and not DESCRIPTORS.takes(self, "remote"):
-            msg = _not_a_field("remote", self.kind)
-            raise ValueError(msg)
         if self.machine.limits.custom and not DESCRIPTORS.takes(self, "machine.limits"):
             msg = _not_a_field("machine.limits", self.kind)
-            raise ValueError(msg)
-        if not self.trajectory_judge.enabled and not DESCRIPTORS.takes(
-            self, "trajectory_judge.enabled"
-        ):
-            msg = _not_a_field("trajectory_judge.enabled", self.kind)
-            raise ValueError(msg)
-        if self.mode == "shadow" and not DESCRIPTORS.has(self, Feature.SHADOW_MODE):
-            msg = (
-                "mode 'shadow' needs a harness with shadow mode: "
-                f"{_harness(self.kind)} has none"
-            )
             raise ValueError(msg)
         if self.concurrency.mode == "parallel" and not DESCRIPTORS.has(
             self, Feature.PARALLEL
         ):
-            # One worker runs one invocation at a time (design-code-first
-            # 9.2).
             msg = (
                 "concurrency 'parallel' needs a harness with parallel runs: "
                 f"{_harness(self.kind)} has none"
             )
-            raise ValueError(msg)
-        store_ids = [a.store_id for a in self.knowledge]
-        if len(set(store_ids)) != len(store_ids):
-            msg = "a knowledge store is attached twice"
             raise ValueError(msg)
         if self.guardrails.sub_agent_depth >= 1 and self.budget.daily_usd is None:
             # The spend of sub-agents counts toward this budget (task-51.5):
@@ -1709,15 +1083,15 @@ class AgentDefinition(_Model):
         """Parse and validate a definition from JSON text."""
         return cls.model_validate_json(text, by_alias=True)
 
-    # The old HA fields (TASK-248.1) convert before validation, on each
-    # path: a stored definition, the API input and the ``[core]`` table of
-    # a code agent. A model validator in "before" mode would validate JSON
+    # The removed fields go, and the old HA fields (TASK-248.1) convert,
+    # before the validation, on each path: a stored definition and the API
+    # input. A model validator in "before" mode would validate JSON
     # input in Python mode, where a strict tuple refuses a list.
 
     @classmethod
     def _converted(cls, data: Any) -> Any:
         try:
-            return convert_legacy_ha(data)
+            return convert_legacy_ha(drop_removed_fields(data))
         except ValueError as err:
             raise ValidationError.from_exception_data(
                 cls.__name__,
@@ -1734,14 +1108,14 @@ class AgentDefinition(_Model):
 
     @classmethod
     def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> Self:
-        """Validate Python data, after ``convert_legacy_ha``."""
+        """Validate Python data, after ``_converted``."""
         return super().model_validate(cls._converted(obj), *args, **kwargs)
 
     @classmethod
     def model_validate_json(
         cls, json_data: str | bytes | bytearray, *args: Any, **kwargs: Any
     ) -> Self:
-        """Validate JSON text, after ``convert_legacy_ha``."""
+        """Validate JSON text, after ``_converted``."""
         try:
             data = json.loads(json_data)
         except ValueError:
@@ -1752,9 +1126,11 @@ class AgentDefinition(_Model):
         return super().model_validate_json(json_data, *args, **kwargs)
 
 
-def default_definition_data() -> dict[str, Any]:
-    """The defaults of every optional field, for a new-agent form."""
+def default_definition_data(kind: str | None = None) -> dict[str, Any]:
+    """The defaults of every optional field of a new agent of ``kind`` (no
+    kind: the default harness), for a new-agent form."""
     sample = AgentDefinition(
+        kind=kind or DESCRIPTORS.default_kind() or "",
         name="New agent",
         instructions="Describe what the agent is for.",
         models=Models(chat=ModelRef(provider="openai", model="gpt-5-mini")),

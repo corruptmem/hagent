@@ -3,23 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any, Literal
 
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.agents.pipeline import EMPTY_PIPELINE, PipelineConfig
-from hagent_app.agents.runtime import AgentRuntime
 
 type Change = Literal["create", "edit", "copy", "restore"]
-type StoreChoice = Literal["keep", "delete"]
-
-
-@dataclass(frozen=True, slots=True)
-class StoreRef:
-    """A short reference to a knowledge store."""
-
-    id: str
-    name: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,25 +17,8 @@ class Agent:
     ``version`` is the number of the current definition version. A consumer
     that runs an invocation keeps this snapshot for the whole invocation, so
     that a change takes effect only between invocations (design section 9.6).
-    Exception (TASK-203): a narrower definition of a code agent takes
-    effect at the next tool call. A wider one takes effect at the next
-    invocation (``code/calls.py``, ``call_agent``).
-
-    ``definition`` is the user-owned core. ``pipeline`` is the current
-    version of the agent-owned pipeline, and ``pipeline_version`` its number
-    (0: the agent has no pipeline version yet). ``parent_agent_id`` names
-    the parent of a sub-agent (task-51.5), or is ``None``.
-
-    ``code_commit_at`` and ``code_commit_sha`` give the time and the SHA of
-    the last commit by a code agent to its repository (TASK-85), or are
-    ``None``. Commits of the app and of the operator do not set them.
-
-    ``runtime`` holds the runtime settings that the agent set in its last
-    valid ``agent.toml`` (TASK-82.2), or is ``None`` for an agent with no
-    declarations. Read the moved settings (the chat model, the cache
-    lifetime, the concurrency, the on-failure result, the scheduling limits
-    and the tool-result threshold) from ``effective``, not from
-    ``definition``.
+    ``definition`` is the user-owned core. ``parent_agent_id`` names the
+    parent of a sub-agent (task-51.5), or is ``None``.
     """
 
     id: str
@@ -55,34 +26,9 @@ class Agent:
     enabled: bool
     version: int
     definition: AgentDefinition
-    private_store: StoreRef | None
     created_at: str
     updated_at: str
-    pipeline_version: int = 0
-    pipeline: PipelineConfig = EMPTY_PIPELINE
     parent_agent_id: str | None = None
-    code_commit_at: str | None = None
-    code_commit_sha: str | None = None
-    runtime: AgentRuntime | None = None
-
-    @property
-    def effective(self) -> AgentDefinition:
-        """The definition with the runtime settings of the agent in place
-        (TASK-82.2). Without them, the definition."""
-        if self.runtime is None:
-            return self.definition
-        return self.runtime.apply(self.definition)
-
-    @property
-    def changed_at(self) -> str:
-        """The later of ``updated_at`` and ``code_commit_at``."""
-        if self.code_commit_at is None:
-            return self.updated_at
-        return max(
-            self.updated_at,
-            self.code_commit_at,
-            key=datetime.fromisoformat,
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,30 +105,14 @@ class DefinitionInvalidError(AgentError):
     code = "definition_invalid"
 
 
-class StoreChoiceRequiredError(AgentError):
-    """A delete must say whether to keep or delete the private store."""
-
-    code = "private_store_choice_required"
-
-
-class StoreInUseError(AgentError):
-    """Other agents attach the private store, so it cannot be deleted."""
-
-    code = "private_store_in_use"
-
-
 @dataclass(frozen=True, slots=True)
 class ResetKeep:
     """What a reset to the new-agent defaults keeps.
 
-    ``name``: the agent name. ``knowledge``: the shared knowledge
-    attachments and the settings of the private store attachment. The
-    private store always stays attached. A reset to a built-in definition
-    ignores these choices.
+    ``name``: the agent name.
     """
 
     name: bool = True
-    knowledge: bool = True
 
 
 @dataclass(frozen=True, slots=True)

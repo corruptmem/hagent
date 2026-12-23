@@ -199,10 +199,7 @@ function FoundRow({
   onInstall: () => void;
 }) {
   const name = nameText(skill.name, 64);
-  const place =
-    skill.source === "library"
-      ? "hagent library"
-      : nameText(placeText(skill.url, skill.path) || "installed");
+  const place = nameText(placeText(skill.url, skill.path) || "installed");
   const stateId = useId();
   const row = `found ${skill.source} ${skill.url ?? ""} ${skill.path ?? ""} ${skill.name}`;
   return (
@@ -225,9 +222,7 @@ function FoundRow({
           {TEXT.install}
         </button>
       ) : agent && skill.state === "installed" ? (
-        skill.skill_id === null ? (
-          <span className="skill-state">{TEXT.codeAgentsOnly}</span>
-        ) : agent.names.has(skill.name) ? (
+        agent.names.has(skill.name) ? (
           <span className="skill-state skill-state-installed">
             {TEXT.added}
           </span>
@@ -289,10 +284,7 @@ function InstallDialog({
   const install = useMutation({
     mutationFn: api.importSkill,
     onSuccess: async (result) => {
-      await Promise.all([
-        client.invalidateQueries({ queryKey: keys.skills }),
-        client.invalidateQueries({ queryKey: keys.librarySkills }),
-      ]);
+      await client.invalidateQueries({ queryKey: keys.skills });
       onInstalled(result.skill);
     },
   });

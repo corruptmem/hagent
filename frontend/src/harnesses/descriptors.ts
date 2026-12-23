@@ -20,41 +20,12 @@ export function findHarness(
   return list.harnesses.find((h) => h.kind === kind);
 }
 
-/** The feature of a harness whose agents have knowledge stores
- * (TASK-231.6). */
-export const KNOWLEDGE_STORES = "knowledge_stores";
-
-/** True when the harness has the feature, for example "conversation". */
+/** True when the harness has the feature, for example "inbox". */
 export function hasFeature(
   harness: HarnessDescriptor | undefined,
   feature: string,
 ): boolean {
   return harness?.features.includes(feature) ?? false;
-}
-
-/** True when the harness has the chat command, for example "goal". */
-export function hasCommand(
-  harness: HarnessDescriptor | undefined,
-  command: string,
-): boolean {
-  return harness?.commands.includes(command) ?? false;
-}
-
-/** True when the harness has the screen `tab` below the Code tab. */
-export function hasTab(
-  harness: HarnessDescriptor | undefined,
-  tab: string,
-): boolean {
-  return harness?.tabs.includes(tab) ?? false;
-}
-
-/** True when the kind takes the harness field `path`, for example
- * "operator_instructions". */
-export function takesField(
-  harness: HarnessDescriptor | undefined,
-  path: string,
-): boolean {
-  return harness?.definition_fields.includes(path) ?? false;
 }
 
 /** True when `path` is `prefix` or a field below it. */
@@ -116,7 +87,7 @@ export function newAgentMenu(
   return main ? [main, ...rest] : rest;
 }
 
-/** The name of a new agent of the harness, for example "New code agent". */
+/** The name of a new agent of the harness, for example "New machine agent". */
 export function newAgentName(harness: HarnessDescriptor): string {
   return `New ${harness.title.toLowerCase()} agent`;
 }
@@ -124,14 +95,6 @@ export function newAgentName(harness: HarnessDescriptor): string {
 /** The harness descriptors of the app. */
 export function useHarnesses() {
   return useQuery(harnessesQuery());
-}
-
-/** The harnesses whose agents have knowledge stores. */
-export function useStoreHarnesses(): HarnessDescriptor[] {
-  const list = useHarnesses();
-  return (list.data?.harnesses ?? []).filter((h) =>
-    hasFeature(h, KNOWLEDGE_STORES),
-  );
 }
 
 /** The descriptor of `kind`, once the descriptors loaded. */

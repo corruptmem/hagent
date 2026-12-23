@@ -1,9 +1,8 @@
 """Reset an agent to its default definition (task-32).
 
 An agent with a built-in definition returns to it. Another agent returns to
-the new-agent defaults and keeps its name and knowledge attachments unless
-the request says otherwise. Each reset is a normal new version, so a
-version restore undoes it.
+the new-agent defaults and keeps its name unless the request says otherwise.
+Each reset is a normal new version, so a version restore undoes it.
 """
 
 from __future__ import annotations
@@ -15,35 +14,11 @@ from test_agents_api import api as api_fixture
 
 api = api_fixture  # the fixture of the agents API tests
 
-SHARED_STORE = "d" * 32
-
-
-async def _shared_store(api: Api) -> None:
-    def run(conn: Any) -> None:
-        conn.execute(
-            "INSERT INTO knowledge_stores (id, name, description, private, "
-            "agent_kind, created_at) "
-            "VALUES (?, 'shared', '', 0, 'pipeline', '2026-01-01')",
-            (SHARED_STORE,),
-        )
-        conn.commit()
-
-    await api.ctx.db.run(run)
-
 
 async def _changed_agent(api: Api) -> dict[str, Any]:
-    await _shared_store(api)
-    agent = await api.create(
-        retrieval={"mode": "all", "result_count": 9, "token_limit": 1000},
-        concurrency={"mode": "parallel", "queue_size": 5},
+    return await api.create(
+        budget__daily_usd=2, tools__ha__control={"entities": ["climate.x"]}
     )
-    knowledge = [
-        *agent["definition"]["knowledge"],
-        {"store_id": SHARED_STORE, "access": "read", "inject_main": False},
-    ]
-    status, agent = await api.put(agent, knowledge=knowledge)
-    assert status == 200, agent
-    return agent  # type: ignore[no-any-return]
 
 
 async def test_agent_defaults(api: Api) -> None:
@@ -53,7 +28,6 @@ async def test_agent_defaults(api: Api) -> None:
     assert status == 200, data
     assert "builtin" not in data
     assert data["definition"]["name"] == "Heating"
-    assert data["definition"]["knowledge"] == agent["definition"]["knowledge"]
     assert data["definition"]["instructions"] == "Describe what the agent is for."
     # The reset keeps the agent on the default budget of the settings.
     assert data["definition"]["budget"]["daily_usd"] is None
@@ -66,18 +40,13 @@ async def test_preview_lists_changes_and_saves_nothing(api: Api) -> None:
     )
     assert status == 200, data
     paths = {c["path"] for c in data["changes"]}
-    assert {
-        "retrieval.mode",
-        "retrieval.result_count",
-        "concurrency.mode",
-    } <= paths
+    assert {"budget.daily_usd", "tools.ha.control.entities"} <= paths
     assert "name" not in paths
-    assert "knowledge" not in paths
     _, now = await api.call("GET", f"/api/agents/{agent['id']}")
     assert now["version"] == agent["version"]
 
 
-async def test_reset_keeps_name_store_and_attachments(api: Api) -> None:
+async def test_reset_keeps_the_name(api: Api) -> None:
     agent = await _changed_agent(api)
     status, data = await api.call(
         "POST",
@@ -88,36 +57,22 @@ async def test_reset_keeps_name_store_and_attachments(api: Api) -> None:
     assert data["version"] == agent["version"] + 1
     d = data["definition"]
     assert d["name"] == "Heating"
-    assert d["retrieval"]["mode"] == "off"
-    assert d["concurrency"]["mode"] == "queued"
+    assert d["tools"]["ha"]["control"]["entities"] == []
     assert d["budget"]["daily_usd"] is None
-    assert d["knowledge"] == agent["definition"]["knowledge"]
-    assert data["private_store"] == agent["private_store"]
     _, versions = await api.call("GET", f"/api/agents/{agent['id']}/versions")
     assert versions["versions"][0]["change"] == "edit"
     assert api.events[-1].action == "updated"
 
 
-async def test_reset_without_keep_drops_name_and_shared_attachments(
-    api: Api,
-) -> None:
+async def test_reset_without_keep_drops_the_name(api: Api) -> None:
     agent = await _changed_agent(api)
     status, data = await api.call(
         "POST",
         f"/api/agents/{agent['id']}/reset",
-        {"keep": {"name": False, "knowledge": False}},
+        {"keep": {"name": False}},
     )
     assert status == 200, data
-    d = data["definition"]
-    assert d["name"] == "New agent"
-    # The private store always stays attached, with the default settings.
-    assert d["knowledge"] == [
-        {
-            "store_id": agent["private_store"]["id"],
-            "access": "read_write",
-            "inject_main": True,
-        }
-    ]
+    assert data["definition"]["name"] == "New agent"
 
 
 async def test_undo_reset_through_version_restore(api: Api) -> None:
@@ -138,6 +93,7 @@ async def test_reset_errors(api: Api) -> None:
     url = f"/api/agents/{agent['id']}/reset"
     for body in (
         {"keep": {"rules": True}},
+        {"keep": {"knowledge": True}},
         {"keep": {"name": "yes"}},
         {"preview": 1},
         {"other": 1},
@@ -148,21 +104,3 @@ async def test_reset_errors(api: Api) -> None:
     assert (status, data["error"]["code"]) == (409, "version_conflict")
     status, data = await api.call("POST", f"/api/agents/{'f' * 32}/reset", {})
     assert (status, data["error"]["code"]) == (404, "agent_not_found")
-
-
-async def test_reset_refuses_a_store_of_another_type(api: Api) -> None:
-    """The stored definition can name a store that changed its type
-    (TASK-231.6)."""
-    agent = await _changed_agent(api)
-    await api.ctx.db.run(
-        lambda c: c.execute(
-            "UPDATE knowledge_stores SET agent_kind = 'code' WHERE id = ?",
-            (SHARED_STORE,),
-        )
-    )
-    url = f"/api/agents/{agent['id']}"
-    status, data = await api.call("POST", f"{url}/reset", {})
-    assert status == 422, data
-    assert "store_type" in {d["type"] for d in data["error"]["details"]}
-    _, now = await api.call("GET", url)
-    assert now["version"] == agent["version"]

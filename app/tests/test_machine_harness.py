@@ -22,19 +22,17 @@ import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from hagent_app.agents import Agent
 from hagent_app.app import AppContext
-from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.pool import DiskUse, PoolState
-from hagent_app.pipeline.turns import TurnInput, TurnResult
-from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import HARNESS_UNAVAILABLE
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.no_machines import NO_MACHINES
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, polls, wait_until
@@ -42,23 +40,6 @@ from helpers.wait import WAIT_SECONDS, polls, wait_until
 # The catalogue keys of the fake relay. The chat model of a new test agent
 # (openai/gpt-5-mini) is not first, so the test sees the reorder.
 RELAY_MODELS = ["anthropic/claude-sonnet-5-5", "openai/gpt-5-mini", "openai/gpt-5.2"]
-SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
-
-
-class NoTurns:
-    """The turn component of the router: no machine agent may use it."""
-
-    class _History:
-        async def get(self, turn_id: str) -> TurnRecord | None:
-            return None
-
-    @property
-    def history(self) -> NoTurns._History:
-        return self._History()
-
-    async def run_turn(self, agent: Agent, turn: TurnInput, **_: object) -> TurnResult:
-        msg = "a machine agent never runs a pipeline turn"
-        raise AssertionError(msg)
 
 
 @dataclass
@@ -159,9 +140,9 @@ async def _env(
             data_dir=tmp_path,
             options={"machine": {"incus_socket": fake.socket, "root_dir": str(root)}},
         )
-        await asyncio.to_thread(DESCRIPTORS.check, config if available else SUPERVISOR)
+        await asyncio.to_thread(DESCRIPTORS.check, config if available else NO_MACHINES)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = make_router(NoTurns())
+        router = make_router()
         router.agent_events = h.agents._events
         machine = MachineComponent(
             router.harnesses,
@@ -176,7 +157,7 @@ async def _env(
         finally:
             await router.stop()
             await env.machine.stop()
-            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+            await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
 
 @pytest.fixture
@@ -247,7 +228,7 @@ async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
     await env.h.agents.set_enabled(agent.id, True)
     await wait_until(lambda: _status(env, agent.id) == "Running")
 
-    await env.h.agents.delete(agent.id, "delete")
+    await env.h.agents.delete(agent.id)
     # The directory goes after the Incus delete operation ends, so wait for
     # it, not for the instance (review B2).
     await wait_until(lambda: not sock.parent.exists())
@@ -369,9 +350,9 @@ async def test_a_delete_during_a_slow_create_leaves_no_machine(env: Env) -> None
     agent = await env.h.agent(kind="machine")
     # The delete lands while the image unpacks (review S3).
     await wait_until(lambda: fake.creating == 1)
-    await env.h.agents.delete(agent.id, "delete")
+    await env.h.agents.delete(agent.id)
     fake.create_gate.set()
-    await wait_until(lambda: not env.router._follow_ups)
+    await wait_until(lambda: not env.router._changes)
     assert _status(env, agent.id) is None
     assert not _channel_dir(env, agent.id).exists()
     assert not env.machine.channel or not env.machine.channel.is_open(agent.id)
@@ -385,7 +366,7 @@ async def test_off_during_a_slow_create_leaves_the_machine_stopped(env: Env) -> 
     await wait_until(lambda: fake.creating == 1)
     await env.h.agents.set_enabled(agent.id, False)
     fake.create_gate.set()
-    await wait_until(lambda: not env.router._follow_ups)
+    await wait_until(lambda: not env.router._changes)
     assert _status(env, agent.id) == "Stopped"
 
 
@@ -405,7 +386,7 @@ async def test_the_start_converges_each_machine(env: Env) -> None:
     made = await env.h.agent(kind="machine")
     await env.h.agents.set_enabled(turned_off.id, False)
     gone = await env.h.agent(kind="machine")
-    await env.h.agents.delete(gone.id, "delete")
+    await env.h.agents.delete(gone.id)
     orphan = "0123456789abcdef0123456789abcdef"
     config = env.machine.machines.config if env.machine.machines else None
     assert config is not None
@@ -451,7 +432,7 @@ async def test_an_incus_fault_at_start_keeps_the_app_up(env: Env) -> None:
 async def test_an_agent_of_another_kind_gets_no_machine(env: Env) -> None:
     agent = await env.h.agent()
     await env.h.agents.set_enabled(agent.id, False)
-    await env.h.agents.delete(agent.id, "delete")
+    await env.h.agents.delete(agent.id)
     await asyncio.sleep(0.1)
     assert env.fake is not None
     assert env.fake.writes() == []
@@ -482,7 +463,7 @@ async def test_without_prerequisites_nothing_binds(unavailable: Env) -> None:
     assert "machine" not in env.router.harnesses.kinds()
     reason = DESCRIPTORS.unavailable_reason("machine")
     assert reason is not None
-    assert reason.startswith("app_install")
+    assert reason.startswith("incus_unreachable")
     agent = await env.h.agent(kind="machine")
     result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
     assert result.status == "error"

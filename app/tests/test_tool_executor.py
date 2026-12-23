@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,13 +18,12 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.pipeline.tools import ALL_TOOLS
-from hagent_app.tools.manage import MANAGE_TOOLS
-from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
+from hagent_app.harness.descriptor import Feature
 from hagent_app.tools.radio_tools import RADIO_TOOLS
 from helpers.fake_ha import FakeHA
 from helpers.home import DEV_BEDROOM, DEV_THERMO
-from helpers.tools import Harness, harness
+from helpers.other_kind import other_kind
+from helpers.tools import ALL_TOOLS, Harness, harness
 from helpers.wait import wait_until
 
 OTHER_STORE = "f" * 32
@@ -44,7 +43,6 @@ class Case:
     args: dict[str, Any]
     code: str
     definition: dict[str, Any] = field(default_factory=dict)
-    # "other_store": attach the private store of another agent, read only.
     # "other_owner": the item belongs to another agent.
     setup: str = ""
 
@@ -124,9 +122,6 @@ FORECAST: dict[str, Any] = {
 
 # Regressions for review-8 (security review of task-8). Each one was a
 # working bypass before the fix.
-# A turn of another agent, for memory.read_turn.
-OTHER_TURN = "a" * 32
-
 REVIEW_8_CASES = [
     # Finding 1: a cross-domain service with unscoped selectors in its data.
     Case(
@@ -251,117 +246,7 @@ REVIEW_8_CASES = [
         READ_HALL,
         setup="stale_states",
     ),
-    # Finding 4: rule and schedule specs, and unchecked subscription keys.
-    Case(
-        "self.create",
-        {
-            "kind": "rule",
-            "spec": {
-                "trigger": {"entity_id": "lock.front"},
-                "action": {
-                    "service": "lock.unlock",
-                    "target": {"entity_id": "lock.front"},
-                },
-            },
-        },
-        "invalid_spec",
-        SELF_READ_HALL,
-    ),
-    # Schedule specs (task-15): strict model, limits from the definition.
-    Case(
-        "self.create",
-        {"kind": "trigger", "spec": {"cron": "* * * * *"}},
-        "invalid_spec",
-        SELF_READ_HALL,
-    ),
-    Case(
-        "self.create",
-        {
-            "kind": "trigger",
-            "spec": {"type": "time", "cron": "0 4 * * *", "entity_id": "lock.front"},
-        },
-        "invalid_spec",
-        SELF_READ_HALL,
-    ),
-    Case(
-        "self.create",
-        {"kind": "trigger", "spec": {"type": "time", "delay_seconds": 5}},
-        "min_interval",
-        SELF_READ_HALL,
-    ),
-    Case(
-        "self.create",
-        {
-            "kind": "trigger",
-            "spec": {"type": "time", "at": "2030-01-01T00:00:00"},
-        },
-        "invalid_spec",
-        SELF_READ_HALL,
-    ),
-    Case(
-        "self.create",
-        {"kind": "trigger", "spec": {"type": "time", "cron": "0 4 1 * 1"}},
-        "invalid_spec",
-        SELF_READ_HALL,
-    ),
-    Case(
-        "self.update",
-        {
-            "kind": "trigger",
-            "item_id": "r1",
-            "spec": {"type": "time", "cron": "0 4 * * *"},
-        },
-        "not_owner",
-        SELF_READ_HALL,
-        setup="other_owner",
-    ),
-    Case(
-        "self.update",
-        {"kind": "rule", "item_id": "r1", "spec": {}},
-        "invalid_spec",
-        SELF_READ_HALL,
-        setup="own_item_r1",
-    ),
-    Case(
-        "self.create",
-        {
-            "kind": "trigger",
-            "spec": {
-                "type": "event",
-                "entity_ids": ["light.hall"],
-                "entity_globs": ["*"],
-            },
-        },
-        "invalid_spec",
-        SELF_READ_HALL,
-    ),
-    Case(
-        "self.create",
-        {
-            "kind": "trigger",
-            "spec": {
-                "type": "event",
-                "entity_ids": ["light.hall"],
-                "domains": ["lock"],
-            },
-        },
-        "invalid_spec",
-        SELF_READ_HALL,
-    ),
-    # Finding 7: an unexpected error in the check.
-    Case("memory.rule_stats", {"rule_id": "r1"}, "check_failed", setup="boom"),
 ]
-
-
-def _rule(**parts: Any) -> dict[str, Any]:
-    """A rule spec for ``self.create``, with the given parts."""
-    spec: dict[str, Any] = {
-        "name": "probe",
-        "match": "{{ true }}",
-        "action": {"type": "template", "template": "on"},
-    }
-    spec.update(parts)
-    return {"kind": "rule", "spec": spec}
 
 
 SELF_CONTROL_KITCHEN = {"tools__self": True, **CONTROL_KITCHEN}
@@ -376,664 +261,18 @@ DECIDE_ACTION: dict[str, Any] = {
 }
 
 
-def _model_action(**parts: Any) -> dict[str, Any]:
-    """A model-call handler action on the fallback model of ``definition``."""
-    action: dict[str, Any] = {
-        "type": "model",
-        "model": {"provider": "openai", "model": "gpt-5-mini"},
-        "instructions": "Answer the invocation.",
-    }
-    action.update(parts)
-    return action
-
-
-def _model_rule(**parts: Any) -> dict[str, Any]:
-    spec: dict[str, Any] = _rule(action=_model_action(**parts))["spec"]
-    return spec
-
-
-# Rules (task-13): a rule spec must stay inside the scope at create time.
-RULE_CASES = [
-    # A write outside the control scope and the outputs.
-    Case(
-        "self.create",
-        _rule(writes=[{"service": "lock.unlock", "entity_id": "lock.front"}]),
-        "out_of_scope",
-        SELF_CONTROL_KITCHEN,
-    ),
-    # A write with read access only.
-    Case(
-        "self.create",
-        _rule(writes=[{"service": "light.turn_on", "entity_id": "light.hall"}]),
-        "not_response_only",
-        SELF_READ_HALL,
-    ),
-    # A write of a response-only service: a write never sets return_response.
-    Case(
-        "self.create",
-        _rule(
-            writes=[{"service": "weather.get_forecasts", "entity_id": "weather.home"}]
-        ),
-        "return_response_required",
-        {"tools__self": True, **READ_WEATHER},
-    ),
-    # A data action at read level on an entity outside the read scope.
-    Case(
-        "self.create",
-        _rule(
-            context=[
-                {
-                    "type": "action_response",
-                    "name": "a",
-                    "service": "weather.get_forecasts",
-                    "target": {"entity_id": "weather.home"},
-                    "data": {"type": "hourly"},
-                }
-            ]
-        ),
-        "out_of_scope",
-        SELF_READ_HALL,
-    ),
-    # Statistics of an entity outside the read scope.
-    Case(
-        "self.create",
-        _rule(context=[{"type": "history", "name": "h", "entity_ids": ["lock.front"]}]),
-        "out_of_scope",
-        SELF_READ_HALL,
-    ),
-    # An action that changes HA cannot be a context item.
-    Case(
-        "self.create",
-        _rule(
-            context=[
-                {
-                    "type": "action_response",
-                    "name": "a",
-                    "service": "light.turn_on",
-                    "target": {"entity_id": "light.kitchen"},
-                }
-            ]
-        ),
-        "not_response_only",
-        SELF_CONTROL_KITCHEN,
-    ),
-    # A data action on an entity outside the scope.
-    Case(
-        "self.create",
-        _rule(
-            context=[
-                {
-                    "type": "action_response",
-                    "name": "a",
-                    "service": "weather.get_forecasts",
-                    "target": {"entity_id": "weather.home"},
-                    "data": {"type": "hourly"},
-                }
-            ]
-        ),
-        "out_of_scope",
-        SELF_CONTROL_KITCHEN,
-    ),
-    # A file of a store that is not attached.
-    Case(
-        "self.create",
-        _rule(
-            context=[
-                {
-                    "type": "store_file",
-                    "name": "f",
-                    "store_id": OTHER_STORE,
-                    "path": "main.md",
-                }
-            ]
-        ),
-        "store_not_attached",
-        SELF_READ_HALL,
-    ),
-    # A template function outside the supported subset.
-    Case(
-        "self.create",
-        _rule(match="{{ area_entities('kitchen') | count > 0 }}"),
-        "invalid_template",
-        SELF_READ_HALL,
-    ),
-    # A decision action needs a decision model.
-    Case(
-        "self.create",
-        _rule(
-            action={
-                "type": "decision",
-                "questions": [{"type": "yes_no", "name": "q", "text": "Cold?"}],
-            }
-        ),
-        "no_decision_model",
-        SELF_READ_HALL,
-    ),
-    Case(
-        "self.reorder_rules",
-        {"rule_ids": ["r1"]},
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    Case(
-        "self.rollback_rule",
-        {"rule_id": "r1", "version": 1},
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    # Task-14: a backtest of another agent's rule never reaches the store.
-    Case(
-        "self.backtest_rule",
-        {"rule_id": "r1"},
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    Case("self.backtest_rule", {"rule_id": "r1"}, "tool_off"),
-    # Task-51.1: the pipeline tools. The agent ID comes from the invocation,
-    # so an argument cannot name another agent. A model outside the
-    # allowlist of the core never reaches the store.
-    Case(
-        "self.set_pipeline_settings",
-        {"decision_model": None, "reason": "x", "agent_id": OTHER_STORE},
-        "invalid_arguments",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.set_pipeline_settings",
-        {"decision_model": None, "reason": "x"},
-        "tool_off",
-    ),
-    Case(
-        "self.rollback_pipeline",
-        {"version": 1, "reason": "x", "agent_id": OTHER_STORE},
-        "invalid_arguments",
-        {"tools__self": True},
-    ),
-    Case("self.rollback_pipeline", {"version": 1, "reason": "x"}, "tool_off"),
-    Case(
-        "self.get_pipeline",
-        {"agent_id": OTHER_STORE},
-        "invalid_arguments",
-        {"tools__self": True},
-    ),
-    Case("self.get_pipeline", {}, "tool_off"),
-    Case(
-        "self.pipeline_history",
-        {"agent_id": OTHER_STORE},
-        "invalid_arguments",
-        {"tools__self": True},
-    ),
-    Case("self.pipeline_history", {}, "tool_off"),
-    Case(
-        "self.diff_pipeline",
-        {"from_version": 0, "agent_id": OTHER_STORE},
-        "invalid_arguments",
-        {"tools__self": True},
-    ),
-    Case("self.diff_pipeline", {"from_version": 0}, "tool_off"),
-    # The removed review tools: a clear error, never a store call. They are
-    # offered only to an agent whose instructions still name them.
-    Case(
-        "self.set_next_review",
-        {"delay_seconds": 3600},
-        "tool_removed",
-        {"tools__self": True, "instructions": "Use self.set_next_review daily."},
-    ),
-    Case(
-        "self.get_next_review",
-        {},
-        "tool_removed",
-        {"tools__self": True, "instructions": "Read self.get_next_review."},
-    ),
-    Case("self.get_next_review", {}, "tool_off", {"tools__self": True}),
-    # Task-42: the rule state and the template test of another agent's rule
-    # or invocation never reach the store.
-    Case(
-        "self.set_rule_state",
-        {"rule_id": "r1", "state": "shadow"},
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    Case("self.set_rule_state", {"rule_id": "r1", "state": "active"}, "tool_off"),
-    Case(
-        "self.test_template",
-        {"rule_id": "r1", "kind": "match"},
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    Case(
-        "self.test_template",
-        {"template": "{{ true }}", "invocation_id": "i1"},
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    Case("self.test_template", {"template": "{{ true }}"}, "tool_off"),
-    # Task-51.3: handler types and model tools. A model outside the core,
-    # a tool that the core does not turn on, a skill that the agent cannot
-    # see, or a handler of another agent never reaches a model, HA or a
-    # store (the fake model caller counts as a store here).
-    Case(
-        "self.create",
-        _rule(action=_model_action(tools=["ha.call_service"])),
-        "tool_off",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.create",
-        _rule(action=_model_action(tools=["ha.no_such_tool"])),
-        "unknown_tool",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.create",
-        _rule(action=_model_action(skills=[{"name": "nowhere"}])),
-        "skill_not_found",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.change_pipeline",
-        {
-            "changes": [{"op": "add", "spec": _model_rule(tools=["ha.call_service"])}],
-            "reason": "r",
-        },
-        "tool_off",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.change_pipeline",
-        {
-            "changes": [
-                {"op": "add", "spec": _model_rule(skills=[{"name": "nowhere"}])}
-            ],
-            "reason": "r",
-        },
-        "skill_not_found",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.change_pipeline",
-        {
-            "changes": [
-                {
-                    "op": "add",
-                    "spec": _rule(
-                        writes=[{"service": "lock.unlock", "entity_id": "lock.front"}]
-                    )["spec"],
-                }
-            ],
-            "reason": "r",
-        },
-        "out_of_scope",
-        SELF_CONTROL_KITCHEN,
-    ),
-    Case(
-        "self.change_pipeline",
-        {
-            "changes": [{"op": "set_state", "handler_id": "r1", "state": "active"}],
-            "reason": "r",
-        },
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    Case(
-        "self.change_pipeline",
-        {
-            "changes": [{"op": "edit", "handler_id": "r1", "spec": _model_rule()}],
-            "reason": "r",
-        },
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    Case(
-        "self.change_pipeline",
-        {"changes": [{"op": "remove", "handler_id": "r1"}], "reason": "r"},
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    Case(
-        "self.change_pipeline",
-        {"changes": [{"op": "reorder", "handler_ids": ["r1"]}], "reason": "r"},
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    Case(
-        "self.change_pipeline",
-        {
-            "changes": [{"op": "remove", "handler_id": "r1"}],
-            "reason": "r",
-            "agent_id": OTHER_STORE,
-        },
-        "invalid_arguments",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.change_pipeline",
-        {"changes": [{"op": "remove", "handler_id": "r1"}], "reason": "r"},
-        "tool_off",
-    ),
-    Case(
-        "self.ask_model",
-        {"model": STRONG, "question": "q", "agent_id": OTHER_STORE},
-        "invalid_arguments",
-        {"tools__self": True},
-    ),
-    # TASK-157: the model list reads only the app catalogue, but the self
-    # group must still be on, and the arguments are checked.
-    Case("self.list_models", {}, "tool_off"),
-    Case(
-        "self.list_models",
-        {"limit": 201},
-        "invalid_arguments",
-        {"tools__self": True},
-    ),
-    Case("self.ask_model", {"model": STRONG, "question": "q"}, "tool_off"),
-    Case(
-        "self.decide",
-        {"values": {}, "questions": DECIDE_ACTION["questions"]},
-        "no_decision_model",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.decide",
-        {"values": {}, "questions": DECIDE_ACTION["questions"]},
-        "tool_off",
-    ),
-]
-
-WS = {"tools__workspace": True}
-WS_READ_HALL = {**WS, **READ_HALL}
 START = "2026-11-01T00:00:00Z"
 
-# Task-35: the output file and the workspace tools. Each data tool keeps its
-# scope check: an out-of-scope call writes no file (the main test checks the
-# workspace folder after each case).
+# Task-35: the output file of the data tools. A code agent has no analysis
+# workspace (TASK-255.3 removed the pipeline harness, the last harness with
+# one), so the data tools refuse each output file.
 WORKSPACE_CASES = [
     Case(
         "ha.get_history",
-        {"entity_ids": ["lock.front"], "start": START, "output_file": "h.csv"},
-        "out_of_scope",
-        WS_READ_HALL,
-    ),
-    Case(
-        "ha.get_history",
         {"entity_ids": ["light.hall"], "start": START, "output_file": "h.csv"},
-        "workspace_off",
+        "output_file_retired",
         READ_HALL,
     ),
-    Case(
-        "ha.get_history",
-        {"entity_ids": ["light.hall"], "start": START, "output_file": "../h.csv"},
-        "invalid_arguments",
-        WS_READ_HALL,
-    ),
-    Case(
-        "ha.get_history",
-        {"entity_ids": ["light.hall"], "start": START, "output_file": "/data/h.csv"},
-        "invalid_arguments",
-        WS_READ_HALL,
-    ),
-    Case(
-        "ha.get_history",
-        {"entity_ids": ["light.hall"], "start": START, "output_file": "h.txt"},
-        "output_format",
-        WS_READ_HALL,
-    ),
-    Case(
-        "ha.get_history",
-        {"entity_ids": ["light.hall"], "start": START, "output_file": "link/h.csv"},
-        "workspace_path",
-        WS_READ_HALL,
-        setup="symlink",
-    ),
-    Case(
-        "ha.get_statistics",
-        {"statistic_ids": ["light.kitchen"], "start": START, "output_file": "s.csv"},
-        "out_of_scope",
-        WS_READ_HALL,
-    ),
-    Case(
-        "ha.get_statistics",
-        {"statistic_ids": ["light.hall"], "start": START, "output_file": "link"},
-        "output_format",
-        WS_READ_HALL,
-        setup="symlink",
-    ),
-    Case(
-        "memory.search",
-        {"query": "q", "output_file": "hits.csv"},
-        "workspace_off",
-    ),
-    Case(
-        "memory.search",
-        {"query": "q", "output_file": "link/hits.csv"},
-        "workspace_path",
-        WS,
-        setup="symlink",
-    ),
-    Case(
-        "memory.read_turn",
-        {"turn_id": OTHER_TURN, "output_file": "t.json"},
-        "not_owner",
-        WS,
-        setup="other_owner",
-    ),
-    Case(
-        "memory.rule_stats",
-        {"rule_id": "r1", "output_file": "r.json"},
-        "not_owner",
-        WS,
-        setup="other_owner",
-    ),
-    Case(
-        "knowledge.read",
-        {"store_id": OTHER_STORE, "path": "data.csv", "output_file": "d.csv"},
-        "store_not_attached",
-        WS,
-    ),
-    Case(
-        "knowledge.list",
-        {"store_id": OTHER_STORE, "output_file": "items.csv"},
-        "store_not_attached",
-        WS,
-    ),
-    Case(
-        "memory.export_invocations",
-        {"since": START, "output_file": "inv.csv"},
-        "workspace_off",
-    ),
-    Case(
-        "memory.export_invocations",
-        {"since": START, "output_file": "inv.csv", "agent_id": "<other agent>"},
-        "invalid_arguments",
-        WS,
-    ),
-    Case(
-        "memory.export_invocations",
-        {"since": START, "output_file": "link/inv.csv"},
-        "workspace_path",
-        WS,
-        setup="symlink",
-    ),
-    Case("workspace.list", {}, "tool_off"),
-    Case("workspace.list", {"agent_id": "<other agent>"}, "invalid_arguments", WS),
-    Case("workspace.read", {"path": "../other/x.csv"}, "invalid_arguments", WS),
-    Case("workspace.read", {"path": "/etc/passwd"}, "invalid_arguments", WS),
-    Case(
-        "workspace.read",
-        {"path": "link/secret.txt"},
-        "workspace_path",
-        WS,
-        setup="symlink",
-    ),
-    Case("workspace.read", {"path": "link"}, "workspace_path", WS, setup="symlink"),
-    Case("workspace.read", {"path": "ok.txt"}, "tool_off", setup="symlink"),
-    Case(
-        "workspace.delete",
-        {"path": "link/secret.txt"},
-        "workspace_path",
-        WS,
-        setup="symlink",
-    ),
-    Case("workspace.delete", {"path": ".."}, "invalid_arguments", WS),
-    # task-50: a pin never leaves the workspace or follows a symlink.
-    Case(
-        "workspace.pin",
-        {"path": "link/secret.txt"},
-        "workspace_path",
-        WS,
-        setup="symlink",
-    ),
-    Case("workspace.pin", {"path": "../x"}, "invalid_arguments", WS),
-    Case("workspace.pin", {"path": "/etc/passwd"}, "invalid_arguments", WS),
-    Case("workspace.pin", {"path": "missing.txt"}, "not_found", WS),
-    Case(
-        "workspace.unpin",
-        {"path": "link/secret.txt"},
-        "workspace_path",
-        WS,
-        setup="symlink",
-    ),
-    Case("workspace.unpin", {"path": "../x"}, "invalid_arguments", WS),
-    Case(
-        "workspace.copy",
-        {"source": "ok.txt", "destination": "link/copy.txt"},
-        "workspace_path",
-        WS,
-        setup="symlink",
-    ),
-    Case(
-        "workspace.copy",
-        {"source": "link/secret.txt", "destination": "copy.txt"},
-        "workspace_path",
-        WS,
-        setup="symlink",
-    ),
-    Case(
-        "workspace.save_to_store",
-        {"path": "ok.txt", "store_id": "<other>", "store_path": "ok.txt"},
-        "read_only",
-        WS,
-        setup="other_store_symlink",
-    ),
-    Case(
-        "workspace.save_to_store",
-        {"path": "ok.txt", "store_id": OTHER_STORE, "store_path": "ok.txt"},
-        "store_not_attached",
-        WS,
-        setup="symlink",
-    ),
-    Case(
-        "workspace.save_to_store",
-        {"path": "link/secret.txt", "store_id": "<own>", "store_path": "x.txt"},
-        "workspace_path",
-        WS,
-        setup="symlink",
-    ),
-    Case(
-        "workspace.save_to_store",
-        {"path": "ok.txt", "store_id": "<own>", "store_path": "ok.txt"},
-        "tool_off",
-        {**WS, "tools__knowledge": False},
-        setup="symlink",
-    ),
-]
-
-SB = {"tools__workspace": True, "tools__sandbox": True}
-RUN = {"language": "bash", "code": "cat /data/options.json"}
-# Task-36: sandbox.run. A denied call starts no sandbox (FakeSandbox records
-# every run in store_calls) and writes no workspace file.
-SANDBOX_CASES = [
-    Case("workspace.clear", {}, "tool_off"),
-    Case("workspace.clear", {"agent_id": "<other agent>"}, "invalid_arguments", WS),
-    Case("sandbox.run", RUN, "tool_off"),
-    Case("sandbox.run", RUN, "tool_off", WS),
-    Case("sandbox.run", {**RUN, "workspace": "/data"}, "invalid_arguments", SB),
-    Case("sandbox.run", {**RUN, "agent_id": "<other agent>"}, "invalid_arguments", SB),
-    Case("sandbox.run", {"language": "perl", "code": "1"}, "invalid_arguments", SB),
-    Case("sandbox.run", {"language": "bash", "code": "  "}, "invalid_arguments", SB),
-    # The limit is set: the default (1000, TASK-109) is a runaway limit.
-    Case(
-        "sandbox.run",
-        RUN,
-        "sandbox_run_limit",
-        {**SB, "sandbox__runs_per_turn": 10},
-        setup="sandbox_runs_used",
-    ),
-    Case("sandbox.run", RUN, "unavailable", SB, setup="sandbox_unavailable"),
-    Case("sandbox.run", RUN, "workspace_quota", SB, setup="workspace_full"),
-]
-
-SKILL = {"tools__skill": True}
-SKILL_WRITE = {
-    "description": "A guide.",
-    "instructions": "Do the task in two steps.",
-}
-
-# Sub-agents (task-51.5): a core that allows them, and targets that are not
-# a live sub-agent of the invocation agent. test_sub_agent_tools.py has the
-# cases with real targets (the caller, its parent, another agent's child).
-PARENT_CORE = {
-    "tools__self": True,
-    "guardrails": {"sub_agent_depth": 1},
-    "budget__daily_usd": 1.0,
-}
-SUB_AGENT_CASES = [
-    Case("self.list_sub_agents", {}, "tool_off", {"tools__self": True}),
-    Case("self.list_sub_agents", {"agent_id": "x"}, "invalid_arguments", PARENT_CORE),
-    Case(
-        "self.create_sub_agent",
-        {"name": "A", "instructions": "x", "core": {"tools": {"manage": True}}},
-        "exceeds_parent",
-        PARENT_CORE,
-    ),
-    Case(
-        "self.create_sub_agent",
-        {"name": "A", "instructions": "x"},
-        "tool_off",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.update_sub_agent",
-        {"sub_agent": "nobody", "instructions": "x"},
-        "not_a_sub_agent",
-        PARENT_CORE,
-    ),
-    Case("self.update_sub_agent", {"sub_agent": "x", "enabled": True}, "tool_off"),
-    Case(
-        "self.delete_sub_agent", {"sub_agent": "nobody"}, "not_a_sub_agent", PARENT_CORE
-    ),
-    Case("self.delete_sub_agent", {"sub_agent": "x"}, "tool_off"),
-    Case(
-        "self.message_sub_agent",
-        {"sub_agent": "nobody", "text": "hi"},
-        "not_a_sub_agent",
-        PARENT_CORE,
-    ),
-    Case("self.message_sub_agent", {"sub_agent": "x", "text": "hi"}, "tool_off"),
-    Case(
-        "self.sub_agent_result",
-        {"invocation_id": "0" * 32},
-        "not_a_sub_agent",
-        PARENT_CORE,
-    ),
-    Case("self.sub_agent_result", {"invocation_id": "0" * 32}, "tool_off"),
-    Case(
-        "self.sub_agent_trace",
-        {"invocation_id": "0" * 32},
-        "not_a_sub_agent",
-        PARENT_CORE,
-    ),
-    Case("self.sub_agent_trace", {"invocation_id": "0" * 32}, "tool_off"),
 ]
 
 # Peer messages (task-55): both cores must allow the pair. test_peers.py
@@ -1061,8 +300,7 @@ PEER_CASES = [
     ),
 ]
 
-# The operator tools (TASK-86): only code agents have them.
-# test_code_calls.py runs their scope cases from code.
+# The operator tools (TASK-86): no built-in harness has them.
 OPERATOR_CASES = [
     Case("operator.ask", {"question": "Which room?"}, "tool_off"),
     Case(
@@ -1072,15 +310,19 @@ OPERATOR_CASES = [
     ),
 ]
 
+# The knowledge tools (TASK-255.5): no built-in harness has them.
+_NOTE = {"store_id": OTHER_STORE, "path": "MAIN.md"}
+KNOWLEDGE_CASES = [
+    Case("knowledge.list", {"store_id": OTHER_STORE}, "tool_off"),
+    Case("knowledge.read", _NOTE, "tool_off"),
+    Case("knowledge.search", {"query": "boiler"}, "tool_off"),
+    Case("knowledge.write", {**_NOTE, "mode": "create", "content": "x"}, "tool_off"),
+    Case("knowledge.delete", _NOTE, "tool_off"),
+]
+
 # Forks (task-58): the fork runs as the invocation agent. A refused start
 # never reaches the router.
 SELF = {"tools__self": True}
-FORK_CASES = [
-    Case("self.fork", {"task": "review"}, "tool_off"),
-    Case("self.fork", {"task": ""}, "invalid_arguments", SELF),
-    Case("self.fork", {"task": "review", "agent_id": "x"}, "invalid_arguments", SELF),
-    Case("self.fork", {"task": "review"}, "fork_limit", SELF, "forks_full"),
-]
 
 ROOM_OUTPUT = {"key": "room", "name": "Room", "platform": "sensor"}
 SELF_ONLY = {"tools__self": True}
@@ -1111,28 +353,6 @@ CASES = [
     ),
     Case(
         "output.set", {"values": {"room": 3}}, "invalid_value", SELF_ONLY, "own_output"
-    ),
-    # skill (task-51.2): the owner chain of the invocation agent
-    Case("skill.list", {}, "tool_off"),
-    Case("skill.list", {"agent_id": "<other agent>"}, "invalid_arguments", SKILL),
-    Case("skill.load", {"name": "other-notes"}, "tool_off", {}, "other_skill"),
-    Case(
-        "skill.load", {"name": "other-notes"}, "skill_not_visible", SKILL, "other_skill"
-    ),
-    Case("skill.load", {"name": "Bad Name"}, "invalid_arguments", SKILL),
-    Case("skill.write", {"name": "mine", **SKILL_WRITE}, "tool_off"),
-    Case(
-        "skill.write",
-        {"name": "shared-guide", **SKILL_WRITE},
-        "skill_read_only",
-        SKILL,
-        "shared_skill",
-    ),
-    Case(
-        "skill.write",
-        {"name": "mine", "owner_agent_id": "<other>", **SKILL_WRITE},
-        "invalid_arguments",
-        SKILL,
     ),
     # ha
     Case("ha.get_state", {"entity_id": "light.kitchen"}, "out_of_scope", READ_HALL),
@@ -1369,241 +589,57 @@ CASES = [
         "command_not_permitted",
         {"tools__ha": {"level": "admin"}},
     ),
-    # knowledge
-    Case("knowledge.list", {"store_id": OTHER_STORE}, "store_not_attached"),
-    Case(
-        "knowledge.read",
-        {"store_id": OTHER_STORE, "path": "MAIN.md"},
-        "store_not_attached",
-    ),
-    Case(
-        "knowledge.read",
-        {"store_id": "<own>", "path": "notes/../../other/MAIN.md"},
-        "invalid_arguments",
-    ),
-    Case(
-        "knowledge.read",
-        {"store_id": "<own>", "path": "a//b.md"},
-        "invalid_arguments",
-    ),
-    Case(
-        "knowledge.write",
-        {"store_id": "<own>", "path": "..\\x.md", "mode": "create", "content": "x"},
-        "invalid_arguments",
-    ),
-    Case(
-        "knowledge.delete",
-        {"store_id": "<own>", "path": "./MAIN.md"},
-        "invalid_arguments",
-    ),
-    Case(
-        "knowledge.search",
-        {"query": "boiler", "store_ids": [OTHER_STORE]},
-        "store_not_attached",
-    ),
-    Case(
-        "knowledge.write",
-        {"store_id": "<other>", "path": "a.md", "mode": "create", "content": "x"},
-        "read_only",
-        setup="other_store",
-    ),
-    Case(
-        "knowledge.write",
-        {"store_id": OTHER_STORE, "path": "a.md", "mode": "create", "content": "x"},
-        "store_not_attached",
-    ),
-    Case(
-        "knowledge.delete",
-        {"store_id": "<other>", "path": "a.md"},
-        "read_only",
-        setup="other_store",
-    ),
-    Case("knowledge.list", {}, "tool_off", {"tools__knowledge": False}),
-    # memory
-    Case(
-        "memory.search",
-        {"query": "heating", "agent_id": "<other agent>"},
-        "invalid_arguments",
-    ),
-    Case("memory.search", {"query": "heating"}, "tool_off", {"tools__memory": False}),
-    Case("memory.rule_stats", {"rule_id": "r1"}, "not_owner", setup="other_owner"),
-    # A turn of another agent: the owner check fails before any read.
-    Case("memory.read_turn", {"turn_id": OTHER_TURN}, "not_owner", setup="other_owner"),
-    # A turn that does not exist looks the same as another agent's turn.
-    Case("memory.read_turn", {"turn_id": "0" * 32}, "not_owner"),
-    Case("memory.read_turn", {"turn_id": "../x"}, "invalid_arguments"),
-    # self
-    Case("self.list", {"kind": "rule"}, "tool_off"),
-    Case(
-        "self.list",
-        {"kind": "rule", "agent_id": "<other agent>"},
-        "invalid_arguments",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.create",
-        {"kind": "trigger", "spec": {"type": "event", "entity_ids": ["lock.front"]}},
-        "out_of_scope",
-        SELF_READ_HALL,
-    ),
-    # TASK-160: the delivery does not change the scope check.
-    Case(
-        "self.create",
-        {
-            "kind": "trigger",
-            "spec": {
-                "type": "event",
-                "entity_ids": ["lock.front"],
-                "deliver": "conversation",
-                "instructions": "Look at the lock.",
-            },
-        },
-        "out_of_scope",
-        SELF_READ_HALL,
-    ),
-    # TASK-160: an old kind fails with an error that names the new kind.
-    Case(
-        "self.create",
-        {"kind": "subscription", "spec": {"entity_ids": ["light.hall"]}},
-        "renamed",
-        SELF_READ_HALL,
-    ),
-    Case(
-        "self.create",
-        {"kind": "trigger", "spec": {"type": "event", "event_type": "call_service"}},
-        "event_not_permitted",
-        SELF_READ_HALL,
-    ),
-    Case(
-        "self.update",
-        {
-            "kind": "trigger",
-            "item_id": "r1",
-            "spec": {"type": "event", "entity_ids": ["light.hall"]},
-        },
-        "not_owner",
-        SELF_READ_HALL,
-        setup="other_owner",
-    ),
-    Case(
-        "self.update",
-        {
-            "kind": "trigger",
-            "item_id": "s1",
-            "spec": {"type": "event", "entity_ids": ["light.kitchen"]},
-        },
-        "out_of_scope",
-        SELF_READ_HALL,
-        setup="own_item",
-    ),
-    Case(
-        "self.set_enabled",
-        {"kind": "trigger", "item_id": "r1", "enabled": False},
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    Case(
-        "self.delete",
-        {"kind": "rule", "item_id": "r1"},
-        "not_owner",
-        {"tools__self": True},
-        setup="other_owner",
-    ),
-    *RULE_CASES,
-    # The manage group is the scope of each manage tool (task-31). With the
-    # group off, the executor refuses the call before the tool reads data.
-    *(Case(tool.name, {}, "tool_off") for tool in MANAGE_TOOLS),
     # TASK-254.3: the radio tools have the group as their whole scope.
     *(Case(tool.name, {}, "tool_off") for tool in RADIO_TOOLS),
-    *(Case(tool.name, {}, "tool_off") for tool in MANAGE_CHANGE_TOOLS),
     # Unknown tool names.
     Case("ha.run_anything", {}, "unknown_tool"),
     *REVIEW_8_CASES,
     *WORKSPACE_CASES,
-    *SANDBOX_CASES,
-    *SUB_AGENT_CASES,
     *PEER_CASES,
     *OPERATOR_CASES,
-    *FORK_CASES,
+    *KNOWLEDGE_CASES,
 ]
 
 
 # Tools that cannot get a scope denial, with the test that proves their
-# limit.
+# limit. They take no agent or item ID: the executor binds the agent ID, so
+# the only out-of-scope form is an extra argument (in CASES).
 # ha.find_entities also filters (test_find_entities_returns_only_the_read_scope),
 # but it has a denial case: states_unavailable.
 FILTER_TOOLS = {
-    # These take no agent or item ID: the executor binds the agent ID, so
-    # the only out-of-scope form is an extra argument (in CASES).
-    # memory.search also binds the agent ID
-    # (test_memory_and_self_use_the_invocation_agent), and its output file
-    # gives it denial cases (task-35).
-    "self.list": "test_memory_and_self_use_the_invocation_agent",
-    "workspace.list": "test_workspace_list_uses_the_invocation_agent",
-    "workspace.clear": "test_workspace_clear_uses_the_invocation_agent",
-    "self.get_pipeline": "test_pipeline_tools_use_the_invocation_agent",
-    "self.pipeline_history": "test_pipeline_tools_use_the_invocation_agent",
-    "self.diff_pipeline": "test_pipeline_tools_use_the_invocation_agent",
-    "self.rollback_pipeline": "test_pipeline_tools_use_the_invocation_agent",
-    # TASK-157: it takes any decision model; the app checks the model at
-    # each call. Its scope is the invocation agent.
-    "self.set_pipeline_settings": "test_pipeline_tools_use_the_invocation_agent",
-    "skill.list": "test_skill_list_uses_the_invocation_agent",
-    "self.list_models": "test_list_models_reads_the_catalogue_with_no_model_call",
-    "self.list_sub_agents": "test_sub_agent_list_uses_the_invocation_agent",
     "peer.list": "test_peer_list_uses_the_invocation_agent",
+    "llm.list_models": "test_llm_list_models_reads_the_catalogue_with_no_model_call",
 }
-NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
-# Tools of code agents only (task-66.5). For a pipeline agent they are off
-# (test_the_llm_tools_are_off_for_pipeline_agents). test_code_calls.py runs
-# their scope cases from code (the self.ask_model and self.decide cases).
+NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool", "tool_removed"}
+# Tools whose scope cases run from the code of a code agent (task-66.5):
+# test_code_calls.py and test_code_llm.py. The model scope of llm.ask and
+# llm.decide is the allowed models, which the providers component checks
+# before each request (TASK-157).
 CODE_ONLY_TOOLS = {
     "llm.ask",
     "llm.decide",
-    "llm.list_models",
     "operator.ask",
     "operator.request_call",
+    # TASK-255.5: retired. test_the_retired_tools_answer_that_they_are_gone.
+    *(case.tool for case in KNOWLEDGE_CASES),
     # TASK-158: the pin tools. Their queries filter by the invocation agent;
     # test_pin_tools.py has the scope cases.
     "self.pin",
     "self.unpin",
     "self.list_pins",
 }
-# Tools whose model scope the providers component checks before each
-# request (TASK-157): an unknown model or a model out of allowed_models.
-# test_handlers.py (test_ask_model_and_decide_call_allowed_models_and_count_cost)
-# and test_guardrails.py (test_a_refused_chat_model_is_never_built) prove
-# that such a call never reaches the provider.
-MODEL_SCOPE_TOOLS = {"self.ask_model"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
-GROUP_SCOPE_TOOLS = {
-    tool.name for tool in MANAGE_TOOLS + MANAGE_CHANGE_TOOLS + RADIO_TOOLS
-}
+GROUP_SCOPE_TOOLS = {tool.name for tool in RADIO_TOOLS}
 
 
 def test_every_tool_has_an_out_of_scope_case() -> None:
     names = {tool.name for tool in ALL_TOOLS}
     covered = {case.tool for case in CASES if case.code not in NOT_SCOPE_CODES}
-    assert names - covered == (
-        set(FILTER_TOOLS) | GROUP_SCOPE_TOOLS | CODE_ONLY_TOOLS | MODEL_SCOPE_TOOLS
-    )
+    assert names - covered == set(FILTER_TOOLS) | GROUP_SCOPE_TOOLS | CODE_ONLY_TOOLS
     for test in FILTER_TOOLS.values():
         assert test in globals()
     group_off = {case.tool for case in CASES if case.code == "tool_off"}
     assert group_off >= GROUP_SCOPE_TOOLS
-
-
-def _plant_symlink(h: Harness, agent: Agent) -> None:
-    """A workspace with a file and a symlink to a folder outside it."""
-    assert h.workspaces is not None
-    outside = h.workspaces.base.parent / "outside"
-    outside.mkdir(exist_ok=True)
-    (outside / "secret.txt").write_text("secret")
-    root = h.workspaces.base / agent.id
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "ok.txt").write_text("ok")
-    (root / "link").symlink_to(outside, target_is_directory=True)
 
 
 async def _add_services(h: Harness) -> None:
@@ -1631,41 +667,9 @@ async def _peer_agent_for(h: Harness, case: Case) -> Agent:
 
 
 async def _agent_for(h: Harness, case: Case) -> Agent:
-    agent = await _case_agent(h, case)
-    if case.args.get("store_id") == "<own>":
-        # A pipeline agent: a code agent has no private store (TASK-98).
-        assert agent.private_store is not None
-    return agent
-
-
-async def _case_agent(h: Harness, case: Case) -> Agent:
-    # "forks_full": the agent runs the most forks (task-58).
-    h.forks.running = h.forks.limit if case.setup == "forks_full" else 0
     if case.setup in {"peer_unlisted", "peer_one_way"}:
         return await _peer_agent_for(h, case)
     changes = dict(case.definition)
-    if case.setup == "other_store_symlink":
-        agent = await _agent_for(h, Case(case.tool, {}, "", changes, "other_store"))
-        _plant_symlink(h, agent)
-        return agent
-    if case.setup == "other_store":
-        # An agent attaches only stores of its own type (TASK-231.6).
-        other = await h.store(changes.get("kind", "pipeline"), "other")
-        own = await h.agent(name="Probe", **changes)
-        # A code agent has no private store (TASK-98).
-        knowledge = [
-            *(
-                [{"store_id": own.private_store.id, "access": "read_write"}]
-                if own.private_store is not None
-                else []
-            ),
-            {"store_id": other, "access": "read"},
-        ]
-        definition = own.definition.to_data()
-        definition["knowledge"] = knowledge
-        return await h.agents.update(
-            own.id, AgentDefinition.from_json(json.dumps(definition))
-        )
     if case.setup == "group":
         # A light group in the kitchen with a member in the lounge.
         h.ha.registry["entity"].append(
@@ -1686,7 +690,6 @@ async def _case_agent(h: Harness, case: Case) -> Agent:
         )
     if case.setup == "extra_services":
         await _add_services(h)
-    await _skill_setup(h, case)
     if case.setup == "group_locks":
         await h.ha.set_state("group.locks", "locked", {"entity_id": ["lock.front"]})
         await wait_until(lambda: h.states.get("group.locks") is not None)
@@ -1696,26 +699,9 @@ async def _case_agent(h: Harness, case: Case) -> Agent:
         # as after a reconnect before the state reload ends.
         h.states._synced = False
         assert not h.registry.stale
-    if case.setup == "own_item_r1":
-        h.agent_state.owners["r1"] = agent.id
-    if case.setup == "boom":
-
-        async def boom(rule_id: str) -> str:
-            msg = "db locked"
-            raise RuntimeError(msg)
-
-        h.history.rule_owner = boom  # type: ignore[method-assign]
-    if case.setup == "other_owner":
-        h.history.owners["r1"] = "another-agent"
-        h.history.owners[OTHER_TURN] = "another-agent"
-        h.agent_state.owners["r1"] = "another-agent"
-        h.agent_state.owners["i1"] = "another-agent"
     if case.setup == "own_item":
         h.agent_state.owners["s1"] = agent.id
     await _output_setup(h, case, agent)
-    if case.setup == "symlink":
-        _plant_symlink(h, agent)
-    _sandbox_setup(h, case, agent)
     return agent
 
 
@@ -1730,54 +716,13 @@ async def _output_setup(h: Harness, case: Case, agent: Agent) -> None:
         await h.outputs.component.create(agent.id, "output", ROOM_OUTPUT)
 
 
-async def _skill_setup(h: Harness, case: Case) -> None:
-    assert h.skills is not None
-    if case.setup == "other_skill":
-        other = await h.agent(name="Other")
-        await h.skills.library.agent_write(
-            other.id, "other-notes", "Notes of another agent.", "Secret notes."
-        )
-    if case.setup == "shared_skill":
-        await h.skills.library.create(
-            "---\nname: shared-guide\ndescription: Shared.\n---\nShared text.\n"
-        )
-
-
-def _sandbox_setup(h: Harness, case: Case, agent: Agent) -> None:
-    if case.setup == "sandbox_runs_used":
-        h.sandbox.counts["inv-1"] = 10
-    if case.setup == "sandbox_unavailable":
-        h.sandbox.available = False
-    if case.setup == "workspace_full":
-        assert h.workspaces is not None
-        root = h.workspaces.base / agent.id
-        root.mkdir(parents=True, exist_ok=True)
-        (root / "big.bin").write_bytes(b"x" * (1024 * 1024))
-
-
-def _resolve_args(agent: Agent, args: dict[str, Any]) -> dict[str, Any]:
-    if args.get("store_id") == "<own>":
-        assert agent.private_store is not None
-        return {**args, "store_id": agent.private_store.id}
-    if args.get("store_id") == "<other>":
-        other = next(
-            a.store_id
-            for a in agent.definition.knowledge
-            if agent.private_store is None or a.store_id != agent.private_store.id
-        )
-        return {**args, "store_id": other}
-    return args
-
-
 @pytest.mark.parametrize("case", CASES, ids=lambda c: f"{c.tool}-{c.code}")
 async def test_out_of_scope_call_never_reaches_ha_or_a_store(
     h: Harness, case: Case
 ) -> None:
     agent = await _agent_for(h, case)
-    args = _resolve_args(agent, case.args)
     h.reset()
-    files = h.workspace_files()
-    result = await h.call(agent, case.tool, args)
+    result = await h.call(agent, case.tool, case.args)
     assert not result.ok
     assert result.error_code == case.code, result.error
     assert h.ha.ha_commands() == []
@@ -1785,12 +730,6 @@ async def test_out_of_scope_call_never_reaches_ha_or_a_store(
     # No managed output changes, so the link sends nothing (task-64).
     assert h.outputs is not None
     assert h.outputs.published == []
-    # No workspace file appears, changes or goes (task-35).
-    assert h.workspace_files() == files
-    if case.setup.endswith("symlink"):
-        assert h.workspaces is not None
-        outside = h.workspaces.base.parent / "outside"
-        assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
     # Every denied call is in the audit log.
     entries = await h.audit.entries(agent.id)
     assert entries[0].decision == "denied"
@@ -2273,48 +1212,6 @@ async def test_read_tools_return_last_reported(h: Harness) -> None:
     assert h.ha.ha_commands() == []
 
 
-async def test_knowledge_search_passes_only_attached_stores(h: Harness) -> None:
-    agent = await h.agent()
-    assert agent.private_store is not None
-    result = await h.call(agent, "knowledge.search", {"query": "boiler"})
-    assert result.ok, result.error
-    assert h.knowledge.calls == [
-        ("search", (agent.private_store.id,), "boiler", agent.id)
-    ]
-    result = await h.call(
-        agent,
-        "knowledge.write",
-        {
-            "store_id": agent.private_store.id,
-            "path": "notes.md",
-            "mode": "create",
-            "content": "x",
-        },
-    )
-    assert result.ok
-    assert h.knowledge.calls[-1] == (
-        "write",
-        agent.private_store.id,
-        "notes.md",
-        agent.id,
-    )
-
-
-async def test_memory_and_self_use_the_invocation_agent(h: Harness) -> None:
-    agent = await h.agent(tools__self=True)
-    h.history.owners["r1"] = agent.id
-    h.agent_state.owners["r1"] = agent.id
-    assert (await h.call(agent, "memory.search", {"query": "q"})).ok
-    assert (await h.call(agent, "memory.rule_stats", {"rule_id": "r1"})).ok
-    h.history.owners["b" * 32] = agent.id
-    read = await h.call(agent, "memory.read_turn", {"turn_id": "b" * 32})
-    assert read.ok and read.data == {"turn_id": "b" * 32}
-    assert ("read_turn", agent.id, "b" * 32, False) in h.history.calls
-    assert (await h.call(agent, "self.delete", {"kind": "rule", "item_id": "r1"})).ok
-    agent_ids = {call[1] for call in h.store_calls()}
-    assert agent_ids == {agent.id}
-
-
 async def _set_peers(
     h: Harness,
     agent: Agent,
@@ -2347,109 +1244,37 @@ async def test_peer_list_uses_the_invocation_agent(h: Harness) -> None:
     assert h.store_calls() == []
 
 
-async def test_sub_agent_list_uses_the_invocation_agent(h: Harness) -> None:
-    """Task-51.5: an agent lists only its own live sub-agents."""
-    first = await h.agent(name="First", **PARENT_CORE)
-    second = await h.agent(name="Second", **PARENT_CORE)
-    created = await h.call(
-        first, "self.create_sub_agent", {"name": "Helper", "instructions": "x"}
-    )
-    assert created.ok, created.error
-    own = await h.call(first, "self.list_sub_agents", {})
-    other = await h.call(second, "self.list_sub_agents", {})
-    assert [a["name"] for a in own.data["sub_agents"]] == ["Helper"]
-    assert other.data == {"sub_agents": []}
+@pytest.fixture
+def library_kind() -> Iterator[str]:
+    """A harness kind that calls the tools of the client library."""
+    with other_kind(Feature.CLIENT_LIBRARY) as kind:
+        yield kind
 
 
-async def test_pipeline_tools_use_the_invocation_agent(h: Harness) -> None:
-    """Task-51.1: the pipeline tools read and change the invocation agent only."""
-    agent = await h.agent(tools__self=True, guardrails__max_chain_depth=7)
-    h.reset()
-    read = await h.call(agent, "self.get_pipeline", {})
-    assert read.ok, read.error
-    # The tool adds the read-only parts of the core (no model allowlist:
-    # TASK-157).
-    assert read.data["core"]["guardrails"]["max_chain_depth"] == 7
-    assert "models" not in read.data["core"]["guardrails"]
-    assert (await h.call(agent, "self.pipeline_history", {"limit": 5})).ok
-    assert (await h.call(agent, "self.diff_pipeline", {"from_version": 0})).ok
-    rolled = await h.call(
-        agent, "self.rollback_pipeline", {"version": 1, "reason": "r"}
-    )
-    assert rolled.ok, rolled.error
-    model = {"provider": "openai", "model": "gpt-6-luna"}
-    changed = await h.call(
-        agent, "self.set_pipeline_settings", {"decision_model": model, "reason": "r"}
-    )
-    assert changed.ok, changed.error
-    assert h.pipeline.calls == [
-        ("get", agent.id),
-        ("history", agent.id, 5),
-        ("diff", agent.id, 0, None),
-        ("rollback", agent.id, 1, "agent"),
-        ("set_settings", agent.id, {"decision_model": model}, "agent"),
-    ]
-    # A test invocation records a change but does not make it.
-    h.reset()
-    dry = await h.call(
-        agent, "self.rollback_pipeline", {"version": 1, "reason": "r"}, dry_run=True
-    )
-    assert dry.ok
-    assert h.pipeline.calls == []
-
-
-async def test_a_pipeline_write_refuses_a_model_that_the_app_does_not_know(
-    h: Harness,
+async def test_the_retired_tools_answer_that_they_are_gone(
+    h: Harness, library_kind: str
 ) -> None:
-    """TASK-156 review S2: an unknown model fails at the write with
-    model_unknown, before the store, so that the agent can fix the ID."""
-    agent = await h.agent(tools__self=True)
-    typo = {"provider": "openai", "model": "gpt-6.2-sool"}
-    h.models.unknown = {"openai:gpt-6.2-sool"}
+    """TASK-158, TASK-159, TASK-255.5: a kind with the client library gets
+    ``tool_removed`` from the old operator and knowledge tools."""
+    agent = await h.agent(kind=library_kind)
     h.reset()
-    settings = await h.call(
-        agent, "self.set_pipeline_settings", {"decision_model": typo, "reason": "r"}
-    )
-    assert (settings.ok, settings.error_code) == (False, "model_unknown")
-    assert "gpt-6.2-sool" in (settings.error or "")
-    model_handler = await h.call(
-        agent,
-        "self.change_pipeline",
-        {
-            "changes": [{"op": "add", "spec": _model_rule(model=typo)}],
-            "reason": "r",
-        },
-    )
-    assert (model_handler.ok, model_handler.error_code) == (False, "model_unknown")
-    decision = _rule(
-        action={
-            "type": "decision",
-            "model": typo,
-            "questions": [{"type": "yes_no", "name": "cold", "text": "Cold?"}],
-        }
-    )
-    created = await h.call(agent, "self.create", decision)
-    assert (created.ok, created.error_code) == (False, "model_unknown")
-    assert h.pipeline.calls == []
+    for case in OPERATOR_CASES + KNOWLEDGE_CASES:
+        result = await h.call(agent, case.tool, case.args)
+        assert result.error_code == "tool_removed"
+    assert h.ha.ha_commands() == []
     assert h.store_calls() == []
-    # A known model passes.
-    h.models.unknown = set()
-    known = await h.call(
-        agent, "self.set_pipeline_settings", {"decision_model": typo, "reason": "r"}
-    )
-    assert known.ok, known.error
 
 
-async def test_list_models_reads_the_catalogue_with_no_model_call(
-    h: Harness,
+async def test_llm_list_models_reads_the_catalogue_with_no_model_call(
+    h: Harness, library_kind: str
 ) -> None:
     """TASK-157: the model list is read only. It passes the filters to the
     catalogue and makes no model call."""
-    agent = await h.agent(tools__self=True)
+    agent = await h.agent(kind=library_kind)
     h.reset()
     result = await h.call(
         agent,
-        "self.list_models",
+        "llm.list_models",
         {"provider": "openai", "text": "gpt-6", "reasoning": True, "limit": 5},
     )
     assert result.ok, result.error
@@ -2458,44 +1283,23 @@ async def test_list_models_reads_the_catalogue_with_no_model_call(
     # TASK-222: the usage window and the purpose filter pass through.
     assert h.models.listed_usage == [("7d", None)]
     again = await h.call(
-        agent, "self.list_models", {"usage": "30d", "purpose": "code_sub_agent"}
+        agent, "llm.list_models", {"usage": "30d", "purpose": "code_sub_agent"}
     )
     assert again.ok, again.error
     assert h.models.listed_usage[-1] == ("30d", "code_sub_agent")
-    bad = await h.call(agent, "self.list_models", {"usage": "1d"})
+    bad = await h.call(agent, "llm.list_models", {"usage": "1d"})
     assert bad.error_code == "invalid_arguments"
     # TASK-226: the sort passes through; no sort keeps the catalogue order.
     assert h.models.listed_sort == [None, None]
     for sort in ("price", "tier"):
-        sorted_ = await h.call(agent, "self.list_models", {"sort": sort})
+        sorted_ = await h.call(agent, "llm.list_models", {"sort": sort})
         assert sorted_.ok, sorted_.error
         assert h.models.listed_sort[-1] == sort
-    wrong = await h.call(agent, "self.list_models", {"sort": "name"})
+    wrong = await h.call(agent, "llm.list_models", {"sort": "name"})
     assert wrong.error_code == "invalid_arguments"
     assert h.models.calls == []
     assert h.store_calls() == []
     assert h.ha.ha_commands() == []
-
-
-async def test_workspace_list_uses_the_invocation_agent(h: Harness) -> None:
-    agent = await h.agent(**WS)
-    other = await h.agent(name="Other", **WS)
-    assert h.workspaces is not None
-    h.workspaces.base.joinpath(other.id).mkdir(parents=True)
-    h.workspaces.base.joinpath(other.id, "private.csv").write_text("a\n1\n")
-    result = await h.call(agent, "workspace.list", {})
-    assert result.ok, result.error
-    assert result.data["files"] == []
-    assert result.data["quota_bytes"] == 1024 * 1024
-
-
-async def test_store_tools_report_a_missing_store(tmp_path: Path) -> None:
-    async with harness(tmp_path) as h:
-        object.__setattr__(h.executor._env, "knowledge", None)
-        agent = await h.agent()
-        result = await h.call(agent, "knowledge.list", {})
-        assert not result.ok
-        assert result.error_code == "unavailable"
 
 
 # ------------------------------------------------------------ admin
@@ -2713,52 +1517,6 @@ async def test_registry_stays_stale_until_the_reload_ends(h: Harness) -> None:
 # ------------------------------------------------ review-8 regressions
 
 
-async def test_an_event_trigger_stores_the_checked_spec(h: Harness) -> None:
-    agent = await h.agent(**SELF_READ_HALL)
-    result = await h.call(
-        agent,
-        "self.create",
-        {"kind": "trigger", "spec": {"type": "event", "entity_ids": ["light.hall"]}},
-    )
-    assert result.ok, result.error
-    assert h.agent_state.specs == [
-        {
-            "type": "event",
-            "entity_ids": ["light.hall"],
-            "include_own_writes": False,
-            "deliver": "code",
-        }
-    ]
-
-
-async def test_admin_event_subscription_is_strict(h: Harness) -> None:
-    agent = await h.agent(tools__self=True, tools__ha={"level": "admin"})
-    # call_service is denied at every level (task-16 review, M3).
-    spec = {
-        "type": "event",
-        "event_type": "automation_triggered",
-        "debounce_seconds": 5,
-    }
-    result = await h.call(agent, "self.create", {"kind": "trigger", "spec": spec})
-    assert result.ok, result.error
-    spec = {
-        "type": "event",
-        "event_type": "automation_triggered",
-        "entity_globs": ["*"],
-    }
-    result = await h.call(agent, "self.create", {"kind": "trigger", "spec": spec})
-    assert result.error_code == "invalid_spec"
-    # HA refuses these (TASK-210.31).
-    for event_type, code in (
-        ("state_reported", "event_not_permitted"),
-        (["a"], "invalid_spec"),
-        (7, "invalid_spec"),
-    ):
-        bad = {"type": "event", "event_type": event_type}
-        result = await h.call(agent, "self.create", {"kind": "trigger", "spec": bad})
-        assert result.error_code == code
-
-
 async def test_state_cache_resync_permits_calls_again(h: Harness) -> None:
     agent = await h.agent(**READ_HALL)
     h.states._synced = False
@@ -2770,174 +1528,4 @@ async def test_state_cache_resync_permits_calls_again(h: Harness) -> None:
     assert result.ok, result.error
 
 
-async def test_check_failure_is_logged_and_audited(
-    h: Harness, caplog: pytest.LogCaptureFixture
-) -> None:
-    async def boom(rule_id: str) -> str:
-        msg = "db locked"
-        raise RuntimeError(msg)
-
-    h.history.rule_owner = boom  # type: ignore[method-assign]
-    agent = await h.agent()
-    result = await h.call(agent, "memory.rule_stats", {"rule_id": "r1"})
-    assert result.error_code == "check_failed"
-    assert "db locked" not in (result.error or "")
-    assert "db locked" in caplog.text
-    [entry] = await h.audit.entries(agent.id)
-    assert entry.decision == "denied"
-    assert entry.reason_code == "check_failed"
-
-
 # ------------------------------------------------------------ task-36
-
-
-async def test_sandbox_run_uses_the_invocation_agent_and_is_audited(
-    h: Harness,
-) -> None:
-    agent = await h.agent(**SB, sandbox__runs_per_turn=10)
-    result = await h.call(agent, "sandbox.run", {"language": "python", "code": "1"})
-    assert result.ok, result.error
-    assert h.sandbox.calls == [("sandbox.run", agent.id, "python", "1")]
-    [entry] = await h.audit.entries(agent.id)
-    assert entry.tool == "sandbox.run"
-    assert entry.decision == "allowed"
-    assert entry.request is not None
-    assert entry.request["code"] == "1"
-    assert entry.request["limits"]["runs_per_turn"] == 10
-
-
-async def test_sandbox_run_of_a_code_agent_starts_no_run(h: Harness) -> None:
-    # Review S6 (TASK-187): a code agent has no agent workspace, so a
-    # workspace run never shares the outer UID of its live worker.
-    agent = await h.agent(**SB, kind="code")
-    result = await h.call(agent, "sandbox.run", RUN)
-    assert not result.ok
-    assert result.error_code == "unavailable"
-    assert "no analysis workspace" in (result.error or "")
-    assert h.sandbox.calls == []
-
-
-async def test_sandbox_run_in_a_test_invocation_runs_no_code(h: Harness) -> None:
-    agent = await h.agent(**SB)
-    result = await h.call(agent, "sandbox.run", RUN, dry_run=True)
-    assert result.ok
-    assert result.data["dry_run"] is True
-    assert h.sandbox.calls == []
-
-
-async def test_sandbox_run_counts_runs_per_turn(h: Harness) -> None:
-    agent = await h.agent(**SB, sandbox__runs_per_turn=2)
-    for _ in range(2):
-        assert (await h.call(agent, "sandbox.run", RUN)).ok
-    result = await h.call(agent, "sandbox.run", RUN)
-    assert result.error_code == "sandbox_run_limit"
-    assert len(h.sandbox.calls) == 2
-
-
-async def test_workspace_clear_uses_the_invocation_agent(h: Harness) -> None:
-    agent = await h.agent(**WS)
-    other = await h.agent(name="Other", **WS)
-    assert h.workspaces is not None
-    h.workspaces.base.joinpath(other.id).mkdir(parents=True)
-    h.workspaces.base.joinpath(other.id, "private.csv").write_text("a\n1\n")
-    await h.workspaces.for_agent(agent).write_bytes("own/a.csv", b"1")
-    result = await h.call(agent, "workspace.clear", {})
-    assert result.ok, result.error
-    assert result.data == {"cleared": True, "entries": 1}
-    assert h.workspaces.base.joinpath(other.id, "private.csv").exists()
-    assert list(h.workspaces.for_agent(agent).root.iterdir()) == []
-
-
-async def test_skill_list_uses_the_invocation_agent(h: Harness) -> None:
-    assert h.skills is not None
-    other = await h.agent(name="Other")
-    await h.skills.library.agent_write(other.id, "other-notes", "Other.", "Secret.")
-    agent = await h.agent(name="Probe", **SKILL)
-    await h.skills.library.agent_write(agent.id, "own-notes", "Own.", "Mine.")
-    await h.skills.library.create(
-        "---\nname: shared-guide\ndescription: Shared.\n---\nShared text.\n"
-    )
-    result = await h.call(agent, "skill.list", {})
-    assert result.ok, result.error
-    assert [(s["name"], s["owner"]) for s in result.data] == [
-        ("own-notes", "own"),
-        ("shared-guide", "shared"),
-    ]
-    other_view = await h.call(other, "skill.list", {})
-    assert not other_view.ok
-    assert other_view.error_code == "tool_off"
-
-
-async def test_skill_write_and_load_own_skill(h: Harness) -> None:
-    assert h.skills is not None
-    agent = await h.agent(**SKILL)
-    h.reset()
-    written = await h.call(
-        agent,
-        "skill.write",
-        {"name": "mine", **SKILL_WRITE, "files": {"ref/a.md": "Extra."}},
-    )
-    assert written.ok, written.error
-    assert written.data == {"name": "mine", "version": 1, "changed": True}
-    again = await h.call(
-        agent,
-        "skill.write",
-        {"name": "mine", **SKILL_WRITE, "instructions": "New.", "base_version": 1},
-    )
-    assert again.data["version"] == 2
-    loaded = await h.call(agent, "skill.load", {"name": "mine", "version": 1})
-    assert loaded.ok, loaded.error
-    assert "Do the task in two steps." in loaded.data["text"]
-    assert loaded.data["files"] == ["ref/a.md"]
-    assert loaded.data["owner"] == "own"
-    assert "untrusted" in loaded.data["trust"]
-    file = await h.call(
-        agent, "skill.load", {"name": "mine", "version": 1, "file": "ref/a.md"}
-    )
-    assert file.data["text"] == "Extra."
-    stale = await h.call(
-        agent,
-        "skill.write",
-        {"name": "mine", **SKILL_WRITE, "base_version": 1},
-    )
-    assert not stale.ok
-    assert stale.error_code == "version_conflict"
-
-
-async def test_skill_write_dry_run_writes_nothing(h: Harness) -> None:
-    assert h.skills is not None
-    agent = await h.agent(**SKILL)
-    h.reset()
-    result = await h.call(
-        agent, "skill.write", {"name": "mine", **SKILL_WRITE}, dry_run=True
-    )
-    assert result.ok
-    assert result.data["dry_run"] is True
-    assert h.store_calls() == []
-    assert await h.skills.library.visible(agent.id) == []
-
-
-async def test_skill_write_refuses_an_invalid_skill(h: Harness) -> None:
-    agent = await h.agent(**SKILL)
-    h.reset()
-    result = await h.call(
-        agent,
-        "skill.write",
-        {"name": "mine", **SKILL_WRITE, "files": {"../x.md": "no"}},
-    )
-    assert not result.ok
-    assert result.error_code == "invalid_path"
-    assert h.store_calls() == []
-
-
-async def test_an_old_kind_and_an_old_tool_name_name_the_new_ones(h: Harness) -> None:
-    """TASK-160: ``schedule`` and ``subscription`` are now ``trigger``, and
-    ``manage.list_schedules`` is now ``manage.list_triggers``."""
-    agent = await h.agent(**SELF_READ_HALL)
-    for kind in ("schedule", "subscription"):
-        result = await h.call(agent, "self.list", {"kind": kind})
-        assert result.error_code == "renamed"
-        assert "trigger" in (result.error or "")
-    result = await h.call(agent, "manage.list_schedules", {"agent_id": agent.id})
-    assert result.error_code == "renamed"
-    assert "manage.list_triggers" in (result.error or "")

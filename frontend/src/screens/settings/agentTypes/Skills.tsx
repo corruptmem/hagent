@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { librarySkillsQuery } from "../../../api/queries";
+import { skillsQuery } from "../../../api/queries";
 import type { ScopedSettings } from "../../../api/types";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { helpContent, helpId } from "../../../components/helpProps";
@@ -31,7 +31,7 @@ function sameSet(a: readonly string[], b: readonly string[]): boolean {
  * installed opens its page, with its versions, Update and Delete. */
 export function SkillsPage({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
-  const library = useQuery(librarySkillsQuery());
+  const library = useQuery(skillsQuery("shared"));
   const defaults = data.defaults.library_skills_default ?? [];
   const stored = data.settings.library_skills_default ?? defaults;
   const [draft, setDraft] = useState<readonly string[] | null>(null);
@@ -73,16 +73,12 @@ export function SkillsPage({ data }: { data: ScopedSettings }) {
                 <li key={skill.name}>
                   <div className="skill-text">
                     <span className="skill-name">
-                      {skill.id ? (
-                        <Link
-                          to="/skills/$skillId"
-                          params={{ skillId: skill.id }}
-                        >
-                          <code>{skill.name}</code>
-                        </Link>
-                      ) : (
+                      <Link
+                        to="/skills/$skillId"
+                        params={{ skillId: skill.id }}
+                      >
                         <code>{skill.name}</code>
-                      )}
+                      </Link>
                       <span
                         className={
                           label === "GitHub"

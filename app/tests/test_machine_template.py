@@ -58,13 +58,12 @@ from hagent_app.machine.template_files import (
     check_file,
     writes,
 )
-from hagent_app.manage.writer import ManageWriterComponent as ManageWriter
 from hagent_app.skills import store as skill_store
 from hagent_app.skills.format import compose_skill
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.skills.store import SkillSource
-from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
+from helpers.other_kind import other_kind
 from helpers.wait import wait_until
 from test_machine_harness import Env, _env, _status
 
@@ -642,7 +641,7 @@ async def test_the_deploy_key_is_stored_and_never_shown(
         if path.is_file():
             assert KEY_LINE not in path.read_text(errors="replace")
 
-    await env.h.agents.delete(agent.id, "delete")
+    await env.h.agents.delete(agent.id)
     await wait_until(lambda: _status(env, agent.id) is None)
     for _ in range(400):
         if await _key_rows(env) == 0:
@@ -752,16 +751,9 @@ async def test_the_defaults_of_a_new_machine_agent(api: Api) -> None:
     assert body["skills"] == []
 
 
-def test_the_manage_tools_cannot_set_the_limits() -> None:
-    with pytest.raises(StoreError) as found:
-        ManageWriter._keep_limits(MachineLimits(), MachineLimits(memory_mib=512))
-    assert found.value.code == "person_only_field"
-    ManageWriter._keep_limits(MachineLimits(cpus=0.5), MachineLimits(cpus=0.5))
-
-
 def test_a_kind_without_machine_fields_takes_no_limits() -> None:
-    data = definition(machine={"limits": {"memory_mib": 512}})
-    with pytest.raises(ValueError, match=r"machine\.limits"):
+    with other_kind() as kind, pytest.raises(ValueError, match=r"machine\.limits"):
+        data = definition(kind=kind, machine={"limits": {"memory_mib": 512}})
         AgentDefinition.from_json(json.dumps(data))
 
 

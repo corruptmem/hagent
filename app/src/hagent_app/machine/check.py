@@ -1,10 +1,10 @@
 """The availability check of the machine harness (design-machine section 14).
 
 The app runs the check once at start, before its components start. The
-check is synchronous and short: it reads the install type, then makes a
-few GET requests on the Incus socket with a short time limit. It runs on
-the event loop, about 5 x 3 s in the worst case. That is acceptable at
-start only: a later "check again" action must run it in a thread.
+check is synchronous and short: it makes a few GET requests on the Incus
+socket with a short time limit. It runs on the event loop, about 5 x 3 s in
+the worst case. That is acceptable at start only: a later "check again"
+action must run it in a thread.
 
 A failed check returns ``"<reason code>: <sentence>"``. The harness is then
 unavailable: the app binds no machine runtime, and the router refuses each
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from hagent_app.config import SUPERVISOR_WS_URL, Config, ConfigError
+from hagent_app.config import Config, ConfigError
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.incus import probe, property_version
 from hagent_app.machine.lifecycle import LAYOUT_IMAGE_VERSION, foreign_overlaps
@@ -49,8 +49,6 @@ def machine_config(config: Config) -> MachineConfig:
 
 def check(config: Config) -> str | None:
     """Why this install cannot run machines, or ``None`` when it can."""
-    if config.ha_url == SUPERVISOR_WS_URL:
-        return "app_install: Machines need a standalone install, not an HA app."
     try:
         settings = machine_config(config)
     except (ConfigError, ValueError) as err:

@@ -134,16 +134,11 @@ def _invocation_brief(row: sqlite3.Row) -> dict[str, Any]:
 def list_invocations(
     conn: sqlite3.Connection,
     filters: InvocationFilter,
-    views: Sequence[TraceView] = (),
 ) -> list[dict[str, Any]]:
     """Invocations, newest first.
 
-    ``views`` are the inspect views of the harnesses
-    (``harness/views.py``). Each one adds its data to the items.
-
     ``query`` is the history search: a case-insensitive text match on the
-    request, the result and the error of the invocation, and on the input
-    and the result of its agent turns.
+    request, the result and the error of the invocation.
     """
     where = ["1 = 1"]
     args: list[Any] = []
@@ -170,11 +165,9 @@ def list_invocations(
         pattern = "%" + _escape_like(filters.query) + "%"
         where.append(
             "(i.request LIKE ? ESCAPE '\\' OR i.result LIKE ? ESCAPE '\\'"
-            " OR i.error LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM turns t"
-            " WHERE t.invocation_id = i.id AND (t.input LIKE ? ESCAPE '\\'"
-            " OR t.result LIKE ? ESCAPE '\\')))"
+            " OR i.error LIKE ? ESCAPE '\\')"
         )
-        args += [pattern] * 5
+        args += [pattern] * 3
     columns = ", ".join(f"i.{c.strip()}" for c in _LIST_COLUMNS.split(","))
     if filters.heads:
         columns += _HEADS
@@ -185,8 +178,6 @@ def list_invocations(
     args.append(filters.limit)
     items = [_invocation_brief(r) for r in conn.execute(sql, args)]
     _add_token_sums(conn, items)
-    for view in views:
-        view.annotate(conn, items)
     return items
 
 
@@ -296,70 +287,6 @@ def provider_call(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _turn(
-    conn: sqlite3.Connection, row: sqlite3.Row, audit: dict[int, dict[str, Any]]
-) -> dict[str, Any]:
-    calls = []
-    for c in conn.execute(
-        "SELECT * FROM turn_tool_calls WHERE turn_id = ? ORDER BY seq", (row["id"],)
-    ):
-        entry = audit.get(c["audit_id"]) if c["audit_id"] is not None else None
-        # The executor writes an audit row for each denial and each write.
-        # A call without a row passed the scope check.
-        calls.append(
-            {
-                "seq": c["seq"],
-                "created_at": c["created_at"],
-                "tool": c["tool"],
-                "tool_call_id": c["tool_call_id"],
-                "arguments": redact(load_json(c["arguments"])),
-                "ok": bool(c["ok"]),
-                "error_code": c["error_code"],
-                "result": redact(load_json(c["result"])),
-                "result_chars": c["result_chars"],
-                "cut": bool(c["cut"]),
-                "scope_decision": entry["decision"] if entry else "allowed",
-                "audit": entry,
-            }
-        )
-    compactions = [
-        {
-            "id": c["id"],
-            "created_at": c["created_at"],
-            "kind": c["kind"],
-            "detail": redact(load_json(c["detail"])),
-            "summary": c["summary"],
-        }
-        for c in conn.execute(
-            "SELECT * FROM turn_compactions WHERE turn_id = ? ORDER BY id",
-            (row["id"],),
-        )
-    ]
-    return {
-        "id": row["id"],
-        "agent_version": row["agent_version"],
-        "source": row["source"],
-        "source_key": row["source_key"],
-        "dry_run": bool(row["dry_run"]),
-        "started_at": row["started_at"],
-        "finished_at": row["finished_at"],
-        "status": row["status"],
-        "stop_reason": row["stop_reason"],
-        "error": row["error"],
-        "input": redact(load_json(row["input"])),
-        "prompt": redact(row["prompt"]),
-        "result": redact(load_json(row["result"])),
-        "messages": redact(load_json(row["messages"])),
-        "usage": {
-            "requests": row["requests"],
-            "tool_calls": row["tool_calls"],
-            **{k: row[k] for k in TOKENS},
-        },
-        "tool_calls": calls,
-        "compactions": compactions,
-    }
-
-
 def invocation_trace(
     conn: sqlite3.Connection,
     invocation_id: str,
@@ -368,17 +295,11 @@ def invocation_trace(
     """The full trace of one invocation, or ``None``.
 
     ``views`` are the inspect views of the harnesses
-    (``harness/views.py``). A view adds its data to the invocation, its
-    trace turns and its inbox items. A view also serves the trace of a run
-    with no invocation row."""
+    (``harness/views.py``). A view gives the inbox items of the invocation."""
     row = conn.execute(
         "SELECT * FROM invocations WHERE id = ?", (invocation_id,)
     ).fetchone()
     if row is None:
-        for view in views:
-            found = view.trace(conn, invocation_id)
-            if found is not None:
-                return found
         return None
     invocation = _invocation_brief(row)
     invocation["request"] = redact(load_json(row["request"]))
@@ -391,41 +312,10 @@ def invocation_trace(
             (invocation_id,),
         )
     ]
-    audit = {a["id"]: a for a in audit_rows}
-    turns = [
-        _turn(conn, r, audit)
-        for r in conn.execute(
-            "SELECT * FROM turns WHERE invocation_id = ? ORDER BY started_at, rowid",
-            (invocation_id,),
-        )
-    ]
     calls = [
         provider_call(r)
         for r in conn.execute(
             "SELECT * FROM provider_calls WHERE invocation_id = ? ORDER BY id",
-            (invocation_id,),
-        )
-    ]
-    # The parts of the harnesses: for example the conversation turns of
-    # code agents (TASK-71).
-    for view in views:
-        view.annotate(conn, [invocation])
-    for view in views:
-        turns += view.turns(conn, row, invocation, calls, audit_rows)
-    trials = [
-        {
-            "id": r["id"],
-            "rule_id": r["rule_id"],
-            "version": r["version"],
-            "turn_id": r["turn_id"],
-            "status": r["status"],
-            "rule_result": redact(load_json(r["rule_result"])),
-            "agent_result": redact(load_json(r["agent_result"])),
-            "detail": r["detail"],
-            "cost_usd": usd(r["cost_pusd"]),
-        }
-        for r in conn.execute(
-            "SELECT * FROM rule_trials WHERE invocation_id = ? ORDER BY created_at",
             (invocation_id,),
         )
     ]
@@ -451,10 +341,8 @@ def invocation_trace(
         "invocation": invocation,
         "inbox_items": inbox_items,
         "coalesced": coalesced,
-        "turns": turns,
         "audit": audit_rows,
         "provider_calls": calls,
-        "trials": trials,
         "cost": trace_cost(calls),
     }
 
@@ -680,16 +568,6 @@ class HaActions:
         return sql, [*tools, *services]
 
 
-# Whether a ``dry_run`` row is a would-be write of shadow mode: the shadow
-# log holds a row with its audit ID. A test invocation also gives
-# ``dry_run``, without such a row.
-_SHADOW_ROW = (
-    "EXISTS (SELECT 1 FROM code_shadow_writes AS w"
-    " WHERE w.invocation_id = tool_audit.invocation_id"
-    " AND w.audit_id = tool_audit.id) AS shadow"
-)
-
-
 @dataclass(frozen=True, slots=True)
 class AuditFilter:
     """The filters of the audit log. ``None`` means no filter."""
@@ -704,8 +582,8 @@ class AuditFilter:
     # every row. A permitted read has a row only for a call from code
     # (task-66.5), for example the read path of ``ha.call_service``.
     change_tools: frozenset[str] | None = None
-    # The "Other HA actions" view (``HaActions``). Each row also gets
-    # ``shadow``. It takes the place of ``change_tools``.
+    # The "Other HA actions" view (``HaActions``). It takes
+    # the place of ``change_tools``.
     ha_actions: HaActions | None = None
 
 
@@ -724,12 +602,10 @@ def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str,
     if filters.before is not None:
         where.append("id < ?")
         args.append(filters.before)
-    columns = "*"
     if filters.ha_actions is not None:
         clause, clause_args = filters.ha_actions.clause()
         where.append(clause)
         args.extend(clause_args)
-        columns = f"*, {_SHADOW_ROW}"
     elif filters.change_tools is not None:
         tools = sorted(filters.change_tools)
         marks = ", ".join("?" for _ in tools) or "NULL"
@@ -738,17 +614,11 @@ def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str,
         )
         args.extend(tools)
     sql = (
-        f"SELECT {columns} FROM tool_audit WHERE {' AND '.join(where)}"  # noqa: S608
+        f"SELECT * FROM tool_audit WHERE {' AND '.join(where)}"  # noqa: S608
         " ORDER BY id DESC LIMIT ?"
     )
     args.append(filters.limit)
-    rows = []
-    for r in conn.execute(sql, args):
-        entry = _audit(r)
-        if filters.ha_actions is not None:
-            entry["shadow"] = bool(r["shadow"])
-        rows.append(entry)
-    return rows
+    return [_audit(r) for r in conn.execute(sql, args)]
 
 
 # ------------------------------------------------- schedules and subscriptions

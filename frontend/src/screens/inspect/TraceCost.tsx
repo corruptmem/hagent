@@ -8,7 +8,7 @@ import type {
   TokenType,
   Trace,
 } from "../../api/types";
-import { Card, LazyDetails, TableWrap } from "../../components/ui";
+import { Card, TableWrap } from "../../components/ui";
 import {
   clockTime,
   formatCount,
@@ -187,27 +187,7 @@ function callError(call: ProviderCall): string {
  * The cost of an invocation: totals by token type, then each provider call
  * with its tokens, rates, cost by type, cache hit ratio and cost source.
  */
-/** One line about the provider calls: count, models and errors. */
-function callsLine(calls: ProviderCall[]): string {
-  const models = [...new Set(calls.map((c) => `${c.provider}/${c.model}`))];
-  const errors = calls.filter((c) => c.status === "error").length;
-  const count = `${String(calls.length)} provider call${calls.length === 1 ? "" : "s"}`;
-  return `${count}: ${models.join(", ")}${
-    errors ? `; ${String(errors)} failed` : ""
-  }`;
-}
-
-/**
- * `compact` (the side panel) shows one line about the provider calls and
- * opens the tables on request.
- */
-export function TraceCost({
-  trace,
-  compact = false,
-}: {
-  trace: Trace;
-  compact?: boolean;
-}) {
+export function TraceCost({ trace }: { trace: Trace }) {
   const { cost, provider_calls: calls } = trace;
   const priceTableTotal = TYPES.reduce((sum, t) => sum + cost.costs[t.type], 0);
   const reported = calls.filter((c) => c.cost_source === "provider").length;
@@ -330,13 +310,7 @@ export function TraceCost({
         write) · {cost.output_tokens} output tokens ({cost.reasoning_tokens}{" "}
         reasoning) · cache hit ratio {formatRate(cost.cache_hit_ratio)}
       </p>
-      {calls.length > 0 ? (
-        compact ? (
-          <LazyDetails summary={callsLine(calls)}>{() => tables}</LazyDetails>
-        ) : (
-          tables
-        )
-      ) : null}
+      {calls.length > 0 ? tables : null}
     </Card>
   );
 }

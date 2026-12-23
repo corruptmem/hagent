@@ -90,13 +90,6 @@ export function chatTime(
   return `${DAY_MONTH.format(at)} ${clock}`;
 }
 
-/** Whether two ISO times fall in the same minute. */
-export function sameMinute(a: string, b: string): boolean {
-  return (
-    Math.floor(Date.parse(a) / 60_000) === Math.floor(Date.parse(b) / 60_000)
-  );
-}
-
 /** The local calendar day of an ISO time, as a key. */
 export function localDay(value: string): string {
   const d = new Date(value);

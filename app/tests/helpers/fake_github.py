@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,7 +17,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from hagent_app.skills.fetch import HttpFetcher
 from hagent_app.skills.github import GitHubClient
-from hagent_app.skills.workspace import SharedSkill
 
 FILE = "100644"
 SCRIPT = "100755"
@@ -27,11 +26,6 @@ SUBMODULE = "160000"
 
 def skill_text(name: str, description: str = "A skill.", body: str = "Steps.") -> str:
     return f"---\nname: {name}\ndescription: {description}\n---\n{body}\n"
-
-
-async def one_installed_skill(_names: Sequence[str]) -> list[SharedSkill]:
-    """The ``ConversationParts.shared_skills`` of an app with one skill."""
-    return [SharedSkill("charts", {"SKILL.md": skill_text("charts")}, trusted=False)]
 
 
 def blob_id(data: bytes) -> str:

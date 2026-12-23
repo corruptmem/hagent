@@ -15,7 +15,6 @@ import json
 import sqlite3
 from pathlib import Path
 
-from hagent_app.agents import store
 from hagent_app.outputs import history
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
@@ -44,8 +43,7 @@ def _db_before(path: Path) -> sqlite3.Connection:
 
 
 def _agent(conn: sqlite3.Connection, name: str) -> str:
-    definition = store.parse_definition(json.dumps({**DEFINITION, "name": name}))
-    return old_agent(conn, definition).id
+    return old_agent(conn, {**DEFINITION, "name": name}).id
 
 
 def _output(conn: sqlite3.Connection, agent_id: str, key: str) -> None:

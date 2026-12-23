@@ -22,20 +22,11 @@ Terms:
   the open install step of the operator.
 - **Return address**: the page of the UI that GitHub sends the browser
   back to. Both ``redirect_url`` and ``setup_url`` name it. The UI tells
-  the app the address of its top page (``return_address``):
-
-  - Standalone install: the UI origin and its base path, for example
-    ``https://hagent.example/``.
-  - HA app install: the UI runs in the Ingress frame of the HA page. Its
-    top page is the Ingress panel of HA, on the HA origin. GitHub sends
-    the browser back to the panel. The UI in the frame reads ``code`` and
-    ``state`` from its own address or from the address of the top page
-    (the frame has the same origin as HA), and posts them to the API.
-
-  The app accepts the address only on the origin of the request
-  (``Origin`` header). On a standalone install the Origin guard admits
-  only a UI origin. So the return address is always the origin of the
-  browser that started the flow.
+  the app its address (``return_address``): the UI origin and its base
+  path, for example ``https://hagent.example/``. The app accepts the
+  address only on the origin of the request (``Origin`` header). The Origin
+  guard admits only a UI origin. So the return address is always the
+  origin of the browser that started the flow.
 
 GitHub does not document that the install page passes ``state`` on to
 the setup URL. So the install return accepts a missing state when an
@@ -190,7 +181,7 @@ def manifest(name: str, address: str) -> str:
     data = {
         "name": name,
         "url": address,
-        "description": "Pushes the repositories of hagent code agents.",
+        "description": "Pushes the repositories of hagent agents.",
         # The docs name hook_attributes.url as required; the hook is off.
         "hook_attributes": {"url": address, "active": False},
         "redirect_url": address,

@@ -3,16 +3,15 @@ import type {
   Agent,
   AgentDefinition,
   AgentSummary,
-  Prompts,
   VersionSummary,
 } from "../../src/api/types";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
 const FAULT = new URLSearchParams(location.search).get("fault");
 
-export const DEFAULTS = defaults.definition as AgentDefinition;
-export const PROMPTS = defaults.prompts as Prompts;
-
+// The fixture holds the default definition of a machine agent, with none
+// of the fields of the other kinds (TASK-255.3).
+export const DEFAULTS = defaults.definition as unknown as AgentDefinition;
 export const HEATING = hexId(0xa001, 1);
 export const LIGHTING = hexId(0xa001, 2);
 export const ENERGY = hexId(0xa001, 3);
@@ -20,11 +19,6 @@ export const ASSIST = hexId(0xa001, 4);
 export const GARDEN = hexId(0xa001, 5);
 export const NIGHT = hexId(0xa001, 6);
 export const MACHINE = hexId(0xa001, 7);
-
-export const STORE_HOUSE = hexId(0xb001, 1);
-export const STORE_ENERGY = hexId(0xb001, 2);
-export const STORE_EMPTY = hexId(0xb001, 3);
-export const STORE_ASSIST = hexId(0xb001, 4);
 
 const MODEL = {
   provider: "openrouter" as const,
@@ -51,7 +45,7 @@ const NONE = { ...ALL, all: false };
 function definition(change: Partial<AgentDefinition>): AgentDefinition {
   return {
     ...DEFAULTS,
-    models: { ...DEFAULTS.models, chat: MODEL },
+    models: { chat: MODEL },
     tools: {
       ...DEFAULTS.tools,
       ha: {
@@ -79,11 +73,9 @@ const seeds: AgentSeed[] = [
       version: 14,
       created_at: ago(40 * DAY),
       updated_at: ago(3 * HOUR),
-      private_store: null,
     },
     definition: definition({
       name: "Heating",
-      kind: "code",
       instructions:
         "Keep each room at its target temperature. Lower the targets when nobody is at home.",
       operator_instructions:
@@ -110,12 +102,9 @@ const seeds: AgentSeed[] = [
       version: 6,
       created_at: ago(21 * DAY),
       updated_at: ago(2 * DAY),
-      private_store: null,
     },
     definition: definition({
       name: "Lighting",
-      kind: "code",
-      mode: "shadow",
       instructions:
         "Turn the hall and stair lights on at dusk and off at the set bed time.",
       operator_instructions: null,
@@ -129,7 +118,6 @@ const seeds: AgentSeed[] = [
       version: 9,
       created_at: ago(30 * DAY),
       updated_at: ago(26 * HOUR),
-      private_store: { id: STORE_ENERGY, name: "energy_report_private" },
     },
     definition: definition({
       name: "Energy report",
@@ -138,8 +126,6 @@ const seeds: AgentSeed[] = [
       tools: {
         ...DEFAULTS.tools,
         self: true,
-        workspace: true,
-        sandbox: true,
         ha: {
           read: ALL,
           control: NONE,
@@ -147,10 +133,6 @@ const seeds: AgentSeed[] = [
           admin: false,
         },
       },
-      knowledge: [
-        { store_id: STORE_ENERGY, access: "read_write", inject_main: true },
-        { store_id: STORE_HOUSE, access: "read", inject_main: false },
-      ],
     }),
   },
   {
@@ -161,7 +143,6 @@ const seeds: AgentSeed[] = [
       version: 22,
       created_at: ago(55 * DAY),
       updated_at: ago(45 * MINUTE),
-      private_store: { id: STORE_ASSIST, name: "assistant_private" },
     },
     definition: definition({
       name: "Assistant",
@@ -177,10 +158,6 @@ const seeds: AgentSeed[] = [
           admin: false,
         },
       },
-      knowledge: [
-        { store_id: STORE_ASSIST, access: "read_write", inject_main: true },
-        { store_id: STORE_HOUSE, access: "read", inject_main: true },
-      ],
     }),
   },
   {
@@ -191,11 +168,10 @@ const seeds: AgentSeed[] = [
       version: 3,
       created_at: ago(70 * DAY),
       updated_at: ago(12 * DAY),
-      private_store: null,
     },
     definition: definition({
       name: "Garden watering",
-      models: { ...DEFAULTS.models, chat: MINI },
+      models: { chat: MINI },
       instructions:
         "Water the beds at dawn when the soil sensor reads below 30 % and no rain is due.",
     }),
@@ -208,12 +184,11 @@ const seeds: AgentSeed[] = [
       version: 2,
       created_at: ago(9 * DAY),
       updated_at: ago(9 * DAY),
-      private_store: null,
       parent_agent_id: ASSIST,
     },
     definition: definition({
       name: "Night check (sub-agent)",
-      models: { ...DEFAULTS.models, chat: MINI },
+      models: { chat: MINI },
       instructions: "Check that the doors and windows are closed.",
     }),
   },
@@ -226,16 +201,14 @@ const seeds: AgentSeed[] = [
       version: 3,
       created_at: ago(6 * DAY),
       updated_at: ago(5 * HOUR),
-      private_store: null,
     },
     definition: definition({
       name: "House watch",
-      kind: "machine",
       machine: {
         notify_critical: true,
         egress: ["api.example.org:443", "github.com:443", "pypi.org:443"],
       },
-      models: { ...DEFAULTS.models, chat: MINI },
+      models: { chat: MINI },
       operator_instructions:
         "Watch the doors, the boiler pressure and the humidity. Tell me when something needs me. Never unlock a door.\n",
       // `?fault=no-skills`: a machine agent with no skills (TASK-210.29).
@@ -279,19 +252,11 @@ const seeds: AgentSeed[] = [
 export const AGENT_SUMMARIES: AgentSummary[] = seeds.map((s) => ({
   ...s.summary,
   kind: s.definition.kind,
-  mode: s.definition.mode,
 }));
 
 export const AGENTS: Record<string, Agent> = Object.fromEntries(
-  seeds.map((s) => [
-    s.summary.id,
-    { ...s.summary, definition: s.definition, prompts: PROMPTS },
-  ]),
+  seeds.map((s) => [s.summary.id, { ...s.summary, definition: s.definition }]),
 );
-
-export function isCode(id: string): boolean {
-  return AGENTS[id]?.definition.kind === "code";
-}
 
 export function agentName(id: string): string {
   return AGENTS[id]?.name ?? id.slice(0, 8);

@@ -12,9 +12,10 @@ Terms:
 
 Pydantic AI puts the moving breakpoint on the last message of the request
 (``openrouter_cache_messages``). In a turn with the early collapse of tool
-results (``pipeline/turns/collapse.py``), that message is the newest tool result in
-full. The next request carries the compact form of that result, so no
-cache entry matches it, and each request writes the whole turn again.
+results, that message is the newest tool result in full. (The removed
+harnesses set ``collapse_keep``. No code sets it since TASK-255.4.) The next
+request carries the compact form of that result, so no cache entry matches it,
+and each request writes the whole turn again.
 
 So, while ``collapse_keep`` holds the keep count of the turn,
 ``OpenRouterChatModel`` does not use ``openrouter_cache_messages`` for the
@@ -37,7 +38,7 @@ The override uses private parts of Pydantic AI: the ``OpenRouterModel``
 methods ``_map_messages``, ``_add_cache_control_to_message`` and
 ``_limit_cache_points``, and ``LOOKBACK_SAFE_BLOCKS``.
 ``app/pyproject.toml`` pins the Pydantic AI minor version, and
-``tests/test_collapse_wire.py`` checks the request body.
+``tests/test_providers_cache.py`` checks the request body.
 """
 
 from __future__ import annotations

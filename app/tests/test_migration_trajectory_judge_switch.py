@@ -8,10 +8,9 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from helpers.agents import definition
+from helpers.agents import definition, old_agent
 from helpers.migrations import before
 
 MIGRATION = "20261212045621_trajectory_judge_switch.sql"
@@ -51,10 +50,7 @@ OLD_FLAGS: dict[str, bool] = {
 
 
 def _create(conn: sqlite3.Connection, **changes: Any) -> str:
-    agent = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(**changes)))
-    )
-    return agent.id
+    return old_agent(conn, definition(**changes)).id
 
 
 def _set_flags(conn: sqlite3.Connection, agent_id: str, judge: bool) -> None:
@@ -73,7 +69,8 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, dict[str, str]]:
     """A database as release 0.6.0 stored it: a code agent with the judge
     off (shaped like the live Heating Agent at version 18, with earlier
     versions that had the judge on), a code agent with the judge on, and a
-    pipeline agent with the old flag false."""
+    machine agent with the old flag false (a pipeline agent before
+    TASK-255.3)."""
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, default_source())
     ids = {
@@ -84,7 +81,7 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, dict[str, str]]:
             operator_instructions="Keep the rooms warm.",
         ),
         "on": _create(conn, name="Lights", kind="code"),
-        "pipeline": _create(conn, name="Pipe"),
+        "machine": _create(conn, name="Machine", kind="machine"),
     }
     off = ids["off"]
     conn.execute(
@@ -95,7 +92,7 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, dict[str, str]]:
     )
     conn.execute("UPDATE agents SET current_version = 2 WHERE id = ?", (off,))
     _set_flags(conn, ids["on"], judge=True)
-    _set_flags(conn, ids["pipeline"], judge=False)
+    _set_flags(conn, ids["machine"], judge=False)
     for version, judge in ((1, True), (2, False)):
         flags = {**OLD_FLAGS, "trajectory_judge": judge}
         conn.execute(
@@ -120,55 +117,20 @@ def _switch(conn: sqlite3.Connection, agent_id: str, version: int) -> object:
 def test_the_old_flag_false_keeps_the_judge_off_after_the_upgrade(
     tmp_path: Path,
 ) -> None:
-    """TASK-242 AC3: the version with the old flag false loads with the
+    """TASK-242 AC3: the version with the old flag false gets the
     switch off. The earlier version and the other agents keep the judge on.
     A second run changes nothing."""
     conn, ids = _old_rows(tmp_path)
     off = ids["off"]
     assert _switch(conn, off, 2) is None
-    # With no migration, the model drops the old flag: the judge is on.
-    assert store.get_agent(conn, off).definition.trajectory_judge.enabled
     conn.executescript((default_source() / MIGRATION).read_text())
     assert _switch(conn, off, 2) == {"enabled": False}
     assert _switch(conn, off, 1) is None
-    agent = store.get_agent(conn, off)
-    assert agent is not None
-    assert agent.version == 2
-    assert not agent.definition.trajectory_judge.enabled
-    assert agent.definition.operator_instructions == "Keep the rooms warm."
-    assert agent.definition.capabilities is None
-    assert "capabilities" not in agent.definition.to_data()
-    assert agent.definition.to_data()["trajectory_judge"] == {"enabled": False}
-    for other in ("on", "pipeline"):
-        loaded = store.get_agent(conn, ids[other])
-        assert loaded is not None
-        assert loaded.definition.trajectory_judge.enabled
+    for other in ("on", "machine"):
         assert _switch(conn, ids[other], 1) is None
     before = conn.execute("SELECT definition FROM agent_versions").fetchall()
     conn.executescript((default_source() / MIGRATION).read_text())
     assert conn.execute("SELECT definition FROM agent_versions").fetchall() == before
-
-
-def test_a_restore_of_the_old_version_keeps_the_judge_off(tmp_path: Path) -> None:
-    """A restore of version 1 after the upgrade turns the judge on again (the
-    operator had it on then), and a restore of version 2 turns it off. Each
-    new version holds the switch, not the old flag."""
-    conn, ids = _old_rows(tmp_path)
-    conn.executescript((default_source() / MIGRATION).read_text())
-    agent, _ = store.restore_version(conn, ids["off"], 1)
-    assert agent.version == 3
-    assert agent.definition.trajectory_judge.enabled
-    agent, _ = store.restore_version(conn, ids["off"], 2)
-    assert agent.version == 4
-    assert not agent.definition.trajectory_judge.enabled
-    assert _switch(conn, ids["off"], 3) == {"enabled": True}
-    assert _switch(conn, ids["off"], 4) == {"enabled": False}
-    row = conn.execute(
-        "SELECT json_type(definition, '$.capabilities') FROM agent_versions"
-        " WHERE agent_id = ? AND version = 4",
-        (ids["off"],),
-    ).fetchone()
-    assert row[0] is None
 
 
 def test_the_revert_puts_the_old_flag_back(tmp_path: Path) -> None:
@@ -177,8 +139,13 @@ def test_the_revert_puts_the_old_flag_back(tmp_path: Path) -> None:
     conn, ids = _old_rows(tmp_path)
     conn.executescript((default_source() / MIGRATION).read_text())
     # Versions that this release wrote hold the switch and no old flag.
-    store.restore_version(conn, ids["off"], 1)
-    store.restore_version(conn, ids["off"], 2)
+    for version, enabled in ((3, True), (4, False)):
+        conn.execute(
+            "INSERT INTO agent_versions (agent_id, version, definition, change,"
+            " created_at) VALUES (?, ?, json_object('trajectory_judge',"
+            " json(?)), 'restore', 't')",
+            (ids["off"], version, json.dumps({"enabled": enabled})),
+        )
     conn.executescript(REVERT.read_text())
     rows = conn.execute(
         "SELECT agent_id, version, json_extract(definition,"
@@ -216,7 +183,7 @@ def test_the_chain_from_the_0_6_0_schema_keeps_the_judge_off(
     """TASK-242 review m6: a database at the schema of release 0.6.0, with
     rows shaped like the live Heating Agent (version 1 with the judge on,
     version 2 with it off) and a built-in copy, migrates to this release.
-    The agent loads with the judge off; version 1 keeps it on."""
+    The current version has the judge off; version 1 keeps it on."""
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, before(tmp_path, LAST_OF_0_6_0 + 1))
     applied = {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
@@ -243,10 +210,6 @@ def test_the_chain_from_the_0_6_0_schema_keeps_the_judge_off(
     assert int(MIGRATION.split("_", maxsplit=1)[0]) in {
         r[0] for r in conn.execute("SELECT version FROM schema_migrations")
     }
-    agent = store.get_agent(conn, agent_id)
-    assert agent.version == 2
-    assert not agent.definition.trajectory_judge.enabled
-    assert agent.definition.operator_instructions == "Warm."
     assert _switch(conn, agent_id, 1) is None
     assert _switch(conn, agent_id, 2) == {"enabled": False}
     builtin = conn.execute(

@@ -1,7 +1,8 @@
 # Standalone install on a Linux VM
 
-This guide installs hagent as a **standalone install**: the app runs on a
-Linux host or VM, not under the HA Supervisor. The ADR
+This guide installs hagent as a **standalone install**: the app runs in a
+container on a Linux host or VM, next to HA. It is the only way to install
+hagent since TASK-255.6. The ADR
 [Run hagent on a dedicated VM next to HA](../../docs/decisions/2026-12-08-run-hagent-on-a-dedicated-vm-next-to-ha.md)
 gives the reasons.
 
@@ -9,31 +10,22 @@ gives the reasons.
 
 | Term | Meaning |
 |---|---|
-| App install | hagent as an HA app (add-on) under the HA Supervisor. |
-| Standalone install | hagent on a Linux host, from the same container image, under systemd. |
+| Standalone install | hagent on a Linux host, in a container under systemd. |
 | Host | The Linux VM or machine of the standalone install. |
 | Podman | The container engine of the host. It runs the app container. |
 | Quadlet | The Podman part that makes a systemd service from a `.container` file. |
 | Long-lived token | An HA access token that does not expire. HA makes it for one HA user. |
 | Link secret | The shared secret of the integration link (`docs/link.md`). The app makes it at the first start. |
 
-## What changes from an app install
+## What the operator does by hand
 
-The Supervisor gives an app install some features. A standalone install
-has a replacement or does without each one:
-
-| Supervisor feature | Standalone install |
-|---|---|
-| `SUPERVISOR_TOKEN` | The long-lived token of an HA user, in `HAGENT_HA_TOKEN`. |
-| The HA proxy `ws://supervisor/core/websocket` | The HA URL in `HAGENT_HA_URL`. |
-| Integration discovery | Not available. You add the integration by hand. The app logs "no Supervisor discovery". |
-| Ingress (UI through the HA login) | Not available. The app accepts UI and API requests only from the addresses and networks in `ingress.allowed_addresses`. The UI has no login of its own. |
-| The HA user of a UI request (`X-Remote-User-Id`) | Not available. Per-user settings and pins use no user. |
-| Options from the app configuration page | You write `/var/lib/hagent/options.json` by hand. |
-| `TZ` from the HA time zone | You set `TZ` in the env file. |
-| The AppArmor profile | You load `hagent/apparmor.txt` on the host. |
-| The Docker seccomp profile | Podman has a different default. `make-seccomp.py` makes a profile for the code sandbox. |
-| HA backups of the app data | Not available. Back up the VM on the hypervisor. Use an export to move to a new host (section 10). |
+- The app connects to HA with the long-lived token of an HA user.
+- You add the integration in HA by hand (step 6).
+- The UI has no login. The app accepts UI and API requests only from the
+  addresses and networks in `ingress.allowed_addresses`.
+- You write the options in `/var/lib/hagent/options.json`.
+- You back up the VM on the hypervisor (section 10). An HA backup does not
+  hold the data of hagent.
 
 ## Requirements
 
@@ -41,7 +33,6 @@ has a replacement or does without each one:
   Podman 5.4. Other systemd hosts with Podman 5 also work.
 - 4 vCPU, 8 GB RAM and 64 GB disk at the start.
 - The host reaches HA on the local network.
-- AppArmor is on (the Debian default).
 - A user with `sudo` on the host.
 
 ## Why Podman
@@ -54,14 +45,13 @@ The guide uses rootful Podman with a Quadlet unit, not Docker:
   app log, and systemd restarts the app after a failure.
 - Debian 13 ships Podman 5.4 in its main archive.
 
-Podman has one cost. Its default seccomp profile refuses a system call that
-the code sandbox needs, so step 2 makes a profile for the app. The default
-profile of Docker allows that call. Debian 13 also ships Docker
-(`docker.io`), and Docker does not need this step.
+The app runs as root in the container, and the unit is rootful. The app
+needs the Incus admin socket for the machine agents, and only root can use
+it (section 11).
 
-The app runs as root in the container, the same as in an app install. The
-code sandbox gives each agent its own UID from 200000 up. A rootless
-container has too few UIDs for that, so the unit is rootful.
+The unit uses the default AppArmor and seccomp profiles of Podman. AppArmor is
+a Linux security module that limits what a process can do. A seccomp profile
+is the list of system calls that a container may make.
 
 ## 1. Make the HA user and the token
 
@@ -70,7 +60,7 @@ Do these steps in the HA UI as an administrator.
 1. Open Settings > People > Users. Select "Add user".
 2. Set the name to `hagent`. Turn on "Can only log in from the local
    network". Turn on "Administrator". The app needs administrator access to
-   HA, the same as the Supervisor token of an app install.
+   HA.
 3. Log out. Log in as the `hagent` user.
 4. Open the user profile > Security. Under "Long-lived access tokens",
    select "Create token". Set the name to `hagent standalone`.
@@ -87,7 +77,7 @@ a command line or a file in the repository.
 
    ```sh
    sudo apt-get update
-   sudo apt-get install -y podman git apparmor apparmor-utils python3
+   sudo apt-get install -y podman git apparmor
    ```
 
 2. Get the repository:
@@ -96,31 +86,11 @@ a command line or a file in the repository.
    sudo git clone https://github.com/corruptmem/hagent.git /opt/hagent-src
    ```
 
-4. Load the AppArmor profile of the app. The profile lets only bwrap (the
-   code sandbox) make a user namespace and mount:
-
-   ```sh
-   sudo install -m 644 /opt/hagent-src/hagent/apparmor.txt /etc/apparmor.d/hagent
-   sudo apparmor_parser -r /etc/apparmor.d/hagent
-   sudo aa-status | grep hagent
-   ```
-
-   The last command shows `hagent` and `hagent//bwrap`.
-
-4. Make the seccomp profile of the app. A seccomp profile is the list of
-   system calls that a container may make. The Podman default refuses
-   `sethostname` to a container without CAP_SYS_ADMIN. bwrap sets the host
-   name of its own namespace, so the code sandbox cannot start with the
-   Podman default. The script copies the Podman default and allows only
-   this call. `make-seccomp.py` gives the reasons in full.
+3. Make the folder of the env file:
 
    ```sh
    sudo install -d -m 700 -o root -g root /etc/hagent
-   sudo python3 /opt/hagent-src/deploy/standalone/make-seccomp.py
    ```
-
-   The script writes `/etc/hagent/seccomp.json`. Run it again after a
-   Podman update.
 
 ## 3. Build the image
 
@@ -133,7 +103,7 @@ The script runs `scripts/package-app.sh` and then `podman build`. It tags
 the image `localhost/hagent:<version>` and `localhost/hagent:latest`. The
 first build takes about 10 minutes.
 
-The base image comes from `BUILD_FROM` in `hagent/Dockerfile` (the HA
+The base image comes from `BUILD_FROM` in `deploy/standalone/Dockerfile` (the HA
 Debian base image). The script keeps that default. To use another base
 image, set `BUILD_FROM` before the script:
 `sudo BUILD_FROM=<image> deploy/standalone/build.sh`.
@@ -186,8 +156,10 @@ image, set `BUILD_FROM` before the script:
      request for another host name (403 `foreign_host`). This stops a
      hostile web page that points its own name at the address of the
      host (DNS rebinding).
-   - `providers`: the provider API keys. The options of the app install
-     (`hagent/config.yaml`, `schema`) give every key.
+   - `providers`: the provider API keys. You can also set them on the
+     Settings page of the UI.
+
+   "Options" below lists the keys.
 
 4. Install the unit:
 
@@ -212,6 +184,33 @@ image, set `BUILD_FROM` before the script:
    Do not publish the port on `0.0.0.0`. Do not open the port to the
    internet.
 
+### Options
+
+A value on the Settings page of the UI replaces the option. The options are
+defaults only. An unknown key in a section of this table stops the start with
+an error. The app ignores the sections of removed parts, for example
+`knowledge`.
+
+| Option | Meaning |
+|---|---|
+| `log_level` | The level of the app log. |
+| `ingress.allowed_addresses` | The addresses and networks that may open the UI and the API. The default is the empty list, which refuses each request. |
+| `ingress.ui_origins` | More origins at which you open the UI. |
+| `link.host` | The host name or address of the host, as HA reaches it. |
+| `providers.openai_api_key` | An OpenAI API key. |
+| `providers.openrouter_api_key` | An OpenRouter API key. |
+| `providers.anthropic_api_key` | An Anthropic API key, for Claude chat models through the Anthropic API. |
+| `providers.agent_daily_budget_usd` | The daily cost limit of an agent with no own budget. The default is 0.50 USD. |
+| `providers.installation_daily_budget_usd` | The default daily budget of all machine agents together. The default is 5.00 USD. |
+| `providers.chat_read_timeout_seconds` | The longest wait for the next chunk of a streamed chat request, in seconds. The default is 120. |
+| `providers.genai_prices_auto_update` | Fetch new model prices and models from GitHub each hour. |
+| `states.report_refresh_seconds` | How often the app reads `last_reported` of every entity again from HA, in seconds. The default is 300. 0 turns the refresh off. Any other value must be at least 10. |
+| `radio` | The radio tap and the radio store (`docs/link.md`, "Radio tap"). Off by default. |
+| `machine` | The options of the machine agents (`../machine/README.md`). |
+
+The keys `link.discovery` and `link.supervisor_url` of an older install have
+no effect. The app still accepts them.
+
 ## 5. Start the app
 
 ```sh
@@ -225,16 +224,15 @@ each boot. `systemctl enable` is not necessary for a Quadlet unit.
 Make sure that the app connected to HA:
 
 ```sh
-sudo journalctl -u hagent -n 50 --no-pager | grep -E "connected to HA|no Supervisor"
+sudo journalctl -u hagent -n 50 --no-pager | grep -E "connected to HA|by hand"
 ```
 
 The log shows `connected to HA <version>` and
-`no Supervisor discovery; add the integration by hand`.
+`add the integration in HA by hand` with the host and the port.
 
 ## 6. Link the integration by hand
 
-The Supervisor discovery is not available, so HA does not offer the
-integration. You add it by hand.
+HA does not find the app by itself. You add the integration by hand.
 
 1. Install the integration on HA, if it is not installed. The main
    [README](../../README.md) gives the steps.
@@ -252,8 +250,8 @@ integration. You add it by hand.
    `8099`. Set Secret to the link secret. Submit.
 5. HA shows the new `hagent` entry. The app log shows a link connection.
 
-Each install has its own installation ID, so HA can hold one entry for an
-app install and one for a standalone install at the same time. Do not let
+Each install has its own installation ID, so HA can hold one entry for each
+install at the same time. Do not let
 two installs run the same agent: they then write the same HA entities.
 
 ## 7. Update
@@ -266,7 +264,17 @@ two installs run the same agent: they then write the same HA entities.
    sudo cp -a /var/lib/hagent /var/lib/hagent.bak
    ```
 
-   Keep the old image tag until the new version runs.
+   Give the old image its own tag, and copy the unit. The build moves the
+   tags `<version>` and `latest` to the new image, and step 6 deletes an
+   image with no tag:
+
+   ```sh
+   sudo podman tag localhost/hagent:latest localhost/hagent:previous
+   sudo cp /etc/containers/systemd/hagent.container /var/lib/hagent.container.bak
+   ```
+
+   To go back, stop the app, put the data folder and the unit back, and run
+   `sudo podman tag localhost/hagent:previous localhost/hagent:latest`.
 2. Get the new version:
 
    ```sh
@@ -275,16 +283,28 @@ two installs run the same agent: they then write the same HA entities.
    ```
 
 3. Build the image again: `sudo deploy/standalone/build.sh`.
-3. Load the AppArmor profile again, if it changed:
-   `sudo apparmor_parser -r /etc/apparmor.d/hagent` after a new
-   `install` of `hagent/apparmor.txt`.
-5. Install the unit again, if `deploy/standalone/hagent.container`
+4. Install the unit again, if `deploy/standalone/hagent.container`
    changed, then run `sudo systemctl daemon-reload`.
-6. Start the app: `sudo systemctl start hagent`.
-7. Remove old images: `sudo podman image prune -f`.
+5. Start the app: `sudo systemctl start hagent`.
+6. Remove old images: `sudo podman image prune -f`.
 
-Read `hagent/CHANGELOG.md` before an update. The app migrates its
+Read `CHANGELOG.md` before an update. The app migrates its
 database at the start. An older image cannot open a migrated database.
+
+**Update from version 0.6.0 or older.** The unit does not name the AppArmor
+profile `hagent` and the seccomp profile `/etc/hagent/seccomp.json` any more.
+So install the unit again (step 4). After the app runs, remove the two files
+that nothing uses:
+
+```sh
+sudo apparmor_parser -R /etc/apparmor.d/hagent
+sudo rm /etc/apparmor.d/hagent /etc/hagent/seccomp.json
+```
+
+The folders `workspaces`, `tool-output`, `envs`, `uv-cache`, `sandbox-probe`,
+`sandbox-rules` and `backup` in `/var/lib/hagent` belonged to removed parts.
+The app does not read them. You can delete them when you have a copy of the
+data folder.
 
 ## 8. Restart, stop and logs
 
@@ -295,7 +315,6 @@ database at the start. An older image cannot open a migrated database.
 | Status | `sudo systemctl status hagent` |
 | Follow the log | `sudo journalctl -u hagent -f` |
 | The log since the last boot | `sudo journalctl -u hagent -b` |
-| Check the code sandbox | `sudo podman exec hagent python -m hagent_app.sandbox` |
 
 The app stops in 20 s after SIGTERM. The unit gives the container 40 s.
 
@@ -308,7 +327,7 @@ The app stops in 20 s after SIGTERM. The unit gives the container 40 s.
 - The app removes the token from the log output. It replaces the token
   with `[redacted]`.
 - The app removes the token variables from its own environment after the
-  start. Sandbox runs, environment builds and git commands do not get it.
+  start. Git commands do not get it.
 - Do not run `podman inspect hagent` or `podman exec hagent env` where
   other people can see the output. They show the environment of the
   container.
@@ -326,8 +345,7 @@ The result is `0`.
 
 ## 10. Backup and move to a new host
 
-An HA backup does not hold the data of a standalone install. Use two
-other tools:
+An HA backup does not hold the data of hagent. Use two other tools:
 
 - **VM backup**: the hypervisor copies the whole disk of the VM. This is
   the backup. Use it first.
@@ -358,12 +376,13 @@ The restored VM starts with the app as it was at the backup.
 The export holds:
 
 - The database: the agents, their definition versions, the settings, the
-  knowledge stores, the pins, the triggers, the budgets, the approved
-  environment files and the run history.
-- The repository of each code agent, with its full git history and the
-  files in its tree.
+  shared skills, the pins, the triggers, the budgets and the run history.
 - The job store of the scheduler.
 - The link secret and the installation ID.
+
+**The export does not hold the machines.** The files in the machine of an
+agent are in the Incus storage pool. Use the VM backup for them. No tool of
+hagent moves a machine to another host yet.
 
 The export leaves out:
 
@@ -372,19 +391,20 @@ The export leaves out:
 | The provider API keys (in the settings and in `options.json`) | The export can leave the host. You set the keys again on the new host. |
 | `options.json` | It holds the settings of the host (allowed addresses, link host) and the provider API keys. You write it on the new host. |
 | The HA token | It is in `/etc/hagent/hagent.env`, not in the data folder. |
-| `envs/`, `uv-cache/` | The Python environments of the code agents and the download cache. The app builds them again from the approved environment files. The first start takes longer. |
-| `workspaces/` | Derived data files of the agents. This includes the `keep/` folder and the pinned files of each workspace. An agent saves a file that it must keep to a knowledge store. |
-| `tool-output/` | Copies of tool results. They live for one turn. |
-| `backup/`, `backup-token`, `exports/`, `skill-imports/`, `sandbox-probe/`, `sandbox-rules/` | Work files. The app makes them again. |
+| `machine-repos/`, `machine-templates-git/` | Mirrors of repositories in the machines. The app copies them again. |
+| `radio/` | The radio store: a cache. The tap collects the data again. |
+| `github-app.json` | The private key of the GitHub App. Connect GitHub again on the new host. |
+| `exports/`, `skill-imports/` | Work files. The app makes them again. |
+| `workspaces/`, `tool-output/`, `envs/`, `uv-cache/`, `backup/`, `backup-token`, `sandbox-probe/`, `sandbox-rules/` | Files of removed parts of an older version. |
 
-The export file holds the link secret and every agent repository. It has
+The export file holds the link secret and the messages of the agents. It has
 mode 600. Keep it where only you can read it, and delete it after the
 move.
 
 ### Make an export
 
 The app can run during the export. The export pauses the git writes of
-the agents until it ends. Agent turns go on. Changes after the export
+the app until it ends. The agents run on. Changes after the export
 are not in the file. For a move, stop the app first (see "Move to a new
 host").
 
@@ -396,9 +416,6 @@ The log line shows the file, for example
 `/data/exports/hagent-export-20261209T101500Z.tar.gz`. On the host, the
 file is in `/var/lib/hagent/exports/`. To write the file to another path
 in the container, add `--output <path>`.
-
-The export does not run while an HA backup runs. It ends with an error,
-and you try again later.
 
 ### Move to a new host
 
@@ -460,10 +477,30 @@ new installation ID and a new link secret at the first start, and you add
 the integration as a new entry (step 6 of this guide). Turn off on one
 install each agent that runs on the other.
 
+## Notices and warnings
+
+- **Pin notices.** A **pin** is a chat message of an agent that waits for
+  you. On the Settings page, select the HA users that get a notice. The app
+  calls the HA service `notify.mobile_app_<device name>` of each phone of the
+  user. When two phones have the same device name, the app sends nothing to
+  that service, because it cannot see which phone gets the notice. Remove the
+  Mobile App entry of the old phone, or give one phone a new device name in
+  the Companion app. The app log names each such problem.
+- **Low credit.** With an OpenRouter key, the app reads the credit balance
+  every 15 minutes. Below the threshold, HA shows a repair issue. Set the
+  threshold on the Settings page. The default is 5 USD, and 0 turns the
+  warning off.
+- **Stalls.** The **event loop** runs each request and each HA call of the
+  app. A **stall** is a time in which one call blocks it. The app logs a
+  stall of 2 seconds or more with the stack of the blocked call:
+  `sudo journalctl -u hagent | grep -A 90 "loop stall"`. The Diagnostics
+  section of the Settings page shows the largest delay and the memory of the
+  app. `docs/api.md` ("Diagnostics") describes the figures.
+
 ## 11. Machine agents
 
 A machine agent runs in its own Incus system container on the host
-(`docs/design-machine.md`). An HA app install cannot run machine agents.
+(`docs/design-machine.md`).
 `../machine/README.md` gives the install steps: Incus, the pool, the
 image, the machine directory, the drop-in file and the quota service.
 
@@ -476,7 +513,7 @@ sends as a host path:
 |---|---|---|
 | `/var/lib/incus` | read-only, not recursive | The Incus admin socket `unix.socket`. |
 | `/var/lib/incus/storage-pools/machines` | read-only | The pool, with the snapshots that the export of a version reads. |
-| `/var/lib/hagent-machines` | read-write | `opt/` (the source of `/opt/hagent` in each machine) and `channels/<machine>/` (the channel socket of each machine). |
+| `/var/lib/hagent-machines` | read-write | `bin/` (the source of `/hagent/bin` in each machine), `channels/<machine>/` (the channel socket of each machine) and `meta/<machine>/` (the source of `/hagent/run`). |
 
 The channel socket of a machine is a UNIX socket in
 `channels/<machine>/`. An Incus proxy device connects the machine to the
@@ -488,9 +525,7 @@ mounts the Incus directory without its sub-mounts (`bind`), and mounts
 the pool read-only by itself. `../machine/README.md` (step 5) gives the
 details.
 
-The AppArmor profile of the app allows UNIX sockets and file access, and
-the seccomp profile allows `connect`. Debian has no SELinux, so the
-mounts need no label.
+Debian has no SELinux, so the mounts need no label.
 
 The drop-in mounts host paths of Incus. Podman does not start a
 container when the source of a mount is missing. So when you remove

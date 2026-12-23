@@ -258,13 +258,11 @@ describe("Markdown hardening", () => {
 });
 
 describe("Markdown options", () => {
-  it("joins paragraph lines with a space when softBreaks is set", () => {
+  it("keeps each line break and adds the class name", () => {
     const { container } = render(
-      <Markdown text={"one\ntwo"} softBreaks className="ws-md" />,
+      <Markdown text={"one\ntwo"} className="extra" />,
     );
-    const root = container.querySelector(".markdown.ws-md");
-    expect(root?.querySelector("br")).toBeNull();
-    expect(root?.querySelector("p")?.textContent).toBe("one two");
-    expect(md("one\ntwo").querySelector("br")).not.toBeNull();
+    const root = container.querySelector(".markdown.extra");
+    expect(root?.querySelector("br")).not.toBeNull();
   });
 });

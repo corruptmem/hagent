@@ -39,14 +39,12 @@ from hagent_app.diagnostics.loop_watch import (
     Stall,
 )
 from hagent_app.diagnostics.memory import (
-    Owners,
     cgroup_report,
     memory_report,
     scan_processes,
 )
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard
-from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import (
     DEFAULT_STALL_THRESHOLD_MS,
@@ -55,6 +53,7 @@ from hagent_app.settings.model import (
     parse_patch,
 )
 from helpers.source import trees_with
+from helpers.tools import ALL_TOOLS
 from helpers.wait import HANG_SECONDS, wait_until
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
@@ -385,69 +384,43 @@ def _process(  # noqa: PLR0913 - one fixture process
     (folder / "cmdline").write_bytes(cmdline)
 
 
-def _proc_tree(root: Path) -> Owners:
-    """s6 (1) -> app (100) -> chain (200) -> init (201) -> worker (202) ->
-    child (203); app -> render worker (300); app -> sandbox run (400, UID
-    200002); app -> git (500)."""
+def _proc_tree(root: Path) -> None:
+    """s6 (1) -> app (100) -> git (500) -> ssh (501)."""
     _process(root, 1, 0, name="s6-svscan", rss_kib=500)
     _process(root, APP_PID, 1, rss_kib=400_000, pss_kib=390_000)
-    _process(root, 200, APP_PID, name="bwrap", rss_kib=2000)
-    _process(root, 201, 200, name="bwrap", uid=200_001, pss_kib=None)
-    _process(root, 202, 201, uid=200_001, rss_kib=90_000, pss_kib=None)
-    _process(root, 203, 202, name="bash", uid=200_001, pss_kib=None)
-    _process(
-        root,
-        300,
-        APP_PID,
-        rss_kib=30_000,
-        cmdline=b"python3\0-I\0-m\0hagent_app.pipeline.rules.render_worker\0",
-    )
-    _process(root, 400, APP_PID, name="python3", uid=200_002, pss_kib=None)
     _process(root, 500, APP_PID, name="git", rss_kib=5000)
+    _process(root, 501, 500, name="ssh", pss_kib=None)
     # A kernel thread or a zombie has no VmRSS: the report skips it.
     (root / "600").mkdir()
     (root / "600" / "status").write_text("Name:\tzombie\nPPid:\t1\n")
-    return Owners(
-        app_pid=APP_PID,
-        worker_chains={200: "a" * 32},
-        sandbox_uids={200_001: "a" * 32, 200_002: "b" * 32},
-    )
 
 
-def test_processes_get_their_role_and_agent(tmp_path: Path) -> None:
-    owners = _proc_tree(tmp_path)
-    found = {p.pid: p for p in scan_processes(owners, tmp_path)}
-    assert set(found) == {1, APP_PID, 200, 201, 202, 203, 300, 400, 500}
+def test_processes_get_their_role(tmp_path: Path) -> None:
+    _proc_tree(tmp_path)
+    found = {p.pid: p for p in scan_processes(APP_PID, tmp_path)}
+    assert set(found) == {1, APP_PID, 500, 501}
     assert found[APP_PID].role == "app"
-    for pid in (200, 201, 202, 203):
-        assert found[pid].role == "code_worker"
-        assert found[pid].agent_id == "a" * 32
-    assert found[300].role == "render_worker"
-    assert (found[400].role, found[400].agent_id) == ("sandbox", "b" * 32)
-    assert found[500].role == "child"
+    assert (found[500].role, found[501].role) == ("child", "child")
     assert found[1].role == "other"
     app = found[APP_PID]
     assert app.rss_bytes == 400_000 * 1024
     assert app.pss_bytes == 390_000 * 1024
     assert app.swap_bytes == 10 * 1024
     assert app.rss_anon_bytes == (400_000 - 100) * 1024
-    assert found[202].pss_bytes is None
+    assert found[501].pss_bytes is None
 
 
-def test_the_totals_add_up_per_role_and_agent(tmp_path: Path) -> None:
-    owners = _proc_tree(tmp_path)
-    report = memory_report(owners, tmp_path, tmp_path / "no-cgroup")
+def test_the_totals_add_up_per_role(tmp_path: Path) -> None:
+    _proc_tree(tmp_path)
+    report = memory_report(APP_PID, tmp_path, tmp_path / "no-cgroup")
     totals = report["totals"]
-    assert totals["all"]["processes"] == 9
+    assert totals["all"]["processes"] == 4
     assert totals["all"]["rss_bytes"] == sum(
         p["rss_bytes"] for p in report["processes"]
     )
     assert not totals["all"]["pss_complete"]
-    worker = totals["roles"]["code_worker"]
-    assert worker["processes"] == 4
-    agents = {a["agent_id"]: a for a in totals["agents"]}
-    assert agents["a" * 32]["processes"] == 4
-    assert agents["b" * 32]["processes"] == 1
+    assert totals["roles"]["child"]["processes"] == 2
+    assert set(totals) == {"all", "roles"}
     # Largest first; no command line in the response.
     assert report["processes"][0]["pid"] == APP_PID
     assert "cmdline" not in report["processes"][0]
@@ -527,8 +500,7 @@ def test_cgroup_v1_fallback(tmp_path: Path) -> None:
 
 
 def test_the_live_proc_scan_finds_this_process() -> None:
-    owners = Owners(app_pid=os.getpid(), worker_chains={}, sandbox_uids={})
-    found = [p for p in scan_processes(owners) if p.role == "app"]
+    found = [p for p in scan_processes(os.getpid()) if p.role == "app"]
     assert len(found) == 1
     assert found[0].rss_bytes > 0
 
@@ -680,7 +652,6 @@ async def test_the_routes_give_the_documented_shape(tmp_path: Path) -> None:
             "allocations",
         }
         heap = memory["heap"]
-        assert isinstance(heap["trims"], int)
         if heap["available"]:
             # glibc (TASK-192): the heap figures of the app process.
             assert set(heap) == {
@@ -689,7 +660,6 @@ async def test_the_routes_give_the_documented_shape(tmp_path: Path) -> None:
                 "in_use_bytes",
                 "free_bytes",
                 "mapped_bytes",
-                "trims",
             }
             assert heap["in_use_bytes"] > 0
         assert memory["allocations"]["enabled"] is False
@@ -699,7 +669,6 @@ async def test_the_routes_give_the_documented_shape(tmp_path: Path) -> None:
             "ppid",
             "name",
             "role",
-            "agent_id",
             "uid",
             "rss_bytes",
             "rss_anon_bytes",
@@ -708,9 +677,7 @@ async def test_the_routes_give_the_documented_shape(tmp_path: Path) -> None:
             "pss_bytes",
             "swap_pss_bytes",
         }
-        # The sandbox UID table names the agent of UID 200001.
-        roles = {p["pid"]: (p["role"], p["agent_id"]) for p in memory["processes"]}
-        assert roles[202] == ("sandbox", "a" * 32)
+        assert "agents" not in memory["totals"]
 
         changed = await client.patch("/api/diagnostics", json={"stall_seconds": 5})
         assert changed.status == 200
@@ -743,7 +710,7 @@ async def test_the_stall_threshold_is_a_setting_in_ms(tmp_path: Path) -> None:
     stored = [700]
     saved: list[int] = []
 
-    async def save(ms: int, _request: object) -> None:
+    async def save(ms: int) -> None:
         saved.append(ms)
         stored[0] = ms
 
@@ -852,8 +819,8 @@ async def test_the_ingress_guard_refuses_other_addresses() -> None:
     server.add_middleware(guard.middleware)
     server.add_routes(component.routes())
     async with TestClient(TestServer(server.make_app())) as client:
-        # The test client connects from 127.0.0.1, which the default
-        # allowed addresses (the Supervisor only) do not hold.
+        # The test client connects from 127.0.0.1, and the default
+        # allows no address.
         for method, path in (
             ("GET", "/api/diagnostics"),
             ("GET", "/api/diagnostics/memory"),

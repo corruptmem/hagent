@@ -33,6 +33,7 @@ from hagent_app.storage.database import transaction
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
+from helpers.other_kind import other_kind
 from test_scheduler import Env, eventually, scheduler_env
 
 _TWO_DAYS_AGO = (datetime.now(UTC) - timedelta(days=2)).isoformat()
@@ -172,12 +173,13 @@ async def test_the_routes_refuse_another_agent_and_bad_bodies(
         got = await box.api.put(path, json={"enabled": "no"})
         assert got.status == 400
         # An agent of another harness has no such panel.
-        data = definition(name="Pipeline", tools__ha=READ_HALL)
-        pipeline = await box.env.agents.create(
-            AgentDefinition.from_json(json.dumps(data))
-        )
-        got = await box.api.get(f"/api/agents/{pipeline.id}/machine/subscriptions")
-        assert got.status == 404
+        with other_kind() as kind:
+            data = definition(name="Other", kind=kind, tools__ha=READ_HALL)
+            made = await box.env.agents.create(
+                AgentDefinition.from_json(json.dumps(data))
+            )
+            got = await box.api.get(f"/api/agents/{made.id}/machine/subscriptions")
+            assert got.status == 404
         [row] = await box.listed(other)
         assert row["enabled"] is True
 
@@ -226,7 +228,7 @@ async def test_the_panel_lists_peers_that_may_send(
             box, receiver, accept_from=[able.id, mute.id, coder.id, doomed.id]
         )
         gone = doomed.id
-        await box.env.agents.delete(gone, "delete")
+        await box.env.agents.delete(gone)
         db = box.env.ctx.db
         # Two messages from the code agent (peer invocations) and one A2A send
         # of the machine peer that counts for the hourly limit. A read of a

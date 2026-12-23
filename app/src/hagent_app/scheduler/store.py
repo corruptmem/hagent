@@ -32,7 +32,7 @@ class Item:
     run_at: str | None
     created_at: str
     updated_at: str
-    # The ID of the item in the agent.toml of a code agent (task-66.6), or
+    # The ID that an old agent.toml gave the item (task-66.6), or
     # None for an item of the self tools.
     declared_id: str | None = None
 

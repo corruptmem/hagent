@@ -3,7 +3,7 @@
  *
  * The UI has its own look. It does not copy the HA theme. Each token has
  * a literal value for the light scheme (`:root`) and for the dark scheme
- * (`:root[data-scheme="dark"]`). `src/theme/haTheme.ts` sets
+ * (`:root[data-scheme="dark"]`). `src/theme/scheme.ts` sets
  * `data-scheme`: inside HA from the HA background, else from
  * `prefers-color-scheme`. It copies no HA theme variable.
  *

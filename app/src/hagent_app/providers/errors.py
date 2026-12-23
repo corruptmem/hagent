@@ -251,40 +251,6 @@ def billed_unknown(err: BaseException) -> bool:
     return isinstance(err, ModelAPIError) and getattr(err, "in_stream", False) is True
 
 
-def provider_unavailable(
-    err: BaseException,
-) -> ModelAPIError | ProviderHTTPError | None:
-    """The quota or rate limit error in ``err`` that stops each call to the
-    provider for a time (TASK-169), or ``None``: a spent quota or spend
-    limit (``ModelQuotaExceededError``, HTTP 402), or a rate limit
-    (``ModelRateLimitError``, HTTP 429). It looks at ``err`` and at the
-    errors of an exception group (for example the group of a fallback
-    model)."""
-    seen: set[int] = set()
-    todo: list[BaseException] = [err]
-    while todo:
-        current = todo.pop(0)
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        if isinstance(current, BaseExceptionGroup):
-            todo.extend(current.exceptions)
-            continue
-        if isinstance(current, ModelQuotaExceededError | ModelRateLimitError):
-            return current
-        if isinstance(current, ModelHTTPError) and current.status_code in (
-            _HTTP_TOO_MANY,
-            _HTTP_PAYMENT_REQUIRED,
-        ):
-            return current
-        if isinstance(current, ProviderHTTPError) and current.status in (
-            _HTTP_TOO_MANY,
-            _HTTP_PAYMENT_REQUIRED,
-        ):
-            return current
-    return None
-
-
 def retry_after(err: ModelAPIError | ProviderHTTPError) -> float | None:
     """The wait in seconds that the provider asked for with ``err``, or
     ``None``."""

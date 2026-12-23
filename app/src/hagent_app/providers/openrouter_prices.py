@@ -1,8 +1,8 @@
 """The OpenRouter price lists.
 
-OpenRouter publishes its prices at ``GET /api/v1/models`` (chat models) and
-``GET /api/v1/embeddings/models``. Both endpoints are public, so the refresh
-sends no API key. The refresh (``refresh.py``) stores each model's
+OpenRouter publishes the prices of its chat models at
+``GET /api/v1/models``. The endpoint is public, so the refresh sends no API
+key. The refresh (``refresh.py``) stores each model's
 ``pricing`` object in the ``openrouter_prices`` table and replaces the
 OpenRouter layer of the price table. It also keeps the context window, the
 reasoning support and the first-seen time of each chat model, for the model
@@ -21,7 +21,6 @@ from hagent_app.providers.prices import PriceTable
 from hagent_app.storage import Database, transaction
 
 CHAT_LIST = "/models"
-EMBEDDING_LIST = "/embeddings/models"
 
 
 def parse_price_list(body: Any) -> dict[str, Mapping[str, Any]]:
@@ -38,24 +37,15 @@ def parse_price_list(body: Any) -> dict[str, Mapping[str, Any]]:
     return out
 
 
-def table_pricing(kind: str, pricing: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The pricing of a model for the price table. An embedding model has
-    no output, so the list gives no ``completion`` rate: it is zero. For a
-    chat model, a missing rate stays missing, and the price table counts
-    the price as unknown (``prices.rates_from_openrouter``)."""
-    if kind == "embedding" and "completion" not in pricing:
-        return {**pricing, "completion": "0"}
-    return pricing
-
-
 async def load_stored(db: Database) -> tuple[dict[str, Any], str | None]:
     """Return the stored prices and the oldest fetch time."""
 
     def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], str | None]:
         rows = conn.execute(
-            "SELECT model, pricing, fetched_at, kind FROM openrouter_prices"
+            "SELECT model, pricing, fetched_at FROM openrouter_prices"
+            " WHERE kind = 'chat'"
         ).fetchall()
-        prices = {row[0]: table_pricing(row[3], json.loads(row[1])) for row in rows}
+        prices = {row[0]: json.loads(row[1]) for row in rows}
         oldest = min((row[2] for row in rows), default=None)
         return prices, oldest
 
@@ -148,9 +138,6 @@ async def store_lists(
 
     await db.run(run)
     prices.set_openrouter(
-        {
-            model: table_pricing(kind, json.loads(pricing))
-            for model, kind, pricing in rows
-        },
+        {model: json.loads(pricing) for model, _kind, pricing in rows},
         fetched_at,
     )

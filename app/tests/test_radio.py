@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import fields
-from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from hagent_app.radio import RadioConfig, parse_batch, radio_state
 
 
@@ -72,18 +69,9 @@ def test_parse_refuses_a_bad_message(value: dict[str, Any]) -> None:
 
 def test_default_settings() -> None:
     """The store defaults (TASK-254.2). ``max_pairs`` of TASK-254.1 stays a
-    valid key, so that an old ``options.json`` still loads. The app schema
-    allows no record limit below the bound of the integration (10)."""
+    valid key, so that an old ``options.json`` still loads."""
     config = RadioConfig()
     assert (config.raw_window_minutes, config.long_window_days) == (720.0, 10.0)
     assert (config.disk_cap_mb, config.memory_cap_mb) == (6144, 64)
     assert config.gone_after_seconds == 300.0
     assert RadioConfig(max_pairs=10).max_pairs == 10
-    app = yaml.safe_load(
-        (Path(__file__).parents[2] / "hagent" / "config.yaml").read_text("utf-8")
-    )
-    assert app["schema"]["radio"]["max_records"] == "int(10,20000)?"
-    assert set(app["schema"]["radio"]) == {f.name for f in fields(RadioConfig)}
-    # The backup leaves the radio store out.
-    assert "*/radio" in app["backup_exclude"]
-    assert "*/radio/*" in app["backup_exclude"]

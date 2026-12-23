@@ -12,7 +12,7 @@ Terms:
 - **PSS** (proportional set size): RSS with each shared page divided by the
   number of processes that share it. The PSS of all processes adds up to
   the real use. The kernel shows it only to a reader with ptrace access, so
-  PSS is ``null`` for the sandbox processes of other users.
+  PSS is ``null`` for the processes of other users.
 - **Swap**: the memory of a process that the kernel moved to swap.
 - **cgroup**: the kernel group of the container. Its ``memory.stat`` splits
   the memory of the whole container into anonymous memory (``anon``: heap
@@ -32,14 +32,7 @@ Terms:
 Roles of a process:
 
 - ``app``: the app process itself.
-- ``code_worker``: a process of the process tree of a code worker. The
-  report gives the agent ID of the worker.
-- ``sandbox``: a process that runs as the sandbox user of an agent (table
-  ``sandbox_uids``) outside a code worker tree, for example a
-  ``sandbox.run`` call. The report gives the agent ID.
-- ``render_worker``: a template worker of the rules
-  (``hagent_app.pipeline.rules.render_worker``).
-- ``child``: another process below the app.
+- ``child``: a process below the app.
 - ``other``: any other process of the container, for example the s6
   supervisor.
 
@@ -59,7 +52,6 @@ from typing import Any
 PROC_ROOT = Path("/proc")
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 _KIB = 1024
-_RENDER_MODULE = b"hagent_app.pipeline.rules.render_worker"
 # The cgroup v2 files of one number each, by report key.
 _V2_FILES = {
     "current_bytes": "memory.current",
@@ -103,7 +95,6 @@ class ProcessMemory:
     ppid: int
     name: str
     role: str
-    agent_id: str | None
     uid: int | None
     rss_bytes: int
     rss_anon_bytes: int | None
@@ -111,20 +102,6 @@ class ProcessMemory:
     swap_bytes: int | None
     pss_bytes: int | None
     swap_pss_bytes: int | None
-
-
-@dataclass(frozen=True, slots=True)
-class Owners:
-    """What the app knows about its processes.
-
-    ``worker_chains`` maps the PID of each code worker chain process (the
-    outer bwrap) to the agent ID. ``sandbox_uids`` maps each outer sandbox
-    UID to the agent ID.
-    """
-
-    app_pid: int
-    worker_chains: Mapping[int, str]
-    sandbox_uids: Mapping[int, str]
 
 
 def _read(path: Path) -> str | None:
@@ -162,8 +139,8 @@ def _int(text: str | None) -> int | None:
     return None
 
 
-def _process(proc: Path, pid: int) -> tuple[ProcessMemory, bool] | None:
-    """One process, and True when it runs the render worker module."""
+def _process(proc: Path, pid: int) -> ProcessMemory | None:
+    """The memory of one process, or ``None``."""
     base = proc / str(pid)
     status_text = _read(base / "status")
     if status_text is None:
@@ -175,15 +152,11 @@ def _process(proc: Path, pid: int) -> tuple[ProcessMemory, bool] | None:
         return None
     rollup_text = _read(base / "smaps_rollup")
     rollup = _kib_fields(rollup_text) if rollup_text else {}
-    cmdline = b""
-    with contextlib.suppress(OSError):
-        cmdline = (base / "cmdline").read_bytes()
-    memory = ProcessMemory(
+    return ProcessMemory(
         pid=pid,
         ppid=_int(status.get("PPid")) or 0,
         name=status.get("Name", "")[:15],
         role="other",
-        agent_id=None,
         uid=_int(status.get("Uid")),
         rss_bytes=sizes["VmRSS"],
         rss_anon_bytes=sizes.get("RssAnon"),
@@ -192,61 +165,38 @@ def _process(proc: Path, pid: int) -> tuple[ProcessMemory, bool] | None:
         pss_bytes=rollup.get("Pss"),
         swap_pss_bytes=rollup.get("SwapPss"),
     )
-    return memory, _RENDER_MODULE in cmdline
 
 
-def _below(pid: int, parents: Mapping[int, int], tops: Mapping[int, str]) -> str | None:
-    """The value of the nearest ancestor of ``pid`` (or ``pid``) in ``tops``."""
+def _below(pid: int, parents: Mapping[int, int], top: int) -> bool:
+    """True if ``pid`` is ``top`` or a process below it."""
     seen: set[int] = set()
     while pid and pid not in seen:
-        if pid in tops:
-            return tops[pid]
+        if pid == top:
+            return True
         seen.add(pid)
         pid = parents.get(pid, 0)
-    return None
+    return False
 
 
-def scan_processes(owners: Owners, proc: Path = PROC_ROOT) -> list[ProcessMemory]:
+def scan_processes(app_pid: int, proc: Path = PROC_ROOT) -> list[ProcessMemory]:
     """The memory of each process that ``proc`` shows, with its role."""
     try:
         names = os.listdir(proc)  # noqa: PTH208 - names only
     except OSError:
         return []
-    found: list[tuple[ProcessMemory, bool]] = []
+    found: list[ProcessMemory] = []
     for name in names:
         if name.isdigit():
             item = _process(proc, int(name))
             if item is not None:
                 found.append(item)
-    parents = {p.pid: p.ppid for p, _ in found}
-    app_tree = {owners.app_pid: "app"}
-    for memory, render in found:
-        _classify(memory, render=render, owners=owners, parents=parents, app=app_tree)
-    return sorted((m for m, _ in found), key=lambda m: m.rss_bytes, reverse=True)
-
-
-def _classify(
-    memory: ProcessMemory,
-    *,
-    render: bool,
-    owners: Owners,
-    parents: Mapping[int, int],
-    app: Mapping[int, str],
-) -> None:
-    if memory.pid == owners.app_pid:
-        memory.role = "app"
-        return
-    agent = _below(memory.pid, parents, owners.worker_chains)
-    if agent is not None:
-        memory.role, memory.agent_id = "code_worker", agent
-        return
-    if memory.uid is not None and memory.uid in owners.sandbox_uids:
-        memory.role, memory.agent_id = "sandbox", owners.sandbox_uids[memory.uid]
-        return
-    if render:
-        memory.role = "render_worker"
-    elif _below(memory.ppid, parents, app) is not None:
-        memory.role = "child"
+    parents = {p.pid: p.ppid for p in found}
+    for memory in found:
+        if memory.pid == app_pid:
+            memory.role = "app"
+        elif _below(memory.ppid, parents, app_pid):
+            memory.role = "child"
+    return sorted(found, key=lambda m: m.rss_bytes, reverse=True)
 
 
 def _add(total: dict[str, Any], memory: ProcessMemory) -> None:
@@ -270,24 +220,15 @@ def _empty() -> dict[str, Any]:
 
 
 def totals(processes: list[ProcessMemory]) -> dict[str, Any]:
-    """The sums of all processes, of each role and of each agent."""
+    """The sums of all processes and of each role."""
     whole = _empty()
     roles: dict[str, dict[str, Any]] = {}
-    agents: dict[str, dict[str, Any]] = {}
     for memory in processes:
         _add(whole, memory)
         _add(roles.setdefault(memory.role, _empty()), memory)
-        if memory.agent_id is not None:
-            _add(agents.setdefault(memory.agent_id, _empty()), memory)
     return {
         "all": whole,
         "roles": dict(sorted(roles.items())),
-        "agents": [
-            {"agent_id": agent_id, **values}
-            for agent_id, values in sorted(
-                agents.items(), key=lambda kv: kv[1]["rss_bytes"], reverse=True
-            )
-        ],
     }
 
 
@@ -410,10 +351,10 @@ def cgroup_report(proc: Path = PROC_ROOT, cgroup: Path = CGROUP_ROOT) -> dict[st
 
 
 def memory_report(
-    owners: Owners, proc: Path = PROC_ROOT, cgroup: Path = CGROUP_ROOT
+    app_pid: int, proc: Path = PROC_ROOT, cgroup: Path = CGROUP_ROOT
 ) -> dict[str, Any]:
     """The full report: each process, the sums and the cgroup figures."""
-    processes = scan_processes(owners, proc)
+    processes = scan_processes(app_pid, proc)
     return {
         "processes": [asdict(p) for p in processes],
         "totals": totals(processes),

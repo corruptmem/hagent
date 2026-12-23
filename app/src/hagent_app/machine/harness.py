@@ -305,11 +305,9 @@ class MachineHarness(BaseHarness):
         return MACHINE
 
     def refusal(
-        self, agent: Agent, request: InvocationRequest, *, dry_run: bool
+        self, agent: Agent, request: InvocationRequest
     ) -> tuple[str, str] | None:
         del agent
-        if dry_run:
-            return "not_supported", "A machine agent has no test invocation."
         if request.source == "assist":
             return (
                 MACHINE_ASSIST_UNSUPPORTED,

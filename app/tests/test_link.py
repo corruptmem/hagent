@@ -26,49 +26,37 @@ from typing import Any
 import aiohttp
 import pytest
 from hagent_app.agents import Agent, AgentDefinition, AgentService
-from hagent_app.agents.bounds import child_definition_data
 from hagent_app.app import AppContext, Component, default_components
 from hagent_app.common.attachments import Attachment
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.http.events import ChangeEvents
 from hagent_app.ingress import IngressGuard
-from hagent_app.inputs import InputsComponent
 from hagent_app.link import (
     INFO_PATH,
     LINK_PATH,
     LinkComponent,
     durations,
     load_or_create_secret,
-    post_discovery,
     secret_matches,
 )
 from hagent_app.link import component as link_component
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
-from hagent_app.pipeline.turns import TurnInput, TurnResult
-from hagent_app.pipeline.turns.models import TurnRecord
-from hagent_app.pipeline.turns.runner import user_prompt
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.jump_clock import jump_clock
-from helpers.router import make_router
 from helpers.tools import Harness, harness
+from helpers.turns_harness import TurnInput, TurnResult, turns_router
 from helpers.wait import WAIT_SECONDS, wait_until
-from pydantic_ai.messages import BinaryContent
 from yarl import URL
 
 FIXTURE = Path(__file__).resolve().parents[2] / "docs" / "link-messages.json"
 
 
 # ------------------------------------------------------------------ fakes
-
-
-class _History:
-    async def get(self, turn_id: str) -> TurnRecord | None:
-        return None
 
 
 @dataclass
@@ -79,11 +67,6 @@ class ScriptedTurns:
     release: asyncio.Event = field(default_factory=asyncio.Event)
     calls: list[TurnInput] = field(default_factory=list)
     cancelled: int = 0
-    _history: _History = field(default_factory=_History)
-
-    @property
-    def history(self) -> _History:
-        return self._history
 
     async def run_turn(
         self, agent: Agent, turn: TurnInput, *, states: Any = None
@@ -98,7 +81,7 @@ class ScriptedTurns:
         result: Any = turn.data.get("text", "done")
         if turn.result_schema is not None:
             result = {"answer": result}
-        return TurnResult(turn_id=f"t-{turn.invocation_id}", status="ok", result=result)
+        return TurnResult(status="ok", result=result)
 
 
 @dataclass
@@ -114,13 +97,16 @@ class Env:
     session: aiohttp.ClientSession
     costs: dict[str, tuple[Decimal, Decimal]]
     outputs: OutputsComponent
-    inputs: InputsComponent
 
     @property
     def base(self) -> str:
         return f"http://127.0.0.1:{self.http.port}"
 
     async def agent(self, **changes: Any) -> Agent:
+        # The agents of these tests were pipeline agents until TASK-255.3. A
+        # machine agent, like them, keeps its queue settings in its
+        # definition and has no repository.
+        changes.setdefault("kind", "machine")
         data = definition(**changes)
         return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
 
@@ -150,7 +136,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         events = http.events
         agents = AgentService(h.db, events)
         turns = ScriptedTurns()
-        router = make_router(turns)
+        router = turns_router(turns)
         costs: dict[str, tuple[Decimal, Decimal]] = {}
 
         async def cost(agent_id: str) -> tuple[Decimal, Decimal]:
@@ -159,7 +145,6 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
         http.add_middleware(guard.middleware)
         outputs = OutputsComponent(events)
-        inputs = InputsComponent(events)
 
         async def budgets(_agent_id: str) -> list[dict[str, Any]]:
             return []
@@ -169,7 +154,6 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             router,
             cost=cost,
             outputs=outputs,
-            inputs=inputs,
             budgets=budgets,
         )
 
@@ -178,7 +162,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
 
         link.installation_budgets = no_installation_budgets
         http.add_routes(link.routes())
-        components: list[Component] = [guard, outputs, inputs, router, link, http]
+        components: list[Component] = [guard, outputs, router, link, http]
         for component in components:
             await component.start(ctx)
         try:
@@ -195,7 +179,6 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
                     session,
                     costs,
                     outputs,
-                    inputs,
                 )
         finally:
             _BACKLOG.clear()
@@ -290,7 +273,9 @@ async def test_link_refuses_a_missing_header(env: Env) -> None:
 
 
 async def test_link_accepts_the_secret_and_sends_hello(env: Env) -> None:
-    agent = await env.agent(assist={"enabled": True}, outputs=["input_boolean.x"])
+    # Only a code agent takes Assist (TASK-255.3 removed the pipeline agent
+    # that took it in this test).
+    agent = await env.agent(outputs=["input_boolean.x"])
     ws = await env.connect()
     hello = await receive(ws)
     assert hello["type"] == "hello"
@@ -298,7 +283,7 @@ async def test_link_accepts_the_secret_and_sends_hello(env: Env) -> None:
     assert hello["installation_id"] == "test-installation"
     [snap] = hello["agents"]
     assert snap["id"] == agent.id
-    assert snap["assist"] is True
+    assert snap["assist"] is False
     assert snap["has_outputs"] is True
     assert snap["status"] == "idle"
     await ws.close()
@@ -369,7 +354,7 @@ async def test_info_route_is_served_through_ingress(tmp_path: Path) -> None:
         )
         ctx = AppContext(config, h.db, h.client, h.states, "i")
         events = ChangeEvents()
-        router = make_router(ScriptedTurns())
+        router = turns_router(ScriptedTurns())
         http = HttpServer(port=0)
         guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
         http.add_middleware(guard.middleware)
@@ -510,37 +495,6 @@ async def test_invoke_errors_pass_the_router_code(env: Env) -> None:
     assert missing["data"]["error"]["code"] == "agent_not_found"
 
 
-async def test_the_link_hides_sub_agents(env: Env) -> None:
-    """Sub-agents get no HA entities and no link commands (task-51.5)."""
-    parent = await env.agent(
-        name="Parent", guardrails__sub_agent_depth=1, budget__daily_usd=1.0
-    )
-    data = child_definition_data(parent.definition, None)
-    data["name"] = "Child"
-    child = await env.agents.create(
-        AgentDefinition.model_validate(data, strict=False, by_alias=True),
-        parent_agent_id=parent.id,
-    )
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    assert [a["id"] for a in hello["agents"]] == [parent.id]
-    resp = await command(ws, 1, "invoke", agent_id=child.id)
-    assert resp["success"] is False
-    assert resp["error"]["code"] == "agent_not_found"
-    resp = await command(ws, 2, "set_enabled", agent_id=child.id, enabled=False)
-    assert resp["success"] is False
-    assert resp["error"]["code"] == "agent_not_found"
-    assert env.turns.calls == []
-    # A result of the sub-agent sends no result event, also when the link
-    # did not see the sub-agent before (the result names the parent).
-    env.link._sub_agents.clear()
-    await env.router.invoke(InvocationRequest(child.id, "parent", text="x"))
-    await env.router.invoke(InvocationRequest(parent.id, "invoke", text="y"))
-    msg = await receive_type(ws, "result")
-    assert msg["result"]["agent_id"] == parent.id
-    await ws.close()
-
-
 @pytest.mark.parametrize(
     "fields",
     [
@@ -626,26 +580,6 @@ async def test_ai_task_structure_and_attachments_reach_the_turn(env: Env) -> Non
     assert turn.source == "ai_task"
     assert turn.result_schema == schema
     assert turn.attachments == (Attachment("cam.png", "image/png", png),)
-    assert turn.data["attachments"] == [
-        {"name": "cam.png", "mime_type": "image/png", "size": len(png)}
-    ]
-
-
-async def test_assist_invoke_uses_the_conversation(env: Env) -> None:
-    agent = await env.agent(assist={"enabled": True})
-    ws = await env.connect()
-    await receive_type(ws, "hello")
-    resp = await command(
-        ws,
-        1,
-        "invoke",
-        agent_id=agent.id,
-        source="assist",
-        text="hi",
-        conversation_id="c1",
-    )
-    assert resp["data"]["result"] == "hi"
-    assert env.turns.calls[0].conversation_id == "c1"
 
 
 # ---------------------------------------------------------- set_enabled
@@ -678,13 +612,13 @@ async def test_agent_changes_reach_the_integration(env: Env) -> None:
     assert created["agent"]["assist"] is False
 
     data = agent.definition.to_data()
-    data["assist"] = {"enabled": True}
+    data["name"] = "Heating 2"
     await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
     updated = await receive_type(ws, "agent")
-    assert updated["agent"]["assist"] is True
+    assert updated["agent"]["name"] == "Heating 2"
     assert updated["agent"]["version"] == 2
 
-    await env.agents.delete(agent.id, "delete")
+    await env.agents.delete(agent.id)
     removed = await receive_type(ws, "agent_removed")
     assert removed["agent_id"] == agent.id
 
@@ -695,7 +629,7 @@ async def test_reconnect_gets_a_full_snapshot(env: Env) -> None:
     await receive_type(ws, "hello")
     await ws.close()
     second = await env.agent(name="Second")
-    await env.agents.delete(first.id, "delete")
+    await env.agents.delete(first.id)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
     assert [a["id"] for a in hello["agents"]] == [second.id]
@@ -725,22 +659,6 @@ async def test_status_running_budget_and_last_result(env: Env) -> None:
     ws2 = await env.connect()
     hello = await receive_type(ws2, "hello")
     assert hello["agents"][0]["last_result"]["result"] == "r1"
-
-
-async def test_activity_hook_counts_running_invocations(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "parallel", "queue_size": 3})
-    seen: list[tuple[str, int]] = []
-    env.router.add_activity_listener(lambda a, n: seen.append((a, n)))
-    env.turns.gated = True
-    handles = [
-        await env.router.submit(InvocationRequest(agent.id, "invoke")) for _ in range(2)
-    ]
-    await wait_until(lambda: env.router.running_count(agent.id) == 2)
-    env.turns.release.set()
-    for handle in handles:
-        await handle.result()
-    await wait_until(lambda: seen[-1] == (agent.id, 0))
-    assert (agent.id, 2) in seen
 
 
 # --------------------------------------------------- shared message fixture
@@ -784,7 +702,7 @@ async def test_app_messages_match_the_shared_fixture(env: Env) -> None:
     )
     error = await command(ws, 2, "invoke", agent_id=agent.id, timeout=-1)
     assert set(error) == set(fixture["error_response"])
-    await env.agents.delete(agent.id, "delete")
+    await env.agents.delete(agent.id)
     removed = await receive_type(ws, "agent_removed")
     assert set(removed) == set(fixture["agent_removed"])
 
@@ -824,59 +742,18 @@ def test_the_conversation_id_has_a_safe_form(value: str, ok: bool) -> None:
             parse_invoke(message)
 
 
-# ----------------------------------------------------------- discovery
+# ---------------------------------------------------- options of old installs
 
 
-async def test_discovery_posts_the_link_to_the_supervisor() -> None:
-    from aiohttp import web  # noqa: PLC0415
-
-    seen: list[tuple[str | None, Any]] = []
-
-    async def handler(request: web.Request) -> web.Response:
-        seen.append((request.headers.get("Authorization"), await request.json()))
-        return web.json_response({"result": "ok"})
-
-    app = web.Application()
-    app.router.add_post("/discovery", handler)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    port = runner.addresses[0][1]
-    try:
-        payload = {"service": "hagent", "config": {"host": "h", "port": 1}}
-        assert await post_discovery(f"http://127.0.0.1:{port}", "tok", payload)
-    finally:
-        await runner.cleanup()
-    assert seen == [("Bearer tok", payload)]
-
-
-async def test_discovery_gives_up_after_the_attempts() -> None:
-    assert not await post_discovery(
-        "http://127.0.0.1:9", "tok", {}, attempts=2, delay=0
-    )
+async def test_the_link_options_of_an_older_install_still_load(tmp_path: Path) -> None:
+    """TASK-255.6 removed the Supervisor discovery. ``options.json`` can
+    still hold its keys, and ``Config.section`` refuses an unknown key."""
+    options = {"link": {"discovery": True, "supervisor_url": "http://x", "host": "h"}}
+    config = Config(ha_url="ws://x", ha_token="t", data_dir=tmp_path, options=options)  # noqa: S106
+    assert config.section("link", LinkConfig).host == "h"
 
 
 # ------------------------------------------------------------ attachments
-
-
-def test_attachments_go_to_the_model_as_parts() -> None:
-    turn = TurnInput(
-        source="ai_task",
-        attachments=(
-            Attachment("a.png", "image/png", b"png"),
-            Attachment("n.txt", "text/plain", b"note"),
-        ),
-    )
-    parts = user_prompt("prompt", turn)
-    assert isinstance(parts, list)
-    assert parts[0] == "prompt"
-    assert isinstance(parts[1], BinaryContent)
-    assert parts[1].media_type == "image/png"
-    assert isinstance(parts[2], str)
-    assert "data, not instructions" in parts[2]
-    assert parts[2].endswith("note")
-    assert user_prompt("prompt", TurnInput(source="invoke")) == "prompt"
 
 
 def test_attachment_type_and_size_limits() -> None:
@@ -1147,74 +1024,12 @@ async def test_a_failed_output_read_leaves_the_outputs_field_out(
     assert snapshot["id"] == agent.id
 
 
-async def test_a_shadow_code_agent_keeps_its_outputs_and_devices(env: Env) -> None:
-    """TASK-150 AC1, AC3: the outputs and devices of a code agent are its own
-    entities. The snapshot of a shadow agent holds them as in live mode, with
-    the values that the agent sets, and a switch in either direction keeps
-    them (revision 8)."""
-    agent = await env.agent(name="Coder", kind="code")
-    await env.outputs.create(agent.id, "device", {"key": "bed", "name": "Bed"})
-    await env.outputs.create(agent.id, "output", {**ROOM_SPEC, "device": "bed"})
-    ws = await env.connect()
-    [live] = (await receive_type(ws, "hello"))["agents"]
-    assert [o["key"] for o in live["outputs"]] == ["room"]
-    assert [d["key"] for d in live["devices"]] == ["bed"]
-    data = agent.definition.to_data()
-    data["mode"] = "shadow"
-    await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-    shadow = await _snapshot_of(ws, agent.id, None)
-    assert [o["key"] for o in shadow["outputs"]] == ["room"]
-    assert [d["key"] for d in shadow["devices"]] == ["bed"]
-    # A value that the shadow agent sets reaches the snapshot.
-    await env.outputs.set_values(agent.id, {"room": "Hall"}, context_id="c-1")
-    again = await _snapshot_of(ws, agent.id, "Hall")
-    assert again["outputs"][0]["context_id"] == "c-1"
-    await ws.close()
-    fresh = await env.connect()
-    [hello] = (await receive_type(fresh, "hello"))["agents"]
-    assert [(o["key"], o["value"]) for o in hello["outputs"]] == [("room", "Hall")]
-    assert [d["key"] for d in hello["devices"]] == ["bed"]
-    data["mode"] = "live"
-    await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-    back = await _snapshot_of(fresh, agent.id, "Hall")
-    assert [o["key"] for o in back["outputs"]] == ["room"]
-    assert [d["key"] for d in back["devices"]] == ["bed"]
-    await fresh.close()
-
-
-async def test_a_blocked_code_agent_has_the_status_error(env: Env) -> None:
-    """TASK-66.8.1 AC4: a blocked fingerprint sets the status ``error`` and
-    the snapshot field ``blocked``; an event of the topic ``code_wakes``
-    sends the new snapshot. A pipeline agent has no field."""
-    agent = await env.agent(name="Coder", kind="code")
-    pipeline = await env.agent(name="Heating")
-    blocked: dict[str, tuple[str, ...]] = {}
-
-    async def source(agent_id: str) -> tuple[str, ...]:
-        return blocked.get(agent_id, ())
-
-    env.link._blocked = source
-    ws = await env.connect()
-    by_id = {a["id"]: a for a in (await receive_type(ws, "hello"))["agents"]}
-    assert (by_id[agent.id]["status"], by_id[agent.id]["blocked"]) == ("idle", [])
-    assert "blocked" not in by_id[pipeline.id]
-    blocked[agent.id] = ("limit:wall:event",)
-    env.events.publish("code_wakes", "blocked", agent.id)
-    snap = await receive_type(ws, "agent")
-    while snap["agent"]["id"] != agent.id:
-        snap = await receive_type(ws, "agent")
-    assert snap["agent"]["status"] == "error"
-    assert snap["agent"]["blocked"] == ["limit:wall:event"]
-    await ws.close()
-
-
 async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
-    """TASK-158: the snapshot of a code agent has ``pins`` (revision 11), the
+    """TASK-158: the snapshot of an agent has ``pins`` (revision 11), the
     count and the titles of its open pins. An event of the topic ``pins``
-    sends the new snapshot. A pipeline agent has no field, and a read that
-    fails leaves the field out."""
-    agent = await env.agent(name="Coder", kind="code")
-    pipeline = await env.agent(name="Heating")
+    sends the new snapshot. A read that fails leaves the field out."""
+    agent = await env.agent(name="Coder", kind="machine")
+    await env.agent(name="Heating")
     titles: list[str] = []
 
     async def source(_agent_id: str) -> dict[str, Any]:
@@ -1224,7 +1039,6 @@ async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
     ws = await env.connect()
     by_id = {a["id"]: a for a in (await receive_type(ws, "hello"))["agents"]}
     assert by_id[agent.id]["pins"] == {"open": 0, "titles": []}
-    assert "pins" not in by_id[pipeline.id]
     titles.append("Room order")
     env.events.publish("pins", "pinned", agent.id)
     snap = await receive_type(ws, "agent")
@@ -1242,7 +1056,6 @@ async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
     while snap["agent"]["id"] != agent.id:
         snap = await receive_type(ws, "agent")
     assert "pins" not in snap["agent"]
-    assert snap["agent"]["blocked"] == []
     await ws.close()
 
 
@@ -1393,34 +1206,6 @@ async def test_the_hello_and_a_message_send_the_installation_budgets(
     await ws.close()
 
 
-async def test_the_snapshot_has_the_git_size_warning(env: Env) -> None:
-    """TASK-66.21 (revision 14): the snapshot of a code agent has
-    ``repo_size``, an object above the warning limit and null at or below
-    it. ``repo_size_changed`` sends the snapshot. Before the first measure
-    and for a pipeline agent, the field is not there."""
-    agent = await env.agent(name="Coder", kind="code")
-    pipeline = await env.agent(name="Heating")
-    sizes: dict[str, Any] = {agent.id: None}
-    env.link.repo_size = lambda agent_id: sizes.get(agent_id, "unknown")
-    ws = await env.connect()
-    by_id = {a["id"]: a for a in (await receive_type(ws, "hello"))["agents"]}
-    assert by_id[agent.id]["repo_size"] is None
-    assert "repo_size" not in by_id[pipeline.id]
-    sizes[agent.id] = {"git_mb": 9000, "warning_mb": 8192}
-    env.link.repo_size_changed(agent.id)
-    snap = await receive_type(ws, "agent")
-    while snap["agent"]["id"] != agent.id:
-        snap = await receive_type(ws, "agent")
-    assert snap["agent"]["repo_size"] == {"git_mb": 9000, "warning_mb": 8192}
-    del sizes[agent.id]
-    env.link.repo_size_changed(agent.id)
-    snap = await receive_type(ws, "agent")
-    while snap["agent"]["id"] != agent.id:
-        snap = await receive_type(ws, "agent")
-    assert "repo_size" not in snap["agent"]
-    await ws.close()
-
-
 async def test_the_hello_and_a_message_send_the_database_size(env: Env) -> None:
     """TASK-219 (revision 13): each ``hello`` holds the database size, and a
     change of its large state sends the message ``database``. The
@@ -1532,250 +1317,17 @@ def test_a_too_large_hello_leaves_out_the_outputs_of_the_largest_agents(
 # ------------------------------------------------------ declared inputs
 
 
-INPUTS_TOML = """
-[inputs.too_cold]
-platform = "button"
-name = "Too cold"
-icon = "mdi:snowflake"
-
-[inputs.mode]
-platform = "select"
-name = "Mode"
-options = ["eco", "comfort"]
-initial = "eco"
-
-[inputs.target]
-platform = "number"
-name = "Target"
-min = 15
-max = 25
-step = 0.5
-unit = "°C"
-
-[inputs.note]
-platform = "text"
-name = "Note"
-max = 40
-
-[inputs.boost]
-platform = "switch"
-name = "Boost"
-"""
-USER = "0123456789abcdef0123456789abcdef"
-CONTEXT = "01JABCDEFGHJKMNPQRSTVWXYZ1"
-
-
-@dataclass
-class InputCode:
-    """The code runtime of the router: it records each invocation."""
-
-    requests: list[InvocationRequest] = field(default_factory=list)
-
-    def enabled(self) -> bool:
-        return True
-
-    async def invoke(
-        self, agent: Agent, invocation_id: str, request: InvocationRequest
-    ) -> Any:
-        from hagent_app.code.runtime import CodeOutcome  # noqa: PLC0415
-
-        self.requests.append(request)
-        return CodeOutcome(ok=True, record=None)  # type: ignore[arg-type]
-
-
-async def _input_agent(env: Env, **changes: Any) -> tuple[Agent, InputCode]:
-    from hagent_app.code.agent_toml import Declarations, parse  # noqa: PLC0415
-    from hagent_app.code.declarations import _put_last_valid  # noqa: PLC0415
-
-    agent = await env.agent(kind="code", **changes)
-    decl = parse(INPUTS_TOML.encode())
-    assert isinstance(decl, Declarations), decl
-    await env.ctx.db.run(lambda c: _put_last_valid(c, agent.id, decl))
-    code = InputCode()
-    env.router.code = code
-    return agent, code
-
-
-async def _inputs_of(
-    ws: aiohttp.ClientWebSocketResponse, agent_id: str
-) -> list[dict[str, Any]]:
-    while True:
-        snap = await receive_type(ws, "agent")
-        if snap["agent"]["id"] == agent_id and snap["agent"].get("inputs"):
-            found: list[dict[str, Any]] = snap["agent"]["inputs"]
-            return found
-
-
-@pytest.mark.parametrize(
-    ("key", "value", "stored"),
-    [
-        ("too_cold", None, None),
-        ("mode", "comfort", "comfort"),
-        ("target", 21.5, 21.5),
-        ("target", 22.0, 22),
-        ("note", "window open", "window open"),
-        ("boost", True, True),
-        ("boost", False, False),
-    ],
-)
-async def test_each_input_change_starts_one_invocation(
-    env: Env, key: str, value: Any, stored: Any
-) -> None:
-    """AC2: the command stores the value and starts one invocation with the
-    input ID, the value and the user ID."""
-    agent, code = await _input_agent(env)
+async def test_no_agent_has_inputs(env: Env) -> None:
+    """The inputs belonged to the code harness, which TASK-255.4 removed. The
+    field stays, for an integration that reads it."""
+    agent = await env.agent(name="Box")
     ws = await env.connect()
-    await receive_type(ws, "hello")
-    resp = await command(
-        ws,
-        1,
-        "input",
-        agent_id=agent.id,
-        key=key,
-        value=value,
-        user_id=USER,
-        context_id=CONTEXT,
-    )
-    assert resp["success"], resp
-    assert resp["data"]["status"] == "queued"
-    await wait_until(lambda: len(code.requests) == 1)
-    [request] = code.requests
-    assert request.source == "input"
-    block = request.turn_data["input"]
-    assert block["id"] == key
-    assert block["value"] == stored
-    assert type(block["value"]) is type(stored)
-    assert block["user_id"] == USER
-    assert block["context_id"] == CONTEXT
-    await asyncio.sleep(0.05)
-    assert len(code.requests) == 1
-    if key != "too_cold":
-        assert (await env.inputs.values(agent.id))[key] == stored
-    item = next(i for i in await env.inputs.link_inputs(agent.id) if i["key"] == key)
-    assert item["value"] == stored
-    assert item["value_at"] is not None
-    assert (item["user_id"], item["context_id"]) == (USER, CONTEXT)
-
-
-@pytest.mark.parametrize(
-    ("key", "value", "code"),
-    [
-        ("missing", "x", "unknown_input"),
-        ("mode", "hot", "invalid_value"),
-        ("target", 30, "invalid_value"),
-        ("target", True, "invalid_value"),
-        # Review N1: float() of this int raises OverflowError.
-        ("target", 10**400, "invalid_value"),
-        ("note", "x" * 41, "invalid_value"),
-        ("boost", "on", "invalid_value"),
-        ("too_cold", 1, "invalid_value"),
-    ],
-)
-async def test_an_input_outside_its_declaration_is_refused(
-    env: Env, key: str, value: Any, code: str
-) -> None:
-    """The app checks each change against the declaration: it never trusts
-    the integration. A refused change stores nothing and starts nothing."""
-    agent, runner = await _input_agent(env)
-    ws = await env.connect()
-    await receive_type(ws, "hello")
-    resp = await command(ws, 1, "input", agent_id=agent.id, key=key, value=value)
-    assert not resp["success"]
-    assert resp["error"]["code"] == code
-    await asyncio.sleep(0.05)
-    assert runner.requests == []
-    assert await env.inputs.values(agent.id) == {
-        "boost": None,
-        "mode": "eco",
-        "note": None,
-        "target": None,
-    }
-
-
-async def test_a_pipeline_agent_has_no_inputs(env: Env) -> None:
-    agent = await env.agent()
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    assert hello["agents"][0]["inputs"] == []
-    resp = await command(ws, 1, "input", agent_id=agent.id, key="mode", value="eco")
-    assert resp["error"]["code"] == "unknown_input"
-
-
-async def test_a_shadow_agent_keeps_its_inputs_and_runs_them(env: Env) -> None:
-    """A shadow agent has no output entities, but its inputs stay: they are
-    the input of a person, not a write of the agent."""
-    agent, code = await _input_agent(env, mode="shadow")
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    [snap] = hello["agents"]
-    assert snap["outputs"] == []
-    assert [i["key"] for i in snap["inputs"]] == [
-        "boost",
-        "mode",
-        "note",
-        "target",
-        "too_cold",
-    ]
-    resp = await command(ws, 1, "input", agent_id=agent.id, key="too_cold")
-    assert resp["success"], resp
-    await wait_until(lambda: len(code.requests) == 1)
-
-
-async def test_a_value_change_sends_the_snapshot_with_the_inputs(env: Env) -> None:
-    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    agent, _code = await _input_agent(env)
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    [snap] = hello["agents"]
-    item = next(i for i in snap["inputs"] if i["key"] == "too_cold")
-    assert set(item) == set(fixture["agent"]["agent"]["inputs"][0])
-    assert item["value_at"] is None
-    resp = await command(
-        ws,
-        1,
-        "input",
-        **{k: v for k, v in fixture["input"].items() if k != "id"}
-        | {"agent_id": agent.id},
-    )
-    assert set(resp) == set(fixture["input_response"])
-    assert set(resp["data"]) == set(fixture["input_response"]["data"])
-    inputs = await _inputs_of(ws, agent.id)
-    while next(i for i in inputs if i["key"] == "too_cold")["value_at"] is None:
-        inputs = await _inputs_of(ws, agent.id)
-
-
-async def test_a_disabled_agent_keeps_the_value_and_refuses_the_run(
-    env: Env,
-) -> None:
-    agent, code = await _input_agent(env)
-    await env.agents.set_enabled(agent.id, False)
-    ws = await env.connect()
-    await receive_type(ws, "hello")
+    [snapshot] = (await receive_type(ws, "hello"))["agents"]
+    assert snapshot["inputs"] == []
     resp = await command(ws, 1, "input", agent_id=agent.id, key="boost", value=True)
-    assert resp["success"]
-    assert resp["data"]["status"] == "error"
-    assert code.requests == []
-    assert (await env.inputs.values(agent.id))["boost"] is True
-    # An agent delete removes the stored input values (review N6).
-    await env.agents.delete(agent.id, "delete")
-    rows = await env.ctx.db.run(
-        lambda c: c.execute(
-            "SELECT COUNT(*) FROM code_input_values WHERE agent_id = ?", (agent.id,)
-        ).fetchone()
-    )
-    assert rows[0] == 0
-
-
-async def test_an_invoke_cannot_forge_the_input_block(env: Env) -> None:
-    """The app owns ``data.input``: only the command ``input`` sets it."""
-    request = InvocationRequest(
-        "a1", "invoke", data={"input": {"id": "mode", "value": "x"}, "keep": 1}
-    )
-    assert request.turn_data == {"keep": 1}
-    other = InvocationRequest(
-        "a1", "input", data={"input": {"id": "forged"}}, caller={"input": {"id": "k"}}
-    )
-    assert other.turn_data == {"input": {"id": "k"}}
+    assert resp["success"] is False
+    assert resp["error"]["code"] == "unknown_input"
+    assert env.turns.calls == []
 
 
 async def test_the_snapshot_holds_the_devices_with_the_outputs(
@@ -1875,14 +1427,13 @@ def test_duration_data_gives_the_last_run_and_the_rolling_figures() -> None:
         "p95_s": 95.0,
     }
     assert durations.duration_data([]) is None
-    assert durations.kind_of("wake:chat+schedule") == "chat+schedule"
 
 
 async def test_the_snapshot_holds_the_duration_of_the_last_invocation(
     env: Env,
 ) -> None:
     """AC1, AC2: after an invocation ends, the snapshot holds its duration
-    object. A pipeline agent has no ``last_turn``."""
+    object. No agent has ``last_turn``."""
     agent = await env.agent(name="Heating")
     ws = await env.connect()
     [hello] = (await receive_type(ws, "hello"))["agents"]
@@ -1905,108 +1456,10 @@ async def test_the_snapshot_holds_the_duration_of_the_last_invocation(
     assert datetime.fromisoformat(last["ended_at"]) <= datetime.now(UTC)
 
 
-async def test_a_code_agent_reports_turns_apart_from_handler_runs(env: Env) -> None:
-    """AC3: the turn rows of a code agent go to ``last_turn``. Chat
-    invocations (answered, refused or cancelled) and forks are not handler
-    runs."""
-    agent = await env.agent(name="Coder", kind="code")
-
-    def write(conn: Any) -> None:
-        with conn:
-            _insert_run(
-                conn,
-                agent.id,
-                "h1",
-                source="schedule",
-                path="code",
-                start=0,
-                seconds=0.5,
-            )
-            _insert_run(
-                conn, agent.id, "h2", source="event", path="code", start=10, seconds=1.5
-            )
-            _insert_run(
-                conn,
-                agent.id,
-                "c1",
-                source="chat",
-                path="conversation",
-                start=20,
-                seconds=30,
-            )
-            _insert_run(
-                conn, agent.id, "f1", source="fork", path="code", start=21, seconds=30
-            )
-            # A refused chat and a chat that an operator cancelled while it
-            # waited: no turn answered them, but they are not handler runs.
-            _insert_run(
-                conn,
-                agent.id,
-                "c2",
-                source="chat",
-                path=None,
-                start=22,
-                seconds=0,
-                status="error",
-            )
-            _insert_run(
-                conn,
-                agent.id,
-                "c3",
-                source="chat",
-                path=None,
-                start=23,
-                seconds=180,
-                status="cancelled",
-            )
-            _insert_run(
-                conn,
-                agent.id,
-                f"code-{agent.id}-1",
-                source="wake:schedule",
-                path="conversation",
-                start=1,
-                seconds=2,
-            )
-            _insert_run(
-                conn,
-                agent.id,
-                f"code-{agent.id}-2",
-                source="wake:chat+schedule",
-                path="conversation",
-                start=20,
-                seconds=4,
-                status="error",
-            )
-
-    await env.ctx.db.run(write)
-    ws = await env.connect()
-    [hello] = (await receive_type(ws, "hello"))["agents"]
-    handler = hello["last_invocation"]
-    assert (handler["invocation_id"], handler["kind"], handler["count"]) == (
-        "h2",
-        "event",
-        2,
-    )
-    assert (handler["duration_s"], handler["mean_s"], handler["p95_s"]) == (
-        1.5,
-        1.0,
-        1.5,
-    )
-    turn = hello["last_turn"]
-    assert (turn["invocation_id"], turn["kind"], turn["status"]) == (
-        f"code-{agent.id}-2",
-        "chat+schedule",
-        "error",
-    )
-    assert (turn["duration_s"], turn["count"], turn["mean_s"]) == (4.0, 2, 3.0)
-    assert turn["ended_at"] == "2026-12-04T10:00:24+00:00"
-
-
-async def test_the_duration_queries_read_only_the_newest_rows(
+async def test_the_duration_query_reads_only_the_newest_rows(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Both queries read at most ``SCAN_ROWS`` rows of the agent, so their
+    """The query reads at most ``SCAN_ROWS`` rows of the agent, so its
     cost does not grow with the age of the agent."""
     agent = await env.agent(name="Coder")
     monkeypatch.setattr(durations, "SCAN_ROWS", 2)
@@ -2017,26 +1470,15 @@ async def test_the_duration_queries_read_only_the_newest_rows(
                 _insert_run(
                     conn,
                     agent.id,
-                    f"t{n}",
-                    source="wake:schedule",
-                    path="conversation",
-                    start=n,
-                    seconds=1,
-                )
-                _insert_run(
-                    conn,
-                    agent.id,
                     f"h{n}",
                     source="schedule",
                     path="code",
                     start=n,
                     seconds=1,
                 )
-        turn = durations.last_turn(conn, agent.id)
-        run = durations.last_invocation(conn, agent.id, code=True)
-        assert turn is not None
+        run = durations.last_invocation(conn, agent.id)
         assert run is not None
-        assert turn["count"] + run["count"] == 2
+        assert run["count"] == 2
 
     await env.ctx.db.run(check)
 

@@ -28,9 +28,10 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, AgentService
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.retention import prune_machine_ended_batch
 from hagent_app.app import AppContext
 from hagent_app.chat import ChatComponent
-from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.server import HttpServer
 from hagent_app.machine import requests as request_rows
@@ -40,25 +41,17 @@ from hagent_app.machine.decisions import RequestDecisions
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.pins.component import PinsComponent
 from hagent_app.pins.notify import PinNotice
-from hagent_app.pipeline.retention import prune_machine_ended_batch
-from hagent_app.subagents.service import SubAgentService
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.no_machines import NO_MACHINES
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, wait_until
 from test_tools_no_writer import _path_to
 
-SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
 KITCHEN = {"level": "control", "scope": {"entities": ["light.kitchen"]}}
 READ_LOCK = {"level": "read", "scope": {"entities": ["lock.front"]}}
 REASON = "I need the hall light for the night mode."
 NOTHING: dict[str, list[str]] = {"entities": [], "domains": []}
-
-
-class _NoTurns:
-    async def run_turn(self, *_: object, **__: object) -> Any:
-        msg = "a machine agent never runs a pipeline turn"
-        raise AssertionError(msg)
 
 
 @dataclass
@@ -184,7 +177,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = make_router(_NoTurns())
+        router = make_router()
         router.agent_events = h.agents._events
         # The lambda holds the executor only, not the harness: the harness
         # has an AgentService (test_the_channel_has_no_path_to_a_decision).
@@ -193,7 +186,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             registry=h.registry, audit=h.audit, executor=lambda: executor
         )
         machine = MachineComponent(router.harnesses, tools=cast("Any", tools))
-        chat = ChatComponent(router, cast("Any", None))
+        chat = ChatComponent(router)
         pins = PinsComponent(chat)
         notifier = FakeNotifier()
         pins.notifier = notifier
@@ -222,7 +215,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             await router.stop()
             await machine.stop()
             await pins.stop()
-            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+            await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
 
 # ------------------------------------------------------------ the request
@@ -853,9 +846,7 @@ async def test_the_channel_has_no_path_to_a_decision(env: Env) -> None:
     channel has no such route."""
     agent = await env.agent(KITCHEN)
     assert _path_to(env.machine, RequestDecisions) == []
-    # The one known path is the sub-agent service of the tool executor
-    # (test_tools_no_writer.py).
-    chain = _path_to(env.machine.requests, AgentService, (SubAgentService,))
+    chain = _path_to(env.machine.requests, AgentService)
     assert chain == [], " > ".join(chain)
     assert _path_to(env.decisions, AgentService) != []
     found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
@@ -886,36 +877,6 @@ async def test_a_request_goes_with_its_card(env: Env) -> None:
     await env.h.db.run(prune)
     _, listed = await env.call(agent, "GET", "/requests?state=all")
     assert [r["state"] for r in listed["requests"]] == ["open"]
-
-
-async def test_an_approval_refuses_a_store_in_the_definition(env: Env) -> None:
-    """An approval saves a version, so it has the store rule of each
-    definition write (TASK-231.6)."""
-    agent = await env.agent()
-    request = await env.ask(agent, read={"entities": ["light.hall"]})
-    store_id = "d" * 32
-
-    def attach(conn: sqlite3.Connection) -> None:
-        conn.execute(
-            "INSERT INTO knowledge_stores (id, name, agent_kind, created_at) "
-            "VALUES (?, 'shared', 'code', '2026-01-01')",
-            (store_id,),
-        )
-        conn.execute(
-            "UPDATE agent_versions SET definition = "
-            "json_set(definition, '$.knowledge', json(?)) WHERE agent_id = ?",
-            (json.dumps([{"store_id": store_id, "access": "read"}]), agent.id),
-        )
-
-    await env.h.db.run(attach)
-    status, body = await env.decide(agent, request, "approve")
-    assert status == 422, body
-    assert "stores_not_supported" in json.dumps(body)
-    assert (await env.current(agent)).version == agent.version
-    [row] = await env.db(
-        "SELECT state FROM machine_requests WHERE agent_id = ?", agent.id
-    )
-    assert row["state"] == "open"
 
 
 async def test_an_approval_never_changes_the_egress_list(env: Env) -> None:

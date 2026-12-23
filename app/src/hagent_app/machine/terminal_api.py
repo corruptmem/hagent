@@ -132,7 +132,6 @@ class TerminalApi:
         origin = request.headers.get("Origin")
         if origin is None:
             raise ApiError(403, "origin_required", "a terminal needs an Origin header")
-        # The guard skips some requests (the Supervisor of an app install).
         # The terminal gives root, so it checks the origin itself too.
         parts = urlsplit(origin)
         if parts.scheme not in {"http", "https"} or (

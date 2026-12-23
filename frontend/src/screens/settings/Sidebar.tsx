@@ -15,7 +15,6 @@ export interface SettingsGroup {
 /** The icon of an agent type, by the screen that only this type has. */
 const TAB_ICONS: Readonly<Record<string, IconName>> = {
   repository: "code",
-  pipeline: "nodes",
   machine: "monitor",
 };
 

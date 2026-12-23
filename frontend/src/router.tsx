@@ -1,4 +1,3 @@
-import { Suspense } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   Navigate,
@@ -11,35 +10,15 @@ import {
 import { AgentShell, Shell } from "./screens/Shell";
 import { AgentsList } from "./screens/AgentsList";
 import { Chat } from "./screens/Chat";
-import type { CodeSection } from "./screens/CodeView";
-import { HarnessTab } from "./screens/HarnessTab";
 import { api } from "./api/client";
 import { harnessesQuery } from "./api/queries";
 import "./harnesses";
 import { NewAgentScreen, NewDefaultAgent } from "./harnesses/NewAgentScreen";
-import { prefetchChat } from "./api/prefetch";
-import { hasTab, useAgentHarness } from "./harnesses/descriptors";
-import { harnessScreen, tabPanelsOf } from "./harnesses/registry";
-import { ErrorMessage } from "./components/ErrorMessage";
-import { Loading, PagePending } from "./components/ui";
+import { PanelRedirect } from "./harnesses/PanelRedirect";
 import { isInvocationId } from "./api/invocationId";
-import {
-  CodeView,
-  KnowledgeList,
-  Pipeline,
-  Report,
-  RuleView,
-  Rules,
-  Settings,
-  Health,
-  SkillView,
-  SkillsList,
-  StoreView,
-  Trace,
-  Versions,
-  Workspace,
-} from "./lazyScreens";
-import { chatSearch, type ChatView } from "./screens/chat/views";
+import { Settings, Health, SkillView, SkillsList, Trace } from "./lazyScreens";
+import { chatSearch } from "./screens/chat/views";
+import { PagePending } from "./components/ui";
 
 interface RouterContext {
   queryClient: QueryClient;
@@ -108,21 +87,14 @@ const agentIndexRoute = createRoute({
 });
 
 /**
- * A route of a removed tab (TASK-161). It opens the chat of the agent,
- * with the slash-command view that replaced the tab, or the report.
+ * A route of a removed tab (TASK-161). It opens the chat of the agent, with
+ * the panel that replaced the tab.
  */
-function movedRoute(path: string, view: ChatView | "report" | null) {
+function movedRoute(path: string, view: string | null) {
   return createRoute({
     getParentRoute: () => agentRoute,
     path,
     beforeLoad: ({ params, search }) => {
-      if (view === "report") {
-        // eslint-disable-next-line @typescript-eslint/only-throw-error
-        throw redirect({
-          to: "/agents/$agentId/report",
-          params: { agentId: params.agentId },
-        });
-      }
       const output = (search as { output?: unknown }).output;
       // eslint-disable-next-line @typescript-eslint/only-throw-error
       throw redirect({
@@ -143,38 +115,7 @@ const agentVersionsRoute = createRoute({
   path: "/versions",
   component: function AgentVersionsPage() {
     const { agentId } = agentVersionsRoute.useParams();
-    // A harness with no tabs keeps its versions in its Code panel
-    // (TASK-231.10).
-    const panels = tabPanelsOf(useAgentHarness(agentId).kind);
-    if (panels)
-      return (
-        <Navigate
-          to="/agents/$agentId/chat"
-          params={{ agentId }}
-          search={{ view: panels.code }}
-          replace
-        />
-      );
-    return (
-      <HarnessTab tab="versions">
-        <Versions agentId={agentId} />
-      </HarnessTab>
-    );
-  },
-});
-
-// The agent-owned pipeline (task-51.6). Not an inspect tab: the inspect
-// area has no pipeline screen.
-const agentPipelineRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/pipeline",
-  component: function AgentPipelinePage() {
-    const { agentId } = agentPipelineRoute.useParams();
-    return (
-      <HarnessTab tab="pipeline">
-        <Pipeline agentId={agentId} />
-      </HarnessTab>
-    );
+    return <PanelRedirect agentId={agentId} panel="versions" />;
   },
 });
 
@@ -184,191 +125,43 @@ const agentChatRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/chat",
   validateSearch: chatSearch,
-  // Start the conversation request with the agent request (TASK-185).
-  // The loader does not wait for it.
-  loader: ({ context, params }) => {
-    prefetchChat(context.queryClient, params.agentId);
-  },
   component: function AgentChatPage() {
     const { agentId } = agentChatRoute.useParams();
-    const { view, output } = agentChatRoute.useSearch();
+    const { view } = agentChatRoute.useSearch();
     const navigate = agentChatRoute.useNavigate();
     return (
       <Chat
         key={agentId}
         agentId={agentId}
         view={view ?? null}
-        output={output ?? null}
         onView={(next) => {
           void navigate({
             search: next ? { view: next } : {},
             replace: true,
           });
         }}
-        onOutput={(next) => {
-          void navigate({
-            search: next
-              ? { view: "outputs", output: next }
-              : { view: "outputs" },
-          });
-        }}
       />
     );
   },
 });
 
-// The analysis workspace of the agent (task-35) as a file explorer
-// (task-45). `path` is the open folder and `file` the selected file.
 // A hand-written URL can give a number ("?path=2026"), so take that too.
 function searchText(value: unknown): string | undefined {
   if (typeof value === "number") return String(value);
   return typeof value === "string" && value ? value : undefined;
 }
 
-const agentWorkspaceRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/workspace",
-  validateSearch: placeSearch,
-  component: function AgentWorkspacePage() {
-    const { agentId } = agentWorkspaceRoute.useParams();
-    const search = agentWorkspaceRoute.useSearch();
-    const navigate = agentWorkspaceRoute.useNavigate();
-    const { harness, settled, error } = useAgentHarness(agentId);
-    // An agent with a repository has no analysis workspace: its
-    // repository replaces it (TASK-66.13.1). Wait for the harness, so that
-    // no workspace request runs.
-    if (!harness && !settled) return <Loading />;
-    if (!harness && error) return <ErrorMessage error={error} />;
-    if (hasTab(harness, "repository")) {
-      return (
-        <Navigate to="/agents/$agentId/code" params={{ agentId }} replace />
-      );
-    }
-    return (
-      <HarnessTab tab="workspace">
-        <Workspace
-          agentId={agentId}
-          path={searchText(search.path) ?? ""}
-          file={searchText(search.file) ?? null}
-          onOpen={(place) => {
-            const next: { path?: string; file?: string } = {};
-            if (place.path) next.path = place.path;
-            if (place.file) next.file = place.file;
-            void navigate({ search: next });
-          }}
-        />
-      </HarnessTab>
-    );
-  },
-});
-
-/** The search of the Code view: the part, the folder, the file and the
- * commit. */
-function codeSearch(search: Record<string, unknown>): {
-  view?: CodeSection;
-  path?: string;
-  file?: string;
-  commit?: string;
-} {
-  const result: {
-    view?: CodeSection;
-    path?: string;
-    file?: string;
-    commit?: string;
-  } = {};
-  const view = search.view;
-  if (view === "commits" || view === "changes" || view === "guarded")
-    result.view = view;
-  const place = placeSearch(search);
-  if (place.path) result.path = place.path;
-  if (place.file) result.file = place.file;
-  const commit = search.commit;
-  if (
-    typeof commit === "string" &&
-    /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)
-  )
-    result.commit = commit;
-  return result;
-}
-
-// The repository of a code agent, read-only (TASK-66.13.1). It replaces
-// the workspace tab for a code agent.
-const agentCodeRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/code",
-  validateSearch: codeSearch,
-  component: function AgentCodePage() {
-    const { agentId } = agentCodeRoute.useParams();
-    const search = agentCodeRoute.useSearch();
-    const navigate = agentCodeRoute.useNavigate();
-    const { harness, settled, error } = useAgentHarness(agentId);
-    // The Code tab shows the repository when the harness has it, else the
-    // first screen that the harness registers for one of its tabs
-    // (TASK-210.7), else the pipeline (TASK-208.3).
-    if (!harness && !settled) return <Loading />;
-    if (!harness && error) return <ErrorMessage error={error} />;
-    // A harness with no tabs shows the content of the tab in a chat panel
-    // (TASK-231.10).
-    const panels = tabPanelsOf(harness?.kind);
-    if (panels)
-      return (
-        <Navigate
-          to="/agents/$agentId/chat"
-          params={{ agentId }}
-          search={{ view: panels.code }}
-          replace
-        />
-      );
-    const own = harness?.tabs.find((tab) => harnessScreen(harness.kind, tab));
-    const Screen = own ? harnessScreen(harness?.kind, own) : undefined;
-    if (harness && own && Screen && !hasTab(harness, "repository"))
-      return (
-        <HarnessTab tab={own}>
-          <Suspense fallback={<Loading />}>
-            <Screen agentId={agentId} />
-          </Suspense>
-        </HarnessTab>
-      );
-    if (harness && !hasTab(harness, "repository"))
-      return (
-        <HarnessTab tab="pipeline">
-          <Pipeline agentId={agentId} />
-        </HarnessTab>
-      );
-    return (
-      <CodeView
-        agentId={agentId}
-        place={{
-          view: search.view ?? "files",
-          path: search.path ?? "",
-          file: search.file ?? null,
-          commit: search.commit ?? null,
-        }}
-        onOpen={(place) => {
-          const next: ReturnType<typeof codeSearch> = {};
-          if (place.view !== "files") next.view = place.view;
-          if (place.path) next.path = place.path;
-          if (place.file) next.file = place.file;
-          if (place.commit) next.commit = place.commit;
-          void navigate({ search: next });
-        }}
-      />
-    );
-  },
-});
-
-/** `?trace=<invocation ID>` opens the trace in the side panel. */
+/** `?trace=<invocation ID>` opens the trace. */
 function traceSearch(search: Record<string, unknown>): {
   trace?: string | undefined;
 } {
   const trace = search.trace;
-  // An explicit undefined drops a value that is not an invocation ID. A
-  // conversation turn has an ID of another form (TASK-101).
+  // An explicit undefined drops a value that is not an invocation ID.
   return { trace: isInvocationId(trace) ? trace : undefined };
 }
 
-// The report of the agent (TASK-161): invocations and cost in one tab.
-// `?trace=<id>` opens a trace in the side panel.
+// The report is a panel of the chat (TASK-231.10), and a trace has its own
+// page.
 const agentReportRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/report",
@@ -376,11 +169,7 @@ const agentReportRoute = createRoute({
   component: function AgentReportPage() {
     const { agentId } = agentReportRoute.useParams();
     const { trace } = agentReportRoute.useSearch();
-    const { kind, settled } = useAgentHarness(agentId);
-    // A harness with no tabs shows the report in a chat panel, and a trace
-    // on its own page (TASK-231.10).
-    const panels = tabPanelsOf(kind);
-    if (panels && trace)
+    if (trace)
       return (
         <Navigate
           to="/agents/$agentId/invocations/$invocationId"
@@ -388,17 +177,7 @@ const agentReportRoute = createRoute({
           replace
         />
       );
-    if (panels)
-      return (
-        <Navigate
-          to="/agents/$agentId/chat"
-          params={{ agentId }}
-          search={{ view: panels.report }}
-          replace
-        />
-      );
-    if (kind === undefined && !settled) return <Loading />;
-    return <Report agentId={agentId} traceId={trace} />;
+    return <PanelRedirect agentId={agentId} panel="report" />;
   },
 });
 
@@ -411,45 +190,35 @@ const agentTraceRoute = createRoute({
   },
 });
 
-const agentRulesRoute = createRoute({
+// The old Code tab: the versions panel replaced it (TASK-231.10).
+const agentCodeRoute = createRoute({
   getParentRoute: () => agentRoute,
-  path: "/rules",
-  component: function AgentRulesPage() {
-    return (
-      <HarnessTab tab="rules">
-        <Rules />
-      </HarnessTab>
-    );
-  },
-});
-
-const agentRuleRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/rules/$ruleId",
-  component: function AgentRulePage() {
-    const { agentId, ruleId } = agentRuleRoute.useParams();
-    return (
-      <HarnessTab tab="rules">
-        <RuleView key={ruleId} agentId={agentId} ruleId={ruleId} />
-      </HarnessTab>
-    );
+  path: "/code",
+  component: function AgentCodePage() {
+    const { agentId } = agentCodeRoute.useParams();
+    return <PanelRedirect agentId={agentId} panel="versions" />;
   },
 });
 
 const agentMovedRoutes = [
-  movedRoute("/goal", "goal"),
   movedRoute("/outputs", "outputs"),
   movedRoute("/changes", "outputs"),
   movedRoute("/schedules", "triggers"),
   movedRoute("/triggers", "triggers"),
   movedRoute("/permissions", "permissions"),
   movedRoute("/definition", "definition"),
+  movedRoute("/invocations", "report"),
+  movedRoute("/cost", "report"),
+  // The screens of the removed harnesses (TASK-255).
+  movedRoute("/goal", null),
+  movedRoute("/workspace", null),
   movedRoute("/test", null),
   movedRoute("/requests", null),
   movedRoute("/approvals", null),
   movedRoute("/approvals/$approvalId", null),
-  movedRoute("/invocations", "report"),
-  movedRoute("/cost", "report"),
+  movedRoute("/pipeline", null),
+  movedRoute("/rules", null),
+  movedRoute("/rules/$ruleId", null),
 ];
 
 const skillsRoute = createRoute({
@@ -464,56 +233,6 @@ const skillRoute = createRoute({
   component: function SkillPage() {
     const { skillId } = skillRoute.useParams();
     return <SkillView key={skillId} skillId={skillId} />;
-  },
-});
-
-const knowledgeRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/knowledge",
-  component: KnowledgeList,
-});
-
-/** The open folder and the selected file of an explorer in the URL. */
-function placeSearch(search: Record<string, unknown>): {
-  path?: string;
-  file?: string;
-} {
-  const result: { path?: string; file?: string } = {};
-  // A hand-written "docs/" or "a//b" has empty parts, which no route
-  // permits: drop them.
-  const clean = (value: string | undefined) =>
-    value?.split("/").filter(Boolean).join("/");
-  const path = clean(searchText(search.path));
-  const file = clean(searchText(search.file));
-  if (path) result.path = path;
-  if (file) result.file = file;
-  return result;
-}
-
-// One store as a file explorer (task-49), with the same search as the
-// workspace: `path` is the open folder and `file` the selected item.
-const storeRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/knowledge/$storeId",
-  validateSearch: placeSearch,
-  component: function StorePage() {
-    const { storeId } = storeRoute.useParams();
-    const search = storeRoute.useSearch();
-    const navigate = storeRoute.useNavigate();
-    return (
-      <StoreView
-        key={storeId}
-        storeId={storeId}
-        path={searchText(search.path) ?? ""}
-        file={searchText(search.file) ?? null}
-        onOpen={(place) => {
-          const next: { path?: string; file?: string } = {};
-          if (place.path) next.path = place.path;
-          if (place.file) next.file = place.file;
-          void navigate({ search: next });
-        }}
-      />
-    );
   },
 });
 
@@ -570,15 +289,16 @@ const inspectRoute = createRoute({
   },
 });
 
-// An old rule link opens the rule of the agent (review nit 5).
+// An old rule link opens the chat of the agent: the rules went with the
+// pipeline harness (TASK-255.3).
 const inspectRuleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/inspect/rules/$agentId/$ruleId",
   beforeLoad: ({ params }) => {
     // eslint-disable-next-line @typescript-eslint/only-throw-error
     throw redirect({
-      to: "/agents/$agentId/rules/$ruleId",
-      params: { agentId: params.agentId, ruleId: params.ruleId },
+      to: "/agents/$agentId/chat",
+      params: { agentId: params.agentId },
     });
   },
 });
@@ -620,18 +340,12 @@ export const routeTree = rootRoute.addChildren([
   agentRoute.addChildren([
     agentIndexRoute,
     agentVersionsRoute,
-    agentPipelineRoute,
-    agentChatRoute,
-    agentWorkspaceRoute,
     agentCodeRoute,
+    agentChatRoute,
     agentReportRoute,
     agentTraceRoute,
-    agentRulesRoute,
-    agentRuleRoute,
     ...agentMovedRoutes,
   ]),
-  knowledgeRoute,
-  storeRoute,
   skillsRoute,
   skillRoute,
   inspectIndexRoute,

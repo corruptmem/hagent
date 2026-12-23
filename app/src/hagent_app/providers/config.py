@@ -17,10 +17,6 @@ from typing import Any, Literal, Protocol
 
 Provider = Literal["openai", "openrouter", "anthropic"]
 PROVIDERS: tuple[Provider, ...] = ("openai", "openrouter", "anthropic")
-# The providers that serve chat models only (TASK-195): no decision models
-# and no embeddings.
-CHAT_ONLY_PROVIDERS: frozenset[Provider] = frozenset({"anthropic"})
-
 # The Anthropic SDK adds ``/v1/messages`` to its base URL, so the Anthropic
 # base URL has no ``/v1``.
 DEFAULT_BASE_URLS: Mapping[Provider, str] = {
@@ -105,9 +101,9 @@ class ProvidersConfig:
       request, all retries and the read of the whole reply included. It is
       900 s (15 minutes). It also limits a native compaction request
       (``/responses/compact``), which does not stream: it is its read
-      timeout and its deadline. It is no app option since TASK-82.1 (the
-      schema in ``config.yaml`` does not offer it). Tests set it, and an
-      old stored option value still loads, so an upgrade does not fail.
+      timeout and its deadline. The install guide does not name it since
+      TASK-82.1. Tests set it, and an old stored option value still loads,
+      so an upgrade does not fail.
     - ``drift_warn_ratio``: log a warning when the reported cost and the
       computed cost differ by more than this ratio.
     - ``refresh_openrouter_prices``: fetch the OpenRouter price lists once a

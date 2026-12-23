@@ -13,7 +13,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 from hagent_app.agents import Agent
 from hagent_app.common.attachments import Attachment
@@ -61,9 +61,6 @@ DATABASE = "database"
 # harnesses (revision 14, TASK-208.6). Since revision 15 no item has the
 # scope ``no_agent`` (TASK-231.6).
 INSTALLATION_BUDGETS = "installation_budgets"
-# The snapshot field of the git size warning of a code agent (revision 14,
-# TASK-66.21).
-REPO_SIZE = "repo_size"
 # The ``hello`` field and the message type of the credit balance of the
 # OpenRouter account (revision 12, TASK-186).
 CREDIT = "credit"
@@ -89,11 +86,10 @@ def credit_state(status: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-# The snapshot field of the open pins of a code agent (revision 11).
+# The snapshot field of the open pins of an agent (revision 11).
 PINS = "pins"
 # The snapshot fields of the run durations (revision 10, TASK-153).
 LAST_INVOCATION = "last_invocation"
-LAST_TURN = "last_turn"
 # The ``hello`` field of the approval delivery problems (revision 7,
 # TASK-138). The app always sends an empty list now (TASK-159).
 APPROVAL_DELIVERY = "approval_delivery"
@@ -289,13 +285,11 @@ def agent_snapshot(  # noqa: PLR0913
     cost_today_usd: float | None,
     last_result: Mapping[str, Any] | None,
     outputs: list[dict[str, Any]] | None = None,
-    blocked: tuple[str, ...] = (),
     inputs: list[dict[str, Any]] | None = None,
     budgets: list[dict[str, Any]] | None = None,
     devices: list[dict[str, Any]] | None = None,
     durations: Mapping[str, Mapping[str, Any] | None] | None = None,
     pins: Mapping[str, Any] | None = None,
-    repo_size: Mapping[str, Any] | Literal["unknown"] | None = "unknown",
 ) -> dict[str, Any]:
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
 
@@ -305,10 +299,6 @@ def agent_snapshot(  # noqa: PLR0913
     empty list clears their repair issues in HA. ``None`` leaves the field
     out when the app cannot read the budgets: the integration then changes
     no budget issue.
-
-    ``blocked`` lists the blocked fingerprints of a code agent (revision 3,
-    design-code-first 12). The snapshot of a code agent always has the
-    field, so that an empty list clears the repair issue in HA.
 
     ``outputs`` is the complete list of the managed outputs of the agent,
     with their values (revision 2, task-64). ``None`` leaves the field out:
@@ -320,25 +310,17 @@ def agent_snapshot(  # noqa: PLR0913
     (revision 6, TASK-137). The app sends it together with ``outputs`` only:
     ``None`` leaves it out, and the integration then changes no device.
 
-    ``inputs`` is the complete list of the declared inputs of a code agent,
-    with their values (revision 4, TASK-83). ``None`` leaves the field out
-    for the same reason.
+    ``inputs`` is the complete list of the declared inputs (revision 4,
+    TASK-83). No agent declares inputs since TASK-255.4: the app sends an
+    empty list, so that the integration removes old input entities.
 
-    ``durations`` maps ``last_invocation`` and, for a code agent,
-    ``last_turn`` to their duration objects or ``None`` (revision 10,
-    TASK-153, ``link/durations.py``). A key that is not in the map stays
-    out of the snapshot: the app could not read it.
+    ``durations`` maps ``last_invocation`` to its duration object or
+    ``None`` (revision 10, TASK-153, ``link/durations.py``). A key that is
+    not in the map stays out of the snapshot: the app could not read it.
 
-    ``pins`` holds the open pins of a code agent (revision 11, TASK-158):
+    ``pins`` holds the open pins of the agent (revision 11, TASK-158):
     ``open`` (the count) and ``titles``. ``None`` leaves the field out: the
-    agent is not a code agent, or the app could not read the pins.
-
-    ``repo_size`` is the git size warning of a code agent (revision 14,
-    TASK-66.21): ``git_mb`` and ``warning_mb`` while the git directory of
-    the agent is above ``repo_git_warning_mb``, else ``None``. The
-    integration shows one repair issue while it is an object. ``"unknown"``
-    leaves the field out: the agent has no repository, or the app has not
-    measured it yet.
+    agent has no pins, or the app could not read the pins.
     """
     definition = agent.definition
     snapshot = {
@@ -359,8 +341,6 @@ def agent_snapshot(  # noqa: PLR0913
         snapshot["outputs"] = list(outputs)
         if devices is not None:
             snapshot["devices"] = [dict(d) for d in devices]
-    if has(definition, Feature.CONVERSATION):
-        snapshot["blocked"] = list(blocked)
     if inputs is not None:
         snapshot["inputs"] = list(inputs)
     if budgets is not None:
@@ -369,8 +349,6 @@ def agent_snapshot(  # noqa: PLR0913
         snapshot[key] = None if value is None else dict(value)
     if pins is not None and has(definition, Feature.PINS):
         snapshot[PINS] = dict(pins)
-    if repo_size != "unknown":
-        snapshot[REPO_SIZE] = None if repo_size is None else dict(repo_size)
     return snapshot
 
 

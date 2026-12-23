@@ -567,19 +567,3 @@ class CacheTable:
             "lifetimes": [{"id": k, "label": LIFETIME_LABELS[k]} for k in LIFETIMES],
             "models": models,
         }
-
-
-def cache_lifetime_errors(
-    table: CacheTable, provider: str, model: str, lifetime: str | None
-) -> list[dict[str, Any]]:
-    """The definition errors of a chat-model cache lifetime (API format)."""
-    reason = table.refusal(provider, model, lifetime)
-    if reason is None:
-        return []
-    return [
-        {
-            "loc": ["models", "cache_lifetime"],
-            "msg": reason,
-            "type": "cache_lifetime_unsupported",
-        }
-    ]

@@ -7,18 +7,14 @@ linear-time regular expression engine, a size limit and a clear refusal.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import socket
-import threading
 import time
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from hagent_app import json_schema
-from hagent_app.code import contract
-from hagent_app.code.contract import ReturnedValue, check_result, check_result_async
 from hagent_app.json_schema import (
     CheckTooLargeError,
     SchemaRefusedError,
@@ -26,10 +22,10 @@ from hagent_app.json_schema import (
     schema_errors,
 )
 from helpers.wait import HANG_SECONDS, check_step_budget
-from pydantic_ai.exceptions import UnexpectedModelBehavior
 from referencing import Registry
 
 EVIL = "^(a+)+$"
+MIB = 1024 * 1024
 
 
 def chain(levels: int = 30, keyword: str = "oneOf") -> dict[str, Any]:
@@ -67,13 +63,9 @@ def _refused(schema: Any, instance: Any = 1) -> str:
     return str(err.value)
 
 
-def _call(response: Any, schema: Any) -> contract.Checked:
-    return check_result(
-        ReturnedValue({"response": response}, "dict"),
-        specs={},
-        kind="call",
-        request_schema=schema,
-    )
+def _checked(value: Any, schema: dict[str, Any]) -> list[str]:
+    """The errors of ``value`` as the field ``response`` of a result."""
+    return _errors({"properties": {"response": schema}}, {"response": value})
 
 
 @pytest.fixture
@@ -113,9 +105,6 @@ def test_a_remote_ref_makes_no_request(
     port = str(listener.getsockname()[1])
     concrete = json.loads(json.dumps(schema).replace("PORT", port))
     assert "local reference" in _refused(concrete, {"a": 1})
-    checked = _call({"a": 1}, concrete)
-    assert checked.result is None
-    assert checked.errors[0].code == "invalid_schema"
     _no_connection(listener)
 
 
@@ -139,29 +128,29 @@ def test_a_pattern_schema_cannot_block_the_loop() -> None:
     40 characters takes milliseconds, not hours. The bound is
     loose, because parallel test runs share the CPU."""
     start = time.monotonic()
-    checked = _call("a" * 40 + "!", {"type": "string", "pattern": EVIL})
+    errors = _checked("a" * 40 + "!", {"type": "string", "pattern": EVIL})
     assert time.monotonic() - start < HANG_SECONDS
-    assert checked.errors[0].code == "schema"
+    assert errors
     start = time.monotonic()
-    checked = _call(
+    errors = _checked(
         {"a" * 40 + "!": 1},
         {"patternProperties": {EVIL: {"type": "string"}}},
     )
     assert time.monotonic() - start < HANG_SECONDS
-    assert checked.result is not None
+    assert errors == []
     start = time.monotonic()
-    checked = _call(
+    errors = _checked(
         {"a" * 40 + "!": 1},
         {"patternProperties": {EVIL: {}}, "additionalProperties": False},
     )
     assert time.monotonic() - start < HANG_SECONDS
-    assert checked.errors[0].code == "schema"
+    assert errors
     start = time.monotonic()
-    checked = _call(
+    errors = _checked(
         {"a" * 40 + "!": 1}, {"propertyNames": {"pattern": EVIL}, "type": "object"}
     )
     assert time.monotonic() - start < HANG_SECONDS
-    assert checked.errors[0].code == "schema"
+    assert errors
 
 
 def test_patterns_keep_their_meaning() -> None:
@@ -227,73 +216,6 @@ def test_the_root_dialect_and_local_refs_are_allowed() -> None:
     assert _errors(schema, {"n": "x"}) == ["'x' is not of type 'integer'"]
     # Formats are annotations: no format check (and no regex) runs.
     assert _errors({"format": "regex"}, "(a+)+(") == []
-
-
-def test_check_result_refuses_an_invalid_schema_clearly() -> None:
-    """The contract check gives a refusal, never an internal error."""
-    checked = _call("x", {"type": 5})
-    assert checked.result is None
-    assert [e.code for e in checked.errors] == ["invalid_schema"]
-    assert checked.errors[0].loc == ("response",)
-
-
-async def test_the_result_check_runs_off_the_loop_with_a_time_limit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``check_result_async`` runs the check in a thread. A check that takes
-    too long is a refusal, and the loop runs on in the meantime: the check
-    ends only after the test has the refusal. On the loop, the check would
-    hold the test and then raise."""
-    refused = threading.Event()
-
-    def slow(*_args: Any, **_kwargs: Any) -> contract.Checked:
-        refused.wait(HANG_SECONDS)
-        raise AssertionError
-
-    monkeypatch.setattr(contract, "check_result", slow)
-    monkeypatch.setattr(contract, "CHECK_SECONDS", 0.05)
-    checked = await check_result_async(ReturnedValue({}, "dict"), specs={}, kind="call")
-    refused.set()
-    assert [e.code for e in checked.errors] == ["check_timeout"]
-
-
-def test_the_pipeline_fails_closed_on_a_refused_result_schema() -> None:
-    """TASK-66.8.4 re-review S1: ``pipeline/models.py`` fails the call for
-    a schema that the app refuses. It never drops the check."""
-    from types import SimpleNamespace  # noqa: PLC0415
-
-    from hagent_app.common.errors import ModelCallError  # noqa: PLC0415
-    from hagent_app.pipeline.models import (  # noqa: PLC0415
-        _result_validator,
-    )
-
-    def agent(schema: dict[str, Any] | None, kind: str = "structured") -> Any:
-        result = SimpleNamespace(type=kind, schema_=schema)
-        return SimpleNamespace(definition=SimpleNamespace(result=result))
-
-    for schema in (
-        {"$ref": "http://127.0.0.1:9/x"},
-        {"type": "object", "properties": {"a": {"pattern": "(?=a)"}}},
-    ):
-        with pytest.raises(ModelCallError) as err:
-            _result_validator(agent(schema))
-        assert err.value.code == "invalid_schema"
-        assert "refuses the result schema" in err.value.message
-    assert _result_validator(agent({"type": "object"})) is not None
-    assert _result_validator(agent(None, "text")) is None
-
-
-def test_the_turn_runner_refuses_a_remote_result_schema() -> None:
-    from types import SimpleNamespace  # noqa: PLC0415
-
-    from hagent_app.pipeline.turns.runner import _schema_validator  # noqa: PLC0415
-
-    state: Any = SimpleNamespace(invalid_result=False)
-    with pytest.raises(UnexpectedModelBehavior):
-        _schema_validator({"$ref": "http://127.0.0.1:9/x"}, state)
-    assert state.invalid_result is True
-    assert _schema_validator(None, state) is None
-    assert _schema_validator({"type": "object"}, state) is not None
 
 
 @pytest.mark.parametrize("where", ["const", "enum", "default", "examples", "x-data"])
@@ -373,7 +295,7 @@ def test_a_large_plain_result_fits_the_budget() -> None:
     }
     schema = {"type": "object", "properties": {"r": {"type": "array", "items": item}}}
     value = {"r": [dict.fromkeys("abcde", f"v{i}") for i in range(14_000)]}
-    assert len(json.dumps(value)) < contract.MAX_RESULT_BYTES
+    assert len(json.dumps(value)) < MIB
     assert _errors(schema, value) == []
 
 
@@ -410,61 +332,6 @@ def test_unique_items_keeps_the_json_schema_rules(
     """1 and 1.0 are equal. true and 1 are not. Key order does not count."""
     assert (_errors({"uniqueItems": True}, items) == []) is unique
     assert _errors({"uniqueItems": False}, items) == []
-
-
-async def test_the_code_check_refuses_large_work_quickly() -> None:
-    """The code path: each attack is a clear result in under 1 s."""
-    check_step_budget()
-    start = time.perf_counter()
-    checked = await check_result_async(
-        ReturnedValue({"response": {"x": 1}}, "dict"),
-        specs={},
-        kind="call",
-        request_schema=chain(),
-    )
-    assert [e.code for e in checked.errors] == ["check_too_large"]
-    checked = await check_result_async(
-        ReturnedValue({"response": {"rows": rows()}}, "dict"),
-        specs={},
-        kind="call",
-        request_schema=UNIQUE,
-    )
-    assert checked.errors == ()
-    # Loose bound for a loaded host. Without the step budget the chain runs
-    # for hours, and a pairwise uniqueItems check takes about 200 s.
-    assert time.perf_counter() - start < HANG_SECONDS
-
-
-async def test_the_result_checks_never_fill_the_default_pool(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The result checks use a pool of their own. Checks that run on past
-    the time limit leave the default pool of the event loop free."""
-    import threading  # noqa: PLC0415
-
-    release = threading.Event()
-
-    def stuck(*_args: Any, **_kwargs: Any) -> contract.Checked:
-        release.wait(60)
-        raise AssertionError
-
-    monkeypatch.setattr(contract, "check_result", stuck)
-    monkeypatch.setattr(contract, "CHECK_SECONDS", 0.05)
-    try:
-        checks = await asyncio.gather(
-            *(
-                check_result_async(ReturnedValue({}, "dict"), specs={}, kind="call")
-                for _ in range(20)
-            )
-        )
-        assert {e.code for c in checks for e in c.errors} == {"check_timeout"}
-        # 20 abandoned checks: the default pool still runs work at once.
-        # A full pool runs the call only when a stuck check ends (60 s).
-        # The limit of 30 s is loose for a loaded host.
-        await asyncio.wait_for(asyncio.to_thread(lambda: None), 30)
-        # (The limit of ``wait_for`` is the check.)
-    finally:
-        release.set()
 
 
 def test_a_deep_value_names_its_depth() -> None:

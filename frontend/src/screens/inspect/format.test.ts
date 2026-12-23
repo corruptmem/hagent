@@ -6,7 +6,6 @@ import {
   dayLabel,
   formatCount,
   formatTokens,
-  sameMinute,
 } from "./format";
 
 describe("number and time formats (task-56)", () => {
@@ -60,13 +59,6 @@ describe("chat times (TASK-162 review S3)", () => {
 
   it("uses now as the reference by default", () => {
     expect(chatTime(new Date().toISOString())).toMatch(/^\d\d:\d\d$/);
-  });
-
-  it("compares instants by the minute", () => {
-    expect(sameMinute(at(12, 1, 9, 0), at(11, 30, 9, 0))).toBe(false);
-    expect(
-      sameMinute("2026-12-01T09:00:05+00:00", "2026-12-01T09:00:55+00:00"),
-    ).toBe(true);
   });
 
   it("keeps the seconds in the clock times of the inspect screens (N4)", () => {

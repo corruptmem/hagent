@@ -106,7 +106,7 @@ class RequestDecisions:
 
         return await requests.db.run(run)
 
-    async def approve(  # noqa: PLR0913 - the fields of the route
+    async def approve(
         self,
         agent_id: str,
         ident: str,
@@ -114,7 +114,6 @@ class RequestDecisions:
         note: str | None,
         subset: Any,
         base_version: int,
-        user: str | None,
     ) -> dict[str, Any]:
         """Save the grant and decide the request. ``base_version`` is the
         version of the grant that the operator saw. Raise ``RequestError`` or
@@ -142,7 +141,7 @@ class RequestDecisions:
                 conn,
                 parts["row"],
                 "approved" if whole else "partially_approved",
-                by=user or OPERATOR,
+                by=OPERATOR,
                 now=now,
                 note=note,
                 version=version,
@@ -161,7 +160,7 @@ class RequestDecisions:
         return found
 
     async def deny(
-        self, agent_id: str, ident: str, *, note: str | None, user: str | None
+        self, agent_id: str, ident: str, *, note: str | None
     ) -> dict[str, Any]:
         """Deny the request. The definition does not change."""
         requests = self._requests()
@@ -170,7 +169,7 @@ class RequestDecisions:
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             with transaction(conn):
                 row = find_open(conn, agent_id, ident, iso(now))
-                return end(conn, row, "denied", by=user or OPERATOR, now=now, note=note)
+                return end(conn, row, "denied", by=OPERATOR, now=now, note=note)
 
         found = await requests.db.run(run)
         requests.ended(agent_id, "denied")
@@ -182,7 +181,6 @@ class RequestDecisions:
         ident: str,
         *,
         decided_at: str,
-        user: str | None,
     ) -> dict[str, Any]:
         """Undo the decision on a request (TASK-210.42). An undo of a grant
         saves a new definition version without the parts that are still
@@ -194,7 +192,7 @@ class RequestDecisions:
         ``AgentError``; nothing then changes."""
         requests = self._requests()
         view, now = requests.view(), requests.now()
-        by = user or OPERATOR
+        by = OPERATOR
 
         def decided(conn: sqlite3.Connection) -> sqlite3.Row:
             row = find(conn, agent_id, ident)

@@ -13,10 +13,15 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from hagent_app.providers import ProviderHTTPError, provider_request_id
+from hagent_app.providers import (
+    DecisionModel,
+    DecisionRequest,
+    ProviderHTTPError,
+    provider_request_id,
+)
 from hagent_app.providers.errors import attach_request_id, request_id_of
 from hagent_app.providers.retry import RetryPolicy, model_retries
-from helpers.fake_providers import Reply, fixture, route
+from helpers.fake_providers import QUESTIONS, VALUES, Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
@@ -189,15 +194,16 @@ async def test_ok_call_records_no_request_id(providers_env: StartEnv) -> None:
 async def test_direct_http_error_keeps_the_request_id(
     providers_env: StartEnv,
 ) -> None:
-    """The direct calls (decisions, embeddings) use ``ProviderHTTP``."""
+    """The decision calls use ``ProviderHTTP``."""
     env = await providers_env()
     env.fake.reply(
-        route("openai", "/embeddings"),
+        route("openai", "/decisions"),
         Reply(status=500, json_body=SERVER_ERROR, headers={"x-request-id": "req_e"}),
     )
     with pytest.raises(ProviderHTTPError) as caught:
-        await env.component.embeddings.embed(
-            "openai", "text-embedding-3-small", ["text"], agent_id="a1"
+        await env.component.decisions.decide(
+            DecisionRequest(DecisionModel("openai", "gpt-6-luna"), VALUES, QUESTIONS),
+            agent_id="a1",
         )
     assert caught.value.request_id == "req_e"
     assert provider_request_id(caught.value) == "req_e"

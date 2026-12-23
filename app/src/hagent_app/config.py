@@ -1,8 +1,8 @@
 """Configuration for the hagent app.
 
-The HA Supervisor writes the app options to ``/data/options.json``. The app
+The operator writes the app options to ``/data/options.json``. The app
 reads that file first. Environment variables then override single values.
-Use the overrides for development and for tests.
+The HA URL and the HA token come only from the environment.
 
 The core keys are in ``Config``. A later module does not add fields to
 ``Config``. It defines its own dataclass and reads its own section from
@@ -18,7 +18,6 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-SUPERVISOR_WS_URL = "ws://supervisor/core/websocket"
 DEFAULT_DATA_DIR = Path("/data")
 DEFAULT_PORT = 8099
 OPTIONS_FILE = "options.json"
@@ -34,10 +33,9 @@ class ConfigError(ValueError):
 class Config:
     """The core configuration of the app.
 
-    ``ha_url`` is the HA WebSocket API URL. Inside an app it is the
-    Supervisor proxy. ``ha_token`` is the access token. Inside an app it is
-    ``SUPERVISOR_TOKEN``. ``options`` holds every key of ``options.json``,
-    also the keys that later modules own.
+    ``ha_url`` is the HA WebSocket API URL. ``ha_token`` is the long-lived
+    access token of the HA user of hagent. ``options`` holds every key of
+    ``options.json``, also the keys that later modules own.
     """
 
     ha_url: str
@@ -83,10 +81,9 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     Environment variables:
 
     - ``HAGENT_DATA_DIR``: the data directory. The default is ``/data``.
-    - ``HAGENT_HA_URL``: the HA WebSocket URL. The default is the
-      Supervisor proxy.
-    - ``HAGENT_HA_TOKEN``: the access token. The default is
-      ``SUPERVISOR_TOKEN``.
+    - ``HAGENT_HA_URL``: the HA WebSocket URL, for example
+      ``ws://192.0.2.5:8123/api/websocket``. Required.
+    - ``HAGENT_HA_TOKEN``: the access token. Required.
     - ``HAGENT_PORT``: the HTTP port. The default is 8099.
     - ``HAGENT_LOG_LEVEL``: the log level. The default is ``INFO``.
     """
@@ -94,9 +91,13 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     data_dir = Path(env.get("HAGENT_DATA_DIR", str(DEFAULT_DATA_DIR)))
     options = _read_options(data_dir / OPTIONS_FILE)
 
-    token = env.get("HAGENT_HA_TOKEN") or env.get("SUPERVISOR_TOKEN", "")
+    url = env.get("HAGENT_HA_URL", "")
+    if not url:
+        msg = "no HA URL: set HAGENT_HA_URL"
+        raise ConfigError(msg)
+    token = env.get("HAGENT_HA_TOKEN", "")
     if not token:
-        msg = "no HA token: set SUPERVISOR_TOKEN or HAGENT_HA_TOKEN"
+        msg = "no HA token: set HAGENT_HA_TOKEN"
         raise ConfigError(msg)
 
     port_text = env.get("HAGENT_PORT", str(options.get("port", DEFAULT_PORT)))
@@ -113,7 +114,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         raise ConfigError(msg)
 
     return Config(
-        ha_url=env.get("HAGENT_HA_URL", SUPERVISOR_WS_URL),
+        ha_url=url,
         ha_token=token,
         data_dir=data_dir,
         port=port,

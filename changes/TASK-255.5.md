@@ -1,0 +1,5 @@
+- Knowledge: the knowledge stores are gone, with their files, documents, search index and embedding models. No machine agent had them. A machine agent keeps its notes in files of its machine. A new migration drops the tables. Keep a copy of the database when you need a stored document (TASK-255.5).
+- Tools: the five `knowledge` tools stay in the client library, so its functions do not change. Each call from code with the client library fails with `tool_removed`.
+- API: the routes below `/api/knowledge` are gone. An agent has no `private_store` field, and `DELETE /api/agents/{id}` ignores the parameter `private_store`. A definition has no `knowledge` field and no `tools.knowledge` field: the app drops them from a stored or an imported definition. The reset of an agent takes only `keep.name`.
+- UI: the Knowledge screens are gone.
+- Dependencies: the app does not use `sqlite-vec` and `pypdf` any more. An older database needs no extension for its upgrade. The daily price refresh does not read the list of embedding models.

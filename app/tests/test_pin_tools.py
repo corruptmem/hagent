@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 from hagent_app.pins import component, store
 from hagent_app.pins.notify import PinNotice
-from hagent_app.tools import ToolContext
 from helpers.tools import Harness, harness
 
 
@@ -41,17 +40,6 @@ async def _rows(h: Harness, table: str) -> list[dict[str, Any]]:
     )
 
 
-async def _turn(h: Harness, agent_id: str, turn_id: int, reply: str) -> None:
-    def run(conn: Any) -> None:
-        conn.execute(
-            "INSERT INTO code_turns (id, agent_id, started_at, ended_at, reasons, "
-            "wake, status, reply) VALUES (?, ?, 't', 't', '[]', '{}', 'ok', ?)",
-            (turn_id, agent_id, reply),
-        )
-
-    await h.db.run(run)
-
-
 async def _settle() -> None:
     import asyncio  # noqa: PLC0415
 
@@ -64,7 +52,7 @@ async def test_post_and_pin_in_one_call(tmp_path: Path) -> None:
         assert h.pins is not None
         spy = SpyNotifier()
         h.pins.notifier = spy
-        agent = await h.agent(kind="code", name="Heating")
+        agent = await h.agent(kind="machine", name="Heating")
         result = await h.call(
             agent, "self.pin", {"text": "Which room first?", "title": "Room order"}
         )
@@ -103,29 +91,11 @@ async def test_post_and_pin_in_one_call(tmp_path: Path) -> None:
         assert listed.data["pins"] == []
 
 
-async def test_pin_a_turn_reply(tmp_path: Path) -> None:
-    async with _harness(tmp_path) as h:
-        agent = await h.agent(kind="code")
-        await _turn(h, agent.id, 7, "Shall I lower the hall setpoint?")
-        result = await h.call(
-            agent, "self.pin", {"message_id": "turn-7", "title": "Hall setpoint"}
-        )
-        assert result.ok, result.error
-        listed = await h.call(agent, "self.list_pins", {})
-        assert listed.data["pins"][0]["message"] == "Shall I lower the hall setpoint?"
-        missing = await h.call(
-            agent, "self.pin", {"message_id": "turn-8", "title": "x"}
-        )
-        assert not missing.ok
-        assert missing.error_code == "not_found"
-
-
 async def test_an_agent_cannot_touch_pins_of_another_agent(tmp_path: Path) -> None:
     """AGENTS.md scope rule: an out-of-scope call never reaches the store."""
     async with _harness(tmp_path) as h:
-        owner = await h.agent(kind="code", name="Owner")
-        other = await h.agent(kind="code", name="Other")
-        await _turn(h, owner.id, 3, "A reply of the owner")
+        owner = await h.agent(kind="machine", name="Owner")
+        other = await h.agent(kind="machine", name="Other")
         pinned = await h.call(owner, "self.pin", {"text": "Q?", "title": "Q"})
         assert pinned.ok
         pin_id, message_id = pinned.data["pin_id"], pinned.data["message_id"]
@@ -139,9 +109,6 @@ async def test_an_agent_cannot_touch_pins_of_another_agent(tmp_path: Path) -> No
         )
         assert not post.ok
         assert post.error_code == "not_found"
-        turn = await h.call(other, "self.pin", {"message_id": "turn-3", "title": "x"})
-        assert not turn.ok
-        assert turn.error_code == "not_found"
         listed = await h.call(other, "self.list_pins", {})
         assert listed.data["pins"] == []
 
@@ -149,18 +116,9 @@ async def test_an_agent_cannot_touch_pins_of_another_agent(tmp_path: Path) -> No
         assert after == before
 
 
-async def test_only_code_agents_have_the_tools(tmp_path: Path) -> None:
-    async with _harness(tmp_path) as h:
-        agent = await h.agent()
-        result = await h.call(agent, "self.pin", {"text": "Q?", "title": "Q"})
-        assert not result.ok
-        assert result.error_code == "tool_off"
-        assert await _rows(h, "code_chat_posts") == []
-
-
 async def test_the_limit_of_open_pins(tmp_path: Path) -> None:
     async with _harness(tmp_path) as h:
-        agent = await h.agent(kind="code")
+        agent = await h.agent(kind="machine")
         for n in range(store.MAX_OPEN_PINS):
             done = await h.call(agent, "self.pin", {"text": f"Q{n}", "title": "t"})
             assert done.ok
@@ -172,53 +130,9 @@ async def test_the_limit_of_open_pins(tmp_path: Path) -> None:
         assert len(await _rows(h, "code_chat_posts")) == store.MAX_OPEN_PINS
 
 
-async def test_the_stall_pin_goes_over_the_limit(tmp_path: Path) -> None:
-    """TASK-159 review N3: at the pin limit, the app still pins the stall
-    question of a goal."""
-    async with _harness(tmp_path) as h:
-        assert h.pins is not None
-        agent = await h.agent(kind="code")
-        for n in range(store.MAX_OPEN_PINS):
-            done = await h.call(agent, "self.pin", {"text": f"Q{n}", "title": "t"})
-            assert done.ok
-        pin_id = await h.pins.ask(agent, None, "Stalled. Go on?", store.STALL_TITLE)
-        open_pins = [r for r in await _rows(h, "code_pins") if r["unpinned_at"] is None]
-        assert len(open_pins) == store.MAX_OPEN_PINS + 1
-        assert pin_id in {r["id"] for r in open_pins}
-
-
-async def test_the_agent_cannot_unpin_the_stall_pin(tmp_path: Path) -> None:
-    """TASK-159 review N3: only the operator (an unpin or a reply) or
-    "Resume goal" ends the stall pin. The agent cannot use its title."""
-    async with _harness(tmp_path) as h:
-        assert h.pins is not None
-        agent = await h.agent(kind="code")
-        pin_id = await h.pins.ask(agent, None, "Stalled. Go on?", store.STALL_TITLE)
-        refused = await h.call(agent, "self.unpin", {"pin_id": pin_id})
-        assert not refused.ok
-        assert refused.error_code == "stall_pin"
-        [row] = await _rows(h, "code_pins")
-        assert row["unpinned_at"] is None
-        assert await h.pins.answered(agent.id, pin_id) is False
-        # The operator unpins it.
-        await h.pins.unpin_by_operator(agent.id, pin_id, None)
-        assert await h.pins.answered(agent.id, pin_id) is True
-        # "Resume goal" withdraws a second stall pin.
-        second = await h.pins.ask(agent, None, "Stalled again.", store.STALL_TITLE)
-        await h.pins.withdraw(agent.id, second)
-        rows = {r["id"]: r for r in await _rows(h, "code_pins")}
-        assert rows[second]["unpinned_at"] is not None
-        # The agent cannot make a pin with the stall title.
-        fake = await h.call(
-            agent, "self.pin", {"text": "Q?", "title": store.STALL_TITLE}
-        )
-        assert not fake.ok
-        assert fake.error_code == "invalid_arguments"
-
-
 async def test_a_dry_run_pins_nothing(tmp_path: Path) -> None:
     async with _harness(tmp_path) as h:
-        agent = await h.agent(kind="code")
+        agent = await h.agent(kind="machine")
         result = await h.call(
             agent, "self.pin", {"text": "Q?", "title": "Q"}, dry_run=True
         )
@@ -239,33 +153,11 @@ async def test_a_dry_run_pins_nothing(tmp_path: Path) -> None:
 )
 async def test_bad_arguments(tmp_path: Path, arguments: dict[str, Any]) -> None:
     async with _harness(tmp_path) as h:
-        agent = await h.agent(kind="code")
+        agent = await h.agent(kind="machine")
         result = await h.call(agent, "self.pin", arguments)
         assert not result.ok
         assert result.error_code == "invalid_arguments"
         assert await _rows(h, "code_pins") == []
-
-
-async def test_a_post_of_a_turn_keeps_the_turn(tmp_path: Path) -> None:
-    async with _harness(tmp_path) as h:
-        agent = await h.agent(kind="code")
-        ctx = ToolContext(
-            agent, invocation_id=f"code-{agent.id}-42", source="code_turn"
-        )
-        result = await h.executor.execute(ctx, "self.pin", {"text": "Q?", "title": "Q"})
-        assert result.ok, result.error
-        [post] = await _rows(h, "code_chat_posts")
-        assert post["turn_id"] == 42
-        assert post["origin"] == "turn"
-
-
-async def test_operator_ask_is_retired(tmp_path: Path) -> None:
-    async with _harness(tmp_path) as h:
-        agent = await h.agent(kind="code")
-        result = await h.call(agent, "operator.ask", {"question": "Which room?"})
-        assert not result.ok
-        assert result.error_code == "tool_removed"
-        assert "self.pin" in (result.error or "")
 
 
 async def test_a_pin_loop_sends_at_most_the_notice_limit(tmp_path: Path) -> None:
@@ -275,8 +167,8 @@ async def test_a_pin_loop_sends_at_most_the_notice_limit(tmp_path: Path) -> None
         h.pins.notifier = spy
         now = [1000.0]
         h.pins.clock = lambda: now[0]
-        agent = await h.agent(kind="code", name="Loop")
-        other = await h.agent(kind="code", name="Calm")
+        agent = await h.agent(kind="machine", name="Loop")
+        other = await h.agent(kind="machine", name="Calm")
         for n in range(component.MAX_NOTICES + 1):
             result = await h.call(
                 agent, "self.pin", {"text": f"Again {n}", "title": f"Loop {n}"}
@@ -311,7 +203,7 @@ async def test_the_title_hides_secrets_in_the_notice_and_the_sensor(
         spy = SpyNotifier()
         h.pins.notifier = spy
         monkeypatch.setattr(h.pins, "secrets", lambda: ["sk-test-12345678"])
-        agent = await h.agent(kind="code", name="Leaky")
+        agent = await h.agent(kind="machine", name="Leaky")
         result = await h.call(
             agent, "self.pin", {"text": "Key?", "title": "Is sk-test-12345678 ok"}
         )

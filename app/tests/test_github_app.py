@@ -57,7 +57,7 @@ from hagent_app.github.flow import (
 from hagent_app.github.jwt import app_jwt
 from hagent_app.github.store import GITHUB_FILE, CredentialStore, GitHubCredentials
 from hagent_app.http import HttpServer
-from hagent_app.repos.remote import TOKEN_USER, RemoteConfig
+from hagent_app.repos.remote import TOKEN_USER
 from helpers.fake_ha import FakeHA
 
 APP_ID = 9_876_543
@@ -81,6 +81,10 @@ def _new_pem() -> str:
 
 
 PEM = _new_pem()
+
+
+HEATING = "https://github.com/example-owner/heating.git"
+LIGHTS = "https://github.com/example-owner/lights"
 
 
 class Clock:
@@ -665,7 +669,7 @@ async def test_disconnect_removes_the_credentials(rig: Rig) -> None:
     assert status == 200
     assert data["connected"] is False
     assert not (rig.data_dir / GITHUB_FILE).exists()
-    assert await rig.github.push_secret("agent") is None
+    assert await rig.github.push_secret_for(HEATING) is None
     # A restart reads no credentials.
     assert rig.github.credentials() is None
 
@@ -687,12 +691,12 @@ async def test_no_route_or_log_holds_a_credential(
     ]:
         _status, data = await rig.call(method, path, body)
         bodies.append(json.dumps(data))
-    await rig.github.push_secret("agent")
+    await rig.github.push_secret_for(HEATING)
     # A mint that fails: the error names the call and the status only.
     rig.clock.now += timedelta(hours=2)
     rig.fake.minted = len(TOKENS)
     with pytest.raises(GitHubError) as err:
-        await rig.github.push_secret("agent")
+        await rig.github.push_secret_for(HEATING)
     assert err.value.message == "the installation token: GitHub answered HTTP 500"
     assert _holds_secret(str(err.value)) == []
     for text in bodies:
@@ -706,10 +710,10 @@ async def test_no_route_or_log_holds_a_credential(
 async def test_the_token_is_cached_until_five_minutes_before_its_end(
     rig: Rig,
 ) -> None:
-    assert await rig.github.push_secret("a") is None
+    assert await rig.github.push_secret_for(HEATING) is None
     await rig.installed()
     rig.fake.requests.clear()
-    first = await rig.github.push_secret("a")
+    first = await rig.github.push_secret_for(HEATING)
     assert first is not None
     assert (first.kind, first.user, first.value) == ("token", TOKEN_USER, TOKENS[0])
     assert TOKEN_USER == "x-access-token"
@@ -719,25 +723,25 @@ async def test_the_token_is_cached_until_five_minutes_before_its_end(
     assert mint.headers["Authorization"].startswith("Bearer ")
     # Within the life of the token: no new call.
     rig.clock.now += timedelta(minutes=54)
-    again = await rig.github.push_secret("b")
+    again = await rig.github.push_secret_for(HEATING)
     assert again is not None and again.value == TOKENS[0]
     assert len(rig.fake.requests) == 1
     # Five minutes before the end: a new token.
     rig.clock.now += timedelta(minutes=1, seconds=1)
-    fresh = await rig.github.push_secret("a")
+    fresh = await rig.github.push_secret_for(HEATING)
     assert fresh is not None and fresh.value == TOKENS[1]
     assert len(rig.fake.requests) == 2
     # A change of the connection drops the cached token.
     await rig.github.disconnect()
-    assert await rig.github.push_secret("a") is None
+    assert await rig.github.push_secret_for(HEATING) is None
 
 
 async def test_the_redaction_gets_the_key_and_each_token(rig: Rig) -> None:
     assert rig.github.secret_values() == []
     await rig.installed()
-    await rig.github.push_secret("a")
+    await rig.github.push_secret_for(HEATING)
     rig.clock.now += timedelta(hours=1)
-    await rig.github.push_secret("a")
+    await rig.github.push_secret_for(HEATING)
     values = rig.github.secret_values()
     assert PEM.strip() in values
     for line in PEM.splitlines():
@@ -779,7 +783,7 @@ async def test_the_app_reads_the_stored_credentials_at_start(
     app = App(config, [github])
     await app.start()
     try:
-        secret = await github.push_secret("a")
+        secret = await github.push_secret_for(HEATING)
         assert secret is not None and secret.value == TOKENS[0]
         assert github.state()["installed"] is True
     finally:
@@ -878,36 +882,25 @@ async def test_two_conversions_store_one_app(
 async def test_the_token_asks_for_contents_write_and_the_remote_repo(
     rig: Rig,
 ) -> None:
-    """Review L4: the token request narrows the permissions, and the
-    repository when the agent has a GitHub remote. Each narrowing has its
+    """Review L4: the token request narrows the permissions and the
+    repository. Each narrowing has its
     own cached token."""
     await rig.installed()
-    remotes = {
-        "a": RemoteConfig("https://github.com/example-owner/heating.git", True),
-        "c": RemoteConfig("https://github.com/example-owner/lights", True),
-    }
-    rig.github.remote = remotes.get
     rig.fake.requests.clear()
-    secret = await rig.github.push_secret("a")
+    secret = await rig.github.push_secret_for(HEATING)
     assert secret is not None and secret.value == TOKENS[0]
     [mint] = rig.fake.requests
     assert json.loads(mint.content) == {
         "permissions": {"contents": "write"},
         "repositories": ["heating"],
     }
-    # An agent with no remote: no repository narrowing, a new token.
-    other = await rig.github.push_secret("b")
-    assert other is not None and other.value == TOKENS[1]
-    assert json.loads(rig.fake.requests[-1].content) == {
-        "permissions": {"contents": "write"}
-    }
     # Another repository: a new token. The same one: the cached token.
-    lights = await rig.github.push_secret("c")
-    assert lights is not None and lights.value == TOKENS[2]
-    again = await rig.github.push_secret("a")
+    lights = await rig.github.push_secret_for(LIGHTS)
+    assert lights is not None and lights.value == TOKENS[1]
+    again = await rig.github.push_secret_for(HEATING)
     assert again is not None and again.value == TOKENS[0]
-    assert len(rig.fake.requests) == 3
-    assert set(TOKENS[:3]) <= set(rig.github.secret_values())
+    assert len(rig.fake.requests) == 2
+    assert set(TOKENS[:2]) <= set(rig.github.secret_values())
 
 
 @pytest.mark.parametrize(
@@ -925,7 +918,7 @@ async def test_a_token_with_extra_permissions_is_refused(
     else:
         rig.fake.token_permissions = permissions
     with pytest.raises(GitHubError) as err:
-        await rig.github.push_secret("a")
+        await rig.github.push_secret_for(HEATING)
     assert err.value.code == "github_permissions"
     assert _holds_secret(str(err.value)) == []
 

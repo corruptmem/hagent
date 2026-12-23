@@ -1,9 +1,8 @@
 """The export and restore of the agent state (TASK-209.3).
 
-An HA backup holds the data folder of an app install. A standalone install
-has no HA backup. The **export** is one file that holds the agent state of
-an installation. A **restore** writes it into an empty data folder on a new
-host, and the app then starts with the same agents. Terms:
+The **export** is one file that holds the agent state of an installation. A
+**restore** writes it into an empty data folder on a new host, and the app
+then starts with the same agents. Terms:
 
 - **Export file**: a gzip-compressed tar file, mode 0600. It holds
   ``manifest.json`` and the folder ``data/``, the export of the data
@@ -15,24 +14,17 @@ host, and the app then starts with the same agents. Terms:
   hold (``LEFT_OUT``), each with its reason. Every other entry comes along,
   so a new state folder of a later version is in the export by default.
 
-The export is consistent while the app runs. It uses the parts of the hot
-backup (``hagent_app.backup.snapshot``, ``hagent_app.backup.control``):
+The export is consistent while the app runs
+(``hagent_app.backup.snapshot``, ``hagent_app.backup.control``):
 
-1. It refuses to start while the marker of an HA backup exists. The pause
-   of the git writes has no count, so the end of the export would end the
-   pause of that backup too.
-2. It pauses the git writes of the running app through the control socket.
+1. It pauses the git writes of the running app through the control socket.
    When no app runs, no pause is necessary.
-3. It copies each database file with the SQLite online backup API. The
+2. It copies each database file with the SQLite online backup API. The
    copy of ``hagent.db`` loses the provider API keys (``api_key.*`` rows of
    ``app_settings``). ``secure_delete`` and ``VACUUM`` remove their bytes.
-4. It adds the copies and the other entries of the data folder to the
-   export file. The git directories do not change during the pause. The
-   tree of a code agent can change during a turn: a file holds the bytes
-   that the export read, as in a hot backup.
-5. It ends the pause. When the marker of an HA backup appeared during the
-   export, the export fails and does not end the pause: ``backup_post``
-   of that backup ends it.
+3. It adds the copies and the other entries of the data folder to the
+   export file. The git directories do not change during the pause.
+4. It ends the pause.
 
 The restore refuses a data folder that is not empty, and an export with a
 migration that this version of the app does not know. It extracts each
@@ -40,10 +32,9 @@ member only if the ``data`` filter of ``tarfile`` accepts it: no absolute
 path, no path or link outside the data folder, no link to an absolute
 path, no device file, no member in its staging folder. It leaves out a
 refused member and logs it. A failed restore leaves the data folder empty.
-It keeps
-the numeric owner of each file (the sandbox UID of an agent tree) when it
-runs as root. It keeps the installation ID and the link secret, so the
-entry of the HA integration works with the new host. ``new_identity``
+It keeps the numeric owner of each file when it runs as root. It keeps the
+installation ID and the link secret, so the entry of the HA integration
+works with the new host. ``new_identity``
 drops both: the app makes new ones at the first start, and the operator
 adds the integration again.
 """
@@ -70,14 +61,10 @@ from typing import Any
 
 from hagent_app.backup.control import PAUSE_MAX_SECONDS, send, socket_path
 from hagent_app.backup.snapshot import (
-    MARKER_FILE,
     SIDE_SUFFIXES,
-    SNAPSHOT_DIR,
-    TOKEN_FILE,
     SnapshotError,
     copy_database,
     database_files,
-    read_marker,
 )
 from hagent_app.config import DATABASE_FILE, OPTIONS_FILE, Config
 from hagent_app.link.secret import SECRET_FILE
@@ -106,20 +93,17 @@ PAUSE_MARGIN_SECONDS = 60.0
 _SPOOL_BYTES = 8 * 1024 * 1024
 
 # The entries of the data folder that the export leaves out, with the
-# reason. The first six are also in ``backup_exclude`` of
-# ``hagent/config.yaml`` (a test keeps them the same).
+# reason. The data folder of an install that is older than TASK-255 can
+# still hold the folders of the removed parts.
 LEFT_OUT: Mapping[str, str] = {
-    "workspaces": "derived data files of the agents; a file to keep goes "
-    "to a knowledge store",
-    "tool-output": "the spill stores of the code turns; they live for one turn",
-    "envs": "the Python environments of the code agents; the app builds "
-    "them again from the approved environment files",
-    "uv-cache": "the download cache of uv",
+    "workspaces": "the data files of agents of the removed code harness",
+    "tool-output": "the spill stores of the removed code harness",
+    "envs": "the Python environments of the removed code harness",
+    "uv-cache": "the download cache of uv, of the removed code harness",
     "radio": "the radio store (TASK-254.2): a cache of the radio tap; the "
     "tap collects the data again",
-    TOKEN_FILE: "the instance token of the hot backup",
-    SNAPSHOT_DIR: "the snapshots of a hot backup; the export makes its own "
-    "database copies",
+    "backup-token": "a file of the removed HA backup of the app",
+    "backup": "the database snapshots of the removed HA backup of the app",
     OPTIONS_FILE: "the options of the host: the allowed addresses, the link "
     "host and the provider API keys",
     EXPORT_DIR: "earlier export files",
@@ -128,8 +112,8 @@ LEFT_OUT: Mapping[str, str] = {
     "machine agents (TASK-210.30); it can hold a deploy key during a fetch",
     "machine-repos": "the mirrors of the git repositories of machines "
     "(TASK-241.7); the app copies them again from the machines",
-    "sandbox-probe": "a work folder of the sandbox check",
-    "sandbox-rules": "a work folder of the sandbox",
+    "sandbox-probe": "a work folder of the removed code harness",
+    "sandbox-rules": "a work folder of the removed code harness",
     # The name is text here, as TEMPLATE_KEYS: github/store.py GITHUB_FILE.
     "github-app.json": "the private key of the GitHub App (TASK-66.11.1); "
     "connect GitHub again after a restore on another host",
@@ -174,7 +158,9 @@ async def export(
     (default: ``socket_path()``). Raise ``ExportError``.
     """
     data_dir = config.data_dir
-    await asyncio.to_thread(_check_start, data_dir, output)
+    if await asyncio.to_thread(_exists, output):
+        msg = f"{output} exists"
+        raise ExportError(msg)
     path = control or socket_path()
     try:
         answer = await send(path, "pause")
@@ -201,12 +187,7 @@ async def export(
         )
     finally:
         if answer is not None:
-            if read_marker(data_dir) is not None:
-                # An HA backup started during the export. Its ``backup_post``
-                # ends the pause.
-                _LOG.warning("an HA backup runs; the export does not resume")
-            else:
-                await _resume(path)
+            await _resume(path)
 
 
 async def _resume(path: Path) -> None:
@@ -220,16 +201,8 @@ async def _resume(path: Path) -> None:
         _LOG.error("the app cannot resume: %s", done.get("error"))
 
 
-def _check_start(data_dir: Path, output: Path) -> None:
-    if read_marker(data_dir) is not None:
-        msg = (
-            f"the marker of a backup exists ({SNAPSHOT_DIR}/{MARKER_FILE}): an "
-            "HA backup runs, or one did not end; try again after it"
-        )
-        raise ExportError(msg)
-    if output.exists() or output.is_symlink():
-        msg = f"{output} exists"
-        raise ExportError(msg)
+def _exists(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
 
 
 def _write_export(
@@ -252,11 +225,6 @@ def _write_export(
         manifest = _manifest(main, [c.name for c in copies])
         try:
             files = _write_tar(output, manifest, copies, data_dir, databases)
-            if read_marker(data_dir) is not None:
-                # The pause of an HA backup replaced the pause of the export:
-                # the git writes can run after ``backup_post``.
-                msg = "an HA backup started during the export; try again after it"
-                raise ExportError(msg)
             if (
                 paused_at is not None
                 and time.monotonic() - paused_at

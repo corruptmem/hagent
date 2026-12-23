@@ -3,8 +3,8 @@
 - The list groups the change rows of one agent by target: an entity ID
   (string or list), ``all``, an area of the admin path, the data
   ``entity_id``, and a call without a target.
-- Reads, ``output.set``, denied calls and test dry runs do not count. A
-  shadow write counts as would change. A pending call shows as pending.
+- Reads, ``output.set``, denied calls and test dry runs do not count.
+  A pending call shows as pending.
 - The window and the paging bounds of the list and of the history.
 - The parser of the record writes of the testing switch (design-machine
   20.6): a full value, a cut value and an unknown shape (skipped, counted).
@@ -30,11 +30,9 @@ from hagent_app.agents.definition import READ_ALLOWLIST
 from hagent_app.http import HttpServer
 from hagent_app.inspection.api import HA_ACTION_TOOLS
 from hagent_app.outputs import changed, history
-from hagent_app.tools import ToolContext
 from hagent_app.tools.audit import AuditCall, AuditLog
-from hagent_app.tools.base import ShadowEntry
-from hagent_app.tools.shadow import insert as shadow_insert
-from test_backtest import Env, _start
+from helpers.outputs_env import Env
+from helpers.outputs_env import outputs_env as _start
 from yarl import URL
 
 RECORD = {"key": "new_service_calls", "name": "Service calls", "platform": "sensor"}
@@ -231,7 +229,6 @@ async def test_the_list_groups_the_changes_by_target(
     assert light_a["last_status"] == "error"
     assert light_a["kind"] == "entity"
     assert light_a["entity_id"] == "light.a"
-    assert light_a["would_change"] is False
     assert by_target["climate.x"]["last_status"] == "pending"
     assert by_target["area:kitchen"]["kind"] == "area"
     assert by_target["area:kitchen"]["entity_id"] is None
@@ -240,30 +237,6 @@ async def test_the_list_groups_the_changes_by_target(
     assert body["skipped"] == 0
     # Newest first.
     assert [i["target"] for i in body["items"]][-1] == "light.b"
-
-
-async def test_a_shadow_write_would_change(env: Env, api: TestClient[Any, Any]) -> None:
-    agent = await env.agent()
-    request = _service("switch", "turn_on", {"entity_id": "switch.pump"})
-    row_id = await _row(env, agent, request, status="dry_run", invocation="inv-s")
-    entry = ShadowEntry(kind="ha_write", target="switch.turn_on", arguments=request)
-    await env.h.db.run(
-        lambda c: shadow_insert(
-            c,
-            agent_id=agent.id,
-            invocation_id="inv-s",
-            tool="ha.call_service",
-            entries=[entry],
-            audit_id=row_id,
-        )
-    )
-    body = await _list(api, agent)
-    [item] = body["items"]
-    assert item["target"] == "switch.pump"
-    assert item["would_change"] is True
-    assert item["would_change_count"] == 1
-    page = await _history(api, agent, "switch.pump")
-    assert page["items"][0]["would_change"] is True
 
 
 async def test_the_window_bounds_the_list(env: Env, api: TestClient[Any, Any]) -> None:
@@ -381,6 +354,10 @@ async def test_another_agents_calls_never_appear(
 # ---------------------------------------------------------- record writes
 
 
+# The list shows the changes of the last days only.
+YESTERDAY = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
+
+
 def _entry(
     domain: str, service: str, entities: list[str], seq: int, **data: Any
 ) -> tuple[str, dict[str, Any]]:
@@ -392,16 +369,13 @@ def _entry(
         "data": json.dumps(data),
         "invocation_id": "a" * 32,
         "seq": seq,
-        "at": f"2026-12-13T10:00:{seq:02d}+00:00",
+        "at": f"{YESTERDAY}T10:00:{seq:02d}+00:00",
     }
 
 
 async def _create_record(env: Env, agent: Agent) -> None:
-    ctx = ToolContext(agent, invocation_id="inv-setup")
-    result = await env.tools.executor().execute(
-        ctx, "self.create", {"kind": "output", "spec": RECORD}
-    )
-    assert result.ok, (result.error_code, result.error)
+    # TASK-255.3 removed the tool self.create.
+    await env.outputs.create(agent.id, "output", RECORD)
 
 
 async def _record(
@@ -428,13 +402,12 @@ async def _record(
 def test_the_parser_of_a_record_write() -> None:
     state, attrs = _entry("light", "turn_on", ["light.a", "light.b"], 3, brightness=40)
     write = history.Write(
-        7, "x", "k", None, "2026-12-13T11:00:00+00:00", state, False, True, attrs
+        7, "x", "k", None, f"{YESTERDAY}T11:00:00+00:00", state, False, True, attrs
     )
     call = changed.parse_record(write)
     assert call is not None
     assert call.targets == ("light.a", "light.b")
-    assert call.at == "2026-12-13T10:00:03+00:00"
-    assert call.would_change is True
+    assert call.at == f"{YESTERDAY}T10:00:03+00:00"
     assert call.truncated is False
     assert call.public()["summary"] == "brightness 40"
 
@@ -444,7 +417,7 @@ def test_the_parser_of_a_record_write() -> None:
     )
     state = "light.turn_on light.a,light.b,light.c…"
     write = history.Write(
-        8, "x", "k", None, "2026-12-13T11:00:00+00:00", state, False, True, cut
+        8, "x", "k", None, f"{YESTERDAY}T11:00:00+00:00", state, False, True, cut
     )
     call = changed.parse_record(write)
     assert call is not None
@@ -481,13 +454,11 @@ async def test_record_writes_would_change(env: Env, api: TestClient[Any, Any]) -
     [item] = body["items"]
     assert item["target"] == "climate.x"
     assert item["source"] == "testing"
-    assert item["would_change"] is True
     assert item["count"] == 2
     assert item["last_status"] == "recorded"
     assert body["skipped"] == 1
     page = await _history(api, agent, "climate.x", source="testing", limit="1")
     assert [w["summary"] for w in page["items"]] == ["temperature 21"]
-    assert page["items"][0]["would_change"] is True
     page = await _history(
         api,
         agent,
@@ -536,24 +507,6 @@ async def test_each_kind_of_target_has_a_history(
         items = (await resp.json())["items"]
         assert len(items) == 1, target
         assert target in items[0]["targets"]
-
-
-async def test_an_output_named_changed_keeps_its_routes(
-    env: Env, api: TestClient[Any, Any]
-) -> None:
-    agent = await env.agent()
-    ctx = ToolContext(agent, invocation_id="inv-setup")
-    spec = {"key": "changed", "name": "Changed", "platform": "sensor"}
-    result = await env.tools.executor().execute(
-        ctx, "self.create", {"kind": "output", "spec": spec}
-    )
-    assert result.ok, (result.error_code, result.error)
-    resp = await api.get(f"/api/agents/{agent.id}/outputs/changed/history")
-    assert resp.status == 200
-    assert (await resp.json())["items"] == []
-    resp = await api.delete(f"/api/agents/{agent.id}/outputs/changed")
-    assert resp.status == 200
-    assert (await resp.json()) == {"deleted": "changed"}
 
 
 async def test_the_list_uses_the_partial_index(env: Env) -> None:
@@ -794,47 +747,3 @@ async def test_a_long_target_is_skipped(env: Env, api: TestClient[Any, Any]) -> 
     body = await _list(api, agent)
     assert [i["target"] for i in body["items"]] == ["light.short"]
     assert body["skipped"] == 1
-
-
-async def test_the_record_history_pages_two_record_outputs(
-    env: Env, api: TestClient[Any, Any]
-) -> None:
-    # Two record outputs with calls of the same target, one after the other.
-    # The first output holds more calls than a page; no call of the second
-    # is lost.
-    agent = await env.agent()
-    await _create_record(env, agent)
-    ctx = ToolContext(agent, invocation_id="inv-setup")
-    spec = {**RECORD, "key": "other_calls", "name": "Other calls"}
-    result = await env.tools.executor().execute(
-        ctx, "self.create", {"kind": "output", "spec": spec}
-    )
-    assert result.ok, (result.error_code, result.error)
-    stamp = datetime.now(UTC).isoformat()
-
-    def run(conn: sqlite3.Connection) -> None:
-        for i in range(12):
-            key = RECORD["key"] if i % 3 else "other_calls"
-            history.record(
-                conn,
-                agent_id=agent.id,
-                writes=[(key, *_value(i))],
-                invocation_id=None,
-                written_at=stamp,
-                shadow=False,
-            )
-
-    await env.h.db.run(run)
-    seen: list[int] = []
-    before: str | None = None
-    while True:
-        params = {"source": "testing", "limit": "2"}
-        if before is not None:
-            params["before"] = before
-        page = await _history(api, agent, "light.a", **params)
-        seen += [w["id"] for w in page["items"]]
-        if page["next_before"] is None:
-            break
-        before = str(page["next_before"])
-    assert len(seen) == 12
-    assert seen == sorted(seen, reverse=True)

@@ -1,11 +1,10 @@
-"""The pins component: pinned chat messages of code agents (TASK-158).
+"""The pins component: pinned chat messages (TASK-158).
 
-A code agent pins a chat message that needs a response from the operator
+An agent pins a chat message that needs a response from the operator
 (``self.pin``). The operator replies to the pinned message in the chat, and
 unpins it. Nothing waits: the agent goes on with its work. A reply is a
-chat message with a ``reply_to`` reference. It starts or joins a turn as
-each chat message does, and the turn input names the pin and quotes the
-message.
+chat message with a ``reply_to`` reference, which names the pin and quotes
+the message.
 
 The component serves three parts of the app:
 
@@ -39,19 +38,17 @@ from aiohttp import web
 
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.harness.descriptor import Feature, has
-from hagent_app.harness.turns import turn_of
 from hagent_app.http.errors import ApiError
 from hagent_app.pins import store
 from hagent_app.pins.notify import HaPinNotifier, PinNotice, PinNotifier, PinTargets
 from hagent_app.pins.phones import MobileAppPhones, Phones
 from hagent_app.storage.database import transaction
-from hagent_app.tools.base import TURN_SOURCE, ToolContext, ToolUnavailableError
+from hagent_app.tools.base import ToolContext, ToolUnavailableError
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.chat.component import ChatComponent
-    from hagent_app.chat.model_choice import Choice
     from hagent_app.http.events import ChangeEvents
     from hagent_app.storage import Database
 
@@ -87,12 +84,9 @@ class PinsComponent:
         self,
         chat: ChatComponent,
         events: ChangeEvents | None = None,
-        *,
-        trust_any_peer: Callable[[], bool] = lambda: False,
     ) -> None:
         self._chat = chat
         self._events = events
-        self.trust_any_peer = trust_any_peer
         # The notice of a new pin. ``start`` builds ``HaPinNotifier`` from
         # ``targets`` (the setting ``pin_notify``) and ``phones`` (the phone
         # path, by default ``MobileAppPhones``) when no test set a notifier.
@@ -246,13 +240,13 @@ class PinsComponent:
             return "downgraded"
         return "sent"
 
-    async def code_agent(self, agent_id: str) -> Agent:
-        """The live code agent. Raise ``ApiError`` 404 when there is none."""
+    async def pin_agent(self, agent_id: str) -> Agent:
+        """The live agent with pins. Raise ``ApiError`` 404 when there is none."""
         if self._reader is None:
             raise ApiError(503, "not_ready", "the pins do not run yet")
         agent = await self._reader.get(agent_id)
         if agent is None or not has(agent.definition, Feature.PINS):
-            raise ApiError(404, "agent_not_found", "no code agent with this ID")
+            raise ApiError(404, "agent_not_found", "no agent with pins has this ID")
         return agent
 
     # ------------------------------------------------------------ tools
@@ -264,41 +258,32 @@ class PinsComponent:
         message_id: str | None,
         text: str | None,
         title: str,
-        app: bool = False,
     ) -> dict[str, Any]:
         """Pin a chat message of the context agent, or post ``text`` and pin
-        it. Raise ``StoreError``. ``app``: a pin of the app (the stall pin),
-        which may go over the pin limit and may use the stall title."""
+        it. Raise ``StoreError``."""
         agent = ctx.agent
         clean = _checked(store.clean_title, title)
-        if not app and clean == store.STALL_TITLE:
-            msg = "the app keeps this title for its stall pin: use another title"
-            raise StoreError("invalid_arguments", msg)
         now = _now()
-        turn_id = turn_of(agent.id, ctx.invocation_id)
-        origin = "turn" if ctx.source == TURN_SOURCE else "code"
 
         def run(conn: Any) -> tuple[str, str, bool]:
             with transaction(conn):
                 target = message_id
                 if text is not None:
                     full = store.open_count(conn, agent.id) >= store.MAX_OPEN_PINS
-                    if full and not app:
+                    if full:
                         # Post nothing when the pin cannot follow.
                         raise store.PinError("pin_limit", _limit_text())
                     target = store.add_post(
                         conn,
                         agent.id,
                         text,
-                        origin=origin,
-                        turn_id=turn_id,
+                        origin="code",
+                        turn_id=None,
                         invocation_id=ctx.invocation_id,
                         at=now,
                     )
                 assert target is not None  # noqa: S101 - the tool checks it
-                pin_id, new = store.pin(
-                    conn, agent.id, target, clean, now, limit=not app
-                )
+                pin_id, new = store.pin(conn, agent.id, target, clean, now)
                 return pin_id, target, new
 
         try:
@@ -316,24 +301,12 @@ class PinsComponent:
         }
 
     async def unpin_own(self, ctx: ToolContext, pin_id: str) -> dict[str, Any]:
-        """Unpin a pin of the context agent. Raise ``StoreError``. The agent
-        cannot unpin the stall pin: the operator unpins it, replies to it or
-        resumes the goal (TASK-159 review N3)."""
+        """Unpin a pin of the context agent. Raise ``StoreError``."""
         agent_id = ctx.agent.id
         now = _now()
 
         def run(conn: Any) -> bool:
             with transaction(conn):
-                found = conn.execute(
-                    "SELECT title FROM code_pins WHERE id = ? AND agent_id = ?",
-                    (pin_id, agent_id),
-                ).fetchone()
-                if found is not None and found[0] == store.STALL_TITLE:
-                    raise store.PinError(
-                        "stall_pin",
-                        "the stall pin waits for the operator: only the operator "
-                        "unpins it, replies to it or resumes the goal",
-                    )
                 return store.unpin(conn, agent_id, pin_id, store.AGENT_UNPIN, now)
 
         try:
@@ -355,41 +328,6 @@ class PinsComponent:
             "limit": store.MAX_OPEN_PINS,
         }
 
-    # ------------------------------------------------------------ goal
-
-    async def ask(
-        self, agent: Agent, invocation_id: str | None, text: str, title: str
-    ) -> str:
-        """Post ``text`` of the app in the chat of ``agent`` and pin it: the
-        stall question of a goal (TASK-159). Return the pin ID. The pin may
-        go over the pin limit. Raise ``StoreError``."""
-        ctx = ToolContext(agent, invocation_id=invocation_id, source=TURN_SOURCE)
-        pinned = await self.pin(ctx, message_id=None, text=text, title=title, app=True)
-        return str(pinned["pin_id"])
-
-    async def withdraw(self, agent_id: str, pin_id: str) -> None:
-        """Unpin a stall pin for the agent. An unknown ID changes nothing."""
-        now = _now()
-
-        def run(conn: Any) -> bool:
-            try:
-                return store.unpin(conn, agent_id, pin_id, store.AGENT_UNPIN, now)
-            except store.PinError:
-                return False
-
-        if await self.db().run(run):
-            self._publish(agent_id, "unpinned")
-
-    async def answered(self, agent_id: str, pin_id: str) -> bool:
-        """True if the operator replied to the pin or unpinned it. An
-        unknown ID gives False."""
-        found = await self.db().run(lambda c: store.get(c, agent_id, pin_id))
-        if found is None:
-            return False
-        if found["reply_count"] > 0:
-            return True
-        return not found["open"] and found["unpinned_by"] != store.AGENT_UNPIN
-
     # ------------------------------------------------------------ link
 
     async def link_pins(self, agent_id: str) -> dict[str, Any]:
@@ -398,32 +336,13 @@ class PinsComponent:
         titles = await self.db().run(lambda c: store.open_titles(c, agent_id))
         return {"open": len(titles), "titles": [self.redact(t) for t in titles]}
 
-    # ------------------------------------------------------------ prompt
-
-    async def open_for_prompt(self, agent_id: str) -> list[dict[str, Any]]:
-        """The open pins of an agent for the turn prompt: ID, message ID,
-        title, time and reply count."""
-        pins = await self.db().run(
-            lambda c: store.list_pins(c, agent_id, open_only=True)
-        )
-        return [
-            {
-                "pin_id": p["id"],
-                "message_id": p["message_id"],
-                "title": p["title"],
-                "pinned_at": p["pinned_at"],
-                "replies": p["reply_count"],
-            }
-            for p in reversed(pins)
-        ]
-
     # ------------------------------------------------------------ API
 
     async def agent_pins(
         self, agent_id: str, *, open_only: bool, limit: int
     ) -> list[dict[str, Any]]:
-        """The pins of one code agent, newest first."""
-        await self.code_agent(agent_id)
+        """The pins of one agent, newest first."""
+        await self.pin_agent(agent_id)
         return await self.db().run(
             lambda c: store.list_pins(c, agent_id, open_only=open_only, limit=limit)
         )
@@ -438,19 +357,17 @@ class PinsComponent:
             raise ApiError(404, "pin_not_found", "the agent has no pin with this ID")
         return found
 
-    async def reply(  # noqa: PLR0913 - keyword-only options
+    async def reply(
         self,
         agent_id: str,
         pin_id: str,
         text: str,
         *,
         unpin: bool,
-        user: str | None,
-        choice: Choice | None = None,
     ) -> dict[str, Any]:
         """Send a reply of the operator to a pin as a chat message. Store
         the reply only after the chat accepted the message."""
-        agent = await self.code_agent(agent_id)
+        agent = await self.pin_agent(agent_id)
         found = await self._pin_of(agent_id, pin_id)
         message = found["message"] or {}
         quote = str(message.get("text") or "")
@@ -468,10 +385,8 @@ class PinsComponent:
             # The reply closes this question of a machine agent, so the
             # operator cannot remove it from the inbox (TASK-210.26).
             reply_to["answers_question"] = found["message_id"]
-        # ``choice``: the model choice of the reply (TASK-161).
-        sent = await self._chat.send(agent_id, text, reply_to=reply_to, choice=choice)
+        sent = await self._chat.send(agent_id, text, reply_to=reply_to)
         now = _now()
-        by = user or OPERATOR
         # An agent with an inbox (a machine agent) unpins through its
         # messages, so that an open question of the pin becomes
         # ``withdrawn`` (TASK-210.16).
@@ -486,35 +401,32 @@ class PinsComponent:
                     agent_id,
                     pin_id,
                     invocation_id=sent["invocation_id"],
-                    user_id=user,
                     text=text,
                     at=now,
                 )
                 return (
                     unpin
                     and not machine
-                    and store.unpin(conn, agent_id, pin_id, by, now)
+                    and store.unpin(conn, agent_id, pin_id, OPERATOR, now)
                 )
 
         unpinned = await self.db().run(run)
         if unpin and machine and self.machine_unpin is not None:
-            unpinned = await self.machine_unpin(agent_id, pin_id, by)
+            unpinned = await self.machine_unpin(agent_id, pin_id, OPERATOR)
         self._publish(agent_id, "unpinned" if unpinned else "replied")
         return {**sent, "pin": await self._pin_of(agent_id, pin_id)}
 
-    async def unpin_by_operator(
-        self, agent_id: str, pin_id: str, user: str | None
-    ) -> dict[str, Any]:
+    async def unpin_by_operator(self, agent_id: str, pin_id: str) -> dict[str, Any]:
         """Unpin a pin of an agent. An unpinned pin stays unpinned."""
-        agent = await self.code_agent(agent_id)
+        agent = await self.pin_agent(agent_id)
         await self._pin_of(agent_id, pin_id)
         now = _now()
         if self.machine_unpin is not None and has(agent.definition, Feature.INBOX):
             # An agent with an inbox: an open question of the pin is withdrawn.
-            await self.machine_unpin(agent_id, pin_id, user or OPERATOR)
+            await self.machine_unpin(agent_id, pin_id, OPERATOR)
             return await self._pin_of(agent_id, pin_id)
         changed = await self.db().run(
-            lambda c: store.unpin(c, agent_id, pin_id, user or OPERATOR, now)
+            lambda c: store.unpin(c, agent_id, pin_id, OPERATOR, now)
         )
         if changed:
             self._publish(agent_id, "unpinned")

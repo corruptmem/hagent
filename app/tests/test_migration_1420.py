@@ -9,12 +9,10 @@ origin fails.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import store
 from hagent_app.storage import Database, connect, migrate
 from hagent_app.storage.migrate import default_source
 from hagent_app.tools.audit import AuditCall, AuditLog
@@ -52,7 +50,7 @@ def _row(conn: sqlite3.Connection, agent_id: str, decision: str) -> None:
 async def test_the_audit_rows_stay_and_take_an_origin(tmp_path: Path) -> None:
     path = tmp_path / "db.sqlite"
     conn = _db_at_1410(path)
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, DEFINITION)
     _row(conn, agent.id, "allowed")
     _row(conn, agent.id, "denied")
     conn.commit()

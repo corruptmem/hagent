@@ -2,7 +2,6 @@ import type {
   AuditEntry,
   InvocationListItem,
   ProviderCall,
-  RuleDetail,
   Trace,
 } from "../api/types";
 import { AGENT_ID } from "./fakeApi";
@@ -122,64 +121,8 @@ export function makeTrace(change: Partial<Trace> = {}): Trace {
       result: "light on",
       error: null,
     },
-    turns: [
-      {
-        id: "turn1",
-        agent_version: 2,
-        source: "invoke",
-        dry_run: false,
-        started_at: "2026-11-15T10:00:00+00:00",
-        finished_at: "2026-11-15T10:00:02+00:00",
-        status: "ok",
-        stop_reason: null,
-        error: null,
-        input: { data: {} },
-        prompt: "the prompt text",
-        result: "light on",
-        messages: [{ kind: "request", parts: [{ content: "model message" }] }],
-        usage: { requests: 2, tool_calls: 2, ...TOKENS },
-        tool_calls: [
-          {
-            seq: 1,
-            created_at: "2026-11-15T10:00:01+00:00",
-            tool: "ha.call_service",
-            arguments: { domain: "light" },
-            ok: true,
-            error_code: null,
-            result: { ok: true },
-            result_chars: 11,
-            cut: false,
-            scope_decision: "allowed",
-            audit: makeAudit(),
-          },
-          {
-            seq: 2,
-            created_at: "2026-11-15T10:00:01+00:00",
-            tool: "ha.call_service",
-            arguments: { domain: "lock" },
-            ok: false,
-            error_code: "scope",
-            result: { error: "scope" },
-            result_chars: 17,
-            cut: false,
-            scope_decision: "denied",
-            audit: denied,
-          },
-        ],
-        compactions: [
-          {
-            id: 1,
-            created_at: "2026-11-15T10:00:01+00:00",
-            kind: "tool_result_cut",
-            detail: { seq: 1 },
-            summary: null,
-          },
-        ],
-      },
-    ],
     audit: [makeAudit(), denied],
     provider_calls: [makeProviderCall()],
-    trials: [],
     cost: {
       total_usd: 0.00122,
       ...BILLED,
@@ -192,62 +135,6 @@ export function makeTrace(change: Partial<Trace> = {}): Trace {
       },
       unpriced_calls: 0,
     },
-    ...change,
-  };
-}
-
-export function makeRule(change: Partial<RuleDetail> = {}): RuleDetail {
-  const stats = {
-    created_at: "2026-11-14T10:00:00+00:00",
-    declined: 0,
-    cache_hits: 0,
-    errors: 0,
-    last_used_at: null,
-    last_error: null,
-  };
-  return {
-    id: RULE_ID,
-    state: "active",
-    current_version: 2,
-    latest_version: 2,
-    deleted: false,
-    spec: { name: "warm room", match: "{{ true }}" },
-    versions: [
-      {
-        version: 1,
-        matched: 10,
-        answered: 9,
-        cost_usd: 0,
-        ...stats,
-        backtest: { runs: 1, cost_usd: 0, agreement_rate: 0.9 },
-        trial: {
-          runs: 0,
-          agreed: 0,
-          disagreed: 0,
-          errors: 0,
-          budget: 0,
-          agreement_rate: null,
-          cost_usd: 0,
-        },
-      },
-      {
-        version: 2,
-        matched: 4,
-        answered: 4,
-        cost_usd: 0.001,
-        ...stats,
-        backtest: { runs: 2, cost_usd: 0, agreement_rate: 0.75 },
-        trial: {
-          runs: 5,
-          agreed: 4,
-          disagreed: 1,
-          errors: 0,
-          budget: 0,
-          agreement_rate: 0.8,
-          cost_usd: 0.004,
-        },
-      },
-    ],
     ...change,
   };
 }

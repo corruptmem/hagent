@@ -546,7 +546,7 @@ async def test_the_step_route_checks_its_body(env: Env) -> None:
 
 @pytest.mark.parametrize("route", ["state", "states", "logs"])
 async def test_the_routes_are_for_machine_agents_only(env: Env, route: str) -> None:
-    env.reader.kind = "code"
+    env.reader.kind = "other"
     status, body = await env.get(route)
     assert (status, body["error"]["code"]) == (404, "agent_not_found")
 

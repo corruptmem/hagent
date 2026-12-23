@@ -10,16 +10,14 @@ is now allowed, that another path still fails, and that the new table
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.agents import store
-from hagent_app.code import records
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
+from helpers.migrations import DROP_CODE_HARNESS, before
 
 NOW = "2026-11-28T00:00:00+00:00"
 DEFINITION = {
@@ -69,16 +67,18 @@ def _insert(conn: sqlite3.Connection, agent_id: str, ident: str, **values: str) 
 
 def test_the_invocations_stay_and_take_the_code_path(tmp_path: Path) -> None:
     conn = _db_at_1400(tmp_path)
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, DEFINITION)
     _insert(conn, agent.id, "q1")
     _insert(conn, agent.id, "r1", status="ok", path="rule", result='"x"')
     _insert(conn, agent.id, "c1", status="coalesced", coalesced_into="r1")
-    before = conn.execute("SELECT rowid, * FROM invocations ORDER BY rowid").fetchall()
-    migrate(conn, default_source())
+    rows_before = conn.execute(
+        "SELECT rowid, * FROM invocations ORDER BY rowid"
+    ).fetchall()
+    migrate(conn, before(tmp_path, DROP_CODE_HARNESS))
     after = conn.execute("SELECT rowid, * FROM invocations ORDER BY rowid").fetchall()
     # Later migrations add columns at the end (1520: request_id).
-    width = len(before[0])
-    assert [tuple(r)[:width] for r in after] == [tuple(r) for r in before]
+    width = len(rows_before[0])
+    assert [tuple(r)[:width] for r in after] == [tuple(r) for r in rows_before]
     names = {
         r[0]
         for r in conn.execute(
@@ -90,23 +90,12 @@ def test_the_invocations_stay_and_take_the_code_path(tmp_path: Path) -> None:
     _insert(conn, agent.id, "k1", status="ok", path="code")
     with pytest.raises(sqlite3.IntegrityError):
         _insert(conn, agent.id, "k2", status="ok", path="other")
-    record = records.CodeRecord(
-        invocation_id="k1",
-        agent_id=agent.id,
-        kind="event",
-        mode="live",
-        started_at=NOW,
-        ended_at=NOW,
-        wall_ms=0.5,
-        status="ok",
-        commit_sha="a" * 40,
-        dirty=False,
-        attention="look",
-        outputs={"flow": 41.5},
+    insert = (
+        "INSERT INTO code_invocations (invocation_id, agent_id, kind, mode,"
+        " started_at, ended_at, wall_ms, status) VALUES (?, ?, 'event', 'live',"
+        " ?, ?, 0.5, ?)"
     )
-    records.insert(conn, record)
-    stored = records.get(conn, "k1")
-    assert stored is not None
-    assert stored.to_data() == record.to_data()
-    assert records.recent_agents(conn) == [agent.id]
+    conn.execute(insert, ("k1", agent.id, NOW, NOW, "ok"))
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(insert, ("k2", agent.id, NOW, NOW, "other"))
     conn.close()

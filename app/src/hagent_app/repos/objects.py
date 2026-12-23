@@ -1,8 +1,6 @@
-"""Reads and writes of git objects that need no git process of their own.
+"""Reads of git objects that need no git process of their own (TASK-236).
 
-A turn of a code agent runs many small git steps. Each git process costs a
-few milliseconds, more than the step itself. This module holds the steps
-that the app does itself (TASK-236). Terms:
+A git process costs a few milliseconds, more than a read of one ref. Terms:
 
 - **Loose object**: one compressed file in ``objects/`` of the git
   directory. Git writes each new commit as a loose object. A repack moves
@@ -26,9 +24,7 @@ import hashlib
 import os
 import re
 import stat
-import struct
 import zlib
-from collections.abc import Collection
 from pathlib import Path
 
 _SHA = re.compile(r"[0-9a-f]{40}\n?", re.ASCII)
@@ -38,8 +34,6 @@ _REF_BYTES = 4096
 # The most bytes of a commit object, as a file and unpacked. A commit of the
 # app has less than 10 kB.
 _COMMIT_BYTES = 1024 * 1024
-# The type number of a blob in a pack.
-_PACK_BLOB = 3
 
 
 def _read(path: Path, limit: int) -> bytes | None:
@@ -104,40 +98,6 @@ def unborn(git_dir: Path, ref: str) -> bool:
         )
     except OSError:
         return False
-
-
-def only_branch(git_dir: Path, ref: str) -> bool:
-    """True when the files prove that no branch other than ``ref`` exists.
-    False means: ask git."""
-    folder, name = (git_dir / ref).parent, ref.rsplit("/", 1)[-1]
-    try:
-        if os.path.lexists(git_dir / "packed-refs"):
-            return False
-        # A folder is the start of other names: ``main/x`` is a branch.
-        return all(
-            entry.name == name and entry.is_file(follow_symlinks=False)
-            for entry in folder.iterdir()
-        )
-    except OSError:
-        return False
-
-
-def blob_pack(blobs: Collection[bytes]) -> bytes:
-    """A pack with ``blobs``, the input of ``git unpack-objects``."""
-    parts = [struct.pack(">4sII", b"PACK", 2, len(blobs))]
-    for data in blobs:
-        size = len(data)
-        # The first byte holds the type and 4 bits of the size, each next
-        # byte 7 bits. The high bit says that one more byte follows.
-        byte, size = (_PACK_BLOB << 4) | (size & 15), size >> 4
-        header = bytearray()
-        while size:
-            header.append(byte | 0x80)
-            byte, size = size & 0x7F, size >> 7
-        header.append(byte)
-        parts += (bytes(header), zlib.compress(data, 1))
-    pack = b"".join(parts)
-    return pack + _sha1(pack).digest()
 
 
 def _sha1(data: bytes) -> hashlib._Hash:

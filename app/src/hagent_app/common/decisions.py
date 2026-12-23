@@ -1,9 +1,8 @@
 """The questions and answers of a decision request (task-51.3).
 
-The pipeline handlers (a decision handler) and the model tools
-(``self.decide`` and ``llm.decide``, which code agents call too) share
-them. ``question_of`` turns a question spec into the question of the
-decision client. ``answer_data`` gives the template form of an answer.
+The model tools (``self.decide`` and ``llm.decide``) use them.
+``question_of`` turns a question spec into the question of the decision
+client. ``answer_data`` gives the template form of an answer.
 """
 
 from __future__ import annotations

@@ -16,7 +16,7 @@ from helpers.source import trees_with
 ROOT = Path(hagent_app.__file__).parent
 
 # Packages that belong to one harness, or define the harnesses.
-ALLOWED_DIRS = ("harness", "code", "pipeline", "storage")
+ALLOWED_DIRS = ("harness", "storage")
 # Sites that are not dispatch: they reject a kind change or write the kind
 # into stored and API data.
 ALLOWED_FILES = {"agents/store.py", "agents/definition.py"}

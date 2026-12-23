@@ -1,9 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import { Suspense } from "react";
-import { api } from "../../api/client";
-import { diagnosticsQuery, keys, sandboxQuery } from "../../api/queries";
-import type { DatabaseSize, LoopFigures, SandboxStatus } from "../../api/types";
+import { diagnosticsQuery } from "../../api/queries";
+import type { DatabaseSize, LoopFigures } from "../../api/types";
 import { formatDate } from "../../components/dateTime";
 import { formatBytes } from "../../components/format";
 import {
@@ -29,34 +27,22 @@ import { ago } from "../inspect/format";
 import { HealthCard, StatusLine } from "./HealthCard";
 import { PulseChart } from "./PulseChart";
 
-/** How often the page reads the sandbox and the diagnostics again. */
-const REFRESH_MS = 10_000;
-
 /**
  * The System health page (TASK-231.1): the responsiveness of the app (live,
- * each second), the memory of the host, the database, the code sandbox and
- * the stalls.
+ * each second), the database, the cards of the harnesses and the stalls.
  */
 export function Health() {
   const diagnostics = useQuery(diagnosticsQuery());
-  const sandbox = useQuery({
-    ...sandboxQuery(),
-    refetchInterval: REFRESH_MS,
-  });
   const loop = diagnostics.data?.loop;
   return (
     <section className="health">
       <PageHeader title="System health" />
       <Responsiveness loop={loop} />
-      <div className="health-pair">
-        <Memory sandbox={sandbox.data} error={sandbox.error} />
-        <Database
-          database={diagnostics.data?.database ?? null}
-          pending={diagnostics.isPending}
-          error={diagnostics.error}
-        />
-      </div>
-      <SandboxCheck data={sandbox.data} pending={sandbox.isPending} />
+      <Database
+        database={diagnostics.data?.database ?? null}
+        pending={diagnostics.isPending}
+        error={diagnostics.error}
+      />
       {healthCards().map(([kind, Card]) => (
         <Suspense key={kind} fallback={null}>
           <Card />
@@ -154,66 +140,6 @@ function mib(value: number | null | undefined): string {
     : `${String(value)} MiB`;
 }
 
-function Memory({
-  sandbox,
-  error,
-}: {
-  sandbox: SandboxStatus | undefined;
-  error: unknown;
-}) {
-  const guard = sandbox?.memory_guard;
-  const pressure = guard?.pressure_now_percent;
-  return (
-    <HealthCard
-      title="Memory"
-      aside={
-        <Link
-          to="/settings/$scope/$page"
-          params={{ scope: "general", page: "system" }}
-          className="health-aside-link"
-        >
-          Limits in Settings
-        </Link>
-      }
-    >
-      <ErrorMessage error={error} />
-      {guard ? (
-        <>
-          <Tiles
-            items={[
-              ["Free on the host", mib(guard.available_mb)],
-              [
-                "Reserved memory",
-                guard.min_available_mb ? mib(guard.min_available_mb) : "Off",
-              ],
-              [
-                "Memory pressure",
-                pressure == null ? "–" : `${pressure.toFixed(1)} %`,
-              ],
-              [
-                "Memory pressure limit",
-                guard.pressure_percent
-                  ? `${String(guard.pressure_percent)} %`
-                  : "Off",
-              ],
-            ]}
-          />
-          <StatusLine
-            tone={guard.stops ? "warning" : "success"}
-            label="Memory status"
-          >
-            {guard.stops
-              ? `${String(guard.stops)} sandbox ${guard.stops === 1 ? "run" : "runs"} stopped for memory since start.`
-              : "No sandbox run stopped for memory since start."}
-          </StatusLine>
-        </>
-      ) : error ? null : (
-        <Loading />
-      )}
-    </HealthCard>
-  );
-}
-
 function bytes(value: number | null): string {
   return value == null ? "–" : formatBytes(value);
 }
@@ -251,65 +177,6 @@ function Database({
                 : `Under the ${mib(warning)} warning.`}
           </StatusLine>
         </>
-      ) : pending ? (
-        <Loading />
-      ) : null}
-    </HealthCard>
-  );
-}
-
-function sandboxText(data: SandboxStatus): string {
-  const checked = data.checked_at
-    ? ` Checked ${formatDate(data.checked_at)}.`
-    : "";
-  if (!data.available)
-    return `Does not work: ${data.reason ?? "unknown reason"}.${checked}`;
-  const mode =
-    data.mode === "isolated_uid"
-      ? "one user per workspace"
-      : "the same user as the app";
-  return `Works, with ${mode}.${checked}`;
-}
-
-function SandboxCheck({
-  data,
-  pending,
-}: {
-  data: SandboxStatus | undefined;
-  pending: boolean;
-}) {
-  const client = useQueryClient();
-  const probe = useMutation({
-    mutationFn: api.probeSandbox,
-    onSuccess: (result) => {
-      client.setQueryData(keys.sandbox, result);
-    },
-  });
-  return (
-    <HealthCard
-      title="Code sandbox"
-      aside={
-        <button
-          type="button"
-          className="small"
-          disabled={probe.isPending}
-          aria-busy={probe.isPending}
-          onClick={() => {
-            probe.mutate();
-          }}
-        >
-          Check again
-        </button>
-      }
-    >
-      <ErrorMessage error={probe.error} />
-      {data ? (
-        <StatusLine
-          tone={data.available ? "success" : "error"}
-          label="Sandbox status"
-        >
-          {sandboxText(data)}
-        </StatusLine>
       ) : pending ? (
         <Loading />
       ) : null}

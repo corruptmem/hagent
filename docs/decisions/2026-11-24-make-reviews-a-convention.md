@@ -145,3 +145,5 @@ removes the minimum wake-up. A time or event trigger with
 with the reason `trigger` and skips the handlers. `review: true` on a
 schedule is gone: the migration makes each such schedule a conversation
 trigger. The other reviews stay as this record describes.
+
+- 2026-12-18: replaced by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`): the conversation of the app harnesses, which ran the reviews, is gone.

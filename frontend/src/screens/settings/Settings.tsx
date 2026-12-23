@@ -6,7 +6,7 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { Icon, Loading, PageHeader } from "../../components/ui";
 import { findHarness, useHarnesses } from "../../harnesses/descriptors";
 import { Appearance } from "./general/Appearance";
-import { FIRST_PAGE, GENERAL_PAGES, needsDescriptor, pagesOf } from "./pages";
+import { FIRST_PAGE, GENERAL_PAGES, pagesOf } from "./pages";
 import { ResetAllDialog } from "./ResetAll";
 import { HarnessStatus } from "./HarnessStatus";
 import { GENERAL, scopeView } from "./scopes";
@@ -34,20 +34,13 @@ export function Settings() {
       scope: scope.scope,
       title: scope.scope === GENERAL ? scope.title : `${scope.title} agents`,
       harness,
-      pages: pagesOf(view, harness),
+      pages: pagesOf(view),
     };
     return { ...group, view };
   });
   const group = groups?.find((g) => g.scope === params.scope);
   const page = group?.pages.find((p) => p.id === params.page);
-  // An agent type can get one more page when its descriptor arrives. Keep
-  // the URL of that page until then, also after a failed request.
-  const waiting =
-    group !== undefined &&
-    !page &&
-    needsDescriptor(params.page) &&
-    !harnesses.isSuccess;
-  if (groups && !page && !waiting) {
+  if (groups && !page) {
     const target = group ?? groups[0];
     const first = target?.pages[0];
     if (target && first) {
@@ -94,9 +87,7 @@ export function Settings() {
           ) : null}
         </div>
         <div className="settings-content">
-          <ErrorMessage
-            error={settings.error ?? (waiting ? harnesses.error : null)}
-          />
+          <ErrorMessage error={settings.error} />
           {group?.harness ? <HarnessStatus harness={group.harness} /> : null}
           {appearance ? (
             // The browser keeps the theme: the page needs no API data.
@@ -108,7 +99,7 @@ export function Settings() {
                 data={group.view}
               />
             </ViewContext.Provider>
-          ) : settings.isPending || (waiting && harnesses.isPending) ? (
+          ) : settings.isPending ? (
             <Loading />
           ) : null}
         </div>

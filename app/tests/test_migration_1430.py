@@ -18,13 +18,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.agents import store
-from hagent_app.code.agent_toml import Declarations, parse
-from hagent_app.code.declarations import get_last_valid
 from hagent_app.scheduler import store as sched_store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
+from helpers.migrations import DROP_CODE_HARNESS, before
 
 NOW = "2026-11-28T00:00:00+00:00"
 DEFINITION = {
@@ -60,7 +58,7 @@ def _db_at_1420(path: Path) -> sqlite3.Connection:
 def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
     path = tmp_path / "db.sqlite"
     conn = _db_at_1420(path)
-    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent_id = old_agent(conn, DEFINITION).id
     for item_id, kind, spec in (
         ("s1", "schedule", {"type": "cron", "cron": "0 4 * * *"}),
         ("s2", "subscription", {"entity_ids": ["sensor.a"]}),
@@ -68,22 +66,22 @@ def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
         conn.execute(
             "INSERT INTO scheduler_items (id, agent_id, kind, spec, enabled, run_at,"
             " created_at, updated_at) VALUES (?, ?, ?, ?, 1, NULL, ?, ?)",
-            (item_id, agent.id, kind, json.dumps(spec), NOW, NOW),
+            (item_id, agent_id, kind, json.dumps(spec), NOW, NOW),
         )
     conn.commit()
-    before = [
+    rows_before = [
         tuple(r) for r in conn.execute("SELECT * FROM scheduler_items ORDER BY id")
     ]
     migrate(conn, _source(path, "before_triggers", TRIGGERS - 1))
     rows = conn.execute("SELECT * FROM scheduler_items ORDER BY id").fetchall()
-    assert [tuple(r)[:-1] for r in rows] == before
+    assert [tuple(r)[:-1] for r in rows] == rows_before
     assert [r["declared_id"] for r in rows] == [None, None]
-    items = sched_store.list_items(conn, agent_id=agent.id)
+    items = sched_store.list_items(conn, agent_id=agent_id)
     assert [(i.id, i.declared_id) for i in items] == [("s1", None), ("s2", None)]
 
     tick = sched_store.insert_item(
         conn,
-        agent_id=agent.id,
+        agent_id=agent_id,
         kind=SCHEDULE,
         spec={"type": "interval", "every_seconds": 300},
         run_at=None,
@@ -99,7 +97,7 @@ def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         sched_store.insert_item(
             conn,
-            agent_id=agent.id,
+            agent_id=agent_id,
             kind=SCHEDULE,
             spec={"type": "interval", "every_seconds": 600},
             run_at=None,
@@ -110,7 +108,7 @@ def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
     # The same declared ID of another kind is another item.
     sched_store.insert_item(
         conn,
-        agent_id=agent.id,
+        agent_id=agent_id,
         kind=SUBSCRIPTION,
         spec={"entity_ids": ["sensor.a"]},
         run_at=None,
@@ -119,19 +117,18 @@ def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
         declared_id="tick",
     )
 
-    assert get_last_valid(conn, agent.id) is None
-    decl = parse(b'entry = "agent:handle"\ninvocation = "typed"\n')
-    assert isinstance(decl, Declarations)
-    conn.execute(
+    # One row for each agent.
+    insert = (
         "INSERT INTO code_declarations (agent_id, sha256, data, applied_at)"
-        " VALUES (?, ?, ?, ?)",
-        (agent.id, decl.sha256, json.dumps(decl.to_data()), NOW),
+        " VALUES (?, 'sha', '{}', ?)"
     )
-    assert get_last_valid(conn, agent.id) == decl
+    conn.execute(insert, (agent_id, NOW))
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(insert, (agent_id, NOW))
     conn.commit()
 
     # TASK-160: one ID space for the triggers of an agent.
-    migrate(conn, default_source())
+    migrate(conn, before(tmp_path, DROP_CODE_HARNESS))
     declared = {
         r["declared_id"]: r["kind"]
         for r in conn.execute(

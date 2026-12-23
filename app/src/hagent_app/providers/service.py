@@ -12,22 +12,18 @@ start. Other components use it for model calls:
 - ``catalogue`` is the model catalogue (``catalogue.py``), and ``routes``
   gives its management routes (``api.py``).
 - ``decisions.decide(request, agent_id=...)`` sends a decision request.
-- ``embeddings.embed(provider, model, texts, agent_id=...)`` creates
-  embeddings.
 - ``meter.budget_state(agent_id)`` gives the spend and budget of today.
 
 With a ``SettingsComponent`` (task-20), the component reads the API keys
-through the settings key source, and the budgets, price overrides,
-decision models and the genai-prices auto-update from the settings. A
+through the settings key source, and the budgets, price overrides and the
+genai-prices auto-update from the settings. A
 settings change takes effect without a restart.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 from collections.abc import Callable
-from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import httpx2
@@ -61,19 +57,16 @@ from hagent_app.providers.decisions import (
     DecisionModel,
     decision_models,
 )
-from hagent_app.providers.embeddings import EmbeddingAdapter
 from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.providers.http import DEFAULT_TIMEOUT, ProviderHTTP
 from hagent_app.providers.meter import (
     BudgetLookup,
-    CallSpec,
     Clock,
     Meter,
-    harness_payer,
     local_now,
 )
 from hagent_app.providers.openrouter_prices import load_facts, load_stored
-from hagent_app.providers.prices import PriceTable, TokenUsage, from_pusd
+from hagent_app.providers.prices import PriceTable, TokenUsage
 from hagent_app.providers.reasoning import (
     SummaryFallbackModel,
     SummaryRefusals,
@@ -149,7 +142,6 @@ class ProvidersComponent:
         # The measured use of each model (TASK-222). Set at start.
         self._usage: ModelUsage | None = None
         self._decisions: DecisionAdapter | None = None
-        self._embeddings: EmbeddingAdapter | None = None
         self._keys: KeySource | None = None
         self.decision_models: list[DecisionModel] = []
         self._settings = settings
@@ -216,7 +208,6 @@ class ProvidersComponent:
         self._decisions = DecisionAdapter(
             http, self._meter, self.check_decision_allowed
         )
-        self._embeddings = EmbeddingAdapter(http, self._meter)
         if config.refresh_openrouter_prices:
             self._refresher = ModelListRefresher(
                 ctx.db,
@@ -298,13 +289,6 @@ class ProvidersComponent:
             _LOG.exception("the cache lifetime overrides are not valid")
         self._default_cache_lifetime = config.default_cache_lifetime
 
-    def default_cache_lifetime_for(self, agent_id: str | None) -> str | None:
-        """The cache lifetime for a definition that sets none: the setting
-        of the harness of ``agent_id`` (TASK-208.4), else the option."""
-        if self._settings is not None and agent_id is not None:
-            return self._settings.for_agent(agent_id).default_cache_lifetime()
-        return self._default_cache_lifetime
-
     def _set_auto_update(self, enabled: bool) -> None:
         """Start or stop the genai-prices background update."""
         if enabled and self._updater is None:
@@ -352,24 +336,11 @@ class ProvidersComponent:
             return None
         return await self._usage.snapshot(window)
 
-    async def model_usage_daily(self, window: UsageWindow) -> UsageSnapshot | None:
-        """``model_usage`` as of the first read of the day (``ModelUsage.daily``),
-        for the model menu of ``delegate_task``."""
-        if self._usage is None:
-            return None
-        return await self._usage.daily(window)
-
     @property
     def decisions(self) -> DecisionAdapter:
         if self._decisions is None:
             raise NotStartedError(self.name)
         return self._decisions
-
-    @property
-    def embeddings(self) -> EmbeddingAdapter:
-        if self._embeddings is None:
-            raise NotStartedError(self.name)
-        return self._embeddings
 
     async def refresh_catalogue(self) -> bool:
         """Fetch the OpenRouter model lists now. Return false when the
@@ -407,24 +378,6 @@ class ProvidersComponent:
             return False
         return keys.key(provider) is not None
 
-    def embedding_cost(self, provider: str, model: str, tokens: int) -> Decimal | None:
-        """The cost in USD of ``tokens`` embedded tokens (TASK-231.6).
-        ``None`` when the price is unknown and the option
-        ``unknown_price_reserve_usd`` permits the calls. Raise
-        ``PriceUnknownError`` when the meter would refuse them."""
-        spec = CallSpec(None, provider, "embedding", model, provider)
-        pusd, priced = self.meter.estimate(spec, TokenUsage(input_tokens=tokens))
-        return from_pusd(pusd) if priced else None
-
-    async def type_budget(self, kind: str) -> tuple[Decimal, Decimal]:
-        """The daily budget of an agent type and its rest, in USD."""
-        state = await self.meter.budget_state(harness_payer(kind))
-        return state.budget_usd, state.remaining_usd
-
-    async def agent_budget_left(self, agent_id: str) -> Decimal:
-        """What an agent can still spend today (``Meter.agent_budget_left``)."""
-        return await self.meter.agent_budget_left(agent_id)
-
     def routes(self) -> list[web.RouteDef]:
         """The model catalogue routes (``docs/api.md``, "Models") and the
         use of an agent today."""
@@ -443,39 +396,22 @@ class ProvidersComponent:
             return False
         return True
 
-    def harness_decision_models(self, kind: str) -> list[DecisionModel]:
-        """The decision models of the harness ``kind`` (TASK-208.4): the
-        built-in models plus the extra models of its settings. Before start,
-        or with no settings, the decision models of the options."""
-        if self._settings is None or self._base is None:
-            return self.decision_models
-        extras = self._settings.harness(kind).decision_models(self._base)
-        return decision_models(dataclasses.replace(self._base, decision_models=extras))
-
     def model_known(
         self,
         provider: str,
         model: str,
         *,
         decision: bool = False,
-        kind: str | None = None,
     ) -> bool:
-        """True when the app knows the model (``allowed_models.py``). For a
-        decision model, ``kind`` names the harness of the caller: only the
-        decision models of that harness count (TASK-208.4). With no kind,
-        the decision models of each harness count."""
+        """True when the app knows the model (``allowed_models.py``)."""
         if self.catalogue.get(provider, model) is not None:
             return True
         if self.cache_table.has_override(provider, model):
             return True
-        if decision:
-            listed = (
-                self.decision_models
-                if kind is None
-                else self.harness_decision_models(kind)
-            )
-            if any(m.provider == provider and m.model == model for m in listed):
-                return True
+        if decision and any(
+            m.provider == provider and m.model == model for m in self.decision_models
+        ):
+            return True
         prices = self._prices
         if prices is None:
             return False
@@ -515,7 +451,7 @@ class ProvidersComponent:
                 raise ModelUnknownError(provider, model)
             return
         harness = self._settings.for_agent(agent_id)
-        if not self.model_known(provider, model, decision=decision, kind=harness.kind):
+        if not self.model_known(provider, model, decision=decision):
             raise ModelUnknownError(provider, model)
         allowed = harness.allowed_models()
         if not model_allowed(allowed, provider, model):
@@ -569,11 +505,10 @@ class ProvidersComponent:
     ) -> MeteredModel:
         """A metered chat model. Charge its cost to ``agent_id``.
 
-        ``cache_lifetime`` is the lifetime of the agent definition. When it
-        is ``None``, the settings default applies. A lifetime that the model
+        When ``cache_lifetime`` is ``None``, the default of the options
+        applies. A lifetime that the model
         does not support is not sent: the call then uses the provider
-        default. So the summary model and the review model use the lifetime
-        of the chat model where they support it.
+        default.
 
         ``cache_lifetime`` ``NO_CACHE`` asks for no prompt cache at all
         (``cache.no_cache_settings``, TASK-168).
@@ -596,7 +531,7 @@ class ProvidersComponent:
             use = None
             cache_settings = no_cache_settings(entry)
         else:
-            requested = cache_lifetime or self.default_cache_lifetime_for(agent_id)
+            requested = cache_lifetime or self._default_cache_lifetime
             use = self.cache_table.resolve(provider, model, requested)
             cache_settings = self.cache_table.settings_for(provider, model, use)
         if cache_lifetime not in (None, NO_CACHE) and (use is None or not use.sent):

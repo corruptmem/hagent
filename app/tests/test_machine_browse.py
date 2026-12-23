@@ -1003,7 +1003,7 @@ async def test_an_instance_of_another_owner_is_never_read(env: Env) -> None:
 async def test_only_a_machine_agent_has_files(env: Env) -> None:
     async with env.api.get("/api/agents/other/machine/fs") as got:
         assert got.status == 404
-    env.reader.kind = "code"
+    env.reader.kind = "other"
     assert (await env.view(b"/srv"))[0] == 404
     assert env.disk.connections == 0
 

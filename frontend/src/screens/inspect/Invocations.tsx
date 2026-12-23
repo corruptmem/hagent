@@ -1,12 +1,10 @@
 import {
   keepPreviousData,
   useInfiniteQuery,
-  useQueries,
   useQuery,
 } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import {
-  use,
   useCallback,
   useEffect,
   useMemo,
@@ -20,7 +18,6 @@ import {
   invocationLogQuery,
   invocationSummaryQuery,
   invocationsQuery,
-  rulesQuery,
 } from "../../api/queries";
 import type {
   InvocationBucket,
@@ -50,12 +47,10 @@ import {
   type RangeChoice,
   type RangeId,
 } from "./activity";
-import { AgentLink, AgentSelect, InvocationLink } from "./common";
+import { AgentLink, AgentSelect } from "./common";
 import { formatTokens, formatUsd } from "./format";
 import { InvocationSummary } from "./InvocationSummary";
-import { FullTrace } from "./fullTrace";
 import { useScopedAgent } from "./scope";
-import { Trace } from "./Trace";
 import { VirtualList } from "./VirtualList";
 
 const PATHS = [
@@ -106,7 +101,7 @@ interface Bucket {
   end: string;
 }
 
-/** A link that opens the trace of an invocation in the side panel. */
+/** A link that opens the trace page of an invocation. */
 function TraceRowLink({
   invocationId,
   children,
@@ -119,26 +114,13 @@ function TraceRowLink({
   title?: string;
 }) {
   const agentId = useScopedAgent();
-  const full = use(FullTrace);
-  const props = {
-    className,
-    title,
-    resetScroll: false,
-    search: { trace: invocationId },
-  };
-  if (agentId && full)
-    return (
-      <Link
-        to="/agents/$agentId/invocations/$invocationId"
-        params={{ agentId, invocationId }}
-        className={className}
-        title={title}
-      >
-        {children}
-      </Link>
-    );
   return agentId ? (
-    <Link to="/agents/$agentId/report" params={{ agentId }} {...props}>
+    <Link
+      to="/agents/$agentId/invocations/$invocationId"
+      params={{ agentId, invocationId }}
+      className={className}
+      title={title}
+    >
       {children}
     </Link>
   ) : (
@@ -154,85 +136,6 @@ function openRow(e: MouseEvent<HTMLDivElement>) {
   const target = e.target as HTMLElement;
   if (target.closest("a, button")) return;
   e.currentTarget.querySelector<HTMLAnchorElement>("a.activity-time")?.click();
-}
-
-/** The link that closes the side panel. */
-function CloseLink() {
-  const agentId = useScopedAgent();
-  return agentId ? (
-    <Link
-      to="/agents/$agentId/report"
-      params={{ agentId }}
-      search={{}}
-      resetScroll={false}
-      className="button"
-    >
-      Close
-    </Link>
-  ) : null;
-}
-
-/**
- * The trace of one invocation next to the list. At phone width it fills
- * the screen. Escape closes it.
- */
-function TracePanel({
-  invocationId,
-  phone,
-}: {
-  invocationId: string;
-  phone: boolean;
-}) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  const navigate = useNavigate();
-  const agentId = useScopedAgent();
-  useEffect(() => {
-    heading.current?.focus();
-  }, [invocationId]);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      // Escape closes an open explanation or dialog first, and clears a
-      // search field. It does not close the panel at the same time.
-      const target = e.target as Element | null;
-      if (
-        document.querySelector(
-          '.explain-button[aria-expanded="true"], [role="dialog"], dialog[open]',
-        ) ||
-        target?.closest("input, select, textarea")
-      ) {
-        return;
-      }
-      if (agentId)
-        void navigate({
-          to: "/agents/$agentId/report",
-          params: { agentId },
-          search: {},
-          resetScroll: false,
-        });
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [agentId, navigate]);
-  return (
-    <aside
-      className={phone ? "trace-panel full" : "trace-panel"}
-      aria-label="Invocation trace"
-    >
-      <header className="trace-panel-header">
-        <h2 ref={heading} tabIndex={-1}>
-          Trace
-        </h2>
-        <InvocationLink invocationId={invocationId}>
-          Open full page
-        </InvocationLink>
-        <CloseLink />
-      </header>
-      <Trace key={invocationId} invocationId={invocationId} compact />
-    </aside>
-  );
 }
 
 /** A group of filter chips. A press selects a value; a second press clears it. */
@@ -289,41 +192,21 @@ const PATH_WORDS: Record<string, string> = {
   machine: "Machine",
 };
 
-function pathText(inv: InvocationListItem, ruleName: string | null): string {
-  if (inv.path === "rule") return ruleName ? `Rule: ${ruleName}` : "Rule";
+function pathText(inv: InvocationListItem): string {
   if (!inv.path) return "–";
   return PATH_WORDS[inv.path] ?? inv.path.replace(/_/g, " ");
 }
 
 function tokenText(inv: InvocationListItem): string {
-  // A chat message of a code agent: the tokens of the turns that answered.
-  const t = inv.answered_by ?? inv;
-  // A rule or code run calls no model: no token counts to show.
-  if (t.input_tokens + t.output_tokens === 0) return "–";
-  return `${formatTokens(t.uncached_input_tokens)} in · ${formatTokens(t.cache_read_tokens)} cached · ${formatTokens(t.output_tokens)} out`;
-}
-
-/** The cost of a row, and its title. A chat message of a code agent shows
- * the cost of the turns that answered it (TASK-71). */
-function costOf(inv: InvocationListItem): [number, string] {
-  if (!inv.answered_by) return [inv.cost_usd, "Cost"];
-  const n = inv.answered_by.turns.length;
-  return [
-    inv.answered_by.cost_usd,
-    `Cost of the ${String(n)} conversation turn${n === 1 ? "" : "s"} that answered it`,
-  ];
-}
-
-/** The source of a row: a conversation turn shows its wake reasons. */
-function sourceText(inv: InvocationListItem): string {
-  return inv.turn ? `turn: ${inv.turn.reasons.join(", ")}` : inv.source;
+  // A run without a model call has no token counts.
+  if (inv.input_tokens + inv.output_tokens === 0) return "–";
+  return `${formatTokens(inv.uncached_input_tokens)} in · ${formatTokens(inv.cache_read_tokens)} cached · ${formatTokens(inv.output_tokens)} out`;
 }
 
 /**
  * The invocation activity log: a summary chart of the range, filter chips,
  * the history search, and a virtualised list that loads more pages while
- * a person scrolls. A row opens the trace in a side panel
- * (`?trace=<id>`).
+ * a person scrolls. A row opens the trace page.
  *
  * The list has a fixed end time: the time of the app (`now`) when the
  * first page loaded, so the clock of the browser never counts. The change
@@ -332,9 +215,7 @@ function sourceText(inv: InvocationListItem): string {
  * the new invocations. The summary loads again at most every
  * `timing.summaryMs`.
  */
-export function Invocations({
-  traceId,
-}: { traceId?: string | undefined } = {}) {
+export function Invocations() {
   const scoped = useScopedAgent();
   const phone = useMediaQuery(PHONE_QUERY);
   const rowHeight = phone ? PHONE_ROW_HEIGHT : ROW_HEIGHT;
@@ -463,43 +344,6 @@ export function Invocations({
     }
   }, [freshAt, end, live, newCount, pages, refresh, refreshSummary]);
 
-  // When the panel closes, the focus goes back to the row that opened it,
-  // or else to the list.
-  const main = useRef<HTMLDivElement>(null);
-  const openTrace = useRef(traceId);
-  useEffect(() => {
-    const closed = openTrace.current;
-    openTrace.current = traceId;
-    if (!closed || traceId) return;
-    const box = main.current;
-    const target =
-      box?.querySelector<HTMLElement>(
-        `[data-invocation="${closed}"] a.activity-time`,
-      ) ?? box?.querySelector<HTMLElement>(".virtual-list");
-    target?.focus();
-  }, [traceId]);
-
-  // The rule names of the rule answers, from the rule routes.
-  const ruleAgents = useMemo(
-    () => [
-      ...new Set(
-        items
-          .filter((i) => i.path === "rule" && i.rule_id)
-          .map((i) => i.agent_id),
-      ),
-    ],
-    [items],
-  );
-  const ruleLists = useQueries({
-    queries: ruleAgents.map((id) => ({ ...rulesQuery(id), staleTime: 60_000 })),
-  });
-  const ruleName = (inv: InvocationListItem): string | null => {
-    if (!inv.rule_id) return null;
-    const list = ruleLists[ruleAgents.indexOf(inv.agent_id)]?.data;
-    const name = list?.find((r) => r.id === inv.rule_id)?.spec.name;
-    return typeof name === "string" && name ? name : inv.rule_id.slice(0, 8);
-  };
-
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = log;
   const loadMore = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
@@ -522,11 +366,8 @@ export function Invocations({
   };
 
   return (
-    <section
-      className={traceId ? "activity has-panel" : "activity"}
-      data-layout={phone ? "phone" : "wide"}
-    >
-      <div className="activity-main" ref={main} hidden={phone && !!traceId}>
+    <section className="activity" data-layout={phone ? "phone" : "wide"}>
+      <div className="activity-main">
         <Intro id="invocations" />
         <div className="toolbar">
           <AgentSelect allowAll value={agent} onChange={change(setAgent)} />
@@ -707,13 +548,13 @@ export function Invocations({
                   </span>
                 );
                 const source = (
-                  <span className="activity-source">{sourceText(inv)}</span>
+                  <span className="activity-source">{inv.source}</span>
                 );
                 const path = (
                   <span
                     className={`badge path-badge path-${inv.path ?? "none"}`}
                   >
-                    {pathText(inv, ruleName(inv))}
+                    {pathText(inv)}
                   </span>
                 );
                 const status = (
@@ -743,8 +584,8 @@ export function Invocations({
                   </span>
                 );
                 const cost = (
-                  <span className="activity-num cost" title={costOf(inv)[1]}>
-                    {formatUsd(costOf(inv)[0])}
+                  <span className="activity-num cost" title="Cost">
+                    {formatUsd(inv.cost_usd)}
                   </span>
                 );
                 const tokens = showTokens ? (
@@ -755,14 +596,9 @@ export function Invocations({
                 return (
                   <div
                     data-invocation={inv.id}
-                    className={[
-                      "activity-row",
-                      phone ? "phone" : "",
-                      inv.id === traceId ? "selected" : "",
-                    ]
+                    className={["activity-row", phone ? "phone" : ""]
                       .filter(Boolean)
                       .join(" ")}
-                    aria-current={inv.id === traceId ? "true" : undefined}
                     onClick={openRow}
                   >
                     {phone ? (
@@ -820,7 +656,6 @@ export function Invocations({
           </>
         )}
       </div>
-      {traceId ? <TracePanel invocationId={traceId} phone={phone} /> : null}
     </section>
   );
 }

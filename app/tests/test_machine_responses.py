@@ -24,6 +24,7 @@ from hagent_app.providers.prices import TokenUsage, to_pusd
 from hagent_app.providers.relay import UpstreamError
 from hagent_app.providers.service import ProvidersComponent
 from helpers.fake_providers import OPENAI_KEY, provider_options, sse_from_json
+from helpers.other_kind import other_kind
 from test_machine_chat import Env as ChatEnv
 
 # These names are fixtures.
@@ -861,9 +862,10 @@ async def test_a_refused_openrouter_model_is_found_behind_a_model_that_works(
 
 async def test_only_a_machine_agent_has_the_route(calls: Calls) -> None:
     env, _, _ = calls
-    other = await env.h.agent()
-    response = await env.api.get(f"/api/agents/{other.id}/machine/problems")
-    assert response.status == 404
+    with other_kind() as kind:
+        other = await env.h.agent(kind=kind)
+        response = await env.api.get(f"/api/agents/{other.id}/machine/problems")
+        assert response.status == 404
 
 
 async def test_paid_work_stops_after_two_free_budgets(

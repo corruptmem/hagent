@@ -460,7 +460,6 @@ describe("Add skill (TASK-210.29)", () => {
       results: [
         found("charts", { state: "installed", skill_id: "1" }),
         found("notes", { state: "installed", skill_id: "2" }),
-        found("shipped", { source: "library", state: "installed", url: null }),
         found("plans", { state: "name_taken", skill_id: "3" }),
       ],
     });
@@ -468,8 +467,7 @@ describe("Add skill (TASK-210.29)", () => {
     const list = await search(panel);
     const rows = list.getAllByRole("listitem");
     expect(rows[1]).toHaveTextContent(SKILL_FINDER.added);
-    expect(rows[2]).toHaveTextContent(SKILL_FINDER.codeAgentsOnly);
-    expect(rows[3]).toHaveTextContent(SKILL_FINDER.nameTaken);
+    expect(rows[2]).toHaveTextContent(SKILL_FINDER.nameTaken);
     expect(list.getAllByRole("button")).toHaveLength(1);
     await userEvent.click(list.getByRole("button", { name: "Add charts" }));
     await waitFor(() => {

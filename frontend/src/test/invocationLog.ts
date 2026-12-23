@@ -6,7 +6,7 @@ import type {
   InvocationStatus,
   InvocationSummaryReport,
 } from "../api/types";
-import { AGENT_ID, type Call, type Handler } from "./fakeApi";
+import type { Call, Handler } from "./fakeApi";
 import { makeInvocation, makeTrace } from "./inspectFixtures";
 
 export const LOG_RULE_ID = "e".repeat(32);
@@ -147,7 +147,7 @@ export function listRows(
 
 /**
  * A fake of the invocation routes over a mutable list of rows. The list,
- * the summary, the trace of each row and the rules of the agent answer.
+ * the summary and the trace of each row answer.
  */
 export function logApi(state: {
   rows: InvocationListItem[];
@@ -187,21 +187,6 @@ export function logApi(state: {
       return row
         ? ok(makeTrace({ invocation: { ...makeTrace().invocation, ...row } }))
         : undefined;
-    }
-    if (url.pathname === `/api/agents/${AGENT_ID}/rules`) {
-      return ok({
-        rules: [
-          {
-            id: LOG_RULE_ID,
-            position: 0,
-            state: "active",
-            current_version: 1,
-            latest_version: 1,
-            updated_at: "2026-11-15T10:00:00+00:00",
-            spec: { name: "warm room" },
-          },
-        ],
-      });
     }
     return undefined;
   };

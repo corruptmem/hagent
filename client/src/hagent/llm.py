@@ -42,8 +42,7 @@ def decide(
     rating or a score. Use it for each judgement, decision, classification or estimate.
     Each answer has a probability. Send typed questions (yes_no, choice, score) about
     'values' in one request, in the format of a decision action. The model is a decision
-    model that the app knows; without 'model', the decision model of your pipeline
-    settings applies. The call counts towards your budget.
+    model that the app knows; name it in 'model'. The call counts towards your budget.
     """
     return call("llm.decide", _models.LlmDecide, locals())
 

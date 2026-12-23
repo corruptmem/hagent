@@ -40,23 +40,6 @@ export function InvocationLink({
   );
 }
 
-/** A link to one rule of an agent. */
-export function RuleLink({
-  agentId,
-  ruleId,
-  children,
-}: {
-  agentId: string;
-  ruleId: string;
-  children: ReactNode;
-}) {
-  return (
-    <Link to="/agents/$agentId/rules/$ruleId" params={{ agentId, ruleId }}>
-      {children}
-    </Link>
-  );
-}
-
 /**
  * A link to a list of the agent (TASK-161): the rules, the report, or
  * the triggers view of the chat.
@@ -70,12 +53,6 @@ export function InspectListLink({
 }) {
   const agentId = useScopedAgent();
   if (!agentId) return <>{children}</>;
-  if (tab === "rules")
-    return (
-      <Link to="/agents/$agentId/rules" params={{ agentId }}>
-        {children}
-      </Link>
-    );
   if (tab === "report")
     return (
       <Link to="/agents/$agentId/report" params={{ agentId }}>

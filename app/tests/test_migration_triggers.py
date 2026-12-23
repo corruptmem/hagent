@@ -16,8 +16,6 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from hagent_app.agents import store
-from hagent_app.code.agent_toml import Declarations, parse
 from hagent_app.scheduler.specs import (
     MAX_INSTRUCTIONS_CHARS,
     EventTriggerSpec,
@@ -34,28 +32,6 @@ REVERT = (
     / "src/hagent_app/storage/revert/20261205122555_triggers.sql"
 )
 NOW = "2026-12-01T00:00:00.000000+00:00"
-CODE_TOML = b"""
-[[schedules]]
-id = "tick"
-every_seconds = 300
-data = { purpose = "control" }
-
-[[subscriptions]]
-id = "tick"
-kind = "state"
-entities = ["sensor.room_a_temperature"]
-
-[[subscriptions]]
-id = "rooms"
-kind = "state"
-entities = ["sensor.room_a_temperature", "sensor.room_b_temperature"]
-debounce_seconds = 30
-
-[core]
-name = "Coder"
-
-[core.wake_up]
-"""
 
 
 def _db_before(tmp_path: Path) -> sqlite3.Connection:
@@ -101,19 +77,14 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, str, str, str]:
     """A pipeline agent with a wake-up and a note, one with a wake-up and no
     note, and a code agent with declared items."""
     conn = _db_before(tmp_path)
-    pipeline = old_agent(conn, store.parse_definition(json.dumps(definition())))
-    plain = old_agent(
-        conn, store.parse_definition(json.dumps(definition(name="Plain")))
-    )
-    code = old_agent(
-        conn,
-        store.parse_definition(json.dumps(definition(name="Coder", kind="code"))),
-    )
+    pipeline = old_agent(conn, definition())
+    plain = old_agent(conn, definition(name="Plain"))
+    code = old_agent(conn, definition(name="Coder", kind="code")).id
     wake = {"min_interval_seconds": 43200, "note": "Check the heating rules."}
     for agent_id, value in (
         (pipeline.id, wake),
         (plain.id, {"min_interval_seconds": 3600, "note": None}),
-        (code.id, {"min_interval_seconds": 7200, "note": None}),
+        (code, {"min_interval_seconds": 7200, "note": None}),
     ):
         conn.execute(
             "UPDATE agent_versions SET definition = json_set(definition,"
@@ -160,12 +131,12 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, str, str, str]:
         "subscription",
         {"event_type": "timer_finished"},
     )
-    # The declared items of the code agent, as the sync of CODE_TOML stored
+    # The declared items of the code agent, as the sync of agent.toml stored
     # them before TASK-160.
     _item(
         conn,
         "c1",
-        code.id,
+        code,
         "schedule",
         {
             "type": "interval",
@@ -178,7 +149,7 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, str, str, str]:
     _item(
         conn,
         "c2",
-        code.id,
+        code,
         "subscription",
         {
             "event_type": "state_changed",
@@ -190,7 +161,7 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, str, str, str]:
     _item(
         conn,
         "c3",
-        code.id,
+        code,
         "subscription",
         {
             "event_type": "state_changed",
@@ -204,10 +175,10 @@ def _old_rows(tmp_path: Path) -> tuple[sqlite3.Connection, str, str, str]:
         "INSERT INTO manage_changes (changed_at, actor_agent_id, tool, action,"
         " target_kind, target_id) VALUES (?, ?, 'manage.create_agent_item',"
         " 'create', 'schedule', 'a1')",
-        (NOW, code.id),
+        (NOW, code),
     )
     conn.commit()
-    return conn, pipeline.id, plain.id, code.id
+    return conn, pipeline.id, plain.id, code
 
 
 def _rows(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
@@ -274,10 +245,9 @@ def test_items_become_triggers(tmp_path: Path) -> None:
     assert rows["a1"]["agent_id"] == pipeline
 
 
-def test_declared_items_match_the_alias_of_agent_toml(tmp_path: Path) -> None:
-    """The stored items of a code agent equal the specs that the old-name
-    alias of the parser gives, so the first sync after the upgrade changes
-    nothing but the new wake trigger."""
+def test_declared_items_become_triggers_with_their_own_ids(tmp_path: Path) -> None:
+    """A schedule and a subscription with one declared ID become two
+    triggers with two IDs."""
     conn, _, _, code = _old_rows(tmp_path)
     _apply(conn)
     rows = {
@@ -285,29 +255,39 @@ def test_declared_items_match_the_alias_of_agent_toml(tmp_path: Path) -> None:
         for r in _rows(conn).values()
         if r["agent_id"] == code
     }
-    decl = parse(CODE_TOML)
-    assert isinstance(decl, Declarations)
-    wanted = {k: v for k, v in decl.triggers.items() if k != "wake"}
-    assert rows == wanted
-    assert set(rows) == {"tick", "tick_event", "rooms"}
-    # The default wake of 24 hours becomes a conversation trigger.
-    assert decl.triggers["wake"]["every_seconds"] == 86400
-    assert decl.triggers["wake"]["deliver"] == "conversation"
+    assert rows == {
+        "tick": {
+            "type": "time",
+            "every_seconds": 300,
+            "data": {"purpose": "control"},
+            "deliver": "code",
+        },
+        "tick_event": {
+            "type": "event",
+            "entity_ids": ["sensor.room_a_temperature"],
+            "include_own_writes": False,
+            "deliver": "code",
+        },
+        "rooms": {
+            "type": "event",
+            "entity_ids": ["sensor.room_a_temperature", "sensor.room_b_temperature"],
+            "debounce_seconds": 30.0,
+            "include_own_writes": False,
+            "deliver": "code",
+        },
+    }
 
 
 def test_a_taken_event_id_gets_a_free_suffix(tmp_path: Path) -> None:
     """A schedule ``x``, a schedule ``x_event`` and a subscription ``x``:
-    the subscription gets ``x_event_2`` in the database and in the alias,
+    the subscription gets ``x_event_2``,
     and the migration does not fail on the unique index."""
     conn = _db_before(tmp_path)
-    code = old_agent(
-        conn,
-        store.parse_definition(json.dumps(definition(name="Clash", kind="code"))),
-    )
+    code = old_agent(conn, definition(name="Clash", kind="code")).id
     _item(
         conn,
         "x1",
-        code.id,
+        code,
         "schedule",
         {"type": "cron", "cron": "0 4 * * *"},
         declared_id="x",
@@ -315,7 +295,7 @@ def test_a_taken_event_id_gets_a_free_suffix(tmp_path: Path) -> None:
     _item(
         conn,
         "x2",
-        code.id,
+        code,
         "schedule",
         {"type": "cron", "cron": "0 5 * * *"},
         declared_id="x_event",
@@ -323,7 +303,7 @@ def test_a_taken_event_id_gets_a_free_suffix(tmp_path: Path) -> None:
     _item(
         conn,
         "x3",
-        code.id,
+        code,
         "subscription",
         {"event_type": "door_opened"},
         declared_id="x",
@@ -332,35 +312,7 @@ def test_a_taken_event_id_gets_a_free_suffix(tmp_path: Path) -> None:
     _apply(conn)
     rows = {r["declared_id"]: r["spec"] for r in _rows(conn).values()}
     assert set(rows) == {"x", "x_event", "x_event_2"}
-    toml = b"""
-[[schedules]]
-id = "x"
-cron = "0 4 * * *"
-
-[[schedules]]
-id = "x_event"
-cron = "0 5 * * *"
-
-[[subscriptions]]
-id = "x"
-kind = "event"
-event_type = "door_opened"
-"""
-    decl = parse(toml)
-    assert isinstance(decl, Declarations)
-    assert set(decl.triggers) == set(rows)
-    assert decl.triggers["x_event_2"]["event_type"] == "door_opened"
-    stored = Declarations.from_data(
-        "sha",
-        {
-            "schedules": {
-                "x": {"type": "cron", "cron": "0 4 * * *"},
-                "x_event": {"type": "cron", "cron": "0 5 * * *"},
-            },
-            "subscriptions": {"x": {"event_type": "door_opened"}},
-        },
-    )
-    assert set(stored.triggers) == {*rows, "wake"}
+    assert rows["x_event_2"]["event_type"] == "door_opened"
 
 
 def test_wake_up_becomes_a_conversation_trigger(tmp_path: Path) -> None:
@@ -379,7 +331,7 @@ def test_wake_up_becomes_a_conversation_trigger(tmp_path: Path) -> None:
     assert rows[f"wakeup-{plain}"]["spec"]["every_seconds"] == 3600
     # A code agent never had a wake-up job: it gets no trigger here.
     assert f"wakeup-{code}" not in rows
-    # Each definition loses wake_up and still loads.
+    # Each definition loses wake_up.
     count = conn.execute(
         "SELECT COUNT(*) FROM agent_versions WHERE json_type(definition,"
         " '$.wake_up') IS NOT NULL"
@@ -390,8 +342,6 @@ def test_wake_up_becomes_a_conversation_trigger(tmp_path: Path) -> None:
         (pipeline,),
     ).fetchone()[0]
     assert builtin is None
-    for agent_id in (pipeline, plain, code):
-        assert store.find_agent(conn, agent_id) is not None
 
 
 def test_a_long_note_is_cut_to_the_instructions_limit(tmp_path: Path) -> None:

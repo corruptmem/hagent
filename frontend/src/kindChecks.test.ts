@@ -11,7 +11,7 @@
  * It is the frontend form of `app/tests/test_no_kind_checks.py`.
  *
  * Limits: the test reads the syntax, not the types. It does not find these
- * forms: `x["kind"] === "code"`, `["code"].includes(kind)`, a map keyed by
+ * forms: `x["kind"] === "machine"`, `["machine"].includes(kind)`, a map keyed by
  * a kind name, or a kind in a variable with another name (`k`). It keys on
  * each property named `kind`, so a harness with a kind name such as "file"
  * or "agent" would also match unrelated values (`entry.kind === "file"`).
@@ -124,13 +124,13 @@ describe("kind checks (TASK-208.3)", () => {
   it("finds a kind check of each form", () => {
     const found = kindChecks(
       [
-        'if (agent.definition.kind === "code") run();',
-        'const x = "pipeline" !== kind;',
-        'switch (kind) { case "code": break; }',
-        'const c = { name: "goal", kind: "code" };',
-        'const e = <Box kind="pipeline" />;',
+        'if (agent.definition.kind === "machine") run();',
+        'const x = "machine" !== kind;',
+        'switch (kind) { case "machine": break; }',
+        'const c = { name: "goal", kind: "machine" };',
+        'const e = <Box kind="machine" />;',
         'const ok = entry.kind === "dir" || trigger.deliver === "code";',
-        "const ok2 = hasFeature(harness, 'conversation');",
+        "const ok2 = hasFeature(harness, 'inbox');",
       ].join("\n"),
     );
     expect(found).toEqual([1, 2, 3, 4, 5]);

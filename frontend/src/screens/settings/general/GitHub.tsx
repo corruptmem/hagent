@@ -134,8 +134,8 @@ function Connection() {
         }}
       >
         <p>
-          <StatusChip tone="neutral">Not connected</StatusChip> No code agent
-          pushes to GitHub.
+          <StatusChip tone="neutral">Not connected</StatusChip> No repository
+          goes to GitHub.
         </p>
         <div className="field setting-field">
           <label htmlFor={orgId}>Organization (optional)</label>

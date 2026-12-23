@@ -1,10 +1,8 @@
-"""Serve the built management UI under the Ingress base path.
+"""Serve the built management UI.
 
-The browser opens the UI at ``/api/hassio_ingress/<token>/``. Ingress
-removes this prefix and sends it in the ``X-Ingress-Path`` header. The UI
-uses only relative URLs. To make them resolve from every page of the UI,
-the app adds ``<base href="<X-Ingress-Path>/">`` to ``index.html`` when it
-serves the file. The UI router reads its base path from the same element.
+The UI uses only relative URLs. To make them resolve from every page of the
+UI, the app adds ``<base href="/">`` to ``index.html`` when it serves the
+file. The UI router reads its base path from the same element.
 
 Each path that does not start with ``api/`` is a UI path:
 
@@ -16,7 +14,6 @@ Each path that does not start with ``api/`` is a UI path:
 
 from __future__ import annotations
 
-import html
 import logging
 import re
 from pathlib import Path, PurePosixPath
@@ -35,8 +32,7 @@ _LOG = logging.getLogger(__name__)
 # Every path except ``api`` and ``api/...``. Other areas register their API
 # routes later, so this route must never match them.
 UI_ROUTE = r"/{tail:(?!api(?:/|$)).*}"
-INGRESS_HEADER = "X-Ingress-Path"
-_SAFE_BASE = re.compile(r"(/[A-Za-z0-9._~-]+)*")
+_BASE = '<base href="/">'
 _HEAD = re.compile(r"<head[^>]*>", re.IGNORECASE)
 _MISSING = """<!doctype html>
 <html><head><meta charset="utf-8"><title>hagent</title></head>
@@ -46,26 +42,12 @@ _MISSING = """<!doctype html>
 """
 
 
-def ingress_base(header: str | None) -> str:
-    """The base path for ``<base href>``, always with a final slash.
-
-    The app accepts only a plain path of safe characters. It ignores any
-    other value, so that the header cannot inject HTML.
-    """
-    value = (header or "").rstrip("/")
-    if not _SAFE_BASE.fullmatch(value):
-        _LOG.warning("ignored a header %s that is not a plain path", INGRESS_HEADER)
-        value = ""
-    return value + "/"
-
-
-def inject_base(index_html: str, base: str) -> str:
-    """Add a ``<base>`` element as the first child of ``<head>``."""
-    element = f'<base href="{html.escape(base, quote=True)}">'
+def inject_base(index_html: str) -> str:
+    """Add the ``<base>`` element as the first child of ``<head>``."""
     match = _HEAD.search(index_html)
     if match is None:
-        return element + index_html
-    return index_html[: match.end()] + element + index_html[match.end() :]
+        return _BASE + index_html
+    return index_html[: match.end()] + _BASE + index_html[match.end() :]
 
 
 class UiComponent:
@@ -104,23 +86,22 @@ class UiComponent:
             if not path.is_relative_to(root):
                 raise ApiError(404, "not_found", "the path does not exist")
             if path == root / "index.html":
-                return self._index(root, request)
+                return self._index(root)
             if path.is_file():
                 return web.FileResponse(path, headers=_cache_headers(path))
             if PurePosixPath(tail).suffix:
                 raise ApiError(404, "not_found", "the path does not exist")
-        return self._index(root, request)
+        return self._index(root)
 
     @staticmethod
-    def _index(root: Path, request: web.Request) -> web.Response:
+    def _index(root: Path) -> web.Response:
         index = root / "index.html"
         try:
             text = index.read_text(encoding="utf-8")
         except FileNotFoundError:
             text = _MISSING
-        base = ingress_base(request.headers.get(INGRESS_HEADER))
         return web.Response(
-            text=inject_base(text, base),
+            text=inject_base(text),
             content_type="text/html",
             headers={"Cache-Control": "no-cache"},
         )

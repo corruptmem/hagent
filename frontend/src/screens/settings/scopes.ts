@@ -59,19 +59,8 @@ export function scopeView(
     defaults: defaults as unknown as SettingValues,
     scope,
     names: names as SettingName[],
-    built_in_decision_models: data.built_in_decision_models,
     model_label_suggestions: data.model_label_suggestions ?? {},
   };
-}
-
-/** The view of the harness `kind`, or undefined when the API has no such
- * scope. */
-export function harnessView(
-  data: SettingsResponse,
-  kind: string,
-): ScopedSettings | undefined {
-  const scope = data.scopes.find((s) => s.scope === kind);
-  return scope ? scopeView(data, scope) : undefined;
 }
 
 /** The changes of a section with the stored names. A name that `scope`

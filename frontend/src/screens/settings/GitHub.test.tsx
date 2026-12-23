@@ -19,8 +19,7 @@ import { GitHub } from "./general/GitHub";
 import { settingsBody } from "../../test/settings";
 
 // The GitHub connection (TASK-66.11.1): the Settings › GitHub page, the
-// return of GitHub, and the return address on a standalone install and
-// behind HA Ingress.
+// return of GitHub, and the return address.
 
 const CONNECTED: GitHubState = {
   connected: true,
@@ -31,10 +30,9 @@ const CONNECTED: GitHubState = {
   app_url: "https://github.com/apps/hagent-abc123",
 };
 
-/** A fake window: an address and a history. `top` is another fake window
- * (the HA page of the Ingress frame) or the window itself. */
-function fakeWindow(href: string, top?: Window): Window {
-  const win: { location: URL; history: unknown; top?: unknown } = {
+/** A fake window: an address and a history. */
+function fakeWindow(href: string): Window {
+  const win: { location: URL; history: unknown } = {
     location: new URL(href),
     history: {
       state: null,
@@ -43,7 +41,6 @@ function fakeWindow(href: string, top?: Window): Window {
       }),
     },
   };
-  win.top = top ?? win;
   return win as unknown as Window;
 }
 
@@ -84,7 +81,7 @@ describe("the return of GitHub", () => {
     expect(parseReturn("")).toBeNull();
   });
 
-  it("finds the return in the address of the UI (standalone)", () => {
+  it("finds the return in the address of the UI", () => {
     const win = fakeWindow("https://hagent.example/?code=abc&state=s1");
     expect(routeReturn(win, "")).toBe(true);
     expect(pendingReturn()).toEqual({
@@ -98,17 +95,10 @@ describe("the return of GitHub", () => {
     );
   });
 
-  it("finds the return in the HA page around the Ingress frame", () => {
-    const top = fakeWindow(
-      "https://ha.example/hassio/ingress/local_hagent?code=abc&state=s1&x=1",
-    );
-    const frame = fakeWindow("https://ha.example/api/hassio_ingress/tok/", top);
-    expect(takeReturn(frame)).toBe(true);
-    expect(pendingReturn()?.kind).toBe("created");
-    // The HA address keeps its other query keys.
-    expect(top.location.href).toBe(
-      "https://ha.example/hassio/ingress/local_hagent?x=1",
-    );
+  it("keeps the other query keys of the address", () => {
+    const win = fakeWindow("https://hagent.example/?code=abc&state=s1&x=1");
+    expect(takeReturn(win)).toBe(true);
+    expect(win.location.href).toBe("https://hagent.example/?x=1");
   });
 
   it("finds no return in a plain address", () => {
@@ -118,16 +108,7 @@ describe("the return of GitHub", () => {
     expect(win.location.href).toBe("https://hagent.example/agents");
   });
 
-  it("names the top page as the return address", () => {
-    const top = fakeWindow("https://ha.example/hassio/ingress/local_hagent");
-    const frame = fakeWindow(
-      "https://ha.example/api/hassio_ingress/tok/agents",
-      top,
-    );
-    expect(returnAddress(frame)).toBe(
-      "https://ha.example/hassio/ingress/local_hagent",
-    );
-    // Standalone: the origin and the base path of the UI (here "").
+  it("names the origin and the base path as the return address", () => {
     expect(returnAddress(fakeWindow("https://hagent.example/agents/x"))).toBe(
       "https://hagent.example/",
     );

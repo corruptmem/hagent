@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { OutputWrite } from "../../api/outputs";
+import "./valueChart.css";
 import { formatDate } from "../../components/dateTime";
 
 /**

@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -27,13 +26,11 @@ from hagent_app.outputs import OutputsComponent, OutputSpec, check_value
 from hagent_app.outputs import store as store_module
 from hagent_app.outputs.spec import OutputValueError
 from hagent_app.outputs.store import new_context_id
-from hagent_app.pipeline.rules.spec import RuleSpec
-from hagent_app.pipeline.turns.prompt import _identity
 from hagent_app.tools import ToolContext, ToolExecutor, ToolResult
 from hagent_app.tools.stores import StoreError
-from helpers.wait import wait_until
+from helpers.outputs_env import Env
+from helpers.outputs_env import outputs_env as _start
 from pydantic import ValidationError
-from test_backtest import AGREE_WITHIN_ONE, Env, _const, _history, _start
 
 ROOM = {"key": "room", "name": "Room", "platform": "sensor"}
 ZONE = {
@@ -69,16 +66,14 @@ async def _tool(
 
 
 async def _create(env: Env, agent: Agent, spec: dict[str, Any]) -> dict[str, Any]:
-    result = await _tool(env, agent, "self.create", {"kind": "output", "spec": spec})
-    assert result.ok, (result.error_code, result.error)
-    data: dict[str, Any] = result.data
-    return data
+    # TASK-255.3 removed the tool self.create: the declarations of a code
+    # agent create its outputs through the outputs component.
+    return await env.outputs.create(agent.id, "output", spec)
 
 
 async def _values(env: Env, agent: Agent) -> dict[str, Any]:
-    result = await _tool(env, agent, "self.list", {"kind": "output"})
-    assert result.ok, result.error
-    return {item["key"]: item for item in result.data}
+    items = await env.outputs.list_items(agent.id, "output")
+    return {item["key"]: item for item in items}
 
 
 # ---------------------------------------------------------------- the spec
@@ -165,113 +160,7 @@ def test_a_context_id_is_a_ulid() -> None:
     assert set(first) <= set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
 
 
-def test_the_prompt_identity_holds_no_value() -> None:
-    item = {
-        "id": "i1",
-        "key": "room",
-        "name": "Room",
-        "platform": "sensor",
-        "value": "Hall",
-        "value_at": "now",
-        "last_confirmed": "now",
-    }
-    assert _identity(item) == {
-        "id": "i1",
-        "key": "room",
-        "name": "Room",
-        "platform": "sensor",
-    }
-
-
 # ------------------------------------------------------ the self tools
-
-
-async def test_an_agent_creates_updates_and_deletes_its_outputs(env: Env) -> None:
-    agent = await env.agent()
-    created = await _create(env, agent, ZONE)
-    assert created["key"] == "zone"
-    assert created["unique_id"] == f"{agent.id}_output_zone"
-    assert created["value"] is None
-    await _create(env, agent, ROOM)
-    assert sorted(await _values(env, agent)) == ["room", "zone"]
-
-    # A changed spec with the same key and platform.
-    result = await _tool(
-        env,
-        agent,
-        "self.update",
-        {
-            "kind": "output",
-            "item_id": created["id"],
-            "spec": {**ZONE, "name": "Where"},
-        },
-    )
-    assert result.ok, result.error
-    assert result.data["name"] == "Where"
-
-    for change in ({**ZONE, "key": "place"}, {**HOME, "key": "zone"}):
-        result = await _tool(
-            env,
-            agent,
-            "self.update",
-            {"kind": "output", "item_id": created["id"], "spec": change},
-        )
-        assert result.error_code == "fixed_field"
-
-    result = await _tool(
-        env,
-        agent,
-        "self.set_enabled",
-        {"kind": "output", "item_id": created["id"], "enabled": False},
-    )
-    assert result.error_code == "not_supported"
-
-    result = await _tool(
-        env, agent, "self.delete", {"kind": "output", "item_id": created["id"]}
-    )
-    assert result.ok, result.error
-    assert sorted(await _values(env, agent)) == ["room"]
-
-
-async def test_the_definition_limit_and_the_key_checks(env: Env) -> None:
-    agent = await env.agent(guardrails__max_outputs=1)
-    await _create(env, agent, ROOM)
-    result = await _tool(env, agent, "self.create", {"kind": "output", "spec": ZONE})
-    assert result.error_code == "limit_reached"
-
-    other = await env.agent(name="Other")
-    await _create(env, other, ROOM)
-    result = await _tool(env, other, "self.create", {"kind": "output", "spec": ROOM})
-    assert result.error_code == "key_in_use"
-
-    result = await _tool(
-        env, other, "self.create", {"kind": "output", "spec": {**ROOM, "key": "A"}}
-    )
-    assert result.error_code == "invalid_spec"
-
-
-async def test_an_agent_cannot_change_the_output_of_another_agent(env: Env) -> None:
-    owner = await env.agent()
-    created = await _create(env, owner, ROOM)
-    intruder = await env.agent(name="Other")
-    for tool, args in [
-        ("self.update", {"kind": "output", "item_id": created["id"], "spec": ROOM}),
-        ("self.delete", {"kind": "output", "item_id": created["id"]}),
-    ]:
-        result = await _tool(env, intruder, tool, args)
-        assert result.error_code == "not_owner"
-    assert sorted(await _values(env, owner)) == ["room"]
-
-
-async def test_sub_agents_and_parallel_agents_have_no_outputs(env: Env) -> None:
-    agent = await env.agent()
-    child = dataclasses.replace(agent, parent_agent_id="f" * 32)
-    result = await _tool(env, child, "self.create", {"kind": "output", "spec": ROOM})
-    assert result.error_code == "sub_agent"
-
-    parallel = await env.agent(name="Fast", outputs=[], concurrency__mode="parallel")
-    result = await _tool(env, parallel, "self.create", {"kind": "output", "spec": ROOM})
-    assert result.error_code == "parallel_agent"
 
 
 # ------------------------------------------------------------- output.set
@@ -314,24 +203,6 @@ async def test_output_set_stores_changed_and_confirmed_values(env: Env) -> None:
         ).fetchone()[0]
     )
     assert audit == 2
-
-
-async def test_a_spec_change_that_refuses_the_value_clears_it(env: Env) -> None:
-    agent = await env.agent()
-    created = await _create(env, agent, ZONE)
-    await _tool(env, agent, "output.set", {"values": {"zone": "away"}})
-    result = await _tool(
-        env,
-        agent,
-        "self.update",
-        {
-            "kind": "output",
-            "item_id": created["id"],
-            "spec": {**ZONE, "options": ["home", "work"]},
-        },
-    )
-    assert result.ok, result.error
-    assert result.data["value"] is None
 
 
 async def test_output_set_never_writes_the_output_of_another_agent(env: Env) -> None:
@@ -516,44 +387,6 @@ async def test_a_failed_write_uses_no_quota_and_idle_agents_go(
         assert set(outputs._changes) == {other.id}
 
 
-async def test_outputs_that_do_not_fit_the_link_fail_at_create(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Review R2: a create or an update that can make the outputs too large
-    for the link fails with a clear error. Values count at their largest
-    size, so a later value write can never pass the link bound."""
-    from hagent_app.link import protocol  # noqa: PLC0415 - patched below
-    from hagent_app.outputs import component  # noqa: PLC0415 - read below
-
-    agent = await env.agent()
-    room = await _create(env, agent, ROOM)
-    one = len(json.dumps([{**(await env.outputs.link_outputs(agent.id))[0]}]))
-    monkeypatch.setattr(protocol, "MAX_OUTPUTS_BYTES", one + component.VALUE_ROOM_BYTES)
-    result = await _tool(
-        env, agent, "self.create", {"kind": "output", "spec": TEMP_OUT}
-    )
-    assert result.error_code == "outputs_too_large"
-    assert "bytes" in (result.error or "")
-    assert set(await _values(env, agent)) == {"room"}
-    # An update that makes the spec larger also fails and changes nothing.
-    result = await _tool(
-        env,
-        agent,
-        "self.update",
-        {"kind": "output", "item_id": room["id"], "spec": {**ROOM, "name": "R" * 64}},
-    )
-    assert result.error_code == "outputs_too_large"
-    assert (await _values(env, agent))["room"]["name"] == "Room"
-    # At the default bound, the default limit of 100 outputs with the
-    # largest options fits.
-    monkeypatch.setattr(protocol, "MAX_OUTPUTS_BYTES", 1024 * 1024)
-    options = [f"{i:03d}" + "o" * 37 for i in range(100)]
-    spec = OutputSpec(**{**ZONE, "options": options}).to_data()
-    assert len(json.dumps(options)) >= 4000
-    for i in range(99):
-        await env.outputs.create(agent.id, "output", {**spec, "key": f"zone{i}"})
-
-
 async def test_an_update_with_the_same_spec_after_a_delete_is_not_found(
     env: Env,
 ) -> None:
@@ -581,169 +414,6 @@ async def test_output_set_reports_the_rate_bound(env: Env) -> None:
 
 
 # ------------------------------------------------------------ rule writes
-
-
-def test_a_rule_write_is_a_service_call_or_an_output() -> None:
-    spec = RuleSpec.model_validate(
-        {
-            "name": "probe",
-            "match": "{{ true }}",
-            "action": {"type": "template", "template": "home"},
-            "writes": [{"output": "zone", "value": "{{ result }}"}],
-        }
-    )
-    assert ("writes.0.value", "{{ result }}") in spec.templates()
-    with pytest.raises(ValidationError):
-        RuleSpec.model_validate(
-            {
-                "name": "probe",
-                "match": "{{ true }}",
-                "action": {"type": "template", "template": "home"},
-                "writes": [{"output": "zone", "value": "x", "service": "a.b"}],
-            }
-        )
-
-
-async def test_an_active_rule_writes_a_managed_output(env: Env) -> None:
-    agent = await env.agent()
-    await _create(env, agent, ZONE)
-    await env.rule(
-        agent,
-        activate=True,
-        action={"type": "template", "template": "away"},
-        writes=[{"output": "zone", "value": "{{ result }}"}],
-    )
-    result = await env.invoke(agent)
-    assert (result.status, result.path) == ("ok", "rule"), result.error
-    assert (await _values(env, agent))["zone"]["value"] == "away"
-
-
-@pytest.mark.parametrize("bound", [0, 1])
-async def test_a_rate_limited_rule_write_ends_the_invocation(
-    env: Env, bound: int
-) -> None:
-    """Review R1: a rule write past the write-rate bound ends the invocation
-    with ``rate_limited``. The next handler and the fallback do not run, and
-    the rollback does not count it. Bound 0 fails the first write; bound 1
-    fails the second write of a rule with two writes."""
-    agent = await env.agent(guardrails__max_output_changes=bound)
-    await _create(env, agent, ZONE)
-    await _create(env, agent, ROOM)
-    first = await env.rule(
-        agent,
-        activate=True,
-        action={"type": "template", "template": "away"},
-        writes=[
-            {"output": "zone", "value": "{{ result }}"},
-            {"output": "room", "value": "Hall"},
-        ],
-    )
-    second = await env.rule(
-        agent,
-        activate=True,
-        name="next",
-        action={"type": "template", "template": "home"},
-        writes=[{"output": "zone", "value": "{{ result }}"}],
-    )
-    result = await env.invoke(agent)
-    assert (result.status, result.error_code) == ("error", "rate_limited")
-    assert result.path is None
-    assert result.rule_id == first
-    assert "rate_limited" in (result.error or "")
-    assert env.turns.turns == []
-    assert [step["outcome"] for step in result.handler_chain] == ["failed"]
-    [version] = (await env.rule_stats(agent, first))["versions"]
-    assert (version["matched"], version["errors"]) == (1, 1)
-    assert "rate_limited" in version["last_error"]
-    [unused] = (await env.rule_stats(agent, second))["versions"]
-    assert unused["matched"] == 0
-    values = await _values(env, agent)
-    assert values["zone"]["value"] == ("away" if bound else None)
-    assert values["room"]["value"] is None
-
-
-async def test_a_rule_cannot_name_an_unknown_output(env: Env) -> None:
-    agent = await env.agent()
-    other = await env.agent(name="Other")
-    await _create(env, other, ZONE)
-    spec = {
-        "name": "probe",
-        "match": "{{ true }}",
-        "action": {"type": "template", "template": "away"},
-        "writes": [{"output": "zone", "value": "{{ result }}"}],
-    }
-    result = await _tool(env, agent, "self.create", {"kind": "rule", "spec": spec})
-    assert result.error_code == "unknown_output"
-
-
-async def test_an_old_approval_rule_holds_no_output_write(env: Env) -> None:
-    """TASK-159: the app drops the approval rules of an older definition.
-    A rule with output writes is valid, and output.set runs."""
-    agent = await env.agent(approval__tools=["output.set"])
-    await _create(env, agent, ZONE)
-    spec = {
-        "name": "probe",
-        "match": "{{ true }}",
-        "action": {"type": "template", "template": "away"},
-        "writes": [{"output": "zone", "value": "{{ result }}"}],
-    }
-    result = await _tool(env, agent, "self.create", {"kind": "rule", "spec": spec})
-    assert result.ok, result.error
-    written = await _tool(env, agent, "output.set", {"values": {"zone": "home"}})
-    assert written.ok, written.error
-    assert (await _values(env, agent))["zone"]["value"] == "home"
-
-
-async def test_a_backtest_checks_output_writes_and_stores_nothing(env: Env) -> None:
-    agent = await env.agent()
-    await _create(env, agent, ZONE)
-    await _history(env, agent, [("18", "home"), ("22", "away")])
-    rule_id = await env.rule(
-        agent,
-        action={"type": "template", "template": "garden"},
-        writes=[{"output": "zone", "value": "{{ result }}"}],
-    )
-    result = await env.backtest.backtester.run(agent, rule_id)
-    # garden is not an option: each case fails the output check.
-    assert {c["outcome"] for c in result["cases"]} == {"error"}
-    rule_id = await env.rule(
-        agent,
-        name="ok",
-        action={"type": "template", "template": "away"},
-        writes=[{"output": "zone", "value": "{{ result }}"}],
-    )
-    result = await env.backtest.backtester.run(agent, rule_id)
-    assert result["status"] == "ok"
-    assert result["cases"][0]["writes"] == [{"output": "zone", "value": "away"}]
-    assert (await _values(env, agent))["zone"]["value"] is None
-
-
-async def test_a_shadow_rule_never_writes_a_managed_output(env: Env) -> None:
-    agent = await env.agent()
-    await _create(env, agent, TEMP_OUT)
-    rule_id = await env.rule(
-        agent,
-        match=WARM,
-        action={"type": "template", "template": "40"},
-        writes=[{"output": "temp", "value": "{{ result }}"}],
-        agreement=AGREE_WITHIN_ONE,
-    )
-    await env.call(
-        agent, "self.set_rule_state", {"rule_id": rule_id, "state": "shadow"}
-    )
-    await env.temp("22")
-    env.turns.answer = _const(41)
-    result = await env.invoke(agent)
-    assert (result.path, result.result) == ("agent_turn", 41)
-    await wait_until(lambda: not env.backtest.shadows.tasks)
-
-    def rows(conn: sqlite3.Connection) -> list[Any]:
-        return list(conn.execute("SELECT status, writes FROM rule_shadow_runs"))
-
-    [(status, writes)] = await env.h.db.run(rows)
-    assert status == "agreed"
-    assert '"output": "temp"' in writes or '"output":"temp"' in writes
-    assert (await _values(env, agent))["temp"]["value"] is None
 
 
 # ------------------------------------------------------ routes and cleanup
@@ -782,7 +452,7 @@ async def test_an_agent_delete_removes_its_outputs(env: Env) -> None:
     await _create(env, agent, ROOM)
 
     def run(conn: sqlite3.Connection) -> int:
-        delete_agent(conn, agent.id, "delete")
+        delete_agent(conn, agent.id)
         return int(conn.execute("SELECT COUNT(*) FROM managed_outputs").fetchone()[0])
 
     assert await env.h.db.run(run) == 0

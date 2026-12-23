@@ -32,10 +32,10 @@ import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
+from hagent_app.agents.retention import prune_machine_batch
 from hagent_app.app import AppContext
 from hagent_app.chat import ChatComponent
-from hagent_app.chat.model_choice import Choice
-from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError
 from hagent_app.http.server import HttpServer
@@ -54,26 +54,20 @@ from hagent_app.machine.lifecycle import machine_name
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, HaPinNotifier, PinNotice, PinTargets
 from hagent_app.pins.phones import Delivery, PhoneMessage
-from hagent_app.pipeline.retention import prune_machine_batch
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from helpers.fake_incus import FakeIncus, fake_incus, free_range, short_dir
+from helpers.no_machines import NO_MACHINES
+from helpers.other_kind import other_kind
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, polls, wait_until
 
-SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
 SCHEMA = {
     "type": "object",
     "properties": {"on": {"type": "boolean"}},
     "required": ["on"],
 }
-
-
-class _NoTurns:
-    async def run_turn(self, *_: object, **__: object) -> Any:
-        msg = "a machine agent never runs a pipeline turn"
-        raise AssertionError(msg)
 
 
 @dataclass
@@ -194,10 +188,10 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         )
         await asyncio.to_thread(DESCRIPTORS.check, config)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = make_router(_NoTurns())
+        router = make_router()
         router.agent_events = h.agents._events
         machine = MachineComponent(router.harnesses)
-        chat = ChatComponent(router, cast("Any", None))
+        chat = ChatComponent(router)
         pins = PinsComponent(chat)
         notifier = FakeNotifier()
         pins.notifier = notifier
@@ -228,7 +222,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             await router.stop()
             await machine.stop()
             await pins.stop()
-            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+            await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
 
 def _chat(agent_id: str, text: str, **caller: Any) -> InvocationRequest:
@@ -699,7 +693,7 @@ async def test_a_remove_holds_against_an_open_long_poll(
     # Each of the two wakes the poll.
     gone = await inbox.put(agent.id, "peer", "peer", "x", {"text": "gone"})
     assert gone.item is not None
-    await inbox.remove(agent.id, gone.item.id, "user-1")
+    await inbox.remove(agent.id, gone.item.id)
     await wait_until(lambda: reads >= 2)
     await asyncio.sleep(0.1)
     assert not poll.done()
@@ -722,7 +716,7 @@ async def test_a_remove_and_a_read_in_either_order_have_one_winner(env: Env) -> 
         assert put.item is not None
         calls = [
             inbox.read(agent.id, wait=0, limit=10, lease=60),
-            inbox.remove(agent.id, put.item.id, None),
+            inbox.remove(agent.id, put.item.id),
         ]
         first, second = await asyncio.gather(
             *(calls if n % 2 else reversed(calls)), return_exceptions=True
@@ -863,7 +857,7 @@ async def test_a_trigger_after_a_remove_makes_a_new_item(env: Env) -> None:
     first, merged = await put(), await put()
     assert first.item is not None
     assert merged.merged
-    await inbox.remove(agent.id, first.item.id, None)
+    await inbox.remove(agent.id, first.item.id)
     second = await put()
     assert second.item is not None
     assert not second.merged
@@ -1438,15 +1432,14 @@ async def test_a_machine_agent_takes_no_model_choice(env: Env) -> None:
         json={"choice": "x"},
     )
     assert response.status == 404
-    with pytest.raises(ApiError) as refused:
-        await env.chat.send(agent.id, "x", choice=Choice("openai", "gpt-5-mini"))
-    assert (refused.value.status, refused.value.code) == (400, "bad_request")
-    with pytest.raises(ApiError) as refused:
-        await env.chat.send(agent.id, "x", choice=Choice(reasoning_effort="low"))
-    assert (refused.value.status, refused.value.code) == (400, "bad_request")
-    # The routes parse a choice from each body: an empty one chose nothing.
-    sent = await env.chat.send(agent.id, "x", choice=Choice())
-    assert sent["item_id"] is not None
+    url = f"/api/agents/{agent.id}/chat/messages"
+    for body in (
+        {"text": "x", "model": {"provider": "openai", "model": "gpt-5-mini"}},
+        {"text": "x", "reasoning_effort": "low"},
+    ):
+        response = await env.api.post(url, json=body)
+        assert response.status == 400
+        assert (await response.json())["error"]["code"] == "bad_request"
 
 
 async def test_a_pin_reply_of_a_machine_agent_becomes_an_item(env: Env) -> None:
@@ -1651,11 +1644,12 @@ async def test_an_agent_never_reaches_the_records_of_another(env: Env) -> None:
 
 
 async def test_the_management_routes_refuse_other_kinds(env: Env) -> None:
-    code = await env.h.agent()
-    for path in ("chat", "inbox", "options"):
-        response = await env.api.get(f"/api/agents/{code.id}/machine/{path}")
-        assert response.status == 404
-        assert (await response.json())["error"]["code"] == "not_found"
+    with other_kind() as kind:
+        agent = await env.h.agent(kind=kind)
+        for path in ("chat", "inbox", "options"):
+            response = await env.api.get(f"/api/agents/{agent.id}/machine/{path}")
+            assert response.status == 404
+            assert (await response.json())["error"]["code"] == "not_found"
 
 
 # ---------------------------------------------------------------- AG-UI gone

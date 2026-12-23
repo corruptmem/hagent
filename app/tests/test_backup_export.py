@@ -1,9 +1,9 @@
 """The export and restore of the agent state (TASK-209.3).
 
-The main test runs the app with a code agent and a pipeline agent, exports
-its data folder while it runs, restores the export into an empty folder and
-starts the app on that folder. Each agent comes back with its definition,
-its version history, its repository (the same commits) and the settings.
+The main test runs the app with two machine agents, exports its data folder
+while it runs, restores the export into an empty folder and starts the app on
+that folder. Each agent comes back with its definition, its version history
+and the settings.
 """
 
 from __future__ import annotations
@@ -14,10 +14,8 @@ import io
 import json
 import os
 import re
-import shutil
 import sqlite3
 import stat
-import subprocess
 import tarfile
 import tempfile
 from collections.abc import AsyncIterator, Iterator
@@ -35,26 +33,21 @@ from hagent_app.backup import export as ex
 from hagent_app.backup.__main__ import main as backup_main
 from hagent_app.backup.control import BackupComponent
 from hagent_app.backup.gate import GIT_WRITES
-from hagent_app.backup.snapshot import SNAPSHOT_DIR, begin_backup, database_files
-from hagent_app.code.spill_store import SPILL_FOLDER
 from hagent_app.config import Config
-from hagent_app.envs.builder import CACHE_DIR, ENVS_DIR
-from hagent_app.http import ChangeEvent, HttpServer
+from hagent_app.http import HttpServer
 from hagent_app.link.secret import SECRET_FILE, load_or_create_secret
-from hagent_app.repos.component import ReposComponent
-from hagent_app.repos.git import BRANCH_REF, Git
-from hagent_app.repos.service import RepoService
-from hagent_app.sandbox.service import PROBE_DIR, SCRATCH_DIR
 from hagent_app.settings import SettingsComponent
 from hagent_app.skills.component import _IMPORTS_DIR
-from hagent_app.workspace.files import WORKSPACES_DIR
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 
-pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-
 API_KEY = "sk-export-test-0123456789abcdefghij"  # a test value, not a key
 OPTIONS_KEY = "sk-options-test-0123456789abcdefgh"
+SETTING = "machine.daily_budget_usd"
+OLD_TREE = Path("agents") / "a1" / "tree" / "state"
+# The derived folders of the removed code harness (TASK-255.4). The data
+# folder of an updated install can still hold them.
+OLD_FOLDERS = ("workspaces", "envs", "uv-cache", "tool-output")
 
 
 @pytest.fixture
@@ -69,15 +62,7 @@ class Running:
     session: aiohttp.ClientSession
     base: str
     ctx: AppContext
-    repos: ReposComponent
-    events: list[ChangeEvent]
     commands: list[str]
-
-    @property
-    def service(self) -> RepoService:
-        service = self.repos.service
-        assert service is not None
-        return service
 
     async def call(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
         async with self.session.request(method, self.base + path, json=body) as resp:
@@ -88,7 +73,6 @@ class Running:
             "POST", "/api/agents", {"definition": definition(**changes)}
         )
         assert status == 201, data
-        await self.repos.idle()
         return data  # type: ignore[no-any-return]
 
     async def put(self, agent: dict[str, Any], **changes: Any) -> dict[str, Any]:
@@ -100,7 +84,6 @@ class Running:
             {"definition": new, "base_version": agent["version"]},
         )
         assert status == 200, data
-        await self.repos.idle()
         return data  # type: ignore[no-any-return]
 
 
@@ -108,7 +91,7 @@ class Running:
 async def _app(
     fake_ha: FakeHA, data: Path, sock: Path | None = None
 ) -> AsyncIterator[Running]:
-    """The app with the settings, agents, repos and HTTP components, and
+    """The app with the settings, agents and HTTP components, and
     the backup component when ``sock`` is set."""
     config = Config(ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=data)
     http = HttpServer(host="127.0.0.1", port=0)
@@ -116,11 +99,8 @@ async def _app(
     http.add_routes(settings.routes())
     agents = AgentsComponent(http.events)
     http.add_routes(agents.routes())
-    repos = ReposComponent(http.events)
-    events: list[ChangeEvent] = []
-    http.events.subscribe(events.append)
     commands: list[str] = []
-    components: list[Any] = [settings, agents, repos, http]
+    components: list[Any] = [settings, agents, http]
     if sock is not None:
         backup = BackupComponent(sock)
         original = backup.command
@@ -135,16 +115,10 @@ async def _app(
     ctx = await app.start()
     try:
         async with aiohttp.ClientSession() as session:
-            yield Running(
-                session, f"http://127.0.0.1:{http.port}", ctx, repos, events, commands
-            )
+            yield Running(session, f"http://127.0.0.1:{http.port}", ctx, commands)
     finally:
         await app.stop()
         GIT_WRITES.resume()
-
-
-async def _shas(git: Git) -> list[str]:
-    return (await git.text("log", "--format=%H", BRANCH_REF)).split()
 
 
 async def _versions(ctx: AppContext) -> list[tuple[Any, ...]]:
@@ -174,66 +148,47 @@ def _members(archive: Path) -> list[tarfile.TarInfo]:
 
 @dataclass
 class Before:
-    code: dict[str, Any]
-    pipeline: dict[str, Any]
-    shas: list[str]
+    agents: list[dict[str, Any]]
     versions: list[tuple[Any, ...]]
     settings: dict[str, Any]
     installation_id: str
     secret: str
-    brain: str
-    borrowed: str
 
 
 async def _fill(old: Running, data: Path) -> Before:
-    """A code agent with two commits and three versions, a pipeline agent
-    with two versions, a setting, a provider key and left-out files."""
-    status, _ = await old.call(
-        "PATCH", "/api/settings", {"code.workspace_quota_mb": 300}
-    )
+    """Two machine agents with three and two versions, a setting, a provider
+    key, a folder of an older release and left-out files."""
+    status, _ = await old.call("PATCH", "/api/settings", {SETTING: 3.5})
     assert status == 200
     status, _ = await old.call("PUT", "/api/settings/keys/openai", {"key": API_KEY})
     assert status == 200
-    code = await old.create(kind="code", name="Heating")
-    code = await old.put(code, instructions="Keep the rooms at 20 °C.")
-    code = await old.put(code, operator_instructions="Never above 60 °C.")
-    pipeline = await old.create(name="Lights")
-    pipeline = await old.put(pipeline, instructions="Turn off at night.")
-    tree = old.service.paths(code["id"]).tree
-    # A file of the agent that no commit holds yet, and a link to a path
-    # outside the data folder.
-    (tree / "state" / "notes.md").write_text("Boiler serviced.\n")
-    (tree / "state" / "escape").symlink_to("/etc/passwd")
+    heating = await old.create(name="Heating")
+    heating = await old.put(heating, instructions="Keep the rooms at 20 °C.")
+    heating = await old.put(heating, operator_instructions="Never above 60 °C.")
+    lights = await old.create(name="Lights")
+    lights = await old.put(lights, instructions="Turn off at night.")
+    # An entry that this release does not know comes along: here the tree of
+    # a code agent of an older release, with a link to a path outside the
+    # data folder.
+    tree = data / OLD_TREE
+    tree.mkdir(parents=True)
+    (tree / "notes.md").write_text("Boiler serviced.\n")
+    (tree / "escape").symlink_to("/etc/passwd")
     secret = load_or_create_secret(data)
-    for name in (WORKSPACES_DIR, ENVS_DIR, CACHE_DIR, SPILL_FOLDER):
+    for name in OLD_FOLDERS:
         (data / name).mkdir(exist_ok=True)
         (data / name / "file.txt").write_text("left out")
     (data / "options.json").write_text(
         json.dumps({"providers": {"openai_api_key": OPTIONS_KEY}})
     )
-    shas = await _shas(old.service.git(code["id"]))
-    assert len(shas) >= 2
-    # A brain commit (TASK-200): the brain repository is in the export.
-    await old.service.ensure_brain(code["id"])
-    (tree / ".hagent" / "chat.jsonl").write_text('{"text": "hello"}\n')
-    brain_sha = await old.service.commit_brain(code["id"], "Conversation turn 1")
-    assert brain_sha is not None
-    # A blob of main that the brain repository reads through its alternates.
-    borrowed = (
-        await old.service.git(code["id"]).text("rev-parse", f"{BRANCH_REF}:AGENTS.md")
-    ).strip()
     _, settings = await old.call("GET", "/api/settings")
     assert settings["keys"]["openai"]["source"] == "settings"
     return Before(
-        code,
-        pipeline,
-        shas,
+        [heating, lights],
         await _versions(old.ctx),
         settings,
         old.ctx.installation_id,
         secret,
-        brain_sha,
-        borrowed,
     )
 
 
@@ -244,7 +199,6 @@ def _check_file(archive: Path, data: Path, fake_ha: FakeHA) -> None:
     names = {m.name for m in members}
     assert members[0].name == ex.MANIFEST
     assert "data/hagent.db" in names
-    assert any(n.endswith("/brain/HEAD") and "/agents/" in n for n in names)
     assert f"data/{SECRET_FILE}" in names
     for name in names:
         assert not re.search(r"-(wal|shm|journal)$", name), name
@@ -253,49 +207,28 @@ def _check_file(archive: Path, data: Path, fake_ha: FakeHA) -> None:
     raw = gzip.decompress(archive.read_bytes())
     for value in (API_KEY, OPTIONS_KEY, fake_ha.token):
         assert value.encode() not in raw
-    # The tree keeps its numeric owner.
+    # A file keeps its numeric owner.
     notes = next(m for m in members if m.name.endswith("state/notes.md"))
     assert notes.uid == os.getuid()
     # No snapshot is left in the old data folder.
-    assert not list((data / SNAPSHOT_DIR).glob("*.snapshot"))
+    assert not list(data.rglob("*.snapshot"))
+    assert not list(data.rglob("*.tmp"))
 
 
-async def _check_back(back: Running, before: Before) -> None:
+async def _check_back(back: Running, before: Before, data: Path) -> None:
     assert back.ctx.installation_id == before.installation_id
-    for agent in (before.code, before.pipeline):
+    for agent in before.agents:
         status, found = await back.call("GET", f"/api/agents/{agent['id']}")
         assert status == 200
         assert found["definition"] == agent["definition"]
         assert found["version"] == agent["version"]
     assert await _versions(back.ctx) == before.versions
-    await back.repos.idle()
-    git = back.service.git(before.code["id"])
-    assert await _shas(git) == before.shas
-    fsck = await asyncio.to_thread(
-        subprocess.run,
-        git.argv("fsck", "--strict"),
-        env=git.environment(),
-        capture_output=True,
-        check=False,
-    )
-    assert fsck.returncode == 0, fsck.stderr
-    # The brain repository came back, and its relative alternates path
-    # still names the objects of the agent repository (TASK-200).
-    brain_git = back.service.brain_git(before.code["id"])
-    assert await back.service.brain_head(before.code["id"]) == before.brain
-    assert await brain_git.read_blob(before.borrowed)
-    chat = await brain_git.text(
-        "cat-file", "blob", f"{before.brain}:.hagent/chat.jsonl"
-    )
-    assert chat == '{"text": "hello"}\n'
-    tree = back.service.paths(before.code["id"]).tree
-    assert (tree / "state" / "notes.md").read_text() == "Boiler serviced.\n"
-    assert not (tree / "state" / "escape").is_symlink()
-    # The repository was intact: the sync restored no protected file.
-    assert not [e for e in back.events if e.action == "protected_file_restored"]
+    tree = data / OLD_TREE
+    assert (tree / "notes.md").read_text() == "Boiler serviced.\n"
+    assert not (tree / "escape").is_symlink()
     _, settings = await back.call("GET", "/api/settings")
     assert settings["settings"] == before.settings["settings"]
-    assert settings["settings"]["code.workspace_quota_mb"] == 300
+    assert settings["settings"][SETTING] == 3.5
     # The provider key stays behind.
     assert settings["keys"]["openai"]["source"] != "settings"
 
@@ -310,7 +243,9 @@ async def test_an_export_and_a_restore_bring_back_each_agent(
     sock = sock_dir / "control.sock"
     monkeypatch.setenv(control.SOCKET_ENV, str(sock))
     monkeypatch.setenv("HAGENT_DATA_DIR", str(data))
-    monkeypatch.setenv("HAGENT_HA_TOKEN", "unused")
+    # The export of a stopped app runs without the env file.
+    monkeypatch.delenv("HAGENT_HA_URL", raising=False)
+    monkeypatch.delenv("HAGENT_HA_TOKEN", raising=False)
     archive = tmp_path / "out" / "export.tar.gz"
     async with _app(fake_ha, data, sock) as old:
         before = await _fill(old, data)
@@ -324,9 +259,9 @@ async def test_an_export_and_a_restore_bring_back_each_agent(
     assert stat.S_IMODE(new.stat().st_mode) == 0o700
     assert (new / SECRET_FILE).read_text() == before.secret
     assert not (new / "options.json").exists()
-    assert not (new / WORKSPACES_DIR).exists()
+    assert not [name for name in OLD_FOLDERS if (new / name).exists()]
     async with _app(fake_ha, new) as back:
-        await _check_back(back, before)
+        await _check_back(back, before, new)
 
 
 # ------------------------------------------------------------ the export
@@ -372,35 +307,10 @@ async def test_an_export_refuses_an_existing_file(
     assert out.read_text() == "keep"
 
 
-async def test_an_export_refuses_to_run_during_a_backup(
-    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
-) -> None:
-    data = tmp_path / "data"
-    await _stopped_app(fake_ha, data)
-    config = _config(fake_ha, data)
-    begin_backup(data, database_files(config))
-    with pytest.raises(ex.ExportError, match="HA backup"):
-        await ex.export(config, tmp_path / "x.tar.gz", control=sock_dir / "none")
-    assert not (tmp_path / "x.tar.gz").exists()
-
-
-def test_the_left_out_entries_match_the_app_and_the_ha_backup() -> None:
-    names = {
-        WORKSPACES_DIR,
-        SPILL_FOLDER,
-        ENVS_DIR,
-        CACHE_DIR,
-        _IMPORTS_DIR,
-        PROBE_DIR,
-        SCRATCH_DIR,
-    }
-    assert names <= set(ex.LEFT_OUT)
-    config = Path(__file__).parents[2] / "hagent" / "config.yaml"
-    text = config.read_text()
-    block = text[text.index("backup_exclude:") :].split("\noptions:")[0]
-    excluded = set(re.findall(r'"\*/([^"/*]+)"', block))
-    assert excluded
-    assert excluded <= set(ex.LEFT_OUT)
+def test_the_export_leaves_out_the_derived_folders() -> None:
+    assert {*OLD_FOLDERS, _IMPORTS_DIR, "radio", "backup", "backup-token"} <= set(
+        ex.LEFT_OUT
+    )
 
 
 # ------------------------------------------------------------ the restore
@@ -558,34 +468,6 @@ async def test_a_restore_refuses_a_member_in_its_staging_folder(
     assert result.skipped == [f"data/{ex.STAGING}/z"]
     assert not (target / ex.STAGING).exists()
     assert (target / "hagent.db").exists()
-
-
-async def test_an_export_fails_when_a_backup_starts_during_it(
-    fake_ha: FakeHA,
-    tmp_path: Path,
-    sock_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    data = tmp_path / "data"
-    sock = sock_dir / "control.sock"
-    config = _config(fake_ha, data)
-    original = ex._write_tar
-
-    def write_tar(*args: Any) -> int:
-        files = original(*args)
-        # ``backup_pre`` of an HA backup runs during the copy.
-        begin_backup(data, database_files(config))
-        return files
-
-    monkeypatch.setattr(ex, "_write_tar", write_tar)
-    out = tmp_path / "x.tar.gz"
-    async with _app(fake_ha, data, sock) as app:
-        with pytest.raises(ex.ExportError, match="HA backup started"):
-            await ex.export(config, out, control=sock)
-        # ``backup_post`` ends the pause, not the export.
-        assert app.commands == ["pause"]
-        assert GIT_WRITES.paused
-    assert not out.exists()
 
 
 async def test_an_export_sends_resume_after_a_pause_timeout(

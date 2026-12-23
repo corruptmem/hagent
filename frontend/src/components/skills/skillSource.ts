@@ -13,10 +13,8 @@ export function placeText(url: string | null, path: string | null): string {
   return path ? `${base}/${path}` : base;
 }
 
-/** The short name of the source of a selectable skill. `null`: the library
- * of the app. */
-export function sourceLabel(source: SkillSource | null): string {
-  if (source === null) return "Library";
+/** The short name of the source of a skill. */
+export function sourceLabel(source: SkillSource): string {
   if (githubRepository(source.url) !== null) return "GitHub";
   return { git: "Git", url: "Web", operator: "Own", agent: "Agent" }[
     source.kind

@@ -17,7 +17,6 @@ export const GENERAL_SETTINGS = [
   "cache_lifetime_overrides",
   "pin_notify",
   "database_warning_mb",
-  "sandbox_memory_guard",
   "stall_threshold_ms",
   "model_labels",
 ];
@@ -49,7 +48,7 @@ function plain(stored: string): string {
 
 /** Each stored name of each scope with the value of its plain name in
  * `values` (null when `values` has none). A stored name in `values` wins:
- * `{"code.allowed_models": [...]}` sets that harness only. */
+ * `{"machine.allowed_models": [...]}` sets that harness only. */
 export function stored(
   values: Record<string, unknown> = {},
 ): Record<string, unknown> {
@@ -68,8 +67,6 @@ export function settingsBody(change: {
   settings?: Record<string, unknown> | undefined;
   defaults?: Record<string, unknown> | undefined;
   keys?: SettingsResponse["keys"] | undefined;
-  built_in_decision_models?:
-    SettingsResponse["built_in_decision_models"] | undefined;
   model_label_suggestions?:
     SettingsResponse["model_label_suggestions"] | undefined;
 }): SettingsResponse {
@@ -82,9 +79,6 @@ export function settingsBody(change: {
     settings: stored(change.settings),
     defaults: stored(change.defaults),
     scopes: SCOPES,
-    built_in_decision_models: change.built_in_decision_models ?? [
-      { provider: "openai", model: "gpt-6-luna" },
-    ],
     model_label_suggestions: change.model_label_suggestions ?? {
       "openai:gpt-6-luna": {
         tier: "light",

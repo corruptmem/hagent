@@ -10,9 +10,8 @@ Terms:
   an **HA action** (``inspection.queries.HaActions``): a call of
   ``ha.call_service`` or ``ha.admin_change`` that is not a read.
   ``output.set`` is not in the set: the panel shows the outputs already.
-  A row of status ``dry_run`` counts only when the shadow log holds its
-  audit ID (a would-be write of shadow mode). A test invocation also
-  gives ``dry_run``: such a row does not count.
+  A row of status ``dry_run`` does not count: only the removed code and
+  pipeline harnesses wrote such rows.
 - **Record write**: a value of the testing output of a code-agent runner
   (design-machine 20.6). The runner writes each service call of a
   repository with ``testing = true`` as one value of the output
@@ -33,8 +32,7 @@ Terms:
   call that is not on the admin path. So a target of an area becomes its
   entities here. Without a target, the ``entity_id`` of the service data
   counts.
-- **Would change**: a call that reached no HA entity: a record write, or
-  a change row of a shadow write.
+- **Would change**: a call that reached no HA entity: a record write.
 
 Bounds: the list reads at most ``MAX_SCAN`` change rows and
 ``MAX_SCAN`` record writes of each record output in the window, newest
@@ -90,11 +88,6 @@ _NOT_READ = (
     " AND json_extract(request, '$.return_response') = 1"
     " AND json_extract(request, '$.domain') || '.'"
     " || json_extract(request, '$.service') IN ({marks}))"
-)
-_SHADOW = (
-    "EXISTS (SELECT 1 FROM code_shadow_writes AS w"
-    " WHERE w.invocation_id = tool_audit.invocation_id"
-    " AND w.audit_id = tool_audit.id)"
 )
 _AUDIT_COLUMNS = (
     "id, created_at, finished_at, tool, request, status, error, context_id,"
@@ -299,7 +292,6 @@ def _error_text(error: str | None) -> str | None:
 def _audit_call(row: sqlite3.Row) -> Call:
     request = json.loads(row["request"])
     tool = row["tool"]
-    shadow = bool(row["shadow"])
     data = request.get("data") if isinstance(request, Mapping) else None
     if tool == "ha.admin_change" and isinstance(request, Mapping):
         data = {k: v for k, v in request.items() if k != "type"}
@@ -314,7 +306,7 @@ def _audit_call(row: sqlite3.Row) -> Call:
         dropped=dropped,
         data=data,
         status=row["status"],
-        would_change=shadow,
+        would_change=False,
         error=row["error"],
         context_id=row["context_id"],
         invocation_id=row["invocation_id"],
@@ -327,9 +319,9 @@ def _audit_sql(extra: str = "") -> tuple[str, list[Any]]:
     clause = _NOT_READ.format(marks=", ".join("?" for _ in services))
     args: list[Any] = list(services)
     sql = (
-        f"SELECT {_AUDIT_COLUMNS}, {_SHADOW} AS shadow FROM tool_audit"  # noqa: S608
+        f"SELECT {_AUDIT_COLUMNS} FROM tool_audit"  # noqa: S608
         f" WHERE {_INDEXED} AND {clause}"
-        f" AND (status != 'dry_run' OR {_SHADOW}){extra}"
+        f" AND status != 'dry_run'{extra}"
     )
     return sql, args
 
@@ -578,8 +570,8 @@ def _history_sql(cursor: bool) -> str:
     if cursor:
         where += " AND (created_at, id) < (?, ?)"
     return (
-        f"SELECT {_AUDIT_COLUMNS}, {_SHADOW} AS shadow,"  # noqa: S608
-        f" ({clause} AND (status != 'dry_run' OR {_SHADOW})"
+        f"SELECT {_AUDIT_COLUMNS},"  # noqa: S608
+        f" ({clause} AND status != 'dry_run'"
         " AND instr(request, ?) > 0) AS hit"
         f" FROM tool_audit WHERE {where}"
         " ORDER BY created_at DESC, id DESC LIMIT ?"
