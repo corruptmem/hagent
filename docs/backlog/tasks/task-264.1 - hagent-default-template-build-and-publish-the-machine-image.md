@@ -1,9 +1,11 @@
 ---
 id: TASK-264.1
 title: 'hagent-default-template: build and publish the machine image'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-23 03:55'
+updated_date: '2026-12-23 21:29'
 labels:
   - machine
 dependencies: []
@@ -19,8 +21,25 @@ A Dockerfile in hagent-default-template makes the whole root file system: Debian
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One command builds the tar file on a workstation, and the release workflow uses the same command
-- [ ] #2 Package versions are fixed: a Debian snapshot date, uv.lock with hashes, base images by digest
-- [ ] #3 A test lists the content of /srv/agent in the image and fails for each file that is not named
-- [ ] #4 The agent starts in a container of the image with a fake channel and no network
+- [x] #1 One command builds the tar file on a workstation, and the release workflow uses the same command
+- [x] #2 Package versions are fixed: a Debian snapshot date, uv.lock with hashes, base images by digest
+- [x] #3 A test lists the content of /srv/agent in the image and fails for each file that is not named
+- [x] #4 The agent starts in a container of the image with a fake channel and no network
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Root holds only agentd/ (the Python project, copied to /srv/agent), image/ (Dockerfile, build, tests), .github/, README and LICENSE.
+2. Rename the module, unit, state folder and settings prefix to agentd. A normal unit replaces the agent entry, setup.sh and the manifest.
+3. image/build.sh makes machine.tar.xz and its SHA-256 with BuildKit. Debian snapshot, uv and base image are fixed.
+4. Checks: a test of the tar file content, and a boot test in Incus with a fake channel and no network.
+5. A workflow builds and tests one file on each push. A version tag releases the same file.
+6. Merge only when the sandbox test needs no more creates from the git template: hagent main reads HEAD of the template until TASK-264.2.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Merged to main of the template as 11aaed5. GitHub run 51254906933 passed on the same commit: content test, boot test in Incus with no network, 247 agent tests. The boot test needs NESTING=true on the Ubuntu host of GitHub. An older BuildKit removed the x from folders with COPY --chmod=u=rwX, so /etc was closed to all users but root. The build now sets the modes with chmod in a stage of its own, and the content test finds closed folders. Open: the first version tag, a check of the public download, and a boot of that file on Debian.
+<!-- SECTION:NOTES:END -->

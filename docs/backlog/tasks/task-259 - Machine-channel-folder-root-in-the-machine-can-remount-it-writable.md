@@ -4,6 +4,7 @@ title: 'Machine channel folder: root in the machine can remount it writable'
 status: To Do
 assignee: []
 created_date: '2026-12-19 03:03'
+updated_date: '2026-12-23 04:42'
 labels:
   - machine
   - security
@@ -30,3 +31,9 @@ B. Replace the raw.lxc bind with a read-only Incus disk device, as for /hagent/b
 - [ ] #3 The app, the default agent and the runner still reach the channel on the socket and on TCP
 - [ ] #4 A machine that runs gets the fix at its next start, and design-machine.md section 3.1 states the new rule
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-23, sandbox test on Incus: confirmed. Root in a machine can remount /hagent/ipc writable and write to the host root disk outside its disk limit. Production has this fault already. Not tested: whether a symlink planted there can redirect the root-side proxy or the app.
+<!-- SECTION:NOTES:END -->

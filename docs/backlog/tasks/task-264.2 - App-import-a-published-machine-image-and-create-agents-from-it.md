@@ -4,6 +4,7 @@ title: 'App: import a published machine image and create agents from it'
 status: To Do
 assignee: []
 created_date: '2026-12-23 03:55'
+updated_date: '2026-12-23 05:11'
 labels:
   - machine
   - app
@@ -27,3 +28,11 @@ A setting holds the address of the image (https, only a person changes it). At t
 - [ ] #4 A second agent of the same release uses the imported image with no download, and hagent removes only unused images that it imported
 - [ ] #5 An app upgrade from the production version keeps each machine, also those of the old image
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The unit of the agent in the published image is agentd.service: add it to AGENT_UNITS in journal.py. The asset names are fixed: machine.tar.xz and machine.tar.xz.sha256. Until this task lands, hagent main cannot make an agent from HEAD of the template repository.
+
+The published image has IMAGE_VERSION=12. The contract is the section 'The contract with hagent' in the README of hagent-default-template. GET <repo>/releases/latest/download/machine.tar.xz is the newest file.
+<!-- SECTION:NOTES:END -->
