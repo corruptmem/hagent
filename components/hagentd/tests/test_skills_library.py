@@ -14,7 +14,7 @@ from hagent_app.tools.executor import CODE_TOOL_NAMES
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness import ArtifactScanner, Skills
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 LIBRARY = REPO / "skills-library"
 
 # Words that tie a skill to hagent: the tool names (in both the dotted and

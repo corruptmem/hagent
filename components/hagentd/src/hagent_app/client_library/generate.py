@@ -32,7 +32,7 @@ from typing import Any
 from hagent_app.tools.base import Tool
 from hagent_app.tools.executor import CODE_TOOL_NAMES, SURFACE_TOOLS
 
-PACKAGE = Path(__file__).resolve().parents[4] / "client" / "src" / "hagent"
+PACKAGE = Path(__file__).resolve().parents[5] / "client" / "src" / "hagent"
 _NOTE = "The app generates this file from its tool registry. Do not edit it."
 _WIDTH = 88
 # The most arguments of a function for ruff (PLR0913).

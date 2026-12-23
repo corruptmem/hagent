@@ -876,7 +876,7 @@ def test_the_statistics_limit_is_under_the_runner_wait() -> None:
     # The runner waits STATISTICS_TIMEOUT for the answer. The channel must
     # give up first, so that the machine gets the error of the channel.
     source = (
-        Path(__file__).parents[2] / "machine-agent/src/hagent_runner/transport.py"
+        Path(__file__).parents[3] / "machine-agent/src/hagent_runner/transport.py"
     ).read_text()
     tree = ast.parse(source)
     [wait] = [

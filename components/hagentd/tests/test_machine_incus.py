@@ -507,7 +507,7 @@ async def _wait_running(live: Live) -> None:
 def host_script() -> Iterator[None]:
     """Run the host script of this tree, as the systemd service does. At the
     end, the switch of the pool gets its old value back."""
-    script = Path(__file__).parents[2] / "deploy" / "machine" / "hagent-qgroup-check.sh"
+    script = Path(__file__).parents[3] / "deploy" / "machine" / "hagent-qgroup-check.sh"
     pool = f"/var/lib/incus/storage-pools/{POOL}"
     switch = SYSFS / filesystem_id(Path(pool)) / "quota_override"
     before = switch.read_text()

@@ -8,7 +8,7 @@
  * value. A shared component asks the harness descriptor instead (a
  * feature, a tab, a command or a definition field). The components of one
  * harness live in `src/harnesses/<kind>/` and may name their own kind.
- * It is the frontend form of `app/tests/test_no_kind_checks.py`.
+ * It is the frontend form of `components/hagentd/tests/test_no_kind_checks.py`.
  *
  * Limits: the test reads the syntax, not the types. It does not find these
  * forms: `x["kind"] === "machine"`, `["machine"].includes(kind)`, a map keyed by

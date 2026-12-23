@@ -6,7 +6,7 @@ It touches no other entity. It prints only a redacted JSON report.
 
 Run:
     set -a; . <spike env file>; set +a
-    uv run --with websockets python spikes/task-2/probe.py
+    uv run --with websockets python docs/spikes/task-2/probe.py
 
 Environment: HASS_URL (for example http://host:8123) and HASS_TOKEN.
 """

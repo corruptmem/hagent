@@ -4,7 +4,7 @@
  * TASK-248.1 changed `tools.ha` of the definition: a `read` scope, a
  * `control` scope, `services` (`any` and `allow`) and `admin`. The field
  * `outputs` is gone: its entities are control entities now. The access of
- * an entity follows `agent_scope` (`app/src/hagent_app/tools/scope.py`):
+ * an entity follows `agent_scope` (`components/hagentd/src/hagent_app/tools/scope.py`):
  *
  * - Control: a target of `control` holds the entity (the entity, its
  *   domain, a device, area, floor or label, or `all`). Each service must
@@ -696,7 +696,7 @@ export function addTarget(
  * Services that run other actions or select other things through their
  * data. `services.any` and a wildcard never permit them: each needs its
  * exact name in `services.allow`. A copy of `INDIRECT_DOMAINS` of the app
- * (`app/src/hagent_app/agents/definition.py`).
+ * (`components/hagentd/src/hagent_app/agents/definition.py`).
  */
 export const INDIRECT_DOMAINS: ReadonlySet<string> = new Set([
   "script",

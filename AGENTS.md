@@ -31,9 +31,9 @@ use case. Agents build use-case logic from the generic primitives.
 
 ## Layout
 
-- `app/`: the hagent app (the machine harness, the channel of each machine
-  and the management UI back end). A machine is the system container of one
-  agent.
+- `components/hagentd/`: the hagent app (the machine harness, the channel of
+  each machine and the management UI back end). A machine is the system
+  container of one agent.
 - `machine-agent/`: the programs in a machine: the default agent and the
   code-agent runner (`hagent_runner`). The runner runs a repository with
   `agent.toml` and `handle()`.
@@ -42,20 +42,25 @@ use case. Agents build use-case logic from the generic primitives.
   (`python -m hagent_app.client_library.generate`).
 - `deploy/standalone/`: the image and the install guide of the app.
   `deploy/machine/`: the machine image and the set-up of Incus.
-- `integration/custom_components/hagent/`: the HA integration. HA Core loads
-  it with its own interpreter. It must not import the app.
-- `integration/pyproject.toml`: a separate uv project for the integration
-  tests, because HA Core pins conflict with the app. `tests/` runs with
-  pytest-homeassistant-custom-component (HA Core 2026.10.4). `tests_ha2611/`
-  and mypy run against HA Core 2026.11.1.
+- `components/integration/custom_components/hagent/`: the HA integration. HA
+  Core loads it with its own interpreter. It must not import the app.
+- `components/integration/pyproject.toml`: a separate uv project for the
+  integration tests, because HA Core pins conflict with the app. `tests/` runs
+  with pytest-homeassistant-custom-component (HA Core 2026.10.4).
+  `tests_ha2611/` and mypy run against HA Core 2026.11.1.
 - `docs/link.md`: the link protocol between the app and the integration.
 
 All Python code targets Python 3.14, the version that HA Core requires. The
 app uses the same version, so that the app and the integration can share code
 and tooling.
-- `frontend/`: the management UI (React, TanStack, Vite). Read
-  `frontend/README.md` before you change it.
-- `backlog/`: work tracking. Use the `backlog` CLI, not direct edits.
+- `components/web/`: the management UI (React, TanStack, Vite). Read
+  `components/web/README.md` before you change it.
+- `docs/backlog/`: work tracking. Use the `backlog` CLI, not direct edits.
+  `backlog.config.yml` in the root holds its settings and the path of the
+  folder.
+- `docs/changes/`: the CHANGELOG fragments (see "CHANGELOG, migrations and
+  releases").
+- `docs/spikes/`: the experiments of finished tasks. No check runs them.
 - `docs/design.md`: the design. `docs/design-machine.md`: the design of the
   machine harness.
 - `docs/api.md`: the management API contract. Update it when you add or
@@ -77,28 +82,28 @@ Run `mise run check` before you commit. It runs:
 - `pytest`: tests.
 - the integration type check and tests (`typecheck-integration`,
   `test-integration`).
-- `npm run check` in `frontend/`: eslint, prettier, tsc and vitest.
+- `npm run check` in `components/web/`: eslint, prettier, tsc and vitest.
 
 pre-commit runs ruff and ty on each commit, and eslint, prettier and tsc
-when a commit changes `frontend/`. ty is a fast type checker. Strict mypy
+when a commit changes `components/web/`. ty is a fast type checker. Strict mypy
 runs only in `mise run check`. `docs/tooling.md` gives the reason.
 
 ## CHANGELOG, migrations and releases
 
 Parallel branches must not edit the same lines. Two rules follow:
 
-- CHANGELOG: each change adds its own fragment file to `changes/`, for
-  example `changes/TASK-96.md`. A fragment holds one or more Markdown
+- CHANGELOG: each change adds its own fragment file to `docs/changes/`, for
+  example `docs/changes/TASK-96.md`. A fragment holds one or more Markdown
   bullets. Do not edit `CHANGELOG.md`, and do not add an
-  `## Unreleased` section. `changes/README.md` gives the rules.
+  `## Unreleased` section. `docs/changes/README.md` gives the rules.
 - Migrations: a new migration file has a timestamp version, the UTC time of
   its creation: `$(date -u +%Y%m%d%H%M%S)_<name>.sql`. The existing
   four-digit versions stay. Do not add a new four-digit version.
-  `app/README.md` ("How to add a migration") gives the rules.
+  `components/hagentd/README.md` ("How to add a migration") gives the rules.
 
-`app/tests/test_changelog.py` fails on an `## Unreleased` section or a bad
-fragment. `app/tests/test_migrations.py` fails on a new four-digit version
-or on two migrations with the same version.
+`components/hagentd/tests/test_changelog.py` fails on an `## Unreleased` section
+or a bad fragment. `components/hagentd/tests/test_migrations.py` fails on a new
+four-digit version or on two migrations with the same version.
 
 To release, run `mise run release X.Y.Z`. The task writes the section
 `## X.Y.Z` in `CHANGELOG.md` from the fragments and sets the version in the

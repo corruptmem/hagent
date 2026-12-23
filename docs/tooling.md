@@ -8,10 +8,11 @@ a slow test (TASK-236).
 
 - **mypy** is the reference type checker. It runs in strict mode with the
   Pydantic plugin. `mise run typecheck` runs it, and `mise run check` runs
-  that task. It checks `app/src`, `app/tests` and `client/src`.
+  that task. It checks `components/hagentd/src`, `components/hagentd/tests` and
+  `client/src`.
 - **ty** is a fast type checker from Astral. The pre-commit hook runs it
   (`uvx ty@1.3.0 check --error-on-warning`). `[tool.ty]` in
-  `pyproject.toml` sets its scope: `app/src` and `client/src`.
+  `pyproject.toml` sets its scope: `components/hagentd/src` and `client/src`.
 
 Both checkers run through `scripts/heavy` with the lock class `typecheck`.
 The lock class lets one type check run at a time on the host.
@@ -24,13 +25,13 @@ Measured on 2026-12-09, on the same host. ty is version 1.3.0.
 | --- | --- | --- | --- |
 | mypy strict, cold (empty cache) | 647 | 68.5 s | 1.41 GB |
 | mypy strict, warm (incremental cache) | 647 | 2.5 s | 0.21 GB |
-| ty, no cache | `app/src`, `client/src` | 1.0 s to 2.9 s | 0.37 GB |
+| ty, no cache | `components/hagentd/src`, `client/src` | 1.0 s to 2.9 s | 0.37 GB |
 
 The cold mypy run used the `typecheck` lock at the lowest CPU priority.
 An earlier measurement on a new worktree gave 35 s and 1.08 GB. A new
 worktree has no mypy cache, so its first commit pays the cold time.
 
-ty does not check `app/tests` yet. On 2026-12-09 it reported 354
+ty does not check `components/hagentd/tests` yet. On 2026-12-09 it reported 354
 diagnostics there. A follow-up task triages them.
 
 ## Reason for the split
@@ -124,8 +125,8 @@ Caches and isolation:
 - vitest uses the pool `vmForks`. Each test file gets a new window, new
   globals and new modules, but not a new process. `process.env` and the
   objects of the Node modules are shared between files.
-- tsc and prettier keep a cache in `frontend/node_modules/.cache`. The cache
-  of prettier compares the content of a file.
+- tsc and prettier keep a cache in `components/web/node_modules/.cache`. The
+  cache of prettier compares the content of a file.
 - eslint has no cache. Its rules read the types of other files, and its cache
   looks only at the file itself.
 
@@ -164,12 +165,12 @@ The app keeps the import at its start, for these reasons:
 Rules for a fast test:
 
 - Wait for an event, not for a fixed time: `wait_until` of
-  `app/tests/helpers/wait.py`. Use `polls()` for a poll loop that awaits. A
-  count of tries is a short time limit.
+  `components/hagentd/tests/helpers/wait.py`. Use `polls()` for a poll loop that
+  awaits. A count of tries is a short time limit.
 - For a long limit of the app, use the virtual clock of
-  `app/tests/helpers/jump_clock.py`. It gives the seconds that the app
-  waited. It does not know another process: there, let only the one call that
-  must reach the limit have a short limit.
+  `components/hagentd/tests/helpers/jump_clock.py`. It gives the seconds that
+  the app waited. It does not know another process: there, let only the one call
+  that must reach the limit have a short limit.
 - To test that something is *not yet* done, hold it. Use a gate (an event or
   a file) that only the test opens. Do not use a sleep.
 - After an end, wait until a thread, a task or a process is gone. It can
@@ -181,18 +182,18 @@ Rules for a fast test:
   thread. Where no count is possible (the frontend render), use the CPU time.
 - Set a large limit of the app (for example a commit count) to a small
   value in the test.
-- Share only data that no test changes. `app/tests/conftest.py` shares the
-  migrated database, the model catalogue and the tool schemas.
+- Share only data that no test changes. `components/hagentd/tests/conftest.py`
+  shares the migrated database, the model catalogue and the tool schemas.
 - Do not limit a step to a few seconds of wall time. Two limits exist in
-  `app/tests/helpers/wait.py`. `WAIT_SECONDS` (25 s) is for an event that
-  comes at once. It is below the timers of 30 s of the app, because such a
-  timer can do the work of a lost event. `HANG_SECONDS` (60 s) is for a step
-  that takes minutes or hours when the app is broken. Make that case long:
+  `components/hagentd/tests/helpers/wait.py`. `WAIT_SECONDS` (25 s) is for an
+  event that comes at once. It is below the timers of 30 s of the app, because
+  such a timer can do the work of a lost event. `HANG_SECONDS` (60 s) is for a
+  step that takes minutes or hours when the app is broken. Make that case long:
   for example `sleep 3600` and not `sleep 30`.
 - For a check with a step budget, check the budget itself
-  (`check_step_budget` of `app/tests/helpers/wait.py`).
+  (`check_step_budget` of `components/hagentd/tests/helpers/wait.py`).
 - Run an experiment with a memory limit:
   `systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 <command>`.
 - To check the app source, use `trees_with` of
-  `app/tests/helpers/source.py`. It parses only the files that hold the
-  word.
+  `components/hagentd/tests/helpers/source.py`. It parses only the files that
+  hold the word.

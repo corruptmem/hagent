@@ -509,7 +509,7 @@ async def test_the_default_agent_knows_the_budget_of_hagent(calls: Calls) -> Non
     body = {"model": _key(agent), "input": "Hi"}
     status, reply = await env.call(agent.id, "POST", PATH, body)
     assert status == 402
-    models = Path(__file__).parents[2] / "machine-agent/src/hagent_agent/models.py"
+    models = Path(__file__).parents[3] / "machine-agent/src/hagent_agent/models.py"
     (start,) = re.findall(r'^BUDGET_SPENT = "(.*)"$', models.read_text(), re.M)
     assert reply["error"]["message"].startswith(start)
 
@@ -786,7 +786,7 @@ async def test_a_refused_key_never_shows_the_key(calls: Calls) -> None:
     body = {"model": f"{chat.provider}/{chat.model}", "input": "Hi"}
     status, reply = await env.call(agent.id, "POST", PATH, body)
     # The default agent knows the problem by this text (its ``KEY_REFUSED``).
-    models = Path(__file__).parents[2] / "machine-agent/src/hagent_agent/models.py"
+    models = Path(__file__).parents[3] / "machine-agent/src/hagent_agent/models.py"
     assert status == 502
     source = models.read_text()
     (start,) = re.findall(r'^KEY_REFUSED = "(.*)"$', source, re.M)

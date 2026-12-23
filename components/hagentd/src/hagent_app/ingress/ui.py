@@ -37,7 +37,7 @@ _HEAD = re.compile(r"<head[^>]*>", re.IGNORECASE)
 _MISSING = """<!doctype html>
 <html><head><meta charset="utf-8"><title>hagent</title></head>
 <body><h1>hagent</h1><p>The management UI is not built. Run
-<code>npm ci &amp;&amp; npm run build</code> in <code>frontend/</code>.</p>
+<code>npm ci &amp;&amp; npm run build</code> in <code>components/web/</code>.</p>
 </body></html>
 """
 

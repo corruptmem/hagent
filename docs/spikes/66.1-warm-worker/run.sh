@@ -8,7 +8,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+root=$(cd "$here/../../.." && pwd)
 app_image=local/hagent:spike-66.1
 image=local/hagent:spike-66.1-bench
 out="$here/results"

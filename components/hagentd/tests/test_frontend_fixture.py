@@ -10,7 +10,7 @@ it.
 A second fixture holds the setting names of ``PATCH api/settings``: the
 general names and the names of the harness settings without their kind
 prefix (TASK-208.4). A front-end test checks that each setting has help
-text, so a new setting fails that test until ``frontend/src/help.ts``
+text, so a new setting fails that test until ``components/web/src/help.ts``
 explains it.
 """
 
@@ -20,9 +20,7 @@ from pathlib import Path
 from hagent_app.agents.definition import default_definition_data
 from hagent_app.settings.model import GeneralPatch, HarnessPatch
 
-FIXTURES = (
-    Path(__file__).resolve().parents[2] / "frontend" / "src" / "test" / "fixtures"
-)
+FIXTURES = Path(__file__).resolve().parents[3] / "components/web/src/test/fixtures"
 FIXTURE = FIXTURES / "defaults.json"
 SETTINGS_FIXTURE = FIXTURES / "settings-names.json"
 

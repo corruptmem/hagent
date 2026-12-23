@@ -10,7 +10,7 @@ Signals:
   refuses new ones for 5 seconds, then accepts them again.
 - SIGTERM or SIGINT: stop.
 
-``PYTHONPATH`` must hold the parent folder of ``app/tests/helpers``.
+``PYTHONPATH`` must hold the parent folder of ``components/hagentd/tests/helpers``.
 """
 
 from __future__ import annotations

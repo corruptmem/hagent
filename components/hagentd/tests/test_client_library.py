@@ -18,15 +18,14 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import hagent
 import pytest
+from hagent import ToolError, cli, ha, llm, peer
 from hagent._call import CHANNEL_MODULE
 from hagent._commands import TOOLS
 from hagent_app.client_library import generate
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from pydantic import ValidationError
-
-import hagent
-from hagent import ToolError, cli, ha, llm, peer
 
 # ------------------------------------------------------------ the generator
 
@@ -60,7 +59,7 @@ def test_the_generated_files_pass_ruff() -> None:
     generator, so this checks the generator output."""
     import subprocess  # noqa: PLC0415 - only here
 
-    root = Path(generate.__file__).resolve().parents[4]
+    root = Path(generate.__file__).resolve().parents[5]
     files = [str(generate.PACKAGE / name) for name in generate.render()]
     for args in (["check"], ["format", "--check"]):
         done = subprocess.run(  # noqa: S603 - fixed arguments

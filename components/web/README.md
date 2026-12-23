@@ -14,7 +14,7 @@ app.
 
 ## Commands
 
-Run the commands in `frontend/`. `mise run setup` installs the
+Run the commands in `components/web/`. `mise run setup` installs the
 dependencies with `npm ci`.
 
 | Command          | Effect                                                               |
@@ -35,14 +35,14 @@ dependencies with `npm ci`.
 
    The default is an empty list, which refuses every request.
 
-2. Start the app: `uv run python -m hagent_app`. See `app/README.md` for
-   the environment variables.
+2. Start the app: `uv run python -m hagent_app`. See
+   `components/hagentd/README.md` for the environment variables.
 3. Start the UI: `npm run dev`. The development server forwards `/api` and
    the event WebSocket to `http://127.0.0.1:8099`. Set `HAGENT_APP_URL` to
    use another address.
 
 To test the build with the app, run `npm run build`. The app serves
-`frontend/dist` when the `ingress.ui_dir` option is empty.
+`components/web/dist` when the `ingress.ui_dir` option is empty.
 
 ## Rules
 
@@ -635,9 +635,10 @@ data of that agent and has no agent filter.
 
 Git does not hold the build. The app image builds it (`deploy/standalone/Dockerfile`):
 
-1. A Node stage runs `npm ci` and `npm run build` in `frontend/`.
-2. The app stage copies `frontend/dist/` to `/opt/hagent/frontend/dist`.
-   `/opt/hagent` keeps the layout of the repository, so the default
-   `ingress.ui_dir` (empty: `frontend/dist` next to `app/`) finds it.
+1. A Node stage runs `npm ci` and `npm run build` in `components/web/`.
+2. The app stage copies `components/web/dist/` to
+   `/opt/hagent/components/web/dist`. `/opt/hagent` keeps the layout of the
+   repository, so the default `ingress.ui_dir` (empty: `components/web/dist`
+   next to `components/hagentd/`) finds it.
 
 The app image does not need Node at run time.

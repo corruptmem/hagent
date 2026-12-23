@@ -1,6 +1,6 @@
 """Provider adapters, price table, cost records and budgets (task-9).
 
-See ``app/README.md`` (section "Providers and cost") and design sections
+See ``components/hagentd/README.md`` (section "Providers and cost") and design sections
 10.3, 13.3, 16 and 17.
 """
 

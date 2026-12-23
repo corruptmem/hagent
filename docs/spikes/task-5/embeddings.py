@@ -11,7 +11,7 @@ The script sends a batch of two texts, and the ``dimensions`` parameter, to
 check that both providers accept it. It writes a short summary of each
 response (not the full vectors) to ``samples/``.
 
-Run: ``uv run python spikes/task-5/embeddings.py``
+Run: ``uv run python docs/spikes/task-5/embeddings.py``
 """
 
 from __future__ import annotations

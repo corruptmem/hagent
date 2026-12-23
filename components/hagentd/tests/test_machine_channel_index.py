@@ -18,7 +18,7 @@ from helpers.fake_incus import short_dir
 
 AGENT = "a" * 32
 INSTRUCTIONS = (
-    Path(__file__).parents[2] / "machine-agent/src/hagent_agent/instructions.md"
+    Path(__file__).parents[3] / "machine-agent/src/hagent_agent/instructions.md"
 )
 # The addresses that start a path in the instructions.
 _CHANNEL = r"(?:http://127\.0\.0\.1:3180|http://hagent)"

@@ -5,7 +5,7 @@ An approval saves the grant as a new definition version through
 ``AgentService.amend``. So this module reaches the writer of definitions.
 Only the management API (``chat_api.py``) holds ``RequestDecisions``. The
 channel, the machine component and the tools never get it: an agent has no
-path to a decision (``app/tests/test_machine_requests.py`` proves it).
+path to a decision (``components/hagentd/tests/test_machine_requests.py`` proves it).
 
 One transaction holds the new version, the state of the request, the unpin
 of the card and the inbox item. A failure of the save leaves the request

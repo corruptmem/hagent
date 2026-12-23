@@ -117,6 +117,6 @@ Tradeoffs:
   for the judge, and the held calls of
   [Ask the operator without blocking the agent](2026-12-02-ask-the-operator-without-blocking-the-agent.md).
 - Migration `20261205123517_remove_approvals` and its revert file
-  (`app/README.md`, "How to revert a migration").
+  (`components/hagentd/README.md`, "How to revert a migration").
 - `docs/design.md` section 8, "No approvals".
 - `docs/design-code-first.md` sections 7.3, 8.3 and 11.6.

@@ -22,8 +22,9 @@ from helpers.other_kind import other_kind
 from test_agents_api import Api, api  # noqa: F401 - the fixture
 
 FIXTURE = (
-    Path(__file__).resolve().parents[2]
-    / "frontend"
+    Path(__file__).resolve().parents[3]
+    / "components"
+    / "web"
     / "src"
     / "test"
     / "fixtures"

@@ -1,6 +1,6 @@
 """Tests for own-write classification through HA context IDs.
 
-The message order in these tests follows the live probe in spikes/task-2:
+The message order in these tests follows the live probe in docs/spikes/task-2:
 HA sends the state_changed event before the call_service result.
 """
 
@@ -109,7 +109,7 @@ def test_failed_call_resolves_held_events_as_external() -> None:
 
 
 def test_replay_of_live_probe_sequence() -> None:
-    """Replay the order and context IDs that spikes/task-2/result.json records.
+    """Replay the order and context IDs that docs/spikes/task-2/result.json records.
 
     HA 2026.11.1 sent each event (seq 15, 61) before its result (seq 16, 62).
     The external toggle came from another connection with a new context ID.

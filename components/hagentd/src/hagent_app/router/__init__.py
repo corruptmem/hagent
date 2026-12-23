@@ -1,6 +1,6 @@
 """The router, the invocation queue and the fallback (task-12).
 
-See ``app/README.md`` (section "How to invoke an agent") and design
+See ``components/hagentd/README.md`` (section "How to invoke an agent") and design
 sections 9.1, 9.4, 9.6, 9.7 and 18.
 """
 

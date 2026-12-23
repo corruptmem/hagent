@@ -53,5 +53,5 @@ import it as a shared skill on the Skills page (`POST api/skills/import`,
 - Our own skills use ASD-STE100 style. An adapted skill can keep the
   wording of its source.
 - Each skill passes the artifact scanner of the harness.
-  `app/tests/test_skills_library.py` checks the format, the scanner, the
-  rules above and this table.
+  `components/hagentd/tests/test_skills_library.py` checks the format, the
+  scanner, the rules above and this table.

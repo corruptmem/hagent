@@ -13,7 +13,7 @@ real home. No template depends on the current time.
 Run it with the HA URL and a long-lived token in the environment:
 
     HASS_URL=... HASS_TOKEN=... uv run python \\
-        app/tests/fixtures/ha_templates/record.py
+        components/hagentd/tests/fixtures/ha_templates/record.py
 """
 
 from __future__ import annotations

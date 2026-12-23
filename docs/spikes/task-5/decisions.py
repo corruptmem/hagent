@@ -12,7 +12,7 @@ one neutral question list. That mapping is what a hagent adapter must do.
 The script writes each request and response to ``samples/``. API keys come
 from ``OPENAI_API_KEY`` and ``OPENROUTER_API_KEY`` and never go to a file.
 
-Run: ``uv run python spikes/task-5/decisions.py``
+Run: ``uv run python docs/spikes/task-5/decisions.py``
 """
 
 from __future__ import annotations

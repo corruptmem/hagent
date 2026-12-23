@@ -152,10 +152,11 @@ The rules of a fork:
 
 - Design: `docs/design.md` sections 9.1, 9.6, 9.8, 10.10, 13.1 and 14.
 - API: `docs/api.md`, "Fork tool", the model action field `fork` and the
-  chat timeline field `fork`. Router option: `app/README.md`, "Forks".
+  chat timeline field `fork`. Router option: `components/hagentd/README.md`,
+  "Forks".
 - Code: `app/src/hagent_app/router/forks.py`,
-  `app/src/hagent_app/router/component.py` (`RouterComponent.fork`),
-  `app/src/hagent_app/tools/fork_tools.py` and
+  `components/hagentd/src/hagent_app/router/component.py`
+  (`RouterComponent.fork`), `app/src/hagent_app/tools/fork_tools.py` and
   `app/src/hagent_app/rules/stage.py` (`_fork_model`).
 - Revisit when agents need a fork result in the main thread, a fork
   limit for each agent, or forks of forks.

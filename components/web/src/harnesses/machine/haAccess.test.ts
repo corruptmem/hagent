@@ -98,7 +98,7 @@ function entity(
 
 /**
  * The access of one entity, as `agent_scope` and `check_read` of the app
- * give it (`app/src/hagent_app/tools/scope.py`). 2: Control. 1: Read. 0:
+ * give it (`components/hagentd/src/hagent_app/tools/scope.py`). 2: Control. 1: Read. 0:
  * nothing. This table does not use `haAccess.ts`.
  */
 function oracle(d: AgentDefinition, e: string): 0 | 1 | 2 {

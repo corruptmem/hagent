@@ -26,7 +26,7 @@ Environment variables (never commit values):
   `person.<name>`. The probe then checks that the HA user of the event
   context is the user of that person.
 
-Run: `uv run --script spikes/task-4/actionable_notify.py [timeout_seconds]`
+Run: `uv run --script docs/spikes/task-4/actionable_notify.py [timeout_seconds]`
 """
 
 from __future__ import annotations

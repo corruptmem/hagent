@@ -307,10 +307,10 @@ push only when the operator sets `allow_public`.
 
 **The push (TASK-66.11).**
 
-- `RemotePusher` (`app/src/hagent_app/repos/push.py`) pushes `main` of a
-  mirror with a remote. A sync that moves `main` calls it, and an hourly pass
-  calls it too. So a missed call heals within an hour. With no remote, it runs
-  no git command, starts no task and writes no state.
+- `RemotePusher` (`components/hagentd/src/hagent_app/repos/push.py`) pushes
+  `main` of a mirror with a remote. A sync that moves `main` calls it, and an
+  hourly pass calls it too. So a missed call heals within an hour. With no
+  remote, it runs no git command, starts no task and writes no state.
 - One push of a repository runs at a time. The push waits until the
   repository lock is free (a sync ends) and reads `main`
   under it. The network step runs without the lock.

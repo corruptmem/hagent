@@ -1,6 +1,6 @@
 """The integration link: a WebSocket server for the HA integration.
 
-The HA integration (``integration/custom_components/hagent``) runs inside
+The HA integration (``components/integration/custom_components/hagent``) runs inside
 HA Core. It connects to ``LINK_PATH`` from HA Core, so the Ingress guard
 exempts exactly that path. The link authenticates each
 connection itself: the upgrade request must carry the shared secret in the

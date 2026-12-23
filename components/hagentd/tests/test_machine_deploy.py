@@ -16,7 +16,7 @@ from hagent_app.common.host_memory import memory_limit
 from hagent_app.machine.config import MachineConfig, default_held_mib
 from hagent_app.machine.egress import EgressLimits
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 DROP_IN = REPO / "deploy/machine/hagent.container.d-machine.conf"
 
 

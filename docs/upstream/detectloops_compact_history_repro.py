@@ -2,8 +2,8 @@
 
 Run from the repository root:
 
-    uv run --directory app python \\
-        ../docs/upstream/detectloops_compact_history_repro.py with
+    uv run --directory components/hagentd python \\
+        ../../docs/upstream/detectloops_compact_history_repro.py with
 
 ``with`` (the default) adds ``DetectLoops()`` and fails with a
 ``BaseExceptionGroup`` that wraps ``_Compacted``. ``without`` prints

@@ -7,7 +7,7 @@ from types import ModuleType
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def _load() -> ModuleType:
@@ -35,9 +35,9 @@ _CURRENT = "0.5.14\n"
 def _repo(tmp_path: Path, fragments: dict[str, str]) -> Path:
     (tmp_path / "CHANGELOG.md").write_text(_CHANGELOG)
     (tmp_path / "VERSION").write_text(_CURRENT)
-    changes = tmp_path / "changes"
-    changes.mkdir()
-    shutil.copy(ROOT / "changes" / "README.md", changes / "README.md")
+    changes = tmp_path / "docs" / "changes"
+    changes.mkdir(parents=True)
+    shutil.copy(ROOT / "docs" / "changes" / "README.md", changes / "README.md")
     for name, text in fragments.items():
         (changes / name).write_text(text)
     return tmp_path
@@ -63,7 +63,7 @@ def test_release_collects_fragments_in_task_order(tmp_path: Path) -> None:
         "- Third.\n\n## 0.5.14\n\n- Old entry.\n"
     )
     assert (root / "VERSION").read_text() == "0.5.15\n"
-    assert [p.name for p in (root / "changes").iterdir()] == ["README.md"]
+    assert [p.name for p in (root / "docs" / "changes").iterdir()] == ["README.md"]
     assert release.check(root) == []
 
 

@@ -53,7 +53,7 @@ from helpers.turns_harness import TurnInput, TurnResult, turns_router
 from helpers.wait import WAIT_SECONDS, wait_until
 from yarl import URL
 
-FIXTURE = Path(__file__).resolve().parents[2] / "docs" / "link-messages.json"
+FIXTURE = Path(__file__).resolve().parents[3] / "docs" / "link-messages.json"
 
 
 # ------------------------------------------------------------------ fakes

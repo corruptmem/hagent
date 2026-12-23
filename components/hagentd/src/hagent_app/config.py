@@ -6,7 +6,7 @@ The HA URL and the HA token come only from the environment.
 
 The core keys are in ``Config``. A later module does not add fields to
 ``Config``. It defines its own dataclass and reads its own section from
-``Config.options`` with ``Config.section``. See ``app/README.md``.
+``Config.options`` with ``Config.section``. See ``components/hagentd/README.md``.
 """
 
 from __future__ import annotations

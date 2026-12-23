@@ -29,7 +29,7 @@ from hagent_app.link.config import LinkConfig
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.radio import RadioConfig
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 DEPLOY = ROOT / "deploy" / "standalone"
 SERVICE = DEPLOY / "rootfs" / "etc" / "s6-overlay" / "s6-rc.d" / "hagent"
 

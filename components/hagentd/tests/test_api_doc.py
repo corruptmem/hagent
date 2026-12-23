@@ -5,7 +5,7 @@ from pathlib import Path
 from hagent_app.app import default_components
 from hagent_app.http import HttpServer
 
-DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
+DOC = Path(__file__).resolve().parents[3] / "docs" / "api.md"
 
 
 def test_api_doc_names_every_route() -> None:

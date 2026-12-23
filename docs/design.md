@@ -377,7 +377,7 @@ the pin notices, the stall threshold and the database size warning. Each
 harness has a daily budget: the meter charges each call of an agent to the
 agent, to its ancestors and to the harness of the agent. The frontend builds
 the New agent button and the definition view from the descriptors. Each
-harness has its own folder in `frontend/src/harnesses/`, with its own
+harness has its own folder in `components/web/src/harnesses/`, with its own
 creation screen. A frontend test fails on a kind check outside these
 folders.
 
@@ -937,8 +937,8 @@ version, an API body and `agent.toml`. The mapping:
 - at `read`, the list keeps its meaning: `allow` L with `any: true`. With
   no control target, `any` has no effect beyond the read path.
 
-A test (`app/tests/test_ha_permissions_matrix.py`) runs a copy of the old
-scope check and the new one over 400 generated old definitions with 60
+A test (`components/hagentd/tests/test_ha_permissions_matrix.py`) runs a copy of
+the old scope check and the new one over 400 generated old definitions with 60
 calls each. For each wider decision, the test also compares the service
 with the old rules for each entity. The decisions are the same, except with outputs of a direct
 domain:
@@ -1437,7 +1437,7 @@ Limits:
   hold can mark a slow call's own write as `external`.
 
 Task-2 verified the `call_service` behaviour against HA Core 2026.11.1 and
-the HA Core `dev` source (commit `fa470750`). `spikes/task-2/` holds the
+the HA Core `dev` source (commit `fa470750`). `docs/spikes/task-2/` holds the
 probe and its result.
 
 **Radio triggers** (TASK-254.3). An event trigger with `radio_events`

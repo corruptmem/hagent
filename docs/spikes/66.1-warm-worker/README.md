@@ -70,7 +70,7 @@ Run it (needs Docker, AppArmor on the host and `sudo` for
 `apparmor_parser`):
 
 ```sh
-spikes/66.1-warm-worker/run.sh
+docs/spikes/66.1-warm-worker/run.sh
 ```
 
 `SKIP_BUILD=1` uses the images of an earlier run. `ONLY=name1,name2` runs

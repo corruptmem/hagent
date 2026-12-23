@@ -1,5 +1,5 @@
 {
-  "source": "spikes/task-5/samples/decision-openrouter.json (recorded 2026-11-14)",
+  "source": "docs/spikes/task-5/samples/decision-openrouter.json (recorded 2026-11-14)",
   "path": "/api/alpha/decisions",
   "request": {
     "model": "typesafe/jev-1.14",

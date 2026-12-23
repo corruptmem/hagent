@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from aiohttp import web
+from hagent import ToolError, radio_stream
 from hagent._call import CHANNEL_MODULE
 from hagent_app.agents import Agent
 from hagent_app.machine.channel import AGENT, channel_error
@@ -34,9 +35,7 @@ from test_radio_stream import (
     until,
 )
 
-from hagent import ToolError, radio_stream
-
-RUNNER = Path(__file__).parents[2] / "machine-agent" / "src"
+RUNNER = Path(__file__).parents[3] / "machine-agent" / "src"
 if str(RUNNER) not in sys.path:
     sys.path.append(str(RUNNER))
 

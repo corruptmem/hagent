@@ -4,7 +4,8 @@
 then starts each component. A component is one area of the app, for example
 the management API or the scheduler. It implements ``Component``.
 
-To add a component, add it to ``default_components``. See ``app/README.md``.
+To add a component, add it to ``default_components``. See
+``components/hagentd/README.md``.
 """
 
 from __future__ import annotations

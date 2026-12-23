@@ -236,9 +236,9 @@ exception: `_check_stores` refuses a `[core]` that brings it back.
 ### 6. The revert
 
 The migration stores each row that it changes in a backup table. A revert
-file puts the old rows back, as `app/README.md` requires. A row that changed
-after the migration keeps its change, with the old store ID. Each store
-stays. A store whose name is not unique gets a suffix. An agent that
+file puts the old rows back, as `components/hagentd/README.md` requires. A row
+that changed after the migration keeps its change, with the old store ID. Each
+store stays. A store whose name is not unique gets a suffix. An agent that
 attaches a copy and its original keeps both IDs, because a definition cannot
 have one store two times.
 

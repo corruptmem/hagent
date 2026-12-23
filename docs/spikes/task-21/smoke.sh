@@ -22,11 +22,11 @@
 # and apparmor=hagent. The sandbox step runs "python -m hagent_app.sandbox"
 # in the app container: the probe, the isolation checks and one pandas run.
 #
-# Usage: spikes/task-21/smoke.sh   (needs Docker; no live HA, no API keys)
+# Usage: docs/spikes/task-21/smoke.sh   (needs Docker; no live HA, no API keys)
 # Set KEEP=1 to keep the containers and the volume for inspection.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 image="${IMAGE:-local/hagent:smoke}"
 ha="hagent-smoke-ha"
 app="hagent-smoke-app"
@@ -76,8 +76,8 @@ docker network create --subnet "${subnet}" "${network}" >/dev/null
 step "start FakeHA"
 docker run -d --name "${ha}" --platform linux/amd64 --network "${network}" \
   -e PYTHONPATH=/smoke \
-  -v "${root}/app/tests/helpers:/smoke/helpers:ro" \
-  -v "${root}/spikes/task-21:/smoke/bin:ro" \
+  -v "${root}/components/hagentd/tests/helpers:/smoke/helpers:ro" \
+  -v "${root}/docs/spikes/task-21:/smoke/bin:ro" \
   --entrypoint python "${image}" /smoke/bin/fake_ha_server.py >/dev/null
 
 step "write options.json"

@@ -14,7 +14,7 @@ This is a development script. The app does not import it. It compares four
 
 Run it from the repository root:
 
-    uv run --directory app python ../scripts/loop_stops.py run \\
+    uv run --directory components/hagentd python ../../scripts/loop_stops.py run \\
         --root ~/.cache/hagent-tests/loop-stops/bench --rounds 5
 
 The script starts three kinds of processes:
@@ -173,7 +173,7 @@ def _entity_ids() -> list[str]:
 async def ha_main(port_file: Path) -> None:
     """Serve the fake HA of the tests with a home of several thousand
     entities, and send ``state_changed`` events at a steady rate."""
-    sys.path.insert(0, str(REPO / "app" / "tests"))
+    sys.path.insert(0, str(REPO / "components" / "hagentd" / "tests"))
     from helpers.fake_ha import FakeHA  # noqa: PLC0415 - test helper
 
     rng = random.Random(2)  # noqa: S311 - a fixed synthetic home

@@ -835,7 +835,7 @@ describe("general settings", () => {
   });
 
   it("has no field for the settings without a UI, and no save sends them", async () => {
-    // The app keeps them (app/tests/test_settings.py,
+    // The app keeps them (components/hagentd/tests/test_settings.py,
     // test_settings_without_ui_come_from_the_options).
     const changed = makeSettings({
       settings: Object.fromEntries(

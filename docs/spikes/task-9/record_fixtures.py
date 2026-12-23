@@ -10,9 +10,9 @@ requests that Pydantic AI sends and the responses that it parses.
 
 Run it once from the repository root:
 
-    uv run python spikes/task-9/record_fixtures.py
+    uv run python docs/spikes/task-9/record_fixtures.py
 
-It writes redacted JSON files to app/tests/fixtures/providers/.
+It writes redacted JSON files to components/hagentd/tests/fixtures/providers/.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from pydantic_ai.models.openrouter import OpenRouterModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 
-OUT = Path("app/tests/fixtures/providers")
+OUT = Path("components/hagentd/tests/fixtures/providers")
 REDACT_KEYS = {"id", "user", "safety_identifier", "billing", "prompt_cache_key"}
 ID_RE = re.compile(r'"(id|item_id|response_id)":\s*"[^"]*"')
 

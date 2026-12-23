@@ -17,8 +17,8 @@ Rules for a fragment:
 The release step (`mise run release X.Y.Z`) writes the section `## X.Y.Z`
 from all fragments, in task order. It sets the version in
 `VERSION` and deletes the fragments. It does not commit. The test
-`app/tests/test_changelog.py` fails on an `## Unreleased` section, on a bad
-fragment, and when the top section is not the version in
+`components/hagentd/tests/test_changelog.py` fails on an `## Unreleased`
+section, on a bad fragment, and when the top section is not the version in
 `VERSION`.
 
 This README stays in the folder, so that git keeps the folder when it has no

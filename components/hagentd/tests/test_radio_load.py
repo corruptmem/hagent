@@ -1,7 +1,7 @@
 """The load test of the radio store (TASK-254.2). It runs only on request:
 
     HAGENT_RADIO_LOAD_TEST=1 scripts/heavy uv run pytest \\
-        app/tests/test_radio_load.py -s
+        components/hagentd/tests/test_radio_load.py -s
 
 Three parts:
 

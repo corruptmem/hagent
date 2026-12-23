@@ -89,7 +89,7 @@ B = "b" * 32
 PB = "application/x-protobuf"
 JSON = "application/json"
 TRACE = "1" * 32
-CURL_HOME = Path(__file__).parents[2] / "machine-agent/src/hagent_agent/curl"
+CURL_HOME = Path(__file__).parents[3] / "machine-agent/src/hagent_agent/curl"
 MODEL = "openai/gpt-4o-mini"
 # The model messages, without the resources and the scopes.
 MESSAGES = "SELECT COUNT(*) FROM machine_model_messages WHERE address LIKE 'sha256:%'"

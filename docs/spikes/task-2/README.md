@@ -12,7 +12,7 @@ Run it:
 
 ```sh
 set -a; . <env file with HASS_URL and HASS_TOKEN>; set +a
-uv run --with websockets python spikes/task-2/probe.py
+uv run --with websockets python docs/spikes/task-2/probe.py
 ```
 
 Results:
@@ -27,4 +27,5 @@ Results:
 - A change from another connection has a different context ID.
 - `parent_id` is null for direct calls.
 
-`app/src/hagent_app/own_writes.py` turns these results into a pure matcher.
+`components/hagentd/src/hagent_app/own_writes.py` turns these results into a
+pure matcher.

@@ -36,7 +36,7 @@ Volume=/var/lib/hagent:/data
 PodmanArgs=--ulimit=nofile=65536:65536
 # The app stops in its own budget of 15 s after SIGTERM, and a watchdog ends
 # the process 20 s after the signal. After this time, Podman kills the
-# container. app/tests/test_image_files.py checks the order.
+# container. components/hagentd/tests/test_image_files.py checks the order.
 StopTimeout=40
 
 [Service]

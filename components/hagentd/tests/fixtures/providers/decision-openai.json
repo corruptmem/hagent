@@ -1,5 +1,5 @@
 {
-  "source": "spikes/task-5/samples/decision-openai.json (recorded 2026-11-14)",
+  "source": "docs/spikes/task-5/samples/decision-openai.json (recorded 2026-11-14)",
   "path": "/v1/decisions",
   "request": {
     "model": "gpt-6-luna",

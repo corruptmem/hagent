@@ -1070,8 +1070,8 @@ The `providers` option keys are in `ProvidersConfig`
 (`src/hagent_app/providers/config.py`).
 
 The test fixtures are real responses with redacted IDs. Chat
-fixtures come from `spikes/task-9/record_fixtures.py`. Decision fixtures
-come from `spikes/task-5/samples/`.
+fixtures come from `docs/spikes/task-9/record_fixtures.py`. Decision fixtures
+come from `docs/spikes/task-5/samples/`.
 ## Ingress options
 
 The `ingress` section of `options.json` has three keys (see
@@ -1084,7 +1084,7 @@ The `ingress` section of `options.json` has three keys (see
 - `ui_origins`: more origins of the UI, for the Origin and Host check of the
   API.
 - `ui_dir`: the directory of the UI build. An empty value selects
-  `frontend/dist` in the source checkout. See `frontend/README.md`.
+  `components/web/dist` in the source checkout. See `components/web/README.md`.
 
 Tests that connect to an app from `default_components()` must allow
 `127.0.0.1` in their `Config`. `test_ingress.py` shows the pattern.

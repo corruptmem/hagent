@@ -1,6 +1,6 @@
 """The scheduler: time triggers and event triggers (task-15, TASK-160).
 
-See ``app/README.md`` (section "Triggers") and design section 12.
+See ``components/hagentd/README.md`` (section "Triggers") and design section 12.
 """
 
 from hagent_app.scheduler.component import (

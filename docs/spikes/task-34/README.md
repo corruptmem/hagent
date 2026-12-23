@@ -36,7 +36,7 @@ Run it (needs Docker, AppArmor on the host and `sudo` for
 `apparmor_parser`):
 
 ```sh
-spikes/task-34/run.sh
+docs/spikes/task-34/run.sh
 ```
 
 ## Decision

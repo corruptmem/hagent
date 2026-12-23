@@ -11,7 +11,7 @@ of them with one request each:
 The output type has a yes/no field and a choice field. The script prints the
 output and ``provider_details``, which holds the probabilities.
 
-Run: ``uv run python spikes/task-5/decisions_pydantic_ai.py``
+Run: ``uv run python docs/spikes/task-5/decisions_pydantic_ai.py``
 """
 
 from __future__ import annotations

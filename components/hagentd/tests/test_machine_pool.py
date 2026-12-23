@@ -149,7 +149,7 @@ def test_a_full_machine_has_a_cause_and_a_next_step() -> None:
 
 # -------------------------------------------------------- the host script
 
-SCRIPT = Path(__file__).parents[2] / "deploy" / "machine" / "hagent-qgroup-check.sh"
+SCRIPT = Path(__file__).parents[3] / "deploy" / "machine" / "hagent-qgroup-check.sh"
 # A fake btrfs. It logs each call. The file ``bad`` holds the number of
 # rescans until the state is good.
 BTRFS = """#!/bin/sh

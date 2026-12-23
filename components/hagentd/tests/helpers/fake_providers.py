@@ -6,8 +6,8 @@ every request, so that tests can check URLs, headers and bodies.
 
 The fixtures are real responses, recorded on 2026-11-14 with redacted IDs:
 
-- ``chat-*.json`` and ``embeddings-*.json``: ``spikes/task-9/record_fixtures.py``.
-- ``decision-*.json``: copied from ``spikes/task-5/samples/``.
+- ``chat-*.json`` and ``embeddings-*.json``: ``docs/spikes/task-9/record_fixtures.py``.
+- ``decision-*.json``: copied from ``docs/spikes/task-5/samples/``.
 
 The chat models send streamed requests (TASK-76). When a request has
 ``"stream": true`` and its reply is a JSON body with status 200, the fake

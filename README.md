@@ -15,7 +15,7 @@ hagent has two parts:
 - **App**: the container that manages the agents and serves the web UI. It
   runs on a Linux host or VM, for example Debian 13, on amd64 (x86-64).
 - **Integration**: the HA custom integration in
-  `integration/custom_components/hagent`. It connects HA to the app.
+  `components/integration/custom_components/hagent`. It connects HA to the app.
 
 The app does not run as an HA app under the Supervisor. The last version with
 that package is 0.6.0.
@@ -29,7 +29,7 @@ the manager of the machines.
 
 ### 2. Install the integration
 
-1. Copy the folder `integration/custom_components/hagent` to
+1. Copy the folder `components/integration/custom_components/hagent` to
    `/config/custom_components/hagent` on the HA host. Use the Samba share,
    the SSH app or the File editor app.
 2. Restart HA (Settings > System > Restart).
@@ -85,8 +85,8 @@ Requirements: [mise](https://mise.jdx.dev/).
 mise install      # uv, Node, npm, Backlog.md, pre-commit
 mise run setup    # sync Python and front-end dependencies, install git hooks
 mise run check    # lint, type check, test (Python and front end)
-mise run frontend-build   # build the management UI into frontend/dist
+mise run frontend-build   # build the management UI into components/web/dist
 ```
 
 Work is tracked with [Backlog.md](https://github.com/MrLesk/Backlog.md) in
-`backlog/`. Run `backlog board` to see it.
+`docs/backlog/`. Run `backlog board` to see it.

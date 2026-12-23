@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-DEPLOY = Path(__file__).resolve().parents[2] / "deploy/machine"
+DEPLOY = Path(__file__).resolve().parents[3] / "deploy/machine"
 SCRIPT = DEPLOY / "update-agent.sh"
 INSIDE = DEPLOY / "update-agent-inside.sh"
 IMAGE_FILES = DEPLOY / "image/rootfs"

@@ -1,6 +1,7 @@
 """The integration link: the WebSocket server for the HA integration (task-17).
 
-See ``docs/link.md`` for the protocol and ``app/README.md`` for the rules.
+See ``docs/link.md`` for the protocol and ``components/hagentd/README.md`` for the
+rules.
 """
 
 from hagent_app.link.component import INFO_PATH, LinkComponent

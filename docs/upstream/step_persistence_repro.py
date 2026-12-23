@@ -2,7 +2,8 @@
 
 Run from the repository root:
 
-    uv run --directory app python ../docs/upstream/step_persistence_repro.py 300 file
+    uv run --directory components/hagentd python \\
+        ../../docs/upstream/step_persistence_repro.py 300 file
 
 The first argument is the number of tool steps. The second argument is the
 store: ``none`` (no StepPersistence), ``memory`` (InMemoryStepStore), ``file``
