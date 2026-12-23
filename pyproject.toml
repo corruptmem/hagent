@@ -22,6 +22,9 @@ dev = [
     "pytest-xdist>=3.8",
     "pyyaml>=6.0.3",
     "ruff>=0.14",
+    # Only app/tests/test_scheduler_jobstore.py uses it: the control test
+    # runs the SQLAlchemy job store of APScheduler.
+    "sqlalchemy==2.1.8",
     "types-jsonschema>=4.26",
     "types-protobuf>=7.35.1.20261122",
     "types-pyyaml>=6.0",
