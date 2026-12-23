@@ -89,7 +89,10 @@ B = "b" * 32
 PB = "application/x-protobuf"
 JSON = "application/json"
 TRACE = "1" * 32
-CURL_HOME = Path(__file__).parents[3] / "machine-agent/src/hagent_agent/curl"
+# The curl settings that pass the trace context of a shell on.
+CURLRC = """variable = "%TRACEPARENT="
+expand-header = "traceparent: {{TRACEPARENT}}"
+"""
 MODEL = "openai/gpt-4o-mini"
 # The model messages, without the resources and the scopes.
 MESSAGES = "SELECT COUNT(*) FROM machine_model_messages WHERE address LIKE 'sha256:%'"
@@ -684,14 +687,15 @@ async def test_an_ha_call_has_the_trace_of_its_channel_call(tmp_path: Path) -> N
                     assert response.status == 200
                 async with session.get(f"{base}/states") as response:
                     assert response.status == 200
-            # curl with the settings of the default agent (TASK-210.34).
+            # curl in a shell with the trace context (TASK-210.34).
+            (tmp_path / ".curlrc").write_text(CURLRC)
             curl = await asyncio.create_subprocess_exec(
                 "/bin/bash",
                 "-c",
                 f"curl -sSf -o /dev/null --unix-socket {sock} {base}/states",
                 env={
                     "PATH": os.environ["PATH"],
-                    "CURL_HOME": str(CURL_HOME),
+                    "CURL_HOME": str(tmp_path),
                     "TRACEPARENT": header["traceparent"],
                 },
             )

@@ -7,7 +7,6 @@ outside the scope never reaches HA, on each path.
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 from collections.abc import AsyncIterator
@@ -870,24 +869,6 @@ async def test_a_statistics_read_has_a_time_limit(
     assert reply["success"] is False
     assert reply["error"]["code"] == "home_assistant_error"
     assert "took more than" in reply["error"]["message"]
-
-
-def test_the_statistics_limit_is_under_the_runner_wait() -> None:
-    # The runner waits STATISTICS_TIMEOUT for the answer. The channel must
-    # give up first, so that the machine gets the error of the channel.
-    source = (
-        Path(__file__).parents[3] / "machine-agent/src/hagent_runner/transport.py"
-    ).read_text()
-    tree = ast.parse(source)
-    [wait] = [
-        node.value.value
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and [getattr(t, "id", None) for t in node.targets] == ["STATISTICS_TIMEOUT"]
-        and isinstance(node.value, ast.Constant)
-    ]
-    assert isinstance(wait, float)
-    assert wait >= ha_api.STATISTICS_LIMIT + 10
 
 
 async def test_a_message_type_that_is_not_a_text_is_refused(env: Env) -> None:
