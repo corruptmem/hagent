@@ -4,7 +4,7 @@ title: Remove the agent programs from this repository and the image
 status: To Do
 assignee: []
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-23 03:32'
+updated_date: '2026-12-23 03:56'
 labels:
   - machine
   - cleanup
@@ -32,4 +32,6 @@ Remove machine-agent/, client/, the generator of the client library, update-agen
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-23: hagent-default-template no longer has hagent_machine. Remove its mentions here too: design-machine.md, OutsideHour.tsx (the text for calls outside a turn), test_machine_incus.py and the image scripts.
+
+2026-12-23: TASK-264 replaces the machine image of this repository with a published image of the agent repository. deploy/machine/image goes with TASK-264.2, not with this task.
 <!-- SECTION:NOTES:END -->
