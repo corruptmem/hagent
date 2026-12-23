@@ -14,10 +14,10 @@ node = "24"
 description = "Install dependencies and git hooks"
 run = [
   "uv sync --all-packages",
-  "uv sync --project integration",
+  "uv sync --project components/integration",
   "uv sync --project machine-agent",
-  "UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv sync --project integration --no-default-groups --group ha2611",
-  "npm ci --prefix frontend",
+  "UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv sync --project components/integration --no-default-groups --group ha2611",
+  "npm ci --prefix components/web",
   "pre-commit install",
 ]
 
@@ -40,14 +40,15 @@ run = "HAGENT_HEAVY_CLASS=typecheck {{config_root}}/scripts/heavy uv run mypy"
 description = "Run tests"
 run = "{{config_root}}/scripts/heavy uv run pytest -n ${HAGENT_TEST_WORKERS:-4} --dist worksteal"
 
-# The HA integration has its own uv project (integration/pyproject.toml),
-# because HA Core pins conflict with the app. Two environments:
-# integration/.venv (HA Core 2026.10.4 with pytest-homeassistant-custom-
-# component) and integration/.venv-ha2611 (HA Core 2026.11.1, for mypy and
-# the EVALUATE and input tests).
+# The HA integration has its own uv project
+# (components/integration/pyproject.toml), because HA Core pins conflict with
+# the app. Two environments: components/integration/.venv (HA Core 2026.10.4
+# with pytest-homeassistant-custom- component) and
+# components/integration/.venv-ha2611 (HA Core 2026.11.1, for mypy and the
+# EVALUATE and input tests).
 [tasks.test-integration]
 description = "Integration tests against HA Core in memory"
-dir = "integration"
+dir = "components/integration"
 run = [
   "{{config_root}}/scripts/heavy uv run pytest",
   "{{config_root}}/scripts/heavy env UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 pytest tests_ha2611",
@@ -55,7 +56,7 @@ run = [
 
 [tasks.typecheck-integration]
 description = "Static type checking of the integration (HA Core 2026.11.1)"
-dir = "integration"
+dir = "components/integration"
 run = "HAGENT_HEAVY_CLASS=typecheck {{config_root}}/scripts/heavy env UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 mypy"
 
 # The default agent of the machine image has its own uv project
@@ -76,15 +77,15 @@ run = "deploy/machine/image/build.sh"
 
 [tasks.frontend]
 description = "Front end: eslint, prettier, tsc and vitest"
-dir = "frontend"
+dir = "components/web"
 # Three processes of vitest, because the app tests run at the same time in
 # `mise run check`. Each one uses up to 650 MB of memory.
 env = { VITEST_MAX_WORKERS = "{{env.VITEST_MAX_WORKERS | default(value='3')}}" }
 run = "npm run check"
 
 [tasks.frontend-build]
-description = "Build the management UI into frontend/dist"
-dir = "frontend"
+description = "Build the management UI into components/web/dist"
+dir = "components/web"
 run = "npm run build"
 
 [tasks.package-app]
@@ -92,7 +93,7 @@ description = "Create the build context of the app image: build/app/hagent"
 run = "scripts/package-app.sh"
 
 [tasks.release]
-description = "Release X.Y.Z: collect changes/ into CHANGELOG.md and set VERSION"
+description = "Release X.Y.Z: collect docs/changes/ into CHANGELOG.md and set VERSION"
 usage = 'arg "<version>" help="The new version, X.Y.Z"'
 run = 'uv run python scripts/release.py "$usage_version"'
 

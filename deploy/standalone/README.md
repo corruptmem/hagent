@@ -545,8 +545,8 @@ So:
   the app. This
   gives no access that the socket does not give.
 - The outer shell writes only the config keys and device types of its
-  allowlist (`app/src/hagent_app/machine/allowlist.py`). It never copies
-  agent input into an instance config. Machines are unprivileged, have no
+  allowlist (`components/hagentd/src/hagent_app/machine/allowlist.py`). It never
+  copies agent input into an instance config. Machines are unprivileged, have no
   network interface except `lo`, and reach the app only through their
   channel socket.
 - Each machine has its own range of host user IDs. Root in a machine is a

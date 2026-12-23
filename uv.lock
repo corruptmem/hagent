@@ -628,7 +628,7 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.11" }]
 [[package]]
 name = "hagent-app"
 version = "0.0.0"
-source = { editable = "app" }
+source = { editable = "components/hagentd" }
 dependencies = [
     { name = "aiohttp" },
     { name = "anyio" },

@@ -320,7 +320,8 @@ The operator answered two questions on 2026-12-02:
 - Backlog: TASK-109. TASK-86 replaces the escalation helper. TASK-114
   rewrites the prompt and the app skills after this change.
 - The harness `ToolCallJudge`: `pydantic_ai_harness.tool_call_judge`.
-- The allowed models: `app/src/hagent_app/providers/allowed_models.py`.
+- The allowed models:
+  `components/hagentd/src/hagent_app/providers/allowed_models.py`.
 - The judge: `app/src/hagent_app/code/guard.py`. The diff check and the
   records: `app/src/hagent_app/code/guard_service.py`. The application
   of an accepted change: `app/src/hagent_app/code/guard_apply.py`. The

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Collect the CHANGELOG fragments into a release.
 
-Each change adds one fragment file to ``changes/`` (see ``changes/README.md``).
-A fragment holds the CHANGELOG entry of the change: one or more Markdown
-bullets. Parallel branches add different files, so their merges do not
+Each change adds one fragment file to ``docs/changes/`` (see
+``docs/changes/README.md``). A fragment holds the CHANGELOG entry of the change: one or
+more Markdown bullets. Parallel branches add different files, so their merges do not
 conflict on ``CHANGELOG.md``.
 
 Usage:
@@ -25,7 +25,7 @@ import re
 import sys
 from pathlib import Path
 
-CHANGES = Path("changes")
+CHANGES = Path("docs/changes")
 CHANGELOG = Path("CHANGELOG.md")
 # One line: the version. ``deploy/standalone/build.sh`` tags the image with it.
 VERSION_FILE = Path("VERSION")

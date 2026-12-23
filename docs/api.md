@@ -3729,7 +3729,7 @@ change.
 | Key | Default | Content |
 |---|---|---|
 | `allowed_addresses` | `[]` | The addresses and CIDR networks that can connect. With an empty list, the app refuses every request and logs a warning at start. For local development, use `["127.0.0.1", "::1"]`. |
-| `ui_dir` | `""` | The directory of the UI build. An empty value selects `frontend/dist` in the source checkout. |
+| `ui_dir` | `""` | The directory of the UI build. An empty value selects `components/web/dist` in the source checkout. |
 | `ui_origins` | `[]` | The origins (`scheme://host[:port]`) at which the operator opens the UI, for the Origin check. `link.host` with the app port and with no port, and loopback names, are always allowed. Add an origin when you open the UI by another name or port, for example `["http://hagent.lan"]`. |
 
 ### Provider timeout options
@@ -3764,7 +3764,8 @@ costs nothing (`cost_source` `refused`). An error event inside an open
 stream is not a refusal. A failed stream with usage costs
 that usage.
 
-The other keys are in `ProvidersConfig` (`app/src/hagent_app/providers/config.py`).
+The other keys are in `ProvidersConfig`
+(`components/hagentd/src/hagent_app/providers/config.py`).
 
 ## Pins
 

@@ -27,7 +27,7 @@ turn with a `FunctionModel` that calls a no-op tool N times. The agent has
 (`max_snapshots_per_run=1`). Run it from the repository root:
 
 ```sh
-uv run --directory app python ../docs/upstream/step_persistence_repro.py 300 file
+uv run --directory components/hagentd python ../../docs/upstream/step_persistence_repro.py 300 file
 ```
 
 The second argument selects the store: `none`, `memory`, `file` or `sqlite`.

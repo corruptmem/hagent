@@ -84,8 +84,8 @@ Tradeoffs:
   skill library itself still changes only with a release.
 - The library: `skills-library/README.md` (source, licence and
   attribution of each skill).
-- The code: `app/src/hagent_app/skills_library.py`, `turn_skills` in
-  `app/src/hagent_app/code/conversation.py`.
+- The code: `components/hagentd/src/hagent_app/skills_library.py`, `turn_skills`
+  in `app/src/hagent_app/code/conversation.py`.
 - The migration: `20261202120832_library_skills.sql`, with a revert file.
 
 - 2026-12-18: replaced by ADR 2026-12-18 "Run machine agents only" (`2026-12-18-run-machine-agents-only.md`): the app no longer ships or reads the skill library. The folder `skills-library/` stays in the repository.

@@ -237,8 +237,8 @@ Warning: the admin socket is root on the host. The app container also
 reads all Incus data (the server key, the database and the files of each
 instance). This gives the app no access that the socket does not give.
 The outer shell writes only the config keys and devices of its allowlist
-(`app/src/hagent_app/machine/allowlist.py`). It never copies agent input
-into an instance config. The standalone README
+(`components/hagentd/src/hagent_app/machine/allowlist.py`). It never copies
+agent input into an instance config. The standalone README
 (`../standalone/README.md`, section "Machine agents") gives the risk.
 
 ## 6. Install the quota service
@@ -357,7 +357,7 @@ container:
 
 ```sh
 uv sync --all-packages
-sudo HAGENT_INCUS_TEST=1 .venv/bin/python -m pytest app/tests/test_machine_incus.py
+sudo HAGENT_INCUS_TEST=1 .venv/bin/python -m pytest components/hagentd/tests/test_machine_incus.py
 ```
 
 They use the name prefix `h210t-` and remove their machines at the end. They

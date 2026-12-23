@@ -14,10 +14,10 @@ ARG BUILD_FROM=ghcr.io/home-assistant/base-debian:trixie-2026.11.0
 
 # --- Stage 1: the management UI -------------------------------------------
 FROM node:24.22.3-trixie-slim AS ui
-WORKDIR /src/frontend
-COPY source/frontend/package.json source/frontend/package-lock.json ./
+WORKDIR /src/components/web
+COPY source/components/web/package.json source/components/web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY source/frontend/ ./
+COPY source/components/web/ ./
 RUN npm run build
 
 # --- Stage 2: uv ---------------------------------------------------------
@@ -49,21 +49,22 @@ RUN apt-get update \
 RUN uv python install "${PYTHON_VERSION}"
 
 # /opt/hagent keeps the layout of the repository. The app finds the UI in
-# frontend/dist next to app/, the same path as in a source checkout.
+# components/web/dist next to components/hagentd/, the same path as in a source
+# checkout.
 WORKDIR /opt/hagent
 
 # Dependencies first, so that a source change does not reinstall them.
 COPY source/pyproject.toml source/uv.lock source/.python-version ./
-COPY source/app/pyproject.toml app/pyproject.toml
+COPY source/components/hagentd/pyproject.toml components/hagentd/pyproject.toml
 # A member of the uv workspace: uv reads its project file.
 COPY source/client/pyproject.toml client/pyproject.toml
 RUN uv sync --frozen --no-dev --package hagent-app --no-install-workspace \
         --python "${PYTHON_VERSION}"
 
-COPY source/app/src app/src
+COPY source/components/hagentd/src components/hagentd/src
 RUN uv sync --frozen --no-dev --package hagent-app --python "${PYTHON_VERSION}"
 
-COPY --from=ui /src/frontend/dist frontend/dist
+COPY --from=ui /src/components/web/dist components/web/dist
 COPY rootfs /
 
 # s6 runs the service as root. The app stores all data in /data.

@@ -32,25 +32,25 @@ repos:
         types: [python]
         pass_filenames: false
 
-  # Front end. Run `mise run setup` first, so that frontend/node_modules
+  # Front end. Run `mise run setup` first, so that components/web/node_modules
   # exists.
   - repo: local
     hooks:
       - id: frontend-eslint
         name: eslint (frontend)
-        entry: npm --prefix frontend run lint
+        entry: npm --prefix components/web run lint
         language: system
-        files: ^frontend/
+        files: ^components/web/
         pass_filenames: false
       - id: frontend-prettier
         name: prettier (frontend)
-        entry: npm --prefix frontend run format:check
+        entry: npm --prefix components/web run format:check
         language: system
-        files: ^frontend/
+        files: ^components/web/
         pass_filenames: false
       - id: frontend-tsc
         name: tsc (frontend)
-        entry: npm --prefix frontend run typecheck
+        entry: npm --prefix components/web run typecheck
         language: system
-        files: ^frontend/
+        files: ^components/web/
         pass_filenames: false

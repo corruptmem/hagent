@@ -193,7 +193,8 @@ mount covers another.
 
 Both channel forms reach the same host endpoint, so both carry the
 identity of the machine. TASK-210.3 tested both forms on Incus 6.0.4
-with the stock `debian/13` image (`app/tests/test_machine_incus.py`).
+with the stock `debian/13` image
+(`components/hagentd/tests/test_machine_incus.py`).
 
 **Security.** The three mounts keep the properties of section 3.1:
 
@@ -272,8 +273,8 @@ five devices: the root disk on the machine pool, `/hagent/bin`,
 `/hagent/run`, the TCP channel proxy and the egress proxy (section 10).
 `raw.lxc` gives `/hagent/ipc`. So a network interface in a profile cannot
 reach a machine. The allowlist of the outer shell
-(`app/src/hagent_app/machine/allowlist.py`) refuses each other config
-key, device name and device value before a request goes to Incus. A
+(`components/hagentd/src/hagent_app/machine/allowlist.py`) refuses each other
+config key, device name and device value before a request goes to Incus. A
 create must set each key of the allowlist, so that no machine starts
 without its limits, its isolated idmap or the hagent keys. The machine
 has `security.guestapi=false`: it has no `/dev/incus`, which shows the
@@ -1841,7 +1842,8 @@ Rules:
 The machine runs its own loop, tools and memory. So the outer shell and
 the surface read only a few fields of the agent definition. The descriptor
 of the machine harness lists them in `shown_fields`, the whitelist of the
-definition view. `app/tests/test_machine_fields.py` proves each read.
+definition view. `components/hagentd/tests/test_machine_fields.py` proves each
+read.
 
 | Field | Reader |
 |---|---|
@@ -2544,7 +2546,7 @@ track RSSI and estimate distance itself. Both paths are server-sent events
 (SSE): one HTTP response that sends text events until the client or the
 channel ends it. A **seq** is the number that the radio store gives each
 raw record when it writes it. The seq order is the write order. The
-source is `app/src/hagent_app/machine/radio_stream.py`.
+source is `components/hagentd/src/hagent_app/machine/radio_stream.py`.
 
 | Path | Events |
 |---|---|
@@ -2909,8 +2911,8 @@ For each declared port, the outer shell adds an Incus proxy device with
 machine and connects to `tcp:127.0.0.1:<port>` in the machine. The app
 connects to that socket. No port of the machine listens on a host network
 address. The spike did not test proxy devices with `bind=host`.
-TASK-210.6 wrote the tests in `app/tests/test_machine_incus.py`; the lead
-runs them on the VM.
+TASK-210.6 wrote the tests in `components/hagentd/tests/test_machine_incus.py`;
+the lead runs them on the VM.
 
 As built in TASK-210.6:
 
@@ -3207,7 +3209,8 @@ add to them:
 
 ## 10. Egress
 
-TASK-210.39 built this section (`app/src/hagent_app/machine/egress.py`).
+TASK-210.39 built this section
+(`components/hagentd/src/hagent_app/machine/egress.py`).
 
 - The machine has no network interface except `lo`, so no route out and
   no DNS (spike, section 6).
@@ -6337,7 +6340,8 @@ later sync of the live repository is a `git pull`.
 
 The runner is generic. It holds no rule for one agent and no entity ID. The
 source is `machine-agent/src/hagent_runner/`. The tests are
-`machine-agent/tests/test_runner.py` and `app/tests/test_machine_runner.py`.
+`machine-agent/tests/test_runner.py` and
+`components/hagentd/tests/test_machine_runner.py`.
 
 ### 20.1 Place and Python
 

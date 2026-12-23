@@ -1,17 +1,17 @@
 # uv workspace root. Shared tool settings live here.
 #
-# - app/: the hagent app (agent runtime).
+# - components/hagentd/: the hagent app (agent runtime).
 # - client/: the client library ``hagent`` for the code of an agent
 #   repository. It runs in the machine of the agent, not in the app.
-# - integration/custom_components/hagent/: the HA integration. It runs inside
-#   HA Core's interpreter. Everything targets Python 3.14, the version HA Core
-#   requires, so app and integration stay consistent.
+# - components/integration/custom_components/hagent/: the HA integration. It
+#   runs inside HA Core's interpreter. Everything targets Python 3.14, the
+#   version HA Core requires, so app and integration stay consistent.
 
 [tool.uv.workspace]
-members = ["app", "client"]
-# integration/ (HA Core pins) and machine-agent/ (the Python of the machine
-# image) are uv projects with their own locks.
-exclude = ["integration", "machine-agent"]
+members = ["components/hagentd", "client"]
+# components/integration/ (HA Core pins) and machine-agent/ (the Python of the
+# machine image) are uv projects with their own locks.
+exclude = ["components/integration", "machine-agent"]
 
 [dependency-groups]
 dev = [
@@ -22,8 +22,8 @@ dev = [
     "pytest-xdist>=3.8",
     "pyyaml>=6.0.3",
     "ruff>=0.14",
-    # Only app/tests/test_scheduler_jobstore.py uses it: the control test
-    # runs the SQLAlchemy job store of APScheduler.
+    # Only components/hagentd/tests/test_scheduler_jobstore.py uses it: the
+    # control test runs the SQLAlchemy job store of APScheduler.
     "sqlalchemy==2.1.8",
     "types-jsonschema>=4.26",
     "types-protobuf>=7.35.1.20261122",
@@ -33,7 +33,7 @@ dev = [
 [tool.ruff]
 line-length = 88
 target-version = "py314"
-extend-exclude = ["frontend"]
+extend-exclude = ["components/web"]
 
 [tool.ruff.lint]
 # Static analysis: pyflakes, pycodestyle, isort, naming, pyupgrade, bugbear,
@@ -46,7 +46,7 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = ["S101", "S105", "PLR2004"]
-"integration/tests/**" = ["S101", "S105", "S106", "PLR2004"]
+"components/integration/tests/**" = ["S101", "S105", "S106", "PLR2004"]
 "**/tests_ha2611/**" = ["S101", "S105", "PLR2004"]
 
 [tool.mypy]
@@ -54,8 +54,8 @@ python_version = "3.14"
 strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
-files = ["app/src", "app/tests", "client/src"]
-mypy_path = ["app/src", "app/tests", "client/src"]
+files = ["components/hagentd/src", "components/hagentd/tests", "client/src"]
+mypy_path = ["components/hagentd/src", "components/hagentd/tests", "client/src"]
 
 # APScheduler 3 ships no type information.
 # googleapis-common-protos ships stubs but no py.typed marker.
@@ -70,7 +70,7 @@ python = ".venv"
 python-version = "3.14"
 
 [tool.ty.src]
-include = ["app/src", "client/src"]
+include = ["components/hagentd/src", "client/src"]
 
 [tool.ty.rules]
 # Off until the follow-up task moves the code from RetryPromptPart
@@ -80,9 +80,9 @@ include = ["app/src", "client/src"]
 deprecated = "ignore"
 
 [tool.pytest.ini_options]
-testpaths = ["app/tests"]
+testpaths = ["components/hagentd/tests"]
 addopts = "-ra"
-pythonpath = ["app/tests"]
+pythonpath = ["components/hagentd/tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 # A test that hangs fails after 300 s (pytest-timeout), so a full check

@@ -33,8 +33,8 @@ uses a `FunctionModel` that compacts on demand (profile
 handler. Run it from the repository root:
 
 ```sh
-uv run --directory app python ../docs/upstream/detectloops_compact_history_repro.py without
-uv run --directory app python ../docs/upstream/detectloops_compact_history_repro.py with
+uv run --directory components/hagentd python ../../docs/upstream/detectloops_compact_history_repro.py without
+uv run --directory components/hagentd python ../../docs/upstream/detectloops_compact_history_repro.py with
 ```
 
 Results:

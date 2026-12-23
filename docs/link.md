@@ -8,7 +8,7 @@ carries.
 ## Terms
 
 - **Integration**: the HA custom integration in
-  `integration/custom_components/hagent`. HA Core loads it.
+  `components/integration/custom_components/hagent`. HA Core loads it.
 - **App**: the hagent app. It runs in its own container.
 - **Link**: one WebSocket connection from the integration to the app.
 - **Shared secret**: a random text that the app creates on the first start.

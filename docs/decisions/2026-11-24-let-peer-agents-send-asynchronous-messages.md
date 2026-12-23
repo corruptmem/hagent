@@ -119,8 +119,8 @@ of its own.
 - Design: `docs/design.md` sections 7.1, 7.7, 8, 9.1, 17 and 21.
 - API: `docs/api.md`, "Agent definition" (`peers`, `tools.peer`), "Peer
   tools" and the chat timeline field `peer`.
-- Code: `app/src/hagent_app/peers/service.py` and
-  `app/src/hagent_app/tools/peer_tools.py`.
+- Code: `components/hagentd/src/hagent_app/peers/service.py` and
+  `components/hagentd/src/hagent_app/tools/peer_tools.py`.
 - Revisit when agents need structured data in a message, a blocking
   answer, or when indirect chains (through schedules or HA states) cause
   cost that the hourly limit does not stop.

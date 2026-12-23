@@ -1,0 +1,1072 @@
+"""The integration link: a WebSocket server for the HA integration.
+
+The HA integration (``components/integration/custom_components/hagent``) runs inside
+HA Core. It connects to ``LINK_PATH`` from HA Core, so the Ingress guard
+exempts exactly that path. The link authenticates each
+connection itself: the upgrade request must carry the shared secret in the
+``Authorization`` header. Otherwise the app answers 401 and does not open the
+WebSocket. ``docs/link.md`` describes the messages.
+
+Terms:
+
+- **Agent snapshot**: the data of one agent that the integration shows on
+  the agent device (name, status, last result, cost today, and so on).
+- **Delivered result**: a result that the app returned to a waiting
+  ``invoke`` command. The integration fires ``hagent_result`` only for
+  results that it did not receive as response data.
+- **Declared input** (TASK-83): an HA entity that an agent of the removed code
+  harness declared. No agent declares inputs now: the command ``input``
+  answers ``unknown_input``.
+- **Run mark** (TASK-153): the start or the end of an invocation of an
+  agent. A run mark sends the snapshot of the agent at once, with the new
+  ``status``, ``running`` and ``last_result``.
+- **Radio tap** (TASK-254.1): on request, the integration reads the
+  advert table of each HA Bluetooth scanner and sends new records with
+  the command ``radio_records``. The ``hello`` holds the settings (the
+  ``radio`` section of the options, off by default). ``radio_sink``
+  receives the records: the radio store (TASK-254.2).
+- **Duration cache** (TASK-153): the duration fields of the snapshot
+  (``last_invocation``) of each agent, with the loop time
+  of the read. A snapshot reads the durations again only when the cache is
+  older than ``agent_update_seconds``. A run mark inside the interval
+  schedules one deferred mark at the end of the interval, so the last
+  snapshot holds fresh durations. So an agent that runs every few seconds
+  does not fill the HA recorder with duration changes, and a snapshot
+  does not query the durations each time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import socket
+import sqlite3
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from decimal import Decimal
+from functools import partial
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+from aiohttp import WSMsgType, web
+
+from hagent_app.agents import Agent, AgentReader, AgentSwitch
+from hagent_app.agents.models import AgentNotFoundError
+from hagent_app.harness.descriptor import Feature, has
+from hagent_app.harness.turns import TURN_SOURCE_LIKE
+from hagent_app.http.errors import ApiError, json_response
+from hagent_app.http.events import ChangeEvent, ChangeEvents
+from hagent_app.link import durations as duration_rows
+from hagent_app.link.config import LinkConfig
+from hagent_app.link.protocol import (
+    APPROVAL_DELIVERY,
+    CREDIT,
+    DATABASE,
+    INSTALLATION_BUDGETS,
+    INVALID_MESSAGE,
+    LAST_INVOCATION,
+    LINK_PATH,
+    MAX_MESSAGE_BYTES,
+    MAX_OUTPUTS_BYTES,
+    NOT_FOUND,
+    OUTPUTS_WITHHELD,
+    PROTOCOL_REVISION,
+    PROTOCOL_VERSION,
+    RADIO,
+    RADIO_RECORDS,
+    STATUS_BUDGET,
+    STATUS_ERROR,
+    STATUS_IDLE,
+    STATUS_OFF,
+    STATUS_RUNNING,
+    STATUS_STOPPED,
+    STATUS_UNAVAILABLE,
+    TIMEOUT,
+    UNKNOWN_COMMAND,
+    LinkError,
+    agent_snapshot,
+    credit_state,
+    error_response,
+    last_result_data,
+    parse_input,
+    parse_invoke,
+    response,
+)
+from hagent_app.link.secret import load_or_create_secret, secret_matches
+from hagent_app.radio import (
+    RadioConfig,
+    RadioSink,
+    parse_batch,
+    radio_state,
+)
+from hagent_app.router.errors import RouterNotRunningError
+from hagent_app.router.models import (
+    NOT_RUNNING,
+    REMOVED_SOURCES,
+    InvocationResult,
+)
+from hagent_app.router.store import path_sql
+
+if TYPE_CHECKING:
+    from hagent_app.app import AppContext
+    from hagent_app.router import RouterComponent
+
+_LOG = logging.getLogger(__name__)
+
+INFO_PATH = "/api/integration"
+# Outgoing messages per connection. A slow client loses its connection; it
+# loads every agent again when it reconnects.
+SEND_QUEUE_SIZE = 1024
+
+type CostSource = Callable[[str], Awaitable[tuple[Decimal, Decimal]]]
+# The spent daily budgets of an agent as JSON objects (TASK-131).
+type BudgetSource = Callable[[str], Awaitable[list[dict[str, Any]]]]
+# The open pins of an agent (TASK-158): ``{"open", "titles"}``.
+type PinSource = Callable[[str], Awaitable[dict[str, Any]]]
+# The spent budgets of the harnesses as JSON objects (TASK-208.6).
+type InstallationBudgetSource = Callable[[], Awaitable[list[dict[str, Any]]]]
+# The status of an agent that is on, from its harness (TASK-210.9), or
+# ``None`` for a harness with no status of its own.
+type StatusSource = Callable[[Agent], Awaitable[str | None]]
+
+
+# A machine in these states makes no call.
+_NOT_RUNNING = frozenset({STATUS_UNAVAILABLE, STATUS_ERROR, STATUS_STOPPED})
+
+
+class OutputSource(Protocol):
+    """The managed outputs of an agent for its snapshot (task-64)."""
+
+    async def link_outputs(self, agent_id: str) -> list[dict[str, Any]]:
+        """The outputs with their values, in the link form."""
+        ...
+
+    async def link_devices(self, agent_id: str) -> list[dict[str, Any]]:
+        """The managed devices (TASK-137), in the link form."""
+        ...
+
+
+class _Connection:
+    """One authenticated integration connection."""
+
+    def __init__(self, ws: web.WebSocketResponse) -> None:
+        self.ws = ws
+        self.queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(
+            SEND_QUEUE_SIZE
+        )
+        self.tasks: set[asyncio.Task[None]] = set()
+
+    def send(self, message: dict[str, Any]) -> None:
+        try:
+            self.queue.put_nowait(message)
+        except asyncio.QueueFull:
+            _LOG.warning("the integration link is too slow; closing it")
+            self.close()
+
+    def close(self) -> None:
+        with contextlib.suppress(asyncio.QueueEmpty):
+            while True:
+                self.queue.get_nowait()
+        self.queue.put_nowait(None)
+
+
+class LinkComponent:
+    """The integration link. List it after ``router`` in ``default_components``.
+
+    ``exempt_paths`` is the value for ``IngressGuard(exempt_paths=...)``. It
+    holds only the exact link path, not its subpaths.
+    """
+
+    name = "link"
+    exempt_paths = (LINK_PATH,)
+
+    def __init__(
+        self,
+        events: ChangeEvents,
+        router: RouterComponent,
+        *,
+        cost: CostSource | None = None,
+        outputs: OutputSource | None = None,
+        budgets: BudgetSource | None = None,
+    ) -> None:
+        self._events = events
+        # The status of a machine agent (TASK-210.9).
+        self.status: StatusSource | None = None
+        # The open pins of the agents (TASK-158): ``PinsComponent``.
+        self.pins: PinSource | None = None
+        # The OpenRouter credit balance (TASK-186): ``CreditWatcher.status``.
+        self.credit: Callable[[], dict[str, Any] | None] | None = None
+        # The database size (TASK-219): ``DiagnosticsComponent.database_state``.
+        self.database: Callable[[], dict[str, Any]] | None = None
+        # The spent daily budgets of an agent (TASK-131).
+        self._budgets = budgets
+        # The spent budgets of the harnesses (TASK-208.6), and the list that
+        # the link sent last. The refresher
+        # sends the list again when it changed (``_check_installation``).
+        self.installation_budgets: InstallationBudgetSource | None = None
+        self._installation_sent: list[dict[str, Any]] | None = None
+        self._installation_due = False
+        self._router = router
+        self._cost = cost
+        # The managed outputs of each agent (task-64): ``OutputsComponent``.
+        self._outputs = outputs
+        self._ctx: AppContext | None = None
+        self._config = LinkConfig()
+        # The radio tap (TASK-254.1): its settings and the sink of the
+        # records. The app sets the radio store (TASK-254.2) as the sink.
+        # With no sink, the link takes the records and drops them.
+        self._radio = RadioConfig()
+        self.radio_sink: RadioSink | None = None
+        self._radio_seen = False
+        self._secret = ""
+        self._reader: AgentReader | None = None
+        # Only the on/off switch: the link changes no definition.
+        self._service: AgentSwitch | None = None
+        self._connections: set[_Connection] = set()
+        self._dirty: set[str] = set()
+        # The agents with a chat event, and the harness status of each agent that
+        # the link sent last. The events are many, so the link sends a snapshot
+        # only when the status changed.
+        self._check: set[str] = set()
+        self._own_sent: dict[str, str | None] = {}
+        # The duration cache of each agent (loop time of the read, the
+        # fields), and the deferred marks that refresh it (TASK-153).
+        self._durations: dict[str, tuple[float, dict[str, dict[str, Any] | None]]] = {}
+        self._deferred: dict[str, asyncio.TimerHandle] = {}
+        self._wake = asyncio.Event()
+        self._last: dict[str, dict[str, Any]] = {}
+        # The agents whose outputs the link leaves out for their size, so
+        # that the log gets one line for each change (review R2).
+        self._withheld: set[str] = set()
+        # Invocations that an invoke command waits for, and invocations
+        # whose caller got an error (on_timeout: cancel).
+        self._waiting: set[str] = set()
+        self._suppressed: set[str] = set()
+        self._tasks: list[asyncio.Task[None]] = []
+        self._refreshes: set[asyncio.Task[None]] = set()
+        self._unsubscribe: Callable[[], None] | None = None
+        # Sub-agents (task-51.5) stay out of HA: no entities, no result
+        # events, no invocations and no switch through the link. Their
+        # parent agent controls them.
+        self._sub_agents: set[str] = set()
+        router.add_result_listener(self._on_result)
+        router.add_activity_listener(self._on_activity)
+
+    # ------------------------------------------------------------ lifecycle
+
+    async def start(self, ctx: AppContext) -> None:
+        """Load the secret, then accept connections."""
+        self._config = ctx.config.section("link", LinkConfig)
+        self._radio = ctx.config.section("radio", RadioConfig)
+        self._secret = await asyncio.to_thread(
+            load_or_create_secret, ctx.config.data_dir
+        )
+        self._ctx = ctx
+        self._reader = AgentReader(ctx.db)
+        self._service = AgentSwitch(ctx.db, self._events)
+        self._wake = asyncio.Event()
+        self._unsubscribe = self._events.subscribe(self._on_change)
+        self._tasks = [
+            asyncio.create_task(self._refresher(), name="link-refresh"),
+            asyncio.create_task(self._ticker(), name="link-tick"),
+        ]
+        _LOG.info(
+            "add the integration in HA by hand: host %s, port %s",
+            self._host(),
+            ctx.config.port,
+        )
+
+    async def stop(self) -> None:
+        """Close every connection and stop the background tasks."""
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        for conn in list(self._connections):
+            conn.close()
+        for handle in self._deferred.values():
+            handle.cancel()
+        self._deferred.clear()
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks = []
+        self._ctx = None
+
+    @property
+    def secret(self) -> str:
+        """The shared secret. Empty before start."""
+        return self._secret
+
+    def routes(self) -> list[web.RouteDef]:
+        """The link WebSocket and the guarded set-up information route."""
+        return [web.get(LINK_PATH, self._link_ws), web.get(INFO_PATH, self._info)]
+
+    # ------------------------------------------------------------- routes
+
+    async def _info(self, _request: web.Request) -> web.Response:
+        """``GET api/integration``: what the integration set-up needs.
+
+        This route is not under the exempt link path, so the Ingress guard
+        checks it like every other route.
+        """
+        if self._ctx is None:
+            raise ApiError(503, "not_ready", "the link is not running")
+        return json_response(
+            {
+                "host": self._host(),
+                "port": self._ctx.config.port,
+                "path": LINK_PATH,
+                "secret": self._secret,
+                "protocol": PROTOCOL_VERSION,
+                "revision": PROTOCOL_REVISION,
+                "connections": len(self._connections),
+            }
+        )
+
+    def output_state(self, agent_id: str) -> Literal["link_down", "withheld"] | None:
+        """Why HA cannot show the outputs of the agent now, or ``None``:
+        no link is open, or the link leaves out the outputs for their size."""
+        if not self._connections:
+            return "link_down"
+        if agent_id in self._withheld:
+            return "withheld"
+        return None
+
+    async def _link_ws(self, request: web.Request) -> web.StreamResponse:
+        if self._ctx is None:
+            raise ApiError(503, "not_ready", "the link is not running")
+        if not secret_matches(self._secret, request.headers.get("Authorization")):
+            _LOG.warning("refused an integration link from %s", request.remote)
+            raise ApiError(401, "unauthorized", "the link secret is not valid")
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_MESSAGE_BYTES)
+        await ws.prepare(request)
+        conn = _Connection(ws)
+        sender = asyncio.create_task(self._sender(conn))
+        try:
+            conn.send(await self._hello())
+            self._connections.add(conn)
+            if len(self._connections) == 1 and self.radio_sink is not None:
+                self.radio_sink.link_state(True)
+            _LOG.info("the integration link connected from %s", request.remote)
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    self._dispatch(conn, msg.data)
+                elif msg.type == WSMsgType.ERROR:
+                    break
+        finally:
+            was_up = conn in self._connections
+            self._connections.discard(conn)
+            if was_up and not self._connections and self.radio_sink is not None:
+                # The radio store marks the time without records (TASK-254.2).
+                self.radio_sink.link_state(False)
+            for task in list(conn.tasks):
+                task.cancel()
+            conn.close()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sender
+            await ws.close()
+            _LOG.info("the integration link disconnected")
+        return ws
+
+    @staticmethod
+    async def _sender(conn: _Connection) -> None:
+        while (message := await conn.queue.get()) is not None:
+            try:
+                await conn.ws.send_str(_encode(message))
+            except ConnectionError, RuntimeError:
+                break
+        await conn.ws.close()
+
+    # ----------------------------------------------------------- commands
+
+    def _dispatch(self, conn: _Connection, text: str) -> None:
+        try:
+            msg = json.loads(text)
+        except ValueError:
+            conn.send(error_response(None, INVALID_MESSAGE, "the message is not JSON"))
+            return
+        msg_id = msg.get("id") if isinstance(msg, dict) else None
+        if not isinstance(msg, dict) or not isinstance(msg_id, int):
+            conn.send(
+                error_response(None, INVALID_MESSAGE, "a command needs an integer id")
+            )
+            return
+        task = asyncio.create_task(self._command(conn, msg_id, msg))
+        conn.tasks.add(task)
+        task.add_done_callback(conn.tasks.discard)
+
+    async def _command(
+        self, conn: _Connection, msg_id: int, msg: dict[str, Any]
+    ) -> None:
+        kind = msg.get("type")
+        try:
+            if kind == "invoke":
+                data = await self._invoke(msg)
+            elif kind == "cancel":
+                data = await self._cancel(msg)
+            elif kind == "set_enabled":
+                data = await self._set_enabled(msg)
+            elif kind == "input":
+                data = await self._input(msg)
+            elif kind == RADIO_RECORDS:
+                data = self._radio_records(msg)
+            elif kind == "ping":
+                data = {}
+            else:
+                data = _unknown(kind)
+        except LinkError as err:
+            conn.send(error_response(msg_id, err.code, err.message))
+            return
+        except Exception as err:
+            _LOG.exception("link command %s failed", kind)
+            conn.send(error_response(msg_id, "internal_error", repr(err)))
+            return
+        conn.send(response(msg_id, data))
+
+    def _radio_records(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """Take the records of the radio tap (revision 18, TASK-254.1)."""
+        try:
+            batch = parse_batch(msg)
+        except ValueError as err:
+            raise LinkError(INVALID_MESSAGE, str(err)) from err
+        sink = self.radio_sink
+        if sink is not None:
+            sink.add(batch)
+        if not self._radio_seen:
+            self._radio_seen = True
+            _LOG.info(
+                "the radio tap sends records: %d in the first message",
+                len(batch.records),
+            )
+        return {}
+
+    def radio_stats(self) -> dict[str, Any]:
+        """The radio tap settings and counts, for the diagnostics."""
+        sink = self.radio_sink
+        return {
+            "settings": radio_state(self._radio),
+            "counts": None if sink is None else sink.stats(),
+        }
+
+    def set_radio(self, config: RadioConfig) -> None:
+        """Change the radio tap settings and send them to the integration."""
+        self._radio = config
+        self._broadcast({"type": RADIO, RADIO: radio_state(config)})
+
+    async def _refuse_sub_agent(self, agent_id: str) -> None:
+        """Refuse a link command for a sub-agent, as for an unknown agent."""
+        agent = await self._agents().get(agent_id)
+        if agent is not None and agent.parent_agent_id is not None:
+            self._sub_agents.add(agent_id)
+            raise LinkError(
+                "agent_not_found",
+                "the agent is a sub-agent; only its parent agent invokes it",
+            )
+
+    async def _invoke(self, msg: dict[str, Any]) -> dict[str, Any]:
+        command = parse_invoke(msg)
+        request = command.request
+        await self._refuse_sub_agent(request.agent_id)
+        try:
+            handle = await self._router.submit(request)
+        except RouterNotRunningError as err:
+            raise LinkError(NOT_RUNNING, str(err)) from err
+        invocation_id = handle.invocation_id
+        if not command.wait:
+            if handle.done():
+                return (await handle.result()).to_data()
+            return {"invocation_id": invocation_id, "status": "queued"}
+        self._waiting.add(invocation_id)
+        try:
+            result = await asyncio.wait_for(handle.result(), command.timeout)
+        except TimeoutError:
+            on_timeout = command.on_timeout or await self._default_on_timeout(
+                request.agent_id
+            )
+            if on_timeout == "cancel":
+                self._suppressed.add(invocation_id)
+                await self._router.cancel(invocation_id)
+                msg_text = (
+                    f"the invocation did not finish in {command.timeout:g} s;"
+                    " the app cancelled it"
+                )
+                raise LinkError(TIMEOUT, msg_text) from None
+            return {
+                "invocation_id": invocation_id,
+                "status": "running",
+                "timed_out": True,
+            }
+        finally:
+            self._waiting.discard(invocation_id)
+        return result.to_data()
+
+    async def _input(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """Refuse the change of a declared input. No agent declares inputs
+        since TASK-255.4. An integration can still hold an old entity."""
+        command = parse_input(msg)
+        await self._refuse_sub_agent(command.agent_id)
+        if await self._agents().get(command.agent_id) is None:
+            raise LinkError("agent_not_found", "no agent has this ID")
+        raise LinkError("unknown_input", "the agent has no declared inputs")
+
+    async def _default_on_timeout(self, agent_id: str) -> str:
+        """``cancel`` for agents with control entities (the old outputs,
+        TASK-248.1), ``continue`` for others (9.2)."""
+        agent = await self._agents().get(agent_id)
+        if agent is not None and agent.definition.tools.ha.control.entities:
+            return "cancel"
+        return "continue"
+
+    async def _cancel(self, msg: dict[str, Any]) -> dict[str, Any]:
+        invocation_id = msg.get("invocation_id")
+        if not isinstance(invocation_id, str):
+            raise LinkError(INVALID_MESSAGE, "'invocation_id' must be a text")
+        if not await self._router.cancel(invocation_id):
+            raise LinkError(NOT_FOUND, "no queued or running invocation has this ID")
+        return {}
+
+    async def _set_enabled(self, msg: dict[str, Any]) -> dict[str, Any]:
+        agent_id = msg.get("agent_id")
+        enabled = msg.get("enabled")
+        if not isinstance(agent_id, str) or not isinstance(enabled, bool):
+            raise LinkError(INVALID_MESSAGE, "set_enabled needs agent_id and enabled")
+        if self._service is None:
+            raise LinkError(NOT_RUNNING, "the link is not running")
+        await self._refuse_sub_agent(agent_id)
+        try:
+            agent = await self._service.set_enabled(agent_id, enabled)
+        except AgentNotFoundError as err:
+            raise LinkError("agent_not_found", err.message) from err
+        return {"enabled": agent.enabled}
+
+    # ------------------------------------------------------------ snapshots
+
+    def _agents(self) -> AgentReader:
+        if self._reader is None:
+            raise LinkError(NOT_RUNNING, "the link is not running")
+        return self._reader
+
+    async def _hello(self) -> dict[str, Any]:
+        assert self._ctx is not None  # noqa: S101 - checked by the caller
+        agents = []
+        own: dict[str, str | None] = {}
+        for agent in await self._agents().list_agents():
+            if agent.parent_agent_id is None:
+                agents.append(await self._snapshot(agent, own))
+            else:
+                self._sub_agents.add(agent.id)
+        hello = {
+            "type": "hello",
+            "protocol": PROTOCOL_VERSION,
+            "revision": PROTOCOL_REVISION,
+            "installation_id": self._ctx.installation_id,
+            "agents": agents,
+        }
+        # The app has no approvals (TASK-159). An empty list clears the
+        # delivery repair issue of an integration of revision 7 or later
+        # (TASK-138).
+        hello[APPROVAL_DELIVERY] = []
+        # TASK-186: the credit balance. A low balance raises one repair
+        # issue in an integration of revision 12 or later.
+        hello[CREDIT] = self._credit_state()
+        # TASK-219: the database size. A large database raises one repair
+        # issue in an integration of revision 13 or later.
+        hello[DATABASE] = self._database_state()
+        # TASK-254.1: the radio tap settings. An integration of revision 18
+        # or later starts the tap when ``enabled`` is true.
+        hello[RADIO] = radio_state(self._radio)
+        # TASK-208.6: the spent budgets of the harnesses. Each raises
+        # one repair issue in an integration of
+        # revision 14 or later.
+        installation = await self._installation_budgets()
+        if installation is not None:
+            hello[INSTALLATION_BUDGETS] = installation
+            self._installation_sent = installation
+        else:
+            # The integration has no list from this connection (review S2):
+            # the next good read sends the list, also an unchanged one.
+            self._installation_sent = None
+            if self.installation_budgets is not None:
+                self._check_installation_soon()
+        for agent_id, size in _fit_hello(hello):
+            self._note_withheld(agent_id, withheld=True, size=size)
+        for agent_id, value in own.items():
+            # This connection and an older one can have different values: the next
+            # snapshot goes to both.
+            if self._own_sent.setdefault(agent_id, value) != value:
+                self._mark(agent_id)
+        return hello
+
+    def _note_withheld(self, agent_id: str, *, withheld: bool, size: int = 0) -> None:
+        """Log a change of the withheld state of the outputs of an agent."""
+        if withheld and agent_id not in self._withheld:
+            self._withheld.add(agent_id)
+            _LOG.error(
+                "the link leaves out the managed outputs of agent %s (%d bytes; "
+                "the bounds are %d for the outputs and %d for the hello); HA "
+                "shows them as unavailable; delete outputs or shorten their "
+                "options",
+                agent_id,
+                size,
+                MAX_OUTPUTS_BYTES,
+                MAX_MESSAGE_BYTES,
+            )
+        elif not withheld and agent_id in self._withheld:
+            self._withheld.discard(agent_id)
+            _LOG.info("the link sends the managed outputs of agent %s again", agent_id)
+
+    async def _link_outputs(
+        self, agent: Agent
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+        """The outputs and the devices (TASK-137) of the snapshot. ``None``
+        leaves both fields out, so the integration keeps the output entities
+        and the devices (review M1)."""
+        if self._outputs is None:
+            return None
+        try:
+            outputs = await self._outputs.link_outputs(agent.id)
+            devices = await self._outputs.link_devices(agent.id)
+        except Exception:
+            _LOG.warning("no output data for agent %s", agent.id, exc_info=True)
+            return None
+        return outputs, devices
+
+    async def _snapshot(
+        self, agent: Agent, owned: dict[str, str | None] | None = None
+    ) -> dict[str, Any]:
+        """The snapshot. ``owned`` gets the harness status that it has."""
+        running = self._router.running_count(agent.id)
+        last = self._last.get(agent.id)
+        if last is None:
+            last = await self._load_last(agent.id)
+            if last is not None:
+                self._last[agent.id] = last
+        cost: Decimal | None = None
+        remaining: Decimal | None = None
+        if self._cost is not None:
+            try:
+                cost, remaining = await self._cost(agent.id)
+            except Exception:
+                _LOG.debug("no cost data for agent %s", agent.id, exc_info=True)
+        budgets = await self._budgets_of(agent)
+        own = await self._own_status(agent)
+        (owned if owned is not None else {})[agent.id] = own
+        if not agent.enabled:
+            status = STATUS_OFF
+        elif own is not None and own in _NOT_RUNNING:
+            status = own
+        elif own is not None:
+            # An inbox item can run after its invocation ended, and the spent
+            # budget explains why nothing goes on.
+            spent = budgets or (remaining is not None and remaining <= 0)
+            status = STATUS_BUDGET if spent else own
+        elif running:
+            status = STATUS_RUNNING
+        elif budgets or (remaining is not None and remaining <= 0):
+            status = STATUS_BUDGET
+        elif last is not None and last.get("status") == "error":
+            status = STATUS_ERROR
+        else:
+            status = STATUS_IDLE
+        found = await self._link_outputs(agent)
+        outputs, devices = (None, None) if found is None else found
+        durations = await self._durations_of(agent)
+        snapshot = agent_snapshot(
+            agent,
+            status=status,
+            running=running,
+            cost_today_usd=None if cost is None else float(cost),
+            last_result=last,
+            outputs=outputs,
+            inputs=[],
+            budgets=budgets,
+            devices=devices,
+            durations=durations,
+            pins=await self._pins_of(agent),
+        )
+        if outputs is not None:
+            self._fit_outputs(snapshot, outputs)
+        return snapshot
+
+    async def _own_status(self, agent: Agent) -> str | None:
+        """The status that the harness of the agent gives (TASK-210.9)."""
+        if self.status is None or not agent.enabled:
+            return None
+        try:
+            return await self.status(agent)
+        except Exception:
+            _LOG.warning("no status for agent %s", agent.id, exc_info=True)
+            return None
+
+    async def _durations_of(self, agent: Agent) -> dict[str, dict[str, Any] | None]:
+        """The run durations of the snapshot (revision 10, TASK-153). A
+        field that the app cannot read stays out of the snapshot.
+
+        The app reads the durations at most once in each
+        ``agent_update_seconds``. Inside the interval, the snapshot uses
+        the duration cache."""
+        assert self._ctx is not None  # noqa: S101 - set before connections
+        now = asyncio.get_running_loop().time()
+        cached = self._durations.get(agent.id)
+        if cached is not None and now - cached[0] < self._config.agent_update_seconds:
+            return dict(cached[1])
+        readers: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
+            (
+                LAST_INVOCATION,
+                partial(duration_rows.last_invocation, agent_id=agent.id),
+            )
+        ]
+        found: dict[str, dict[str, Any] | None] = {}
+        for key, reader in readers:
+            try:
+                found[key] = await self._ctx.db.run(reader)
+            except Exception:
+                _LOG.warning("no %s for agent %s", key, agent.id, exc_info=True)
+        if len(found) == len(readers):
+            # A failed read is not cached: the next snapshot tries again.
+            self._durations[agent.id] = (now, dict(found))
+        return found
+
+    async def _pins_of(self, agent: Agent) -> dict[str, Any] | None:
+        """The open pins of the agent (revision 11, TASK-158), or
+        ``None``: the field then stays out of the snapshot."""
+        if self.pins is None or not has(agent.definition, Feature.PINS):
+            return None
+        try:
+            return await self.pins(agent.id)
+        except Exception:
+            _LOG.warning("no pin data for agent %s", agent.id, exc_info=True)
+            return None
+
+    async def _budgets_of(self, agent: Agent) -> list[dict[str, Any]] | None:
+        """The spent budgets of the snapshot (TASK-131). ``None`` leaves the
+        field out, so that a read failure clears no repair issue."""
+        if self._budgets is None:
+            return None
+        try:
+            return await self._budgets(agent.id)
+        except Exception:
+            _LOG.warning("no budget data for agent %s", agent.id, exc_info=True)
+            return None
+
+    async def _installation_budgets(self) -> list[dict[str, Any]] | None:
+        """The spent budgets of the harnesses (TASK-208.6). ``None``
+        when the app cannot read them."""
+        if self.installation_budgets is None:
+            return None
+        try:
+            return await self.installation_budgets()
+        except Exception:
+            _LOG.warning("no installation budget data", exc_info=True)
+            return None
+
+    def _check_installation_soon(self) -> None:
+        """Let the refresher check the installation budgets."""
+        self._installation_due = True
+        self._wake.set()
+
+    async def _check_installation(self) -> None:
+        """Send the installation budgets when they changed since the last
+        send (TASK-208.6)."""
+        self._installation_due = False
+        if not self._connections:
+            return
+        found = await self._installation_budgets()
+        if found is None or found == self._installation_sent:
+            return
+        self._installation_sent = found
+        self._broadcast({"type": INSTALLATION_BUDGETS, INSTALLATION_BUDGETS: found})
+
+    def _fit_outputs(
+        self, snapshot: dict[str, Any], outputs: list[dict[str, Any]]
+    ) -> None:
+        """Leave out ``outputs`` above MAX_OUTPUTS_BYTES (review R2).
+
+        Only the outputs list can be large, so only it is measured (review
+        R6). A large last result does not hide the outputs.
+        """
+        size = len(_encode_value(outputs).encode())
+        withheld = size > MAX_OUTPUTS_BYTES
+        if withheld:
+            # The devices go with the outputs: the integration keeps both.
+            del snapshot["outputs"]
+            snapshot.pop("devices", None)
+            snapshot[OUTPUTS_WITHHELD] = True
+        self._note_withheld(str(snapshot["id"]), withheld=withheld, size=size)
+
+    async def _load_last(self, agent_id: str) -> dict[str, Any] | None:
+        assert self._ctx is not None  # noqa: S101 - set before connections
+        row = await self._ctx.db.run(lambda c: _last_row(c, agent_id))
+        if row is None:
+            return None
+        (inv_id, status, path, result, code, error, finished) = row
+        value = None if result is None else json.loads(result)
+        return last_result_data(
+            InvocationResult(
+                inv_id,
+                agent_id,
+                status,
+                path=path,
+                result=value,
+                error_code=code,
+                error=error,
+            ),
+            finished,
+        )
+
+    # --------------------------------------------------------------- events
+
+    def _credit_state(self) -> dict[str, Any]:
+        status = None
+        if self.credit is not None:
+            try:
+                status = self.credit()
+            except Exception:
+                _LOG.exception("cannot read the credit balance")
+        return credit_state(status)
+
+    def _database_state(self) -> dict[str, Any]:
+        if self.database is not None:
+            try:
+                return self.database()
+            except Exception:
+                _LOG.exception("cannot read the database size")
+        return {"large": None, "used_mb": None, "file_mb": None, "threshold_mb": None}
+
+    def database_changed(self) -> None:
+        """Send the database size: its large state changed (TASK-219)."""
+        self._broadcast({"type": DATABASE, DATABASE: self._database_state()})
+
+    def credit_changed(self) -> None:
+        """Send the credit balance: its low state changed (TASK-186)."""
+        self._broadcast({"type": CREDIT, CREDIT: self._credit_state()})
+
+    def _broadcast(self, message: dict[str, Any]) -> None:
+        for conn in list(self._connections):
+            conn.send(message)
+
+    def _mark(self, agent_id: str) -> None:
+        """Send the snapshot of the agent at once."""
+        self._dirty.add(agent_id)
+        self._wake.set()
+
+    def _mark_run(self, agent_id: str) -> None:
+        """A run mark (TASK-153): send the snapshot at once. If the
+        duration cache is fresh, the snapshot uses it, so one deferred mark
+        at the end of the interval sends the fresh durations."""
+        self._mark(agent_id)
+        if agent_id in self._deferred:
+            return
+        cached = self._durations.get(agent_id)
+        if cached is None:
+            return
+        loop = asyncio.get_running_loop()
+        due = cached[0] + self._config.agent_update_seconds
+        if loop.time() < due:
+            self._deferred[agent_id] = loop.call_at(due, self._deferred_mark, agent_id)
+
+    def _deferred_mark(self, agent_id: str) -> None:
+        self._deferred.pop(agent_id, None)
+        self._mark(agent_id)
+
+    def _on_change(self, event: ChangeEvent) -> None:
+        # ``outputs`` (task-64): a managed output of the agent changed.
+        # ``pins`` (TASK-158): a pin of an agent opened or closed.
+        if event.topic in {
+            "agents",
+            "outputs",
+            "pins",
+        }:
+            if event.topic == "agents":
+                # The next snapshot reads the durations again.
+                self._durations.pop(event.id, None)
+            self._mark(event.id)
+        elif event.topic == "machine_chat":
+            # TASK-210.9: the state, the inbox or the chat of a machine agent
+            # changed. Each draft and each trace gives an event.
+            self._check.add(event.id)
+            self._wake.set()
+        elif event.topic == "settings":
+            # A new installation or default agent budget (TASK-131) can
+            # free or spend a budget of each agent.
+            self._spawn_refresh_all()
+            self._check_installation_soon()
+
+    def _on_activity(self, agent_id: str, _running: int) -> None:
+        self._mark_run(agent_id)
+
+    def _on_result(self, result: InvocationResult) -> None:
+        if result.parent_agent_id is not None:
+            self._sub_agents.add(result.agent_id)
+        if (
+            result.dry_run
+            or result.source in REMOVED_SOURCES
+            or result.agent_id in self._sub_agents
+        ):
+            return
+        finished = datetime.now(UTC).isoformat()
+        self._last[result.agent_id] = last_result_data(result, finished)
+        delivered = result.invocation_id in self._waiting
+        if result.invocation_id in self._suppressed:
+            self._suppressed.discard(result.invocation_id)
+            delivered = True
+        data = result.to_data()
+        data["agent_id"] = result.agent_id
+        self._broadcast({"type": "result", "delivered": delivered, "result": data})
+        self._mark_run(result.agent_id)
+        # The calls of the run can spend the budget of its harness.
+        self._check_installation_soon()
+
+    async def _refresher(self) -> None:
+        """Send the snapshot of each changed agent."""
+        while True:
+            await self._wake.wait()
+            self._wake.clear()
+            ids, self._dirty = self._dirty, set()
+            checks, self._check = self._check - ids, set()
+            for agent_id in [*ids, *await self._own_changed(checks)]:
+                try:
+                    agent = await self._agents().get(agent_id)
+                    if agent is not None and agent.parent_agent_id is not None:
+                        self._sub_agents.add(agent_id)
+                        continue
+                    if agent is None:
+                        if agent_id in self._sub_agents:
+                            continue
+                        self._last.pop(agent_id, None)
+                        self._durations.pop(agent_id, None)
+                        self._own_sent.pop(agent_id, None)
+                        handle = self._deferred.pop(agent_id, None)
+                        if handle is not None:
+                            handle.cancel()
+                        self._withheld.discard(agent_id)
+                        self._broadcast({"type": "agent_removed", "agent_id": agent_id})
+                    else:
+                        own: dict[str, str | None] = {}
+                        snapshot = await self._snapshot(agent, own)
+                        self._own_sent.update(own)
+                        self._broadcast({"type": "agent", "agent": snapshot})
+                except Exception:
+                    _LOG.exception("could not send the snapshot of %s", agent_id)
+            if self._installation_due:
+                try:
+                    await self._check_installation()
+                except Exception:
+                    _LOG.exception("could not send the installation budgets")
+
+    async def _own_changed(self, agent_ids: set[str]) -> list[str]:
+        """The agents whose harness status is not the one that the link sent
+        last."""
+        changed = []
+        for agent_id in agent_ids - self._sub_agents:
+            try:
+                agent = await self._agents().get(agent_id)
+                if agent is None or agent.parent_agent_id is not None:
+                    continue
+                own = await self._own_status(agent)
+            except Exception:
+                _LOG.exception("could not read the status of %s", agent_id)
+                continue
+            if agent_id not in self._own_sent or self._own_sent[agent_id] != own:
+                changed.append(agent_id)
+        return changed
+
+    def _spawn_refresh_all(self) -> None:
+        if not self._connections:
+            return
+        task = asyncio.ensure_future(self._mark_all())
+        self._refreshes.add(task)
+        task.add_done_callback(self._refreshes.discard)
+
+    async def _mark_all(self) -> None:
+        with contextlib.suppress(Exception):
+            for agent in await self._agents().list_agents():
+                self._mark(agent.id)
+
+    async def _ticker(self) -> None:
+        """Refresh every agent at an interval: cost today and budget state."""
+        while True:
+            await asyncio.sleep(self._config.refresh_seconds)
+            if not self._connections:
+                continue
+            await self._mark_all()
+            # The calls of no agent send no event: the tick finds their
+            # spent budget.
+            self._check_installation_soon()
+
+    def _host(self) -> str:
+        return self._config.host or socket.gethostname()
+
+
+def _encode_value(value: Any) -> str:
+    """The JSON text of a link message or a part of one."""
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _encode(message: dict[str, Any]) -> str:
+    """The JSON text of a link message."""
+    return _encode_value(message)
+
+
+def _size(message: dict[str, Any]) -> int:
+    """The UTF-8 size of a link message in bytes."""
+    return len(_encode(message).encode())
+
+
+def _fit_hello(hello: dict[str, Any]) -> list[tuple[str, int]]:
+    """Leave out ``outputs`` of the largest agents until the hello fits.
+
+    The peer refuses a frame larger than MAX_MESSAGE_BYTES and closes the
+    link. It then connects again and gets the same hello. So the app never
+    sends such a frame (review M2). Each agent is encoded once to measure
+    it (review R6). Return the ID and the snapshot size of each agent that
+    lost its outputs.
+    """
+    agents: list[dict[str, Any]] = hello["agents"]
+    sizes = [_size(a) for a in agents]
+    # The JSON text of the list adds ", " between two agents.
+    total = _size({**hello, "agents": []}) + sum(sizes) + 2 * max(len(agents) - 1, 0)
+    withheld: list[tuple[str, int]] = []
+    order = sorted(
+        ((sizes[i], i) for i, a in enumerate(agents) if "outputs" in a),
+        reverse=True,
+    )
+    for size, index in order:
+        if total <= MAX_MESSAGE_BYTES:
+            break
+        agent = agents[index]
+        del agent["outputs"]
+        agent.pop("devices", None)
+        agent[OUTPUTS_WITHHELD] = True
+        withheld.append((str(agent["id"]), size))
+        total -= size - _size(agent)
+    # The declared inputs (TASK-83) have the same bound as the outputs. A
+    # snapshot without ``inputs`` keeps the input entities of the agent.
+    for _size_before, index in sorted(
+        ((_size(a), i) for i, a in enumerate(agents) if "inputs" in a), reverse=True
+    ):
+        if total <= MAX_MESSAGE_BYTES:
+            break
+        agent = agents[index]
+        before = _size(agent)
+        del agent["inputs"]
+        total -= before - _size(agent)
+    return withheld
+
+
+def _last_row(conn: sqlite3.Connection, agent_id: str) -> tuple[Any, ...] | None:
+    row = conn.execute(
+        f"SELECT id, status, {path_sql()}, result, error_code, error, finished_at"  # noqa: S608 - fixed clause
+        " FROM invocations WHERE agent_id = ? AND dry_run = 0"
+        " AND finished_at IS NOT NULL AND status != 'coalesced'"
+        # The turn rows of the removed code harness (``harness/turns.py``) are
+        # not results of an invocation.
+        " AND source NOT LIKE ? ORDER BY finished_at DESC LIMIT 1",
+        (agent_id, TURN_SOURCE_LIKE),
+    ).fetchone()
+    return None if row is None else tuple(row)
+
+
+def _unknown(kind: Any) -> dict[str, Any]:
+    raise LinkError(UNKNOWN_COMMAND, f"unknown command {kind!r}")
