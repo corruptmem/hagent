@@ -33,7 +33,6 @@ AGENT = {
             "models",
             "prompts",
             "settings",
-            "shell",
             "telemetry",
             "tools",
             "trace",
@@ -49,6 +48,7 @@ PRIVATE = re.compile(
     r"root(/\.ssh)?|etc/(credstore(\.encrypted)?|ssl/private)"
     r"|var/(cache|lib|log)/private|var/cache/(ldconfig|apt/archives/partial)"
 )
+PROGRAMS = ("tmux", "git", "curl", "jq")
 EMPTY = ("hagent/ipc", "hagent/bin", "hagent/run")
 LINKS = {
     "usr/local/bin/hagent-cli": "/hagent/bin/hagent-cli",
@@ -131,6 +131,7 @@ def check(path: Path) -> list[str]:  # noqa: PLR0912 - one step for each rule
     for name, target in LINKS.items():
         if name not in found or found[name].linkname != target:
             problems.append(f"no link: {name} -> {target}")
+    problems += [f"no program: {n}" for n in PROGRAMS if f"usr/bin/{n}" not in found]
     problems += [f"left from the build: {n}" for n in GONE if n in found]
     problems += [
         f"unknown setuid or setgid file: {n}"

@@ -43,7 +43,9 @@ PATHS = {OPENAI: RESPONSES, OPENROUTER: CHAT, ANTHROPIC: MESSAGES, OLD: CHAT}
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    return Settings(state=tmp_path / "state", metadata=tmp_path / "hagent")
+    return Settings(
+        state=tmp_path / "state", metadata=tmp_path / "hagent", workspace=tmp_path
+    )
 
 
 @asynccontextmanager

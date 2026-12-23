@@ -10,5 +10,5 @@ the machine. The README of this repository describes it.
 - ``tools``: the tools and the steps of the chat.
 - ``prompts``: the user prompt of each item kind.
 - ``metadata``: the brief and the skills of ``/hagent/run``.
-- ``models``, ``telemetry``, ``history``, ``settings``, ``shell``.
+- ``models``, ``telemetry``, ``history``, ``settings``.
 """

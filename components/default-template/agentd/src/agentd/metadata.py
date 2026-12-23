@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import Authority
 from pydantic_ai_harness import Skills
 
@@ -58,23 +58,21 @@ def _trusted(folder: Path) -> tuple[dict[str, Authority], str]:
         return {}, note
     levels: dict[str, Authority] = {str(root.parent / n): "operator" for n in names}
     if (folder / "skills").is_symlink():
-        levels["skills"] = "operator"
+        levels[str(folder / "skills")] = "operator"
     return levels, note
 
 
-def skills(folder: Path) -> tuple[list[AbstractCapability[Any]], str]:
-    """The capabilities that offer the skills of ``folder``, and a note for
-    the instructions.
+def skills(
+    folder: Path,
+) -> tuple[list[AbstractCapability[Any]], dict[str, Authority], str]:
+    """The capability that offers the skills of ``folder``, the levels of its
+    paths for the workspace of the run, and a note for the instructions.
 
     The harness puts a skill of the operator into the instructions. It gives
     each other skill only as tool output (``list_skills``, ``load_skill``), so
     its text never reads as an instruction of the operator."""
     if not (folder / "skills").is_dir():
-        return [], ""
+        return [], {}, ""
     levels, note = _trusted(folder)
-    return [
-        LocalWorkspace(
-            folder, read_only=True, authority="none", path_authority=levels or None
-        ),
-        Skills("skills", duplicate_names="keep_first"),
-    ], note
+    found = Skills[Any](str(folder / "skills"), duplicate_names="keep_first")
+    return [found], levels, note

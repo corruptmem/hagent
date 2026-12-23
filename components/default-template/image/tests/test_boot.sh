@@ -78,6 +78,7 @@ steps = [m for m in found["messages"] if m.get("kind") == "step"]
 texts = [m for m in found["messages"] if m.get("kind", "text") == "text"]
 print("steps:", [m["text"] for m in steps], "answer:", [m["text"] for m in texts])
 assert steps, "no step of the shell tool"
+assert steps[0]["text"] == "Read the sensor"
 assert texts and texts[-1]["state"] == "final" and texts[-1]["text"]
 PY
 
@@ -85,6 +86,13 @@ echo "check the system"
 state=$(run systemctl is-system-running --wait || true)
 [ "$state" = running ] || { run systemctl --failed --no-pager; fail "the system is $state"; }
 [ "$(run systemctl show -P NRestarts agentd)" = 0 ] || fail "the agent restarted"
+# The agent works in its own repository, and its logs do not show there.
+run ls /srv/agent/.pydantic-ai-harness/shell | grep -q . || fail "no log of the command"
+run tmux new-session -d -s test 'read line; echo "got $line"'
+run tmux send-keys -t test hello Enter
+sleep 1
+run tmux capture-pane -p -t test | grep -q "got hello" || fail "tmux does not work"
+run tmux kill-server
 [ "$(run hostname)" = "$name" ] || fail "the wrong name of the machine"
 [ "$(run bash -lc 'echo $TEST_OF_ENV; hagent-cli')" = "arrived
 the tool of hagent" ] || fail "a login shell lacks the variables or hagent-cli"

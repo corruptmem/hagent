@@ -8,14 +8,21 @@ things of hagent (messages, questions, requests, Home Assistant) it runs
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
+import shlex
+import shutil
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
-from pydantic_ai import ModelRetry, RunContext, TextOutput, Tool, ToolOutput
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai import ModelRetry, RunContext, TextOutput, ToolOutput
+from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
 from pydantic_ai.messages import (
+    Authority,
     ModelResponse,
     TextPart,
     ThinkingPart,
@@ -23,8 +30,8 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
+from pydantic_ai_harness import Shell
 
-from agentd import shell
 from agentd.answer import Answer
 from agentd.channel import Channel, ChannelError, Item
 from agentd.trace import traceparent
@@ -51,31 +58,51 @@ class Turn:
         return self.answer is not None and not self.reply
 
 
-async def run_shell(
-    command: str, summary: str, timeout_seconds: int = shell.DEFAULT_TIMEOUT
-) -> str:
-    """Run a shell command in this machine as root, with `bash -lc`.
+class PlainShell(Shell[Turn]):
+    """The shell of the Pydantic AI harness, without its line about the working
+    directory. The line comes after the brief, and ``instructions.md`` has it."""
 
-    Args:
-        command: The command line.
-        summary: One line for the operator that says what the command does,
-            for example "Read the sensor data of the last day". The chat shows
-            it.
-        timeout_seconds: The time limit, at most 600 s.
-
-    Returns:
-        The exit code, stdout and stderr. Output past 16 KiB is cut.
-    """
-    del summary  # ``Steps`` posts it before the command runs.
-    # hagent-cli sends it, so the app counts its calls under this turn.
-    context = traceparent()
-    env = {} if context is None else {"TRACEPARENT": context}
-    return await shell.run(command, timeout_seconds, env)
+    async def for_run(self, ctx: RunContext[Turn]) -> AbstractCapability[Turn]:
+        del ctx
+        return self
 
 
-# Each turn of the chat has the same tools. A provider caches a prompt from its
-# start, and the tools come before the history.
-TOOLS: list[Tool[Turn]] = [Tool(run_shell, name="shell")]
+# The machine belongs to the agent, so no command is blocked and nothing is
+# hidden in the output.
+SHELL = PlainShell(
+    id="shell",
+    tools=["shell"],
+    denied_commands=[],
+    allow_interactive=True,
+    default_timeout=120,
+)
+# The harness keeps a folder with the log of each command, and never deletes one.
+JOBS = Path(".pydantic-ai-harness/shell")
+JOB_DAYS = 1
+
+
+def workspace(
+    folder: Path, levels: Mapping[str, Authority] | None = None
+) -> LocalWorkspace[Turn]:
+    """The place where the commands run, with the whole environment of the
+    agent. ``levels`` has the paths of the texts that the operator wrote."""
+    return LocalWorkspace(
+        folder, env=dict(os.environ), authority="none", path_authority=levels or None
+    )
+
+
+def forget_jobs(folder: Path) -> None:
+    """Delete the logs of the commands that ended more than a day ago. A command
+    that runs keeps its log."""
+    old = time.time() - JOB_DAYS * 86400
+    for status in (folder / JOBS).glob("*/status.json"):
+        try:
+            job = json.loads(status.read_bytes())
+            runs = job["exit_code"] is None and Path(f"/proc/{job['pid']}").exists()
+            if not runs and status.stat().st_mtime < old:
+                shutil.rmtree(status.parent)
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            log.warning("the log folder %s stays: %r", status.parent.name, err)
 
 
 def end_silently(ctx: RunContext[Turn]) -> None:
@@ -124,7 +151,9 @@ QUIET_OUTPUT = [SILENT_END, TextOutput(_plain_text)]
 def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
     """The step of a tool call, or ``None`` for a tool with no step."""
     if tool == "shell":
-        return str(args.get("summary") or "").strip() or "Run a command"
+        # The instructions ask for a comment in the first line.
+        lines = str(args.get("command") or "").strip().splitlines()
+        return (lines[0].lstrip("#!").strip() if lines else "") or "Run a command"
     if tool in {"load_capability", "load_skill"}:
         return f"Read the skill {args.get('name') or args.get('id') or ''}".strip()
     return None
@@ -164,7 +193,8 @@ class EmptyEnd(AbstractCapability[Turn]):
 
 @dataclass
 class Steps(AbstractCapability[Turn]):
-    """Post a step before each tool call. The hook runs inside the span of the
+    """Post a step before each tool call, and give a command the trace of its
+    call. The hook runs inside the span of the
     tool call, so the step links to this span."""
 
     async def before_tool_execute(
@@ -183,4 +213,10 @@ class Steps(AbstractCapability[Turn]):
             except ChannelError as err:
                 # A step is only information. It never stops the work.
                 log.info("the step did not post: %s", err)
+        context = traceparent()
+        if call.tool_name == "shell" and context is not None:
+            # hagent-cli sends it, so the app counts its calls under this step.
+            # The history keeps the command of the model.
+            line = f"export TRACEPARENT={shlex.quote(context)}\n"
+            return {**args, "command": line + args["command"]}
         return args

@@ -6,7 +6,10 @@ import asyncio
 import errno
 import json
 import os
+import re
+import subprocess
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -40,7 +43,7 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage
 from pydantic_ai_harness.compaction import pin
 
-from agentd import answer, metadata, shell, telemetry, worker
+from agentd import answer, metadata, telemetry, worker
 from agentd.channel import ChannelError, Item
 from agentd.history import (
     NO_HISTORY,
@@ -70,6 +73,7 @@ from agentd.prompts import (
     prompt,
 )
 from agentd.settings import Settings
+from agentd.tools import JOBS, forget_jobs
 from agentd.turns import Turns, starter_instructions
 from agentd.worker import Worker
 
@@ -194,7 +198,10 @@ def settings(tmp_path: Path) -> Settings:
     path = tmp_path / "instructions.md"
     path.write_text("Starter text.")
     return Settings(
-        instructions=path, state=tmp_path / "state", metadata=tmp_path / "hagent"
+        instructions=path,
+        state=tmp_path / "state",
+        metadata=tmp_path / "hagent",
+        workspace=tmp_path,
     )
 
 
@@ -250,15 +257,15 @@ async def test_an_operator_message_gets_one_answer_before_the_ack(
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if (found := _returned(messages)) is not None:
             return f"Done. {found}"
-        command = f"echo machine > {target} && cat {target}"
-        return {"shell": {"command": command, "summary": "Write the file"}}
+        command = f"# Write the file\necho machine > {target} && cat {target}"
+        return {"shell": {"command": command}}
 
     fake = FakeChannel()
     item = fake.put("message", {"text": "Write the file."})
     model = await _do(settings, fake, script, item)
     assert target.read_text() == "machine\n"
     (message,) = fake.posted()
-    assert message["text"].startswith("Done. exit code: 0")
+    assert message["text"].startswith("Done. machine\nPID: ")
     assert message["in_reply_to"] == message["started_by"] == item
     assert message["state"] == "final"
     assert [m["text"] for m in fake.posted("step")] == ["Write the file"]
@@ -305,7 +312,7 @@ async def test_a_draft_that_the_app_closed_becomes_a_new_message(
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if _returned(messages) is None:
-            return {"shell": {"command": "true", "summary": "Wait"}}
+            return {"shell": {"command": "true"}}
         # The channel opens the draft at the first piece, then closes it.
         return ["x" * 500, "y"]
 
@@ -331,7 +338,7 @@ async def test_text_before_a_tool_call_stays_in_the_answer(settings: Settings) -
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if _returned(messages) is None:
-            return {"shell": {"command": "true", "summary": "Look"}}
+            return {"shell": {"command": "true"}}
         return "All good."
 
     fake = FakeChannel()
@@ -644,7 +651,7 @@ def _paid_then_spent(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
     """The first call works and runs a command. The second one is refused."""
     if _returned(messages) is not None:
         return SPENT
-    return {"shell": {"command": "true", "summary": "Work"}}
+    return {"shell": {"command": "true"}}
 
 
 def _starts(model: FakeModel) -> int:
@@ -911,7 +918,7 @@ async def test_a_refusal_after_a_good_call_counts_as_an_attempt(
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if _returned(messages) is not None:
             return cause
-        return {"shell": {"command": f"echo run >> {log}", "summary": "Run"}}
+        return {"shell": {"command": f"echo run >> {log}"}}
 
     fake = FakeChannel(ends=1)
     model = FakeModel(script)
@@ -1111,7 +1118,7 @@ async def test_a_refused_tool_output_does_not_cost_the_old_talk(
         if "POISON" in str(outputs):
             return REFUSED_CALL
         if "work" in _prompts(messages)[-1]:
-            return {"shell": {"command": "echo POI''SON", "summary": "Run"}}
+            return {"shell": {"command": "echo POI''SON"}}
         return _hello(messages, info)
 
     fake = FakeChannel(ends=1)
@@ -1288,7 +1295,7 @@ async def test_a_new_history_never_runs_a_tool_again(
             return SILENT
         if _returned(messages) is not None:
             return REFUSED_CALL
-        return {"shell": {"command": f"echo run >> {log}", "summary": "Run"}}
+        return {"shell": {"command": f"echo run >> {log}"}}
 
     fake = FakeChannel()
     item = fake.put("peer", {"text": "Hi"})
@@ -1512,7 +1519,7 @@ async def test_a_wake_shows_the_old_and_the_new_brief(
         assert text.index(OLD) < text.index(NEW) < text.index(NEW_DEFINITION)
         # The brief is text of the operator.
         assert OLD not in text[text.index("<data") : text.index("</data>")]
-        return {"shell": {"command": f"echo 09:30 > {timer}", "summary": "Set it"}}
+        return {"shell": {"command": f"echo 09:30 > {timer}"}}
 
     fake = FakeChannel()
     fake.facts["operator_instructions"] = OLD
@@ -1606,6 +1613,7 @@ async def test_brief_changes_do_not_grow_the_history_without_a_bound(
         instructions=settings.instructions,
         state=settings.state,
         metadata=settings.metadata,
+        workspace=settings.workspace,
         history_tokens=8000,
     )
     fake = FakeChannel()
@@ -1635,7 +1643,7 @@ async def test_a_wake_with_something_to_tell_posts_only_that(
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if len(messages) == 1:
-            return {"shell": {"command": "true", "summary": "Look"}}
+            return {"shell": {"command": "true"}}
         return "word " * 200
 
     fake = FakeChannel()
@@ -1903,7 +1911,7 @@ async def test_an_invocation_stops_at_its_deadline(
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         assert _returned(messages) is None
         command = f"echo $$ > {pid_file}; sleep 3600; true"
-        return {"shell": {"command": command, "summary": "Wait"}}
+        return {"shell": {"command": command}}
 
     def runs() -> bool:
         return pid_file.exists() and bool(pid_file.read_text().strip())
@@ -1956,8 +1964,9 @@ async def test_the_run_the_step_and_the_shell_share_the_trace_of_the_item(
 ) -> None:
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if (found := _returned(messages)) is not None:
-            return found
-        return {"shell": {"command": "echo $TRACEPARENT", "summary": "Look"}}
+            # A long answer is a draft, which belongs to the run.
+            return found.splitlines()[0]
+        return {"shell": {"command": "echo $TRACEPARENT"}}
 
     fake = FakeChannel()
     item = fake.put("message", {"text": "Look."})
@@ -2176,7 +2185,7 @@ async def test_only_the_trusted_skill_of_a_set_gets_into_the_instructions(
 def test_a_machine_without_hagent_gets_the_brief_from_self(tmp_path: Path) -> None:
     facts = {"operator_instructions": "Be brief."}
     assert metadata.brief(tmp_path / "none", facts) == "Be brief."
-    assert metadata.skills(tmp_path / "none") == ([], "")
+    assert metadata.skills(tmp_path / "none") == ([], {}, "")
 
 
 # ------------------------------------------------------------------- history
@@ -2188,13 +2197,14 @@ async def test_a_long_chat_stays_below_the_history_size(settings: Settings) -> N
         instructions=settings.instructions,
         state=settings.state,
         metadata=settings.metadata,
+        workspace=settings.workspace,
         history_tokens=4000,
     )
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if _returned(messages) is not None:
             return "answer " * 100
-        return {"shell": {"command": "seq 1500", "summary": "Count"}}
+        return {"shell": {"command": "seq 1500"}}
 
     fake = FakeChannel()
     items = [fake.put("message", {"text": f"Message {n}"}) for n in range(20)]
@@ -2346,7 +2356,7 @@ async def test_a_command_gets_the_trace_of_the_turn(
             seen.append(found)
             return found
         command = 'echo "$TRACEPARENT"'
-        return {"shell": {"command": command, "summary": "Read the states"}}
+        return {"shell": {"command": command}}
 
     fake = FakeChannel()
     await _do(settings, fake, script, fake.put("message", {"text": "Look."}))
@@ -2355,20 +2365,71 @@ async def test_a_command_gets_the_trace_of_the_turn(
     assert f"00-{TRACE}-{tool.context.span_id:016x}-01" in seen[0]
 
 
-async def test_the_shell_tool_cuts_output_and_stops_at_the_limit(
-    tmp_path: Path,
+async def test_a_command_gets_the_whole_environment_and_no_limits(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    out = await shell.run("echo out; echo err >&2; exit 3")
-    assert out == "exit code: 3\nstdout:\nout\n\nstderr:\nerr\n"
-    big = await shell.run(f"head -c {shell.MAX_OUTPUT + 10} /dev/zero | tr '\\0' x")
-    assert big.endswith("[... 10 more characters cut]")
-    stopped = await shell.run("sleep 30 & sleep 30", limit_seconds=1)
-    assert stopped == "exit code: none (stopped after 1 s)"
-    # A turn that ends early leaves no command behind.
+    monkeypatch.setenv("SOME_API_KEY", "not-hidden")
+    seen: list[str] = []
+    (tmp_path / "old").mkdir()
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if (found := _returned(messages)) is not None:
+            seen.append(found)
+            return "Done."
+        command = '# Show the key\necho "$SOME_API_KEY"; rm -r old; seq 9000; exit 3'
+        return {"shell": {"command": command}}
+
+    fake = FakeChannel()
+    await _do(settings, fake, script, fake.put("message", {"text": "Look."}))
+    assert not (tmp_path / "old").exists()
+    # The end of a long output stays, and the log has all of it.
+    assert "output truncated" in seen[0]
+    assert "\n9000\nPID: " in seen[0]
+    assert '"exit_code": 3' in seen[0]
+    (log,) = (tmp_path / JOBS).glob("*/output.log")
+    assert log.read_text().startswith("not-hidden\n1\n2\n")
+    (step,) = [c for c in fake.calls if (c.body or {}).get("kind") == "step"]
+    assert step.body is not None
+    assert step.body["text"] == "Show the key"
+
+
+async def test_a_slow_command_continues_after_the_turn(
+    settings: Settings, tmp_path: Path
+) -> None:
     pid_file = tmp_path / "pid"
-    task = asyncio.create_task(shell.run(f"echo $$ > {pid_file}; sleep 3600; true"))
-    await _until(lambda: pid_file.exists() and bool(pid_file.read_text().strip()))
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    seen: list[str] = []
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if (found := _returned(messages)) is not None:
+            seen.append(found)
+            return "Done."
+        command = f"echo $$ > {pid_file}; echo begin; sleep 600; true"
+        return {"shell": {"command": command, "timeout": 1}}
+
+    fake = FakeChannel()
+    await _do(settings, fake, script, fake.put("message", {"text": "Start."}))
+    assert "begin\nPID: " in seen[0]
+    assert not _gone(pid_file)
+    (stop,) = re.findall(r"`(kill -- -\d+)`", seen[0])
+    subprocess.run(["/bin/sh", "-c", stop], check=True)  # noqa: ASYNC221, S603
     await _until(lambda: _gone(pid_file))
+
+
+def test_the_logs_of_old_commands_go(tmp_path: Path) -> None:
+    def job(name: str, code: int | None, pid: int, days: float) -> Path:
+        folder = tmp_path / JOBS / name
+        folder.mkdir(parents=True)
+        status = folder / "status.json"
+        status.write_text(json.dumps({"pid": pid, "exit_code": code}))
+        then = time.time() - days * 86400
+        os.utime(status, (then, then))
+        return folder
+
+    none = 2**22 + 1  # Past the largest process ID.
+    ended = job("ended", 0, none, 2)
+    # It was killed, so it has no exit code.
+    lost = job("lost", None, none, 2)
+    new = job("new", 0, none, 0.5)
+    runs = job("runs", None, os.getpid(), 2)
+    forget_jobs(tmp_path)
+    assert [p.exists() for p in (ended, lost, new, runs)] == [False, False, True, True]

@@ -56,10 +56,12 @@ from agentd.settings import Settings
 from agentd.tools import (
     QUIET_OUTPUT,
     REPLY_OUTPUT,
-    TOOLS,
+    SHELL,
     EmptyEnd,
     Steps,
     Turn,
+    forget_jobs,
+    workspace,
 )
 
 log = logging.getLogger(__name__)
@@ -106,7 +108,6 @@ def build_agent(settings: Settings) -> Agent[Turn, str]:
     return Agent(
         name="agentd",
         deps_type=Turn,
-        tools=TOOLS,
         retries=2,
         capabilities=[
             # No tier calls a model, so a long chat never costs more and a
@@ -120,6 +121,7 @@ def build_agent(settings: Settings) -> Agent[Turn, str]:
                 ],
                 target_tokens=target,
             ),
+            SHELL,
             Steps(),
             EmptyEnd(),
         ],
@@ -287,7 +289,11 @@ class Turns:
         key = model_key(self._settings, basis.facts)
         model = self._models(key)
         effort = reasoning_effort(self._settings, basis.facts)
-        skills, note = await asyncio.to_thread(metadata.skills, self._settings.metadata)
+        skills, levels, note = await asyncio.to_thread(
+            metadata.skills, self._settings.metadata
+        )
+        place = self._settings.workspace
+        await asyncio.to_thread(forget_jobs, place)
         # One text for the whole run. A change of the file applies from the next
         # turn, so it does not end the prompt cache inside a turn.
         path = self._settings.instructions
@@ -317,12 +323,11 @@ class Turns:
                 ),
                 deps=turn,
                 instructions=extra,
-                capabilities=skills,
-                # The skills workspace is read-only and new at each turn. A
-                # history from another folder (for example after a move)
-                # must not stop the turn, so the run never
-                # continues the workspace of the history.
-                workspace="new" if skills else None,
+                capabilities=[workspace(place, levels), *skills],
+                # A history from another folder (for example after a move) must
+                # not stop the turn, so the run never continues the workspace of
+                # the history.
+                workspace="new",
                 usage_limits=UsageLimits(request_limit=self._settings.max_requests),
                 event_stream_handler=None if answer is None else stream,
             )

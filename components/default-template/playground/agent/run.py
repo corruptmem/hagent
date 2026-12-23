@@ -3,8 +3,11 @@ when the hub asks for it ("Stop" and "New chat")."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -13,6 +16,7 @@ from pathlib import Path
 
 SOURCE = Path("/srv/agent/src")
 STATE = Path("/var/lib/agentd")
+LOGS = Path("/srv/agent/.pydantic-ai-harness")
 CONTROL = Path("/hagent/ipc/control.json")
 DONE = Path("/hagent/ipc/control.done")
 
@@ -41,6 +45,12 @@ def stop(agent: subprocess.Popen[bytes]) -> None:
     except subprocess.TimeoutExpired:
         agent.kill()
         agent.wait()
+    # systemd ends each process of a service with it. The first process is the
+    # init of the container.
+    for pid in (int(p.name) for p in Path("/proc").glob("[0-9]*")):
+        if pid not in {1, os.getpid()}:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 def wait_for_hub() -> None:
@@ -67,6 +77,7 @@ def main() -> None:
             stop(agent)
             if new.get("reset"):
                 shutil.rmtree(STATE, ignore_errors=True)
+                shutil.rmtree(LOGS, ignore_errors=True)
             DONE.write_text(str(new["number"]))
         elif now != seen:
             print("playground: the code changed, the agent starts again")

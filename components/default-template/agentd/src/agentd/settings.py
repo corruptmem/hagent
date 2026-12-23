@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast, get_args
 
@@ -28,6 +28,8 @@ class Settings:
     - ``state``: the folder of the chat history and of the ended items.
     - ``metadata``: the directory that the app fills
       (``AGENTD_METADATA``).
+    - ``workspace``: the folder where a command starts. It is the folder where
+      the agent started.
     - ``max_tokens``: the output limit of an Anthropic call
       (``AGENTD_MAX_TOKENS``). Without it, Pydantic AI asks for the
       full output limit of the model, and the channel reserves its cost
@@ -45,6 +47,7 @@ class Settings:
     instructions: Path = INSTRUCTIONS
     state: Path = Path("/var/lib/agentd")
     metadata: Path = METADATA
+    workspace: Path = field(default_factory=Path.cwd)
     openai_base_url: str = "http://127.0.0.1:3180/llm/openai/v1"
     anthropic_base_url: str = "http://127.0.0.1:3180/llm/anthropic"
     max_tokens: int = 4096

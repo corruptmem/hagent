@@ -30,7 +30,7 @@ RUN rm -f /etc/apt/sources.list.d/*; \
     $apt dist-upgrade -y --no-install-recommends; \
     $apt install -y --no-install-recommends \
         ca-certificates curl dbus git iproute2 jq less procps python3 \
-        python3-venv systemd-sysv tzdata; \
+        python3-venv systemd-sysv tmux tzdata; \
     apt-get clean; \
     # The base image is made for Docker. A machine is a normal system: apt \
     # must start a service that it installs. \

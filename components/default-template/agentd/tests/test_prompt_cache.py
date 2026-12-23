@@ -33,7 +33,10 @@ def settings(tmp_path: Path) -> Settings:
     path = tmp_path / "instructions.md"
     path.write_text("Starter text. " * 100)
     return Settings(
-        instructions=path, state=tmp_path / "state", metadata=tmp_path / "hagent"
+        instructions=path,
+        state=tmp_path / "state",
+        metadata=tmp_path / "hagent",
+        workspace=tmp_path,
     )
 
 
@@ -89,7 +92,7 @@ async def test_the_second_call_of_a_turn_reads_the_history(settings: Settings) -
         assert "cache_control" in body
     assert _read(first) == 0
     # The second call reads all that the first one wrote.
-    assert _read(second) == _written(first) > 5 * _written(second) > 0
+    assert _read(second) == _written(first) > 3 * _written(second) > 0
     assert first["input_tokens"] == second["input_tokens"] == 0
 
 

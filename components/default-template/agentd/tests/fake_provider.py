@@ -20,7 +20,7 @@ import httpx2
 RESPONSES = "/llm/openai/v1/responses"
 CHAT = "/llm/openai/v1/chat/completions"
 MESSAGES = "/llm/anthropic/v1/messages"
-COMMAND = {"command": "echo 4 degrees", "summary": "Read the sensor"}
+COMMAND = {"command": "# Read the sensor\necho 4 degrees"}
 SECRET = "encrypted-"
 SIGNATURE = "signature-"
 THOUGHT = "A thought in plain text."
