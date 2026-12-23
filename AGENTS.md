@@ -48,6 +48,9 @@ use case. Agents build use-case logic from the generic primitives.
   integration tests, because HA Core pins conflict with the app. `tests/` runs
   with pytest-homeassistant-custom-component (HA Core 2026.10.4).
   `tests_ha2611/` and mypy run against HA Core 2026.11.1.
+- `agent-program-tests/`: the tests that need the app and a program of
+  `machine-agent/` or `client/`. They go with these programs (TASK-261.5). A
+  test of the app must not need an agent program.
 - `docs/link.md`: the link protocol between the app and the integration.
 
 All Python code targets Python 3.14, the version that HA Core requires. The
@@ -80,6 +83,7 @@ Run `mise run check` before you commit. It runs:
   security rules) and formatting.
 - `mypy` in strict mode: type checking.
 - `pytest`: tests.
+- the tests of the agent programs against the app (`test-agent-programs`).
 - the integration type check and tests (`typecheck-integration`,
   `test-integration`).
 - `npm run check` in `components/web/`: eslint, prettier, tsc and vitest.

@@ -1,7 +1,7 @@
 """The code-agent runner (TASK-241.1): transport, triggers and config.
 
 The client library needs Python 3.14, so these tests call the transport
-directly. ``components/hagentd/tests/test_machine_runner.py`` runs the full path with
+directly. ``agent-program-tests/test_machine_runner.py`` runs the full path with
 the client library and two repositories.
 """
 

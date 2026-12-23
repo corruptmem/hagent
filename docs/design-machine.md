@@ -5129,12 +5129,16 @@ the machine screen. It shows each cause and the number of the items that wait.
 | `disk_start_failed` | The last start failed, because the disk is full and Incus cannot write there. The host switch is then off (section "A full disk"). The message names the host service to start. | the error of Incus |
 | `disk_full` | The machine runs or is stopped, and less than 4 MiB of its disk are free. The message says to remove files or to revert. | the qgroup of the machine in sysfs |
 | `image_outdated` | The machine has an image before version 11, so it keeps the layout before TASK-256 (section 3.2). The machine still works. The message names the version and the next step: run `update-agent.sh`, then restart the machine. | `/etc/hagent-image` of the machine, through the file API of Incus |
+| `setup_running` | The setup script of the template runs, so the agent did not start yet (section 19.4). | `setup-status` of the machine, through the file API of Incus |
+| `setup_failed` | The setup failed, or the app could not write the template. The message has the cause and the end of the output. The UI adds a button that restarts the machine. | the same file, or the record of the template |
 | `inbox_not_read` | The machine runs, an item waits, and the agent did not read its inbox for 5 minutes (below). `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `model_not_callable` | The agent cannot call its chat model: no key, not allowed, not known, or no price. | the checks of the relay, as `chat_model.problem` of `GET /self`, and the price table |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
 | `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). `since` is the time of that call. | the model calls of the meter |
 
-- **The app finds each problem.** No value comes from the agent. So the box also
+- **The app finds each problem.** No value comes from the agent. The one
+  exception is the setup of a template: its text comes from the machine, and the
+  UI shows it as plain text. So the box also
   shows for an agent that the operator or the agent itself wrote, and for an
   agent that stopped. The agent posts no message about a problem, so the chat
   has no repeat of a cause. An answer to an operator message still names it. One
@@ -6254,6 +6258,14 @@ names that commit. The app fetches the branch with depth 1. If the head
 moved, it fetches the commit by its ID. If the server no longer has the
 commit, the create fails with `template_moved` and makes no agent.
 
+A create with no template takes the **default template** (TASK-261.2): the
+repository in the setting `machine.default_template`, at the head of its
+default branch. The built-in value is `hagent-default-template`, the default
+agent (ADR 2026-12-23). It has no special rights: the machine owns its copy,
+and the app never updates it. A new machine agent also gets the hosts of PyPI
+on its egress allowlist, because this template installs its packages at the
+first start. A stored definition never gets them.
+
 ### 19.4 What runs in the machine
 
 The app creates the machine stopped. It writes these files through the
@@ -6262,14 +6274,23 @@ path, mode or content (`template_files.check_file`):
 
 - the tar file of the tree, mode 0600;
 - the env file with the setup path, the entry path and the commit;
-- a fixed apply script and a fixed oneshot unit `hagent-template.service`;
+- a fixed apply script, a fixed report script and a fixed oneshot unit
+  `hagent-template.service`;
 - if the manifest names an agent: a unit `hagent-template-agent.service`
   that runs it, and a drop-in that stops the default agent. Only one
   program reads the inbox.
 
 At boot, the oneshot unit extracts the tree to `/srv/agent` and runs the
 setup script as root, in the machine. It writes a mark when the script
-succeeds. A failed script runs again at the next boot. So the setup
+succeeds. A failed script runs again at the next boot.
+
+The apply script writes its state into
+`/var/lib/hagent-template/setup-status`. The report script is the
+`ExecStopPost` of the unit. When the unit fails, it writes the cause and the
+last output there. It also runs after a kill and after the time limit of 30
+minutes. The app reads this file through the Incus file API and shows the
+problem `setup_running` or `setup_failed` (section 18.8). A restart of the
+machine is a new try. So the setup
 script runs only inside the machine, with the egress rules of section 10.
 A setup script that downloads packages needs the hosts on the allowlist.
 
@@ -6321,8 +6342,9 @@ installed skill. The metadata writer puts each skill into
 
 - A template that runs its own agent must read the inbox itself. The
   default agent stops while the template agent runs.
-- The setup script has no output in the UI. The journal of
-  `hagent-template.service` holds it (logs panel).
+- The UI shows only the end of the output of a failed setup. The journal of
+  `hagent-template.service` holds all of it (logs panel).
+- A copy of an agent with an SSH template fails: the app has no deploy key.
 - The page does not show the port list as port records before the first
   start: the agent declares its ports through the channel (section 5.6).
 - The networks of the host come from the network namespace of the app.
@@ -6341,7 +6363,7 @@ later sync of the live repository is a `git pull`.
 The runner is generic. It holds no rule for one agent and no entity ID. The
 source is `machine-agent/src/hagent_runner/`. The tests are
 `machine-agent/tests/test_runner.py` and
-`components/hagentd/tests/test_machine_runner.py`.
+`agent-program-tests/test_machine_runner.py`.
 
 ### 20.1 Place and Python
 
