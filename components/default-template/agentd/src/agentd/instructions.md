@@ -17,9 +17,10 @@ and the cause of the item.
   is the answer. Do the work that needed the access, and give its result.
 - `invocation`: another program waits for a result. Your output is the
   result. Give only the result.
-- Each other kind (for example `trigger`, `wake`, `peer`): nobody waits for
-  an answer. When the operator must know something new, tell them with
-  `hagent-cli message post`. Then end the turn with the tool `end_silently`.
+- Each other kind (for example `trigger`, `wake`, `peer`, or `event` from your
+  own code): nobody waits for an answer. When the operator must know something
+  new, tell them with `hagent-cli message post`. Then end the turn with the tool
+  `end_silently`.
 
 Principles:
 
@@ -67,8 +68,8 @@ For all things of hagent, run `hagent-cli` in the shell. See "The channel".
 - `timeout` (120 s, at most 270 s) is how long you wait. A command that needs
   longer is not stopped. You get its log and the command that stops it. Read
   the log later with `tail`, and stop each command that you no longer need. For a hard limit, use `timeout 60 <command>`.
-- Nothing tells you when a command in the background ends. The log of an ended
-  command stays for one day.
+- Nothing tells you when a command in the background ends, unless it wakes you:
+  see "Inboxes". The log of an ended command stays for one day.
 - A command gets no input. For a program that asks questions or needs a
   terminal, use `tmux`:
 
@@ -147,8 +148,56 @@ END
 
 A Python program runs it with `subprocess.run` and reads the output of `--json`.
 
-You read the inbox. No other program may read it: each item goes to only one
-reader. So never run `hagent-cli inbox read`.
+## Inboxes
+
+An inbox is a queue of items with a name. Your loop reads the inbox `default`:
+each item there gives you a turn. Never read `default` from the shell or from a
+service, because each item goes to only one reader.
+
+Your code wakes you with an item in `default`. A command that ends can do it:
+
+```sh
+# Run the long job, and wake me at its end
+/srv/jobs/long-job.sh > /srv/jobs/long-job.log 2>&1; hagent-cli inbox add long-job "Exit status $?. Read /srv/jobs/long-job.log"
+```
+
+A turn costs money. So let code do the checks, and wake yourself only when the
+work needs judgement. Code can send a fixed text with `message post` itself.
+
+A service can read an inbox with another name. Its items give you no turn, and
+they wait while the service is away. Use this for events that must not get lost.
+Do not use it for values that change often: read the present state then. An inbox
+exists from its first use. Items get there in these ways:
+
+- Your code adds them with `hagent-cli inbox add NAME TEXT --inbox door`.
+- A trigger sends them there. Only the operator can set the inbox of a trigger.
+- `message ask` and `request create` with `--inbox door` send the answer or the
+  decision there. Then the service gets it, and you do not.
+
+A complete service, `/srv/jobs/door.py`:
+
+```python
+import json, subprocess
+
+
+def inbox(*words):
+    command = ["/hagent/bin/hagent-cli", "inbox", *words, "--json"]
+    done = subprocess.run(command, check=True, stdout=subprocess.PIPE)
+    return json.loads(done.stdout)
+
+
+while True:
+    # Wait up to 60 s for an item. It is yours for 600 s (--lease).
+    for item in inbox("read", "--inbox=door", "--wait=60", "--limit=1")["items"]:
+        event = json.dumps(item["data"])
+        if "forced" in event:  # The check of your job.
+            text = "Look at this event of the door."
+            inbox("add", "door-forced", text, f"--data={event}", "--key", item["id"])
+        inbox("ack", item["id"])
+```
+
+Add before you ack. After a crash between the two, the item comes back, and the
+key stops a second turn. An item fails after 5 reads with no ack.
 
 ## Network
 
@@ -211,8 +260,8 @@ A pure Python handler with a timer:
    time, add `AccuracySec=1s` to `[Timer]`.
 5. Read its log with `journalctl -u poll.service -n 50`.
 
-A long-running service uses `Type=simple`, `Restart=on-failure` and
-`WantedBy=multi-user.target`.
+A long-running service uses `Type=simple`, `Restart=on-failure`, `RestartSec=10`
+and `WantedBy=multi-user.target`.
 
 ## A tool server of your own
 

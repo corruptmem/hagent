@@ -24,6 +24,7 @@ class Call:
     path: str
     body: Any
     traceparent: str | None
+    params: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -93,7 +94,13 @@ class FakeChannel:
                 msg = "no socket yet"
                 raise httpx2.ConnectError(msg, request=request)
             self.calls.append(
-                Call(request.method, path, body, request.headers.get("traceparent"))
+                Call(
+                    request.method,
+                    path,
+                    body,
+                    request.headers.get("traceparent"),
+                    dict(request.url.params),
+                )
             )
             refused = self.refuse.get(f"{request.method} {path}")
             if refused is not None:

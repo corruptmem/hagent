@@ -45,6 +45,12 @@ def test_a_step_is_one_short_line(fake: FakeChannel) -> None:
     assert "\n" not in body["text"]
 
 
+def test_a_read_names_no_inbox(fake: FakeChannel) -> None:
+    """No name is `default`, also for a hagent that has no other inbox."""
+    fake.channel().read(wait=1)
+    assert set(fake.calls[0].params) == {"wait", "limit", "lease"}
+
+
 def test_an_item_ends_with_an_ack_or_a_result(fake: FakeChannel) -> None:
     item = _item(fake)
     item.channel.renew(item.id, 60)
