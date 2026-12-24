@@ -320,12 +320,19 @@ function draw() {
 
 function drawBeside() {
   // What is not in a model call: it waits for the model, for you, or never gets there.
-  const text = JSON.stringify(state.beside);
+  const text = JSON.stringify([state.beside, state.inboxes]);
   if ($("beside").dataset.text === text) return;
   $("beside").dataset.text = text;
   $("beside").replaceChildren();
-  if (!state.beside.length) return;
+  if (!state.beside.length && !state.inboxes.length) return;
   const column = make("div", "column");
+  if (state.inboxes.length) {
+    // The model gets no turn for these items: a service in the container reads them.
+    const items = state.inboxes;
+    column.append(fold(`Waiting in other inboxes · ${items.length}`, () => make("div", "text", items.map((i) =>
+      `${i.inbox} · ${i.name}${i.text ? `: ${i.text}` : ""} (${i.state === "leased" ? `a reader has it, attempt ${i.attempt}` : "no reader yet"})`,
+    ).join("\n")), true));
+  }
   for (const m of state.beside) {
     const box = make("div");
     const title = { waits: "The model has not read this yet", asks: "The agent waits for you",

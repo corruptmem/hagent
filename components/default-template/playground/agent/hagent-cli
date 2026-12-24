@@ -1,4 +1,417 @@
-#!/bin/sh
-echo "This is the playground of the agent. It has no hagent and no Home" \
-    "Assistant, so hagent-cli does nothing here. Nothing was sent." >&2
-exit 1
+#!/usr/bin/python3
+"""The hagent-cli of the playground: only the commands `inbox read`, `inbox add`,
+`inbox ack` and `inbox renew`. Their arguments, their output and their exit codes
+are the ones of the real program. Each other command says that it does nothing.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import http.client
+import json
+import os
+import signal
+import socket
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, NoReturn
+from urllib.parse import quote, urlencode
+
+SOCKET = "/hagent/ipc/hagent.sock"
+NOTHING = (
+    "This is the playground of the agent. It has no hagent and no Home Assistant, so"
+    " hagent-cli does nothing here, except inbox read, add, ack and renew. Nothing"
+    " was sent."
+)
+HELP = """\
+hagent-cli in the playground of the agent. Only these commands work here:
+
+  inbox read [--inbox NAME] [--wait SECONDS] [--limit N] [--lease SECONDS]
+      Take the oldest items of one inbox and lease them. --wait is 0 to 60, the
+      default is 0. --limit is 1 to 100, the default is 20. --lease is 30 to
+      3600, the default is 600. This is no look at a list: only one program reads
+      an inbox. The loop of the agent reads default; a service reads an inbox with
+      its own name. An inbox exists from its first use. An item with no ack comes
+      back after its lease; after 5 reads with no ack it fails.
+  inbox add NAME [TEXT] [--inbox NAME] [--data VALUE] [--key KEY] [--merge]
+      Add an item to an inbox of this agent. In default it gives the agent a turn
+      of the model; in another inbox it waits for a service of yours. --data is a
+      JSON value, else the text itself. A second add with the same key and inbox
+      makes no second item: the ID of the item that your code handles is a good
+      key. --merge changes a waiting item with the same name. Not with --key.
+  inbox ack ID...
+      End items: they do not come back.
+  inbox renew ID --seconds SECONDS
+      Hold an item longer: its lease starts again, for 30 to 3600 seconds.
+
+An inbox name has 1 to 64 characters of a-z, 0-9, _ and -.
+Each command: --json prints the exact answer, --timeout SECONDS is the longest wait.
+A dash (-) as a text or as JSON reads stdin. add, ack and renew also take --body JSON.
+Exit: 0 done, 2 usage, 3 no answer, 4 bad request, 5 not found, 8 too many calls,
+9 wrong state, 10 failed behind hagent.
+
+Example:
+  hagent-cli inbox add tank-low 'The tank is at 8 %' --key inbox-1234
+"""
+# The exit status and the next step of each error code.
+CODES = {
+    "local": (1, ""),
+    "usage": (2, "hagent-cli help inbox shows the arguments"),
+    "no_channel": (3, "the app can be down: try again later"),
+    "no_answer": (3, ""),
+    "timeout": (3, ""),
+    "bad_request": (4, "correct the request: hagent-cli help inbox shows the form"),
+    "too_large": (4, "send less"),
+    "not_supported": (4, "the playground has only the inbox commands"),
+    "not_found": (5, "make sure that the ID or the name is right"),
+    "rate_limited": (8, "wait, then try again; a loop in your code can be the cause"),
+    "conflict": (9, "read the target again before the next call"),
+    "inbox_full": (
+        9,
+        "make sure that a program reads the inbox and acks its items, then try again",
+    ),
+}
+OTHER = (10, "try again later")
+# The fields that come first in the text of an object.
+FIRST = ("id", "key", "entity_id", "agent_id", "name", "kind", "state", "text")
+
+
+@dataclass(frozen=True)
+class Command:
+    """``flags`` has the flags with a value, and how to read each value. ``check``
+    says what to do when an answer got lost."""
+
+    positional: tuple[str, ...]
+    required: tuple[str, ...]
+    flags: dict[str, Callable[[str], Any]]
+    check: str
+    many: bool = False
+    body: bool = True
+
+
+def json_or_text(text: str) -> Any:
+    def refuse(name: str) -> None:
+        raise ValueError(name)  # NaN and Infinity are no JSON.
+
+    try:
+        return json.loads(text, parse_constant=refuse)
+    except ValueError:
+        return text
+
+
+COMMANDS = {
+    "read": Command(
+        (),
+        (),
+        {"inbox": str, "wait": int, "limit": int, "lease": int},
+        "An item that the channel gave to a lost answer comes back after its lease.",
+        body=False,
+    ),
+    "add": Command(
+        ("name", "text"),
+        ("name",),
+        {"inbox": str, "data": json_or_text, "key": str},
+        "With --key, a second add is safe: it makes no second item.",
+    ),
+    "ack": Command(
+        ("ids",), ("ids",), {}, "A second ack of the same item is safe.", many=True
+    ),
+    "renew": Command(
+        ("id",), ("id", "seconds"), {"seconds": int}, "A second renew is safe."
+    ),
+}
+
+
+def fail(code: str, reason: str, following: str | None = None) -> NoReturn:
+    status, known = CODES.get(code, OTHER)
+    print(f"error: {code}: {printable(reason)}", file=sys.stderr)
+    if following := known if following is None else following:
+        print(f"next: {printable(following)}", file=sys.stderr)
+    sys.exit(status)
+
+
+# ------------------------------------------------------------- the arguments
+
+
+def is_value(word: str) -> bool:
+    """A value, not a flag: also ``-``, a negative number and a list item."""
+    return (
+        not word.startswith("-")
+        or word == "-"
+        or word[1:2].isdigit()
+        or word[1:2] == "."
+        or word[1:2].isspace()
+        or "\n" in word
+    )
+
+
+class Stdin:
+    used = False
+
+    def read(self) -> str:
+        if self.used:
+            fail("usage", "only one argument can read stdin")
+        if sys.stdin.isatty():
+            fail("usage", "stdin is a terminal: pipe the input into the program")
+        self.used = True
+        try:
+            return sys.stdin.buffer.read().decode()
+        except UnicodeDecodeError:
+            fail("usage", "stdin is not UTF-8 text")
+
+
+def seconds_of(text: str) -> float:
+    try:
+        found = float(text)
+    except ValueError:
+        found = 0
+    if not 0 < found < 1e9:  # noqa: PLR2004
+        fail("usage", "--timeout is a time in seconds above 0")
+    return found
+
+
+def split(verb: str, words: list[str]) -> tuple[list[str], dict[str, str]]:
+    """The positional words, and the text of each flag."""
+    command = COMMANDS[verb]
+    switches = {"json", "merge"} if verb == "add" else {"json"}
+    known = {*command.flags, "timeout", *(("body",) if command.body else ())}
+    places: list[str] = []
+    found: dict[str, str] = {}
+    rest = iter(words)
+    for word in rest:
+        if word == "--":
+            return [*places, *rest], found
+        if is_value(word):
+            places.append(word)
+            continue
+        flag, equals, inline = word.partition("=")
+        name = flag.removeprefix("--")
+        value: str | None = inline
+        if name in switches:
+            if equals and name != "json":
+                fail("usage", f"{flag} takes no value")
+        elif name not in known or name == flag:
+            fail("usage", f"inbox {verb} has no flag {flag}")
+        elif not equals:
+            value = next(rest, None)
+            if value is None or not is_value(value):
+                fail("usage", f"{flag} needs a value")
+        if name in found and name in {*command.flags, "merge"}:
+            fail("usage", f"{flag} can come once only")
+        found[name] = value or ""
+    return places, found
+
+
+def body_of(text: str) -> dict[str, Any]:
+    try:
+        body = json.loads(text)
+    except ValueError as err:
+        fail("usage", f"--body is not JSON: {err}")
+    if not isinstance(body, dict):
+        fail("usage", "--body is not a JSON object")
+    return body
+
+
+def parse(verb: str, words: list[str]) -> tuple[dict[str, Any], bool, float | None]:
+    """The fields of the request, ``--json`` and ``--timeout``."""
+    command, stdin = COMMANDS[verb], Stdin()
+    places, texts = split(verb, words)
+    found: dict[str, Any] = {"merge": True} if "merge" in texts else {}
+    for name, convert in command.flags.items():
+        if name in texts:
+            text = texts[name]
+            text = stdin.read() if (name, text) == ("data", "-") else text
+            try:
+                found[name] = convert(text)
+            except ValueError:
+                fail("usage", f"{name} is not a whole number: {text!r}")
+    body = texts.get("body", "{}")
+    fields = body_of(stdin.read() if body == "-" else body)
+    if command.many:
+        found |= {command.positional[0]: places} if places else {}
+    elif len(places) > len(command.positional):
+        extra = places[len(command.positional)]
+        reason = f"{extra!r} is one argument too many; put a text with spaces in quotes"
+        fail("usage", reason)
+    else:
+        for name, text in zip(command.positional, places, strict=False):
+            found[name] = stdin.read() if (name, text) == ("text", "-") else text
+    for name in command.required:
+        # The ID of a path is no field of the body.
+        if name not in found and (name == "id" or name not in fields):
+            shown = f"--{name}" if name in command.flags else name.upper().rstrip("S")
+            fail("usage", f"inbox {verb} needs {shown}")
+    wait = seconds_of(texts["timeout"]) if "timeout" in texts else None
+    return fields | found, "json" in texts, wait
+
+
+# --------------------------------------------------------------- the request
+
+
+class Channel(http.client.HTTPConnection):
+    def connect(self) -> None:
+        path = os.environ.get("HAGENT_SOCKET") or SOCKET
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        try:
+            self.sock.connect(path)
+        except OSError as err:
+            fail("no_channel", f"{path}: {err.strerror}")
+
+
+def request(verb: str, fields: dict[str, Any], wait: float) -> bytes:
+    method, path, body = "POST", f"/inbox/{verb}", None
+    if verb == "read":
+        method, path = "GET", "/inbox"
+        path += f"?{urlencode(fields)}" if fields else ""
+    else:
+        if verb == "add":
+            path = "/inbox/items"
+        elif verb == "renew":
+            ident = fields.pop("id")
+            if ident in {"", ".", ".."}:
+                fail("usage", f"ID is not valid: {ident!r}")
+            path = f"/inbox/{quote(ident, safe='')}/lease"
+        body = json.dumps(fields).encode()
+    channel = Channel("hagent", timeout=wait)
+    try:
+        channel.request(method, path, body, {"content-type": "application/json"})
+        answer = channel.getresponse()
+        data = answer.read()
+    except (OSError, http.client.HTTPException) as err:
+        code = "timeout" if isinstance(err, TimeoutError) else "no_answer"
+        reason = (
+            "the channel sent nothing in time"
+            if code == "timeout"
+            else f"the connection ended early: {err}"
+        )
+        again = "you can send it again"
+        if method == "POST":
+            reason += ". The result is unknown: the channel can have done the call"
+            again = "do not send it again before you know the result"
+        fail(code, reason, f"{again}. {COMMANDS[verb].check}")
+    if answer.status >= 400:  # noqa: PLR2004
+        try:
+            error = json.loads(data)["error"]
+            code, message = str(error["code"]), str(error["message"])
+        except (ValueError, KeyError, TypeError):
+            code, message = "upstream_error", f"HTTP {answer.status}"
+        fail(code, message)
+    return data
+
+
+# ---------------------------------------------------------------- the output
+
+
+def printable(text: str) -> str:
+    """Each control character as an escape, except the line end and the tab."""
+    return "".join(
+        f"\\u{{{ord(c):x}}}"
+        if (ord(c) < 32 or 127 <= ord(c) < 160) and c not in "\n\t"  # noqa: PLR2004
+        else c
+        for c in text
+    )
+
+
+def scalar(value: Any) -> str:
+    if isinstance(value, str):
+        return printable(value)
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def tree(value: Any, depth: int = 0) -> str:
+    """``value`` with one field on a line. A field with null stays out."""
+    pad = "  " * depth
+    if isinstance(value, dict):
+        place = {name: number for number, name in enumerate(FIRST)}
+        keys = sorted(value, key=lambda k: (place.get(k, len(FIRST)), k))
+        return "".join(entry(pad, k, value[k], depth) for k in keys)
+    if isinstance(value, list):
+        out = ""
+        for item in value:
+            text = tree(item, depth + 1)
+            if len(text) > len(pad) + 2 and text.startswith(" "):
+                # The dash takes the place of the last indent.
+                out += f"{pad}- {text[len(pad) + 2 :]}"
+            else:
+                out += f"{pad}- {text.strip()}\n"
+        return out
+    return f"{pad}{scalar(value)}\n"
+
+
+def entry(pad: str, name: str, value: Any, depth: int) -> str:
+    name = printable(name)
+    if value is None:
+        return ""
+    if isinstance(value, str) and "\n" in value:
+        lines = printable(value).removesuffix("\n").split("\n")
+        return f"{pad}{name}: |\n" + "".join(f"{pad}  {line}\n" for line in lines)
+    plain = isinstance(value, list) and not any(
+        isinstance(v, dict | list) for v in value
+    )
+    if value == {} or plain or not isinstance(value, dict | list):
+        return f"{pad}{name}: {printable(scalar(value))}\n"
+    return f"{pad}{name}:\n{tree(value, depth + 1)}"
+
+
+def show(data: bytes, *, as_json: bool) -> None:
+    text = (
+        data.decode().removesuffix("\n") + "\n" if as_json else tree(json.loads(data))
+    )
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader (`... | head`) has what it wants.
+        with contextlib.suppress(OSError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(0)
+
+
+def refused(data: bytes) -> None:
+    """End with the failure of the first item that the channel did not ack."""
+    answer = json.loads(data)
+    for item in answer["refused"]:
+        fail(item["code"], f"{item['id']} is {item['state']}")
+    for ident in answer["not_found"]:
+        fail("not_found", f"no inbox item {ident}")
+
+
+def stopped(number: int, _: object) -> NoReturn:
+    print(
+        "error: signal: a signal ended the program before the answer", file=sys.stderr
+    )
+    sys.exit(128 + number)
+
+
+def main() -> None:
+    words = sys.argv[1:]
+    plain = [w for w in words if not w.startswith("-")]
+    before = words[: words.index("--")] if "--" in words else words
+    asks = not words or words[0] == "help" or {"--help", "-h"} & set(before)
+    if asks and (plain[1:] if plain[:1] == ["help"] else plain)[:1] in ([], ["inbox"]):
+        print(HELP, end="")
+        return
+    if asks or words[0] != "inbox" or len(words) < 2 or words[1] not in COMMANDS:  # noqa: PLR2004
+        print(NOTHING, file=sys.stderr)
+        sys.exit(1)
+    verb = words[1]
+    fields, as_json, wait = parse(verb, words[2:])
+    if verb == "read":
+        signal.signal(signal.SIGINT, stopped)
+        signal.signal(signal.SIGTERM, stopped)
+        if (seconds := fields.get("wait", 0)) < 0:
+            fail("usage", "--wait is not a time in seconds")
+        default = 30.0 + seconds
+    else:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        default = 30.0
+    data = request(verb, fields, wait or default)
+    show(data, as_json=as_json)
+    if verb == "ack":
+        refused(data)
+
+
+if __name__ == "__main__":
+    main()

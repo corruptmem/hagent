@@ -47,7 +47,14 @@ select = [
 python_version = "3.13"
 strict = true
 warn_unreachable = true
-files = ["src", "tests", "../playground/conversation.py", "../playground/tests"]
+files = [
+    "src",
+    "tests",
+    "../playground/conversation.py",
+    "../playground/hub.py",
+    "../playground/agent/hagent-cli",
+    "../playground/tests",
+]
 mypy_path = ["src", "tests", "../playground"]
 
 [tool.pytest.ini_options]

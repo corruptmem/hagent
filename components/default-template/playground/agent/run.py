@@ -45,12 +45,27 @@ def stop(agent: subprocess.Popen[bytes]) -> None:
     except subprocess.TimeoutExpired:
         agent.kill()
         agent.wait()
-    # systemd ends each process of a service with it. The first process is the
-    # init of the container.
-    for pid in (int(p.name) for p in Path("/proc").glob("[0-9]*")):
-        if pid not in {1, os.getpid()}:
+    # systemd ends each process of a service with it. A program can start another
+    # one during a pass, so the passes go on until nothing is left.
+    for _ in range(50):
+        if not (left := others()):
+            return
+        for pid in left:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
+        time.sleep(0.05)
+
+
+def others() -> list[int]:
+    """The processes other than the init of the container and this program. A
+    process that ended and waits for its parent (a zombie) does not count."""
+    found = []
+    for path in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):
+            state = path.joinpath("stat").read_text().rpartition(")")[2].split()[0]
+            if int(path.name) not in {1, os.getpid()} and state != "Z":
+                found.append(int(path.name))
+    return found
 
 
 def wait_for_hub() -> None:

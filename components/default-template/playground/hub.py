@@ -4,7 +4,8 @@ It serves three things, with only the standard library:
 
 - the channel of the agent at /hagent/ipc/hagent.sock, in the form of hagent, so
   that the agent runs with no change. It has only the routes that the agent
-  uses, and it keeps everything in memory;
+  and the four inbox commands of hagent-cli use, and it keeps everything in
+  memory;
 - the model addresses at 127.0.0.1:3180. It adds the key, sends the call to the
   provider and records it;
 - the page and its API at port 8000. The chat on the page comes only from the
@@ -26,10 +27,10 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import parse_qs, urlsplit
 
 from conversation import Answer, Conversation, Fork, read_answer
@@ -42,9 +43,13 @@ HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 HOSTS |= {os.environ["PLAY_HOST"]} if os.environ.get("PLAY_HOST") else set()
 BRIEF = (
     "A developer tries you out on a workstation. There is no Home Assistant and no"
-    " hagent here, so hagent-cli does not work: you cannot send a message, a"
-    " question or a request with it. Your shell and tmux work. The container has no"
-    " systemd."
+    " hagent here. Of hagent-cli, only `inbox read`, `inbox add`, `inbox ack` and"
+    " `inbox renew` work. You cannot send a message, a question or a request with"
+    " it. The developer sees each text that you write, also in a turn that nobody"
+    " waits for: so write there what you would send with `message post`, and then"
+    " end the turn. Your shell and tmux work. The container has no systemd: run a"
+    " service in its own tmux session. It stops when the developer selects Stop or"
+    " New chat, and when your program starts again."
 )
 # The path of the agent, the host, the path of the provider and its key.
 OPENAI = ("api.openai.com", "/v1", "OPENAI_API_KEY")
@@ -54,7 +59,11 @@ ANTHROPIC = ("api.anthropic.com", "/v1", "ANTHROPIC_API_KEY")
 FILE = re.compile(r"data:(image/(?:png|jpeg|gif|webp)|application/pdf);base64,")
 MODEL_PATHS = ("/responses", "/chat/completions", "/messages")
 AWAY = 90  # The agent reads its inbox more often than this, in seconds.
-SOON = 30  # A shorter lease gives an item back at the stop of the agent.
+SOON = 30  # With this lease, the agent gives an item back when it stops.
+INBOX = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+MAX_WAITING = 1000  # In one inbox.
+MAX_ATTEMPTS = 5
+MAX_DATA = 64 * 1024
 
 
 class RefusedError(Exception):
@@ -63,8 +72,64 @@ class RefusedError(Exception):
         self.status, self.code = status, code
 
 
-def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="milliseconds")
+class Created(dict[str, Any]):
+    """An answer with the status 201."""
+
+
+def now(later: float = 0) -> str:
+    """The time in ``later`` seconds. The order of the texts is the time order."""
+    at = datetime.now(UTC) + timedelta(seconds=later)
+    return at.isoformat(timespec="milliseconds")
+
+
+def refuse(message: str, code: str = "bad_request", status: int = 400) -> NoReturn:
+    raise RefusedError(status, code, message)
+
+
+def whole(name: str, value: Any, low: int, high: int) -> int:
+    """A whole number of a query or a body, in its limits."""
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value):
+        value = int(value)
+    if type(value) is not int or not low <= value <= high:
+        refuse(f"{name} must be {low} to {high}")
+    return value
+
+
+def inbox_name(value: Any) -> str:
+    if value is None:
+        return "default"
+    if not isinstance(value, str) or not INBOX.fullmatch(value):
+        refuse(
+            "an inbox name has 1 to 64 characters of a-z, 0-9, _ and -, and it starts"
+            " with a letter or a digit"
+        )
+    return value
+
+
+def event_of(body: Any) -> tuple[str, str | None, bool, dict[str, Any]]:
+    """The inbox, the key, the merge and the data of ``POST /inbox/items``."""
+    if not isinstance(body, dict):
+        refuse("the body must be an object")
+    known = {"inbox", "name", "text", "data", "key", "merge"}
+    if unknown := sorted(set(body) - known):
+        refuse(f"unknown field {unknown[0]!r}")
+    inbox, key = inbox_name(body.get("inbox")), body.get("key")
+    name, text, data = (body.get(k) for k in ("name", "text", "data"))
+    name = " ".join(name.split()) if isinstance(name, str) else ""
+    merge = body.get("merge", False)
+    if not 1 <= len(name) <= 120:  # noqa: PLR2004
+        refuse("name must be a text of 1 to 120 characters")
+    if text is not None and not (isinstance(text, str) and len(text) <= 8000):  # noqa: PLR2004
+        refuse("text must be a text of at most 8000 characters")
+    if key is not None and not (isinstance(key, str) and 1 <= len(key) <= 200):  # noqa: PLR2004
+        refuse("key must be a text of 1 to 200 characters")
+    if not isinstance(merge, bool):
+        refuse("merge must be true or false")
+    if merge and key is not None:
+        refuse("send key or merge, not both: a merge changes the item of the key")
+    if len(json.dumps(data, ensure_ascii=False).encode()) > MAX_DATA:
+        refuse("data has at most 64 KiB of JSON", "too_large", 413)
+    return inbox, key, merge, {"name": name, "text": text, "data": data}
 
 
 class Hub:
@@ -76,6 +141,8 @@ class Hub:
         self.runs: list[dict[str, Any]] = []
         self.files: dict[str, tuple[str, bytes]] = {}  # The type and the data.
         self.items: dict[str, dict[str, Any]] = {}
+        # The item of each inbox and key.
+        self.keys: dict[tuple[str, str], str] = {}
         self.number = 0
         self.orders = 0
         self.last_read = 0.0
@@ -103,6 +170,7 @@ class Hub:
             }
         )
         self.items = {}
+        self.keys = {}
 
     def ident(self, kind: str) -> str:
         self.number += 1
@@ -123,17 +191,22 @@ class Hub:
         self.changed.notify_all()
         return message
 
-    def put(self, kind: str, data: dict[str, Any], cause: str) -> str:
+    def put(
+        self, kind: str, data: dict[str, Any], text: str, inbox: str = "default"
+    ) -> str:
         ident = self.ident("inbox")
         self.items[ident] = {
             "id": ident,
+            "inbox": inbox,
             "kind": kind,
-            "cause": "operator",
-            "cause_text": cause,
+            "cause": "machine" if kind == "event" else "operator",
+            "cause_text": text,
             "created_at": now(),
             "state": "queued",
             "attempt": 0,
+            "lease_until": None,
             "deadline": None,
+            "invocation_id": None,
             "traceparent": None,
             "data": data,
         }
@@ -149,28 +222,114 @@ class Hub:
         except OSError:
             return True
 
-    def inbox(
-        self, wait: float, limit: int, there: Callable[[], bool]
-    ) -> dict[str, Any]:
-        """The next items. An agent that stopped during its wait gets none: it
-        would take them with it."""
+    def end_leases(self) -> None:
+        """An ended lease gives its item back, or fails it after the last
+        attempt."""
+        for item in self.items.values():
+            if item["state"] == "leased" and item["lease_until"] <= now():
+                last = item["attempt"] >= MAX_ATTEMPTS
+                item |= {"state": "failed" if last else "queued", "lease_until": None}
+
+    def queued(self, inbox: str) -> list[dict[str, Any]]:
+        """The items that a read of ``inbox`` can take, the oldest first."""
+        self.end_leases()
+        items = self.items.values()
+        return [i for i in items if i["inbox"] == inbox and i["state"] == "queued"]
+
+    def read(self, query: Any, there: Callable[[], bool]) -> dict[str, Any]:
+        """The next items of one inbox. A reader that stopped during its wait gets
+        none: it would take them with it."""
+        inbox = inbox_name(query.get("inbox", [None])[0])
+        wait = whole("wait", query.get("wait", ["0"])[0], 0, 60)
+        limit = whole("limit", query.get("limit", ["20"])[0], 1, 100)
+        lease = whole("lease", query.get("lease", ["600"])[0], 30, 3600)
         end = time.monotonic() + wait
         while True:
             if not there():
                 return {"items": [], "queued": 0, "dropped": 0}
-            self.last_read = time.monotonic()
-            found = [i for i in self.items.values() if i["state"] == "queued"]
-            if found and not self.held():
+            if inbox == "default":
+                self.last_read = time.monotonic()
+            found = [] if self.held() else self.queued(inbox)
+            if found or (left := end - time.monotonic()) <= 0:
                 break
-            if (left := end - time.monotonic()) <= 0:
-                return {"items": [], "queued": 0, "dropped": 0}
             self.changed.wait(min(left, 0.5))
         for item in found[:limit]:
-            item["state"] = "leased"
+            item |= {"state": "leased", "lease_until": now(lease)}
             item["attempt"] += 1
         return {"items": found[:limit], "queued": len(found[limit:]), "dropped": 0}
 
-    def channel(  # noqa: PLR0911, PLR0912 - one step for each route
+    def add(self, body: Any) -> dict[str, Any]:
+        """Add an event of a program in the container."""
+        if self.held():
+            # A program of the time before "Stop" or "New chat": it ends now.
+            refuse("the agent starts again", "unavailable", 503)
+        inbox, key, merge, event = event_of(body)
+        name = event["name"]
+        receipt = {"inbox": inbox, "created": False, "merged": False}
+        if key is not None and (inbox, key) in self.keys:
+            return {"id": self.keys[inbox, key], **receipt}
+        waiting = self.queued(inbox)
+        for item in waiting if merge else ():
+            same = item["kind"] == "event" and item["cause_text"] == name
+            if same and item["id"] not in self.keys.values():
+                count = item["data"]["count"] + 1
+                item["data"] |= event | {"count": count, "last_at": now()}
+                self.changed.notify_all()
+                return {"id": item["id"], **receipt, "merged": True}
+        leased = [
+            i
+            for i in self.items.values()
+            if i["inbox"] == inbox and i["state"] == "leased"
+        ]
+        if len(waiting) + len(leased) >= MAX_WAITING:
+            refuse(
+                f"the inbox {inbox} holds {MAX_WAITING} waiting items, the limit",
+                "inbox_full",
+                409,
+            )
+        event |= {"count": 1, "first_at": now(), "last_at": now()}
+        ident = self.put("event", event, name, inbox)
+        if key is not None:
+            self.keys[inbox, key] = ident
+        return Created({"id": ident, **receipt, "created": True})
+
+    def seen(self, ident: str) -> dict[str, Any] | None:
+        """The item, when a read gave it to a reader."""
+        item = self.items.get(ident)
+        return item if item and item["attempt"] else None
+
+    def ack(self, ids: Any) -> dict[str, Any]:
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 100:  # noqa: PLR2004
+            refuse("ids must be a list of 1 to 100 item IDs")
+        answer: dict[str, list[Any]] = {"acked": [], "not_found": [], "refused": []}
+        for ident in ids:
+            item = self.seen(ident)
+            if item is None:
+                answer["not_found"].append(ident)
+            elif item["state"] == "failed":
+                refused = {"id": ident, "state": "failed", "code": "conflict"}
+                answer["refused"].append(refused)
+            else:
+                item |= {"state": "acked", "lease_until": None}
+                answer["acked"].append(ident)
+        return answer
+
+    def renew(self, ident: str, body: Any) -> dict[str, Any]:
+        seconds = whole("seconds", body.get("seconds"), 30, 3600)
+        item = self.seen(ident)
+        if item is None:
+            refuse(f"no inbox item {ident!r}", "not_found", 404)
+        if item["state"] != "leased":
+            message = f"the item {ident} is {item['state']}, not leased"
+            refuse(message, "conflict", 409)
+        if item["inbox"] == "default" and seconds <= SOON:
+            # The agent stops, and it starts again in a moment.
+            item |= {"state": "queued", "lease_until": None}
+        else:
+            item["lease_until"] = now(seconds)
+        return item
+
+    def channel(  # noqa: PLR0911 - one step for each route
         self, method: str, path: str, query: Any, body: Any, there: Callable[[], bool]
     ) -> Any:
         match method, path.strip("/").split("/"):
@@ -185,21 +344,13 @@ class Hub:
                     "operator_instructions": self.brief,
                 }
             case "GET", ["inbox"]:
-                return self.inbox(
-                    float(query.get("wait", ["0"])[0]), int(query["limit"][0]), there
-                )
+                return self.read(query, there)
+            case "POST", ["inbox", "items"]:
+                return self.add(body)
             case "POST", ["inbox", "ack"]:
-                for ident in body["ids"]:
-                    if ident in self.items:
-                        self.items[ident]["state"] = "acked"
-                return {"acked": body["ids"], "not_found": [], "refused": []}
+                return self.ack(body.get("ids"))
             case "POST", ["inbox", ident, "lease"]:
-                item = self.items.get(ident)
-                if item is None:
-                    raise RefusedError(404, "not_found", "no such item")
-                if item["state"] == "leased" and body["seconds"] <= SOON:
-                    item["state"] = "queued"
-                return item
+                return self.renew(ident, body)
             case "GET", ["messages"]:
                 return self.page(query.get("after", [None])[0])
             case "POST", ["messages"]:
@@ -255,10 +406,12 @@ class Hub:
             "sent": [m for m in run["messages"].values() if m["role"] == "operator"],
             "tokens": sum(tokens(c["usage"]) for c in run["calls"]),
             "busy": any(
-                i["state"] in {"queued", "leased"} for i in self.items.values()
+                i["state"] in {"queued", "leased"} and i["inbox"] == "default"
+                for i in self.items.values()
             ),
             "connected": time.monotonic() - self.last_read < AWAY and not self.held(),
             "beside": self.beside(run) if run is self.run else [],
+            "inboxes": self.waiting() if run is self.run else [],
             "version": version,
         }
         if version != seen:
@@ -312,9 +465,26 @@ class Hub:
         call = self.runs[run]["calls"][number]
         return {"request": call["request"], "response": call["response"]}
 
+    def waiting(self) -> list[dict[str, Any]]:
+        """The items that wait in the inboxes that the agent does not read."""
+        self.end_leases()
+        return [
+            {
+                "inbox": i["inbox"],
+                "id": i["id"],
+                "name": i["cause_text"],
+                "text": i["data"].get("text"),
+                "state": i["state"],
+                "attempt": i["attempt"],
+            }
+            for i in self.items.values()
+            if i["inbox"] != "default" and i["state"] in {"queued", "leased"}
+        ]
+
     def beside(self, run: dict[str, Any]) -> list[dict[str, Any]]:
-        """What is not a part of a model call now: a message that no call has
-        yet, a question that waits, and a text that did not come from a model."""
+        """What is not a part of a model call now: a message or an event that no
+        call has yet, a question that waits, and a text that did not come from a
+        model."""
         found = []
         read = "\n".join(
             text
@@ -342,7 +512,24 @@ class Hub:
                 and any(part.strip() not in read for part in text.split("\n\n"))
             ):
                 found.append(message | {"beside": "program"})
+        for item in self.items.values():
+            waits = item["inbox"] == "default" and item["state"] in {"queued", "leased"}
+            # The first line of each prompt names the item.
+            if item["kind"] == "event" and waits and f"{item['id']};" not in read:
+                text = "\n".join(
+                    filter(None, (item["cause_text"], item["data"]["text"]))
+                )
+                found.append({"id": item["id"], "text": text, "beside": "waits"})
         return found
+
+    def end_turns(self) -> None:
+        """End the work of the model. The readers of the other inboxes end too, so
+        their items wait for the next reader."""
+        for item in self.items.values():
+            if item["inbox"] == "default":
+                item |= {"state": "acked", "lease_until": None}
+            elif item["state"] == "leased":
+                item |= {"state": "queued", "lease_until": None}
 
     def order(self, *, reset: bool) -> None:
         self.orders += 1
@@ -379,11 +566,10 @@ class Hub:
                 message = self.messages[body["id"]]
                 message["answered"] = "Approved" if body["approve"] else "Refused"
                 version = 1 if body["approve"] else None
-                data = {"request_id": message["request"], "version": version}
-                self.put("request_decision", data, "Decision of the operator")
+                decision = {"request_id": message["request"], "version": version}
+                self.put("request_decision", decision, "Decision of the operator")
             case "stop":
-                for item in self.items.values():
-                    item["state"] = "acked"
+                self.end_turns()
                 self.order(reset=False)
             case "reset":
                 self.new_run()
@@ -440,13 +626,21 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, work: Callable[[], Any]) -> None:
         try:
             with hub.changed:
-                status, data = 200, json.dumps(work()).encode()
+                answer = work()
+                status = 201 if isinstance(answer, Created) else 200
+                data = json.dumps(answer).encode()
         except RefusedError as err:
             status = err.status
             data = json.dumps(
                 {"error": {"code": err.code, "message": str(err)}}
             ).encode()
-        except (KeyError, IndexError, ValueError, TypeError) as err:
+        except (
+            AttributeError,
+            IndexError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ) as err:
             status = 400
             message = f"{type(err).__name__}: {err}"
             data = json.dumps(
@@ -460,7 +654,7 @@ class ChannelHandler(Handler):
         """True while the agent keeps its connection open."""
         flags = socket.MSG_PEEK | socket.MSG_DONTWAIT
         try:
-            return self.connection.recv(1, flags) != b""
+            return bool(self.connection.recv(1, flags))
         except BlockingIOError:
             return True
         except OSError:

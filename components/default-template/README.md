@@ -54,13 +54,31 @@ program of the agent wrote.
   `openrouter/...`).
 - **Events:** "As an event" sends a trigger. Nobody waits for an answer then, and
   the agent decides if it tells you something.
+- **Inboxes:** an inbox is a queue of items with a name. The agent reads the inbox
+  `default`. An item that a program in the container adds there gives the agent a
+  turn, and you see the item as the model sees it. A service of the agent can
+  read another inbox. The box above the input field lists the items that wait
+  there. You can add an item yourself. Run this in the folder `playground`:
 
-These things differ from a real machine: there is no systemd, no Home Assistant
-and no `hagent-cli`. So the agent cannot send a message, a question or a request
-here: it uses `hagent-cli` for them. The agent can reach the whole internet and your local
-network. It cannot read your keys: only the other container has them. The
-playground has no budget, so each call costs money at your provider. All chats
-go away when you stop it.
+  ```sh
+  docker compose exec agent hagent-cli inbox add door 'The door is open' --inbox door
+  ```
+
+"Stop" and "New chat" end each program in the container, also the services that the
+agent started. A change of the Python code of the agent does this too. "Stop" ends
+the items of `default`. The items of the other inboxes stay, and they wait for the
+next reader. "New chat" deletes the items of all inboxes. The files that the agent
+made stay in both cases.
+
+These things differ from a real machine: there is no systemd and no Home
+Assistant. A service is a background process or a `tmux` session. `hagent-cli`
+has only the commands `inbox read`, `inbox add`, `inbox ack` and `inbox renew`.
+So the agent cannot send a message, a question or a request here. In a turn that
+nobody waits for, it writes its text in the chat. The hub has no limit for the
+number of adds in a minute: a loop that adds to `default` costs money. The agent
+can reach the whole internet and your local network. It cannot read your keys:
+only the other container has them. The playground has no budget, so each call
+costs money at your provider. All chats go away when you stop it.
 
 To open the page from another computer, set `PLAY_BIND` to an address of this
 computer and `PLAY_HOST` to the `host:port` in the browser. Use a private
