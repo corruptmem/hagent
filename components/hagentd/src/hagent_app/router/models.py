@@ -12,6 +12,7 @@ from typing import Any, Literal
 from hagent_app import json_text
 from hagent_app.common.attachments import Attachment, check_attachments
 from hagent_app.common.history import conversation_key
+from hagent_app.common.inboxes import DEFAULT_INBOX, checked_inbox
 from hagent_app.common.reviews import (
     REVIEW_KEY,
     REVIEW_SOURCES,
@@ -120,6 +121,9 @@ class InvocationRequest:
     - ``operator``: a person started the invocation from the management UI
       or API (TASK-142). Only the chat route sets it. Its model calls then
       skip the daily budget of the agent; the installation budget applies.
+    - ``inbox``: the inbox of the item that a machine agent gets
+      (TASK-266.2). A trigger, an ``invoke`` and the answer of a question can
+      name one. Each other source leaves ``default``.
     """
 
     agent_id: str
@@ -131,8 +135,10 @@ class InvocationRequest:
     caller: Mapping[str, Any] = field(default_factory=dict)
     attachments: tuple[Attachment, ...] = ()
     operator: bool = False
+    inbox: str = DEFAULT_INBOX
 
     def __post_init__(self) -> None:
+        checked_inbox(self.inbox)
         check_attachments(self.attachments)
         if self.source not in SOURCES:
             msg = f"unknown invocation source {self.source!r}"
@@ -178,11 +184,17 @@ class InvocationRequest:
 
     @property
     def queue_key(self) -> str:
-        """The queue of the invocation: the agent, or the conversation."""
+        """The queue of the invocation: the agent, or the conversation.
+
+        Each inbox other than ``default`` has its own queue. An item that
+        waits for the model in one inbox then never refuses, delays, merges
+        or cancels an invocation of another inbox."""
+        key = self.agent_id
         if self.conversation_id:
-            key = conversation_key(self.source, self.conversation_id)
-            return f"{self.agent_id}/{key}"
-        return self.agent_id
+            key = f"{key}/{conversation_key(self.source, self.conversation_id)}"
+        if self.inbox != DEFAULT_INBOX:
+            key = f"{key}/inbox:{self.inbox}"
+        return key
 
     def to_json(self) -> str:
         """The JSON text that the queue row keeps."""
@@ -206,6 +218,7 @@ class InvocationRequest:
                     for a in self.attachments
                 ],
                 "operator": self.operator,
+                "inbox": self.inbox,
             },
             ensure_ascii=False,
             default=str,
@@ -228,6 +241,7 @@ class InvocationRequest:
                 for a in raw.get("attachments") or ()
             ),
             operator=raw.get("operator") is True,
+            inbox=raw.get("inbox") or DEFAULT_INBOX,
         )
 
 

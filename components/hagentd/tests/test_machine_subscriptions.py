@@ -159,6 +159,55 @@ async def test_a_paused_time_trigger_has_no_job(home: FakeHA, tmp_path: Path) ->
         assert box.env.job(f"item:{item}") is not None
 
 
+async def test_the_operator_sets_the_inbox_of_a_trigger(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-266.2. The next items go to the inbox. A one-off trigger keeps its
+    time, and ``null`` gives ``default`` again."""
+    async with _box(home, tmp_path) as box:
+        agent = await box.machine()
+        event = await box.trigger(
+            agent, {"type": "event", "entity_ids": ["light.hall"]}
+        )
+        once = await box.trigger(agent, {"type": "time", "delay_seconds": 3600})
+        before = {r["id"]: r for r in await box.listed(agent)}
+        assert {r["inbox"] for r in before.values()} == {"default"}
+
+        async def put(item: str, body: Any) -> tuple[int, Any]:
+            path = f"/api/agents/{agent.id}/machine/subscriptions/{item}/inbox"
+            got = await box.api.put(path, json=body)
+            return got.status, await got.json()
+
+        for item in (event, once):
+            assert await put(item, {"inbox": "sensors"}) == (
+                200,
+                {"id": item, "inbox": "sensors"},
+            )
+        rows = {r["id"]: r for r in await box.listed(agent)}
+        assert {r["inbox"] for r in rows.values()} == {"sensors"}
+        assert rows[once]["next_due_at"] == before[once]["next_due_at"] is not None
+
+        await home.set_state("light.hall", "off")
+        await eventually(lambda: _true(len(box.env.router.requests) == 1))
+        assert box.env.router.requests[0].inbox == "sensors"
+        assert (await put(event, {"inbox": None}))[1]["inbox"] == "default"
+        await home.set_state("light.hall", "on")
+        await eventually(lambda: _true(len(box.env.router.requests) == 2))
+        assert box.env.router.requests[1].inbox == "default"
+
+        for item, body, status in (
+            (event, {"inbox": "A b"}, 400),
+            (event, {}, 400),
+            ("nothing", {"inbox": "sensors"}, 404),
+        ):
+            assert (await put(item, body))[0] == status
+        other = await box.machine()
+        foreign = await box.trigger(
+            other, {"type": "event", "entity_ids": ["light.hall"]}
+        )
+        assert (await put(foreign, {"inbox": "sensors"}))[0] == 404
+
+
 async def test_the_routes_refuse_another_agent_and_bad_bodies(
     home: FakeHA, tmp_path: Path
 ) -> None:

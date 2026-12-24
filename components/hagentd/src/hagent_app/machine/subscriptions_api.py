@@ -5,6 +5,8 @@
   wakes in the last 24 hours and its newest HA event with the outcome.
 - ``PUT /api/agents/<id>/machine/subscriptions/<item>/enabled``: pause a
   trigger or turn it on again.
+- ``PUT /api/agents/<id>/machine/subscriptions/<item>/inbox``: the inbox that
+  gets the next items of a trigger (TASK-266.2).
 
 Only the management API has these routes. The channel of the machine has no
 route that changes a trigger. A paused trigger is off in the scheduler: a
@@ -38,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from aiohttp import web
 
+from hagent_app.common.inboxes import checked_inbox
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.machine import ports as port_rows
@@ -46,6 +49,7 @@ from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.scheduler import store as trigger_store
 from hagent_app.scheduler.component import spec_block
 from hagent_app.scheduler.redact import redact
+from hagent_app.scheduler.specs import inbox_of
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
@@ -63,6 +67,8 @@ class TriggerSwitch(Protocol):
     async def set_enabled(
         self, agent_id: str, kind: Any, item_id: str, enabled: bool
     ) -> None: ...
+
+    async def set_inbox(self, agent_id: str, item_id: str, inbox: str) -> None: ...
 
 
 def _wakes(
@@ -107,6 +113,7 @@ def subscriptions(
             {
                 "id": item.id,
                 "enabled": item.enabled,
+                "inbox": inbox_of(item.spec),
                 "trigger": redact(
                     spec_block(item.id, item.declared_id, item.spec, run_at=item.run_at)
                 ),
@@ -216,6 +223,20 @@ async def peers(
     return found
 
 
+async def _body(request: web.Request) -> dict[str, Any]:
+    try:
+        body: Any = await request.json()
+    except ValueError as err:
+        raise ApiError(400, "invalid_body", "the body is not JSON") from err
+    return body if isinstance(body, dict) else {}
+
+
+def _refused(err: StoreError) -> ApiError:
+    if err.code in {"not_found", "not_owner"}:
+        return ApiError(404, "not_found", "the agent has no trigger with this ID")
+    return ApiError(409, err.code, err.message)
+
+
 class SubscriptionsApi:
     """The routes. ``parts`` gives the database and the agent reader, or
     ``None`` while the machine harness does not run. ``switch`` gives the
@@ -238,6 +259,7 @@ class SubscriptionsApi:
         return [
             web.get(BASE, self._list),
             web.put(f"{BASE}/{ITEM}/enabled", self._set_enabled),
+            web.put(f"{BASE}/{ITEM}/inbox", self._set_inbox),
         ]
 
     async def _agent(self, request: web.Request) -> tuple[Agent, Database, AgentReader]:
@@ -275,19 +297,28 @@ class SubscriptionsApi:
         agent, _, _ = await self._agent(request)
         agent_id = agent.id
         item_id = request.match_info["item_id"]
-        try:
-            body: Any = await request.json()
-        except ValueError as err:
-            raise ApiError(400, "invalid_body", "the body is not JSON") from err
-        enabled = body.get("enabled") if isinstance(body, dict) else None
+        enabled = (await _body(request)).get("enabled")
         if not isinstance(enabled, bool):
             raise ApiError(400, "invalid_body", "enabled must be true or false")
         try:
             await self._switch().set_enabled(agent_id, "trigger", item_id, enabled)
         except StoreError as err:
-            if err.code in {"not_found", "not_owner"}:
-                raise ApiError(
-                    404, "not_found", "the agent has no trigger with this ID"
-                ) from err
-            raise ApiError(409, err.code, err.message) from err
+            raise _refused(err) from err
         return json_response({"id": item_id, "enabled": enabled}, headers=HEADERS)
+
+    async def _set_inbox(self, request: web.Request) -> web.Response:
+        """PUT: ``{"inbox": "<name>"}``; ``null`` means ``default``."""
+        agent, _, _ = await self._agent(request)
+        item_id = request.match_info["item_id"]
+        body = await _body(request)
+        if "inbox" not in body:
+            raise ApiError(400, "invalid_body", "inbox is missing")
+        try:
+            inbox = checked_inbox(body["inbox"])
+        except ValueError as err:
+            raise ApiError(400, "invalid_body", str(err)) from None
+        try:
+            await self._switch().set_inbox(agent.id, item_id, inbox)
+        except StoreError as err:
+            raise _refused(err) from err
+        return json_response({"id": item_id, "inbox": inbox}, headers=HEADERS)

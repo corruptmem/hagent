@@ -375,6 +375,7 @@ class MachineHarness(BaseHarness):
                     invocation_id=run.invocation_id,
                     deadline=deadline,
                     merge_key=spec.merge_key,
+                    inbox=request.inbox,
                 )
             except InboxError as err:
                 if spec.kind == "invocation":

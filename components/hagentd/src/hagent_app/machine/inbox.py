@@ -52,6 +52,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hagent_app import json_text
+from hagent_app.common.inboxes import DEFAULT_INBOX, checked_inbox
 from hagent_app.common.traces import touch
 from hagent_app.storage.database import Database, transaction
 
@@ -98,13 +99,6 @@ DROP_WINDOW = timedelta(hours=24)
 HIT_INTERVAL = timedelta(minutes=1)
 WAITING = ("queued", "leased")
 ENDED = ("acked", "expired", "failed")
-# The inbox of an item and of a read with no name.
-DEFAULT_INBOX = "default"
-_INBOX = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
-INBOX_RULE = (
-    "an inbox name has 1 to 64 characters of a-z, 0-9, _ and -, and it starts"
-    " with a letter or a digit"
-)
 # The kind and the cause of an item that the machine added.
 EVENT = "event"
 MACHINE_CAUSE = "machine"
@@ -156,11 +150,10 @@ def parse_item_id(value: Any) -> int | None:
 def inbox_name(value: Any) -> str:
     """The checked name of an inbox; ``None`` gives ``default``. Raise
     ``InboxError`` ``bad_request``."""
-    if value is None:
-        return DEFAULT_INBOX
-    if not isinstance(value, str) or not _INBOX.fullmatch(value):
-        raise InboxError("bad_request", INBOX_RULE)
-    return value
+    try:
+        return checked_inbox(value)
+    except ValueError as err:
+        raise InboxError("bad_request", str(err)) from None
 
 
 def new_trace() -> tuple[str, str]:

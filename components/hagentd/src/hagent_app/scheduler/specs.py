@@ -25,6 +25,7 @@ from pydantic import (
 )
 
 from hagent_app.agents.definition import Cron
+from hagent_app.common.inboxes import DEFAULT_INBOX, checked_inbox
 from hagent_app.outputs.spec import DeviceSpec, OutputSpec
 from hagent_app.tools.base import ToolContext, ToolEnv
 from hagent_app.tools.ha_tools import EntityIds, scope_of
@@ -116,12 +117,15 @@ class _TriggerSpec(_SpecModel):
       into the wake message of the turn.
     - ``deliver``: ``code`` (the default) or ``conversation``.
     - ``note``: a short label. ``data``: JSON data for the code.
+    - ``inbox``: the inbox of a machine agent that gets the items
+      (TASK-266.2). The default is ``default``.
     """
 
     instructions: Instructions | None = None
     deliver: Delivery = "code"
     note: Note | None = None
     data: dict[str, JsonValue] | None = None
+    inbox: Annotated[str, AfterValidator(checked_inbox)] | None = None
 
     @model_validator(mode="after")
     def _check_data(self) -> Self:
@@ -318,15 +322,22 @@ class EventTriggerSpec(_TriggerSpec):
 
 def trigger_dump(model: _TriggerSpec) -> dict[str, Any]:
     """The stored form of a checked trigger spec. A state change trigger
-    always holds ``include_own_writes``, and a time trigger holds
-    ``review`` only when it is true, so that two forms of one trigger
-    compare equal."""
+    always holds ``include_own_writes``, a time trigger holds ``review`` only
+    when it is true, and a trigger holds ``inbox`` only when it is not
+    ``default``, so that two forms of one trigger compare equal."""
     data = model.model_dump(exclude_none=True)
     if data.get("review") is False:
         del data["review"]
+    if data.get("inbox") == DEFAULT_INBOX:
+        del data["inbox"]
     if data.get("type") == "event" and "entity_ids" in data:
         data["include_own_writes"] = bool(data.get("include_own_writes"))
     return data
+
+
+def inbox_of(spec: Mapping[str, Any]) -> str:
+    """The inbox that gets the items of a trigger."""
+    return str(spec.get("inbox") or DEFAULT_INBOX)
 
 
 def time_kind(spec: Mapping[str, Any]) -> Literal["timer", "cron", "interval"]:

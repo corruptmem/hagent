@@ -30,7 +30,7 @@ from hagent_app.router import InvocationRequest, InvocationResult, RouterNotRunn
 from hagent_app.scheduler import SchedulerComponent, contains_secret, redact
 from hagent_app.scheduler import store as sched_store
 from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
-from hagent_app.scheduler.specs import SPEC_CHECKS
+from hagent_app.scheduler.specs import SPEC_CHECKS, TimeTriggerSpec, trigger_dump
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import StoreError
@@ -40,6 +40,7 @@ from helpers.home import populate
 from helpers.jump_clock import jump_clock
 from helpers.scheduling import keep_limits, set_limits
 from helpers.wait import WAIT_SECONDS, polls, wait_until
+from pydantic import ValidationError
 
 HEX = "0123456789abcdef" * 2
 READ_HALL = {
@@ -532,6 +533,60 @@ async def test_two_crons_in_the_same_minute_both_run(
         assert second.data["schedule"]["missed_count"] == 2
         runs = await env.runs(agent)
         assert [r["status"] for r in runs] == ["submitted", "deferred", "submitted"]
+
+
+async def test_the_minimum_interval_is_only_for_default(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-266.2: a trigger with another inbox waits for no turn of the
+    model, and its run does not delay one."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__min_interval_seconds=60, **READ_HALL)
+        cron = {"type": "cron", "cron": "0 4 1 1 *"}
+        a, b = [
+            await env.create(agent, "schedule", {**cron, "inbox": "sensors"})
+            for _ in range(2)
+        ]
+        model = await env.create(agent, "schedule", cron)
+        for item in (a, model, b):
+            await env.scheduler.fire(f"item:{item}")
+        assert [(r.data["schedule"]["id"], r.inbox) for r in env.router.requests] == [
+            (a, "sensors"),
+            (model, "default"),
+            (b, "sensors"),
+        ]
+        assert {r["status"] for r in await env.runs(agent)} == {"submitted"}
+
+
+@pytest.mark.parametrize("deliver", ["code", "conversation"])
+async def test_each_kind_of_trigger_carries_its_inbox(
+    home: FakeHA, tmp_path: Path, deliver: str
+) -> None:
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(kind="machine", **READ_HALL)
+        extra = {"deliver": deliver, "inbox": "sensors"}
+        if deliver == "conversation":
+            extra["instructions"] = "Look at the hall."
+        timer = await env.create(
+            agent, "schedule", {"type": "cron", "cron": "0 4 1 1 *", **extra}
+        )
+        await env.create(agent, "subscription", {"entity_ids": ["light.hall"], **extra})
+        await env.scheduler.fire(f"item:{timer}")
+        await home.set_state("light.hall", "off")
+        await eventually(lambda: _true(len(env.router.requests) == 2))
+        assert [r.inbox for r in env.router.requests] == ["sensors", "sensors"]
+
+
+def test_a_trigger_spec_checks_its_inbox() -> None:
+    base = {"type": "time", "cron": "0 4 * * *"}
+    with pytest.raises(ValidationError, match="1 to 64 characters"):
+        TimeTriggerSpec.model_validate({**base, "inbox": "A b"})
+    # Two forms of one trigger compare equal.
+    plain, named = (
+        trigger_dump(TimeTriggerSpec.model_validate({**base, **extra}))
+        for extra in ({}, {"inbox": "default"})
+    )
+    assert plain == named
 
 
 async def test_waiting_runs_go_in_the_order_of_their_due_times(

@@ -9,6 +9,7 @@ rule stage, its review prompt and its turn runner, and their tests.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -210,6 +211,43 @@ async def test_a_waiting_conversation_trigger_takes_its_next_fire(
     for handle in (first, other, later):
         assert (await handle.result()).status == "ok"
     assert len(env.turns.calls) == 4
+
+
+async def test_a_conversation_trigger_joins_only_its_own_inbox(env: Env) -> None:
+    """TASK-266.2: a fire for another inbox never joins the waiting turn."""
+    agent = await env.agent(concurrency={"mode": "queued"})
+    env.turns.gated = True
+    runs = await env.router.submit(_trigger_turn(agent, "t1"))
+    await started(env.turns, 1)
+    waits = await env.router.submit(_trigger_turn(agent, "t1"))
+    named = await env.router.submit(
+        dataclasses.replace(_trigger_turn(agent, "t1"), inbox="sensors")
+    )
+    assert len({h.invocation_id for h in (runs, waits, named)}) == 3
+    # Its own queue: it does not wait for the turn of ``default``.
+    await started(env.turns, 2)
+    assert env.router.running_count(agent.id) == 2
+    for n in range(3):
+        await started(env.turns, n + 1)
+        env.turns.calls[n].release.set()
+    for handle in (runs, waits, named):
+        assert (await handle.result()).status == "ok"
+
+
+async def test_a_waiting_invocation_keeps_its_inbox_after_a_restart(env: Env) -> None:
+    agent = await env.agent(concurrency={"mode": "queued"})
+    env.turns.gated = True
+    await env.router.submit(req(agent, "runs", inbox="sensors"))
+    await started(env.turns, 1)
+    waits = await env.router.submit(req(agent, "waits", inbox="sensors"))
+    await env.router.stop()
+    env.turns.gated = False
+    env.turns.calls.clear()
+    router = await env.restart_router()
+    await started(env.turns, 1)
+    await wait_until(lambda: router.running_count(agent.id) == 0)
+    row = await env.row(waits.invocation_id)
+    assert (row["status"], row["request"]["inbox"]) == ("ok", "sensors")
 
 
 async def test_a_joined_trigger_fire_merges_its_changes(env: Env) -> None:

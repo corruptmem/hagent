@@ -55,6 +55,7 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from hagent_app.agents import Agent, AgentReader
+from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.reviews import REVIEW_KEY, TRIGGER_REVIEW, WAKE_UP_SOURCE
 from hagent_app.ha.client import HACommandError, HATooLargeError
 from hagent_app.http.events import ChangeEvent, ChangeEvents
@@ -75,6 +76,7 @@ from hagent_app.scheduler.specs import (
     SPEC_CHECKS,
     check_radio_trigger,
     event_type_of,
+    inbox_of,
     radio_debounce_floor,
     radio_max_wait,
     radio_passes,
@@ -169,7 +171,7 @@ def spec_block(
 ) -> dict[str, Any]:
     """The trigger block of a spec: the ID (the declared ID of a code
     agent), the type, the delivery, the review mark (only when set), the
-    instructions, the note, the time
+    instructions, the note, the inbox (only when it is not ``default``), the time
     (``cron``, ``every_seconds``, or ``at`` for a one-off) or the event
     (``entity_ids`` or ``event_type``, and the effective
     ``debounce_seconds``), and the spec ``data``."""
@@ -181,7 +183,7 @@ def spec_block(
     }
     if spec.get("review"):
         block["review"] = True
-    for key in ("instructions", "note"):
+    for key in ("instructions", "note", "inbox"):
         if spec.get(key):
             block[key] = spec[key]
     for key in _TIME_FIELDS if spec["type"] == "time" else _EVENT_FIELDS:
@@ -253,7 +255,9 @@ def _schedule_request(
         # needs, so that only the app can make a schedule review.
         data[REVIEW_KEY] = {"reason": SCHEDULE_REVIEW}
         caller[REVIEW_KEY] = SCHEDULE_REVIEW
-    return InvocationRequest(item.agent_id, source, data=data, caller=caller)
+    return InvocationRequest(
+        item.agent_id, source, data=data, caller=caller, inbox=inbox_of(spec)
+    )
 
 
 def _review_request(
@@ -278,6 +282,7 @@ def _review_request(
         text=item.spec.get("instructions"),
         data=data,
         caller={REVIEW_KEY: TRIGGER_REVIEW, "trigger_id": item.id},
+        inbox=inbox_of(item.spec),
     )
 
 
@@ -465,6 +470,10 @@ class SchedulerStateStore:
         await self._component.set_item_enabled(
             agent_id, kind, item_id, enabled, guard=guard
         )
+
+    async def set_inbox(self, agent_id: str, item_id: str, inbox: str) -> None:
+        """Set the inbox of a trigger (TASK-266.2)."""
+        await self._component.set_inbox(agent_id, item_id, inbox)
 
     async def delete(
         self,
@@ -872,7 +881,7 @@ class SchedulerComponent:
                     due, count = min(due, held.due), count + held.count
                 await self._skip_agent_off(agent.id, item.id, source, due, count)
                 return
-            wait = await self._wait_for_slot(agent)
+            wait = await self._wait_for_slot(agent, spec)
             if wait is not None:
                 waits = await self._hold(
                     agent.id, item, source=source, due=due, count=count, wait=wait
@@ -902,13 +911,22 @@ class SchedulerComponent:
             request = _review_request(item, due, count, None)
             await self._submit(request, item.id, source, due, count)
 
-    async def _wait_for_slot(self, agent: Agent) -> float | None:
+    async def _wait_for_slot(
+        self, agent: Agent, spec: Mapping[str, Any] | None = None
+    ) -> float | None:
         """The seconds until the agent may have its next schedule run.
 
         ``None`` when it may run now. The minimum interval
         (``MIN_INTERVAL_SECONDS``) counts from the last schedule
         run of the agent.
+
+        The interval keeps the turns of the model apart, so it is for the
+        inbox ``default`` only. A trigger (``spec``) with another inbox never
+        waits, and it takes no slot. Its own least interval and its debounce
+        still limit it.
         """
+        if spec is not None and inbox_of(spec) != DEFAULT_INBOX:
+            return None
         last = await self._db.run(lambda c: store.last_scheduled_run(c, agent.id))
         if last is None:
             return None
@@ -1052,6 +1070,7 @@ class SchedulerComponent:
                 status="submitted",
                 missed_count=count,
                 invocation_id=handle.invocation_id,
+                inbox=request.inbox,
             )
         )
         self._spawn(self._await_result(handle, run_id))
@@ -1303,6 +1322,19 @@ class SchedulerComponent:
         await self._deactivate(item)
         await self._activate(item)
         return self._public(item)
+
+    async def set_inbox(self, agent_id: str, item_id: str, inbox: str) -> None:
+        """Set the inbox of the next items of a trigger. The job, the time of
+        a one-off trigger and the events that wait for the debounce stay."""
+        now = _iso(self._clock())
+        item = await self._db.run(
+            lambda c: store.set_inbox(c, agent_id, item_id, inbox, now)
+        )
+        if item is None:
+            raise StoreError("not_owner", "the trigger does not belong to the agent")
+        sub = self._subs.get(item_id)
+        if sub is not None:
+            sub.spec = dict(item.spec)
 
     async def set_item_enabled(
         self,
@@ -1681,7 +1713,7 @@ class SchedulerComponent:
             await record("dropped", "trigger_gone")
             return
         if _to_conversation(item):
-            wait = await self._wait_for_slot(agent)
+            wait = await self._wait_for_slot(agent, item.spec)
             if wait is not None:
                 await self._hold_event(item, changes, extra, wait)
                 return
@@ -1694,6 +1726,7 @@ class SchedulerComponent:
             "event",
             data=data,
             caller={"subscription_id": sub.item_id, "trigger_id": sub.item_id},
+            inbox=inbox_of(item.spec),
         )
         try:
             handle: Handle = await self._router.submit(request)

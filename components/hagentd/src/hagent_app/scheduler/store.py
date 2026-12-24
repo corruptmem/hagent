@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from hagent_app import json_text
+from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.storage import transaction
 
 # Each item is a trigger since TASK-160: ``spec.type`` is time or event.
@@ -143,6 +144,21 @@ def update_item(
     return get_item(conn, item_id)
 
 
+def set_inbox(
+    conn: sqlite3.Connection, agent_id: str, item_id: str, inbox: str, now: str
+) -> Item | None:
+    """Set the inbox of a trigger of the agent. Nothing else changes: a one-off
+    trigger keeps its time. Return the item, or ``None``."""
+    with transaction(conn):
+        item = get_item(conn, item_id)
+        if item is None or item.agent_id != agent_id:
+            return None
+        spec = {k: v for k, v in item.spec.items() if k != "inbox"}
+        if inbox != DEFAULT_INBOX:
+            spec["inbox"] = inbox
+        return update_item(conn, item_id, spec=spec, run_at=item.run_at, now=now)
+
+
 def set_enabled(
     conn: sqlite3.Connection, item_id: str, enabled: bool, now: str
 ) -> Item | None:
@@ -187,12 +203,14 @@ def insert_run(  # noqa: PLR0913
     missed_count: int = 1,
     invocation_id: str | None = None,
     result_code: str | None = None,
+    inbox: str = DEFAULT_INBOX,
 ) -> int:
-    """Record one due time of a time trigger. Return the row ID."""
+    """Record one due time of a time trigger. Return the row ID. ``inbox`` is
+    the inbox of a submitted run."""
     cursor = conn.execute(
         "INSERT INTO scheduler_runs (agent_id, item_id, source, due_at, at, "
-        "status, missed_count, invocation_id, result_code) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "status, missed_count, invocation_id, result_code, inbox) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             agent_id,
             item_id,
@@ -203,6 +221,7 @@ def insert_run(  # noqa: PLR0913
             missed_count,
             invocation_id,
             result_code,
+            inbox,
         ),
     )
     return int(cursor.lastrowid or 0)
@@ -229,14 +248,15 @@ def finish_run(
 
 
 def last_scheduled_run(conn: sqlite3.Connection, agent_id: str) -> str | None:
-    """The time of the last submitted trigger run of an agent.
+    """The time of the last submitted trigger run of an agent into the inbox
+    ``default``. The minimum interval is for the turns of the model.
 
     Runs of the minimum wake-up before TASK-160 (``item_id IS NULL``) do
     not count.
     """
     row = conn.execute(
         "SELECT MAX(at) FROM scheduler_runs WHERE agent_id = ? "
-        "AND item_id IS NOT NULL AND status = 'submitted'",
+        "AND item_id IS NOT NULL AND status = 'submitted' AND inbox = 'default'",
         (agent_id,),
     ).fetchone()
     return None if row is None else row[0]

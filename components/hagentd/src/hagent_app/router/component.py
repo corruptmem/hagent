@@ -18,7 +18,8 @@ as failed with the fallback.
 
 Terms:
 
-- **Lane**: the queue of one agent, or of one Assist conversation.
+- **Lane**: the queue of one agent, or of one Assist conversation. Each
+  inbox of an agent other than ``default`` has its own lane (TASK-266.2).
 - **Active job**: a running invocation that nobody cancelled.
 """
 
@@ -519,6 +520,7 @@ class RouterComponent:
                     and other.source == WAKE_UP_SOURCE
                     and other.caller.get(REVIEW_KEY) == TRIGGER_REVIEW
                     and other.caller.get("trigger_id") == trigger_id
+                    and other.inbox == request.inbox
                 ):
                     return job
         return None
@@ -1081,10 +1083,12 @@ class RouterComponent:
                 len(rows) - resumed,
             )
         for lane in list(self._lanes.values()):
-            agent = None if "/" in lane.key else await reader.get(lane.key)
+            first = lane.waiting[0].request
+            # A conversation lane keeps the mode ``queued`` and never merges.
+            agent = None if first.conversation_id else await reader.get(first.agent_id)
             if agent is not None:
-                mode, _ = self._mode(agent, lane.waiting[0].request)
-                _set_merge(lane, agent, lane.waiting[0].request, mode)
+                mode, _ = self._mode(agent, first)
+                _set_merge(lane, agent, first, mode)
             self._pump(lane)
 
     # ------------------------------------------------------------ helpers
