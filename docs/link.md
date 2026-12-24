@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 18.
+integration. It describes the link protocol, version 1, revision 19.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -66,7 +66,7 @@ integration.
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 18, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 19, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...],
  "credit": {"low": false, "balance_usd": 42.5, "threshold_usd": 5.0},
  "database": {"large": false, "used_mb": 1800.0, "file_mb": 2400.0,
@@ -782,7 +782,7 @@ arrive in another order.
 {"type": "invoke", "id": 1, "agent_id": "<ID>", "source": "invoke",
  "text": null, "data": {}, "conversation_id": null,
  "result_schema": null, "attachments": [], "caller": {},
- "wait": true, "timeout": 30, "on_timeout": null}
+ "wait": true, "timeout": 30, "on_timeout": null, "inbox": null}
 ```
 
 | Field | Content |
@@ -798,6 +798,7 @@ arrive in another order.
 | `wait` | `true` (default): answer with the result. `false`: answer at once. |
 | `timeout` | The longest wait in seconds, from 0 to 3600. The default is 30. |
 | `on_timeout` | `cancel` or `continue`. The default is `cancel` for agents that list control entities (`tools.ha.control.entities`) and `continue` for other agents. |
+| `inbox` | Revision 19 (TASK-266.2). Only for the source `invoke`. The inbox of the machine agent that gets the invocation: 1 to 64 characters of `a-z`, `0-9`, `_` and `-`, the first one a letter or a digit. `null` or no field means `default`. An app before revision 19 ignores the field, so the integration sends it only to an app of revision 19 or later. For an older app, the action fails. |
 
 Attachment rules:
 

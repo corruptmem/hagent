@@ -30,3 +30,8 @@ invoke:
           options:
             - cancel
             - continue
+    inbox:
+      required: false
+      example: sensors
+      selector:
+        text:

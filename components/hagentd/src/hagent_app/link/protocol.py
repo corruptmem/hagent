@@ -17,6 +17,7 @@ from typing import Any
 
 from hagent_app.agents import Agent
 from hagent_app.common.attachments import Attachment
+from hagent_app.common.inboxes import checked_inbox
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.router.models import InvocationRequest, InvocationResult
 
@@ -44,9 +45,10 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # agent; TASK-253: revision 17 lets an output attribute be any JSON value,
 # lists and objects too. It adds no field; TASK-254.1: revision 18 adds the
 # radio tap: the ``radio`` field of the ``hello``, the message ``radio`` and
-# the command ``radio_records``.
+# the command ``radio_records``; TASK-266.2: revision 19 adds the field
+# ``inbox`` of the command ``invoke``.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 18
+PROTOCOL_REVISION = 19
 # The ``hello`` field and the message type of the radio tap settings, and the
 # command of the radio records (revision 18, TASK-254.1). The objects are in
 # ``hagent_app.radio``.
@@ -236,10 +238,14 @@ def parse_invoke(msg: Mapping[str, Any]) -> InvokeCommand:
     on_timeout = msg.get("on_timeout")
     if on_timeout not in {None, "cancel", "continue"}:
         raise LinkError(INVALID_MESSAGE, "'on_timeout' must be cancel or continue")
+    inbox = msg.get("inbox")
+    if inbox is not None and source != "invoke":
+        raise LinkError(INVALID_MESSAGE, "'inbox' needs the source 'invoke'")
     try:
         request = InvocationRequest(
             agent_id,
             source,
+            inbox=checked_inbox(inbox),
             text=text,
             data=_mapping(msg.get("data"), "data"),
             conversation_id=conversation_id,

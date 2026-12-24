@@ -90,6 +90,10 @@
         "on_timeout": {
           "name": "On timeout",
           "description": "cancel: stop the invocation and return an error. continue: finish in the background. The default is cancel for agents with outputs, and continue for other agents."
+        },
+        "inbox": {
+          "name": "Inbox",
+          "description": "The inbox of a machine agent that gets the invocation. A program of the agent must read it. If empty, the agent itself gets the invocation."
         }
       }
     }

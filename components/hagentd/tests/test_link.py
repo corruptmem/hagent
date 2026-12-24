@@ -720,6 +720,19 @@ def test_the_fixture_invoke_command_parses() -> None:
     assert command.on_timeout == "continue"
 
 
+def test_only_an_invoke_can_name_an_inbox() -> None:
+    """TASK-266.2 (revision 19)."""
+    from hagent_app.link.protocol import LinkError, parse_invoke  # noqa: PLC0415
+
+    message = {"agent_id": "agent-1", "source": "invoke"}
+    assert parse_invoke(message).request.inbox == "default"
+    assert parse_invoke({**message, "inbox": "sensors"}).request.inbox == "sensors"
+    with pytest.raises(LinkError, match="1 to 64 characters"):
+        parse_invoke({**message, "inbox": "A b"})
+    with pytest.raises(LinkError, match="source 'invoke'"):
+        parse_invoke({**message, "source": "ai_task", "text": "x", "inbox": "sensors"})
+
+
 @pytest.mark.parametrize(
     ("value", "ok"),
     [
@@ -885,14 +898,14 @@ async def test_a_second_connection_does_not_hide_a_new_status(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_18(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_19(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 18)
+    assert (hello["protocol"], hello["revision"]) == (1, 19)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (

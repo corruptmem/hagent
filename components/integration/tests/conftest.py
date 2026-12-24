@@ -47,6 +47,7 @@ COMMAND_FIELDS = {
         "wait",
         "timeout",
         "on_timeout",
+        "inbox",
     },
     "cancel": {"type", "id", "invocation_id"},
     "set_enabled": {"type", "id", "agent_id", "enabled"},

@@ -99,6 +99,9 @@ ISSUE_DATABASE_SIZE: Final = "database_size"
 RADIO_REVISION: Final = 18
 RADIO: Final = "radio"
 RADIO_RECORDS: Final = "radio_records"
+# The link revision that added the field ``inbox`` of the command ``invoke``
+# (TASK-266.2). An app before it ignores the field, so the action refuses it.
+INBOX_REVISION: Final = 19
 # The option of the config entry that allows the radio tap. True (the
 # default) lets the app start it. False keeps it off, also when the app asks.
 CONF_RADIO_TAP: Final = "radio_tap"
@@ -138,6 +141,7 @@ ATTR_DATA: Final = "data"
 ATTR_WAIT: Final = "wait"
 ATTR_TIMEOUT: Final = "timeout"
 ATTR_ON_TIMEOUT: Final = "on_timeout"
+ATTR_INBOX: Final = "inbox"
 DEFAULT_TIMEOUT: Final = 30.0
 MAX_TIMEOUT: Final = 3600.0
 # The integration waits this much longer than the app timeout, so that the

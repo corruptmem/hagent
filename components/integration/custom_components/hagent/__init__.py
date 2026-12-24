@@ -32,6 +32,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     ATTR_DATA,
+    ATTR_INBOX,
     ATTR_ON_TIMEOUT,
     ATTR_TIMEOUT,
     ATTR_WAIT,
@@ -40,6 +41,7 @@ from .const import (
     CONF_SECRET,
     DEFAULT_TIMEOUT,
     DOMAIN,
+    INBOX_REVISION,
     MAX_TIMEOUT,
     RADIO_RECORDS,
     SERVICE_INVOKE,
@@ -74,6 +76,9 @@ INVOKE_SCHEMA = probatio.Schema(
             probatio.Coerce(float), probatio.Range(min=0.1, max=MAX_TIMEOUT)
         ),
         probatio.Optional(ATTR_ON_TIMEOUT): probatio.In(["cancel", "continue"]),
+        probatio.Optional(ATTR_INBOX): probatio.All(
+            cv.string, probatio.Match(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
+        ),
     }
 )
 
@@ -199,6 +204,11 @@ async def _async_invoke(hass: HomeAssistant, call: ServiceCall) -> ServiceRespon
     }
     if ATTR_ON_TIMEOUT in call.data:
         fields["on_timeout"] = call.data[ATTR_ON_TIMEOUT]
+    if ATTR_INBOX in call.data:
+        if runtime.revision < INBOX_REVISION:
+            msg = "hagent.invoke with an inbox needs a newer hagent app"
+            raise ServiceValidationError(msg)
+        fields["inbox"] = call.data[ATTR_INBOX]
     try:
         data = await runtime.invoke(fields)
     except LinkError as err:

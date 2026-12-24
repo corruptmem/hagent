@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import probatio
 import pytest
 from custom_components.hagent import const
 from custom_components.hagent.ai_task import (
@@ -354,6 +355,31 @@ async def test_invoke_returns_the_response_data(
     assert command["on_timeout"] == "cancel"
 
 
+async def test_invoke_names_the_inbox(hass: HomeAssistant, fake_app: FakeApp) -> None:
+    """TASK-266.2. An app before revision 19 would put the invocation into
+    the wrong inbox, so the action refuses it."""
+    fake_app.revision = 19
+    device = await _ready(hass, fake_app)
+    data = {"device_id": device.id, "inbox": "sensors"}
+    await hass.services.async_call(DOMAIN, "invoke", data, blocking=True)
+    assert fake_app.commands[-1]["inbox"] == "sensors"
+    with pytest.raises(probatio.Invalid):
+        await hass.services.async_call(
+            DOMAIN, "invoke", {**data, "inbox": "A b"}, blocking=True
+        )
+
+
+async def test_invoke_refuses_an_inbox_for_an_older_app(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    fake_app.revision = 18
+    device = await _ready(hass, fake_app)
+    data = {"device_id": device.id, "inbox": "sensors"}
+    with pytest.raises(ServiceValidationError, match="newer hagent app"):
+        await hass.services.async_call(DOMAIN, "invoke", data, blocking=True)
+    assert _invokes(fake_app) == 0
+
+
 # ------------------------------------------- admin rule (review M1)
 
 
@@ -662,7 +688,6 @@ async def test_ai_task_generate_data_with_structure(
     fake_app.handlers["invoke"] = structured
     await _ready(hass, fake_app)
     task_entity = entity_id(hass, "ai_task", "ai_task")
-    import probatio  # noqa: PLC0415
 
     result = await ai_task.async_generate_data(
         hass,
@@ -809,7 +834,6 @@ def test_attachment_must_be_a_regular_file(tmp_path: Path) -> None:
 
 
 def test_structure_schema_is_an_object_schema() -> None:
-    import probatio  # noqa: PLC0415
 
     schema = structure_schema(
         probatio.Schema(
