@@ -593,8 +593,13 @@ def test_the_migration_moves_each_item_to_default(tmp_path: Path) -> None:
     ]
     drops = conn.execute("SELECT inbox, reason FROM machine_inbox_drops")
     assert [tuple(r) for r in drops] == [("default", None)]
-    # The two reads that run often use the indexes.
+    # The reads that run often use the indexes. Each span and each app record
+    # runs the first one.
     for sql, index in (
+        (
+            "SELECT id FROM machine_inbox WHERE agent_id = 'a' AND trace_id = 't'",
+            "machine_inbox_trace",
+        ),
         (
             "SELECT id FROM machine_inbox WHERE agent_id = 'a' AND inbox = 'b'"
             " AND item_key = 'k'",

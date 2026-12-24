@@ -34,6 +34,8 @@ from hagent_app.diagnostics.database import database_size, database_state
 from hagent_app.diagnostics.loop_watch import LoopWatch
 from hagent_app.http import HttpServer
 from hagent_app.http.events import ChangeEvents
+from hagent_app.machine import inbox as inbox_rows
+from hagent_app.machine.inbox import Inbox, event_of
 from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import (
     DEFAULT_DATABASE_WARNING_MB,
@@ -350,6 +352,37 @@ async def test_ended_inbox_items_go_after_30_days(db: Database) -> None:
         lambda c: c.execute("SELECT state FROM machine_inbox ORDER BY id").fetchall()
     )
     assert [r[0] for r in states] == ["acked", "acked", "queued"]
+
+
+async def test_the_key_of_an_event_lives_as_long_as_its_item(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-266.1: an acked event of a named inbox has no trace row. It still
+    goes ``INBOX_DAYS`` after its end, and then its key is free. The record of
+    a refused add goes too."""
+    agent = await make_agent(db, "Service")
+    event = event_of({"name": "x", "inbox": "sensors", "key": "k"})
+    then = NOW - timedelta(days=31)
+    inbox = Inbox(db)
+    inbox.now = lambda: then
+    first = await inbox.add_event(agent, event)
+    page = await inbox.read(agent, wait=0, limit=1, lease=60, inbox="sensors")
+    await inbox.ack(agent, [i.id for i in page.items])
+    with monkeypatch.context() as patch:
+        patch.setattr(inbox_rows, "MAX_WAITING_ITEMS", 0)
+        with pytest.raises(inbox_rows.InboxError):
+            await inbox.add_event(agent, event_of({"name": "y"}))
+    counts = (
+        "SELECT (SELECT COUNT(*) FROM machine_traces),"
+        " (SELECT COUNT(*) FROM machine_inbox_drops)"
+    )
+    assert tuple(await db.run(lambda c: c.execute(counts).fetchone())) == (0, 1)
+    assert (await inbox.add_event(agent, event)).id == first.id
+    report = await prune(db, NOW, pause=0)
+    assert report.deleted["machine_inbox"] == 1
+    assert report.deleted["machine_inbox_drops"] == 1
+    again = await inbox.add_event(agent, event)
+    assert (again.created, again.id != first.id) == (True, True)
 
 
 async def test_the_records_go_in_windows(
