@@ -941,7 +941,9 @@ chat is **messages** and an **inbox** (`design-machine.md` sections 5.7,
   with 2 to 6 choices).
 - The **inbox** holds the work for the agent: operator messages, answers,
   triggers, peer messages, invocations and wakes. Each one is an **inbox
-  item**. The agent reads items with a lease and acks them.
+  item**. The agent reads items with a lease and acks them. An agent can have
+  more than one inbox, each with a name. `default` is the inbox of the chat
+  (TASK-266).
 
 A chat message to a machine agent (`POST api/agents/{id}/chat/messages`)
 becomes a `message` item. The invocation of the message ends when the
@@ -1002,6 +1004,7 @@ older entries exist, else null.
     "trace": {"trace_id": "<32 hex>", "span_id": "<16 hex>"},
     "attachments": [], "created_at": "...", "updated_at": "...",
     "turn": {"trace_id": "<32 hex>", "item_id": "inbox-1234",
+             "inbox": "default",
              "cause": "operator", "cause_text": "Operator message",
              "started_at": "...", "ended_at": "...",
              "cost_usd": null, "model_calls": null}},
@@ -1034,7 +1037,11 @@ older entries exist, else null.
   `answer`. `failed` is true when its item failed (the agent did not
   take it).
 - A `divider` marks the start of a turn that an operator message did not
-  cause, after a gap of more than 30 minutes.
+  cause, after a gap of more than 30 minutes. An item of an inbox other than
+  `default` gives no divider.
+- `turn.inbox` is the inbox of the item, or null with no item. A turn of
+  another inbox than `default` is work of a service: the chat does not show it
+  as "working".
 - An entry of the type `request` is a harness request (see "Harness
   requests"). It has `cursor`, `turn` and the fields of the request.
 - `turn.cost_usd` and `turn.model_calls` are the sums of the metered
@@ -1077,7 +1084,7 @@ page before. An operator cancel of an invocation ends its queued item as
 `expired`, with `"ended_by": "cancel"` in `data`.
 
 ```json
-{"id": "inbox-1234", "kind": "message", "cause": "operator",
+{"id": "inbox-1234", "inbox": "default", "kind": "message", "cause": "operator",
  "cause_text": "Operator message", "created_at": "...", "state": "leased",
  "attempt": 1, "lease_until": "...", "deadline": null,
  "invocation_id": "<32 hex>", "traceparent": "00-<32 hex>-<16 hex>-01",
@@ -1086,6 +1093,8 @@ page before. An operator cancel of an invocation ends its queued item as
  "ended_at": null, "removable": false, "removed": false}
 ```
 
+- The list has the items of all inboxes. `inbox` is the name of the inbox of
+  the item (TASK-266.1).
 - `ended_at` is the time of the end, else null.
 - `removable` is true when the operator can remove the item now.
 - `removed` is true when the operator removed the item.
@@ -1093,7 +1102,9 @@ page before. An operator cancel of an invocation ends its queued item as
 The channel of the agent does not send these three fields.
 
 `kind` is `message`, `answer`, `trigger`, `peer`, `invocation`,
-`question_expired`, `request_decision` or `wake`. The Inspect trace of an invocation of a
+`question_expired`, `request_decision`, `wake` or `event`. An `event` has the
+cause `machine`: a program in the machine added it. Its `data` has `name`,
+`text`, `data`, `count`, `first_at` and `last_at`. The Inspect trace of an invocation of a
 machine agent (`GET api/inspect/invocations/{id}`) has the field
 `inbox_items`: the item of the invocation, or an empty list.
 
@@ -1104,7 +1115,7 @@ body. The agent never gets the item. The answer is the item, with the state
 `expired`. `data` then has `"ended_by": "operator"` and `ended_by_user` (the HA
 user, or null). The row stays as the record.
 
-- Only a `queued` item of the kind `message`, `trigger`, `peer` or
+- Only a `queued` item of the kind `message`, `trigger`, `peer`, `event` or
   `invocation` can go. `design-machine.md` section 18.9 gives the reason.
 - Before its first lease, the agent cannot read the item on any route of the
   channel. After it, the item cannot go.
@@ -1138,9 +1149,10 @@ The list is empty when the agent can work.
 ```
 
 - `code` is `disk_start_failed`, `disk_full`, `image_outdated`,
-  `setup_running`, `setup_failed`, `inbox_not_read`, `model_not_callable`, `budget_spent` or
-  `model_call_refused`. A problem of the disk comes first, then
-  `image_outdated`, then the setup, then `inbox_not_read`.
+  `setup_running`, `setup_failed`, `inbox_not_read`, `model_not_callable`, `budget_spent`,
+  `model_call_refused` or `inbox_limit`. A problem of the disk comes first, then
+  `image_outdated`, then the setup, then `inbox_not_read`. `inbox_limit` comes
+  last.
 - `setup_running` and `setup_failed` (TASK-261.2): the setup of the template
   runs or failed. `since` is the time of that state. The first line of
   `message` gives the cause. The other lines are the end of the output, at most
@@ -1157,19 +1169,23 @@ The list is empty when the agent can work.
   its inbox for 5 minutes. It does not come with `budget_spent`. `message` names
   the time with no read and the possible causes. It holds no next step: the UI
   adds it.
+- `inbox_limit` (TASK-266.1): a limit refused an inbox item of a program in the
+  machine in the last 24 hours. `message` names the limit. The chat still
+  works. There is one problem for each limit, and for each full inbox.
 - `budget_spent`: the budget has no rest, or it refused a call of this agent in
   the last 30 minutes. A refused call of another agent does not count.
 - `message` is text for a person, at most 500 characters for a refused call.
   It can hold a text of the provider.
-- `since` is the time of the last refused call. For `inbox_not_read` it is
-  `last_read`. Else it is `null`.
+- `since` is the time of the last refused call or inbox item. For
+  `inbox_not_read` it is `last_read`. Else it is `null`.
 - With `waiting` above 0, `model_call_refused` is a refusal of the last 30
   minutes. With `waiting` 0, it is the last model call of the agent, and the
   cause can be gone.
 - A switched-off agent has no `model_call_refused`.
 - `until` is the start of the next budget day for `budget_spent`, else `null`.
-- `waiting` counts the inbox items that are `queued` or `leased`.
-- `last_read` is the time of the last read of the inbox by the agent. It is the
+- `waiting` counts the items of the inbox `default` that are `queued` or
+  `leased`.
+- `last_read` is the time of the last read of the inbox `default` by the agent. It is the
   time of now while a long poll is open, and `null` when no read came since the
   app started.
 
@@ -1426,7 +1442,7 @@ Returns one page of the turns, newest first.
 ```json
 {"agent_id": "<agent ID>",
  "turns": [
-   {"trace_id": "<32 hex>", "item_id": "inbox-1234",
+   {"trace_id": "<32 hex>", "item_id": "inbox-1234", "inbox": "default",
     "cause": "operator", "cause_text": "Operator message",
     "started_at": "...", "ended_at": "...",
     "cost_usd": 0.0123, "model_calls": 3,
@@ -1445,6 +1461,8 @@ Returns one page of the turns, newest first.
   `started_at` and `ended_at`.
 - `kind`, `state` and `text` come from the inbox item. They are null for
   a turn that the agent started. `text` has at most 200 characters.
+- An item of an inbox other than `default` is a turn when a record or a span
+  has its trace.
 - `removed` is true when the operator removed the item of the turn.
 - `older` is the number of turns after this page in the time window. It is
   null for a page with `type` or `q` that has a next page.

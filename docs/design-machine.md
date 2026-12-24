@@ -72,7 +72,8 @@ Sources:
 | Step | An agent message of the kind `step`: one line that the agent writes to tell what it did, for example "Read sensor data from Home Assistant". It links to the trace of that work. |
 | Message option | A control of the chat composer that the agent declares: a choice or a toggle. Each operator message carries the values. The agent interprets them; hagent enforces nothing (section 5.7.7). |
 | Attachment | A file on an operator message or an agent message. The app stores it; the message holds a reference (section 5.7.8). |
-| Inbox | The queue of items for one machine agent: operator messages, answers, invocations, triggers, wakes, peer messages and decisions. The agent reads it from the channel (section 5.7). |
+| Inbox | A queue of items for one machine agent: operator messages, answers, invocations, triggers, wakes, peer messages, decisions and events. The agent reads it from the channel (section 5.7). An agent can have many inboxes, each with a name. `default` is the inbox of each item and each read with no name (section 5.7.6). |
+| Event | An inbox item that a program in the machine adds (section 5.7.6). |
 | Inbox item | One entry of the inbox, with an ID, a kind, a cause and data. |
 | Lease | The time for which the inbox gives an item to the agent. The agent acknowledges (acks) the item before the lease ends, or the item comes back. |
 | Turn | The work of the agent for one inbox item, or work that the agent starts itself. One trace ID identifies a turn (section 5.11). |
@@ -747,6 +748,7 @@ of its own error shape that best fits it.
 | `upstream_error` | The provider or HA failed. | 502 | `api_error` | `api_error` | 500 | `home_assistant_error` |
 | `machine_busy` | The agent endpoint did not answer. Inbound only: A2A and port calls (section 7). | 503 | n/a | n/a | n/a | n/a |
 | `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request (sections 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
+| `inbox_full` | An inbox has too many waiting items (sections 5.7.6, 6). | 409 | n/a | n/a | n/a | n/a |
 | `expired` | The target expired: a question past `expires_at`, an invocation past its deadline (sections 5.7, 7.1). | 409 | n/a | n/a | n/a | n/a |
 | `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). | 403 | n/a | n/a | n/a | n/a |
 
@@ -800,7 +802,7 @@ which check applies. "Budget" says whether the call pays.
 | `/a2a/<agent>/...` | native (A2A) | peer allowlists of both agents | the receiver pays its own turns |
 | `/ports/...` | hagent | the agent's own ports | no |
 | `/messages/...`, `/pins/...` | hagent | the agent's own chat | no |
-| `/inbox/...` | hagent | the agent's own inbox | no |
+| `/inbox/...` | hagent | the agent's own inboxes | no |
 | `/files/...` | hagent | the files of the agent's own chat | no (size limits) |
 | `/versions/...`, `/backup` | hagent | the agent's own machine | no (disk cap) |
 | `/requests/...` | hagent | the agent's own harness requests | no |
@@ -1554,10 +1556,30 @@ The **inbox** holds the work of the agent. The app writes each item into
 its database before it confirms the cause (for example before the 202 of
 an operator message). The agent reads the items from the channel.
 
+**Named inboxes (TASK-266).** An agent can have more than one inbox. A
+program that must not miss an event reads an inbox of its own, and the model
+gets no turn for these items. When an item needs judgement, the program adds
+an item to `default`, and the model gets a turn.
+
+- An inbox is only a name on an item. No table lists the inboxes, and no
+  call makes one. An inbox exists from its first use.
+- A name has 1 to 64 characters of `a-z`, `0-9`, `_` and `-`. It starts with a
+  letter or a digit. Another name gives `bad_request` with this rule.
+- No name means `default`. So an agent that names no inbox works as before.
+- Each item goes to one reader. Two readers of one inbox share its items. An
+  event that two programs need goes to two inboxes.
+- The order, the limits, the long polls and the times of the last read belong
+  to one inbox of one agent. An agent can reach only its own inboxes.
+- The app puts each of its items into `default`. TASK-266.2 lets a trigger, a
+  question and a request name another inbox.
+- An item of another inbox shows in the inbox panel only. It gives no divider
+  and no "working" in the chat, and it does not change the status sensor. It
+  becomes a turn of the trace panel when a record or a span has its trace.
+
 Inbox item:
 
 ```json
-{"id": "inbox-1234", "kind": "message", "cause": "operator",
+{"id": "inbox-1234", "inbox": "default", "kind": "message", "cause": "operator",
  "cause_text": "Operator message", "created_at": "2026-12-10T10:00:00Z",
  "state": "leased", "attempt": 1, "lease_until": "2026-12-10T10:10:00Z",
  "deadline": null, "invocation_id": "<32 hex or null>",
@@ -1568,6 +1590,7 @@ Inbox item:
 
 - `id` is `inbox-<integer>`. The integer grows for each new item of the
   install, so the agent can order items by it.
+- `inbox` is the name of the inbox of the item.
 - `cause` is the reason for the item, from the table below. `cause_text`
   is a short text that the app writes for the chat divider (section
   18.3), at most 120 characters. It can hold names from the definition,
@@ -1591,8 +1614,10 @@ Kinds:
 | `peer` | `peer` | `sender` (`{"agent_id", "name"}`), `text` (at most 4000 characters) | a peer message when the agent has no `a2a` port |
 | `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
 | `request_decision` | `request` | `request_id`, `decision` (`approved`, `partially_approved`, `denied` or `expired`), `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
+| `event` | `machine` | `name`, `text` or `null`, `data` (a JSON value or `null`), `count`, `first_at`, `last_at` | a program in the machine: `POST /inbox/items` |
 
 Data, not instructions: `text` of an operator message is the text of the
+operator. `text` of an event comes from code of the agent, not from the
 operator. `text` of a peer item is text of another agent, and `sender`
 names it. The library of the default agent puts peer text and trigger
 data into a data frame, apart from operator text.
@@ -1601,7 +1626,8 @@ Routes:
 
 | Request | Body | Response |
 |---|---|---|
-| `GET /inbox?wait=<s>&limit=<n>&lease=<s>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
+| `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
+| `POST /inbox/items` | `{"name": "tank-low", "inbox"?, "text"?, "data"?, "key"?, "merge"?}` | `201` with `{"id", "inbox", "created": true, "merged": false}`; `200` for a repeated key or a merge |
 | `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...], "refused": [{"id", "state", "code"}]}` |
 | `POST /inbox/<id>/lease` | `{"seconds": 600}` | `200` with `<item>`: the lease starts again |
 | `POST /inbox/<id>/result` | `{"result": <JSON value>}` | `200` with `<item>` (state `acked`) |
@@ -1612,23 +1638,61 @@ A **seen item** is an item that a read gave to the agent at least one time
 lease, each route of the channel answers `not_found` for the item and for its
 files. The reason is the remove of the operator (section 18.9).
 
+The routes with an item ID take no inbox name: an ID names one item of all
+inboxes of the agent. One ack can hold items of more than one inbox.
+
 `GET /inbox`:
 
-- It leases the oldest items that are `queued`, or `leased` with an
+- It reads one inbox: `inbox`, or `default` with no name.
+- It leases the oldest items of this inbox that are `queued`, or `leased` with an
   ended lease, at most `limit` (1 to 100, default 20). Each item gets
   `state: "leased"`, `lease_until` and `attempt` plus 1.
 - With no such item, it waits at most `wait` seconds (0 to 60, default
   0) for one. Then it answers with an empty list. A long poll is a
-  request with `wait` above 0. One agent has at most 4 waiting reads
-  (`rate_limited`). The wait ends within 1 s when the reader closes its
+  request with `wait` above 0. One inbox has at most 4 waiting reads
+  (`rate_limited`). All inboxes other than `default` have at most 64 waiting
+  reads together. `default` does not count for this total, so the services of
+  an agent cannot stop its chat. The wait ends within 1 s when the reader closes its
   connection, or when the app stops the channel. A read with no reader
   leases nothing. So an item almost never waits for the lease of a reader
   that is gone. The exception is a reader that leaves during the database
   call of its lease: the item then comes back at the end of the lease.
 - `lease` is 30 to 3600 seconds, default 600. A long turn renews its
   lease with `POST /inbox/<id>/lease`.
-- `queued` counts the items that wait after this read. `dropped` counts
-  the items that the limits dropped in the last 24 hours.
+- `queued` counts the items of this inbox that wait after this read.
+  `dropped` counts the items of this inbox that the limits dropped in the last
+  24 hours. A refused add is no drop.
+
+`POST /inbox/items` adds one event to an inbox of the agent:
+
+| Field | Rules |
+|---|---|
+| `name` | What happened: 1 to 120 characters. The app makes one line of it. It is also the `cause_text` of the item. |
+| `inbox` | The name of the inbox. Absent or `null`: `default`. |
+| `text` | At most 8000 characters, as an operator message. |
+| `data` | A JSON value of at most 64 KiB (`too_large`). |
+| `key` | 1 to 200 characters. A second add with the same key and inbox makes no second item. |
+| `merge` | `true`: merge into a waiting item. `key` together with `merge` is `bad_request`. |
+
+- **Receipt.** The answer only says that the app has the item. The item stays
+  `not_found` for `GET /inbox/<id>` before its first lease.
+- **Key.** Code can repeat an add after a crash. A good key is the ID of the
+  item that the code handles. The repeat gives the ID of the first item with
+  `created: false`, in each state of the first item: also after its ack, and
+  also when the operator removed it. The app looks for the key before it checks
+  a limit, in the transaction of the insert. So a repeat also works while the
+  inbox is full. A key lives as long as its item. The retention deletes the item
+  30 days after its end, and the key is then free again. The key belongs to one
+  inbox of one agent.
+- **Merge.** Items stay separate by default. With `merge: true`, the app looks
+  for a `queued` event with the same inbox and name. The newest `text` and
+  `data` replace the old ones, `count` grows by 1, and `last_at` is the time of
+  the merge. The answer has `created: false` and `merged: true`. With no such
+  item, the app makes a new one. An item with a `key` takes no merge, because
+  the merge would replace the data of an event that the sender must not lose.
+  An event and a trigger never merge.
+- **Limits.** A limit gives the program an error, and no item is lost in
+  silence. See "Merges and limits".
 
 `POST /inbox/ack`:
 
@@ -1662,19 +1726,34 @@ more.
 
 Merges and limits:
 
-- A new `trigger` item merges into a `queued` item of the same trigger
-  (same trigger ID, or the same schedule, subscription or input). The
+- A new `trigger` item merges into a `queued` item of the same trigger in
+  the same inbox (same trigger ID, or the same schedule, subscription or input). The
   merged item keeps `first_at`, sets `last_at` and the newest `data`, and
   adds 1 to `count`. This follows the coalescing of code agents. A
   leased item takes no merge.
-- An agent has at most 1000 items that are `queued` or `leased`. At the
+- One inbox has at most 1000 items that are `queued` or `leased`. A full inbox
+  does not block another one. At the
   limit, a new `trigger` or `peer` item that cannot merge is dropped and
-  counted. Report shows the drop once for each hour. Operator messages,
+  counted. No view shows this drop to the operator now: only `dropped` of
+  `GET /inbox` and the end of the invocation (`inbox_full`) have it. Operator
+  messages,
   answers, invocations, wakes and decisions are never dropped: an
   operator message past the limit fails in the UI with `inbox_full`, an
   invocation ends with the fallback result and the code `inbox_full`
-  (section 18.4). A `question_expired` item goes into the inbox also at
-  the limit.
+  (section 18.4). A `question_expired` item and a `request_decision` item go
+  into the inbox also at the limit.
+- **Events never block the operator or the app.** For an event, the limit of
+  1000 counts each waiting item of the inbox. For each other item, it counts
+  only the items that are no events. So a loop that fills `default` with events
+  cannot stop an operator message or a trigger. One inbox can hold at most about
+  2000 items.
+- All inboxes of an agent hold at most 10,000 waiting events together. The add
+  then gives `inbox_full`. An agent can add 600 events in 60 s
+  (`rate_limited`). A merge counts, and a repeated key does not. The app keeps
+  this count in memory.
+- The operator sees each limit that refused an event as the problem
+  `inbox_limit` (section 18.8). The app writes at most one record of a limit in
+  one minute, into `machine_inbox_drops`.
 - The agent retention deletes acked, expired and failed items after
   30 days. Operator messages and answers follow the age rule of the agent
   messages (section 18.4).
@@ -1683,7 +1762,7 @@ Merges and limits:
 
 Errors: `bad_request`, `not_found`, `conflict` (a renew of an
 item that is not leased, or a second result), `expired` (a result after the deadline),
-`rate_limited`.
+`rate_limited`, `inbox_full` and `too_large` (an add).
 
 #### 5.7.7 Message options: `/messages/options`
 
@@ -2855,8 +2934,10 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Drafts | 20 at the same time | message service | `rate_limited` |
 | Steps | 600 in one hour | message service | `rate_limited` |
 | Notices | 10 in one hour, all kinds together | pin notifier | the message posts; `notice` is `limited` |
-| Inbox items waiting | 1000 queued or leased | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |
-| Waiting inbox reads | 4 | channel server | `rate_limited` |
+| Inbox items waiting | 1000 queued or leased for each inbox; events count only against events | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |
+| Events waiting | 10,000 in all inboxes of the agent | inbox | `inbox_full` |
+| Event adds | 600 in 60 s, merges included | inbox | `rate_limited` |
+| Waiting inbox reads | 4 for each inbox; 64 for all inboxes other than `default` together | inbox | `rate_limited` |
 | Harness requests | 10 open, 30 new in 24 hours | request service | `rate_limited` |
 | Spans | 5000 for each request; 50,000 in one hour, 200,000 in one day | trace service | dropped and counted, `200` with `partialSuccess` |
 | Files | 25 MiB each, 10 on one message, 1 GiB for each agent, 10 GiB for the install, 120 agent uploads in one hour | file store | `too_large`, `bad_request`, `rate_limited` |
@@ -3806,7 +3887,7 @@ nothing: the app looks up trace IDs only among the records of the agent
 of the host endpoint.
 
 **Status sensor.** The status sensor of the agent device shows `idle`,
-`running` (an inbox item is leased), `stopped`, `budget spent`, `turned
+`running` (an item of the inbox `default` is leased), `stopped`, `budget spent`, `turned
 off`, `error` (the machine crashed or does not start) and `unavailable`
 (section 14). TASK-210.9 built it: the sensor has the new option `stopped`, and
 it is unavailable when the machine harness does not run (`docs/link.md`,
@@ -4171,12 +4252,12 @@ A `<span>` has `span_id`, `parent_span_id`, `name`, `kind`, `start`,
 | `message` | the message object; `role` is `agent` or `operator`. An operator message has `options` (the full map) and `chips`: the options with a value that is not the default, each `{"key", "label", "value_label"}`. |
 | `step` | the step message: `text`, `at`, `trace` |
 | `request` | the request object in the UI form (section 18.1), with the message ID of its card, and `turn`. The card has no `message` entry of its own. |
-| `divider` | `cause`, `cause_text`, `at`, `item_id`: the start of a turn that an operator message did not cause |
+| `divider` | `cause`, `cause_text`, `at`, `item_id`: the start of a turn that an operator message did not cause. An item of an inbox other than `default` gives no divider |
 
 Each agent message and step of a turn has `turn`:
 
 ```json
-{"trace_id": "<32 hex>", "item_id": "inbox-1234",
+{"trace_id": "<32 hex>", "item_id": "inbox-1234", "inbox": "default",
  "cause": "schedule", "cause_text": "Schedule 'Morning check'",
  "started_at": "2026-12-10T07:00:00Z", "ended_at": "2026-12-10T07:00:41Z",
  "cost_usd": 0.0123, "model_calls": 3}
@@ -5165,6 +5246,7 @@ the machine screen. It shows each cause and the number of the items that wait.
 | `setup_running` | The setup script of the template runs, so the agent did not start yet (section 19.4). | `setup-status` of the machine, through the file API of Incus |
 | `setup_failed` | The setup failed, or the app could not write the template. The message has the cause and the end of the output. The UI adds a button that restarts the machine. | the same file, or the record of the template |
 | `inbox_not_read` | The machine runs, an item waits, and the agent did not read its inbox for 5 minutes (below). `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
+| `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
 | `model_not_callable` | The agent cannot call its chat model: no key, not allowed, not known, or no price. | the checks of the relay, as `chat_model.problem` of `GET /self`, and the price table |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
 | `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). `since` is the time of that call. | the model calls of the meter |
@@ -5218,7 +5300,12 @@ the machine screen. It shows each cause and the number of the items that wait.
 - **Inbox that nobody reads (TASK-210.33).** An old default agent, or an agent
   that broke its own loop, reads nothing. Its items then wait with no limit,
   because the limit of 5 attempts counts only reads.
-  - **What counts as a read.** Each `GET /inbox` of the agent counts. An open
+  - **Only `default` (TASK-266.1).** The check reads the items, the leases and
+    the reads of the inbox `default`. A service that reads another inbox does
+    not hide that nobody reads `default`. TASK-266.3 adds the check of the other
+    inboxes. The number of the items that wait in the box is also the number of
+    `default`.
+  - **What counts as a read.** Each `GET /inbox` of `default` counts. An open
     long poll is a read that goes on. The app keeps the time in memory, and a
     read writes nothing to the database.
   - **The 5 minutes** count from the latest of these times: the last read, the
@@ -5262,6 +5349,7 @@ and nobody can remove it.
 | Kind | Removable | What happens |
 |---|---|---|
 | `message`, `trigger`, `peer` | yes | The invocation ends as `cancelled` with the code `inbox_removed`. Nobody waits for a result. |
+| `event` | yes | No invocation waits. A second add with the key of the item makes no new item. |
 | `invocation` | yes | The caller waits. It gets the fallback result of the definition at once, with the reason `runtime_unavailable`, also while the machine starts. The start goes on to its end. |
 | `message` that closed a question | no | The operator answered with their own text, and the reply closed the question. The agent waits for it as for an `answer`. `data.answers_question` has the ID of the question. |
 | `answer` | no | The question is answered. The app cannot send the answer again, so the agent would wait for ever. |
@@ -6543,7 +6631,8 @@ So the child runs the triggers of `agent.toml` itself:
 
 ### 20.4 Inbox
 
-At most one repository of a machine reads the inbox (`inbox = true`). Two
+The runner reads the inbox `default` only. At most one repository of a
+machine reads it (`inbox = true`). Two
 readers of one inbox take each other's items (section 5.7.6). The default
 agent also reads the inbox. So the supervisor keeps it off, as a template
 agent does (section 19.4):
@@ -6561,7 +6650,7 @@ agent does (section 19.4):
 | `trigger` | Kind `schedule` (also for the cause `review`), `event` or `input`. `data` and the caller keys come from the item. |
 | `peer` | Kind `peer`: `text`, `data.text`, and `data.peer` with `agent_id` and `agent_name` of the sender. The app also gives `depth` and `invocation_id` in `data.peer`. The inbox item does not carry them, so the runner does not give them. |
 | `message` | No invocation. The child posts a short reply that names the runner, and acks the item. |
-| `answer`, `question_expired`, `wake`, `request_decision` | No invocation. The child acks the item. |
+| `answer`, `question_expired`, `wake`, `request_decision`, `event` | No invocation. The child acks the item. |
 
 - The child renews the lease of an item every 300 s while `handle()` runs.
   It stops the renewal when `handle()` ends.
