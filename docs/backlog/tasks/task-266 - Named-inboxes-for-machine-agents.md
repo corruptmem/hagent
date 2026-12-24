@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-24 00:05'
-updated_date: '2026-12-24 00:28'
+updated_date: '2026-12-24 12:24'
 labels: []
 dependencies: []
 references:
@@ -38,7 +38,7 @@ Frequent sensor values can stay outside the inbox: each item costs database writ
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An agent that names no inbox works as before
+- [x] #1 An agent that names no inbox works as before
 - [ ] #2 A service in a machine can take the items of a trigger from its own inbox with no turn of the model, and can then wake the model with an item in `default`
 <!-- AC:END -->
 
@@ -52,3 +52,9 @@ Frequent sensor values can stay outside the inbox: each item costs database writ
 5. TASK-266.4: default agent and playground, in the template repository, after 266.2.
 6. After each part: review, merge, one full check. No deploy.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+All four parts are merged. Criterion 2 is open: tests of the app and trials in the playground show it, but no test ran in a real machine with a trigger. Check it on a test machine or after the deployment.
+<!-- SECTION:NOTES:END -->
