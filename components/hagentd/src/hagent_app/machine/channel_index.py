@@ -82,7 +82,8 @@ TEXTS: Mapping[str, str] = {
     "GET /messages": "The chat. Query: after, limit.",
     "POST /messages": (
         "Post a message: {text, title, pin, notify, choices, expires_at,"
-        ' in_reply_to, draft, kind: "step"}.'
+        ' inbox, in_reply_to, draft, kind: "step"}.'
+        " The answer of a question comes in its inbox."
     ),
     "GET /messages/<id>": "One message.",
     "PATCH /messages/<id>": "Grow a draft: {append} or {text}, {final: true}.",
@@ -122,8 +123,8 @@ TEXTS: Mapping[str, str] = {
     "POST /inbox/<id>/result": "The result of an invocation: {result}.",
     "GET /inbox/<item>/files/<id>": "A file that the operator attached.",
     "POST /requests": (
-        "Ask the operator for more HA scope: {kind, reason, ha}."
-        " The decision comes in the inbox."
+        "Ask the operator for more HA scope: {kind, reason, ha,"
+        " inbox}. The decision comes in that inbox."
     ),
     "GET /requests": "Your requests.",
     "GET /requests/<id>": "One request.",

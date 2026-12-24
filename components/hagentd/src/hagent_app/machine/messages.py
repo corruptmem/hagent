@@ -38,6 +38,7 @@ from functools import partial
 from typing import Any, Protocol
 
 from hagent_app import json_text
+from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.traces import touch
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.inbox import Inbox, insert_item, iso
@@ -73,7 +74,7 @@ _CARD_PIN = (
     "the app owns the card and the pin of a harness request; withdraw the "
     "request with DELETE /requests/<id>"
 )
-QUESTION_FIELDS = ("title", "pin", "choices", "expires_at", "notify")
+QUESTION_FIELDS = ("title", "pin", "choices", "expires_at", "inbox", "notify")
 
 
 class MessageError(Exception):
@@ -166,6 +167,7 @@ def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         question = {
             "state": row["question_state"],
             "answer": None if row["answer"] is None else json.loads(row["answer"]),
+            "inbox": row["inbox"],
         }
     trace = None
     if row["trace_id"] is not None:
@@ -246,6 +248,7 @@ def operator_json(item: inbox_rows.Item) -> dict[str, Any]:
         "id": item.id,
         "role": "operator",
         "kind": item.kind,
+        "inbox": item.inbox,
         "text": text,
         "state": "final",
         "in_reply_to": reply,
@@ -346,6 +349,8 @@ class Fields:
     pin: bool = False
     choices: list[dict[str, str]] | None = None
     expires_at: str | None = None
+    # The inbox that gets the answer or the expiry of the question.
+    inbox: str = DEFAULT_INBOX
     notify: str | None = None
     attachments: list[str] | None = None
 
@@ -405,6 +410,23 @@ def _expiry(value: Any, now: datetime) -> str:
     return iso(moment)
 
 
+def _question_fields(body: Mapping[str, Any], fields: Fields, now: datetime) -> None:
+    """The choices of a question, its end and the inbox of its answer."""
+    if body.get("choices") is not None:
+        fields.choices = _choices(body["choices"])
+        fields.pin = True
+    for name in ("expires_at", "inbox"):
+        if body.get(name) is not None and fields.choices is None:
+            msg = f"{name} needs choices"
+            raise _bad(msg)
+    if body.get("expires_at") is not None:
+        fields.expires_at = _expiry(body["expires_at"], now)
+    try:
+        fields.inbox = inbox_rows.inbox_name(body.get("inbox"))
+    except inbox_rows.InboxError as err:
+        raise MessageError(err.code, err.message) from None
+
+
 def check_fields(body: Mapping[str, Any], now: datetime) -> Fields:
     """The title, pin, question, notice and attachment fields of a body."""
     fields = Fields()
@@ -415,14 +437,7 @@ def check_fields(body: Mapping[str, Any], now: datetime) -> Fields:
         msg = "pin must be true or false"
         raise _bad(msg)
     fields.pin = pin
-    if body.get("choices") is not None:
-        fields.choices = _choices(body["choices"])
-        fields.pin = True
-    if body.get("expires_at") is not None:
-        if fields.choices is None:
-            msg = "expires_at needs choices"
-            raise _bad(msg)
-        fields.expires_at = _expiry(body["expires_at"], now)
+    _question_fields(body, fields, now)
     notify = body.get("notify")
     if notify is not None and notify not in NOTIFY:
         msg = "notify must be null, normal or critical"
@@ -944,6 +959,14 @@ class Messages:
 
         return await self._db.run(run)
 
+    async def question_inbox(self, agent_id: str, ident: str) -> str:
+        """The inbox that gets the answer of a question."""
+        row_id = parse_post(ident)
+        row = await self._db.run(
+            lambda c: None if row_id is None else _row(c, agent_id, row_id)
+        )
+        return DEFAULT_INBOX if row is None else str(row["inbox"])
+
     async def unclaim_answer(self, agent_id: str, ident: str) -> None:
         """Open the question again: the chat refused the answer."""
         row_id = parse_post(ident)
@@ -1128,16 +1151,16 @@ class Messages:
 
     async def expire_questions(self) -> int:
         """Expire the open questions past ``expires_at``: unpin by the app
-        and put a ``question_expired`` item into the inbox. The item goes
+        and put a ``question_expired`` item into its inbox. The item goes
         in the same transaction as the expiry, so a stop between them never
         loses it. The limit of waiting items never drops it (5.7.6)."""
         now_dt = self.now()
         now = iso(now_dt)
 
-        def run(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
+        def run(conn: sqlite3.Connection) -> list[tuple[str, str]]:
             with transaction(conn):
                 rows = conn.execute(
-                    "SELECT id, agent_id, title FROM machine_messages"
+                    "SELECT id, agent_id, title, inbox FROM machine_messages"
                     " WHERE question_state = 'open' AND expires_at IS NOT NULL"
                     " AND expires_at <= ?",
                     (now,),
@@ -1155,14 +1178,16 @@ class Messages:
                         {"message_id": ident, "title": row["title"]},
                         now=now_dt,
                         over_limit=True,
+                        inbox=row["inbox"],
                     )
-                return [(r["agent_id"], post_id(r["id"]), r["title"]) for r in rows]
+                return [(r["agent_id"], r["inbox"]) for r in rows]
 
         expired = await self._db.run(run)
-        for agent_id in dict.fromkeys(a for a, _, _ in expired):
+        for agent_id in dict.fromkeys(agent for agent, _ in expired):
             self._pins_changed(agent_id, "unpinned")
             self._changed(agent_id, "expired")
-            self._inbox.added(agent_id)
+        for agent_id, inbox in dict.fromkeys(expired):
+            self._inbox.added(agent_id, inbox)
         return len(expired)
 
 
@@ -1254,8 +1279,14 @@ def _finish(
     if fields.choices is not None:
         conn.execute(
             "UPDATE machine_messages SET choices = ?, question_state = 'open',"
-            " expires_at = ? WHERE id = ? AND agent_id = ?",
-            (json_text.dumps(fields.choices), fields.expires_at, ident, agent_id),
+            " expires_at = ?, inbox = ? WHERE id = ? AND agent_id = ?",
+            (
+                json_text.dumps(fields.choices),
+                fields.expires_at,
+                fields.inbox,
+                ident,
+                agent_id,
+            ),
         )
     if fields.notify is not None:
         conn.execute(

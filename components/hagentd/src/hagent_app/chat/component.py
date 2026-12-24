@@ -24,6 +24,7 @@ from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
+from hagent_app.machine.inbox import ANSWERS
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import AGENT_OFF, InvocationRequest
 
@@ -63,12 +64,27 @@ class MachineChatHooks(Protocol):
         ``ApiError`` 400."""
         ...
 
+    async def answer_inbox(self, agent_id: str, message_id: str | None) -> str:
+        """The inbox of the message: the one of the question ``message_id``
+        that it answers, else ``default``."""
+        ...
+
     async def chat_item(
         self, invocation_id: str, done: Callable[[], bool]
     ) -> str | None:
         """The ID of the inbox item of the invocation, once the harness put
         it, or ``None`` when the invocation ended first."""
         ...
+
+
+def _answered(caller: Mapping[str, Any]) -> str | None:
+    """The question that a chat message closes: by a choice (``answer``) or by
+    a text (``reply_to``), or ``None``."""
+    for key, field in (("answer", "message_id"), (queries.REPLY_TO, ANSWERS)):
+        block = caller.get(key)
+        if isinstance(block, Mapping) and isinstance(block.get(field), str):
+            return str(block[field])
+    return None
 
 
 class ChatComponent:
@@ -206,6 +222,7 @@ class ChatComponent:
             conversation_id=queries.CHAT_CONVERSATION,
             caller=caller,
             operator=True,
+            inbox=await self.machine.answer_inbox(agent.id, _answered(caller)),
         )
         handle = await self._submit(lambda: self._router.submit(request))
         ident = str(handle.invocation_id)

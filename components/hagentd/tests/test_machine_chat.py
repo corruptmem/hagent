@@ -1170,7 +1170,11 @@ async def test_a_question_is_a_pin_and_the_answer_is_an_item(env: Env) -> None:
             "choices": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}],
         },
     )
-    assert question["question"] == {"state": "open", "answer": None}
+    assert question["question"] == {
+        "state": "open",
+        "answer": None,
+        "inbox": "default",
+    }
     assert question["pin"] is not None
     pin_id = question["pin"]["id"]
     await wait_until(lambda: len(env.notifier.notices) == 1)

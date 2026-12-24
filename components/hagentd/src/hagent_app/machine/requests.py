@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 from hagent_app import json_text
 from hagent_app.machine import grants
 from hagent_app.machine.grants import Access, HAView, RequestError
-from hagent_app.machine.inbox import Inbox, insert_item, iso
+from hagent_app.machine.inbox import Inbox, InboxError, inbox_name, insert_item, iso
 from hagent_app.machine.messages import APP_UNPIN, Messages, post_id
 from hagent_app.pins import store as pin_store
 from hagent_app.storage.database import Database, transaction
@@ -98,6 +98,7 @@ def request_json(row: sqlite3.Row) -> dict[str, Any]:
         "reason": row["reason"],
         "ha": grants.normal_json(json.loads(row["ha"])),
         "message_id": post_id(row["message_id"]),
+        "inbox": row["inbox"],
         "created_at": row["created_at"],
         "expires_at": row["expires_at"],
         "decision": None
@@ -167,8 +168,8 @@ def end(  # noqa: PLR0913 - one value for each part of the decision
 ) -> dict[str, Any]:
     """Write the decision or the expiry of an open request, in the
     transaction of the caller: the state, the unpin of the card and the
-    ``request_decision`` item. The limit of waiting items never drops the
-    item. The caller then calls ``Requests.ended``."""
+    ``request_decision`` item in the inbox of the request. The limit of
+    waiting items never drops the item. The caller then calls ``Requests.ended``."""
     stamp = iso(now)
     agent_id = row["agent_id"]
     parts = {
@@ -186,6 +187,7 @@ def end(  # noqa: PLR0913 - one value for each part of the decision
         {"request_id": request_id(row["id"]), "decision": state, "note": note, **parts},
         now=now,
         over_limit=True,
+        inbox=row["inbox"],
     )
     return request_json(find(conn, agent_id, request_id(row["id"])))
 
@@ -325,8 +327,13 @@ class Requests:
     ) -> tuple[dict[str, Any], bool]:
         """``POST /requests``. Return the request and True for a new one.
         An open request with the same access comes back with False: it
-        counts against no limit."""
+        counts against no limit. It keeps its inbox: one request has one
+        decision, which goes to one inbox."""
         reason, wanted = grants.parse_request(body)
+        try:
+            inbox = inbox_name(body.get("inbox"))
+        except InboxError as err:
+            raise RequestError(err.code, err.message) from None
         agent = await self._reader.get(agent_id)
         if agent is None:
             raise RequestError("not_found", "the agent does not exist")
@@ -357,8 +364,8 @@ class Requests:
                 )
                 conn.execute(
                     "INSERT INTO machine_requests (id, agent_id, kind, state,"
-                    " reason, ha, message_id, created_at, expires_at, updated_at)"
-                    " VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
+                    " reason, ha, message_id, created_at, expires_at, updated_at,"
+                    " inbox) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)",
                     (
                         ident,
                         agent_id,
@@ -369,6 +376,7 @@ class Requests:
                         now,
                         iso(now_dt + EXPIRY),
                         now,
+                        inbox,
                     ),
                 )
                 return request_json(find(conn, agent_id, request_id(ident))), pin_id
@@ -400,17 +408,17 @@ class Requests:
         self._messages.card_changed(agent_id, "request_withdrawn")
         return found
 
-    def ended(self, agent_id: str, state: str) -> None:
+    def ended(self, agent_id: str, state: str, inbox: str) -> None:
         """Tell the chat, the pins and the waiting inbox reads about an
         ``end`` that the caller committed."""
         self._messages.card_changed(agent_id, f"request_{state}")
-        self._inbox.added(agent_id)
+        self._inbox.added(agent_id, inbox)
 
     async def expire(self) -> int:
         """Expire the open requests past ``expires_at``."""
         now_dt = self.now()
 
-        def run(conn: sqlite3.Connection) -> list[str]:
+        def run(conn: sqlite3.Connection) -> list[tuple[str, str]]:
             with transaction(conn):
                 rows = conn.execute(
                     "SELECT * FROM machine_requests WHERE state = 'open'"
@@ -419,12 +427,12 @@ class Requests:
                 ).fetchall()
                 for row in rows:
                     end(conn, row, "expired", by=APP_UNPIN, now=now_dt)
-                return [r["agent_id"] for r in rows]
+                return [(r["agent_id"], r["inbox"]) for r in rows]
 
-        agents = await self.db.run(run)
-        for agent_id in dict.fromkeys(agents):
-            self.ended(agent_id, "expired")
-        return len(agents)
+        expired = await self.db.run(run)
+        for agent_id, inbox in dict.fromkeys(expired):
+            self.ended(agent_id, "expired", inbox)
+        return len(expired)
 
 
 def _limits(conn: sqlite3.Connection, agent_id: str, now: datetime) -> None:

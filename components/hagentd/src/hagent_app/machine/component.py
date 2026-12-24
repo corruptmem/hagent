@@ -35,6 +35,7 @@ from hagent_app import __version__
 from hagent_app.agents import AgentReader
 from hagent_app.agents import store as agent_store
 from hagent_app.common.egress_hosts import IPNetwork
+from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
@@ -763,6 +764,13 @@ class MachineComponent:
             return await self.messages.unpin(agent_id, pin_id, by)
         except MessageError as err:
             raise ApiError(404, "pin_not_found", err.message) from None
+
+    async def answer_inbox(self, agent_id: str, message_id: str | None) -> str:
+        """The inbox of an operator message (section 5.7.6): the inbox of the
+        question ``message_id`` that it answers, else ``default``."""
+        if message_id is None or self.messages is None:
+            return DEFAULT_INBOX
+        return await self.messages.question_inbox(agent_id, message_id)
 
     async def chat_item(
         self, invocation_id: str, done: Callable[[], bool]

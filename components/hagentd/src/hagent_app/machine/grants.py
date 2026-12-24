@@ -312,7 +312,7 @@ def parse_request(body: Any) -> tuple[str, Access]:
     if kind != KIND:
         msg = f"the only kind of a request is {KIND!r}, not {kind[:80]!r}"
         raise _not_allowed(msg)
-    unknown = sorted(set(body) - {"kind", "reason", "ha"})
+    unknown = sorted(set(body) - {"kind", "reason", "ha", "inbox"})
     if unknown:
         msg = f"the request has the unknown field {unknown[0]!r}"
         raise _bad(msg)

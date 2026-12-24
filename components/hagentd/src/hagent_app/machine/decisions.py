@@ -156,7 +156,7 @@ class RequestDecisions:
         # first, so the agent has the new scope when it reads the decision.
         if self._machine.ha is not None:
             self._machine.ha.invalidate(agent_id)
-        requests.ended(agent_id, found["state"])
+        requests.ended(agent_id, found["state"], found["inbox"])
         return found
 
     async def deny(
@@ -172,7 +172,7 @@ class RequestDecisions:
                 return end(conn, row, "denied", by=OPERATOR, now=now, note=note)
 
         found = await requests.db.run(run)
-        requests.ended(agent_id, "denied")
+        requests.ended(agent_id, "denied", found["inbox"])
         return found
 
     async def undo(
@@ -225,7 +225,7 @@ class RequestDecisions:
             )
         if self._machine.ha is not None:
             self._machine.ha.invalidate(agent_id)
-        requests.ended(agent_id, "undone")
+        requests.ended(agent_id, "undone", found["inbox"])
         return found
 
     async def _undo_grant(  # noqa: PLR0913 - the parts of one undo

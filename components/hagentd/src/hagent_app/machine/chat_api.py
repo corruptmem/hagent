@@ -36,6 +36,7 @@ from aiohttp import BodyPartReader, web
 
 from hagent_app import json_text
 from hagent_app.agents.models import AgentError
+from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.machine import grants
@@ -174,7 +175,7 @@ def chat_entries(
         if (
             item is not None
             # The work of a service of the agent is not a part of the chat.
-            and item.inbox == inbox_rows.DEFAULT_INBOX
+            and item.inbox == DEFAULT_INBOX
             and item.cause != "operator"
             and item.id not in seen
             and _gap(last_at, row["created_at"])
