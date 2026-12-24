@@ -1,0 +1,42 @@
+---
+id: TASK-266
+title: Named inboxes for machine agents
+status: To Do
+assignee:
+  - '@claude'
+created_date: '2026-12-24 00:05'
+labels: []
+dependencies: []
+references:
+  - docs/design-machine.md
+priority: medium
+type: feature
+ordinal: 412000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+A machine agent has one inbox, and one program reads it. In the default agent, each item then becomes a turn of the model. Code of the agent cannot take items for itself, and it cannot add an item. So code that must not miss an event has no safe path, and code cannot wake the model of its own agent. The runner of older agents reads events outside the inbox. It loses events during a gap, and it does not repeat a failed event.
+
+An agent gets named inboxes. A sender can name the inbox of an item. A program reads one inbox. The name `default` applies when a call gives no name, so the agents of today work without a change.
+
+Example: a trigger delivers to `sensors`. A service of the agent reads `sensors`. When an item needs judgement, the service adds an item to `default`, and the model gets a turn.
+
+Operator decisions of 2026-12-24:
+
+1. Each item goes to one reader. Two readers of one inbox share the items. An event that two programs need goes to two inboxes.
+2. An inbox exists from its first use. There is no declaration and no create call. An inbox is only a name on its items.
+3. The operator gets a warning when an inbox has items and no reader, and when items build up in an inbox that has a reader.
+4. A call that causes a later item can name the inbox of that item. This applies to triggers, questions, access requests and each other call of this type.
+
+Chat messages that the operator starts go to `default`.
+
+Frequent sensor values can stay outside the inbox: each item costs database writes, and an old value has no use.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 An agent that names no inbox works as before
+- [ ] #2 A service in a machine can take the items of a trigger from its own inbox with no turn of the model, and can then wake the model with an item in `default`
+<!-- AC:END -->
