@@ -111,7 +111,11 @@ TEXTS: Mapping[str, str] = {
     "DELETE /pins/<id>": "Unpin a message.",
     "POST /files": "Upload a file. Query: name. The body is the file.",
     "GET /files/<id>": "A file that you uploaded.",
-    "GET /inbox": "Take inbox items. Query: wait, limit, lease.",
+    "GET /inbox": "Take items of one inbox. Query: inbox, wait, limit, lease.",
+    "POST /inbox/items": (
+        "Add an item to an inbox of yours: {name, text, data, inbox, key, merge}."
+        " A second add with the same key makes no second item."
+    ),
     "POST /inbox/ack": "End items: {ids}. Read refused in the answer.",
     "GET /inbox/<id>": "One inbox item.",
     "POST /inbox/<id>/lease": "Hold an item longer: {seconds}.",

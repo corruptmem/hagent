@@ -113,6 +113,7 @@ STATUS: Mapping[str, int] = {
     "rate_limited": 429,
     "too_large": 413,
     "conflict": 409,
+    "inbox_full": 409,
     "expired": 409,
     "request_not_allowed": 403,
     "outputs_too_large": 413,

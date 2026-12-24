@@ -704,10 +704,12 @@ def _insert(
 ) -> int:
     """Store one span with its messages. Return the written bytes."""
     trace = conn.execute(
-        "INSERT INTO machine_traces (agent_id, trace_id, first_at, last_at)"
-        " VALUES (?, ?, ?, ?) ON CONFLICT (agent_id, trace_id) DO UPDATE SET"
+        "INSERT INTO machine_traces (agent_id, trace_id, item_id, first_at, last_at)"
+        " VALUES (:agent, :trace, (SELECT id FROM machine_inbox"
+        " WHERE agent_id = :agent AND trace_id = :trace), :at, :at)"
+        " ON CONFLICT (agent_id, trace_id) DO UPDATE SET"
         " last_at = MAX(last_at, excluded.last_at) RETURNING id, item_id, spans",
-        (agent_id, row.trace_id, now, now),
+        {"agent": agent_id, "trace": row.trace_id, "at": now},
     ).fetchone()
     if row.item is not None and row.parent is None and trace["item_id"] is None:
         # The fallback link of section 5.11.4. A trace of an item has its

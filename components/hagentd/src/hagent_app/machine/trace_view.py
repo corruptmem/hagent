@@ -132,6 +132,7 @@ def turn_json(
     return {
         "trace_id": trace_id,
         "item_id": None if item is None else item.id,
+        "inbox": None if item is None else item.inbox,
         "cause": "agent" if item is None else item.cause,
         "cause_text": "Started by the agent" if item is None else item.cause_text,
         "started_at": min(times, default=None) if item is None else item.created_at,
@@ -219,7 +220,9 @@ _ERROR = (
 )
 _TYPES = {
     "message": "i.kind IN ('message', 'answer', 'peer')",
-    "trigger": "(i.kind IN ('trigger', 'invocation') AND i.cause != 'schedule')",
+    "trigger": (
+        "(i.kind IN ('trigger', 'invocation', 'event') AND i.cause != 'schedule')"
+    ),
     "schedule": "i.cause = 'schedule'",
     "error": _ERROR,
 }

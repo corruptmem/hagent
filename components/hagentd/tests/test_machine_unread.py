@@ -148,7 +148,7 @@ async def test_an_open_long_poll_is_a_read(chat_env: Env) -> None:
     poll = asyncio.create_task(
         inbox.read(agent.id, wait=3600, limit=1, lease=600, alive=lambda: here)
     )
-    await wait_until(lambda: agent.id in inbox._polls)
+    await wait_until(lambda: (agent.id, "default") in inbox._polls)
     env.clock.shift += timedelta(hours=1)
     start = env.clock()
     last = datetime.fromisoformat((await _get(env, agent.id))["last_read"])

@@ -42,14 +42,18 @@ def touch(
     item_id: int | None = None,
 ) -> None:
     """Record that an app record of ``agent_id`` has this trace. ``at`` is a
-    time of the app. Run it in the transaction of the record."""
+    time of the app. Run it in the transaction of the record. A new row finds
+    its inbox item itself: an item of a named inbox makes no row
+    (``machine/inbox.py``)."""
     stamp = utc_text(at)
     conn.execute(
         "INSERT INTO machine_traces (agent_id, trace_id, item_id, first_at,"
-        " last_at, app_records) VALUES (?, ?, ?, ?, ?, 1)"
+        " last_at, app_records) VALUES (:agent, :trace, COALESCE(:item, (SELECT id"
+        " FROM machine_inbox WHERE agent_id = :agent AND trace_id = :trace)),"
+        " :at, :at, 1)"
         " ON CONFLICT (agent_id, trace_id) DO UPDATE SET"
         " item_id = COALESCE(excluded.item_id, item_id),"
         " first_at = MIN(first_at, excluded.first_at),"
         " last_at = MAX(last_at, excluded.last_at), app_records = 1",
-        (agent_id, trace_id, item_id, stamp, stamp),
+        {"agent": agent_id, "trace": trace_id, "item": item_id, "at": stamp},
     )

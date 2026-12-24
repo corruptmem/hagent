@@ -6,6 +6,11 @@ questions. The app writes each item into ``machine_inbox`` before it
 confirms the cause. The agent reads the items from the channel
 (``GET /inbox``) and acknowledges (acks) each one.
 
+An agent has **named inboxes** (TASK-266). An inbox is only a name on an
+item: nothing declares it. A read takes the items of one inbox. ``default`` is
+the inbox of each item and each read with no name. The order, the limits, the
+long polls and the times of the reader belong to one (agent, inbox).
+
 Terms:
 
 - **Lease**: the time for which a read gives an item to the agent. The
@@ -17,6 +22,8 @@ Terms:
   (``Item.seen``). Only a seen item exists for the agent, and only an item
   that is not seen can go away (TASK-210.26). Each path of the channel uses
   this one fact.
+- **Event**: an item that a program of the machine added
+  (``Inbox.add_event``).
 - **End**: the change of an item into ``acked``, ``expired`` or
   ``failed``. ``wait_end`` gives the end to the invocation of the item.
 
@@ -36,8 +43,10 @@ import json
 import logging
 import re
 import sqlite3
+import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -52,8 +61,21 @@ ITEM_PREFIX = "inbox-"
 _ITEM_ID = re.compile(r"inbox-([0-9]{1,18})")
 # Runaway limits of section 6. They are far above normal use.
 MAX_WAITING_ITEMS = 1000
+# The waiting events of one agent in all its inboxes, and its adds in
+# ``ADD_WINDOW_SECONDS``.
+MAX_WAITING_EVENTS = 10_000
+MAX_ADDS = 600
+ADD_WINDOW_SECONDS = 60.0
 MAX_ATTEMPTS = 5
+# The long polls of one inbox. The other inboxes also share one total, and it
+# never counts ``default``: a service of the agent cannot stop its chat. The
+# total is far below the open requests of a channel
+# (``channel.MAX_OPEN_REQUESTS``).
 MAX_LONG_POLLS = 4
+MAX_NAMED_POLLS = 64
+# The inboxes of one agent whose times stay in memory. A name costs nothing, so
+# a loop can read many names.
+MAX_KNOWN_INBOXES = 1000
 # The time between two checks that the reader of a long poll is there.
 ALIVE_SECONDS = 1.0
 MAX_WAIT_SECONDS = 60
@@ -64,18 +86,36 @@ DEFAULT_READ_LIMIT = 20
 MAX_READ_LIMIT = 100
 MAX_ACK_IDS = 100
 MAX_CAUSE_TEXT = 120
+# The fields of an event. The name is also the ``cause_text``. The text has the
+# limit of an operator message.
+MAX_EVENT_TEXT = 8000
+MAX_EVENT_DATA_BYTES = 64 * 1024
+MAX_KEY = 200
 # The pipeline retention deletes ended items after this time.
 RETENTION_DAYS = 30
 DROP_WINDOW = timedelta(hours=24)
+# The time between two records of the same limit.
+HIT_INTERVAL = timedelta(minutes=1)
 WAITING = ("queued", "leased")
 ENDED = ("acked", "expired", "failed")
+# The inbox of an item and of a read with no name.
+DEFAULT_INBOX = "default"
+_INBOX = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+INBOX_RULE = (
+    "an inbox name has 1 to 64 characters of a-z, 0-9, _ and -, and it starts"
+    " with a letter or a digit"
+)
+# The kind and the cause of an item that the machine added.
+EVENT = "event"
+MACHINE_CAUSE = "machine"
+KEPT_KINDS = " AND kind != 'event'"
 # The kinds that the limit of waiting items may drop.
 DROPPABLE = frozenset({"trigger", "peer"})
 # The kinds that the operator can remove from the inbox (TASK-210.26). Each
 # other kind tells the agent something that it waits for and that the app
 # cannot tell it again: an answer, a decision, the expiry of a question or a
 # change by the app.
-REMOVABLE = frozenset({"message", "trigger", "peer", "invocation"})
+REMOVABLE = frozenset({"message", "trigger", "peer", "invocation", EVENT})
 # The value of ``data.ended_by`` of a removed item.
 REMOVED = "operator"
 # The SQL test of ``Item.seen`` for a row of ``machine_inbox``.
@@ -113,6 +153,16 @@ def parse_item_id(value: Any) -> int | None:
     return None if found is None else int(found[1])
 
 
+def inbox_name(value: Any) -> str:
+    """The checked name of an inbox; ``None`` gives ``default``. Raise
+    ``InboxError`` ``bad_request``."""
+    if value is None:
+        return DEFAULT_INBOX
+    if not isinstance(value, str) or not _INBOX.fullmatch(value):
+        raise InboxError("bad_request", INBOX_RULE)
+    return value
+
+
 def new_trace() -> tuple[str, str]:
     """A new trace ID (32 hex) and span ID (16 hex) for an item."""
     return uuid.uuid4().hex, uuid.uuid4().hex[:16]
@@ -140,6 +190,7 @@ class Item:
     created_at: str
     updated_at: str
     ended_at: str | None
+    inbox: str = DEFAULT_INBOX
 
     @property
     def id(self) -> str:
@@ -184,6 +235,7 @@ class Item:
         """The item object of section 5.7.6."""
         return {
             "id": self.id,
+            "inbox": self.inbox,
             "kind": self.kind,
             "cause": self.cause,
             "cause_text": self.cause_text,
@@ -228,6 +280,7 @@ class Item:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             ended_at=row["ended_at"],
+            inbox=row["inbox"],
         )
 
 
@@ -255,6 +308,47 @@ class Put:
 
     item: Item | None
     merged: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """A checked item of a program in the machine (``event_of``). ``body`` is
+    ``data`` of the item without the count and the times."""
+
+    inbox: str
+    name: str
+    body: dict[str, Any]
+    key: str | None = None
+    merge: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Receipt:
+    """The answer of ``add_event``. ``created`` is false for a repeated key and
+    for a merge."""
+
+    id: str
+    inbox: str
+    created: bool = True
+    merged: bool = False
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "inbox": self.inbox,
+            "created": self.created,
+            "merged": self.merged,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LimitHit:
+    """The last add that a limit refused. ``reason`` is ``inbox_full``,
+    ``events_full`` or ``rate_limited``."""
+
+    inbox: str
+    reason: str
+    at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,51 +389,117 @@ def _get(conn: sqlite3.Connection, agent_id: str, row_id: int) -> Item | None:
     return None if row is None else Item.from_row(row)
 
 
-def waiting_count(conn: sqlite3.Connection, agent_id: str) -> int:
+def waiting_count(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    inbox: str = DEFAULT_INBOX,
+    *,
+    events: bool = True,
+) -> int:
+    """The waiting items of one inbox. ``events`` false leaves out the items
+    that the machine added."""
+    # With events, the count reads only the index.
     row = conn.execute(
-        "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = ?"
-        " AND state IN ('queued', 'leased')",
+        "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = ? AND inbox = ?"  # noqa: S608 - fixed text
+        f" AND state IN ('queued', 'leased'){'' if events else KEPT_KINDS}",
+        (agent_id, inbox),
+    ).fetchone()
+    return int(row[0])
+
+
+def waiting_events(conn: sqlite3.Connection, agent_id: str) -> int:
+    """The waiting events of the agent in all its inboxes."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM machine_inbox INDEXED BY machine_inbox_events"
+        " WHERE agent_id = ? AND kind = 'event' AND state IN ('queued', 'leased')",
         (agent_id,),
     ).fetchone()
     return int(row[0])
 
 
-def leased(conn: sqlite3.Connection, agent_id: str, now: datetime) -> bool:
-    """The agent works on an inbox item now."""
+def leased(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    now: datetime,
+    inbox: str = DEFAULT_INBOX,
+) -> bool:
+    """The agent works on an item of this inbox now."""
     row = conn.execute(
-        "SELECT 1 FROM machine_inbox WHERE agent_id = ? AND state = 'leased'"
-        " AND lease_until > ? LIMIT 1",
-        (agent_id, iso(now)),
+        "SELECT 1 FROM machine_inbox WHERE agent_id = ? AND inbox = ?"
+        " AND state = 'leased' AND lease_until > ? LIMIT 1",
+        (agent_id, inbox, iso(now)),
     ).fetchone()
     return row is not None
 
 
 def unread_since(
-    conn: sqlite3.Connection, agent_id: str, now: datetime
+    conn: sqlite3.Connection,
+    agent_id: str,
+    now: datetime,
+    inbox: str = DEFAULT_INBOX,
 ) -> datetime | None:
-    """The time since which an item waits and no lease of the agent runs: since
-    the oldest item came, or since the last lease ended. ``None`` when no item
+    """The time since which an item of this inbox waits and no lease of it runs:
+    since the oldest item came, or since the last lease ended. ``None`` when no item
     waits, or when the agent works on an item now (a lease runs): an agent can
     finish its work before it reads again. An item after its deadline does not
     count: a read does not give it."""
     oldest, lease = conn.execute(
         "SELECT MIN(created_at), MAX(CASE state WHEN 'leased' THEN lease_until END)"
-        " FROM machine_inbox WHERE agent_id = ? AND state IN ('queued', 'leased')"
+        " FROM machine_inbox WHERE agent_id = ? AND inbox = ?"
+        " AND state IN ('queued', 'leased')"
         " AND (deadline IS NULL OR deadline > ?)",
-        (agent_id, iso(now)),
+        (agent_id, inbox, iso(now)),
     ).fetchone()
     if oldest is None or (lease is not None and lease > iso(now)):
         return None
     return datetime.fromisoformat(max(oldest, lease or oldest))
 
 
-def _drop_count(conn: sqlite3.Connection, agent_id: str, since: str) -> int:
+def _drop_count(conn: sqlite3.Connection, agent_id: str, inbox: str, since: str) -> int:
     row = conn.execute(
         "SELECT COUNT(*) FROM machine_inbox_drops WHERE agent_id = ?"
-        " AND dropped_at >= ?",
-        (agent_id, since),
+        " AND dropped_at >= ? AND inbox = ? AND reason IS NULL",
+        (agent_id, since, inbox),
     ).fetchone()
     return int(row[0])
+
+
+def _note_hit(
+    conn: sqlite3.Connection, agent_id: str, inbox: str, reason: str, now: datetime
+) -> None:
+    """Record a refused add for the operator. A loop can add without end, so
+    one row for each minute is enough. The limits of the whole agent get one
+    row for all names of an inbox."""
+    conn.execute(
+        "INSERT INTO machine_inbox_drops (agent_id, kind, dropped_at, inbox, reason)"
+        " SELECT :agent, 'event', :now, :inbox, :reason WHERE NOT EXISTS"
+        " (SELECT 1 FROM machine_inbox_drops WHERE agent_id = :agent"
+        " AND dropped_at > :since AND reason = :reason"
+        " AND (inbox = :inbox OR reason != 'inbox_full'))",
+        {
+            "agent": agent_id,
+            "now": iso(now),
+            "since": iso(now - HIT_INTERVAL),
+            "inbox": inbox,
+            "reason": reason,
+        },
+    )
+
+
+def limit_hits(
+    conn: sqlite3.Connection, agent_id: str, now: datetime
+) -> list[LimitHit]:
+    """The limits that refused an add of the machine in the last
+    ``DROP_WINDOW``, the newest first. The limits of the whole agent have one
+    entry each, with the inbox of the last refused add."""
+    rows = conn.execute(
+        "SELECT inbox, reason, MAX(dropped_at) AS at FROM machine_inbox_drops"
+        " WHERE agent_id = ? AND dropped_at >= ? AND reason IS NOT NULL"
+        " GROUP BY reason, CASE reason WHEN 'inbox_full' THEN inbox END"
+        " ORDER BY at DESC",
+        (agent_id, iso(now - DROP_WINDOW)),
+    ).fetchall()
+    return [LimitHit(r["inbox"], r["reason"], r["at"]) for r in rows]
 
 
 def item_of_invocation(conn: sqlite3.Connection, invocation_id: str) -> Item | None:
@@ -419,59 +579,147 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
     deadline: datetime | None = None,
     merge_key: str | None = None,
     over_limit: bool = False,
+    inbox: str = DEFAULT_INBOX,
 ) -> Put:
     """Insert one item in the transaction of the caller (``Inbox.put``).
     ``over_limit`` puts the item also at the limit of waiting items: an
     item of the app that must never go (a ``question_expired`` item). The
-    caller then calls ``Inbox.added``."""
+    caller then calls ``Inbox.added``. The events of the machine do not count
+    for the limit: the agent cannot block an item of the operator or the
+    app."""
     stamp = iso(now)
-    text = " ".join(cause_text.split())[:MAX_CAUSE_TEXT]
     body = dict(data)
-    trace_id, span_id = new_trace()
     if merge_key is not None:
-        merged = _merge(conn, agent_id, merge_key, body, stamp)
+        merged = _merge(conn, agent_id, inbox, kind, merge_key, body, stamp)
         if merged is not None:
             return Put(merged, merged=True)
-    if not over_limit and waiting_count(conn, agent_id) >= MAX_WAITING_ITEMS:
+    if (
+        not over_limit
+        and waiting_count(conn, agent_id, inbox, events=False) >= MAX_WAITING_ITEMS
+    ):
         if kind in DROPPABLE:
             conn.execute(
                 "INSERT INTO machine_inbox_drops (agent_id, kind,"
-                " dropped_at) VALUES (?, ?, ?)",
-                (agent_id, kind, stamp),
+                " dropped_at, inbox) VALUES (?, ?, ?, ?)",
+                (agent_id, kind, stamp, inbox),
             )
             return Put(None)
         msg = f"the inbox holds {MAX_WAITING_ITEMS} waiting items, the limit"
         raise InboxError("inbox_full", msg)
     if kind == "trigger":
-        body.setdefault("count", 1)
-        body.setdefault("first_at", stamp)
-        body.setdefault("last_at", stamp)
+        body = _counted(body, stamp)
+    item = _insert(
+        conn,
+        {
+            "agent_id": agent_id,
+            "inbox": inbox,
+            "kind": kind,
+            "cause": cause,
+            "cause_text": " ".join(cause_text.split())[:MAX_CAUSE_TEXT],
+            "deadline": None if deadline is None else iso(deadline),
+            "invocation_id": invocation_id,
+            "merge_key": merge_key,
+        },
+        body,
+        now,
+    )
+    return Put(item)
+
+
+def _counted(body: Mapping[str, Any], stamp: str) -> dict[str, Any]:
+    """The data of a new item that can merge."""
+    data = dict(body)
+    for field, value in (("count", 1), ("first_at", stamp), ("last_at", stamp)):
+        data.setdefault(field, value)
+    return data
+
+
+def _insert(
+    conn: sqlite3.Connection,
+    columns: Mapping[str, str | None],
+    body: Mapping[str, Any],
+    now: datetime,
+) -> Item:
+    """Write one queued item with a new trace."""
+    stamp = iso(now)
+    trace_id, span_id = new_trace()
+    row = {
+        "item_key": None,
+        "merge_key": None,
+        "deadline": None,
+        "invocation_id": None,
+        **columns,
+        "trace_id": trace_id,
+        "span_id": span_id,
+        "data": json_text.dumps(body, ensure_ascii=False, default=str),
+        "stamp": stamp,
+    }
     cursor = conn.execute(
-        "INSERT INTO machine_inbox (agent_id, kind, cause, cause_text,"
+        "INSERT INTO machine_inbox (agent_id, inbox, kind, cause, cause_text,"
         " state, attempt, deadline, invocation_id, trace_id, span_id,"
-        " merge_key, data, created_at, updated_at) VALUES"
-        " (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            agent_id,
-            kind,
-            cause,
-            text,
-            None if deadline is None else iso(deadline),
-            invocation_id,
-            trace_id,
-            span_id,
-            merge_key,
-            json_text.dumps(body, ensure_ascii=False, default=str),
-            stamp,
-            stamp,
-        ),
+        " merge_key, item_key, data, created_at, updated_at) VALUES"
+        " (:agent_id, :inbox, :kind, :cause, :cause_text, 'queued', 0, :deadline,"
+        " :invocation_id, :trace_id, :span_id, :merge_key, :item_key, :data,"
+        " :stamp, :stamp)",
+        row,
     )
     row_id = cursor.lastrowid
     assert row_id is not None  # noqa: S101 - an INSERT gives a rowid
-    touch(conn, agent_id, trace_id, now, item_id=row_id)
+    agent_id = str(columns["agent_id"])
+    if columns["inbox"] == DEFAULT_INBOX:
+        touch(conn, agent_id, trace_id, now, item_id=row_id)
+    # An item of another inbox is no turn before a record or a span has its
+    # trace: a service can handle many items, and most do nothing to show.
     item = _get(conn, agent_id, row_id)
     assert item is not None  # noqa: S101 - written above
-    return Put(item)
+    return item
+
+
+def event_of(body: Any) -> Event:
+    """The checked body of ``POST /inbox/items``. Raise ``InboxError``."""
+
+    def bad(message: str) -> InboxError:
+        return InboxError("bad_request", message)
+
+    if not isinstance(body, dict):
+        msg = "the body must be an object"
+        raise bad(msg)
+    if unknown := sorted(set(body) - {"inbox", "name", "text", "data", "key", "merge"}):
+        msg = f"unknown field {unknown[0]!r}"
+        raise bad(msg)
+    inbox = inbox_name(body.get("inbox"))
+    name = body.get("name")
+    flat = " ".join(name.split()) if isinstance(name, str) else ""
+    if not 1 <= len(flat) <= MAX_CAUSE_TEXT:
+        msg = f"name must be a text of 1 to {MAX_CAUSE_TEXT} characters"
+        raise bad(msg)
+    text = body.get("text")
+    if text is not None and not (isinstance(text, str) and len(text) <= MAX_EVENT_TEXT):
+        msg = f"text must be a text of at most {MAX_EVENT_TEXT} characters"
+        raise bad(msg)
+    key = body.get("key")
+    if key is not None and not (isinstance(key, str) and 1 <= len(key) <= MAX_KEY):
+        msg = f"key must be a text of 1 to {MAX_KEY} characters"
+        raise bad(msg)
+    merge = body.get("merge", False)
+    if not isinstance(merge, bool):
+        msg = "merge must be true or false"
+        raise bad(msg)
+    if merge and key is not None:
+        msg = "send key or merge, not both: a merge changes the item of the key"
+        raise bad(msg)
+    data = body.get("data")
+    fields = {"name": flat, "text": text, "data": data}
+    try:
+        size = len(json_text.dumps(data, ensure_ascii=False).encode())
+        f"{flat}{text}{key}".encode()
+    except UnicodeEncodeError:
+        msg = "a text has half of a surrogate pair"
+        raise bad(msg) from None
+    if size > MAX_EVENT_DATA_BYTES:
+        msg = f"data has at most {MAX_EVENT_DATA_BYTES // 1024} KiB of JSON"
+        raise InboxError("too_large", msg)
+    return Event(inbox, flat, fields, key, merge)
 
 
 class Inbox:
@@ -482,18 +730,23 @@ class Inbox:
         self._db = db
         self._publish = publish
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
-        # A change signal for each agent: a new or changed item wakes the
-        # long polls of that agent.
-        self._signals: dict[str, asyncio.Event] = {}
-        self._polls: dict[str, int] = {}
-        # The last read of each agent, and the time at which its channel
-        # opened. Only in memory: a write for each read costs too much, and a
-        # new start of the app gives each agent time to come back.
-        self._read_at: dict[str, datetime] = {}
+        # A change signal and the open long polls for each (agent, inbox): a
+        # new or changed item wakes the long polls of its inbox. A signal is
+        # there only while a long poll is open.
+        self._signals: dict[tuple[str, str], asyncio.Event] = {}
+        self._polls: dict[tuple[str, str], int] = {}
+        # The last read of each inbox by agent, and the time at which the
+        # channel of the agent opened. Only in memory: a write for each read
+        # costs too much, and a new start of the app gives each agent time to
+        # come back.
+        self._read_at: dict[str, dict[str, datetime]] = {}
         self._opened_at: dict[str, datetime] = {}
-        # The last end or renewal of an item by the agent. An agent can work
+        # The last end or renewal of an item of each inbox. An agent can work
         # for a long time, and it reads again only after the end.
-        self._worked_at: dict[str, datetime] = {}
+        self._worked_at: dict[str, dict[str, datetime]] = {}
+        # The times of the adds of each agent in the last minute. Only the
+        # database thread uses it.
+        self._adds: dict[str, deque[float]] = {}
         # The invocations that wait for the end of an item.
         self._waiters: dict[int, list[asyncio.Future[Ended]]] = {}
 
@@ -503,38 +756,55 @@ class Inbox:
         """The channel of the agent opened: it can read from now on."""
         self._opened_at[agent_id] = self.now()
 
-    def last_read(self, agent_id: str) -> datetime | None:
-        """The time of the last read since the start of the app. An open long
-        poll is a read that goes on, so it gives the time of now."""
-        return self.now() if agent_id in self._polls else self._read_at.get(agent_id)
+    def last_read(self, agent_id: str, inbox: str = DEFAULT_INBOX) -> datetime | None:
+        """The time of the last read of the inbox since the start of the app. An
+        open long poll is a read that goes on, so it gives the time of now."""
+        if (agent_id, inbox) in self._polls:
+            return self.now()
+        return self._read_at.get(agent_id, {}).get(inbox)
 
-    def quiet_since(self, agent_id: str) -> datetime | None:
-        """The time since which the agent could read and did not, or ``None``
-        when its channel is not open yet. The agent has no time to read before
-        it ends its item."""
+    def quiet_since(self, agent_id: str, inbox: str = DEFAULT_INBOX) -> datetime | None:
+        """The time since which the agent could read this inbox and did not, or
+        ``None`` when its channel is not open yet. The reader has no time to
+        read before it ends its item. The work on another inbox does not count:
+        another program can do it."""
         opened = self._opened_at.get(agent_id)
         if opened is None:
             return None
         return max(
             opened,
-            self.last_read(agent_id) or opened,
-            self._worked_at.get(agent_id, opened),
+            self.last_read(agent_id, inbox) or opened,
+            self._worked_at.get(agent_id, {}).get(inbox, opened),
         )
 
-    def _signal(self, agent_id: str) -> None:
-        event = self._signals.pop(agent_id, None)
+    def _note(
+        self, times: dict[str, dict[str, datetime]], agent_id: str, inbox: str
+    ) -> None:
+        """Set the time of an inbox to now, and forget the oldest name past
+        ``MAX_KNOWN_INBOXES``, but never ``default``."""
+        known = times.setdefault(agent_id, {})
+        known.pop(inbox, None)
+        known[inbox] = self.now()
+        if len(known) > MAX_KNOWN_INBOXES:
+            del known[next(name for name in known if name != DEFAULT_INBOX)]
+
+    def _signal(self, agent_id: str, inbox: str) -> None:
+        event = self._signals.pop((agent_id, inbox), None)
         if event is not None:
             event.set()
 
-    def _changed(self, agent_id: str, action: str) -> None:
-        self._signal(agent_id)
+    def _changed(
+        self, agent_id: str, action: str, inboxes: Iterable[str] = (DEFAULT_INBOX,)
+    ) -> None:
+        for inbox in inboxes:
+            self._signal(agent_id, inbox)
         if self._publish is not None:
             self._publish(agent_id, action)
 
-    def added(self, agent_id: str) -> None:
-        """Wake the readers of the agent after an ``insert_item`` that a
+    def added(self, agent_id: str, inbox: str = DEFAULT_INBOX) -> None:
+        """Wake the readers of the inbox after an ``insert_item`` that a
         caller ran in its own transaction."""
-        self._changed(agent_id, "added")
+        self._changed(agent_id, "added", (inbox,))
 
     def _ended(self, items: Sequence[Item]) -> None:
         for item in items:
@@ -585,6 +855,7 @@ class Inbox:
         invocation_id: str | None = None,
         deadline: datetime | None = None,
         merge_key: str | None = None,
+        inbox: str = DEFAULT_INBOX,
     ) -> Put:
         """Add one item. A ``trigger`` item with ``merge_key`` merges into a
         queued item with the same key. At the limit of waiting items, a
@@ -605,16 +876,121 @@ class Inbox:
                     invocation_id=invocation_id,
                     deadline=deadline,
                     merge_key=merge_key,
+                    inbox=inbox,
                 )
 
         put = await self._db.run(run)
         if put.item is None:
-            _LOG.warning("inbox of agent %s is full: dropped a %s item", agent_id, kind)
+            _LOG.warning(
+                "inbox %s of agent %s is full: dropped a %s item", inbox, agent_id, kind
+            )
         else:
-            self._changed(agent_id, "merged" if put.merged else "added")
+            self._changed(agent_id, "merged" if put.merged else "added", (inbox,))
         return put
 
-    async def read(
+    async def add_event(self, agent_id: str, event: Event) -> Receipt:
+        """Add an item for a program of the machine (``POST /inbox/items``).
+
+        A key that an item of this inbox has already gives that item, in each
+        state and before each limit: code can repeat an add after a crash. A
+        limit raises ``InboxError`` (``rate_limited`` or ``inbox_full``), and
+        the operator sees the hit (``limit_hits``)."""
+        now = self.now()
+
+        def run(conn: sqlite3.Connection) -> Receipt | InboxError:
+            with transaction(conn):
+                found = self._add_event(conn, agent_id, event, now)
+                if isinstance(found, Receipt):
+                    return found
+                reason, message = found
+                # Return the error: a raise here would undo the record.
+                _note_hit(conn, agent_id, event.inbox, reason, now)
+                code = "rate_limited" if reason == "rate_limited" else "inbox_full"
+                return InboxError(code, message)
+
+        found = await self._db.run(run)
+        if isinstance(found, InboxError):
+            raise found
+        if found.merged or found.created:
+            action = "merged" if found.merged else "added"
+            self._changed(agent_id, action, (event.inbox,))
+        return found
+
+    def _add_event(
+        self, conn: sqlite3.Connection, agent_id: str, event: Event, now: datetime
+    ) -> Receipt | tuple[str, str]:
+        """The receipt, or the limit that refuses the add and its text."""
+        inbox = event.inbox
+        if event.key is not None:
+            row = conn.execute(
+                "SELECT id FROM machine_inbox WHERE agent_id = ? AND inbox = ?"
+                " AND item_key = ?",
+                (agent_id, inbox, event.key),
+            ).fetchone()
+            if row is not None:
+                return Receipt(item_id(int(row[0])), inbox, created=False)
+        clock = time.monotonic()
+        adds = self._adds.setdefault(agent_id, deque())
+        while adds and adds[0] <= clock - ADD_WINDOW_SECONDS:
+            adds.popleft()
+        if len(adds) >= MAX_ADDS:
+            msg = f"more than {MAX_ADDS} adds in {ADD_WINDOW_SECONDS:.0f} s"
+            return "rate_limited", msg
+        if event.merge:
+            merged = _merge(
+                conn, agent_id, inbox, EVENT, event.name, event.body, iso(now)
+            )
+            if merged is not None:
+                adds.append(clock)
+                return Receipt(merged.id, inbox, created=False, merged=True)
+        if waiting_count(conn, agent_id, inbox) >= MAX_WAITING_ITEMS:
+            msg = (
+                f"the inbox {inbox} holds {MAX_WAITING_ITEMS} waiting items, the limit"
+            )
+            return "inbox_full", msg
+        if waiting_events(conn, agent_id) >= MAX_WAITING_EVENTS:
+            msg = (
+                f"the inboxes of the agent hold {MAX_WAITING_EVENTS} waiting events"
+                " together, the limit"
+            )
+            return "events_full", msg
+        item = _insert(
+            conn,
+            {
+                "agent_id": agent_id,
+                "inbox": inbox,
+                "kind": EVENT,
+                "cause": MACHINE_CAUSE,
+                "cause_text": event.name,
+                "merge_key": event.name,
+                "item_key": event.key,
+            },
+            _counted(event.body, iso(now)),
+            now,
+        )
+        adds.append(clock)
+        return Receipt(item.id, inbox)
+
+    def _check_polls(self, agent_id: str, inbox: str) -> None:
+        """Raise ``rate_limited`` when one more long poll passes a limit."""
+        if self._polls.get((agent_id, inbox), 0) >= MAX_LONG_POLLS:
+            msg = f"more than {MAX_LONG_POLLS} waiting reads of the inbox {inbox}"
+            raise InboxError("rate_limited", msg)
+        if inbox == DEFAULT_INBOX:
+            return
+        named = sum(
+            count
+            for (agent, name), count in self._polls.items()
+            if agent == agent_id and name != DEFAULT_INBOX
+        )
+        if named >= MAX_NAMED_POLLS:
+            msg = (
+                f"more than {MAX_NAMED_POLLS} waiting reads of the inboxes other"
+                f" than {DEFAULT_INBOX}"
+            )
+            raise InboxError("rate_limited", msg)
+
+    async def read(  # noqa: PLR0913 - the query of a read
         self,
         agent_id: str,
         *,
@@ -622,10 +998,11 @@ class Inbox:
         limit: int,
         lease: int,
         alive: Callable[[], bool] = lambda: True,
+        inbox: str = DEFAULT_INBOX,
     ) -> Read:
-        """Lease the oldest items that are queued or whose lease ended. With
-        none, wait at most ``wait`` seconds for one. Raise ``InboxError``
-        ``rate_limited`` past the limit of long polls.
+        """Lease the oldest items of one inbox that are queued or whose lease
+        ended. With none, wait at most ``wait`` seconds for one. Raise
+        ``InboxError`` ``rate_limited`` past a limit of long polls.
 
         ``alive`` is false when nobody waits for the answer any more. The
         read then leases nothing: such an item would wait for the end of a
@@ -633,25 +1010,26 @@ class Inbox:
         loop = asyncio.get_running_loop()
         end = loop.time() + wait
         polling = wait > 0
-        self._read_at[agent_id] = self.now()
+        key = (agent_id, inbox)
+        self._note(self._read_at, agent_id, inbox)
         if polling:
-            if self._polls.get(agent_id, 0) >= MAX_LONG_POLLS:
-                msg = f"more than {MAX_LONG_POLLS} waiting inbox reads"
-                raise InboxError("rate_limited", msg)
-            self._polls[agent_id] = self._polls.get(agent_id, 0) + 1
+            self._check_polls(agent_id, inbox)
+            self._polls[key] = self._polls.get(key, 0) + 1
         try:
             while True:
                 if not alive():
                     return Read([], 0, 0)
-                event = self._signals.setdefault(agent_id, asyncio.Event())
+                event = asyncio.Event()
+                if polling:
+                    event = self._signals.setdefault(key, event)
                 found, failed, next_lease = await self._db.run(
-                    lambda c: self._lease(c, agent_id, limit, lease)
+                    lambda c: self._lease(c, agent_id, inbox, limit, lease)
                 )
                 if failed:
                     self._ended(failed)
-                    self._changed(agent_id, "failed")
+                    self._changed(agent_id, "failed", (inbox,))
                 if found.items:
-                    self._changed(agent_id, "leased")
+                    self._changed(agent_id, "leased", (inbox,))
                     return found
                 left = end - loop.time()
                 if left <= 0:
@@ -666,24 +1044,31 @@ class Inbox:
                         await asyncio.wait_for(event.wait(), min(left, ALIVE_SECONDS))
                         break
         finally:
-            self._read_at[agent_id] = self.now()
+            self._note(self._read_at, agent_id, inbox)
             if polling:
-                self._polls[agent_id] -= 1
-                if not self._polls[agent_id]:
-                    del self._polls[agent_id]
+                self._polls[key] -= 1
+                if not self._polls[key]:
+                    del self._polls[key]
+                    self._signals.pop(key, None)
 
     def _lease(
-        self, conn: sqlite3.Connection, agent_id: str, limit: int, lease: int
+        self,
+        conn: sqlite3.Connection,
+        agent_id: str,
+        inbox: str,
+        limit: int,
+        lease: int,
     ) -> tuple[Read, list[Item], float | None]:
         now_dt = self.now()
         now = iso(now_dt)
         until = iso(now_dt + timedelta(seconds=lease))
         with transaction(conn):
             rows = conn.execute(
-                "SELECT * FROM machine_inbox WHERE agent_id = ?"
+                "SELECT id, attempt FROM machine_inbox WHERE agent_id = ?"
+                " AND inbox = ?"
                 " AND (state = 'queued' OR (state = 'leased' AND lease_until <= ?))"
                 " AND (deadline IS NULL OR deadline > ?) ORDER BY id",
-                (agent_id, now, now),
+                (agent_id, inbox, now, now),
             ).fetchall()
             taken: list[Item] = []
             failed: list[Item] = []
@@ -709,16 +1094,16 @@ class Inbox:
                 assert item is not None  # noqa: S101 - updated above
                 taken.append(item)
             queued = conn.execute(
-                "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = ?"
+                "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = ? AND inbox = ?"
                 " AND (state = 'queued' OR (state = 'leased' AND lease_until <= ?))",
-                (agent_id, now),
+                (agent_id, inbox, now),
             ).fetchone()[0]
             soonest = conn.execute(
                 "SELECT MIN(lease_until) FROM machine_inbox WHERE agent_id = ?"
-                " AND state = 'leased' AND lease_until > ?",
-                (agent_id, now),
+                " AND inbox = ? AND state = 'leased' AND lease_until > ?",
+                (agent_id, inbox, now),
             ).fetchone()[0]
-            dropped = _drop_count(conn, agent_id, iso(now_dt - DROP_WINDOW))
+            dropped = _drop_count(conn, agent_id, inbox, iso(now_dt - DROP_WINDOW))
         next_lease = (
             None
             if soonest is None
@@ -770,9 +1155,11 @@ class Inbox:
 
         found, changed = await self._db.run(run)
         if changed:
-            self._worked_at[agent_id] = self.now()
+            inboxes = {item.inbox for item in changed}
+            for inbox in inboxes:
+                self._note(self._worked_at, agent_id, inbox)
             self._ended(changed)
-            self._changed(agent_id, "acked")
+            self._changed(agent_id, "acked", inboxes)
         return found
 
     async def renew(self, agent_id: str, ident: str, seconds: int) -> Item:
@@ -799,7 +1186,7 @@ class Inbox:
                 return after
 
         item = await self._db.run(run)
-        self._worked_at[agent_id] = self.now()
+        self._note(self._worked_at, agent_id, item.inbox)
         return item
 
     async def result(
@@ -845,9 +1232,9 @@ class Inbox:
                 return after
 
         item = await self._db.run(run)
-        self._worked_at[agent_id] = self.now()
+        self._note(self._worked_at, agent_id, item.inbox)
         self._ended([item])
-        self._changed(agent_id, "acked")
+        self._changed(agent_id, "acked", (item.inbox,))
         return item
 
     async def cancel(self, agent_id: str, invocation_id: str) -> Item | None:
@@ -871,7 +1258,7 @@ class Inbox:
         item = await self._db.run(run)
         if item is not None:
             self._ended([item])
-            self._changed(agent_id, "ended")
+            self._changed(agent_id, "ended", (item.inbox,))
         return item
 
     async def remove(self, agent_id: str, ident: str) -> Item:
@@ -907,7 +1294,7 @@ class Inbox:
         item = await self._db.run(run)
         _LOG.info("the operator removed inbox item %s of agent %s", item.id, agent_id)
         self._ended([item])
-        self._changed(agent_id, "removed")
+        self._changed(agent_id, "removed", (item.inbox,))
         return item
 
     async def get(self, agent_id: str, ident: str) -> Item | None:
@@ -954,33 +1341,38 @@ class Inbox:
         ended = await self._db.run(run)
         self._ended(ended)
         for agent_id in {i.agent_id for i in ended}:
-            self._changed(agent_id, "ended")
+            inboxes = {i.inbox for i in ended if i.agent_id == agent_id}
+            self._changed(agent_id, "ended", inboxes)
         for item in ended:
             _LOG.warning(
                 "inbox item %s of agent %s %s", item.id, item.agent_id, item.state
             )
 
 
-def _merge(
+def _merge(  # noqa: PLR0913, PLR0917 - what names the waiting item
     conn: sqlite3.Connection,
     agent_id: str,
+    inbox: str,
+    kind: str,
     key: str,
-    body: dict[str, Any],
+    body: Mapping[str, Any],
     now: str,
 ) -> Item | None:
-    """Merge a new trigger into the queued item with ``key``. A leased item
-    takes no merge."""
+    """Merge a new trigger or event into the queued item of the same inbox and
+    kind with the merge key ``key``. A leased item takes no merge. An item with
+    a repeat key takes none too: its sender counts on its data."""
     row = conn.execute(
-        "SELECT * FROM machine_inbox WHERE agent_id = ? AND kind = 'trigger'"
-        " AND merge_key = ? AND state = 'queued' ORDER BY id DESC LIMIT 1",
-        (agent_id, key),
+        "SELECT * FROM machine_inbox WHERE agent_id = ? AND inbox = ? AND kind = ?"
+        " AND merge_key = ? AND state = 'queued' AND item_key IS NULL"
+        " ORDER BY id DESC LIMIT 1",
+        (agent_id, inbox, kind, key),
     ).fetchone()
     if row is None:
         return None
     old = Item.from_row(row)
     data = dict(old.data)
-    data["trigger"] = body.get("trigger")
-    data["data"] = body.get("data")
+    for field in ("trigger", "data") if kind == "trigger" else ("text", "data"):
+        data[field] = body.get(field)
     data["count"] = int(data.get("count") or 1) + 1
     data["last_at"] = now
     conn.execute(

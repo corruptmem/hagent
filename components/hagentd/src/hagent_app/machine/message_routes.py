@@ -101,6 +101,7 @@ class MessageRoutes:
         r.add_get("/pins", self._pins)
         r.add_delete("/pins/{id}", self._unpin)
         r.add_get("/inbox", self._inbox_read)
+        r.add_post("/inbox/items", self._add_item)
         r.add_post("/inbox/ack", self._ack)
         r.add_get("/inbox/{id:inbox-[0-9]{1,18}}", self._item)
         r.add_post("/inbox/{id:inbox-[0-9]{1,18}}/lease", self._renew)
@@ -204,6 +205,7 @@ class MessageRoutes:
 
     async def _inbox_read(self, request: web.Request) -> web.Response:
         try:
+            inbox = inbox_rows.inbox_name(request.query.get("inbox"))
             wait = _int(request, "wait", 0, 0, inbox_rows.MAX_WAIT_SECONDS)
             limit = _int(
                 request,
@@ -219,7 +221,7 @@ class MessageRoutes:
                 inbox_rows.MIN_LEASE_SECONDS,
                 inbox_rows.MAX_LEASE_SECONDS,
             )
-        except _BadQueryError as err:
+        except (_BadQueryError, InboxError) as err:
             return self._error("bad_request", str(err))
 
         def alive() -> bool:
@@ -233,6 +235,7 @@ class MessageRoutes:
                 limit=limit,
                 lease=lease,
                 alive=alive,
+                inbox=inbox,
             )
         except InboxError as err:
             return self._refused(err)
@@ -243,6 +246,16 @@ class MessageRoutes:
                 "dropped": found.dropped,
             }
         )
+
+    async def _add_item(self, request: web.Request) -> web.Response:
+        body = await read_json(request)
+        try:
+            receipt = await self._inbox.add_event(
+                self._agent_of(request), inbox_rows.event_of(body)
+            )
+        except InboxError as err:
+            return self._refused(err)
+        return json_response(receipt.to_json(), status=201 if receipt.created else 200)
 
     async def _ack(self, request: web.Request) -> web.Response:
         body = await read_json(request)

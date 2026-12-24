@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.pool import SERVICE
 from hagent_app.providers.errors import IN_FLIGHT_REASON, QUOTA_CODES
 from hagent_app.providers.meter import SpentBudget
@@ -59,9 +60,9 @@ _RAW = re.compile(r'"raw"' + _TEXT)
 
 @dataclass(frozen=True, slots=True)
 class Problem:
-    """``since`` is the time of the last refused call, or of the last read of
-    the inbox (``None``: no read since the start of the app). ``until`` is the time
-    at which the problem ends with no action."""
+    """``since`` is the time of the last refused call or inbox item, or of the
+    last read of the inbox (``None``: no read since the start of the app).
+    ``until`` is the time at which the problem ends with no action."""
 
     code: str
     message: str
@@ -150,6 +151,36 @@ def inbox_problem(
         " stopped, or can be too old for this app.",
         since=None if last_read is None else last_read.isoformat(),
     )
+
+
+_LIMITS = {
+    "inbox_full": "the inbox {inbox} is full ({items} waiting items)",
+    "events_full": "all its inboxes together are full ({events} waiting events)",
+    "rate_limited": "more than {adds} new items in one minute",
+}
+
+
+def limit_problems(hits: Sequence[inbox_rows.LimitHit]) -> list[Problem]:
+    """One problem for each limit that refused an item of a program in the
+    machine (TASK-266.1). The program got an error, and the chat still works.
+    The name of an inbox comes from the agent, but its form is fixed
+    (``inbox.inbox_name``)."""
+    return [
+        Problem(
+            "inbox_limit",
+            "hagent refused new inbox items of a program in the machine: "
+            + _LIMITS[hit.reason].format(
+                inbox=hit.inbox,
+                items=inbox_rows.MAX_WAITING_ITEMS,
+                events=inbox_rows.MAX_WAITING_EVENTS,
+                adds=inbox_rows.MAX_ADDS,
+            )
+            + ". A loop in the code of the agent can be the cause, or a program"
+            " that stopped its reads.",
+            since=hit.at,
+        )
+        for hit in hits
+    ]
 
 
 def refused_call(  # noqa: PLR0913, PLR0917 - what decides if a call counts

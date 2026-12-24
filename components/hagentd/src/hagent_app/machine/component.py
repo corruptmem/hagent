@@ -57,7 +57,13 @@ from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import Delivery, MachineHarness
 from hagent_app.machine.hooks import HookParts, Hooks
-from hagent_app.machine.inbox import Inbox, InboxError, leased, unread_since
+from hagent_app.machine.inbox import (
+    Inbox,
+    InboxError,
+    leased,
+    limit_hits,
+    unread_since,
+)
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
 from hagent_app.machine.lifecycle import (
@@ -86,6 +92,7 @@ from hagent_app.machine.problems import (
     disk_problem,
     image_problem,
     inbox_problem,
+    limit_problems,
     refused_call,
 )
 from hagent_app.machine.radio_routes import RadioChannel
@@ -1061,8 +1068,8 @@ class MachineComponent:
     async def sensor_status(self, agent: Agent) -> str | None:
         """The status of a machine agent that is on, for the status sensor
         (section 13): ``unavailable``, ``stopped``, ``error``, ``running`` (the
-        agent works on an inbox item) or ``idle``. ``None`` for an agent of
-        another harness."""
+        agent works on an item of the inbox ``default``) or ``idle``. ``None``
+        for an agent of another harness."""
         if not MACHINE.owns(agent.definition):
             return None
         if self._db is None or self.machines is None:
@@ -1567,8 +1574,9 @@ class MachineComponent:
     async def problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
         """What stops the work of the agent now (section 18.8): a full disk
         first, then the setup of the template, then an inbox that the agent does
-        not read, then the causes of no model call. ``waiting`` is true when its
-        inbox has items that did not end."""
+        not read, then the causes of no model call, then the limits that refused
+        its inbox items. ``waiting`` is true when its inbox ``default`` has items
+        that did not end."""
         setup = await self._setup(agent)
         found = await self._model_problems(agent, waiting=waiting)
         if any(p.code == "budget_spent" for p in found):
@@ -1578,6 +1586,7 @@ class MachineComponent:
             unread = await self._unread(agent, setup) if waiting else None
             if unread is not None:
                 found = [unread, *found]
+        found = [*found, *await self._limit_problems(agent.id)]
         if setup is not None and (problem := setup_problem(setup)) is not None:
             found = [problem, *found]
         if self.machines is None or self._config is None:
@@ -1685,8 +1694,18 @@ class MachineComponent:
             self._set_up[agent.id] = found
         return found
 
+    async def _limit_problems(self, agent_id: str) -> list[Problem]:
+        """The limits that refused an inbox item of the machine."""
+        if self._db is None or self.inbox is None:
+            return []
+        now = self.inbox.now()
+        return limit_problems(
+            await self._db.run(lambda c: limit_hits(c, agent_id, now))
+        )
+
     async def _unread(self, agent: Agent, setup: Setup | None) -> Problem | None:
-        """The problem of a running machine that does not read its inbox. The
+        """The problem of a running machine that does not read its inbox
+        ``default``. A reader of another inbox does not count. The
         state of the machine comes from the last look at Incus (``states.py``),
         so this reads only the database. The agent of a template starts after a
         good setup, so ``setup`` is then the cause."""

@@ -173,6 +173,8 @@ def chat_entries(
         turn = _turn(item, row.get("trace"), records)
         if (
             item is not None
+            # The work of a service of the agent is not a part of the chat.
+            and item.inbox == inbox_rows.DEFAULT_INBOX
             and item.cause != "operator"
             and item.id not in seen
             and _gap(last_at, row["created_at"])
@@ -516,7 +518,8 @@ class MachineChatApi:
 
     async def problems(self, request: web.Request) -> web.Response:
         """GET: what stops the work of the agent now (section 18.8), and the
-        last read of its inbox."""
+        last read of its inbox. Both are about the inbox ``default``: the
+        model of the agent takes its work from it."""
         agent = await self._machine_agent(request)
         waiting = await self._chat.db().run(
             lambda c: inbox_rows.waiting_count(c, agent.id)

@@ -974,14 +974,14 @@ async def test_a_reader_that_is_gone_takes_no_item(env: Env) -> None:
     assert env.machine.inbox is not None
     polls = env.machine.inbox._polls
     poll = asyncio.create_task(env.read(agent.id, wait=60))
-    await wait_until(lambda: polls.get(agent.id) == 1)
+    await wait_until(lambda: polls.get((agent.id, "default")) == 1)
     poll.cancel()
     with pytest.raises(asyncio.CancelledError):
         await poll
     await env.submit(_chat(agent.id, "for the next reader"))
     (item,) = await env.read(agent.id, wait=25)
     assert item["attempt"] == 1
-    await wait_until(lambda: agent.id not in polls)
+    await wait_until(lambda: (agent.id, "default") not in polls)
 
 
 async def test_a_stop_of_the_channel_ends_the_long_polls(env: Env) -> None:
@@ -989,7 +989,7 @@ async def test_a_stop_of_the_channel_ends_the_long_polls(env: Env) -> None:
     assert env.machine.inbox is not None
     polls = env.machine.inbox._polls
     poll = asyncio.create_task(env.read(agent.id, wait=60))
-    await wait_until(lambda: polls.get(agent.id) == 1)
+    await wait_until(lambda: polls.get((agent.id, "default")) == 1)
     async with asyncio.timeout(WAIT_SECONDS):
         assert env.machine.channel is not None
         await env.machine.channel.close(agent.id)
