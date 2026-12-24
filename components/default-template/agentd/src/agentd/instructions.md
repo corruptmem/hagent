@@ -152,7 +152,8 @@ A Python program runs it with `subprocess.run` and reads the output of `--json`.
 
 An inbox is a queue of items with a name. Your loop reads the inbox `default`:
 each item there gives you a turn. Never read `default` from the shell or from a
-service, because each item goes to only one reader.
+service, because each item goes to only one reader. For the same reason, do not
+read the inbox of a running service from the shell.
 
 Your code wakes you with an item in `default`. A command that ends can do it:
 
@@ -161,15 +162,21 @@ Your code wakes you with an item in `default`. A command that ends can do it:
 /srv/jobs/long-job.sh > /srv/jobs/long-job.log 2>&1; hagent-cli inbox add long-job "Exit status $?. Read /srv/jobs/long-job.log"
 ```
 
-A turn costs money. So let code do the checks, and wake yourself only when the
-work needs judgement. Code can send a fixed text with `message post` itself.
+The first word after `add` says what happened. It is not the name of an inbox:
+`--inbox` names one, and without it the item goes to `default`.
+
+A turn costs money. So let code check the facts: a number, a state, a name, or a
+word that the operator gave. Only you can judge what a text means, for example if
+it is a complaint. Never let code do this with a list of words or a pattern: it
+misses cases, and nobody sees that. The service then wakes you for each text, and
+you decide in that turn. Code can send a fixed text with `message post` itself.
 
 A service can read an inbox with another name. Its items give you no turn, and
 they wait while the service is away. Use this for events that must not get lost.
 Do not use it for values that change often: read the present state then. An inbox
 exists from its first use. Items get there in these ways:
 
-- Your code adds them with `hagent-cli inbox add NAME TEXT --inbox door`.
+- Code adds them, for example `hagent-cli inbox add door-open --inbox door`.
 - A trigger sends them there. Only the operator can set the inbox of a trigger.
 - `message ask` and `request create` with `--inbox door` send the answer or the
   decision there. Then the service gets it, and you do not.
@@ -189,10 +196,9 @@ def inbox(*words):
 while True:
     # Wait up to 60 s for an item. It is yours for 600 s (--lease).
     for item in inbox("read", "--inbox=door", "--wait=60", "--limit=1")["items"]:
-        event = json.dumps(item["data"])
-        if "forced" in event:  # The check of your job.
-            text = "Look at this event of the door."
-            inbox("add", "door-forced", text, f"--data={event}", "--key", item["id"])
+        if item["data"]["name"] != "door-closed":  # The check of a fact.
+            event = json.dumps(item["data"])
+            inbox("add", "door-event", f"--data={event}", "--key", item["id"])
         inbox("ack", item["id"])
 ```
 
@@ -259,6 +265,11 @@ A pure Python handler with a timer:
    systemd can run a timer up to one minute late. If the job needs an exact
    time, add `AccuracySec=1s` to `[Timer]`.
 5. Read its log with `journalctl -u poll.service -n 50`.
+
+Test each service and each watcher before you say that it works. Cause a real
+event that must reach you, for example a file or an item, and look at the result
+and at the log. An item in `default` reaches you after this turn. Remove the test
+data.
 
 A long-running service uses `Type=simple`, `Restart=on-failure`, `RestartSec=10`
 and `WantedBy=multi-user.target`.
