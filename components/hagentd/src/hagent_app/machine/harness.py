@@ -33,11 +33,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
+from hagent_app.common.inboxes import ANSWERS
 from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
-from hagent_app.machine.inbox import ANSWERS, Inbox, InboxError, Item
+from hagent_app.machine.inbox import Inbox, InboxError, Item
 from hagent_app.router.models import PEER_KEY
 
 if TYPE_CHECKING:

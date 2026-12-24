@@ -260,8 +260,12 @@ async def test_a_state_change_or_delete_of_another_instance_sends_no_request(
 async def test_an_operation_past_its_time_limit_is_a_timeout(shell: Shell) -> None:
     await shell.machines.provision("a1")
     shell.fake.pending_operations = True
-    with pytest.raises(IncusError, match="did not finish") as err:
-        await shell.machines.start("a1")
+    incus = IncusClient(replace(shell.config, timeout_seconds=1))
+    try:
+        with pytest.raises(IncusError, match="did not finish") as err:
+            await Machines(shell.config, incus).start("a1")
+    finally:
+        await incus.close()
     assert err.value.status == 504
 
 

@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 from hagent_app.storage import connect, migrate
-from hagent_app.storage.migrate import default_source
 from helpers.migrations import before
 
 VERSION = 20261210190637
@@ -59,7 +58,8 @@ def test_the_migration_keeps_the_messages(tmp_path: Path) -> None:
     conn.execute(insert, (7, *ROW.values()))
     conn.commit()
 
-    assert VERSION in migrate(conn, default_source())
+    # Only this migration: a later one adds a column.
+    assert VERSION in migrate(conn, before(tmp_path, VERSION + 1))
     assert _shape(conn) == shape
     (row,) = conn.execute("SELECT rowid AS at, * FROM machine_messages").fetchall()
     assert dict(row) == {"at": 7, **ROW}

@@ -52,7 +52,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hagent_app import json_text
-from hagent_app.common.inboxes import DEFAULT_INBOX, checked_inbox
+from hagent_app.common.inboxes import ANSWERS, DEFAULT_INBOX, checked_inbox
 from hagent_app.common.traces import touch
 from hagent_app.storage.database import Database, transaction
 
@@ -114,8 +114,6 @@ REMOVABLE = frozenset({"message", "trigger", "peer", "invocation", EVENT})
 REMOVED = "operator"
 # The SQL test of ``Item.seen`` for a row of ``machine_inbox``.
 SEEN = "attempt > 0"
-# The field of ``data`` of a message that closed a question: the question.
-ANSWERS = "answers_question"
 
 type Publish = Callable[[str, str], None]
 

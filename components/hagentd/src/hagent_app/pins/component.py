@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents import Agent, AgentReader
+from hagent_app.common.inboxes import ANSWERS
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
 from hagent_app.pins import store
@@ -384,7 +385,7 @@ class PinsComponent:
         if unpin and found["kind"] == "question" and found["state"] == "open":
             # The reply closes this question of a machine agent, so the
             # operator cannot remove it from the inbox (TASK-210.26).
-            reply_to["answers_question"] = found["message_id"]
+            reply_to[ANSWERS] = found["message_id"]
         sent = await self._chat.send(agent_id, text, reply_to=reply_to)
         now = _now()
         # An agent with an inbox (a machine agent) unpins through its

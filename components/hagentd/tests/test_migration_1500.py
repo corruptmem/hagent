@@ -38,15 +38,13 @@ def _db_at_1490(tmp_path: Path) -> sqlite3.Connection:
 
 
 def _run(conn: sqlite3.Connection, agent_id: str, status: str) -> int:
-    return sched_store.insert_run(
-        conn,
-        agent_id=agent_id,
-        item_id=None,
-        source="review",
-        due_at=NOW,
-        at=NOW,
-        status=status,
+    # The store writes the columns of the newest schema, so this is plain SQL.
+    cursor = conn.execute(
+        "INSERT INTO scheduler_runs (agent_id, source, due_at, at, status,"
+        " missed_count) VALUES (?, 'review', ?, ?, ?, 1)",
+        (agent_id, NOW, NOW, status),
     )
+    return int(cursor.lastrowid or 0)
 
 
 def test_the_runs_stay_and_the_new_status_inserts(tmp_path: Path) -> None:

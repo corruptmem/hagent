@@ -117,6 +117,8 @@ _EXEC_MESSAGE = 1024 * 1024
 # The time for the end of a command that the app stops.
 _EXEC_STOP_SECONDS = 2.0
 _EXEC_CLOSE_SECONDS = 0.5
+# The time that the client gives Incus to answer after the end of a wait.
+WAIT_GRACE_SECONDS = 10.0
 # The environment of the terminal. The login shell adds /hagent/run/env.
 _TERMINAL_ENV = {
     "TERM": "xterm-256color",
@@ -220,8 +222,13 @@ class IncusClient:
     async def _wait(self, operation: str) -> Any:
         timeout = str(int(self._config.timeout_seconds))
         path = operation.split("?", 1)[0]
+        # Incus answers at its time limit. The client waits a little longer, else
+        # its own timeout can end the call before this answer.
+        limit = aiohttp.ClientTimeout(
+            total=self._config.timeout_seconds + WAIT_GRACE_SECONDS
+        )
         async with self._http().get(
-            self._url(f"{path}/wait", {"timeout": timeout})
+            self._url(f"{path}/wait", {"timeout": timeout}), timeout=limit
         ) as response:
             data = await response.json(content_type=None)
         if data.get("type") == "error":

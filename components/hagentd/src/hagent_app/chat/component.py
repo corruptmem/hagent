@@ -22,9 +22,9 @@ from aiohttp import web
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
+from hagent_app.common.inboxes import ANSWERS
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
-from hagent_app.machine.inbox import ANSWERS
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import AGENT_OFF, InvocationRequest
 

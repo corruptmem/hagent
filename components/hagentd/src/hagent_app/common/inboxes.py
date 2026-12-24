@@ -11,6 +11,8 @@ from typing import Any
 
 # The inbox of an item and of a read with no name.
 DEFAULT_INBOX = "default"
+# The field of an operator message that names the question that it closes.
+ANSWERS = "answers_question"
 _INBOX = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 INBOX_RULE = (
     "an inbox name has 1 to 64 characters of a-z, 0-9, _ and -, and it starts"
@@ -28,4 +30,4 @@ def checked_inbox(value: Any) -> str:
     return value
 
 
-__all__ = ["DEFAULT_INBOX", "INBOX_RULE", "checked_inbox"]
+__all__ = ["ANSWERS", "DEFAULT_INBOX", "INBOX_RULE", "checked_inbox"]
