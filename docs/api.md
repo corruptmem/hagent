@@ -213,6 +213,8 @@ when the spec does not set it:
   (the effective debounce period: the spec value, at least the
   floor of the app).
 - Each trigger: `data`, the spec data.
+- Each trigger: `inbox`, the inbox of a machine agent that gets the items
+  (TASK-266.2). The block has no `inbox` for the inbox `default`.
 - A time trigger with the review mark: `review: true`.
 
 `due_at` and `missed_count` belong to a time trigger. An event trigger
@@ -2328,7 +2330,7 @@ oldest first (`items`), and the peer and webhook rows:
 
 ```json
 {"items": [
-  {"id": "<item ID>", "enabled": true,
+  {"id": "<item ID>", "enabled": true, "inbox": "default",
    "trigger": {"id": "<item ID>", "item_id": "<item ID>", "type": "event",
                "deliver": "code", "entity_ids": ["binary_sensor.front_door"],
                "debounce_seconds": 5},
@@ -2350,6 +2352,8 @@ oldest first (`items`), and the peer and webhook rows:
 
 - `trigger` is the trigger block of design-machine section 3.6 (the form of
   `subscriptions.json`).
+- `inbox` is the inbox that gets the items of the trigger (design-machine
+  section 5.7.6).
 - `last_at` is the time of the last wake, or `null`.
 - `count_24h` is the number of wakes in the last 24 hours.
 - `last_event` is the newest HA event of the trigger with its outcome, as
@@ -2386,6 +2390,14 @@ job. An event trigger has no HA subscription, so the app gets no HA event for
 it. The agent gets no wake until the operator turns the trigger on again. The
 switch makes no definition version. `subscriptions.json` in `/hagent` shows
 the change at most 60 s later.
+
+`PUT api/agents/{id}/machine/subscriptions/{item_id}/inbox` sets the inbox of a
+trigger (TASK-266.2). Body: `{"inbox": "<name>"}`. `null` means `default`.
+Response: `{"id", "inbox"}`. A name has 1 to 64 characters of `a-z`, `0-9`, `_`
+and `-`, and it starts with a letter or a digit. Another name gives 400
+`invalid_body`. The next items of the trigger go to the inbox. An item that waits
+stays where it is. A one-run trigger keeps its time. The route makes no
+definition version.
 
 Errors: 404 `agent_not_found` (no machine agent with this ID), 404
 `not_found` (the agent has no trigger with this ID), 400 `invalid_body`, 409

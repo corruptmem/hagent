@@ -1425,6 +1425,7 @@ Fields of `POST /messages`:
 | `pin` | boolean | Default false. True pins the message. |
 | `choices` | list or `null` | See section 5.7.1. A question is always pinned. |
 | `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. |
+| `inbox` | name or `null` | Only with `choices`. The inbox that gets the answer or the expiry (section 5.7.6). The default is `default`. |
 | `notify` | `null`, `normal` or `critical` | Section 5.7.5. |
 | `traceparent` | text | Optional. The W3C `traceparent` value, for a client that cannot set the header. The header wins. |
 | `attachments` | list of file IDs | 0 to 10 files that the agent uploaded (section 5.7.8). |
@@ -1433,8 +1434,8 @@ Drafts:
 
 - `PATCH /messages/<id>` takes `{"append": "<text>"}` or
   `{"text": "<whole text>"}`, and optionally `"final": true`. With
-  `final`, it can also set `title`, `pin`, `choices`, `expires_at` and
-  `notify`. The pin, the question and the notice start when the message
+  `final`, it can also set `title`, `pin`, `choices`, `expires_at`, `inbox`
+  and `notify`. The pin, the question and the notice start when the message
   becomes final, not before.
 - The text of a draft stays within 64,000 characters. An append past the
   limit fails with `too_large` and changes nothing.
@@ -1485,7 +1486,8 @@ place of reasoning and tool calls (section 18.3).
 
 - A step is a message with `kind: "step"`. Its text is 1 to 200
   characters on one line. It cannot be a draft, and it cannot have
-  `title`, `pin`, `choices`, `expires_at` or `notify` (`bad_request`).
+  `title`, `pin`, `choices`, `expires_at`, `inbox` or `notify`
+  (`bad_request`).
 - The agent writes the text. It is model text.
 - The step links to the trace context of its request: `trace.trace_id`
   and `trace.span_id`. The agent sends the context of the span that the
@@ -1507,10 +1509,14 @@ place of reasoning and tool calls (section 18.3).
   invocation whose item is an `answer` item. The app records the answer
   in the question, unpins the pin (by the operator) and stores a reply of
   the pin (`code_pin_replies`) with that invocation ID.
+- A question can name an `inbox` (TASK-266.2). Its answer and its expiry go
+  there. This is also true for a typed reply that closes the question: its
+  `message` item has `answers_question`. `question.inbox` of the message object
+  gives the name.
 - A question has one answer. A second answer fails with `conflict`.
 - At `expires_at`, the question becomes `expired`. The app unpins the pin
-  (by `app`) and puts a `question_expired` item into the inbox, in one
-  transaction. An answer
+  (by `app`) and puts a `question_expired` item into the inbox of the
+  question, in one transaction. An answer
   after the expiry fails with `expired`.
 - A message with a pin and no choices asks for a free answer. The
   operator replies to it in the chat. The reply is an operator message
@@ -1570,11 +1576,52 @@ an item to `default`, and the model gets a turn.
   event that two programs need goes to two inboxes.
 - The order, the limits, the long polls and the times of the last read belong
   to one inbox of one agent. An agent can reach only its own inboxes.
-- The app puts each of its items into `default`. TASK-266.2 lets a trigger, a
-  question and a request name another inbox.
+- The cause of an item can name its inbox (below, "The inbox of each
+  source").
 - An item of another inbox shows in the inbox panel only. It gives no divider
   and no "working" in the chat, and it does not change the status sensor. It
   becomes a turn of the trace panel when a record or a span has its trace.
+
+**The inbox of each source (TASK-266.2).** A source either takes a name or
+always uses `default`. With no name, the item goes to `default`.
+
+| Source | Inbox | Where the name is, or why it is `default` |
+|---|---|---|
+| A time trigger or an event trigger (both deliveries) | takes a name | The field `inbox` of the trigger. The operator sets it on the /subscriptions panel. |
+| The action `hagent.invoke` | takes a name | The field `inbox` of the action (`docs/link.md`, "invoke"). |
+| The answer of a question: a choice, or a typed reply that closes the question | takes a name | The field `inbox` of the question (section 5.7.2). |
+| The expiry of a question | takes a name | The same field. |
+| The decision and the expiry of a harness request | takes a name | The field `inbox` of the request (section 5.10). |
+| `POST /inbox/items` | takes a name | The field `inbox` of the body. |
+| A message of the operator, also a reply that closes no question | `default` | The operator talks to the model. |
+| `reverted`, `definition_changed` and the router source `system` | `default` | The app tells the model that its limits or its files changed. |
+| A peer message | `default` | The inboxes are internal to the agent. A sender does not know them, and it must not choose who in the machine reads its message. |
+| AI Task (`ai_task`, `ai_task_evaluate`) and the router source `parent` | `default` | The caller waits for an answer of the model. The AI Task actions of HA have no field for a name. |
+| The router source `input` | `default` | No agent declares inputs since TASK-255.4, so nothing makes this item. |
+| Assist, `test`, `fork` and `operator` | none | These sources make no item (section 7.1). |
+
+- The app stores the name with the cause: in the trigger, the question, the
+  request or the queued invocation. So a restart of the app does not change it.
+- When the operator changes the inbox of a trigger, the next items go to the new
+  inbox. An item that waits stays where it is.
+- **An inbox does not block another one.** The router has one queue for each
+  inbox of an agent (`agent/inbox:<name>`). The mode and the size of
+  `concurrency` apply to each queue. So items that nobody reads in one inbox
+  refuse, delay or cancel nothing in another one. The chat also has one queue for
+  each inbox. Ten answers that a service does not read do not stop the messages
+  of the operator. But the app refuses the next answer for that inbox with
+  `queue_full`, and the question stays open.
+- Two triggers with different inboxes never merge. The merge keys belong to one
+  inbox, in the router and in the inbox.
+- The minimum interval of 60 s between trigger runs (design section 12) keeps the
+  turns of the model apart. It is only for `default`. A trigger with another
+  inbox does not wait, and its run does not delay a trigger of `default`. The
+  debounce period and the limits of a trigger still apply.
+- The app does not check the model budget before it puts an item into an inbox.
+  The budget only stops model calls. So a service gets its items when the budget
+  is spent.
+- An answer that goes to another inbox shows in the chat, and its question shows
+  as answered. The chat then shows no "Working" and no "Waiting in the inbox".
 
 Inbox item:
 
@@ -2020,7 +2067,8 @@ Request object:
  "ha": {"read": {"entities": ["sensor.outdoor_temperature"], "domains": []},
         "control": {"entities": [], "domains": []},
         "services": {"any": false, "allow": []}},
- "message_id": "post-<32 hex>", "created_at": "2026-12-10T10:00:00Z",
+ "message_id": "post-<32 hex>", "inbox": "default",
+ "created_at": "2026-12-10T10:00:00Z",
  "expires_at": "2026-12-17T10:00:00Z",
  "decision": null}
 ```
@@ -2044,6 +2092,8 @@ Request object:
   shape. The level never gives control or `any`, so an old open request
   never gives more than its named parts.
 - `message_id` is the chat message of the request (below).
+- `inbox` is the inbox that gets the `request_decision` item, for a decision and
+  for the expiry (TASK-266.2). The default is `default`.
 - `decision` is `null`, or `{"by": "<HA user ID or operator>", "at":
   "<time>", "note": "<text or null>", "version": <definition version or
   null>, "granted": <ha or null>, "not_granted": <ha or null>}`.
@@ -2061,7 +2111,7 @@ Routes:
 
 | Request | Body | Response |
 |---|---|---|
-| `POST /requests` | `{"kind": "ha_scope", "reason": "...", "ha": {...}}` | `201` with `<request>`, or `200` with the open request that has the same content |
+| `POST /requests` | `{"kind": "ha_scope", "reason": "...", "ha": {...}, "inbox": "<optional name>"}` | `201` with `<request>`, or `200` with the open request that has the same content |
 | `GET /requests?state=<open or all>` | none | `200` with `{"requests": [<request>]}`, newest first, at most 100 |
 | `GET /requests/<id>` | none | `200` with `<request>` |
 | `DELETE /requests/<id>` | none | `200` with `<request>` (state `withdrawn`) |
@@ -2085,6 +2135,10 @@ Rules of `POST /requests`:
   `admin` or `none`, a service of an indirect domain (`docs/api.md`, "HA
   scope") without its exact name, `all: true`, or a request with only
   services from an agent with no HA access (services need a scope).
+- An open request with the same access comes back as it is, also when the
+  repeat names another inbox. One request has one decision, and the decision goes
+  to one inbox. Read `inbox` of the answer. To change the inbox, withdraw the
+  request and ask again.
 - `rate_limited`: more than 10 open requests, or more than 30 new
   requests in 24 hours, for one agent. These limits only stop a runaway.
 - `bad_request`: the shape, the lengths or the forms above.
@@ -2967,7 +3021,8 @@ mode serves views only, until TASK-210.20.
 ### 7.1 Invocations through the inbox (TASK-210.16)
 
 The router hands each invocation of a machine agent to the machine
-harness. The harness puts one inbox item into the inbox of the agent. The
+harness. The harness puts one inbox item into an inbox of the agent (section
+5.7.6 gives the inbox of each source). The
 table gives the item for each router source.
 
 | Router source | Inbox item | The invocation ends | Result |
@@ -5902,6 +5957,10 @@ switch. The routes are in `docs/api.md`, "Subscriptions of a machine agent".
   (`test_machine_subscriptions.py`).
 - The switch makes no definition version. The scheduler holds the state of a
   trigger. `subscriptions.json` shows the change at most 60 s later.
+- The field "Inbox" names the inbox that gets the next items of the trigger
+  (TASK-266.2, section 5.7.6). It shows `default` for a trigger with no name, and
+  an empty field means `default`. It makes no definition version. A one-run
+  trigger keeps its time.
 - A row says why the agent got no wake from an event trigger, as the Triggers
   view does (TASK-233): HA refused the event type, the scope does not permit
   the event, or the app did not know the HA registries. A paused row shows no

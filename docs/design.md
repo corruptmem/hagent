@@ -1090,6 +1090,7 @@ The action targets the agent device, or any entity of that device.
 | `wait` | `true` (default): return the result as response data. `false`: return at once, and deliver the result later. |
 | `timeout` | Maximum wait in seconds. The default is 30. |
 | `on_timeout` | `cancel`: stop the invocation, write nothing, and return an error. `continue`: finish in the background. The default is `cancel` for agents that name control entities (`tools.ha.control.entities`), and `continue` for other agents. |
+| `inbox` | The inbox of the machine agent that gets the invocation (design-machine section 5.7.6). The default is `default`. The action refuses the field when the app has a link revision before 19. |
 
 When `wait` is true, the action returns response data:
 
@@ -1208,7 +1209,9 @@ and chat queues use mode `queued`, outside the concurrency mode of the
 agent.
 
 The machine harness releases the lane as soon as the item is in the inbox.
-So a chat message or a trigger never waits for the work before it.
+So a chat message or a trigger never waits for the work before it. Each inbox
+other than `default` has its own queue (TASK-266.2), so items that nobody reads
+in one inbox do not fill the queue of another one.
 
 A change of the definition takes effect between invocations. An invocation
 uses the version that was active when it started.
@@ -1364,7 +1367,9 @@ the inbox.
 
 These limits apply to both deliveries:
 
-- The minimum interval between trigger runs. The default is 60
+- The minimum interval between trigger runs of the inbox `default` (a
+  trigger with another inbox does not wait and does not count, TASK-266.2;
+  design-machine section 5.7.6). The default is 60
   seconds. A run that comes sooner after the last run of the agent waits
   until the interval has passed (task-51.3). Two triggers that fire in
   the same minute therefore both run. The rules:
