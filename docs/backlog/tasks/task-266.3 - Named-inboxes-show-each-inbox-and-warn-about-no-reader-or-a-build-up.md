@@ -1,10 +1,11 @@
 ---
 id: TASK-266.3
 title: 'Named inboxes: show each inbox, and warn about no reader or a build-up'
-status: To Do
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-24 00:07'
+updated_date: '2026-12-24 01:27'
 labels: []
 dependencies:
   - TASK-266.1
@@ -33,3 +34,13 @@ An inbox exists from its first use, so a wrong name makes an inbox that nobody r
 - [ ] #6 A warning ends when its cause ends
 - [ ] #7 docs/api.md describes the changed routes
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Extend the warning of TASK-210.33 to each inbox with waiting items.
+2. Build-up warning from the age and count of queued items.
+3. The inbox panel names the inbox of each item and counts each inbox.
+4. A bound on the stored ended events of each agent.
+5. Tests, a look at the panel at phone and desktop width, then the documents.
+<!-- SECTION:PLAN:END -->
