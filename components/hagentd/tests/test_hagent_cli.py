@@ -256,6 +256,24 @@ async def test_a_service_reads_its_inbox_and_adds_to_default(
     refused(await cli(sock, "inbox", "add", "x"), "rate_limited", 8)
 
 
+async def test_a_question_and_a_request_name_the_inbox(
+    chat_env: ChatEnv,  # noqa: F811
+) -> None:
+    """TASK-266.2: each command that causes a later item takes ``--inbox``."""
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    box = ("--inbox", "sensors", "--json")
+    choices = ("--title", "Vent", "--choice", "Yes", "--choice", "No")
+    asked = (await cli(sock, "message", "ask", "Open it?", *choices, *box)).json
+    assert asked["question"]["inbox"] == "sensors"
+    draft = (await cli(sock, "message", "draft", "Open", "--json")).json
+    done = await cli(sock, "message", "finish", draft["id"], *choices, *box)
+    assert done.json["question"]["inbox"] == "sensors"
+    want = ("--reason", "For the night.", "--read", "light.hall")
+    made = (await cli(sock, "request", "create", *want, *box)).json
+    assert made["inbox"] == "sensors"
+
+
 async def test_an_agent_call_and_its_refusal(
     chat_env: ChatEnv,  # noqa: F811
     a2a_port: Port,

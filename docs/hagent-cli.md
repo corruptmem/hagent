@@ -325,6 +325,7 @@ Route: `POST /messages`
 | `--choice LABEL` | A choice, 2 to 6 in all: LABEL, or ID=LABEL with an ID of a-z, 0-9, _ and -. Required. |
 | `--title TEXT` | One line, at most 120 characters. A pin, a question and a notice need it. Required. |
 | `--expires-at TIME` | The end of an open question: 1 minute to 30 days from now. ISO 8601, or a delay: 30m, 2h, 7d. |
+| `--inbox NAME` | The inbox that gets the answer or the end of the question. The default is default. |
 | `--notify LEVEL` | Send a notice to the phone: normal or critical. |
 | `--reply-to ID` | The message or the inbox item that this message answers. |
 | `--started-by ID` | The inbox item that caused this message, or agent. |
@@ -337,7 +338,7 @@ Body fields with another name: `choice` sets `choices`, `reply-to` sets `in_repl
 
 Errors: `bad_request`, `not_found`, `too_large`, `rate_limited`.
 
-The answer comes later as an inbox item of the kind answer. Do not wait for it.
+The answer comes later as an inbox item of the kind answer, or of the kind message when the operator writes a text. An open question that ends gives question_expired. Do not wait for it. With --inbox, a service of yours gets the item.
 
 ```sh
 hagent-cli message ask 'Fill the tank now?' --title Tank --choice yes=Yes --choice Later
@@ -405,6 +406,7 @@ Route: `PATCH /messages/<id>`
 | `--notify LEVEL` | Send a notice to the phone: normal or critical. |
 | `--choice LABEL` | A choice, 2 to 6 in all: LABEL, or ID=LABEL with an ID of a-z, 0-9, _ and -. |
 | `--expires-at TIME` | The end of an open question: 1 minute to 30 days from now. ISO 8601, or a delay: 30m, 2h, 7d. |
+| `--inbox NAME` | The inbox that gets the answer or the end of the question. The default is default. |
 | `--attach FILE_ID` | A file that you uploaded. Repeat the flag for more. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
@@ -654,6 +656,7 @@ Route: `POST /requests`
 | `--control TARGET` | An entity or a domain to control. Repeat the flag for more. |
 | `--service SERVICE` | A service to call, for example light.turn_on. Repeat the flag for more. |
 | `--any-service` | Ask for each service that is not indirect. |
+| `--inbox NAME` | The inbox that gets the decision or the end of the request. The default is default. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |

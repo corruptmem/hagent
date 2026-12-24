@@ -289,6 +289,13 @@ const INBOX: Arg = arg(
     Ty::Word,
     "The inbox: 1 to 64 characters of a-z, 0-9, _ and -. The default is default.",
 );
+const ANSWER_INBOX: Arg = arg(
+    "inbox",
+    "NAME",
+    To::Body("inbox"),
+    Ty::Word,
+    "The inbox that gets the answer or the end of the question. The default is default.",
+);
 const ITEM_ID: Arg = pos("id", "ID", To::Path, Ty::Word, "The item: inbox-...");
 const AGENT: Arg = pos(
     "agent",
@@ -604,6 +611,7 @@ refused or not_found, and the exit status is the one of the first of them.",
             CHOICE.req(),
             TITLE.req(),
             EXPIRES_AT,
+            ANSWER_INBOX,
             NOTIFY,
             REPLY_TO,
             STARTED_BY,
@@ -611,7 +619,9 @@ refused or not_found, and the exit status is the one of the first of them.",
         ],
         errors: MESSAGE_ERRORS,
         example: "hagent-cli message ask 'Fill the tank now?' --title Tank --choice yes=Yes --choice Later",
-        notes: "The answer comes later as an inbox item of the kind answer. Do not wait for it.",
+        notes: "The answer comes later as an inbox item of the kind answer, or of the kind message when \
+the operator writes a text. An open question that ends gives question_expired. Do not wait for \
+it. With --inbox, a service of yours gets the item.",
         check: "hagent-cli message list shows if the question is there.",
         ..DEFAULT
     },
@@ -659,6 +669,7 @@ refused or not_found, and the exit status is the one of the first of them.",
             NOTIFY,
             CHOICE,
             EXPIRES_AT,
+            ANSWER_INBOX,
             ATTACH,
         ],
         fixed: &[("final", "true")],
@@ -809,13 +820,14 @@ final with the text so far, with no pin and no notice, and give exit 0.",
             arg("control", "TARGET", To::Part, Ty::Word, "An entity or a domain to control. Repeat the flag for more.").many(),
             arg("service", "SERVICE", To::Part, Ty::Word, "A service to call, for example light.turn_on. Repeat the flag for more.").many(),
             arg("any-service", "", To::Part, Ty::Switch, "Ask for each service that is not indirect."),
+            arg("inbox", "NAME", To::Body("inbox"), Ty::Word, "The inbox that gets the decision or the end of the request. The default is default."),
         ],
         fixed: &[("kind", "\"ha_scope\"")],
         errors: &["bad_request", "conflict", "request_not_allowed", "rate_limited"],
         example: "hagent-cli request create --reason 'To plan the watering' --read weather.home --control switch.pump --service switch.turn_on",
         notes: "A control target needs a service: name it, or use --any-service. The decision \
 comes later as an inbox item of the kind request_decision. Do not wait for it.",
-        check: "hagent-cli request list shows if the request is there. The same request again gives the open one.",
+        check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
         ..DEFAULT
     },
     Command {
