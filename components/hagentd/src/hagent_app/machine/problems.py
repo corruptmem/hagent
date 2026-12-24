@@ -53,9 +53,9 @@ UNREAD_AGE = timedelta(minutes=5)
 # So a short burst does not come here, and one old item with a new burst neither.
 BEHIND_ITEMS = inbox_rows.DEFAULT_READ_LIMIT
 BEHIND_AGE = timedelta(minutes=30)
-# A name costs nothing, so a loop can fill many inboxes. The last problem in the
-# list says how many more there are.
-MAX_INBOX_PROBLEMS = 5
+# A name costs nothing, so a loop can fill many inboxes, and more problems hide the
+# chat on a phone. The last problem in the list says how many more there are.
+MAX_INBOX_PROBLEMS = 3
 # A longer time shows in hours.
 MAX_MINUTES = 120
 # The error of a refused call in ``provider_calls`` (``relay.UpstreamError``).
@@ -167,9 +167,9 @@ def inbox_problem(
         f" {time}. The program can be busy with long work, can hang, can have"
         " stopped, or can be too old for this app."
         if inbox == DEFAULT_INBOX
-        else f"Items wait in the inbox {inbox}, but no program in the machine read it"
-        f" for {time}. The name can be wrong. The program that reads it can also be"
-        " busy with long work, can hang or can have stopped."
+        else f"No program in the machine read the inbox {inbox} for {time}, and items"
+        " wait there. The name can be wrong, or its program is busy, hangs or"
+        " stopped."
     )
     return Problem(
         "inbox_not_read",
@@ -192,10 +192,8 @@ def behind_problem(
     reader = "The agent" if load.inbox == DEFAULT_INBOX else "A program in the machine"
     return Problem(
         "inbox_behind",
-        f"{reader} reads the inbox {load.inbox}, but items build up:"
-        f" {load.queued} items wait for a read, and {BEHIND_ITEMS} of them wait for"
-        f" {_time(now - load.behind)} or longer. The items can come faster than the"
-        " program ends them, or it can be busy with long work.",
+        f"{reader} reads the inbox {load.inbox}, but it is behind: {load.queued} items"
+        f" wait, {BEHIND_ITEMS} of them for {_time(now - load.behind)} or longer.",
         since=load.behind.isoformat(),
         inbox=load.inbox,
     )

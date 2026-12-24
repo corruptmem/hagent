@@ -114,7 +114,7 @@ Route: `POST /inbox/items`
 
 Errors: `bad_request`, `too_large`, `inbox_full`, `rate_limited`.
 
-The item has the kind event. In default it gives the agent a turn of the model; in another inbox it waits for a service of yours. The ID of the item that your code handles is a good --key: code can then repeat the add after a crash. A key lives as long as its item: 30 days after the end of the item it is free again. A merge keeps the newest text and data and adds 1 to data.count. It never changes an item with a key. The item stays not_found for hagent-cli inbox get until a read takes it.
+The item has the kind event. In default it gives the agent a turn of the model; in another inbox it waits for a service of yours. The ID of the item that your code handles is a good --key: code can then repeat the add after a crash. A key lives as long as its item: 30 days after the end of the item it is free again, or sooner when the ended events of the agent have more than 1 GiB. A merge keeps the newest text and data and adds 1 to data.count. It never changes an item with a key. The item stays not_found for hagent-cli inbox get until a read takes it.
 
 ```sh
 hagent-cli inbox add tank-low 'The tank is at 8 %' --data '{"level": 8}' --key inbox-1234

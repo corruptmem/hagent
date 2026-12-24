@@ -119,7 +119,7 @@ user deleted while the link was down.
 | `has_outputs` | True if the definition lists control entities (`tools.ha.control.entities`, the old outputs). |
 | `result_type` | `none`, `text` or `structured`. |
 | `status` | `idle`, `running`, `budget_spent`, `off` or `error`. A machine agent also has `stopped` and `unavailable` (revision 16, see "Status of a machine agent"). |
-| `running` | The number of invocations of the agent that run now. |
+| `running` | The number of invocations of the agent that run now. An invocation for an inbox other than `default` does not count: a service of the machine has it, and `status` does not show it either (TASK-266.3). |
 | `cost_today_usd` | The spend of the agent today, or `null` if the app does not know it. |
 | `last_result` | The last finished invocation, or `null`. |
 | `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |

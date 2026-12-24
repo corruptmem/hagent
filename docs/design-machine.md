@@ -1733,7 +1733,8 @@ inboxes of the agent. One ack can hold items of more than one inbox.
   also when the operator removed it. The app looks for the key before it checks
   a limit, in the transaction of the insert. So a repeat also works while the
   inbox is full. A key lives as long as its item. The retention deletes the item
-  30 days after its end, and the key is then free again. The key belongs to one
+  30 days after its end, and the key is then free again. It is free sooner when
+  the stored events of the agent pass their limit (below). The key belongs to one
   inbox of one agent.
 - **Merge.** Items stay separate by default. With `merge: true`, the app looks
   for a `queued` event with the same inbox and name. The newest `text` and
@@ -1805,6 +1806,18 @@ Merges and limits:
 - The operator sees each limit that refused an event as the problem
   `inbox_limit` (section 18.8). The app writes at most one record of a limit in
   one minute, into `machine_inbox_drops`.
+- **Stored events (TASK-266.3).** The ended events of one agent have at most
+  1 GiB. Each event counts its data and 1 KiB for the row. Past the limit, the
+  app deletes the events that ended first. It never deletes an item that waits.
+  - The reason: a service can end 600 events in a minute, and no other limit
+    stops this loop. With 1 KiB of data for each event, the limit is about 12
+    events in a minute for 30 days. With the largest data (64 KiB), it is about
+    16,000 events.
+  - The app looks at the sum at the first add after its start, and then after each
+    64 MiB of new events. An hourly check is too slow: a loop can add more than
+    2 GiB in an hour.
+  - The key of a deleted event is free again, so a late repeat of its add makes a
+    new item. An ack of a deleted event gives `not_found`.
 - The agent retention deletes acked, expired and failed items after
   30 days. Operator messages and answers follow the age rule of the agent
   messages (section 18.4).
@@ -2995,6 +3008,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Inbox items waiting | 1000 queued or leased for each inbox; events count only against events | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |
 | Events waiting | 10,000 in all inboxes of the agent | inbox | `inbox_full` |
 | Event adds | 600 in 60 s, merges included | inbox | `rate_limited` |
+| Stored ended events (section 5.7.6) | 1 GiB for each agent, 1 KiB for each row included | inbox | the app deletes the oldest ended events |
 | Waiting inbox reads | 4 for each inbox; 64 for all inboxes other than `default` together | inbox | `rate_limited` |
 | Harness requests | 10 open, 30 new in 24 hours | request service | `rate_limited` |
 | Spans | 5000 for each request; 50,000 in one hour, 200,000 in one day | trace service | dropped and counted, `200` with `partialSuccess` |
@@ -5288,14 +5302,15 @@ option for each one:
   answer and no error. `deploy/machine/README.md`, section 9, gives the
   steps.
 
-### 18.8 Problems that stop the agent (TASK-210.33, TASK-210.36, TASK-210.38)
+### 18.8 Problems that stop the agent (TASK-210.33, TASK-210.36, TASK-210.38, TASK-266.3)
 
 A **problem** is a cause that stops the work of the agent until the operator,
 the agent or a new budget day ends it. The items of the inbox then wait. The UI
 has one place for all problems: a box in the chat, in the `/status` panel and on
 the machine screen. It shows each cause and the number of the items that wait.
 
-`<problem>` is `{"code", "message", "since", "until"}`:
+`<problem>` is `{"code", "message", "since", "until", "inbox"}`. `inbox` is the name
+of the inbox for `inbox_not_read` and `inbox_behind`, else null:
 
 | `code` | Cause | Source |
 |---|---|---|
@@ -5304,7 +5319,8 @@ the machine screen. It shows each cause and the number of the items that wait.
 | `image_outdated` | The machine has an image before version 11, so it keeps the layout before TASK-256 (section 3.2). The machine still works. The message names the version and the next step: run `update-agent.sh`, then restart the machine. | `/etc/hagent-image` of the machine, through the file API of Incus |
 | `setup_running` | The setup script of the template runs, so the agent did not start yet (section 19.4). | `setup-status` of the machine, through the file API of Incus |
 | `setup_failed` | The setup failed, or the app could not write the template. The message has the cause and the end of the output. The UI adds a button that restarts the machine. | the same file, or the record of the template |
-| `inbox_not_read` | The machine runs, an item waits, and the agent did not read its inbox for 5 minutes (below). `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
+| `inbox_not_read` | The machine runs, an item waits in an inbox, and no program read this inbox for 5 minutes (below). One problem for each inbox. `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
+| `inbox_behind` | A program reads an inbox, but 20 items or more each wait for 30 minutes and no read took them (below). One problem for each inbox. `since` is the time since which 20 items wait. | `machine_inbox` and the state records |
 | `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
 | `model_not_callable` | The agent cannot call its chat model: no key, not allowed, not known, or no price. | the checks of the relay, as `chat_model.problem` of `GET /self`, and the price table |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
@@ -5359,12 +5375,15 @@ the machine screen. It shows each cause and the number of the items that wait.
 - **Inbox that nobody reads (TASK-210.33).** An old default agent, or an agent
   that broke its own loop, reads nothing. Its items then wait with no limit,
   because the limit of 5 attempts counts only reads.
-  - **Only `default` (TASK-266.1).** The check reads the items, the leases and
-    the reads of the inbox `default`. A service that reads another inbox does
-    not hide that nobody reads `default`. TASK-266.3 adds the check of the other
-    inboxes. The number of the items that wait in the box is also the number of
-    `default`.
-  - **What counts as a read.** Each `GET /inbox` of `default` counts. An open
+  - **Each inbox (TASK-266.3).** The app checks each inbox with waiting items on
+    its own: its items, its leases and its reads. A service that reads one inbox
+    does not hide that nobody reads another one. An inbox exists from its first
+    use, so a wrong name makes an inbox that nobody reads. The message of an
+    inbox other than `default` says this. The number of the items that wait in the
+    box is the number of `default`.
+  - **A program that reads by a timer** must read at least each 5 minutes, or use
+    a long poll. Else the box shows the problem between two reads.
+  - **What counts as a read.** Each `GET /inbox` of the inbox counts. An open
     long poll is a read that goes on. The app keeps the time in memory, and a
     read writes nothing to the database.
   - **The 5 minutes** count from the latest of these times: the last read, the
@@ -5383,8 +5402,10 @@ the machine screen. It shows each cause and the number of the items that wait.
   - **No warning:** the machine is off, starts or stops, the operator holds it,
     or the agent is off. The state comes from the last look at Incus (section
     18.11). So the check reads only the database.
-  - **Spent budget.** The box shows `budget_spent` and not this problem, because
-    an agent can stop its reads until the budget is free. The default agent does
+  - **Spent budget.** For `default`, the box shows `budget_spent` and not this
+    problem, because an agent can stop its reads until the budget is free. A
+    service gets its items with no budget. So another inbox that nobody reads
+    shows also while the budget is spent. The default agent does
     not: it keeps the waiting items with their leases, and it reads on.
   - **No timer.** The app checks when the UI asks, each 30 seconds. A read that
     gets an item sends an event, so the box goes at once.
@@ -5392,8 +5413,41 @@ the machine screen. It shows each cause and the number of the items that wait.
     and a restart stops this work. So the first step is the log.
   - An item after its deadline does not count: a read does not give it.
   - The status sensor does not show this problem.
+- **Items that build up (TASK-266.3).** A program reads the inbox, but it is
+  slower than the items come.
+  - **Rule.** At least 20 items are `queued`, and 20 of them each wait for 30
+    minutes or longer. One default read takes 20 items, so more than one read is
+    behind. In 30 minutes, a program that needs 1 s for an item clears a full
+    inbox of 1000 items. So a short burst gives no problem. One old item with a
+    new burst gives none either.
+  - **Leased items do not count,** also after the end of their lease: a read took
+    them. The default agent keeps items in a lease while its budget is spent.
+  - **The 30 minutes** count from the latest of these times: the creation of the
+    item, the open of the channel, the start of the machine, the end of its setup
+    and the end of a spent budget. So items that came while the machine was off
+    give the program 30 minutes to catch up. The last read does not count: a
+    program that reads all the time can still be too slow.
+  - **Spent budget.** No inbox shows this problem while a budget is spent. A
+    service can call the model too, and its items then wait for the budget.
+  - **One problem for each inbox.** When nobody reads the inbox, only
+    `inbox_not_read` shows. A program that starts again after a long time can show
+    `inbox_behind` until it took the old items.
+  - The other rules for no warning are the same as for `inbox_not_read`.
+- **At most 3 inbox problems** show: `default` first, then the inbox with the
+  oldest item. The last message gives the number of the other inboxes. A name
+  costs nothing, so a loop can fill many inboxes, and a long box hides the chat on
+  a phone.
 
 ### 18.9 Inbox, pins and trace panels (TASK-210.26, TASK-210.27)
+
+#### Inboxes (TASK-266.3)
+
+The /inbox panel lists the items of all inboxes. With only `default`, it names no
+inbox. When an item is in another inbox, each row names its inbox, and a line
+above the list has the number of the waiting items of each inbox. The app counts
+at most 50 inboxes, `default` first and then those with the most items. The line
+also gives the number of the other inboxes. The line does not change while the
+question of a remove is open, so no row moves.
 
 #### Remove an inbox item
 

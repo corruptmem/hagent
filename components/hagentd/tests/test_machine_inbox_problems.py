@@ -79,7 +79,7 @@ async def test_an_inbox_that_nobody_reads_warns_with_its_name(chat_env: Env) -> 
     assert await _found(env, agent.id) == [("inbox_not_read", "sensor")]
     (problem,) = await _problems(env, agent.id)
     text = problem["message"]
-    assert "inbox sensor," in text
+    assert "the inbox sensor for" in text
     assert "The name can be wrong" in text
     assert await _found(env, other.id) == []
     # The first read ends it, also while the lease of the item runs.
@@ -114,11 +114,10 @@ async def test_default_comes_first_and_a_loop_of_names_stays_short(
     await _put(env, agent.id)
     env.clock.shift += LATER
     assert await _found(env, agent.id) == [
-        ("inbox_not_read", name)
-        for name in ("default", "box-0", "box-1", "box-2", "box-3")
+        ("inbox_not_read", name) for name in ("default", "box-0", "box-1")
     ]
     last = (await _problems(env, agent.id))[-1]["message"]
-    assert last.endswith("3 more inboxes have a problem.")
+    assert last.endswith("5 more inboxes have a problem.")
 
 
 def test_the_list_of_problems_names_the_rest() -> None:
@@ -171,8 +170,8 @@ async def test_items_that_build_up_warn_although_a_program_reads(
     await env.ack(agent.id, item["id"])
     assert await _found(env, agent.id) == [("inbox_behind", inbox)]
     (problem,) = await _problems(env, agent.id)
-    assert f"the inbox {inbox}," in problem["message"]
-    assert f"{BEHIND_ITEMS + 1} items wait for a read" in problem["message"]
+    assert f"reads the inbox {inbox}," in problem["message"]
+    assert f"{BEHIND_ITEMS + 1} items wait" in problem["message"]
     assert "for 31 minutes or longer" in problem["message"]
     assert abs(datetime.fromisoformat(problem["since"]) - since) < timedelta(minutes=1)
     # The reader comes to the rest: the warning ends.

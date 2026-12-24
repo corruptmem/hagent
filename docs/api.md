@@ -1078,7 +1078,8 @@ an operator message with `in_reply_to`.
 
 `GET api/agents/{id}/machine/inbox?state=<state>&before=<item ID>&limit=<n>`
 
-Returns `{"items": [<item>], "next_cursor": <item ID or null>}`, newest
+Returns `{"items": [<item>], "next_cursor": <item ID or null>, "inboxes":
+[{"inbox": "default", "waiting": 3}], "more_inboxes": 0}`, the items newest
 first. `state` is optional: `queued`, `leased`, `acked`, `expired` or
 `failed`, or a group: `waiting` (`queued` and `leased`) or `ended` (the other
 three). `limit` is 1 to 200 (default 50). `before` is the `next_cursor` of the
@@ -1097,6 +1098,9 @@ page before. An operator cancel of an invocation ends its queued item as
 
 - The list has the items of all inboxes. `inbox` is the name of the inbox of
   the item (TASK-266.1).
+- `inboxes` has each inbox with waiting items (`queued` or `leased`), in each
+  answer and for each `state`: `default` first, then the inbox with the most
+  items, at most 50. `more_inboxes` is the number of the others (TASK-266.3).
 - `ended_at` is the time of the end, else null.
 - `removable` is true when the operator can remove the item now.
 - `removed` is true when the operator removed the item.
@@ -1146,15 +1150,16 @@ The list is empty when the agent can work.
 ```json
 {"problems": [{"code": "model_call_refused",
                "message": "The provider refused the call of openai/gpt-5.2 (HTTP 400): ...",
-               "since": "2026-12-10T10:00:00+00:00", "until": null}],
+               "since": "2026-12-10T10:00:00+00:00", "until": null,
+               "inbox": null}],
  "waiting": 10, "last_read": "2026-12-10T10:05:00+00:00"}
 ```
 
 - `code` is `disk_start_failed`, `disk_full`, `image_outdated`,
   `setup_running`, `setup_failed`, `inbox_not_read`, `model_not_callable`, `budget_spent`,
-  `model_call_refused` or `inbox_limit`. A problem of the disk comes first, then
-  `image_outdated`, then the setup, then `inbox_not_read`. `inbox_limit` comes
-  last.
+  `model_call_refused`, `inbox_behind` or `inbox_limit`. A problem of the disk comes first, then
+  `image_outdated`, then the setup, then `inbox_not_read` and
+  `inbox_behind`. `inbox_limit` comes last.
 - `setup_running` and `setup_failed` (TASK-261.2): the setup of the template
   runs or failed. `since` is the time of that state. The first line of
   `message` gives the cause. The other lines are the end of the output, at most
@@ -1167,8 +1172,16 @@ The list is empty when the agent can work.
   names the version and the next step. The availability check does not make
   the harness unavailable for an old image. Only the create of a new machine
   fails, with an error that starts with `image_outdated`.
-- `inbox_not_read`: the machine runs, an item waits, and the agent did not read
-  its inbox for 5 minutes. It does not come with `budget_spent`. `message` names
+- `inbox` is the name of the inbox for `inbox_not_read` and `inbox_behind`, else
+  null (TASK-266.3). Each inbox has at most one of the two problems. At most 3 of
+  them come: `default` first, then the inbox with the oldest item. The last
+  `message` gives the number of the other inboxes.
+- `inbox_behind` (TASK-266.3): a program reads the inbox, but 20 items or more
+  each wait for 30 minutes and no read took them. It does not come with
+  `budget_spent`.
+- `inbox_not_read`: the machine runs, an item waits in the inbox, and no program
+  read it for 5 minutes. For the inbox `default`, it does not come with
+  `budget_spent`. `message` names
   the time with no read and the possible causes. It holds no next step: the UI
   adds it.
 - `inbox_limit` (TASK-266.1): a limit refused an inbox item of a program in the
@@ -1179,7 +1192,9 @@ The list is empty when the agent can work.
 - `message` is text for a person, at most 500 characters for a refused call.
   It can hold a text of the provider.
 - `since` is the time of the last refused call or inbox item. For
-  `inbox_not_read` it is `last_read`. Else it is `null`.
+  `inbox_not_read` it is the time of the last read of that inbox, or `null` when
+  no read came since the app started. For `inbox_behind`, 20 items wait since this
+  time. Else it is `null`.
 - With `waiting` above 0, `model_call_refused` is a refusal of the last 30
   minutes. With `waiting` 0, it is the last model call of the agent, and the
   cause can be gone.
