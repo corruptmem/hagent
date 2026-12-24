@@ -1,10 +1,11 @@
 ---
 id: TASK-266.2
 title: 'Named inboxes: triggers and replies can name their inbox'
-status: To Do
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-24 00:06'
+updated_date: '2026-12-24 00:57'
 labels: []
 dependencies:
   - TASK-266.1
@@ -33,3 +34,14 @@ Each setting or call that causes a later inbox item can name the inbox of that i
 - [ ] #7 Chat messages of the operator go to `default`
 - [ ] #8 The commands of hagent-cli that cause a later item take the inbox name
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. List each source of inbox items, with its rule, in the design.
+2. Triggers, schedules, subscriptions and invocations take an inbox name. The merge key includes it.
+3. A question and an access request store the name. The answer, the decision and the expiry use it.
+4. An item for an inbox other than `default` does not wait for the model budget or for a turn.
+5. hagent-cli and the trigger form of the UI take the name.
+6. Tests, then the design, the API document and the change fragment.
+<!-- SECTION:PLAN:END -->
