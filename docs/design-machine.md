@@ -6016,9 +6016,10 @@ switch. The routes are in `docs/api.md`, "Subscriptions of a machine agent".
   (`test_machine_subscriptions.py`).
 - The switch makes no definition version. The scheduler holds the state of a
   trigger. `subscriptions.json` shows the change at most 60 s later.
-- The field "Inbox" names the inbox that gets the next items of the trigger
+- The line "Inbox" names the inbox that gets the next items of the trigger
   (TASK-266.2, section 5.7.6). It shows `default` for a trigger with no name, and
-  an empty field means `default`. It makes no definition version. A one-run
+  "Change" opens a field; an empty field means `default`. It makes no
+  definition version. A one-run
   trigger keeps its time.
 - A row says why the agent got no wake from an event trigger, as the Triggers
   view does (TASK-233): HA refused the event type, the scope does not permit

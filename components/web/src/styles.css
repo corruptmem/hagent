@@ -5682,6 +5682,10 @@ button.machine-permission-add {
   font-size: 11px;
 }
 
+.machine-subscription-inbox .link {
+  text-decoration: underline;
+}
+
 .machine-subscription-inbox input {
   width: 14em;
   max-width: 100%;

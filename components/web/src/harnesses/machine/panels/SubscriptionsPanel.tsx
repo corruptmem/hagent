@@ -129,7 +129,7 @@ function SourceRow({
   );
 }
 
-/** The inbox of a trigger. Save shows only for a changed name. */
+/** The inbox of a trigger: a text line, and a field after a click. */
 function InboxField({
   agentId,
   id,
@@ -155,6 +155,22 @@ function InboxField({
   });
   // An empty field means the default inbox.
   const name = (draft ?? inbox).trim() || "default";
+  if (draft === null)
+    return (
+      <span className="machine-subscription-inbox">
+        Inbox {inbox}
+        <button
+          type="button"
+          className="link"
+          aria-label={`Change the inbox of ${label}`}
+          onClick={() => {
+            setDraft(inbox);
+          }}
+        >
+          Change
+        </button>
+      </span>
+    );
   return (
     <form
       className="machine-subscription-inbox"
@@ -173,16 +189,25 @@ function InboxField({
         spellCheck={false}
         maxLength={64}
         disabled={save.isPending}
-        value={draft ?? inbox}
+        autoFocus
+        value={draft}
         onChange={(e) => {
           setDraft(e.target.value);
         }}
       />
-      {name === inbox ? null : (
-        <button type="submit" disabled={save.isPending}>
-          Save
-        </button>
-      )}
+      <button type="submit" disabled={save.isPending || name === inbox}>
+        Save
+      </button>
+      <button
+        type="button"
+        disabled={save.isPending}
+        onClick={() => {
+          save.reset();
+          setDraft(null);
+        }}
+      >
+        Cancel
+      </button>
       <ErrorMessage error={save.error} />
     </form>
   );

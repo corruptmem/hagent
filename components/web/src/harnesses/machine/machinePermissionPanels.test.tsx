@@ -1004,10 +1004,15 @@ describe("/subscriptions (TASK-210.28)", () => {
       },
     });
     const panel = await open("subscriptions", "Subscriptions");
-    // An older app sends no inbox: its row has no field.
-    const field = await panel.findByRole("textbox", { name: /^Inbox of/ });
+    // An older app sends no inbox: its row has no inbox line.
+    const change = await panel.findByRole("button", {
+      name: /^Change the inbox of/,
+    });
+    expect(panel.queryByRole("textbox", { name: /^Inbox of/ })).toBeNull();
+    await userEvent.click(change);
+    const field = panel.getByRole("textbox", { name: /^Inbox of/ });
     expect(field).toHaveValue("default");
-    expect(panel.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(panel.getByRole("button", { name: "Save" })).toBeDisabled();
     await userEvent.clear(field);
     await userEvent.type(field, "sensors");
     await userEvent.click(panel.getByRole("button", { name: "Save" }));
