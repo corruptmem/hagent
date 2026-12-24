@@ -997,6 +997,31 @@ describe("/subscriptions (TASK-210.28)", () => {
     });
   });
 
+  it("shows and sets the inbox of a trigger (TASK-266.2)", async () => {
+    const { calls } = app(machine(), {
+      [`${BASE}/machine/subscriptions`]: {
+        items: [sub("door", { inbox: "default" }), sub("old")],
+      },
+    });
+    const panel = await open("subscriptions", "Subscriptions");
+    // An older app sends no inbox: its row has no field.
+    const field = await panel.findByRole("textbox", { name: /^Inbox of/ });
+    expect(field).toHaveValue("default");
+    expect(panel.queryByRole("button", { name: "Save" })).toBeNull();
+    await userEvent.clear(field);
+    await userEvent.type(field, "sensors");
+    await userEvent.click(panel.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(
+        calls.find(
+          (c) =>
+            c.method === "PUT" &&
+            c.path === `${BASE}/machine/subscriptions/door/inbox`,
+        )?.body,
+      ).toEqual({ inbox: "sensors" });
+    });
+  });
+
   it("says why a trigger got no event, and what to do (TASK-233)", async () => {
     const denied = (detail: string, entity: string | null) => ({
       event_type: entity ? "state_changed" : "test_event",

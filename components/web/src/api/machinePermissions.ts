@@ -27,6 +27,8 @@ export interface MachineSubscription {
   id: string;
   enabled: boolean;
   trigger: TriggerBlock;
+  /** The inbox that gets the items (TASK-266.2). An older app has no field. */
+  inbox?: string;
   /** The last wake: a run that went to the agent, or a delivered event. */
   last_at: string | null;
   /** The wakes of the last 24 hours. */
@@ -89,6 +91,17 @@ export function setSubscriptionEnabled(
 ): Promise<{ id: string; enabled: boolean }> {
   return request("PUT", `${base(agentId)}/${encodeURIComponent(id)}/enabled`, {
     enabled,
+  });
+}
+
+/** Set the inbox that gets the next items of the trigger. */
+export function setSubscriptionInbox(
+  agentId: string,
+  id: string,
+  inbox: string,
+): Promise<{ id: string; inbox: string }> {
+  return request("PUT", `${base(agentId)}/${encodeURIComponent(id)}/inbox`, {
+    inbox,
   });
 }
 

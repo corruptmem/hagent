@@ -156,6 +156,9 @@ export interface MachineMessageEntry {
   failed?: boolean;
   /** The operator removed the message from the inbox (TASK-210.26). */
   removed?: boolean;
+  /** The inbox of the item: `default`, or the one of the question that the
+   * message answers (TASK-266.2). */
+  inbox?: string;
   /** The state of the inbox item of the message. */
   item_state?: MachineInboxItem["state"] | null;
 }

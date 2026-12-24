@@ -5651,6 +5651,23 @@ button.machine-permission-add {
   margin-top: 4px;
 }
 
+.machine-subscription-inbox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
+.machine-subscription-inbox input {
+  width: 14em;
+  max-width: 100%;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
 /* /outputs: a collapsed card for each device, for the entities with no
    device and for the entities that the agent changed (TASK-245). */
 .machine-output-section {

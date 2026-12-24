@@ -128,6 +128,11 @@ export function partsOf(entries: TurnEntry[]): TurnPart[] {
   return out;
 }
 
+/** True for an inbox other than `default`. An older app sends no name. */
+function isNamed({ inbox }: { inbox?: string | null }): boolean {
+  return Boolean(inbox) && inbox !== "default";
+}
+
 /**
  * What the agent does with the newest message: `working` while it holds
  * the inbox item, `waiting` while the item is in the inbox. Null when there
@@ -139,6 +144,9 @@ export function activityOf(
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i];
     if (!entry || entry.type === "divider") continue;
+    // The answer of a question that a service asked goes to its own inbox.
+    if (entry.type === "message" && entry.role === "operator" && isNamed(entry))
+      continue;
     if (entry.type === "message" && entry.role === "operator")
       return entry.item_state === "leased"
         ? "working"
@@ -150,7 +158,7 @@ export function activityOf(
     const turn = entry.turn;
     // A service of the agent works on its own inbox (TASK-266): this is no work
     // on the chat.
-    if (turn?.inbox && turn.inbox !== "default") continue;
+    if (turn && isNamed(turn)) continue;
     return turn?.item_id && turn.started_at && !turn.ended_at
       ? "working"
       : null;

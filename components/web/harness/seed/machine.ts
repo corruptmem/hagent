@@ -1188,6 +1188,7 @@ export function machinePool(fault: boolean): MachinePool {
 const SUBSCRIPTIONS: MachineSubscription[] = [
   {
     id: "trig-door",
+    inbox: "default",
     enabled: true,
     trigger: {
       id: "trig-door",
@@ -1203,6 +1204,7 @@ const SUBSCRIPTIONS: MachineSubscription[] = [
   },
   {
     id: "trig-daily",
+    inbox: "default",
     enabled: true,
     trigger: {
       id: "trig-daily",
@@ -1218,6 +1220,7 @@ const SUBSCRIPTIONS: MachineSubscription[] = [
   },
   {
     id: "trig-boiler",
+    inbox: "sensors",
     enabled: true,
     trigger: {
       id: "trig-boiler",
@@ -1232,6 +1235,7 @@ const SUBSCRIPTIONS: MachineSubscription[] = [
   },
   {
     id: "trig-hourly",
+    inbox: "default",
     enabled: false,
     trigger: {
       id: "trig-hourly",

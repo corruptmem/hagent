@@ -3,7 +3,8 @@
  * wakes the agent, with its last wake, the wakes of the last 24 hours and a
  * switch that pauses it. A paused trigger gives no wake and no HA event
  * until the operator turns it on again. The switch is not a definition
- * change: the scheduler holds the state of a trigger.
+ * change: the scheduler holds the state of a trigger. The same is true for the
+ * inbox field: it names the inbox that gets the next items (TASK-266.2).
  *
  * Peer messages and webhook ports wake the agent without a trigger
  * (TASK-210.44). They show as status rows with no switch: the peer lists are
@@ -15,8 +16,10 @@ import {
   machineSubscriptionsKey,
   machineSubscriptionsQuery,
   setSubscriptionEnabled,
+  setSubscriptionInbox,
   type MachineSubscription,
 } from "../../../api/machinePermissions";
+import { useId, useState } from "react";
 import type { IconName } from "../../../components/ui";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
@@ -56,6 +59,7 @@ export default function SubscriptionsPanel({ agentId }: PanelProps) {
             return (
               <SubscriptionRow
                 key={item.id}
+                agentId={agentId}
                 item={item}
                 on={on}
                 busy={busy}
@@ -125,12 +129,73 @@ function SourceRow({
   );
 }
 
+/** The inbox of a trigger. Save shows only for a changed name. */
+function InboxField({
+  agentId,
+  id,
+  inbox,
+  label,
+}: {
+  agentId: string;
+  id: string;
+  inbox: string;
+  label: string;
+}) {
+  const field = useId();
+  const client = useQueryClient();
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (name: string) => setSubscriptionInbox(agentId, id, name),
+    onSuccess: async () => {
+      await client.invalidateQueries({
+        queryKey: machineSubscriptionsKey(agentId),
+      });
+      setDraft(null);
+    },
+  });
+  // An empty field means the default inbox.
+  const name = (draft ?? inbox).trim() || "default";
+  return (
+    <form
+      className="machine-subscription-inbox"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (name !== inbox && !save.isPending) save.mutate(name);
+      }}
+    >
+      <label htmlFor={field}>Inbox</label>
+      <input
+        id={field}
+        type="text"
+        aria-label={`Inbox of ${label}`}
+        autoCapitalize="none"
+        autoComplete="off"
+        spellCheck={false}
+        maxLength={64}
+        disabled={save.isPending}
+        value={draft ?? inbox}
+        onChange={(e) => {
+          setDraft(e.target.value);
+        }}
+      />
+      {name === inbox ? null : (
+        <button type="submit" disabled={save.isPending}>
+          Save
+        </button>
+      )}
+      <ErrorMessage error={save.error} />
+    </form>
+  );
+}
+
 function SubscriptionRow({
+  agentId,
   item,
   on,
   busy,
   onTurn,
 }: {
+  agentId: string;
   item: MachineSubscription;
   on: boolean;
   busy: boolean;
@@ -151,7 +216,7 @@ function SubscriptionRow({
           size={15}
         />
       </span>
-      <span className="machine-subscription-text">
+      <div className="machine-subscription-text">
         <span className="machine-subscription-kind">{kind}</span>
         <span className="machine-subscription-what">{nameText(text, 200)}</span>
         {note ? (
@@ -160,6 +225,14 @@ function SubscriptionRow({
           </span>
         ) : null}
         <span className="machine-subscription-last">{lastLine(item, on)}</span>
+        {item.inbox === undefined ? null : (
+          <InboxField
+            agentId={agentId}
+            id={item.id}
+            inbox={item.inbox}
+            label={`${kind}: ${text}`}
+          />
+        )}
         {denial ? (
           <span className="machine-subscription-denied">
             <span>{nameText(denial.what, 300)}</span>
@@ -171,7 +244,7 @@ function SubscriptionRow({
             <span className="machine-subscription-next">{denial.next}</span>
           </span>
         ) : null}
-      </span>
+      </div>
       <label className="switch">
         <input
           type="checkbox"

@@ -524,6 +524,22 @@ describe("a turn (TASK-210.22)", () => {
     });
     expect(activityOf([service])).toBeNull();
     expect(activityOf([said("leased"), service])).toBe("working");
+    // An answer that goes to the inbox of a service (TASK-266.2) is no work on
+    // the chat, and it does not hide the message before it.
+    const answer: MachineEntry = {
+      type: "message",
+      cursor: "p",
+      id: "inbox-12",
+      role: "operator",
+      kind: "answer",
+      inbox: "sensors",
+      text: "Yes",
+      created_at: "2026-12-10T08:01:00+00:00",
+      item_state: "queued",
+    };
+    expect(activityOf([answer])).toBeNull();
+    expect(activityOf([{ ...answer, item_state: "leased" }])).toBeNull();
+    expect(activityOf([said("leased"), answer])).toBe("working");
     expect(
       activityOf([agentMessage(1, "a", { turn: { ...WAKE, ended_at: null } })]),
     ).toBe("working");
