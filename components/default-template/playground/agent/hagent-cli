@@ -24,6 +24,14 @@ NOTHING = (
     " hagent-cli does nothing here, except inbox read, add, ack and renew. Nothing"
     " was sent."
 )
+# The other commands of the real program.
+NOUNS = frozenset(
+    {
+        *("self", "message", "pin", "file", "request", "ha", "output", "model"),
+        *("agent", "port", "repo", "version", "backup", "radio", "api"),
+    }
+)
+VERBS = frozenset({"get", "result", "get-file"})
 HELP = """\
 hagent-cli in the playground of the agent. Only these commands work here:
 
@@ -393,10 +401,14 @@ def main() -> None:
     if asks and (plain[1:] if plain[:1] == ["help"] else plain)[:1] in ([], ["inbox"]):
         print(HELP, end="")
         return
-    if asks or words[0] != "inbox" or len(words) < 2 or words[1] not in COMMANDS:  # noqa: PLR2004
+    noun, verb = (plain or words)[0], next(iter(words[1:]), "")
+    if asks or noun in NOUNS or (noun == "inbox" and verb in VERBS):
         print(NOTHING, file=sys.stderr)
         sys.exit(1)
-    verb = words[1]
+    if words[0] != "inbox" or verb not in COMMANDS:
+        shown = " ".join([words[0], "" if verb.startswith("-") else verb]).strip()
+        near = ", ".join(f"hagent-cli inbox {name}" for name in COMMANDS)
+        fail("usage", f"no command {shown}", f"the commands here: {near}")
     fields, as_json, wait = parse(verb, words[2:])
     if verb == "read":
         signal.signal(signal.SIGINT, stopped)

@@ -248,6 +248,11 @@ def test_each_other_command_says_that_it_does_nothing(machine: Machine) -> None:
         done = machine.cli(*words)
         assert (done.returncode, done.stdout) == (1, "")
         assert "Nothing was sent" in done.stderr.replace("\n", " ")
+    # A wrong command gives a usage error, as in the real program.
+    for words in (["read", "--inbox", "x"], ["inbox"], ["inbox", "list"], ["--x"]):
+        done = machine.cli(*words)
+        assert (done.returncode, done.stdout) == (2, "")
+        assert "hagent-cli inbox read" in done.stderr
     for words in ([], ["help"], ["inbox", "add", "--help"], ["help", "inbox", "add"]):
         done = machine.cli(*words)
         assert done.returncode == 0

@@ -45,9 +45,9 @@ BRIEF = (
     "A developer tries you out on a workstation. There is no Home Assistant and no"
     " hagent here. Of hagent-cli, only `inbox read`, `inbox add`, `inbox ack` and"
     " `inbox renew` work. You cannot send a message, a question or a request with"
-    " it. The developer sees each text that you write, also in a turn that nobody"
-    " waits for: so write there what you would send with `message post`, and then"
-    " end the turn. Your shell and tmux work. The container has no systemd: run a"
+    " it. In a turn that nobody waits for, first write what you would send with"
+    " `message post` as your text: the developer sees it on the page. Then call"
+    " `end_silently`. Your shell and tmux work. The container has no systemd: run a"
     " service in its own tmux session. It stops when the developer selects Stop or"
     " New chat, and when your program starts again."
 )
