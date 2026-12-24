@@ -1058,6 +1058,7 @@ class Inbox:
             )
             if merged is not None:
                 adds.append(clock)
+                self._grow(agent_id, event)
                 return Receipt(merged.id, inbox, created=False, merged=True)
         if waiting_count(conn, agent_id, inbox) >= MAX_WAITING_ITEMS:
             msg = (
@@ -1085,10 +1086,15 @@ class Inbox:
             now,
         )
         adds.append(clock)
+        self._grow(agent_id, event)
+        return Receipt(item.id, inbox)
+
+    def _grow(self, agent_id: str, event: Event) -> None:
+        """Count the bytes of an add for the next ``_trim``. A merge can put
+        large data into a small item, so it counts as a new one."""
         if agent_id in self._grown:
             size = len(json_text.dumps(event.body, ensure_ascii=False).encode())
             self._grown[agent_id] += size + ROW_BYTES
-        return Receipt(item.id, inbox)
 
     def _check_polls(self, agent_id: str, inbox: str) -> None:
         """Raise ``rate_limited`` when one more long poll passes a limit."""

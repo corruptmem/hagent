@@ -4455,7 +4455,8 @@ notes on the decision, the transaction, the limits, the refused parts and
   install options: they protect the disk of the host, and the settings
   screen of the harness does not exist yet (TASK-231). A later task can
   move them.
-- **Retention.** An ended inbox item goes 30 days after its end. A drop
+- **Retention.** An ended inbox item goes 30 days after its end. An event can go
+  sooner (section 5.7.6, "Stored events"). A drop
   count goes after 24 hours. The rows of a deleted agent go with the
   agent.
 - **Retention of the chat.** The two sides of the chat follow the same age

@@ -26,6 +26,7 @@ from hagent_app.machine.problems import (
     Problem,
     first_problems,
 )
+from hagent_app.machine.trace_view import TurnFilter, list_turns
 from hagent_app.router.models import InvocationRequest
 from helpers.wait import wait_until
 
@@ -343,7 +344,7 @@ async def test_the_oldest_ended_events_go_past_the_bound(
     await end(other.id)
     old = [await add(agent.id, f"old-{n}") for n in range(10)]
     # The newest one ends first, so it is the oldest ended one.
-    await env.read(agent.id, inbox=BOX, limit=100)
+    leased = await env.read(agent.id, inbox=BOX, limit=100)
     for ident in reversed(old):
         env.clock.shift += timedelta(seconds=1)
         await env.ack(agent.id, ident)
@@ -352,6 +353,7 @@ async def test_the_oldest_ended_events_go_past_the_bound(
         "POST",
         "/messages",
         {"text": "Done", "started_by": old[-1]},
+        headers={"traceparent": leased[-1]["traceparent"]},
     )
     assert status == 201
     waiting = [await add(agent.id, f"wait-{n}") for n in range(10)]
@@ -374,10 +376,37 @@ async def test_the_oldest_ended_events_go_past_the_bound(
     assert await add(agent.id, "old-0") == old[0]
     assert await add(agent.id, "old-9") not in {*old, *waiting}
     # The views of the operator work with no item.
-    for path in ("chat", "turns", "inbox"):
-        url = f"/api/agents/{agent.id}/machine/{path}"
-        assert (await env.api.get(url)).status in {200, 404}, path
+    assert (await _list(env, agent.id, ""))["items"]
+    response = await env.api.get(f"/api/agents/{agent.id}/machine/chat")
+    assert response.status == 200
+    texts = [e.get("text") for e in (await response.json())["entries"]]
+    assert "Done" in texts
+    found = await env.ctx.db.run(
+        lambda c: list_turns(c, agent.id, TurnFilter(limit=50))
+    )
+    # The turn of the message stays, with no item.
+    gone = [t for t in found["turns"] if t["item_id"] is None]
+    assert [(t["kind"], t["state"]) for t in gone] == [(None, None)]
     assert (await env.call(agent.id, "GET", f"/inbox/{old[-1]}"))[0] == 404
+
+
+async def test_a_merge_counts_for_the_bound(
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A small item gets large data with a merge."""
+    env = chat_env
+    agent = await _agent(env)
+    await _fill(env, agent.id, 1, "other")
+    monkeypatch.setattr(inbox_rows, "MAX_ENDED_EVENT_BYTES", 60_000)
+    monkeypatch.setattr(inbox_rows, "TRIM_STEP", 30_000)
+    for _ in range(8):
+        for data in (None, "x" * 20_000):
+            fields = {"name": "m", "inbox": BOX, "merge": True, "data": data}
+            await _inbox(env).add_event(agent.id, event_of(fields))
+        (item,) = await env.read(agent.id, inbox=BOX)
+        await env.ack(agent.id, item["id"])
+    rows = await env.db("SELECT 1 FROM machine_inbox WHERE state = 'acked'")
+    assert len(rows) <= 4
 
 
 async def test_the_first_add_after_a_start_checks_the_bound(
