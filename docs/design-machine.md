@@ -4308,7 +4308,7 @@ A `<span>` has `span_id`, `parent_span_id`, `name`, `kind`, `start`,
 
 | `type` | Fields |
 |---|---|
-| `message` | the message object; `role` is `agent` or `operator`. An operator message has `options` (the full map) and `chips`: the options with a value that is not the default, each `{"key", "label", "value_label"}`. |
+| `message` | the message object; `role` is `agent` or `operator`. An operator message has `options` (the full map) and `chips`: the options with a value that is not the default, each `{"key", "label", "value_label"}`. It also has `inbox`, the inbox of its item (section 5.7.6). |
 | `step` | the step message: `text`, `at`, `trace` |
 | `request` | the request object in the UI form (section 18.1), with the message ID of its card, and `turn`. The card has no `message` entry of its own. |
 | `divider` | `cause`, `cause_text`, `at`, `item_id`: the start of a turn that an operator message did not cause. An item of an inbox other than `default` gives no divider |
