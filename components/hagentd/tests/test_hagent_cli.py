@@ -18,6 +18,7 @@ from typing import Any, cast
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.radio_routes import RadioChannel
 from hagent_app.machine.radio_stream import RadioStreams
@@ -217,6 +218,42 @@ async def test_messages_and_the_inbox(chat_env: ChatEnv) -> None:  # noqa: F811
     facts = await cli(sock, "self", "get")
     assert facts.code == 0, facts.err
     assert "routes" not in facts.out
+
+
+async def test_a_service_reads_its_inbox_and_adds_to_default(
+    chat_env: ChatEnv,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, other = await chat_env.machine_agent(), await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    add = ("inbox", "add", "tank", "-", "--inbox", "sensors", "--json")
+    data = ("--data", '{"level": 8}')
+    added = (await cli(sock, *add, *data, stdin="# Low\n\n8 %")).json
+    assert (added["inbox"], added["created"]) == ("sensors", True)
+    assert (await cli(sock, "inbox", "read", "--json")).json["items"] == []
+    line = ("inbox", "read", "--inbox", "sensors", "--json")
+    assert (await cli(chat_env.sock(other.id), *line)).json["items"] == []
+    (item,) = (await cli(sock, *line, "--wait", "20")).json["items"]
+    assert item["id"] == added["id"]
+    assert item["data"]["text"] == "# Low\n\n8 %"
+    assert item["data"]["data"] == {"level": 8}
+    # The service wakes the model one time, also when it repeats the add.
+    wake = ("inbox", "add", "judge", "Look at the tank", "--key", item["id"])
+    first = (await cli(sock, *wake, "--json")).json
+    assert (await cli(sock, "inbox", "ack", item["id"])).code == 0
+    again = (await cli(sock, *wake, "--json")).json
+    assert (again["id"], again["created"]) == (first["id"], False)
+    (item,) = (await cli(sock, "inbox", "read", "--json")).json["items"]
+    assert (item["id"], item["inbox"]) == (first["id"], "default")
+    merge = ("inbox", "add", "level", "--merge", "--json")
+    assert [(await cli(sock, *merge)).json["merged"] for _ in range(2)] == [False, True]
+    # The refusals: a bad name, two flags, a full inbox and the rate.
+    refused(await cli(sock, "inbox", "read", "--inbox", "A b"), "bad_request", 4)
+    refused(await cli(sock, *wake, "--merge"), "bad_request", 4)
+    monkeypatch.setattr(inbox_rows, "MAX_WAITING_ITEMS", 2)
+    refused(await cli(sock, "inbox", "add", "x"), "inbox_full", 9)
+    monkeypatch.setattr(inbox_rows, "MAX_ADDS", 1)
+    refused(await cli(sock, "inbox", "add", "x"), "rate_limited", 8)
 
 
 async def test_an_agent_call_and_its_refusal(

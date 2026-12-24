@@ -282,6 +282,13 @@ const FOR: Arg = arg(
 );
 const COUNT: Arg = arg("limit", "N", To::Local, Ty::Int, "End after N items.");
 const MESSAGE_ID: Arg = pos("id", "ID", To::Path, Ty::Word, "The message: post-...");
+const INBOX: Arg = arg(
+    "inbox",
+    "NAME",
+    To::Query("inbox"),
+    Ty::Word,
+    "The inbox: 1 to 64 characters of a-z, 0-9, _ and -. The default is default.",
+);
 const ITEM_ID: Arg = pos("id", "ID", To::Path, Ty::Word, "The item: inbox-...");
 const AGENT: Arg = pos(
     "agent",
@@ -380,9 +387,10 @@ pub const COMMANDS: &[Command] = &[
     Command {
         noun: "inbox",
         verb: "read",
-        about: "Take the oldest items and lease them.",
+        about: "Take the oldest items of one inbox and lease them.",
         routes: &["GET /inbox"],
         args: &[
+            INBOX,
             arg(
                 "wait",
                 "SECONDS",
@@ -401,11 +409,54 @@ pub const COMMANDS: &[Command] = &[
         ],
         errors: &["bad_request", "rate_limited"],
         example: "hagent-cli inbox read --wait 60 --limit 1",
-        notes: "This is no look at a list: a read takes the items from each other reader. Only \
-one program of a machine reads the inbox, normally the loop of the agent. An item with no ack \
-comes back after its lease; after 5 reads with no ack it fails.",
+        notes: "This is no look at a list: a read takes the items from each other reader of the \
+same inbox. Only one program of a machine reads an inbox. The loop of the agent reads default; a \
+service reads an inbox with its own name. An inbox exists from its first use. An item with no \
+ack comes back after its lease; after 5 reads with no ack it fails.",
         check: "An item that the channel gave to a lost answer comes back after its lease.",
         run: Run::Inbox,
+        ..DEFAULT
+    },
+    Command {
+        noun: "inbox",
+        verb: "add",
+        about: "Add an item to an inbox of this agent.",
+        routes: &["POST /inbox/items"],
+        args: &[
+            pos("name", "NAME", To::Body("name"), Ty::Word, "What happened, 1 to 120 characters."),
+            pos("text", "TEXT", To::Body("text"), Ty::Text, "The text, at most 8000 characters.").opt(),
+            Arg { to: To::Body("inbox"), ..INBOX },
+            arg(
+                "data",
+                "VALUE",
+                To::Body("data"),
+                Ty::Value,
+                "A JSON value, else the text itself. At most 64 KiB.",
+            ),
+            arg(
+                "key",
+                "KEY",
+                To::Body("key"),
+                Ty::Word,
+                "A second add with the same key and inbox makes no second item. 1 to 200 characters.",
+            ),
+            arg(
+                "merge",
+                "",
+                To::Body("merge"),
+                Ty::Switch,
+                "Merge into a waiting item with the same name. Not with --key.",
+            ),
+        ],
+        errors: &["bad_request", "too_large", "inbox_full", "rate_limited"],
+        example: "hagent-cli inbox add tank-low 'The tank is at 8 %' --data '{\"level\": 8}' --key inbox-1234",
+        notes: "The item has the kind event. In default it gives the agent a turn of the model; in \
+another inbox it waits for a service of yours. The ID of the item that your code handles is a \
+good --key: code can then repeat the add after a crash. A key lives as long as its item: 30 days \
+after the end of the item it is free again. A merge keeps the newest text and data and adds 1 to \
+data.count. It never changes an item with a key. The item stays not_found for hagent-cli inbox \
+get until a read takes it.",
+        check: "With --key, a second add is safe: it makes no second item.",
         ..DEFAULT
     },
     Command {
@@ -1563,6 +1614,12 @@ pub const CODES: &[Code] = &[
         9,
         "The target is not in a state that permits the call.",
         "read the target again before the next call",
+    ),
+    code(
+        "inbox_full",
+        9,
+        "The inbox has too many waiting items.",
+        "make sure that a program reads the inbox and acks its items, then try again",
     ),
     code("expired", 9, "The target expired.", "do not send it again"),
     code(

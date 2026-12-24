@@ -275,6 +275,10 @@ mod tests {
         let (route, body) = built(&["inbox", "read", "--wait", "5", "--limit", "1"]);
         assert_eq!(route, "GET /inbox?wait=5&limit=1");
         assert_eq!(body, Value::Null);
+        assert_eq!(
+            built(&["inbox", "read", "--inbox", "sensors"]).0,
+            "GET /inbox?inbox=sensors"
+        );
         let line = [
             "ha",
             "get-history",
@@ -303,6 +307,21 @@ mod tests {
 
     #[test]
     fn bodies() {
+        let line = [
+            "inbox", "add", "tank", "--inbox", "sensors", "--data", "[2]",
+        ];
+        assert_eq!(
+            built(&[&line[..], &["Low", "--merge"]].concat()),
+            (
+                "POST /inbox/items".to_owned(),
+                json!({"name": "tank", "text": "Low", "inbox": "sensors",
+                       "data": [2], "merge": true})
+            )
+        );
+        assert_eq!(
+            built(&["inbox", "add", "tank", "--key", "7"]).1,
+            json!({"name": "tank", "key": "7"})
+        );
         let line = [
             "message", "ask", "Now?", "--title", "T", "--choice", "yes=Yes", "--choice",
         ];

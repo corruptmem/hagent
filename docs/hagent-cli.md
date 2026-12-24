@@ -23,7 +23,7 @@ The channel decides what is allowed. The program adds no rule of its own.
 | 6 | Not allowed. | `scope_denied`, `model_not_allowed`, `request_not_allowed`, `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent`, `unauthorized` |
 | 7 | The budget is spent. | `budget_spent` |
 | 8 | Too many calls: wait, then try again. | `rate_limited`, `peer_rate_limit` |
-| 9 | The target is not in a state that permits the call. | `conflict`, `expired`, `device_in_use`, `peer_off` |
+| 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `peer_off` |
 | 10 | A part behind the channel failed: HA, a provider or a peer. | `ha_unavailable`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `home_assistant_error` |
 | 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |
 
@@ -73,12 +73,13 @@ The work that waits for you.
 
 ### hagent-cli inbox read
 
-Take the oldest items and lease them.
+Take the oldest items of one inbox and lease them.
 
 Route: `GET /inbox`
 
 | Argument | Meaning |
 |---|---|
+| `--inbox NAME` | The inbox: 1 to 64 characters of a-z, 0-9, _ and -. The default is default. |
 | `--wait SECONDS` | Wait for an item, 0 to 60. The default is 0. |
 | `--limit N` | The most items, 1 to 100. The default is 20. |
 | `--lease SECONDS` | The time that the items are yours, 30 to 3600. The default is 600. |
@@ -87,10 +88,36 @@ Route: `GET /inbox`
 
 Errors: `bad_request`, `rate_limited`.
 
-This is no look at a list: a read takes the items from each other reader. Only one program of a machine reads the inbox, normally the loop of the agent. An item with no ack comes back after its lease; after 5 reads with no ack it fails.
+This is no look at a list: a read takes the items from each other reader of the same inbox. Only one program of a machine reads an inbox. The loop of the agent reads default; a service reads an inbox with its own name. An inbox exists from its first use. An item with no ack comes back after its lease; after 5 reads with no ack it fails.
 
 ```sh
 hagent-cli inbox read --wait 60 --limit 1
+```
+
+### hagent-cli inbox add
+
+Add an item to an inbox of this agent.
+
+Route: `POST /inbox/items`
+
+| Argument | Meaning |
+|---|---|
+| `NAME` | What happened, 1 to 120 characters. |
+| `TEXT` | The text, at most 8000 characters. - reads stdin. |
+| `--inbox NAME` | The inbox: 1 to 64 characters of a-z, 0-9, _ and -. The default is default. |
+| `--data VALUE` | A JSON value, else the text itself. At most 64 KiB. - reads stdin. |
+| `--key KEY` | A second add with the same key and inbox makes no second item. 1 to 200 characters. |
+| `--merge` | Merge into a waiting item with the same name. Not with --key. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `too_large`, `inbox_full`, `rate_limited`.
+
+The item has the kind event. In default it gives the agent a turn of the model; in another inbox it waits for a service of yours. The ID of the item that your code handles is a good --key: code can then repeat the add after a crash. A key lives as long as its item: 30 days after the end of the item it is free again. A merge keeps the newest text and data and adds 1 to data.count. It never changes an item with a key. The item stays not_found for hagent-cli inbox get until a read takes it.
+
+```sh
+hagent-cli inbox add tank-low 'The tank is at 8 %' --data '{"level": 8}' --key inbox-1234
 ```
 
 ### hagent-cli inbox get
