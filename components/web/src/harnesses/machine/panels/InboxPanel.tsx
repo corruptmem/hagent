@@ -7,6 +7,9 @@
  * buttons of the question are not at the place of the bin: a double tap
  * removes nothing. While the question is open, a new item waits below the
  * list, so no row moves under the finger.
+ *
+ * An agent can have more than one inbox (TASK-266.3). Then each row names its
+ * inbox, and a line above the list counts the waiting items of each one.
  */
 import {
   useInfiniteQuery,
@@ -17,6 +20,7 @@ import { useEffect, useState } from "react";
 import {
   machineChatApi,
   machineChatKeys,
+  type InboxCount,
   type MachineInboxItem,
 } from "../../../api/machineChat";
 import { ErrorMessage } from "../../../components/ErrorMessage";
@@ -69,6 +73,14 @@ function textOf(item: MachineInboxItem): string {
   );
 }
 
+const inboxOf = (item: { inbox?: string }) => item.inbox ?? "default";
+
+/** The counts of the line above the list. */
+interface Counts {
+  inboxes: InboxCount[];
+  more: number;
+}
+
 /** The number of an item ID. It grows with each new item. */
 const numberOf = (id: string) => Number(id.replace("inbox-", ""));
 
@@ -106,10 +118,13 @@ export default function InboxPanel({ agentId }: PanelProps) {
   useMinute();
   const waiting = useItems(agentId, "waiting", WAITING);
   const previous = useItems(agentId, "ended", PREVIOUS);
-  // The item of the open question, and the newest item at that time.
-  const [asked, setAsked] = useState<{ id: string; newest: number } | null>(
-    null,
-  );
+  // The item of the open question, and the newest item and the counts at that
+  // time.
+  const [asked, setAsked] = useState<{
+    id: string;
+    newest: number;
+    counts: Counts | null;
+  } | null>(null);
   const [said, setSaid] = useState("");
   const rows = useRowFocus<HTMLDivElement>();
   const remove = useMutation({
@@ -132,6 +147,16 @@ export default function InboxPanel({ agentId }: PanelProps) {
   const shown = ask ? items.filter((i) => numberOf(i.id) <= ask.newest) : items;
   const held = items.length - shown.length;
   const ended = (previous.data?.pages ?? []).flatMap((p) => p.items);
+  const first = waiting.data?.pages[0];
+  const inboxes = first?.inboxes ?? [];
+  const isNamed = (i: { inbox?: string }) => inboxOf(i) !== "default";
+  // With only `default`, no name helps the operator.
+  const now: Counts | null =
+    inboxes.some(isNamed) || items.some(isNamed) || ended.some(isNamed)
+      ? { inboxes, more: first?.more_inboxes ?? 0 }
+      : null;
+  // The line does not change while the question is open: no row moves.
+  const counts = ask ? ask.counts : now;
   return (
     <div {...rows}>
       <p className="visually-hidden" role="status">
@@ -142,6 +167,18 @@ export default function InboxPanel({ agentId }: PanelProps) {
       {waiting.isPending ? <Loading /> : null}
       {waiting.data && items.length === 0 ? (
         <EmptyState>Nothing waiting.</EmptyState>
+      ) : null}
+      {counts && counts.inboxes.length > 0 ? (
+        <ul className="machine-inboxes" aria-label="Waiting items by inbox">
+          {counts.inboxes.map((i) => (
+            <li key={i.inbox}>
+              {i.inbox} <strong>{i.waiting}</strong>
+            </li>
+          ))}
+          {counts.more > 0 ? (
+            <li>{`and ${String(counts.more)} more`}</li>
+          ) : null}
+        </ul>
       ) : null}
       {shown.length > 0 ? (
         <ul className="machine-rows" aria-label="Waiting items">
@@ -162,6 +199,9 @@ export default function InboxPanel({ agentId }: PanelProps) {
                     item.state === "leased" ? " · the agent has it" : ""
                   }`}
                 </span>
+                {counts ? (
+                  <span className="meta">{`in ${inboxOf(item)}`}</span>
+                ) : null}
               </div>
               <p>{textOf(item)}</p>
               {ask?.id === item.id ? (
@@ -199,6 +239,7 @@ export default function InboxPanel({ agentId }: PanelProps) {
                     setAsked({
                       id: item.id,
                       newest: ask?.newest ?? numberOf(items[0]?.id ?? item.id),
+                      counts,
                     });
                   }}
                 >
@@ -220,7 +261,9 @@ export default function InboxPanel({ agentId }: PanelProps) {
             {ended.map((item) => (
               <li key={item.id}>
                 <span className="meta">
-                  {`${kindOf(item)} · ${endOf(item)}`}
+                  {`${kindOf(item)} · ${endOf(item)}${
+                    counts ? ` · in ${inboxOf(item)}` : ""
+                  }`}
                 </span>
                 <p className="machine-rows-muted">{textOf(item)}</p>
               </li>

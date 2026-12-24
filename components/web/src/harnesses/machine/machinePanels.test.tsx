@@ -293,8 +293,80 @@ describe("/inbox (TASK-210.26)", () => {
     });
     const { panel } = await open("inbox", "Inbox");
     const row = await panel.findByRole("listitem");
-    expect(row).toHaveTextContent(/^EventThe agent· .*Tank low$/);
+    expect(row).toHaveTextContent(/^EventThe agent· .*in sensorsTank low$/);
     expect(within(row).getByRole("button")).toBeEnabled();
+  });
+
+  it("counts each inbox and names it in each row (TASK-266.3)", async () => {
+    const page = {
+      waiting: [item(3), item(2, { inbox: "sensors" })],
+      inboxes: [
+        { inbox: "default", waiting: 1 },
+        { inbox: "sensors", waiting: 240 },
+      ],
+    };
+    app({
+      [`${BASE}/machine/inbox`]: (q: URLSearchParams) => ({
+        items:
+          q.get("state") === "waiting"
+            ? page.waiting
+            : [
+                item(1, {
+                  state: "acked",
+                  ended_at: ago(60),
+                  inbox: "sensors",
+                }),
+              ],
+        next_cursor: null,
+        inboxes: page.inboxes,
+        more_inboxes: 2,
+      }),
+    });
+    const { panel, queryClient } = await open("inbox", "Inbox");
+    const texts = (name: string) =>
+      within(panel.getByRole("list", { name }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent);
+    await panel.findByRole("list", { name: "Waiting items by inbox" });
+    const line = ["default 1", "sensors 240", "and 2 more"];
+    expect(texts("Waiting items by inbox")).toEqual(line);
+    expect(texts("Waiting items")[0]).toContain("in default");
+    expect(texts("Waiting items")[1]).toContain("in sensors");
+    await panel.findByRole("list", { name: "Previous items" });
+    expect(texts("Previous items")[0]).toMatch(/ · in sensorsText 1$/);
+
+    // The line stays the same while the question of a bin is open.
+    await userEvent.click(
+      panel.getByRole("button", { name: "Bin message: Text 2" }),
+    );
+    page.inboxes = [{ inbox: "sensors", waiting: 9 }];
+    await act(() =>
+      queryClient.invalidateQueries({
+        queryKey: machineChatKeys.agent(AGENT_ID),
+      }),
+    );
+    expect(texts("Waiting items by inbox")).toEqual(line);
+    await userEvent.click(panel.getByRole("button", { name: "Keep" }));
+    expect(texts("Waiting items by inbox")).toEqual([
+      "sensors 9",
+      "and 2 more",
+    ]);
+  });
+
+  it("names no inbox with only the inbox default (TASK-266.3)", async () => {
+    app({
+      [`${BASE}/machine/inbox`]: (q: URLSearchParams) => ({
+        items:
+          q.get("state") === "waiting" ? [item(1, { inbox: "default" })] : [],
+        next_cursor: null,
+        inboxes: [{ inbox: "default", waiting: 1 }],
+        more_inboxes: 0,
+      }),
+    });
+    const { panel } = await open("inbox", "Inbox");
+    expect(await panel.findByText("Text 1")).toBeVisible();
+    expect(panel.queryByText(/default/)).toBeNull();
+    expect(panel.getAllByRole("list")).toHaveLength(1);
   });
 
   it("says that nothing waits", async () => {

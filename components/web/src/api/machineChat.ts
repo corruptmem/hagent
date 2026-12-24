@@ -61,10 +61,21 @@ export interface MachineInboxItem {
   removed?: boolean;
 }
 
-/** A page of the inbox, newest first. */
+/** The waiting items of one inbox. */
+export interface InboxCount {
+  inbox: string;
+  waiting: number;
+}
+
+/** A page of the items of all inboxes, newest first. */
 export interface MachineInboxPage {
   items: MachineInboxItem[];
   next_cursor: string | null;
+  /** Each inbox with waiting items: `default` first (TASK-266.3). An older app
+   * does not send it. */
+  inboxes?: InboxCount[];
+  /** The inboxes that `inboxes` leaves out. */
+  more_inboxes?: number;
 }
 
 /** A turn of `GET .../machine/turns`, from the records of the app. */
@@ -318,17 +329,20 @@ export interface MachineChatPage {
 export interface MachineProblem {
   code: string;
   message: string;
-  /** The time of the last refused call, or of the last read of the inbox. */
+  /** The time of the last refused call, or of the last read of the inbox. For
+   * `inbox_behind`, the items wait since then. */
   since: string | null;
   /** The time at which the problem ends with no action. */
   until: string | null;
+  /** The inbox of `inbox_not_read` and `inbox_behind` (TASK-266.3). */
+  inbox?: string | null;
 }
 
 export interface MachineProblems {
   problems: MachineProblem[];
-  /** The inbox items that the agent did not end. */
+  /** The items of the inbox `default` that the agent did not end. */
   waiting: number;
-  /** The last read of the inbox since the start of the app. */
+  /** The last read of the inbox `default` since the start of the app. */
   last_read: string | null;
 }
 

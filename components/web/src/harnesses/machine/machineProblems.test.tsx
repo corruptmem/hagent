@@ -114,6 +114,56 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     expect(box.getByText("2 inbox items wait.")).toBeVisible();
   });
 
+  const named = (code: string, inbox: string | null, message: string) => ({
+    code,
+    message,
+    since: "2026-12-24T10:00:00+00:00",
+    until: null,
+    inbox,
+  });
+
+  it("names an inbox of a program that nobody reads (TASK-266.3)", async () => {
+    const problem = named("inbox_not_read", "sensor", "Items wait in sensor.");
+    machineApp({ problems: [problem], waiting: 2 });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText("Nobody reads an inbox of the agent");
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText("Items wait in sensor.")).toBeVisible();
+    expect(box.getByText(/^Next step: compare the name/)).toBeVisible();
+    expect(box.getByText(/^Last read: /)).toBeVisible();
+    // The two items are of `default`, which has no problem.
+    expect(box.queryByText(/inbox items wait/)).toBeNull();
+  });
+
+  it("names an inbox where items build up (TASK-266.3)", async () => {
+    const problem = named("inbox_behind", "default", "Items build up.");
+    machineApp({ problems: [problem], waiting: 30 });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText(
+      "Items build up in an inbox of the agent",
+    );
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText(/^Waiting since: /)).toBeVisible();
+    expect(box.getByText(/^Next step: .*\/inbox/)).toBeVisible();
+    expect(box.getByText("30 inbox items wait.")).toBeVisible();
+  });
+
+  it.each([
+    ["inbox_limit", "The inboxes of the agent have problems"],
+    ["budget_spent", "The agent cannot work"],
+  ])("gives %s with a named inbox its own title", async (code, title) => {
+    machineApp({
+      problems: [
+        named("inbox_not_read", "sensor", "a"),
+        named("inbox_behind", "sensors", "b"),
+        named(code, null, "c"),
+      ],
+      waiting: 0,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText(title)).toBeVisible();
+  });
+
   it("shows the error of a failed setup and runs it again", async () => {
     const message =
       "The setup of the machine from its template failed: it ended with exit code 1.\nno such package\n<b>end</b>";

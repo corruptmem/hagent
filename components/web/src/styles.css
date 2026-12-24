@@ -5286,6 +5286,27 @@ button.machine-older {
   background: color-mix(in srgb, var(--hg-color-warning) 35%, transparent);
 }
 
+/* The waiting items of each inbox. A name can have 64 characters. */
+.machine-inboxes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0 0 6px;
+  padding: 0;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+  list-style: none;
+}
+
+.machine-inboxes li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-inboxes strong {
+  color: var(--hg-color-text);
+}
+
 .machine-rows li.machine-inbox-item {
   position: relative;
   min-height: 48px;

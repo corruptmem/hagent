@@ -468,7 +468,8 @@ const OPTIONS: MachineOption[] = [
   { key: "plan", type: "toggle", label: "Plan only", default: false },
 ];
 
-/** `?fault=inbox`: the agent does not read its inbox (TASK-210.33).
+/** `?fault=named-inboxes`: the agent has more than one inbox (TASK-266.3).
+ * `?fault=inbox`: the agent does not read its inbox (TASK-210.33).
  * `?fault=setup`: the setup of the template failed (TASK-261.2). */
 function problems(): MachineProblems {
   const fault = new URLSearchParams(location.search).get("fault");
@@ -485,6 +486,29 @@ function problems(): MachineProblems {
       ],
       waiting: 1,
       last_read: null,
+    };
+  if (fault === "named-inboxes")
+    return {
+      problems: [
+        {
+          code: "inbox_not_read",
+          message:
+            "No program in the machine read the inbox sensor for 3 hours, and items wait there. The name can be wrong, or its program is busy, hangs or stopped.",
+          since: null,
+          until: null,
+          inbox: "sensor",
+        },
+        {
+          code: "inbox_behind",
+          message:
+            "A program in the machine reads the inbox sensors, but it is behind: 142 items wait, 20 of them for 47 minutes or longer.",
+          since: ago(47 * MINUTE),
+          until: null,
+          inbox: "sensors",
+        },
+      ],
+      waiting: 1,
+      last_read: ago(20_000),
     };
   if (fault !== "inbox")
     return { problems: [], waiting: 1, last_read: ago(20_000) };
@@ -550,6 +574,33 @@ const INBOX: MachineInboxItem[] = [
   inbox(3, "trigger", "Front door opened (trigger)", 2 * HOUR, "acked"),
   inbox(2, "message", "Operator message", 4 * HOUR, "acked", {
     data: { text: "Is the hall damp? Compare it with the outside air." },
+  }),
+];
+
+const LONG_NAME =
+  "a-name-of-64-characters-for-the-readings-of-the-outside-stations";
+/** The items of `?fault=named-inboxes`. */
+const NAMED: MachineInboxItem[] = [
+  inbox(16, "event", "Tank low", 3_000, "queued", {
+    cause: "machine",
+    inbox: "default",
+    data: { name: "Tank low", text: "The tank is at 8 %." },
+  }),
+  inbox(15, "trigger", "Humidity changed (trigger)", MINUTE, "queued", {
+    inbox: "sensors",
+  }),
+  inbox(14, "event", "station-reading", 2 * MINUTE, "leased", {
+    cause: "machine",
+    inbox: LONG_NAME,
+  }),
+  inbox(13, "trigger", "Front door opened (trigger)", 3 * HOUR, "queued", {
+    inbox: "sensor",
+  }),
+  inbox(9, "trigger", "Humidity changed (trigger)", 4 * HOUR, "acked", {
+    inbox: "sensors",
+  }),
+  inbox(8, "message", "Operator message", 5 * HOUR, "acked", {
+    data: { text: "Is the hall damp?" },
   }),
 ];
 
@@ -1083,15 +1134,27 @@ export function machineAnswer(
       return { options: OPTIONS, version: 1 };
     case "problems":
       return problems();
-    case "inbox":
+    case "inbox": {
+      const named =
+        new URLSearchParams(location.search).get("fault") === "named-inboxes";
       return {
-        items: INBOX.filter(
+        items: (named ? NAMED : INBOX).filter(
           (i) =>
             (i.state === "queued" || i.state === "leased") ===
             (query.get("state") === "waiting"),
         ),
         next_cursor: null,
+        inboxes: named
+          ? [
+              { inbox: "default", waiting: 1 },
+              { inbox: "sensors", waiting: 142 },
+              { inbox: LONG_NAME, waiting: 1 },
+              { inbox: "sensor", waiting: 1 },
+            ]
+          : [{ inbox: "default", waiting: 5 }],
+        more_inboxes: named ? 3 : 0,
       };
+    }
     case "turns":
       return { agent_id: MACHINE, ...turns(query) };
     case "versions":

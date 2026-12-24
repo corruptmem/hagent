@@ -246,6 +246,17 @@ const SCREENS = [
   ["machine-setup-failed", `agents/${MACHINE}/chat?fault=setup`],
   ["settings-machine-template", "settings/machine/template"],
   ["machine-inbox-not-read", `agents/${MACHINE}/chat?fault=inbox`],
+  ["machine-inboxes-named", `agents/${MACHINE}/chat?fault=named-inboxes`],
+  [
+    "machine-panel-inbox-named",
+    `agents/${MACHINE}/chat?view=inbox&fault=named-inboxes`,
+  ],
+  [
+    "machine-panel-inbox-named-ask",
+    `agents/${MACHINE}/chat?view=inbox&fault=named-inboxes`,
+    (page) =>
+      page.getByRole("button", { name: /^Bin message: Front door/ }).click(),
+  ],
   [
     "machine-panel-status-inbox",
     `agents/${MACHINE}/chat?view=status&fault=inbox`,
