@@ -19,10 +19,11 @@ import re
 import sqlite3
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.pool import SERVICE
 from hagent_app.providers.errors import IN_FLIGHT_REASON, QUOTA_CODES
@@ -46,6 +47,15 @@ MAX_MESSAGE = 500
 # The default agent always has a long poll open, and it waits at most 30 s
 # after an error. The start of a machine and of its agent takes less than this.
 UNREAD_AGE = timedelta(minutes=5)
+# Items build up when ``BEHIND_ITEMS`` of them each wait for ``BEHIND_AGE`` and no
+# read took them. One default read takes 20 items, so more than one read is behind.
+# In 30 minutes, a program that needs 1 s for an item clears a full inbox (1000).
+# So a short burst does not come here, and one old item with a new burst neither.
+BEHIND_ITEMS = inbox_rows.DEFAULT_READ_LIMIT
+BEHIND_AGE = timedelta(minutes=30)
+# A name costs nothing, so a loop can fill many inboxes. The last problem in the
+# list says how many more there are.
+MAX_INBOX_PROBLEMS = 5
 # A longer time shows in hours.
 MAX_MINUTES = 120
 # The error of a refused call in ``provider_calls`` (``relay.UpstreamError``).
@@ -62,12 +72,15 @@ _RAW = re.compile(r'"raw"' + _TEXT)
 class Problem:
     """``since`` is the time of the last refused call or inbox item, or of the
     last read of the inbox (``None``: no read since the start of the app).
-    ``until`` is the time at which the problem ends with no action."""
+    For ``inbox_behind``, it is the time since which the items wait. ``until``
+    is the time at which the problem ends with no action. ``inbox`` is the name
+    of the inbox that has the problem, for the two checks of a reader."""
 
     code: str
     message: str
     since: str | None = None
     until: str | None = None
+    inbox: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -124,15 +137,21 @@ def image_problem(version: int | None, needed: int) -> Problem:
     )
 
 
+def _time(age: timedelta) -> str:
+    minutes = int(age.total_seconds() // 60)
+    return f"{minutes} minutes" if minutes < MAX_MINUTES else f"{minutes // 60} hours"
+
+
 def inbox_problem(
     waits: datetime | None,
     ready: Sequence[datetime],
     last_read: datetime | None,
     now: datetime,
+    inbox: str = DEFAULT_INBOX,
 ) -> Problem | None:
-    """The problem of an agent that runs and does not read its inbox
-    (TASK-210.33). ``waits`` is the time since which an item waits for a read
-    (``inbox.unread_since``). ``ready`` holds the times from which the agent can
+    """The problem of an agent that runs and does not read an inbox
+    (TASK-210.33, TASK-266.3). ``waits`` is the time since which an item waits
+    for a read (``inbox.Load``). ``ready`` holds the times from which the agent can
     read: the app gives it ``UNREAD_AGE`` after each one.
 
     The agent can be a program of the operator, so the text names no part of
@@ -142,15 +161,54 @@ def inbox_problem(
     if waits is None or now - (start := max(waits, *ready)) < UNREAD_AGE:
         return None
     # With no read since the start of the app, only this time is sure.
-    minutes = int((now - (last_read or start)).total_seconds() // 60)
-    time = f"{minutes} minutes" if minutes < MAX_MINUTES else f"{minutes // 60} hours"
-    return Problem(
-        "inbox_not_read",
+    time = _time(now - (last_read or start))
+    text = (
         "The machine runs, but the agent program in it did not read its inbox for"
         f" {time}. The program can be busy with long work, can hang, can have"
-        " stopped, or can be too old for this app.",
-        since=None if last_read is None else last_read.isoformat(),
+        " stopped, or can be too old for this app."
+        if inbox == DEFAULT_INBOX
+        else f"Items wait in the inbox {inbox}, but no program in the machine read it"
+        f" for {time}. The name can be wrong. The program that reads it can also be"
+        " busy with long work, can hang or can have stopped."
     )
+    return Problem(
+        "inbox_not_read",
+        text,
+        since=None if last_read is None else last_read.isoformat(),
+        inbox=inbox,
+    )
+
+
+def behind_problem(
+    load: inbox_rows.Load, ready: Sequence[datetime], now: datetime
+) -> Problem | None:
+    """The problem of an inbox where items build up although a program reads it
+    (TASK-266.3). Only items that no read took count: a program can hold an item
+    in a lease for a reason, for example until its budget is free. ``ready`` holds
+    the times from which a program can take items. The last read is not one of
+    them: a program that reads all the time can still be too slow."""
+    if load.behind is None or now - max(load.behind, *ready) < BEHIND_AGE:
+        return None
+    reader = "The agent" if load.inbox == DEFAULT_INBOX else "A program in the machine"
+    return Problem(
+        "inbox_behind",
+        f"{reader} reads the inbox {load.inbox}, but items build up:"
+        f" {load.queued} items wait for a read, and {BEHIND_ITEMS} of them wait for"
+        f" {_time(now - load.behind)} or longer. The items can come faster than the"
+        " program ends them, or it can be busy with long work.",
+        since=load.behind.isoformat(),
+        inbox=load.inbox,
+    )
+
+
+def first_problems(found: Sequence[Problem]) -> list[Problem]:
+    """The first ``MAX_INBOX_PROBLEMS`` problems. The last one says how many
+    more inboxes have a problem."""
+    shown = list(found[:MAX_INBOX_PROBLEMS])
+    if more := len(found) - len(shown):
+        text = f"{more} more {'inbox has' if more == 1 else 'inboxes have'} a problem."
+        shown[-1] = replace(shown[-1], message=f"{shown[-1].message} {text}")
+    return shown
 
 
 _LIMITS = {

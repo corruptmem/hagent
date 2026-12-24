@@ -49,6 +49,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from hagent_app import json_text
@@ -95,6 +96,15 @@ MAX_KEY = 200
 # The pipeline retention deletes ended items after this time.
 RETENTION_DAYS = 30
 DROP_WINDOW = timedelta(hours=24)
+# The stored ended events of one agent: a service can end 600 events in a minute,
+# and each one stays ``RETENTION_DAYS``. A row counts ``ROW_BYTES`` more than its
+# data, for its other columns and its indexes. The app looks at the sum again
+# after ``TRIM_STEP`` bytes of new events.
+MAX_ENDED_EVENT_BYTES = 1024**3
+ROW_BYTES = 1024
+TRIM_STEP = MAX_ENDED_EVENT_BYTES // 16
+# The rows that one transaction deletes.
+TRIM_BATCH = 200
 # The time between two records of the same limit.
 HIT_INTERVAL = timedelta(minutes=1)
 WAITING = ("queued", "leased")
@@ -423,27 +433,116 @@ def leased(
     return row is not None
 
 
-def unread_since(
-    conn: sqlite3.Connection,
-    agent_id: str,
-    now: datetime,
-    inbox: str = DEFAULT_INBOX,
-) -> datetime | None:
-    """The time since which an item of this inbox waits and no lease of it runs:
-    since the oldest item came, or since the last lease ended. ``None`` when no item
-    waits, or when the agent works on an item now (a lease runs): an agent can
-    finish its work before it reads again. An item after its deadline does not
-    count: a read does not give it."""
-    oldest, lease = conn.execute(
-        "SELECT MIN(created_at), MAX(CASE state WHEN 'leased' THEN lease_until END)"
-        " FROM machine_inbox WHERE agent_id = ? AND inbox = ?"
-        " AND state IN ('queued', 'leased')"
-        " AND (deadline IS NULL OR deadline > ?)",
-        (agent_id, inbox, iso(now)),
+@dataclass(frozen=True, slots=True)
+class Load:
+    """The waiting items of one inbox, for the checks of its reader
+    (``problems.inbox_problems``). An item after its deadline does not count: a
+    read does not give it.
+
+    ``waits`` is the time since which an item waits and no lease runs: since the
+    oldest item came, or since the last lease ended. It is ``None`` while a
+    lease runs: a program can finish its work before it reads again.
+
+    ``queued`` counts the items that no read took. ``behind`` is the time at which
+    the item number ``nth`` of them came (``None`` with fewer items): so many
+    items wait at least since then."""
+
+    inbox: str
+    waits: datetime | None
+    queued: int
+    behind: datetime | None
+
+
+def loads(
+    conn: sqlite3.Connection, agent_id: str, now: datetime, nth: int
+) -> list[Load]:
+    """The load of each inbox with waiting items: ``default`` first, then the
+    inbox with the oldest item."""
+    stamp = iso(now)
+    rows = conn.execute(
+        "SELECT inbox, MIN(created_at) AS oldest, SUM(state = 'queued') AS queued,"
+        " MAX(CASE state WHEN 'leased' THEN lease_until END) AS lease"
+        " FROM machine_inbox INDEXED BY machine_inbox_waiting"
+        " WHERE agent_id = ? AND state IN ('queued', 'leased')"
+        " AND (deadline IS NULL OR deadline > ?)"
+        " GROUP BY inbox ORDER BY inbox != 'default', oldest, inbox",
+        (agent_id, stamp),
+    ).fetchall()
+    found = []
+    for row in rows:
+        oldest, lease = row["oldest"], row["lease"]
+        waits = (
+            None if lease is not None and lease > stamp else max(oldest, lease or "")
+        )
+        behind = None
+        if row["queued"] >= nth:
+            # The first test of the state is the condition of the index.
+            behind = conn.execute(
+                "SELECT created_at FROM machine_inbox INDEXED BY machine_inbox_waiting"
+                " WHERE agent_id = ? AND inbox = ? AND state IN ('queued', 'leased')"
+                " AND state = 'queued' AND (deadline IS NULL OR deadline > ?)"
+                " ORDER BY created_at LIMIT 1 OFFSET ?",
+                (agent_id, row["inbox"], stamp, nth - 1),
+            ).fetchone()[0]
+        found.append(
+            Load(
+                row["inbox"],
+                None if waits is None else datetime.fromisoformat(waits),
+                int(row["queued"]),
+                None if behind is None else datetime.fromisoformat(behind),
+            )
+        )
+    return found
+
+
+def waiting_counts(
+    conn: sqlite3.Connection, agent_id: str, limit: int
+) -> tuple[list[tuple[str, int]], int]:
+    """The waiting items of each inbox that has some: ``default`` first, then
+    the inbox with the most items, at most ``limit`` inboxes. Also the number of
+    the inboxes past ``limit``."""
+    rows = conn.execute(
+        "SELECT inbox, COUNT(*) FROM machine_inbox INDEXED BY machine_inbox_waiting"
+        " WHERE agent_id = ? AND state IN ('queued', 'leased')"
+        " GROUP BY inbox ORDER BY inbox != 'default', COUNT(*) DESC, inbox",
+        (agent_id,),
+    ).fetchall()
+    return [(r[0], int(r[1])) for r in rows[:limit]], max(0, len(rows) - limit)
+
+
+def excess_events(conn: sqlite3.Connection, agent_id: str) -> list[int]:
+    """The row IDs of the oldest ended events of the agent that must go, so that
+    all its ended events have at most ``MAX_ENDED_EVENT_BYTES``. An item that
+    waits is never one of them. Both queries read only the index."""
+    ended = (
+        " FROM machine_inbox INDEXED BY machine_inbox_ended_events"
+        " WHERE agent_id = ? AND kind = 'event' AND ended_at IS NOT NULL"
+    )
+    # The expression of the index.
+    size = "length(CAST(data AS BLOB))"
+    count, total = conn.execute(
+        f"SELECT COUNT(*), COALESCE(SUM({size}), 0){ended}",
+        (agent_id,),
     ).fetchone()
-    if oldest is None or (lease is not None and lease > iso(now)):
-        return None
-    return datetime.fromisoformat(max(oldest, lease or oldest))
+    excess = total + count * ROW_BYTES - MAX_ENDED_EVENT_BYTES
+    doomed: list[int] = []
+    if excess > 0:
+        for row_id, length in conn.execute(
+            f"SELECT id, {size}{ended} ORDER BY ended_at",
+            (agent_id,),
+        ):
+            doomed.append(int(row_id))
+            excess -= length + ROW_BYTES
+            if excess <= 0:
+                break
+    return doomed
+
+
+def delete_items(conn: sqlite3.Connection, row_ids: Sequence[int]) -> None:
+    with transaction(conn):
+        conn.executemany(
+            "DELETE FROM machine_inbox WHERE id = ?", [(i,) for i in row_ids]
+        )
 
 
 def _drop_count(conn: sqlite3.Connection, agent_id: str, inbox: str, since: str) -> int:
@@ -738,6 +837,9 @@ class Inbox:
         # The times of the adds of each agent in the last minute. Only the
         # database thread uses it.
         self._adds: dict[str, deque[float]] = {}
+        # The bytes of the events that each agent added since the last
+        # ``excess_events``. An agent with no entry gets one at its next add.
+        self._grown: dict[str, int] = {}
         # The invocations that wait for the end of an item.
         self._waiters: dict[int, list[asyncio.Future[Ended]]] = {}
 
@@ -746,6 +848,10 @@ class Inbox:
     def opened(self, agent_id: str) -> None:
         """The channel of the agent opened: it can read from now on."""
         self._opened_at[agent_id] = self.now()
+
+    def opened_at(self, agent_id: str) -> datetime | None:
+        """The time at which the channel of the agent opened, or ``None``."""
+        return self._opened_at.get(agent_id)
 
     def last_read(self, agent_id: str, inbox: str = DEFAULT_INBOX) -> datetime | None:
         """The time of the last read of the inbox since the start of the app. An
@@ -905,7 +1011,26 @@ class Inbox:
         if found.merged or found.created:
             action = "merged" if found.merged else "added"
             self._changed(agent_id, action, (event.inbox,))
+        if self._grown.get(agent_id, TRIM_STEP) >= TRIM_STEP:
+            await self._trim(agent_id)
         return found
+
+    async def _trim(self, agent_id: str) -> None:
+        """Keep the bound of the stored ended events. Each event comes from an
+        add, so a check at the adds is enough. The program that adds waits for
+        it, and other work of the database runs between two batches."""
+        self._grown[agent_id] = 0
+        doomed = await self._db.run(lambda c: excess_events(c, agent_id))
+        for start in range(0, len(doomed), TRIM_BATCH):
+            batch = doomed[start : start + TRIM_BATCH]
+            await self._db.run(partial(delete_items, row_ids=batch))
+        if doomed:
+            _LOG.warning(
+                "the ended events of agent %s passed %d MiB: deleted the oldest %d",
+                agent_id,
+                MAX_ENDED_EVENT_BYTES // 1024**2,
+                len(doomed),
+            )
 
     def _add_event(
         self, conn: sqlite3.Connection, agent_id: str, event: Event, now: datetime
@@ -960,6 +1085,9 @@ class Inbox:
             now,
         )
         adds.append(clock)
+        if agent_id in self._grown:
+            size = len(json_text.dumps(event.body, ensure_ascii=False).encode())
+            self._grown[agent_id] += size + ROW_BYTES
         return Receipt(item.id, inbox)
 
     def _check_polls(self, agent_id: str, inbox: str) -> None:

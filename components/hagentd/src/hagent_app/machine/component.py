@@ -61,9 +61,10 @@ from hagent_app.machine.hooks import HookParts, Hooks
 from hagent_app.machine.inbox import (
     Inbox,
     InboxError,
+    Load,
     leased,
     limit_hits,
-    unread_since,
+    loads,
 )
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
@@ -88,9 +89,12 @@ from hagent_app.machine.pool import (
     status_problem,
 )
 from hagent_app.machine.problems import (
+    BEHIND_ITEMS,
     Problem,
+    behind_problem,
     budget_problems,
     disk_problem,
+    first_problems,
     image_problem,
     inbox_problem,
     limit_problems,
@@ -1581,20 +1585,16 @@ class MachineComponent:
 
     async def problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
         """What stops the work of the agent now (section 18.8): a full disk
-        first, then the setup of the template, then an inbox that the agent does
-        not read, then the causes of no model call, then the limits that refused
-        its inbox items. ``waiting`` is true when its inbox ``default`` has items
-        that did not end."""
+        first, then the setup of the template, then each inbox that no program
+        reads or where items build up, then the causes of no model call, then the
+        limits that refused its inbox items. ``waiting`` is true when its inbox
+        ``default`` has items that did not end."""
         setup = await self._setup(agent)
         found = await self._model_problems(agent, waiting=waiting)
-        if any(p.code == "budget_spent" for p in found):
-            self._saw_budget(agent.id, spent=True)
-        else:
-            self._saw_budget(agent.id, spent=False)
-            unread = await self._unread(agent, setup) if waiting else None
-            if unread is not None:
-                found = [unread, *found]
-        found = [*found, *await self._limit_problems(agent.id)]
+        spent = any(p.code == "budget_spent" for p in found)
+        self._saw_budget(agent.id, spent=spent)
+        inboxes = await self._inbox_problems(agent, setup, spent=spent)
+        found = [*inboxes, *found, *await self._limit_problems(agent.id)]
         if setup is not None and (problem := setup_problem(setup)) is not None:
             found = [problem, *found]
         if self.machines is None or self._config is None:
@@ -1711,41 +1711,62 @@ class MachineComponent:
             await self._db.run(lambda c: limit_hits(c, agent_id, now))
         )
 
-    async def _unread(self, agent: Agent, setup: Setup | None) -> Problem | None:
-        """The problem of a running machine that does not read its inbox
-        ``default``. A reader of another inbox does not count. The
-        state of the machine comes from the last look at Incus (``states.py``),
-        so this reads only the database. The agent of a template starts after a
-        good setup, so ``setup`` is then the cause."""
+    async def _inbox_problems(
+        self, agent: Agent, setup: Setup | None, *, spent: bool
+    ) -> list[Problem]:
+        """The inboxes of a running machine that no program reads, and the
+        inboxes where items build up. The state of the machine comes from the
+        last look at Incus (``states.py``), so this reads only the database. The
+        programs of a template start after a good setup, so ``setup`` is then
+        the cause.
+
+        ``spent``: a budget of the agent is spent. The agent can then stop its
+        reads of ``default``. A service gets its items with no budget, so an
+        inbox of a service that nobody reads is still a problem. But the service
+        can call the model too, so no inbox shows a build-up."""
         inbox = self.inbox
         if setup is not None and setup.state != "done":
-            return None
+            return []
         if self._db is None or inbox is None or not agent.enabled:
-            return None
-        quiet, now = inbox.quiet_since(agent.id), inbox.now()
-        if quiet is None or agent.id in self._moves:
-            return None
+            return []
+        opened, now = inbox.opened_at(agent.id), inbox.now()
+        if opened is None or agent.id in self._moves:
+            return []
 
         def read(
             conn: sqlite3.Connection,
-        ) -> tuple[states.Mark | None, bool, datetime | None]:
+        ) -> tuple[states.Mark | None, bool, list[Load]]:
             return (
                 states.read_mark(conn, agent.id),
                 states.held(conn, agent.id),
-                unread_since(conn, agent.id, now),
+                loads(conn, agent.id, now, BEHIND_ITEMS),
             )
 
-        mark, held, waits = await self._db.run(read)
+        mark, held, found = await self._db.run(read)
         if mark is None or not mark.running or held:
-            return None
-        ready = [quiet]
+            return []
+        ready = [opened]
         if setup is not None and setup.at is not None:
             ready.append(min(setup.at, now))
         if mark.started_at is not None:
             ready.append(datetime.fromisoformat(mark.started_at))
-        if (free := self._free_at.get(agent.id)) is not None:
-            ready.append(free)
-        return inbox_problem(waits, ready, inbox.last_read(agent.id), now)
+        free = self._free_at.get(agent.id)
+        budget = ready if free is None else [*ready, free]
+        problems = []
+        for load in found:
+            name = load.inbox
+            default = name == DEFAULT_INBOX
+            problem = None
+            quiet = inbox.quiet_since(agent.id, name)
+            if quiet is not None and not (default and spent):
+                since = [quiet, *(budget if default else ready)]
+                last = inbox.last_read(agent.id, name)
+                problem = inbox_problem(load.waits, since, last, now, name)
+            if problem is None and not spent:
+                problem = behind_problem(load, budget, now)
+            if problem is not None:
+                problems.append(problem)
+        return first_problems(problems)
 
     async def _model_problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
         chat = agent.definition.models.chat

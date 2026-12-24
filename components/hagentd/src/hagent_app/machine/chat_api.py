@@ -66,6 +66,8 @@ _LIMIT = re.compile(r"[0-9]{1,3}")
 _CURSOR = re.compile(r"[0-9T:.+-]{10,40}~(post-[0-9a-f]{32}|inbox-[0-9]{20})")
 # The gap before a cause divider (decision D11).
 DIVIDER_GAP = timedelta(minutes=30)
+# The inboxes that the inbox list counts. A loop in the machine can make many.
+MAX_COUNTED_INBOXES = 50
 # The values of ``state`` of the inbox list: one state, or a group.
 ITEM_STATES: dict[str, tuple[str, ...]] = {
     **{state: (state,) for state in (*inbox_rows.WAITING, *inbox_rows.ENDED)},
@@ -477,7 +479,8 @@ class MachineChatApi:
         return self._json(found)
 
     async def inbox(self, request: web.Request) -> web.Response:
-        """GET: one page of the inbox items of the agent, newest first."""
+        """GET: one page of the inbox items of the agent, newest first, and the
+        waiting items of each inbox."""
         agent_id = await self._agent(request)
         self._parts()
         state = request.query.get("state")
@@ -493,9 +496,12 @@ class MachineChatApi:
         if cursor is not None and before is None:
             raise ApiError(400, "invalid_query", "before must be an item ID")
         limit = self._limit(request)
-        items = await self._chat.db().run(
-            lambda c: inbox_rows.list_items(
-                c, agent_id, states=states, limit=limit + 1, before=before
+        items, (counts, more) = await self._chat.db().run(
+            lambda c: (
+                inbox_rows.list_items(
+                    c, agent_id, states=states, limit=limit + 1, before=before
+                ),
+                inbox_rows.waiting_counts(c, agent_id, MAX_COUNTED_INBOXES),
             )
         )
         page = items[:limit]
@@ -503,6 +509,8 @@ class MachineChatApi:
             {
                 "items": [i.for_operator() for i in page],
                 "next_cursor": page[-1].id if len(items) > limit else None,
+                "inboxes": [{"inbox": name, "waiting": n} for name, n in counts],
+                "more_inboxes": more,
             }
         )
 
@@ -518,9 +526,9 @@ class MachineChatApi:
         return self._json(item.for_operator())
 
     async def problems(self, request: web.Request) -> web.Response:
-        """GET: what stops the work of the agent now (section 18.8), and the
-        last read of its inbox. Both are about the inbox ``default``: the
-        model of the agent takes its work from it."""
+        """GET: what stops the work of the agent now (section 18.8).
+        ``waiting`` and ``last_read`` are about the inbox ``default``: the model
+        of the agent takes its work from it."""
         agent = await self._machine_agent(request)
         waiting = await self._chat.db().run(
             lambda c: inbox_rows.waiting_count(c, agent.id)

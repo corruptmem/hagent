@@ -28,7 +28,7 @@ from helpers.wait import WAIT_SECONDS, wait_until
 # These names are fixtures.
 from test_machine_chat import Env, _chat, _items, _remove, _waiting
 from test_machine_chat import env as chat_env  # noqa: F401
-from test_machine_unread import _agent, _get, _put, _warns
+from test_machine_unread import _agent, _get, _put
 
 VERSION = 20261224003600
 LATER = UNREAD_AGE + timedelta(minutes=1)
@@ -541,6 +541,13 @@ async def test_an_item_of_a_service_is_a_turn_from_its_first_record(
     assert await turns() == [(two, "by span"), (one, "by message"), (plain, "plain")]
 
 
+async def _default_warns(env: Env, agent_id: str) -> bool:
+    found = await _get(env, agent_id)
+    return ("inbox_not_read", "default") in {
+        (p["code"], p["inbox"]) for p in found["problems"]
+    }
+
+
 async def test_another_inbox_does_not_change_the_warning_of_default(
     chat_env: Env,
 ) -> None:
@@ -549,24 +556,24 @@ async def test_another_inbox_does_not_change_the_warning_of_default(
     # An item that waits in another inbox gives no warning of ``default``.
     ident = await _added(env, agent.id, "x", inbox="sensors")
     env.clock.shift += LATER
-    assert not await _warns(env, agent.id)
+    assert not await _default_warns(env, agent.id)
     assert (await _get(env, agent.id))["waiting"] == 0
     # The reads, the lease and the ack of a service do not hide it.
     await _put(env, agent.id)
     env.clock.shift += LATER
     await env.read(agent.id, inbox="sensors", lease=3600)
-    assert await _warns(env, agent.id)
+    assert await _default_warns(env, agent.id)
     await env.call(agent.id, "POST", f"/inbox/{ident}/lease", {"seconds": 3600})
-    assert await _warns(env, agent.id)
+    assert await _default_warns(env, agent.id)
     await env.ack(agent.id, ident)
-    assert await _warns(env, agent.id)
+    assert await _default_warns(env, agent.id)
     poll = asyncio.create_task(env.read(agent.id, inbox="sensors", wait=60))
     await wait_until(lambda: (agent.id, "sensors") in _inbox(env)._polls)
-    assert await _warns(env, agent.id)
+    assert await _default_warns(env, agent.id)
     poll.cancel()
     await asyncio.gather(poll, return_exceptions=True)
     await env.read(agent.id)
-    assert not await _warns(env, agent.id)
+    assert not await _default_warns(env, agent.id)
 
 
 # ------------------------------------------------------------- migration
@@ -608,7 +615,8 @@ def test_the_migration_moves_each_item_to_default(tmp_path: Path) -> None:
         (
             "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = 'a'"
             " AND inbox = 'b' AND state IN ('queued', 'leased')",
-            "machine_inbox_named",
+            # TASK-266.3 added this smaller index of the waiting items.
+            "machine_inbox_waiting",
         ),
     ):
         plan = " ".join(r[3] for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}"))

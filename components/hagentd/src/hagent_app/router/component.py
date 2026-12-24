@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from hagent_app.agents import Agent, AgentDefinition, AgentReader
 from hagent_app.agents.bounds import ancestor_errors
 from hagent_app.agents.models import AgentNotFoundError
+from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.reviews import (
     REVIEW_KEY,
     TRIGGER_REVIEW,
@@ -454,19 +455,23 @@ class RouterComponent:
     def add_activity_listener(self, listener: ActivityListener) -> None:
         """Call ``listener(agent_id, running)`` when an invocation starts or ends.
 
-        ``running`` is the number of invocations of the agent that run now,
-        in every lane of the agent (also Assist lanes). The link
+        ``running`` is ``running_count`` of the agent, also with its Assist
+        lanes. The link
         uses it for the status sensor. ``listener`` is a plain function. It
         must be fast.
         """
         self._activity.append(listener)
 
     def running_count(self, agent_id: str) -> int:
-        """The number of invocations of ``agent_id`` that run now."""
+        """The number of invocations of ``agent_id`` that run now. An invocation
+        that a machine agent gets in another inbox than ``default`` does not
+        count: it is work of a service, and the status of the agent does not
+        show it either (TASK-266.3)."""
         return sum(
-            len(lane.running)
+            job.request.inbox == DEFAULT_INBOX
             for key, lane in self._lanes.items()
             if key == agent_id or key.startswith(f"{agent_id}/")
+            for job in lane.running
         )
 
     def _notify_activity(self, agent_id: str) -> None:

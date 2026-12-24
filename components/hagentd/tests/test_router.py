@@ -231,7 +231,9 @@ async def test_a_conversation_trigger_joins_only_its_own_inbox(env: Env) -> None
     more = await env.router.submit(fire)
     assert (await env.router.submit(fire)).invocation_id == more.invocation_id
     assert (await env.row(more.invocation_id))["request"]["inbox"] == "sensors"
-    assert env.router.running_count(agent.id) == 2
+    # Two turns run. The count for the status sensor is about ``default``.
+    assert len(env.turns.calls) == 2
+    assert env.router.running_count(agent.id) == 1
     for n in range(4):
         await started(env.turns, n + 1)
         env.turns.calls[n].release.set()
@@ -250,7 +252,7 @@ async def test_a_waiting_invocation_keeps_its_inbox_after_a_restart(env: Env) ->
     env.turns.calls.clear()
     router = await env.restart_router()
     await started(env.turns, 1)
-    await wait_until(lambda: router.running_count(agent.id) == 0)
+    await wait_until(lambda: not any(i.running for i in router._lanes.values()))
     row = await env.row(waits.invocation_id)
     assert (row["status"], row["request"]["inbox"]) == ("ok", "sensors")
 
