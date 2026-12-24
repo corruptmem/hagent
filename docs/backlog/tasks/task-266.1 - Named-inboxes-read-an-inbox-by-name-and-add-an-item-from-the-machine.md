@@ -1,10 +1,11 @@
 ---
 id: TASK-266.1
 title: 'Named inboxes: read an inbox by name, and add an item from the machine'
-status: To Do
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-24 00:06'
+updated_date: '2026-12-24 00:28'
 labels: []
 dependencies: []
 references:
@@ -35,3 +36,13 @@ The channel reads an inbox by name, and a program in the machine can add an item
 - [ ] #9 Existing items move to `default` in the migration
 - [ ] #10 docs/design-machine.md and docs/hagent-cli.md describe the change
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Migration: inbox name and repeat key on each item, inbox on the drop count, new index.
+2. Key all queries, limits, long polls, signals and reader times by agent and inbox.
+3. `GET /inbox?inbox=` and `POST /inbox/items` with a repeat key, a merge option and runaway limits.
+4. hagent-cli: `inbox read --inbox` and `inbox add`, with the generated reference.
+5. Tests against the real channel, then the design document and the change fragment.
+<!-- SECTION:PLAN:END -->

@@ -1,10 +1,11 @@
 ---
 id: TASK-266
 title: Named inboxes for machine agents
-status: To Do
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-24 00:05'
+updated_date: '2026-12-24 00:28'
 labels: []
 dependencies: []
 references:
@@ -40,3 +41,14 @@ Frequent sensor values can stay outside the inbox: each item costs database writ
 - [ ] #1 An agent that names no inbox works as before
 - [ ] #2 A service in a machine can take the items of a trigger from its own inbox with no turn of the model, and can then wake the model with an item in `default`
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Contract: an inbox is a name on an item (column, default `default`). See the decisions in the design.
+2. TASK-266.1: store, read, add and hagent-cli. Key the limits, long polls, signals and reader times by agent and inbox.
+3. TASK-266.2: routing of triggers, questions, access requests and the other sources.
+4. TASK-266.3: panel and warnings.
+5. TASK-266.4: default agent and playground, in the template repository, after 266.2.
+6. After each part: review, merge, one full check. No deploy.
+<!-- SECTION:PLAN:END -->
