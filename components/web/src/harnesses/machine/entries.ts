@@ -148,6 +148,9 @@ export function activityOf(
     // A draft shows its own mark.
     if (entry.type === "message" && entry.state === "draft") return null;
     const turn = entry.turn;
+    // A service of the agent works on its own inbox (TASK-266): this is no work
+    // on the chat.
+    if (turn?.inbox && turn.inbox !== "default") continue;
     return turn?.item_id && turn.started_at && !turn.ended_at
       ? "working"
       : null;

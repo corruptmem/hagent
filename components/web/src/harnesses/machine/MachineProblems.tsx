@@ -3,7 +3,8 @@
  * of its template (TASK-261.2), an inbox
  * that the agent does not read (TASK-210.33), or the cause of no model call
  * (TASK-210.36): a spent budget, a chat model that is not callable, or a call
- * that the provider refuses each time. The inbox items wait, and the agent posts
+ * that the provider refuses each time. A limit that refused inbox items of a
+ * program in the machine (TASK-266.1) shows here too. The inbox items wait, and the agent posts
  * nothing about it. So the chat, the status panel and the machine screen show
  * the cause.
  */
@@ -22,6 +23,7 @@ const TITLES: Record<string, string> = {
   disk_full: "The disk of the machine is full",
   disk_start_failed: "The disk of the machine is full",
   inbox_not_read: "The agent does not read its messages",
+  inbox_limit: "hagent refused inbox items of the agent",
   image_outdated: "The machine needs an update",
   setup_running: "The machine is being set up",
   setup_failed: "The setup of the machine failed",

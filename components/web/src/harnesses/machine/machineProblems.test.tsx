@@ -79,6 +79,22 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     ).toBeVisible();
   });
 
+  it("names a limit that refused inbox items (TASK-266.1)", async () => {
+    const message = "hagent refused new inbox items of a program";
+    const since = "2026-12-24T10:00:00+00:00";
+    machineApp({
+      problems: [{ code: "inbox_limit", message, since, until: null }],
+      waiting: 0,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText(
+      "hagent refused inbox items of the agent",
+    );
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText(message)).toBeVisible();
+    expect(box.getByText(/^Last try: /)).toBeVisible();
+  });
+
   it.each([
     ["2026-12-10T10:00:00+00:00", /^Last read: /],
     [null, "No read since the app started"],

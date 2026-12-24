@@ -273,6 +273,30 @@ describe("/inbox (TASK-210.26)", () => {
     expect(panel.getByText("Text 2")).toBeVisible();
   });
 
+  it("names an item that a program of the agent added (TASK-266.1)", async () => {
+    app({
+      [`${BASE}/machine/inbox`]: (q: URLSearchParams) => ({
+        items:
+          q.get("state") === "waiting"
+            ? [
+                item(1, {
+                  inbox: "sensors",
+                  kind: "event",
+                  cause: "machine",
+                  cause_text: "Tank low",
+                  data: { name: "Tank low", text: null, count: 1 },
+                }),
+              ]
+            : [],
+        next_cursor: null,
+      }),
+    });
+    const { panel } = await open("inbox", "Inbox");
+    const row = await panel.findByRole("listitem");
+    expect(row).toHaveTextContent(/^EventThe agent· .*Tank low$/);
+    expect(within(row).getByRole("button")).toBeEnabled();
+  });
+
   it("says that nothing waits", async () => {
     app({ [`${BASE}/machine/inbox`]: { items: [], next_cursor: null } });
     const { panel } = await open("inbox", "Inbox");

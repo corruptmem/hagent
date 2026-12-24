@@ -10,6 +10,8 @@ import { request, sendForm } from "./client";
 export interface MachineTurn {
   trace_id: string | null;
   item_id: string | null;
+  /** The inbox of the item. Null for a turn with no item. */
+  inbox?: string | null;
   cause: string;
   cause_text: string;
   started_at: string | null;
@@ -44,6 +46,8 @@ export type OptionValues = Record<string, string | boolean>;
 /** An item of the inbox of the agent. */
 export interface MachineInboxItem {
   id: string;
+  /** The name of its inbox (TASK-266). */
+  inbox?: string;
   kind: string;
   cause: string;
   cause_text: string;

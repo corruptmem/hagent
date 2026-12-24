@@ -41,6 +41,7 @@ const KIND: Record<string, string> = {
   question_expired: "Question",
   request_decision: "Decision",
   wake: "App",
+  event: "Event",
 };
 
 const kindOf = (item: MachineInboxItem) =>
@@ -49,6 +50,8 @@ const kindOf = (item: MachineInboxItem) =>
 /** Who sent the item. */
 function senderOf(item: MachineInboxItem): string {
   if (item.cause === "operator") return "You";
+  // A program in the machine added it (TASK-266).
+  if (item.kind === "event") return "The agent";
   if (item.kind === "peer") {
     const sender = item.data.sender as { name?: unknown } | undefined;
     return typeof sender?.name === "string" ? sender.name : "Another agent";

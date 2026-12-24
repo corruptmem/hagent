@@ -518,6 +518,12 @@ describe("a turn (TASK-210.22)", () => {
     expect(activityOf([said("queued")])).toBe("waiting");
     expect(activityOf([said("acked")])).toBeNull();
     expect(activityOf([agentMessage(1, "a")])).toBeNull();
+    // A service works on its own inbox: the message before it still counts.
+    const service = agentMessage(2, "b", {
+      turn: { ...WAKE, ended_at: null, inbox: "sensors" },
+    });
+    expect(activityOf([service])).toBeNull();
+    expect(activityOf([said("leased"), service])).toBe("working");
     expect(
       activityOf([agentMessage(1, "a", { turn: { ...WAKE, ended_at: null } })]),
     ).toBe("working");
