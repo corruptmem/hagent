@@ -226,11 +226,16 @@ async def test_a_conversation_trigger_joins_only_its_own_inbox(env: Env) -> None
     assert len({h.invocation_id for h in (runs, waits, named)}) == 3
     # Its own queue: it does not wait for the turn of ``default``.
     await started(env.turns, 2)
+    # A second fire that waits joins its own inbox, and the inbox stays.
+    fire = dataclasses.replace(_trigger_turn(agent, "t1"), inbox="sensors")
+    more = await env.router.submit(fire)
+    assert (await env.router.submit(fire)).invocation_id == more.invocation_id
+    assert (await env.row(more.invocation_id))["request"]["inbox"] == "sensors"
     assert env.router.running_count(agent.id) == 2
-    for n in range(3):
+    for n in range(4):
         await started(env.turns, n + 1)
         env.turns.calls[n].release.set()
-    for handle in (runs, waits, named):
+    for handle in (runs, waits, named, more):
         assert (await handle.result()).status == "ok"
 
 

@@ -313,6 +313,29 @@ async def test_an_undo_of_a_denial_opens_the_request_again(env: Env) -> None:
     assert await env.turn_on(agent, "light.hall") == 200
 
 
+async def test_a_request_keeps_its_inbox_after_an_undo(env: Env) -> None:
+    """TASK-266.2: the second decision goes to the inbox of the request."""
+    agent = await env.agent()
+    body = {
+        "kind": "ha_scope",
+        "reason": "For the night mode.",
+        "ha": {"read": {"entities": ["light.hall"]}},
+        "inbox": "sensors",
+    }
+    _, found = await env.call(agent, "POST", "/requests", body)
+    assert (await env.decide(agent, found, "deny"))[0] == 200
+    status, again = await _undo(env, agent, found)
+    assert (status, again["state"], again["inbox"]) == (200, "open", "sensors")
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    rows = await env.db("SELECT kind, inbox, data FROM machine_inbox ORDER BY id")
+    assert [
+        (r["kind"], r["inbox"], json.loads(r["data"])["decision"]) for r in rows
+    ] == [
+        ("request_decision", "sensors", "denied"),
+        ("request_decision", "sensors", "approved"),
+    ]
+
+
 async def test_an_undo_of_a_denial_fails_after_the_expiry(env: Env) -> None:
     """AC 2: after the expiry the undo is refused, and nothing changes."""
     agent = await env.agent(KITCHEN)

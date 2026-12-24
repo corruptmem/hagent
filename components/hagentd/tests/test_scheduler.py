@@ -558,6 +558,33 @@ async def test_the_minimum_interval_is_only_for_default(
         assert {r["status"] for r in await env.runs(agent)} == {"submitted"}
 
 
+async def test_a_conversation_event_of_another_inbox_takes_no_slot(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(
+            kind="machine", scheduling__min_interval_seconds=60, **READ_HALL
+        )
+        turn = {"deliver": "conversation", "instructions": "Look at the hall."}
+        await env.create(
+            agent,
+            "subscription",
+            {"entity_ids": ["light.hall"], "inbox": "sensors", **turn},
+        )
+        model = await env.create(
+            agent, "schedule", {"type": "cron", "cron": "0 4 1 1 *"}
+        )
+        await home.set_state("light.hall", "off")
+        await eventually(lambda: _true(len(env.router.requests) == 1))
+        await env.scheduler.fire(f"item:{model}")
+        # The run of ``default`` takes the slot. The event does not wait.
+        await home.set_state("light.hall", "on")
+        await eventually(lambda: _true(len(env.router.requests) == 3))
+        inboxes = [r.inbox for r in env.router.requests]
+        assert inboxes == ["sensors", "default", "sensors"]
+        assert {r["status"] for r in await env.runs(agent)} == {"submitted"}
+
+
 @pytest.mark.parametrize("deliver", ["code", "conversation"])
 async def test_each_kind_of_trigger_carries_its_inbox(
     home: FakeHA, tmp_path: Path, deliver: str

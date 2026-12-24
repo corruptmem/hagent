@@ -1391,7 +1391,7 @@ the management routes and what the UI shows.
 | `in_reply_to` | The message that this message answers: an agent message (`post-...`) or an operator message or answer (`inbox-...`), or `null`. |
 | `started_by` | The inbox item that caused this message (`inbox-...`), or `agent` when the agent started the work itself. |
 | `choices` | `null`, or 2 to 6 choices `{"id": "<1 to 32 of [a-z0-9_-]>", "label": "<1 to 80 characters>"}` with unique IDs. A message with choices is a **question**. |
-| `question` | `null` when `choices` is `null`. Else `{"state": "open" | "answered" | "expired" | "withdrawn", "answer": null | {"choice": "<id>", "text": "<optional text>", "user_id": "<HA user ID or null>", "at": "<time>"}}`. |
+| `question` | `null` when `choices` is `null`. Else `{"state": "open" | "answered" | "expired" | "withdrawn", "answer": null | {"choice": "<id>", "text": "<optional text>", "user_id": "<HA user ID or null>", "at": "<time>"}, "inbox": "<name>"}`. `inbox` is the inbox that gets the answer or the expiry (section 5.7.4). |
 | `pin` | `null`, or the pin of the message: `{"id": "<32 hex>", "open": true}`. |
 | `notify` | `null`, `normal` or `critical` (section 5.7.5). |
 | `notice` | What the app did with the notice: `none`, `sent` (it goes to the targets of `pin_notify`; a later send problem is only in the log), `no_target` (`pin_notify` names no user and no service, so nothing went out), `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, because `machine.notify_critical` is off, section 5.7.5). |
@@ -1620,6 +1620,10 @@ always uses `default`. With no name, the item goes to `default`.
 - The app does not check the model budget before it puts an item into an inbox.
   The budget only stops model calls. So a service gets its items when the budget
   is spent.
+- The decision of an approved request takes the place of the
+  `definition_changed` wake (section 11.1), also when it goes to another inbox.
+  `default` then gets no item about the new scope. When the model must know, the
+  service adds an item to `default`.
 - An answer that goes to another inbox shows in the chat, and its question shows
   as answered. The chat then shows no "Working" and no "Waiting in the inbox".
 

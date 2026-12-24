@@ -10,6 +10,7 @@ their cases.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import sqlite3
 from types import SimpleNamespace
@@ -190,6 +191,26 @@ async def _coalesced(env: Env, invocation_id: str, head: str) -> None:
     assert row["cost_pusd"] == 0
     assert row["path"] is None
     assert row["finished_at"] is not None
+
+
+async def test_a_burst_keeps_its_inbox(env: Env) -> None:
+    """TASK-266.2: the merged invocation goes to the inbox of its parts."""
+    agent = await env.agent(concurrency={"mode": "queued"})
+    env.turns.gated = True
+    named = [
+        dataclasses.replace(ev(agent, "light.a", str(n)), inbox="sensors")
+        for n in range(3)
+    ]
+    first = await env.router.submit(named[0])
+    await started(env.turns, 1)
+    head, part = [await env.router.submit(r) for r in named[1:]]
+    for n in range(2):
+        await started(env.turns, n + 1)
+        env.turns.calls[n].release.set()
+    assert (await first.result()).status == (await head.result()).status == "ok"
+    assert (await part.result()).coalesced_into == head.invocation_id
+    request = (await env.row(head.invocation_id))["request"]
+    assert (request["inbox"], request["data"]["count"]) == ("sensors", 2)
 
 
 async def test_a_burst_merges_into_one_waiting_invocation(env: Env) -> None:

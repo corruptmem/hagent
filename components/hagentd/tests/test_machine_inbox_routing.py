@@ -181,6 +181,15 @@ async def test_unread_answers_do_not_stop_the_chat(chat_env: Env) -> None:
         asked = await _ask(env, agent.id, inbox=BOX)
         await _answer(env, agent.id, asked["id"])
     await _waits(env, agent.id, BOX, 10)
+    # The queue of the inbox is full: the next answer fails, and its question
+    # stays open.
+    asked = await _ask(env, agent.id, inbox=BOX)
+    path = f"/api/agents/{agent.id}/machine/messages/{asked['id']}/answer"
+    refused = await env.api.post(path, json={"choice": "y"})
+    assert refused.status == 429, await refused.text()
+    assert (await refused.json())["error"]["code"] == "queue_full"
+    _, now = await env.call(agent.id, "GET", f"/messages/{asked['id']}")
+    assert now["question"]["state"] == "open"
     url = f"/api/agents/{agent.id}/chat/messages"
     response = await env.api.post(url, json={"text": "Hello"})
     assert response.status == 202, await response.text()
