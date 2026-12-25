@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import AgentReader
 from hagent_app.common.threads import run_to_end
+from hagent_app.inputs import store as input_store
 from hagent_app.outputs import store as output_store
 from hagent_app.scheduler import store as trigger_store
 from hagent_app.scheduler.component import spec_block
@@ -90,6 +91,23 @@ _OUTPUT_FIELDS = (
     "options",
     "icon",
     "device",
+)
+# The fields of a managed input (TASK-271). The value stays out too.
+_INPUT_FIELDS = (
+    "key",
+    "name",
+    "platform",
+    "icon",
+    "device_class",
+    "options",
+    "min",
+    "max",
+    "step",
+    "unit",
+    "mode",
+    "device",
+    "inbox",
+    "initial",
 )
 _DEVICE_FIELDS = ("key", "name", "suggested_area", "model")
 
@@ -263,14 +281,16 @@ class Metadata:
             list[trigger_store.Item],
             list[output_store.OutputRow],
             list[output_store.DeviceRow],
+            list[input_store.InputRow],
         ]:
             return (
                 trigger_store.list_items(conn, agent_id=agent.id),
                 output_store.list_for(conn, agent.id),
                 output_store.list_devices(conn, agent.id),
+                input_store.list_for(conn, agent.id),
             )
 
-        items, outputs, devices = await self._db.run(read)
+        items, outputs, devices, inputs = await self._db.run(read)
         triggers = [
             {
                 **spec_block(i.id, i.declared_id, i.spec, run_at=i.run_at),
@@ -281,6 +301,7 @@ class Metadata:
         managed = {
             "outputs": [_pick(o.link(), _OUTPUT_FIELDS) for o in outputs],
             "devices": [_pick(d.link(), _DEVICE_FIELDS) for d in devices],
+            "inputs": [_pick(i.public(), _INPUT_FIELDS) for i in inputs],
         }
         contents: dict[str, dict[str, Any]] = {
             "permissions.json": permissions(definition, names),

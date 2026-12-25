@@ -9,7 +9,7 @@ This module holds the routing, the error model of section 4, the runaway
 limits of the channel, ``GET /self`` and ``GET /self/scope``, the model
 paths (``/llm/...``, through ``providers.relay``). The other route
 families have their own modules: the HA paths (``/ha/api/...``,
-``ha_routes``), the outputs (``/outputs/...``, ``output_routes``) and so
+``ha_routes``), the outputs and inputs (``output_routes``, ``input_routes``) and so
 on. The paths of later tasks answer 501 in the hagent error shape.
 """
 
@@ -49,6 +49,7 @@ from hagent_app.machine.bodies import (
 from hagent_app.machine.channel_index import route_list
 from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
+from hagent_app.machine.input_routes import InputRoutes
 from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
 from hagent_app.machine.output_routes import OutputRoutes
@@ -74,6 +75,7 @@ from hagent_app.providers.relay import (
 
 if TYPE_CHECKING:
     from hagent_app.ha.client import HAClient
+    from hagent_app.inputs.component import InputsComponent
     from hagent_app.machine.a2a import A2a
     from hagent_app.machine.apis import PeerApis
     from hagent_app.machine.files import Files
@@ -192,6 +194,8 @@ class ChannelServices:
     apis: PeerApis | None = None
     # The managed outputs and devices (TASK-241.4).
     outputs: OutputsComponent | None = None
+    # The managed inputs (TASK-271).
+    inputs: InputsComponent | None = None
     # The registered git repositories (TASK-241.7).
     repos: MachineRepos | None = None
     # The reads of the radio store (TASK-254.3).
@@ -370,6 +374,8 @@ class ChannelServer:
             OutputRoutes(services.outputs, channel_error, lambda r: r.app[AGENT]).add(
                 app
             )
+        if services.inputs is not None:
+            InputRoutes(services.inputs, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.repos is not None:
             RepoRoutes(services.repos, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.radio is not None:

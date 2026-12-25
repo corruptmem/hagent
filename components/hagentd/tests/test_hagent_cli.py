@@ -49,7 +49,7 @@ DOC = Path(__file__).resolve().parents[3] / "docs" / "hagent-cli.md"
 # The nouns whose services run in the channel of ``chat_env``, and the others.
 CHAT = (
     *("self", "inbox", "room", "message", "pin", "file", "request", "model", "agent"),
-    *("person", "port", "repo", "version", "backup", "api"),
+    *("person", "port", "repo", "version", "backup", "api", "input"),
 )
 ELSEWHERE = ("ha", "output", "radio")
 MakeModelEnv = Callable[..., Awaitable[ModelEnv]]
@@ -449,6 +449,53 @@ async def test_the_channel_accepts_the_output_examples(
     assert [o["value"] for o in listed["outputs"]] == [73.5]
     assert "- key: tank_level\n" in (await cli(sock, "output", "list")).out
     await _run_examples(sock, tmp_path, "output")
+
+
+@pytest.mark.parametrize(
+    ("spec", "value", "sent"),
+    [
+        ("--platform button --icon mdi:snowflake", None, None),
+        ("--platform select --option eco --option boost", "boost", "boost"),
+        ("--platform number --min 5 --max 25 --step 0.5 --unit °C", "21.5", 21.5),
+        ("--platform text --max 40", "42", "42"),
+        ("--platform switch --initial false", "true", True),
+    ],
+    ids=["button", "select", "number", "text", "switch"],
+)
+async def test_an_agent_runs_an_input_of_each_kind(
+    chat_env: ChatEnv,  # noqa: F811
+    spec: str,
+    value: str | None,
+    sent: Any,
+) -> None:
+    """TASK-271: make, change, read, set and remove an input."""
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    line = ("input", "set", "it", "--inbox", "people", *shlex.split(spec), "--json")
+    assert (await cli(sock, *line, "--name", "First")).code == 0
+    made = (await cli(sock, *line, "--name", "Second")).json
+    assert (made["name"], made["inbox"]) == ("Second", "people")
+    if value is None:
+        refused(await cli(sock, "input", "set-value", "it", "1"), "bad_request", 4)
+    else:
+        flags = ("--as-text",) if sent == "42" else ()
+        done = await cli(sock, "input", "set-value", "it", value, *flags, "--json")
+        assert (done.json["changed"], done.json["value"]) == (True, sent)
+    await chat_env.inputs.change(
+        agent.id,
+        "it",
+        {"boost": "eco", 21.5: 22, "42": "Hi", True: False}.get(sent),
+        user_id="ann",
+        user_name="Ann",
+        context_id=None,
+    )
+    read = ("inbox", "read", "--inbox", "people", "--wait", "20", "--json")
+    (item,) = (await cli(sock, *read)).json["items"]
+    listed = (await cli(sock, "input", "list", "--json")).json["inputs"]
+    assert [i["value"] for i in listed] == [item["data"]["data"]["value"]]
+    assert item["data"]["data"]["user_name"] == "Ann"
+    assert (await cli(sock, "input", "remove", "it")).code == 0
+    refused(await cli(sock, "input", "remove", "it"), "not_found", 5)
 
 
 async def test_the_channel_accepts_the_radio_examples(tmp_path: Path) -> None:

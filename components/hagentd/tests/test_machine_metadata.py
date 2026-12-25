@@ -206,7 +206,7 @@ async def test_the_files_show_the_facts_of_the_agent(env: Env) -> None:
     assert _read(env, agent, "outputs.json") == {
         "definition_version": 1,
         "entities": ["light.hall", "input_boolean.guest"],
-        "managed": {"outputs": [], "devices": []},
+        "managed": {"outputs": [], "devices": [], "inputs": []},
     }
     assert _read(env, agent, "subscriptions.json") == {
         "definition_version": 1,

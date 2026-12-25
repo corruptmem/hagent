@@ -14,9 +14,9 @@ Terms:
 - **Delivered result**: a result that the app returned to a waiting
   ``invoke`` command. The integration fires ``hagent_result`` only for
   results that it did not receive as response data.
-- **Declared input** (TASK-83): an HA entity that an agent of the removed code
-  harness declared. No agent declares inputs now: the command ``input``
-  answers ``unknown_input``.
+- **Managed input** (TASK-271): an HA entity that an agent defines and that a
+  person or an automation changes in HA. The command ``input`` carries the
+  change. ``InputsComponent`` checks it and gives it to the router.
 - **Run mark** (TASK-153): the start or the end of an invocation of an
   agent. A run mark sends the snapshot of the agent at once, with the new
   ``status``, ``running`` and ``last_result``.
@@ -107,6 +107,7 @@ from hagent_app.router.models import (
     InvocationResult,
 )
 from hagent_app.router.store import path_sql
+from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -147,6 +148,27 @@ class OutputSource(Protocol):
         ...
 
 
+class InputPort(Protocol):
+    """The managed inputs of an agent (TASK-271): ``InputsComponent``."""
+
+    async def link_inputs(self, agent_id: str) -> list[dict[str, Any]]:
+        """The inputs with their values, in the link form."""
+        ...
+
+    async def change(  # noqa: PLR0913 - one value for each field of the command
+        self,
+        agent_id: str,
+        key: str,
+        value: Any,
+        *,
+        user_id: str | None,
+        user_name: str | None,
+        context_id: str | None,
+    ) -> dict[str, Any]:
+        """Take a change from HA. Raise ``StoreError`` when it is refused."""
+        ...
+
+
 class _Connection:
     """One authenticated integration connection."""
 
@@ -181,13 +203,14 @@ class LinkComponent:
     name = "link"
     exempt_paths = (LINK_PATH,)
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - one source for each part of a snapshot
         self,
         events: ChangeEvents,
         router: RouterComponent,
         *,
         cost: CostSource | None = None,
         outputs: OutputSource | None = None,
+        inputs: InputPort | None = None,
         budgets: BudgetSource | None = None,
     ) -> None:
         self._events = events
@@ -211,6 +234,8 @@ class LinkComponent:
         self._cost = cost
         # The managed outputs of each agent (task-64): ``OutputsComponent``.
         self._outputs = outputs
+        # The managed inputs of each agent (TASK-271): ``InputsComponent``.
+        self._inputs = inputs
         self._ctx: AppContext | None = None
         self._config = LinkConfig()
         # The radio tap (TASK-254.1): its settings and the sink of the
@@ -502,13 +527,27 @@ class LinkComponent:
         return result.to_data()
 
     async def _input(self, msg: dict[str, Any]) -> dict[str, Any]:
-        """Refuse the change of a declared input. No agent declares inputs
-        since TASK-255.4. An integration can still hold an old entity."""
+        """Give the change of a managed input to the agent (TASK-271). An
+        integration can still hold an entity of an input that is gone."""
         command = parse_input(msg)
         await self._refuse_sub_agent(command.agent_id)
         if await self._agents().get(command.agent_id) is None:
             raise LinkError("agent_not_found", "no agent has this ID")
-        raise LinkError("unknown_input", "the agent has no declared inputs")
+        if self._inputs is None:
+            raise LinkError("unknown_input", "the agent has no inputs")
+        try:
+            return await self._inputs.change(
+                command.agent_id,
+                command.key,
+                command.value,
+                user_id=command.user_id,
+                user_name=command.user_name,
+                context_id=command.context_id,
+            )
+        except StoreError as err:
+            raise LinkError(err.code, err.message) from err
+        except RouterNotRunningError as err:
+            raise LinkError(NOT_RUNNING, str(err)) from err
 
     async def _default_on_timeout(self, agent_id: str) -> str:
         """``cancel`` for agents with control entities (the old outputs,
@@ -632,6 +671,17 @@ class LinkComponent:
             return None
         return outputs, devices
 
+    async def _link_inputs(self, agent: Agent) -> list[dict[str, Any]] | None:
+        """The managed inputs of the snapshot. ``None`` leaves the field out,
+        so the integration keeps the input entities."""
+        if self._inputs is None:
+            return []
+        try:
+            return await self._inputs.link_inputs(agent.id)
+        except Exception:
+            _LOG.warning("no input data for agent %s", agent.id, exc_info=True)
+            return None
+
     async def _snapshot(
         self, agent: Agent, owned: dict[str, str | None] | None = None
     ) -> dict[str, Any]:
@@ -679,7 +729,7 @@ class LinkComponent:
             cost_today_usd=None if cost is None else float(cost),
             last_result=last,
             outputs=outputs,
-            inputs=[],
+            inputs=await self._link_inputs(agent),
             budgets=budgets,
             devices=devices,
             durations=durations,
@@ -872,10 +922,12 @@ class LinkComponent:
 
     def _on_change(self, event: ChangeEvent) -> None:
         # ``outputs`` (task-64): a managed output of the agent changed.
+        # ``inputs`` (TASK-271): a managed input of the agent changed.
         # ``pins`` (TASK-158): a pin of an agent opened or closed.
         if event.topic in {
             "agents",
             "outputs",
+            "inputs",
             "pins",
         }:
             if event.topic == "agents":
@@ -1041,7 +1093,7 @@ def _fit_hello(hello: dict[str, Any]) -> list[tuple[str, int]]:
         agent[OUTPUTS_WITHHELD] = True
         withheld.append((str(agent["id"]), size))
         total -= size - _size(agent)
-    # The declared inputs (TASK-83) have the same bound as the outputs. A
+    # The managed inputs (TASK-271) have the same bound as the outputs. A
     # snapshot without ``inputs`` keeps the input entities of the agent.
     for _size_before, index in sorted(
         ((_size(a), i) for i, a in enumerate(agents) if "inputs" in a), reverse=True

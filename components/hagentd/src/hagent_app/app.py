@@ -96,6 +96,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     serves the UI files on every path that does not start with ``api/``.
     """
     from hagent_app.chat import ChatComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.inputs.component import (  # noqa: PLC0415 - import cycle
+        InputsComponent,
+    )
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
     from hagent_app.machine.chat_api import (  # noqa: PLC0415 - import cycle
@@ -197,6 +200,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     outputs = OutputsComponent(http.events)
     tools.outputs = outputs
     http.add_routes(outputs.routes())
+    # Managed inputs (TASK-271): entities that an agent defines and that a
+    # person changes in HA.
+    inputs = InputsComponent(http.events)
+    outputs.inputs = inputs.overview
+    http.add_routes(inputs.routes())
     # The background prune of the rows of deleted agents and of the machine
     # inbox (TASK-219; TASK-255.3 moved it out of the pipeline harness).
     agent_retention = AgentRetentionComponent(events=http.events)
@@ -272,6 +280,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     machine.rooms = rooms.service
     # The managed outputs of the channel path /outputs (TASK-241.4).
     machine.outputs = outputs
+    # The managed inputs of the channel path /inputs, and the way of a change
+    # from HA into an inbox (TASK-271).
+    machine.inputs = inputs
+    inputs.submit = router.submit
+    inputs.room = machine.input_refusal
     # The scheduler holds the agent state of the self tools and sees each
     # agent service call, to find own writes (design section 12).
     scheduler = SchedulerComponent(router, tools, http.events)
@@ -297,6 +310,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         router,
         cost=agent_cost,
         outputs=outputs,
+        inputs=inputs,
         budgets=spent_budgets,
     )
     http.add_routes(link.routes())
@@ -328,7 +342,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     link.status = machine.sensor_status
 
     def output_entity(unique_id: str) -> str | None:
-        # The HA entity of a managed output, from the last registry snapshot
+        # The HA entity of a managed output or input, from the last registry snapshot
         # (best effort: the Outputs tab only shows it).
         registry = tools.registry_handle.registry
         snapshot = None if registry is None else registry.last()
@@ -340,6 +354,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         return None
 
     outputs.entity_id = output_entity
+    inputs.entity_id = output_entity
 
     def inspect_secrets() -> list[str]:
         # The link secret, the HA access token and every API key.
@@ -454,6 +469,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         agents,
         pins,
         outputs,
+        inputs,
         record_retention,
         agent_retention,
         tools,

@@ -33,7 +33,8 @@ type Path = Literal["rule", "agent_turn", "fallback", "code", "conversation", "m
 # that the app makes on its own. Only the app makes it; the link refuses it.
 # ``room`` is the mention of an agent in a room (TASK-268.2): only the room
 # service makes it, and the link refuses it.
-# Old rows also hold ``test``, ``fork``, ``input`` and ``operator``: the
+# ``input`` is a change of a managed input in HA (TASK-271).
+# Old rows also hold ``test``, ``fork`` and ``operator``: the
 # harnesses that made them are removed (TASK-255.3, TASK-255.4).
 SOURCES = frozenset(
     {
@@ -59,6 +60,11 @@ PEER_SOURCE = "peer"
 ROOM_SOURCE = "room"
 # The sources of a message from another agent: a restart never cancels them.
 MESSAGE_SOURCES = frozenset({PEER_SOURCE, ROOM_SOURCE})
+# A change of a managed input in HA (TASK-271).
+INPUT_SOURCE = "input"
+# The sources that mode ``restart`` never cancels: their sender got "queued"
+# and does not learn of a loss.
+KEPT_SOURCES = MESSAGE_SOURCES | {INPUT_SOURCE}
 # The chat of the management UI (task-23).
 CHAT_SOURCE = "chat"
 # The key of the sender block in the caller data and the turn data of a

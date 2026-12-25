@@ -32,6 +32,8 @@ from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.http.events import ChangeEvents
 from hagent_app.ingress import IngressGuard
+from hagent_app.inputs.component import InputsComponent
+from hagent_app.inputs.spec import parse_spec
 from hagent_app.link import (
     INFO_PATH,
     LINK_PATH,
@@ -97,6 +99,7 @@ class Env:
     session: aiohttp.ClientSession
     costs: dict[str, tuple[Decimal, Decimal]]
     outputs: OutputsComponent
+    inputs: InputsComponent
 
     @property
     def base(self) -> str:
@@ -145,6 +148,13 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
         http.add_middleware(guard.middleware)
         outputs = OutputsComponent(events)
+        inputs = InputsComponent(events)
+        inputs.submit = router.submit
+
+        async def room(_request: InvocationRequest) -> None:
+            return None
+
+        inputs.room = room
 
         async def budgets(_agent_id: str) -> list[dict[str, Any]]:
             return []
@@ -154,6 +164,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             router,
             cost=cost,
             outputs=outputs,
+            inputs=inputs,
             budgets=budgets,
         )
 
@@ -162,7 +173,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
 
         link.installation_budgets = no_installation_budgets
         http.add_routes(link.routes())
-        components: list[Component] = [guard, outputs, router, link, http]
+        components: list[Component] = [guard, outputs, inputs, router, link, http]
         for component in components:
             await component.start(ctx)
         try:
@@ -179,6 +190,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
                     session,
                     costs,
                     outputs,
+                    inputs,
                 )
         finally:
             _BACKLOG.clear()
@@ -898,14 +910,14 @@ async def test_a_second_connection_does_not_hide_a_new_status(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_19(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_20(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 19)
+    assert (hello["protocol"], hello["revision"]) == (1, 20)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1327,20 +1339,85 @@ def test_a_too_large_hello_leaves_out_the_outputs_of_the_largest_agents(
     assert "outputs" in fits["agents"][0]
 
 
-# ------------------------------------------------------ declared inputs
+# ------------------------------------------------------ managed inputs
 
 
-async def test_no_agent_has_inputs(env: Env) -> None:
-    """The inputs belonged to the code harness, which TASK-255.4 removed. The
-    field stays, for an integration that reads it."""
+TARGET = {"key": "target", "name": "Target", "platform": "number", "min": 5, "max": 25}
+
+
+async def test_a_change_of_an_input_reaches_the_agent(env: Env) -> None:
+    """TASK-271: the snapshot holds the input. The command ``input`` gives the
+    value and the HA user to the agent, and the new snapshot shows it."""
     agent = await env.agent(name="Box")
+    await env.outputs.create(agent.id, "device", {"key": "bed", "name": "Bed"})
+    await env.inputs.put(agent.id, parse_spec({**TARGET, "device": "bed"}))
     ws = await env.connect()
     [snapshot] = (await receive_type(ws, "hello"))["agents"]
-    assert snapshot["inputs"] == []
-    resp = await command(ws, 1, "input", agent_id=agent.id, key="boost", value=True)
-    assert resp["success"] is False
-    assert resp["error"]["code"] == "unknown_input"
+    [item] = snapshot["inputs"]
+    assert (item["key"], item["device"], item["value"]) == ("target", "bed", None)
+    # Only the fields of docs/link.md: the inbox stays in the app.
+    assert "inbox" not in item
+    # A bidirectional override and a line end in the name of a person.
+    who = {"user_id": "a1", "user_name": "Ann\u202e\nExample", "context_id": "c1"}
+    resp = await command(
+        ws, 1, "input", agent_id=agent.id, key="target", value=21, **who
+    )
+    assert resp["success"] is True
+    assert resp["data"]["status"] == "queued"
+    while True:
+        snap = (await receive_type(ws, "agent"))["agent"]
+        if snap["inputs"][0]["value"] == 21:
+            break
+    assert (snap["inputs"][0]["user_id"], snap["inputs"][0]["context_id"]) == (
+        "a1",
+        "c1",
+    )
+    [turn] = env.turns.calls
+    assert turn.data["value"] == 21
+    assert (turn.data["user_id"], turn.data["user_name"]) == ("a1", "Ann Example")
+
+
+async def test_the_link_refuses_a_bad_input_command(env: Env) -> None:
+    agent, other = await env.agent(name="Box"), await env.agent(name="Other")
+    await env.inputs.put(agent.id, parse_spec(TARGET))
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    cases: list[tuple[str, dict[str, Any]]] = [
+        ("unknown_input", {"agent_id": agent.id, "key": "boost", "value": 21}),
+        # The input of another agent is no input of this agent.
+        ("unknown_input", {"agent_id": other.id, "key": "target", "value": 21}),
+        ("agent_not_found", {"agent_id": "0" * 32, "key": "target", "value": 21}),
+        ("invalid_value", {"agent_id": agent.id, "key": "target", "value": 99}),
+        ("invalid_value", {"agent_id": agent.id, "key": "target", "value": None}),
+        (
+            "invalid_message",
+            {"agent_id": agent.id, "key": "target", "value": 21, "user_name": 3},
+        ),
+    ]
+    for number, (code, fields) in enumerate(cases, 1):
+        resp = await command(ws, number, "input", **fields)
+        assert (resp["success"], resp["error"]["code"]) == (False, code), fields
+    await env.agents.set_enabled(agent.id, False)
+    resp = await command(ws, 9, "input", agent_id=agent.id, key="target", value=21)
+    assert resp["error"]["code"] == "agent_off"
+    [row] = await env.inputs.rows(agent.id)
+    assert (row.value, row.value_at) == (None, None)
     assert env.turns.calls == []
+
+
+async def test_a_failed_read_of_the_inputs_leaves_the_field_out(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The integration then keeps the input entities."""
+
+    async def fail(agent_id: str) -> list[dict[str, Any]]:
+        raise StoreError("unavailable", "database is locked")
+
+    await env.agent(name="Box")
+    monkeypatch.setattr(env.inputs, "link_inputs", fail)
+    ws = await env.connect()
+    [snapshot] = (await receive_type(ws, "hello"))["agents"]
+    assert "inputs" not in snapshot
 
 
 async def test_the_snapshot_holds_the_devices_with_the_outputs(

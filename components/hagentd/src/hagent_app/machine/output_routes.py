@@ -8,11 +8,11 @@ store that the tool ``output.set`` uses too. The rules:
 - own outputs only: the agent ID comes from the socket (section 3.1),
   never from the path or the body. A key of another agent is an unknown
   key, so a call cannot reach the output of another agent;
-- at most ``guardrails.max_outputs`` outputs and 50 devices;
+- at most ``guardrails.max_outputs`` outputs and inputs, and 50 devices;
 - at most ``guardrails.max_output_changes`` value changes in 60 s (a
   confirmation does not count);
 - the 1 MiB bound of the outputs list in the link;
-- a device that an output names cannot go (``device_in_use``).
+- a device that an output or an input names cannot go (``device_in_use``).
 
 A value write answers with ``context_id``: the HA context ID of the state
 change that the write causes. The runner of a repository adds it to its own
@@ -59,6 +59,7 @@ RETRY_SECONDS = 60.0
 # limit.
 CODES: Mapping[str, str] = {
     "unknown_output": "not_found",
+    "unknown_input": "not_found",
     "not_owner": "not_found",
     "agent_not_found": "not_found",
     "invalid_value": "bad_request",
@@ -76,18 +77,18 @@ CODES: Mapping[str, str] = {
 }
 
 
-class _RefusedError(Exception):
+class RefusedError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
 
 
-def _key(request: web.Request) -> str:
+def checked_key(request: web.Request) -> str:
     key = request.match_info["key"]
     if not _KEY.match(key):
         msg = f"{key!r} is not a key: a-z, 0-9 and _, a letter first, at most 48"
-        raise _RefusedError("bad_request", msg)
+        raise RefusedError("bad_request", msg)
     return key
 
 
@@ -96,19 +97,43 @@ def _spec(model: type[OutputSpec | DeviceSpec], key: str, body: Any) -> dict[str
     The store compares this form, so a ``PUT`` with the same body changes
     nothing."""
     if not isinstance(body, dict):
-        raise _RefusedError("bad_request", "the body is a JSON object")
+        raise RefusedError("bad_request", "the body is a JSON object")
     if body.get("key", key) != key:
-        raise _RefusedError(
+        raise RefusedError(
             "bad_request", "the key of the body is not the key of the path"
         )
     try:
         return model.model_validate({**body, "key": key}).to_data()
     except ValidationError as err:
-        parts = [
-            f"{'.'.join(str(p) for p in e['loc']) or 'spec'}: {e['msg']}"
-            for e in err.errors(include_url=False, include_context=False)[:5]
-        ]
-        raise _RefusedError("bad_request", "; ".join(parts)) from None
+        raise spec_problem(err) from None
+
+
+def spec_problem(err: ValidationError) -> RefusedError:
+    """The refusal of a spec that fails its model."""
+    parts = [
+        f"{'.'.join(str(p) for p in e['loc']) or 'spec'}: {e['msg']}"
+        for e in err.errors(include_url=False, include_context=False)[:5]
+    ]
+    return RefusedError("bad_request", "; ".join(parts))
+
+
+def wrapped(
+    handler: Callable[[web.Request], Any], error: Callable[..., web.Response]
+) -> Callable[[web.Request], Any]:
+    """``handler`` with the channel error of each refusal."""
+
+    async def run(request: web.Request) -> web.StreamResponse:
+        try:
+            response: web.StreamResponse = await handler(request)
+        except RefusedError as err:
+            return error(err.code, err.message)
+        except StoreError as err:
+            code = CODES.get(err.code, "upstream_error")
+            retry = _retry(err) if code == "rate_limited" else None
+            return error(code, err.message, retry_after=retry)
+        return response
+
+    return run
 
 
 def _retry(err: StoreError) -> float:
@@ -120,7 +145,7 @@ def _retry(err: StoreError) -> float:
 
 def _attributes(value: Any) -> dict[str, Any] | None:
     if value is not None and not isinstance(value, dict):
-        raise _RefusedError("bad_request", "attributes is a JSON object")
+        raise RefusedError("bad_request", "attributes is a JSON object")
     return value
 
 
@@ -151,18 +176,7 @@ class OutputRoutes:
     def _wrap(
         self, handler: Callable[[web.Request], Any]
     ) -> Callable[[web.Request], Any]:
-        async def run(request: web.Request) -> web.StreamResponse:
-            try:
-                response: web.StreamResponse = await handler(request)
-            except _RefusedError as err:
-                return self._error(err.code, err.message)
-            except StoreError as err:
-                code = CODES.get(err.code, "upstream_error")
-                retry = _retry(err) if code == "rate_limited" else None
-                return self._error(code, err.message, retry_after=retry)
-            return response
-
-        return run
+        return wrapped(handler, self._error)
 
     # ------------------------------------------------------------ outputs
 
@@ -178,12 +192,12 @@ class OutputRoutes:
     async def _row(self, agent_id: str, key: str) -> OutputRow:
         row = (await self._outputs.specs(agent_id)).get(key)
         if row is None:
-            raise _RefusedError("not_found", f"you have no output {key!r}")
+            raise RefusedError("not_found", f"you have no output {key!r}")
         return row
 
     async def _put(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
-        key = _key(request)
+        key = checked_key(request)
         spec = _spec(OutputSpec, key, await read_json(request))
         status = 200
         current = (await self._outputs.specs(agent_id)).get(key)
@@ -203,21 +217,21 @@ class OutputRoutes:
 
     async def _delete(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
-        row = await self._row(agent_id, _key(request))
+        row = await self._row(agent_id, checked_key(request))
         await self._outputs.delete(agent_id, "output", row.id)
         return web.Response(status=204)
 
     async def _value(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
-        key = _key(request)
+        key = checked_key(request)
         body = await read_json(request)
         if not isinstance(body, dict) or "value" not in body:
-            raise _RefusedError(
+            raise RefusedError(
                 "bad_request", 'the body is {"value": ..., "attributes": {}}'
             )
         stray = sorted(set(body) - {"value", "attributes"})
         if stray:
-            raise _RefusedError("bad_request", f"unknown fields: {', '.join(stray)}")
+            raise RefusedError("bad_request", f"unknown fields: {', '.join(stray)}")
         attributes = _attributes(body.get("attributes"))
         # The store checks the value and the attributes against the spec,
         # the rate bound and the link bound, in one transaction.
@@ -242,22 +256,22 @@ class OutputRoutes:
         body = await read_json(request)
         usage = 'the body is {"values": {"<key>": ...}, "attributes": {}}'
         if not isinstance(body, dict) or not isinstance(body.get("values"), dict):
-            raise _RefusedError("bad_request", usage)
+            raise RefusedError("bad_request", usage)
         stray = sorted(set(body) - {"values", "attributes"})
         if stray:
-            raise _RefusedError("bad_request", f"unknown fields: {', '.join(stray)}")
+            raise RefusedError("bad_request", f"unknown fields: {', '.join(stray)}")
         values: dict[str, Any] = body["values"]
         if not values:
-            raise _RefusedError("bad_request", "values names no output")
+            raise RefusedError("bad_request", "values names no output")
         for key in values:
             if not _KEY.match(key):
-                raise _RefusedError("bad_request", f"{key!r} is not a key")
+                raise RefusedError("bad_request", f"{key!r} is not a key")
         attributes = _attributes(body.get("attributes")) or {}
         for key, attrs in attributes.items():
             _attributes(attrs)
             if key not in values:
                 msg = f"attributes for {key!r} need a value in values"
-                raise _RefusedError("bad_request", msg)
+                raise RefusedError("bad_request", msg)
         context_id = new_context_id()
         result = await self._outputs.set_values(
             agent_id,
@@ -279,12 +293,12 @@ class OutputRoutes:
     async def _device(self, agent_id: str, key: str) -> DeviceRow:
         row = (await self._outputs.device_specs(agent_id)).get(key)
         if row is None:
-            raise _RefusedError("not_found", f"you have no device {key!r}")
+            raise RefusedError("not_found", f"you have no device {key!r}")
         return row
 
     async def _put_device(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
-        key = _key(request)
+        key = checked_key(request)
         spec = _spec(DeviceSpec, key, await read_json(request))
         status = 200
         current = (await self._outputs.device_specs(agent_id)).get(key)
@@ -303,6 +317,6 @@ class OutputRoutes:
 
     async def _delete_device(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
-        row = await self._device(agent_id, _key(request))
+        row = await self._device(agent_id, checked_key(request))
         await self._outputs.delete(agent_id, "device", row.id)
         return web.Response(status=204)

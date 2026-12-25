@@ -685,7 +685,8 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
 ) -> Put:
     """Insert one item in the transaction of the caller (``Inbox.put``).
     ``over_limit`` puts the item also at the limit of waiting items: an
-    item of the app that must never go (a ``question_expired`` item). The
+    item that must never go (a ``question_expired`` item, or a change of an
+    input that the app took, TASK-271). The
     caller then calls ``Inbox.added``. The events of the machine do not count
     for the limit: the agent cannot block an item of the operator or the
     app."""
@@ -986,12 +987,14 @@ class Inbox:
         invocation_id: str | None = None,
         deadline: datetime | None = None,
         merge_key: str | None = None,
+        over_limit: bool = False,
         inbox: str = DEFAULT_INBOX,
     ) -> Put:
-        """Add one item. A ``trigger`` item with ``merge_key`` merges into a
-        queued item with the same key. At the limit of waiting items, a
-        trigger or peer item is dropped and counted (``Put.item`` is
-        ``None``); each other kind raises ``InboxError`` ``inbox_full``."""
+        """Add one item. ``over_limit``: as ``insert_item``. A ``trigger``
+        item with ``merge_key`` merges into a queued item with the same key.
+        At the limit of waiting items, a trigger or peer item is dropped and
+        counted (``Put.item`` is ``None``); each other kind raises
+        ``InboxError`` ``inbox_full``."""
         now = self.now()
 
         def run(conn: sqlite3.Connection) -> Put:
@@ -1007,6 +1010,7 @@ class Inbox:
                     invocation_id=invocation_id,
                     deadline=deadline,
                     merge_key=merge_key,
+                    over_limit=over_limit,
                     inbox=inbox,
                 )
 
@@ -1018,6 +1022,21 @@ class Inbox:
         else:
             self._changed(agent_id, "merged" if put.merged else "added", (inbox,))
         return put
+
+    async def has_room(self, agent_id: str, inbox: str, merge_key: str | None) -> bool:
+        """True when the inbox takes one more trigger item: it is below the
+        limit of waiting items, or the item merges into one that waits."""
+
+        def run(conn: sqlite3.Connection) -> bool:
+            if waiting_count(conn, agent_id, inbox, events=False) < MAX_WAITING_ITEMS:
+                return True
+            return (
+                merge_key is not None
+                and _merge_target(conn, agent_id, inbox, "trigger", merge_key)
+                is not None
+            )
+
+        return await self._db.run(run)
 
     async def add_event(self, agent_id: str, event: Event) -> Receipt:
         """Add an item for a program of the machine (``POST /inbox/items``).
@@ -1512,6 +1531,19 @@ class Inbox:
             )
 
 
+def _merge_target(
+    conn: sqlite3.Connection, agent_id: str, inbox: str, kind: str, key: str
+) -> Item | None:
+    """The queued item that a new item with the merge key ``key`` merges into."""
+    row = conn.execute(
+        "SELECT * FROM machine_inbox WHERE agent_id = ? AND inbox = ? AND kind = ?"
+        " AND merge_key = ? AND state = 'queued' AND item_key IS NULL"
+        " ORDER BY id DESC LIMIT 1",
+        (agent_id, inbox, kind, key),
+    ).fetchone()
+    return None if row is None else Item.from_row(row)
+
+
 def _merge(  # noqa: PLR0913, PLR0917 - what names the waiting item
     conn: sqlite3.Connection,
     agent_id: str,
@@ -1524,15 +1556,9 @@ def _merge(  # noqa: PLR0913, PLR0917 - what names the waiting item
     """Merge a new trigger or event into the queued item of the same inbox and
     kind with the merge key ``key``. A leased item takes no merge. An item with
     a repeat key takes none too: its sender counts on its data."""
-    row = conn.execute(
-        "SELECT * FROM machine_inbox WHERE agent_id = ? AND inbox = ? AND kind = ?"
-        " AND merge_key = ? AND state = 'queued' AND item_key IS NULL"
-        " ORDER BY id DESC LIMIT 1",
-        (agent_id, inbox, kind, key),
-    ).fetchone()
-    if row is None:
+    old = _merge_target(conn, agent_id, inbox, kind, key)
+    if old is None:
         return None
-    old = Item.from_row(row)
     data = dict(old.data)
     for field in ("trigger", "data") if kind == "trigger" else ("text", "data"):
         data[field] = body.get(field)

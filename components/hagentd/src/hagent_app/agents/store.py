@@ -702,6 +702,7 @@ def _delete_one(conn: sqlite3.Connection, agent: Agent) -> None:
     # Managed outputs (task-64) belong to the agent: the integration removes
     # the agent device, and so their entities.
     conn.execute("DELETE FROM managed_outputs WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM managed_inputs WHERE agent_id = ?", (agent.id,))
     # Their devices (TASK-137) go with them.
     conn.execute("DELETE FROM managed_devices WHERE agent_id = ?", (agent.id,))
     # Their write history (TASK-111) goes with them, in the background prune

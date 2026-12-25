@@ -40,7 +40,7 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
 from hagent_app.machine.inbox import Inbox, InboxError, Item
-from hagent_app.router.models import PEER_KEY, PERSON_KEY, ROOM_KEY
+from hagent_app.router.models import INPUT_SOURCE, PEER_KEY, PERSON_KEY, ROOM_KEY
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
@@ -146,6 +146,8 @@ class ItemSpec:
     data: dict[str, Any]
     merge_key: str | None = None
     deadline: bool = False
+    # The app took the change before the put, so the item must not go.
+    over_limit: bool = False
 
 
 def result_problem(schema: Any, result: Any) -> str | None:
@@ -177,6 +179,12 @@ def _caller(request: InvocationRequest) -> dict[str, Any]:
 
 
 def _merge_key(request: InvocationRequest) -> str | None:
+    """The merge key of a trigger, or ``None`` for a trigger that never merges.
+
+    The changes of one managed input merge (TASK-271): a select, a number, a
+    text and a switch hold a state, so only the newest value matters, and a
+    slider sends many values. A press of a button is an event: two presses can
+    come from two persons, so each one stays an item of its own."""
     caller = request.caller
     for key in ("trigger_id", "schedule_id", "subscription_id"):
         value = caller.get(key)
@@ -184,7 +192,7 @@ def _merge_key(request: InvocationRequest) -> str | None:
             return f"{request.source}:{key}:{value}"
     if "review" in caller:
         return f"{request.source}:review:{json.dumps(caller['review'], sort_keys=True)}"
-    if "input" in caller:
+    if "input" in caller and request.data.get("platform") != "button":
         return f"{request.source}:input:{json.dumps(caller['input'], sort_keys=True)}"
     return None
 
@@ -195,6 +203,10 @@ def _trigger_text(request: InvocationRequest) -> str:
     schedule = request.data.get("schedule")
     note = schedule.get("note") if isinstance(schedule, Mapping) else None
     name = note or caller.get("trigger_id") or caller.get("subscription_id")
+    if request.source == INPUT_SOURCE:
+        # The name that the agent gave. The value is data of a person or an
+        # automation, so it stays out of this text.
+        name = request.data.get("name")
     return f"{title} '{name}'" if name else title
 
 
@@ -253,6 +265,7 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
             _trigger_text(request),
             {"trigger": trigger, "data": dict(request.data)},
             merge_key=_merge_key(request),
+            over_limit=source == INPUT_SOURCE,
         )
     if source == "peer":
         block = caller.get(PEER_KEY)
@@ -396,6 +409,7 @@ class MachineHarness(BaseHarness):
                     invocation_id=run.invocation_id,
                     deadline=deadline,
                     merge_key=spec.merge_key,
+                    over_limit=spec.over_limit,
                     inbox=request.inbox,
                 )
             except InboxError as err:

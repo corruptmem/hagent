@@ -76,7 +76,7 @@ from hagent_app.router.models import (
     EXCEEDS_PARENT,
     FALLBACK_ERROR,
     HARNESS_UNAVAILABLE,
-    MESSAGE_SOURCES,
+    KEPT_SOURCES,
     NO_LAST_RESULT,
     NOT_RUNNING,
     PARENT_NOT_FOUND,
@@ -604,11 +604,11 @@ class RouterComponent:
                 self._add_part(lane, target, job)
                 return handle
             if mode == "restart":
-                # A message of another agent is never cancelled by a restart
-                # (task-55 review L2): the sender got "queued" and does not
-                # learn of a loss.
+                # A message of another agent and a change of an input are never
+                # cancelled by a restart (task-55 review L2, TASK-271): the
+                # sender got "queued" and does not learn of a loss.
                 for other in [*lane.running, *lane.waiting]:
-                    if other.request.source not in MESSAGE_SOURCES:
+                    if other.request.source not in KEPT_SOURCES:
                         self._cancel_job(lane, other, "cancelled")
             lane.waiting.append(job)
             self._pump(lane)
@@ -764,9 +764,10 @@ class RouterComponent:
             # ``_release``).
             return "queued", self._config.assist_queue_size
         concurrency = agent.definition.concurrency
-        if request.source in MESSAGE_SOURCES and concurrency.mode == "restart":
+        if request.source in KEPT_SOURCES and concurrency.mode == "restart":
             # A message never cancels the work of another agent
-            # (task-55): it waits as in mode queued.
+            # (task-55), and a change of an input never cancels another one
+            # (TASK-271): it waits as in mode queued.
             return "queued", concurrency.queue_size
         return concurrency.mode, concurrency.queue_size
 

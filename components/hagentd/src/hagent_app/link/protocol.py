@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 18. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 20. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -18,6 +18,7 @@ from typing import Any
 from hagent_app.agents import Agent
 from hagent_app.common.attachments import Attachment
 from hagent_app.common.inboxes import checked_inbox
+from hagent_app.common.people import clean_name
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.router.models import InvocationRequest, InvocationResult
 
@@ -46,9 +47,11 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # lists and objects too. It adds no field; TASK-254.1: revision 18 adds the
 # radio tap: the ``radio`` field of the ``hello``, the message ``radio`` and
 # the command ``radio_records``; TASK-266.2: revision 19 adds the field
-# ``inbox`` of the command ``invoke``.
+# ``inbox`` of the command ``invoke``; TASK-271: revision 20 adds the input
+# field ``device`` and the field ``user_name`` of the command ``input``. The
+# managed inputs of machine agents use the messages of revision 4.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 19
+PROTOCOL_REVISION = 20
 # The ``hello`` field and the message type of the radio tap settings, and the
 # command of the radio records (revision 18, TASK-254.1). The objects are in
 # ``hagent_app.radio``.
@@ -316,9 +319,10 @@ def agent_snapshot(  # noqa: PLR0913
     (revision 6, TASK-137). The app sends it together with ``outputs`` only:
     ``None`` leaves it out, and the integration then changes no device.
 
-    ``inputs`` is the complete list of the declared inputs (revision 4,
-    TASK-83). No agent declares inputs since TASK-255.4: the app sends an
-    empty list, so that the integration removes old input entities.
+    ``inputs`` is the complete list of the managed inputs of the agent, with
+    their values (revision 4, TASK-83; since TASK-271 for machine agents).
+    ``None`` leaves the field out when the app cannot read the inputs: the
+    integration then changes no input entity.
 
     ``durations`` maps ``last_invocation`` to its duration object or
     ``None`` (revision 10, TASK-153, ``link/durations.py``). A key that is
@@ -360,13 +364,15 @@ def agent_snapshot(  # noqa: PLR0913
 
 @dataclass(frozen=True, slots=True)
 class InputCommand:
-    """A parsed ``input`` command (revision 4, TASK-83)."""
+    """A parsed ``input`` command (revision 4, TASK-83). ``user_name`` is the
+    HA name of the user (revision 20): one line of data, or ``None``."""
 
     agent_id: str
     key: str
     value: Any
     user_id: str | None
     context_id: str | None
+    user_name: str | None = None
 
 
 _INPUT_KEY = re.compile(r"[a-z][a-z0-9_]{0,47}")
@@ -384,7 +390,7 @@ def _ha_id(msg: Mapping[str, Any], name: str) -> str | None:
 
 def parse_input(msg: Mapping[str, Any]) -> InputCommand:
     """Parse an ``input`` command. Raise ``LinkError`` if it is not valid.
-    The app checks the value against the declared spec later."""
+    The app checks the value against the spec of the input later."""
     agent_id = msg.get("agent_id")
     if not isinstance(agent_id, str) or not agent_id:
         raise LinkError(INVALID_MESSAGE, "'agent_id' must be a text")
@@ -396,6 +402,12 @@ def parse_input(msg: Mapping[str, Any]) -> InputCommand:
         raise LinkError(
             INVALID_MESSAGE, "'value' must be null, a bool, a number or a text"
         )
+    user_id = _ha_id(msg, "user_id")
+    name = msg.get("user_name")
+    if name is not None and not isinstance(name, str):
+        raise LinkError(INVALID_MESSAGE, "'user_name' must be a text or null")
+    # A name with no user ID names nobody.
+    user_name = clean_name(name, user_id) if name and user_id else None
     return InputCommand(
-        agent_id, key, value, _ha_id(msg, "user_id"), _ha_id(msg, "context_id")
+        agent_id, key, value, user_id, _ha_id(msg, "context_id"), user_name
     )

@@ -1,0 +1,481 @@
+"""The managed inputs component (TASK-271).
+
+A machine agent defines its inputs with the ``/inputs`` routes of its channel
+(``machine/input_routes.py``). This component keeps them and their values:
+
+- ``put``, ``delete``, ``rows``: the agent makes, changes, removes and lists
+  its inputs. ``put`` with the same spec changes nothing, so an agent can send
+  its specs at each start.
+- ``set_value``: the agent sets a value itself. This makes no inbox item.
+- ``change``: a change from HA, through the integration link. It becomes an
+  inbox item of the agent (router source ``input``).
+- ``link_inputs``: the inputs of the agent snapshot of the link.
+- ``DELETE api/agents/{id}/inputs/{key}``: the user deletes one input. The
+  list is a part of ``GET api/agents/{id}/outputs``.
+
+A change from HA (``change``):
+
+1. The app checks the agent, the value, the rate and the room of the inbox. It
+   never trusts the integration.
+2. It stores the value, then gives the change to the router. So an agent that
+   reads its item also reads the new value.
+3. When the router refuses the change at once (for example ``queue_full``),
+   the app puts the old value back. The caller gets the error, and HA shows it.
+
+One lock for each agent keeps these steps together.
+
+Merge rule: the changes of one ``select``, ``number``, ``text`` or ``switch``
+that wait in an inbox are one item with the newest value, because these inputs
+hold a state. Each press of a ``button`` is an item of its own, because a press
+is an event (``machine/harness.py``). A change to the value that the input
+already has makes no item.
+
+Limits: ``guardrails.max_outputs`` counts the outputs and the inputs together.
+``guardrails.max_output_changes`` bounds the changes from HA in 60 s and the
+writes of the agent in 60 s. Each has a count of its own, apart from the count
+of the outputs. So a person who moves a slider cannot stop the output writes of
+the agent.
+
+Scope: each method takes the agent ID from the caller (the link command, the
+socket of the machine or the route), and reads the inputs of that agent only.
+An input gives the agent no right in HA.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal
+from weakref import WeakValueDictionary
+
+from aiohttp import web
+
+from hagent_app.agents.store import find_agent
+from hagent_app.http.errors import ApiError, json_response
+from hagent_app.inputs import store
+from hagent_app.inputs.spec import (
+    ButtonSpec,
+    InputSpec,
+    InputValueError,
+    check_value,
+    initial_value,
+)
+from hagent_app.inputs.store import InputRow
+from hagent_app.outputs import store as output_store
+from hagent_app.outputs.component import RATE_WINDOW_SECONDS, check_agent, check_device
+from hagent_app.outputs.spec import KEY_PATTERN
+from hagent_app.router.models import AGENT_OFF, INPUT_SOURCE, InvocationRequest
+from hagent_app.storage import transaction
+from hagent_app.tools.stores import StoreError
+
+if TYPE_CHECKING:
+    from hagent_app.app import AppContext
+    from hagent_app.http.events import ChangeEvents
+    from hagent_app.router.component import InvocationHandle
+    from hagent_app.storage import Database
+
+TOPIC = "inputs"
+# The room for the value of one input in the link form: a text of 255
+# characters is at most 1530 bytes as JSON (``\\u`` escapes). The time, the
+# user ID and the context ID add about 200 bytes.
+VALUE_ROOM_BYTES = 1800
+_ROUTE = (
+    "/api/agents/{agent_id:[a-f0-9]{32}}/inputs/{key:" + KEY_PATTERN.strip("^$") + "}"
+)
+
+# The refusal of the harness for a new item (code, message), or ``None``.
+type RoomCheck = Callable[[InvocationRequest], Awaitable[tuple[str, str] | None]]
+type Submit = Callable[[InvocationRequest], Awaitable[InvocationHandle]]
+# Who changes the value: a person or an automation in HA, or the agent.
+type Writer = Literal["ha", "agent"]
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
+    """Refuse a spec that makes the inputs too large for the link. Each value
+    counts at its largest size."""
+    from hagent_app.link.protocol import MAX_OUTPUTS_BYTES  # noqa: PLC0415 - cycle
+
+    rows = store.list_for(conn, agent_id)
+    specs = [{**r.link(), "value": None} for r in rows]
+    size = len(json.dumps(specs, ensure_ascii=False).encode())
+    size += len(rows) * VALUE_ROOM_BYTES
+    if size > MAX_OUTPUTS_BYTES:
+        raise StoreError(
+            "outputs_too_large",
+            f"your inputs can have up to {size} bytes in the HA link, more "
+            f"than {MAX_OUTPUTS_BYTES}; delete inputs or shorten their options",
+        )
+
+
+def _checked(spec: InputSpec, value: Any) -> Any:
+    try:
+        return check_value(spec, value)
+    except InputValueError as err:
+        raise StoreError("invalid_value", str(err)) from None
+
+
+def _need(conn: sqlite3.Connection, agent_id: str, key: str) -> InputRow:
+    row = store.get(conn, agent_id, key)
+    if row is None:
+        raise StoreError("unknown_input", f"the agent has no input {key!r}")
+    return row
+
+
+def _same(row: InputRow, value: Any) -> bool:
+    """True when ``value`` is the value that the input has. A press is never
+    the same."""
+    return value is not None and bool(value == row.value)
+
+
+class InputsComponent:
+    """The store of managed inputs. List it before ``link``."""
+
+    name = "inputs"
+
+    def __init__(
+        self,
+        events: ChangeEvents | None = None,
+        *,
+        window: float = RATE_WINDOW_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._events = events
+        self._database: Database | None = None
+        self._window = window
+        self._clock = clock
+        # The times of the recent changes of each agent and writer. Only the
+        # database worker thread reads and writes it.
+        self._changes: dict[tuple[str, Writer], deque[float]] = {}
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        # The app sets these: the router, the harness check of a new item, and
+        # the HA entity ID of a unique ID.
+        self.submit: Submit | None = None
+        self.room: RoomCheck | None = None
+        self.entity_id: Callable[[str], str | None] | None = None
+
+    def bind(self, database: Database | None) -> None:
+        """Use ``database``, or none."""
+        self._database = database
+
+    async def start(self, ctx: AppContext) -> None:
+        """Bind the database."""
+        self.bind(ctx.db)
+
+    async def stop(self) -> None:
+        """Release the database."""
+        self._database = None
+
+    def _db(self) -> Database:
+        if self._database is None:
+            raise StoreError("unavailable", "managed inputs are not available yet")
+        return self._database
+
+    def _publish(self, action: str, agent_id: str, key: str) -> None:
+        if self._events is not None:
+            self._events.publish(TOPIC, action, agent_id, {"key": key})
+
+    def _lock(self, agent_id: str) -> asyncio.Lock:
+        lock = self._locks.get(agent_id)
+        if lock is None:
+            lock = self._locks[agent_id] = asyncio.Lock()
+        return lock
+
+    # ------------------------------------------------------------- specs
+
+    async def put(self, agent_id: str, spec: InputSpec) -> tuple[InputRow, bool]:
+        """Make or change an input. Return it, and true when it is new.
+
+        The same spec changes nothing. A new spec keeps the value when it
+        permits the value, else the input gets ``initial`` again."""
+        now = _now()
+
+        def write(conn: sqlite3.Connection) -> tuple[InputRow, str | None]:
+            with transaction(conn):
+                agent = check_agent(conn, agent_id)
+                data = spec.to_data()
+                current = store.get(conn, agent_id, spec.key)
+                if current is not None and current.spec == data:
+                    return current, None
+                check_device(conn, agent_id, data)
+                if current is None:
+                    guardrails = agent.definition.guardrails
+                    refused = guardrails.allows_output(spec.key, spec.platform)
+                    if refused is not None:
+                        raise StoreError("not_allowed", refused)
+                    limit = guardrails.max_outputs
+                    used = output_store.count(conn, agent_id)
+                    if used + store.count(conn, agent_id) >= limit:
+                        raise StoreError(
+                            "limit_reached",
+                            f"the agent can have at most {limit} managed outputs"
+                            " and inputs together",
+                        )
+                    store.insert(conn, agent_id, spec, now)
+                else:
+                    if current.spec.get("platform") != spec.platform:
+                        raise StoreError(
+                            "fixed_field",
+                            "the platform of an input cannot change; delete the "
+                            "input and create a new one",
+                        )
+                    store.replace_spec(conn, agent_id, spec.key, data, now)
+                    self._fit_value(conn, current, spec)
+                _check_link_size(conn, agent_id)
+                action = "created" if current is None else "updated"
+                return _need(conn, agent_id, spec.key), action
+
+        async with self._lock(agent_id):
+            row, action = await self._db().run(write)
+        if action is not None:
+            self._publish(action, agent_id, row.key)
+        return row, action == "created"
+
+    @staticmethod
+    def _fit_value(conn: sqlite3.Connection, old: InputRow, spec: InputSpec) -> None:
+        """Give the input ``initial`` when nobody set its value yet, or when
+        the new spec refuses the value."""
+        if isinstance(spec, ButtonSpec):
+            return
+        if old.value_at is not None:
+            try:
+                check_value(spec, old.value)
+            except InputValueError:
+                pass
+            else:
+                return
+        store.set_value(conn, old.agent_id, old.key, initial_value(spec), value_at=None)
+
+    async def delete(self, agent_id: str, key: str) -> None:
+        """Delete an input. The integration then removes its entity. An item
+        that waits in an inbox stays."""
+
+        def write(conn: sqlite3.Connection) -> bool:
+            with transaction(conn):
+                return store.delete(conn, agent_id, key)
+
+        async with self._lock(agent_id):
+            if not await self._db().run(write):
+                raise StoreError("unknown_input", f"the agent has no input {key!r}")
+        self._publish("deleted", agent_id, key)
+
+    async def rows(self, agent_id: str) -> list[InputRow]:
+        """The inputs of the agent, by key."""
+        return await self._db().run(lambda c: store.list_for(c, agent_id))
+
+    async def link_inputs(self, agent_id: str) -> list[dict[str, Any]]:
+        """The inputs of the agent for the agent snapshot of the link."""
+        return [r.link() for r in await self.rows(agent_id)]
+
+    async def overview(self, agent_id: str) -> list[dict[str, Any]]:
+        """The inputs of the agent for the management API."""
+        find = self.entity_id
+        items = [r.public() for r in await self.rows(agent_id)]
+        for item in items:
+            item["entity_id"] = None if find is None else find(item["unique_id"])
+        return items
+
+    # ------------------------------------------------------------- values
+
+    async def set_value(
+        self, agent_id: str, key: str, value: Any
+    ) -> tuple[InputRow, bool]:
+        """Store a value that the agent sets itself. It makes no inbox item.
+        Return the input, and true when the value changed."""
+        now = _now()
+
+        def write(conn: sqlite3.Connection) -> tuple[InputRow, bool]:
+            with transaction(conn):
+                agent = check_agent(conn, agent_id)
+                row = _need(conn, agent_id, key)
+                spec = row.parsed()
+                if isinstance(spec, ButtonSpec):
+                    raise StoreError("invalid_value", f"{key}: a button has no value")
+                checked = _checked(spec, value)
+                if _same(row, checked):
+                    return row, False
+                limit = agent.definition.guardrails.max_output_changes
+                at = self._check_rate(agent_id, "agent", limit)
+                context_id = output_store.new_context_id()
+                store.set_value(
+                    conn, agent_id, key, checked, value_at=now, context_id=context_id
+                )
+                got = _need(conn, agent_id, key)
+            self._count(agent_id, "agent", at)
+            return got, True
+
+        async with self._lock(agent_id):
+            row, changed = await self._db().run(write)
+        if changed:
+            self._publish("value", agent_id, key)
+        return row, changed
+
+    async def change(  # noqa: PLR0913 - one value for each field of the command
+        self,
+        agent_id: str,
+        key: str,
+        value: Any,
+        *,
+        user_id: str | None,
+        user_name: str | None,
+        context_id: str | None,
+    ) -> dict[str, Any]:
+        """Take a change from HA. Return the data of the link response.
+
+        Raise ``StoreError`` when the app does not take the change: the stored
+        value is then the old one, and the agent gets no item."""
+        # A link that closes cancels the command. The steps still end, so the
+        # value and the item agree.
+        task = asyncio.create_task(
+            self._change(agent_id, key, value, user_id, user_name, context_id)
+        )
+        return await asyncio.shield(task)
+
+    async def _change(  # noqa: PLR0913, PLR0917 - as ``change``
+        self,
+        agent_id: str,
+        key: str,
+        value: Any,
+        user_id: str | None,
+        user_name: str | None,
+        context_id: str | None,
+    ) -> dict[str, Any]:
+        now = _now()
+
+        def check(conn: sqlite3.Connection) -> tuple[InputRow, Any]:
+            agent = check_agent(conn, agent_id)
+            row = _need(conn, agent_id, key)
+            if not agent.enabled:
+                raise StoreError(AGENT_OFF, "the agent is off")
+            checked = _checked(row.parsed(), value)
+            if not _same(row, checked):
+                limit = agent.definition.guardrails.max_output_changes
+                self._check_rate(agent_id, "ha", limit)
+            return row, checked
+
+        def write(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                store.set_value(
+                    conn,
+                    agent_id,
+                    key,
+                    checked,
+                    value_at=now,
+                    user_id=user_id,
+                    user_name=user_name,
+                    context_id=context_id,
+                )
+
+        def put_back(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                store.set_value(
+                    conn,
+                    agent_id,
+                    key,
+                    row.value,
+                    value_at=row.value_at,
+                    user_id=row.user_id,
+                    user_name=row.user_name,
+                    context_id=row.context_id,
+                )
+
+        async def undo() -> None:
+            await db.run(put_back)
+            # Another event of the agent can have sent the new value to HA.
+            self._publish("value", agent_id, key)
+
+        async with self._lock(agent_id):
+            db = self._db()
+            row, checked = await db.run(check)
+            if _same(row, checked):
+                return {"status": "unchanged"}
+            request = InvocationRequest(
+                agent_id=agent_id,
+                source=INPUT_SOURCE,
+                data={
+                    "key": key,
+                    "name": row.spec["name"],
+                    "platform": row.spec["platform"],
+                    "value": checked,
+                    "changed_at": now,
+                    "user_id": user_id,
+                    "user_name": user_name,
+                },
+                caller={"input": key},
+                inbox=row.spec["inbox"],
+            )
+            if self.submit is None or self.room is None:
+                raise StoreError("unavailable", "managed inputs are not available yet")
+            refused = await self.room(request)
+            if refused is not None:
+                raise StoreError(*refused)
+            await db.run(write)
+            try:
+                handle = await self.submit(request)
+            except BaseException:
+                await undo()
+                raise
+            if handle.done():
+                result = await handle.result()
+                if result.status in {"error", "cancelled"}:
+                    await undo()
+                    raise StoreError(
+                        result.error_code or result.status, result.error or "refused"
+                    )
+            await db.run(lambda _c: self._count(agent_id, "ha", self._clock()))
+        self._publish("value", agent_id, key)
+        return {"invocation_id": handle.invocation_id, "status": "queued"}
+
+    def _check_rate(self, agent_id: str, writer: Writer, limit: int) -> float:
+        """Raise ``rate_limited`` when one more change passes ``limit``, the
+        ``guardrails.max_output_changes`` of the agent. Return the time now."""
+        now = self._clock()
+        times = self._changes.get((agent_id, writer), deque())
+        while times and times[0] <= now - self._window:
+            times.popleft()
+        if len(times) >= limit:
+            wait = max(0.0, times[0] + self._window - now) if times else 0.0
+            raise StoreError(
+                "rate_limited",
+                f"the inputs of the agent take at most {limit} changes in "
+                f"{self._window:g} s (guardrails.max_output_changes); try again "
+                f"in {wait:.0f} s",
+                retry_after=wait,
+            )
+        return now
+
+    def _count(self, agent_id: str, writer: Writer, now: float) -> None:
+        """Record one change. Forget the idle agents."""
+        for key, times in list(self._changes.items()):
+            if not times or times[-1] <= now - self._window:
+                del self._changes[key]
+        self._changes.setdefault((agent_id, writer), deque()).append(now)
+
+    # ------------------------------------------------------------- routes
+
+    def routes(self) -> list[web.RouteDef]:
+        """The management routes."""
+        return [web.delete(_ROUTE, self._delete)]
+
+    async def _delete(self, request: web.Request) -> web.Response:
+        agent_id, key = request.match_info["agent_id"], request.match_info["key"]
+        try:
+            if await self._db().run(lambda c: find_agent(c, agent_id)) is None:
+                raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
+            await self.delete(agent_id, key)
+        except StoreError as err:
+            if err.code == "unknown_input":
+                raise ApiError(404, "not_found", err.message) from err
+            raise ApiError(503, err.code, err.message) from err
+        return json_response({"deleted": key})
+
+
+__all__ = ["TOPIC", "InputsComponent"]

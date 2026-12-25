@@ -5,7 +5,8 @@ tools, the values that ``output.set`` and rule writes store, and the
 management routes:
 
 - ``GET api/agents/{id}/outputs``: the managed outputs of an agent, with
-  their state (``overview.py``, TASK-111), and its managed devices.
+  their state (``overview.py``, TASK-111), its managed devices and its
+  managed inputs (``hagent_app.inputs``, TASK-271).
 - ``GET api/agents/{id}/outputs/{key}/history``: the write history of one
   output, newest first, in pages (``history.py``).
 - ``DELETE api/agents/{id}/outputs/{key}``: the user deletes one output.
@@ -51,7 +52,7 @@ import json
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -59,6 +60,7 @@ from aiohttp import web
 
 from hagent_app.agents.store import find_agent
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.inputs import store as input_store
 from hagent_app.outputs import changed, history, store
 from hagent_app.outputs.overview import LinkState
 from hagent_app.outputs.overview import overview as output_overview
@@ -172,8 +174,8 @@ def _check_attributes_size(
         )
 
 
-def _check_agent(conn: sqlite3.Connection, agent_id: str) -> Any:
-    """The agent, if it can have managed outputs and devices."""
+def check_agent(conn: sqlite3.Connection, agent_id: str) -> Any:
+    """The agent, if it can have managed outputs, inputs and devices."""
     agent = find_agent(conn, agent_id)
     if agent is None:
         raise StoreError("agent_not_found", "the agent is gone")
@@ -190,10 +192,10 @@ def _check_agent(conn: sqlite3.Connection, agent_id: str) -> Any:
     return agent
 
 
-def _check_device(
+def check_device(
     conn: sqlite3.Connection, agent_id: str, spec: Mapping[str, Any]
 ) -> None:
-    """Refuse an output spec that names a device the agent does not have."""
+    """Refuse an output or input spec that names a device the agent does not have."""
     device = spec.get("device")
     if device is not None and device not in store.device_keys(conn, agent_id):
         raise StoreError(
@@ -228,6 +230,8 @@ class OutputsComponent:
         # The HA entity ID of an output unique ID (the app sets it from the
         # HA entity registry), or ``None`` when HA has no such entity.
         self.entity_id: Callable[[str], str | None] | None = None
+        # The managed inputs for the list route (TASK-271): the app sets it.
+        self.inputs: Callable[[str], Awaitable[list[dict[str, Any]]]] | None = None
         # The harness runtimes (the app sets them). The harness of an agent
         # gives its required outputs (TASK-220). With none, no output is
         # required.
@@ -291,19 +295,22 @@ class OutputsComponent:
             with transaction(conn):
                 if guard is not None:
                     guard(conn)
-                agent = _check_agent(conn, agent_id)
+                agent = check_agent(conn, agent_id)
                 guardrails = agent.definition.guardrails
                 refused = guardrails.allows_output(
                     str(spec.get("key")), str(spec.get("platform"))
                 )
                 if refused is not None:
                     raise StoreError("not_allowed", refused)
-                _check_device(conn, agent_id, spec)
+                check_device(conn, agent_id, spec)
                 limit = guardrails.max_outputs
-                if store.count(conn, agent_id) >= limit:
+                # The bound counts the managed inputs too (TASK-271).
+                used = store.count(conn, agent_id) + input_store.count(conn, agent_id)
+                if used >= limit:
                     raise StoreError(
                         "limit_reached",
-                        f"the agent can have at most {limit} managed outputs",
+                        f"the agent can have at most {limit} managed outputs"
+                        " and inputs together",
                     )
                 try:
                     row = store.insert(conn, agent_id, spec, now)
@@ -353,7 +360,7 @@ class OutputsComponent:
                             f"the {field} of an output cannot change; delete the "
                             "output and create a new one",
                         )
-                _check_device(conn, agent_id, spec)
+                check_device(conn, agent_id, spec)
                 new = OutputRow(
                     current.id,
                     agent_id,
@@ -467,7 +474,7 @@ class OutputsComponent:
             with transaction(conn):
                 if guard is not None:
                     guard(conn)
-                _check_agent(conn, agent_id)
+                check_agent(conn, agent_id)
                 if len(store.device_keys(conn, agent_id)) >= MAX_DEVICES:
                     raise StoreError(
                         "limit_reached",
@@ -525,7 +532,7 @@ class OutputsComponent:
     async def _delete_device(
         self, agent_id: str, item_id: str, *, guard: Guard | None
     ) -> None:
-        """Delete a device that no output names. The integration then
+        """Delete a device that no output and no input names. The integration then
         removes it from HA."""
 
         def delete(conn: sqlite3.Connection) -> str:
@@ -537,11 +544,17 @@ class OutputsComponent:
                     raise StoreError(
                         "not_owner", "the device does not belong to the agent"
                     )
-                users = store.outputs_on(conn, agent_id, current.key)
-                if users:
+                outputs = store.outputs_on(conn, agent_id, current.key)
+                inputs = input_store.on_device(conn, agent_id, current.key)
+                if outputs or inputs:
+                    users = [
+                        f"the {kind} {', '.join(keys)}"
+                        for kind, keys in (("outputs", outputs), ("inputs", inputs))
+                        if keys
+                    ]
                     raise StoreError(
                         "device_in_use",
-                        f"the outputs {', '.join(users)} are on the device "
+                        f"{' and '.join(users)} are on the device "
                         f"{current.key!r}; move or delete them first",
                     )
                 store.delete_device(conn, item_id)
@@ -775,9 +788,16 @@ class OutputsComponent:
             agent_id = await self._agent(request)
             items = await self.overview(agent_id)
             devices = await self._db().run(lambda c: store.list_devices(c, agent_id))
+            inputs = [] if self.inputs is None else await self.inputs(agent_id)
         except StoreError as err:
             raise ApiError(503, err.code, err.message) from err
-        return json_response({"items": items, "devices": [d.public() for d in devices]})
+        return json_response(
+            {
+                "items": items,
+                "devices": [d.public() for d in devices],
+                "inputs": inputs,
+            }
+        )
 
     async def _history(self, request: web.Request) -> web.Response:
         key = request.match_info["key"]
