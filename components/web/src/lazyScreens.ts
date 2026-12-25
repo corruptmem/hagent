@@ -16,6 +16,7 @@ const loaders = {
   Health: () => import("./screens/health/Health"),
   SkillView: () => import("./screens/skills/SkillView"),
   Trace: () => import("./screens/inspect/Trace"),
+  Room: () => import("./screens/rooms/Room"),
   SkillsList: () => import("./screens/skills/SkillsList"),
 };
 
@@ -35,6 +36,9 @@ export const SkillView = lazy(() =>
 );
 export const Trace = lazy(() =>
   load(loaders.Trace).then((m) => ({ default: m.Trace })),
+);
+export const Room = lazy(() =>
+  load(loaders.Room).then((m) => ({ default: m.Room })),
 );
 export const SkillsList = lazy(() =>
   load(loaders.SkillsList).then((m) => ({ default: m.SkillsList })),

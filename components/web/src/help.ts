@@ -994,6 +994,113 @@ export const CHATS_TEXT = {
   sent: "Sent:",
 } as const;
 
+/** The rooms (TASK-268.3): conversations of agents and people. */
+export const ROOMS_TEXT = {
+  list: "Rooms",
+  create: "New room",
+  nameLabel: "Name",
+  agentsLabel: "Agents",
+  noAgents: "There is no agent to add.",
+  empty: "No agents",
+  none: "No messages yet",
+  paused: "Paused",
+  pause: "Pause",
+  resume: "Resume",
+  pausedLine: "This room is paused. No message wakes an agent.",
+  missing: "The room does not exist.",
+  back: "All agents and rooms",
+  start: "Write a message to start.",
+  older: "Load older messages",
+  loadingOlder: "Loading older messages…",
+  history: "Messages",
+  placeholder: "Message the room",
+  wakeGroup: "Agents that your message wakes",
+  all: "All",
+  off: "off",
+  wakesNone: "No agent wakes. Tap an agent to wake it.",
+  wakesNoMember: "No agent wakes. This room has no agent.",
+  wakesPaused: "No agent wakes. This room is paused.",
+  wakes: (names: string) => `Wakes ${names}.`,
+  wakesAll: (n: number) => `Wakes all ${String(n)} agents that are on.`,
+  notWoken: (names: string) =>
+    `Your message did not wake ${names}: not in this room now.`,
+  members: "Agents in this room",
+  add: "Add an agent",
+  addOne: (name: string) => `Add ${name}`,
+  removeOne: (name: string) => `Remove ${name}`,
+  byAgent: "added by an agent",
+  /** A person adds an agent: the permission for this room. */
+  granted: (name: string) =>
+    `${name} may now talk with each agent in this room, also without a link.`,
+  grantNew:
+    "These agents may talk with each other in this room, also without links.",
+  removed: (name: string) => `${name} is not in this room now.`,
+  mentions: "Agents that this message wakes",
+  deletedAgent: "Deleted agent",
+  aPerson: "A person",
+  you: "You",
+  withheld: (names: string, sender: string) =>
+    `Not shown to ${names}: no permission to talk with ${sender} at that time.`,
+  composer: {
+    keys: "Only the agents that you pick wake. Enter sends. Shift+Enter or Alt+Enter starts a new line.",
+    touch:
+      "Only the agents that you pick wake. Enter starts a new line. The Send button sends.",
+  },
+} as const;
+
+/** The state of a mention (docs/api.md, "Rooms"). */
+export const MENTION_STATES = {
+  waiting: "waiting",
+  done: "done",
+  refused: "not woken",
+  failed: "failed",
+} as const;
+
+/** Why a mention woke no agent, or why its work failed. */
+export const MENTION_REASONS: Readonly<Record<string, string>> = {
+  room_paused: "the room was paused",
+  not_member: "not in the room",
+  peer_self: "an agent cannot wake itself",
+  peer_off: "an agent was off",
+  agent_off: "the agent was off",
+  agent_not_found: "the agent no longer exists",
+  peer_not_found: "an agent no longer exists",
+  peer_sub_agent: "a sub-agent talks only to its parent",
+  peer_not_allowed: "no link from the sender to this agent",
+  peer_not_accepted: "this agent does not accept messages of the sender",
+  tool_off: "the sender may not message agents",
+  peer_rate_limit: "too many messages between the two in one hour",
+  budget_spent: "the budget of the agent is spent",
+  inbox_full: "the inbox of the agent was full",
+  queue_full: "too many messages waited for the agent",
+  inbox_removed: "a person removed it from the inbox",
+  inbox_failed: "the agent did not take it",
+  app_restart: "the app stopped before the end",
+  app_stopped: "the app stopped before the end",
+  harness_unavailable: "machine agents cannot run now",
+  machine_not_running: "the machine did not run",
+  machine_busy: "the machine did not answer",
+  rate_limited: "too many messages for the agent",
+  too_large: "the message was too large for the inbox",
+  cancelled: "a person or the app stopped it",
+  busy: "the agent was busy",
+  not_running: "the app was not ready",
+  parent_off: "the parent of the agent was off",
+  parent_not_found: "the parent of the agent no longer exists",
+  exceeds_parent: "the agent may do more than its parent",
+  // The app stores these two in place of the first reason.
+  fallback_error: "the agent could not answer",
+  no_last_result: "the agent could not answer",
+  budget: "the budget of the agent is spent",
+  provider_unreachable: "the model did not answer",
+  tool_call_limit: "the agent used too many tool calls",
+  token_limit: "the agent used too many tokens",
+  request_limit: "the agent used too many model requests",
+  invalid_result: "the answer of the agent was not valid",
+  turn_failed: "the turn of the agent failed",
+  runtime_unavailable: "the agent could not run",
+};
+
 export const AGENTS_TEXT = {
   create: "Create agent",
   kinds: "Agent kinds",

@@ -50,11 +50,16 @@ export function ChatComposer({
   tools,
   gauge,
   placeholder,
+  help = {
+    keys: NOTES.chatComposer,
+    touch: NOTES.chatComposerTouch,
+  },
 }: {
   boxRef: RefObject<HTMLTextAreaElement | null>;
   text: string;
   setText: (text: string) => void;
-  /** The commands of the harness of the agent (TASK-210.22). */
+  /** The commands of the harness of the agent (TASK-210.22). Empty: the
+   * composer has no palette. */
   commands: readonly SlashCommand[];
   disabled: boolean;
   /** True while the agent state loads: Send waits, with no busy mark. */
@@ -70,18 +75,23 @@ export function ChatComposer({
   /** The context ring, at the end of the toolbar. */
   gauge?: ReactNode;
   placeholder?: string;
+  /** What Enter does, for a screen reader: with a keyboard, and on a touch
+   * device. */
+  help?: { keys: string; touch: string };
 }) {
   const listId = useId();
   const touch = useMediaQuery(TOUCH_QUERY);
   const [active, setActive] = useState(0);
   // A "/word" that names no command of this agent.
   const [unknown, setUnknown] = useState<string | null>(null);
+  // A chat with no commands sends each text as it is (TASK-268.3).
+  const commandOf = commands.length > 0 ? slashWord : () => null;
   const slash = /^\/\S*$/.test(text);
   const found = slash ? matchCommands(text, commands) : [];
   const open = found.length > 0;
   const at = Math.min(active, Math.max(found.length - 1, 0));
   const blocked =
-    (disabled && !slashWord(text)) || !text.trim() || pending || agentLoading;
+    (disabled && !commandOf(text)) || !text.trim() || pending || agentLoading;
 
   useLayoutEffect(() => {
     const box = boxRef.current;
@@ -109,7 +119,7 @@ export function ChatComposer({
       if (pick) run(pick);
       return;
     }
-    const word = slashWord(text);
+    const word = commandOf(text);
     if (word) {
       e.preventDefault();
       setUnknown(word);
@@ -246,20 +256,22 @@ export function ChatComposer({
           }}
         />
         <div className="composer-row">
-          <button
-            type="button"
-            className="ghost icon-only composer-slash"
-            aria-label="Commands"
-            title="Commands"
-            onClick={() => {
-              setText("/");
-              setActive(0);
-              setUnknown(null);
-              boxRef.current?.focus();
-            }}
-          >
-            /
-          </button>
+          {commands.length > 0 ? (
+            <button
+              type="button"
+              className="ghost icon-only composer-slash"
+              aria-label="Commands"
+              title="Commands"
+              onClick={() => {
+                setText("/");
+                setActive(0);
+                setUnknown(null);
+                boxRef.current?.focus();
+              }}
+            >
+              /
+            </button>
+          ) : null}
           {tools}
           <span className="spacer" />
           {gauge}
@@ -276,7 +288,7 @@ export function ChatComposer({
         </div>
       </div>
       <small className="visually-hidden" id="chat-text-help">
-        {touch ? NOTES.chatComposerTouch : NOTES.chatComposer}
+        {touch ? help.touch : help.keys}
       </small>
     </form>
   );

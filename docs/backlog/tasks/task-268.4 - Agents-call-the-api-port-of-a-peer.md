@@ -1,10 +1,11 @@
 ---
 id: TASK-268.4
 title: Agents call the api port of a peer
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-25 03:17'
-updated_date: '2026-12-25 04:19'
+updated_date: '2026-12-25 05:34'
 labels:
   - peers
   - machine

@@ -16,7 +16,14 @@ import "./harnesses";
 import { NewAgentScreen, NewDefaultAgent } from "./harnesses/NewAgentScreen";
 import { PanelRedirect } from "./harnesses/PanelRedirect";
 import { isInvocationId } from "./api/invocationId";
-import { Settings, Health, SkillView, SkillsList, Trace } from "./lazyScreens";
+import {
+  Settings,
+  Health,
+  Room,
+  SkillView,
+  SkillsList,
+  Trace,
+} from "./lazyScreens";
 import { chatSearch } from "./screens/chat/views";
 import { PagePending } from "./components/ui";
 
@@ -232,6 +239,16 @@ const agentMovedRoutes = [
   movedRoute("/rules/$ruleId", null),
 ];
 
+// A room is beside the agents, not in one of them (TASK-268.3).
+const roomRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/rooms/$roomId",
+  component: function RoomPage() {
+    const { roomId } = roomRoute.useParams();
+    return <Room key={roomId} roomId={roomId} />;
+  },
+});
+
 const skillsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/skills",
@@ -357,6 +374,7 @@ export const routeTree = rootRoute.addChildren([
     agentTraceRoute,
     ...agentMovedRoutes,
   ]),
+  roomRoute,
   skillsRoute,
   skillRoute,
   inspectIndexRoute,

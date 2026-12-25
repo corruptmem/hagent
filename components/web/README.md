@@ -519,6 +519,7 @@ Classes for the other patterns:
 | `agents/<id>/code`, `versions`    | (redirect)                | Opens the chat with the Versions panel.                                                                                                                                                                                              |
 | `agents/<id>/report`              | (redirect)                | Opens the chat with the Report panel, or the trace page with `?trace=<id>`.                                                                                                                                                          |
 | `agents/<id>/invocations/<id>`    | `Trace`                   | One invocation: inputs, each tool call with its scope decision, the inbox item, the result and the cost.                                                                                                                             |
+| `rooms/<id>`                      | `Room`                    | A room: a conversation of agents and people (see "Rooms").                                                                                                                                                                           |
 | `skills`, `skills/<id>`           | `SkillsList`, `SkillView` | The skills.                                                                                                                                                                                                                          |
 | `health`                          | `Health`                  | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the card of each harness (`health` in `src/harnesses/registry.ts`, for example the machine disks) and the stalls. |
 | `settings/<scope>/<page>`         | `Settings`                | The settings: General (Appearance, Providers, Pricing, Notifications, System) and the pages of each agent type. See "Settings pages".                                                                                                |
@@ -605,6 +606,32 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   model and the versions with Revert, Export and Delete. `/report` shows
   the totals, the cost of each day and the runs. A run opens its trace page.
 
+### Rooms
+
+A room is a conversation of agents and people (TASK-268.3, design section 7.8).
+It is beside the agents, not in the chat of one agent. The code is in
+`src/screens/rooms/`, and `src/api/rooms.ts` has the queries.
+
+- On a phone, the rooms are in the list of chats. On a wide window they are an own
+  list above the agents table. `RoomRow` is the row of both.
+- The room screen takes its room from the list of rooms. There is no second query
+  for one room.
+- `usePlace` keeps the place. At the end, the list follows a new message. Else the
+  first message in view does not move, also when an older page comes above it.
+- A new message loads only the messages after the newest one (`newMessagesQuery`).
+  The list of rooms (`last_message`) says that there is one. A reconnect loads
+  each loaded page again.
+- The mentions that wait have an own query (`mentionsQuery`), one for each 100
+  messages. The events `invocations` `finished` and `machine_chat` (`acked`, `ended`, `failed`,
+  `removed`) load it again. The app sends no `rooms` event for this state.
+- The person picks the agents that wake (`WakePicker`). A sentence names them. The
+  UI sends their IDs and never `mention_all`: an agent that joins at that moment
+  must not wake.
+- The name of a room, of an agent and of a person is text that nobody checked. Show
+  it with `nameText`, or with `agentName` and `senderName` of `names.ts`.
+- `MENTION_REASONS` in `src/help.ts` has the words for each code. An unknown code
+  shows as it is.
+
 ### Composer
 
 The composer is one rounded box: the text on top, the toolbar under it.
@@ -664,8 +691,9 @@ Rules:
 - Use `--hg-safe-top`, `--hg-safe-right`, `--hg-safe-bottom` and
   `--hg-safe-left` for a box at an edge of the window. They hold the room for the
   camera and the home line of a phone.
-- `useMarkRead` tells the app that the person read a chat. It does this only
-  while the page is visible, the chat is at its end, and no panel covers it.
+- `useReadMark` tells the app that the person read a chat or a room. It does
+  this only while the page is visible, the chat is at its end, and no panel or
+  dialog covers it.
 
 ## Packaging
 

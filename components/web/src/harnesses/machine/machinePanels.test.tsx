@@ -256,6 +256,25 @@ describe("/inbox (TASK-210.26)", () => {
     ).not.toContain("\u202e");
   });
 
+  it("names a mention in a room and links to the room (TASK-268.3)", async () => {
+    const { panel } = await inbox([
+      item(1, {
+        kind: "room",
+        cause: "room",
+        data: {
+          text: "Look",
+          room: { id: "room-1", name: "Hall\u202e" },
+          message_id: 3,
+          sender: { kind: "person", id: null, name: null },
+        },
+      }),
+    ]);
+    const row = panel.getByRole("listitem");
+    expect(row).toHaveTextContent(/^RoomA person/);
+    const link = within(row).getByRole("link", { name: "Hall⟨U+202E⟩" });
+    expect(link).toHaveAttribute("href", "/rooms/room-1");
+  });
+
   it("loads more than one page of waiting items", async () => {
     app({
       [`${BASE}/machine/inbox`]: (q: URLSearchParams) =>

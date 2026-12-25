@@ -272,6 +272,9 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
       // No messages (TASK-267.3).
       case "GET /api/chats":
         return { status: 200, body: { chats: [] } };
+      // No rooms (TASK-268.3).
+      case "GET /api/rooms":
+        return { status: 200, body: { items: [] } };
       // No open pins (TASK-158).
       case "GET /api/pins":
         return { status: 200, body: { pins: [] } };

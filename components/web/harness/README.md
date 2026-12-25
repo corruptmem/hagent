@@ -20,7 +20,7 @@ screenshots before and after a UI change.
 | `index.html`     | The page of the harness.                                                                           |
 | `main.ts`        | Replaces `fetch` with the fake API and `WebSocket` with a quiet socket, then loads `src/main.tsx`. |
 | `fakeApi.ts`     | The routes of the fake API.                                                                        |
-| `seed/`          | Seven machine agents, a machine chat, invocations, cost, etc.                                      |
+| `seed/`          | Seven machine agents, a machine chat, rooms, invocations, cost, etc.                               |
 | `vite.config.ts` | The Vite server of the harness (port 5199).                                                        |
 | `icons.mjs`      | Draws the icons of the installed web app from `public/favicon.svg`.                                |
 | `shots.mjs`      | Takes a full-page screenshot of each screen with Playwright.                                       |
