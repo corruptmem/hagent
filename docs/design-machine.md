@@ -1181,9 +1181,12 @@ the person. An input gives the agent no right in HA. The value and the name of
 the user are data, not instructions.
 
 A change does not get lost with no sign. The app checks the agent, the value,
-the rate and the room of the inbox before it takes a change. When it refuses
-the change, the old value stays and HA shows an error to the person. After the
-app took a change, the item goes into the inbox also at the limit of 1000. The
+the rate and the room of the inbox before it takes a change. It then waits until
+the item is in the inbox. When the item does not get there, the old value comes
+back and HA shows an error to the person. This wait is at most 5 s. After it, the
+change waits in the queue of the router, which survives a restart of the app.
+After the app took a change, the item goes into the inbox also at the limit of
+1000. The
 mode `restart` of `concurrency` cancels no such item.
 
 The database backup of the app holds the inputs and their values. An export, a
@@ -1875,7 +1878,9 @@ Merges and limits:
   operator message past the limit fails in the UI with `inbox_full`, an
   invocation ends with the fallback result and the code `inbox_full`
   (section 18.4). A `question_expired` item and a `request_decision` item go
-  into the inbox also at the limit.
+  into the inbox also at the limit. A change of a managed input is never
+  dropped: the app refuses it before it takes it, and HA shows the error. When
+  the app took the change, its item goes into the inbox also at the limit.
 - **Events never block the operator or the app.** For an event, the limit of
   1000 counts each waiting item of the inbox. For each other item, it counts
   only the items that are no events. So a loop that fills `default` with events
@@ -3199,7 +3204,7 @@ table gives the item for each router source.
 | Router source | Inbox item | The invocation ends | Result |
 |---|---|---|---|
 | `chat` | `message` or `answer`, cause `operator` | when the agent acks the item | `reply`: the text of the first final agent message with `in_reply_to` the item, posted before the ack, else `null` |
-| `schedule`, `event`, `review`, `input` | `trigger` (merges, section 5.7.6) | when the agent acks the item | `null` |
+| `schedule`, `event`, `review`, `input` | `trigger` (merges, but not for a press of a button, section 5.7.6) | when the agent acks the item | `null` |
 | `peer` (no `a2a` port) | `peer` | when the agent acks the item | `null` |
 | `room` | `room`, also when the agent has an `a2a` port | when the agent acks the item | `null` |
 | `system` | `wake`, cause `app` | when the agent acks the item | `null` |

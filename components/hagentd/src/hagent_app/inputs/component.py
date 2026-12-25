@@ -19,8 +19,9 @@ A change from HA (``change``):
    never trusts the integration.
 2. It stores the value, then gives the change to the router. So an agent that
    reads its item also reads the new value.
-3. When the router refuses the change at once (for example ``queue_full``),
-   the app puts the old value back. The caller gets the error, and HA shows it.
+3. It waits until the item is in the inbox. When the router or the harness
+   refuses the change before that (for example ``queue_full``), the app puts the
+   old value back. The caller gets the error, and HA shows it.
 
 One lock for each agent keeps these steps together.
 
@@ -77,6 +78,7 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.http.events import ChangeEvents
     from hagent_app.router.component import InvocationHandle
+    from hagent_app.router.models import InvocationResult
     from hagent_app.storage import Database
 
 TOPIC = "inputs"
@@ -84,6 +86,10 @@ TOPIC = "inputs"
 # characters is at most 1530 bytes as JSON (``\\u`` escapes). The time, the
 # user ID and the context ID add about 200 bytes.
 VALUE_ROOM_BYTES = 1800
+# The longest wait for the item of a change. It is far below the timeout of the
+# integration. After it, the change waits in the queue of the router, which
+# also survives a restart of the app.
+TAKEN_SECONDS = 5.0
 _ROUTE = (
     "/api/agents/{agent_id:[a-f0-9]{32}}/inputs/{key:" + KEY_PATTERN.strip("^$") + "}"
 )
@@ -134,6 +140,16 @@ def _same(row: InputRow, value: Any) -> bool:
     """True when ``value`` is the value that the input has. A press is never
     the same."""
     return value is not None and bool(value == row.value)
+
+
+async def _ended_early(handle: InvocationHandle) -> InvocationResult | None:
+    """The result of an invocation that ended before its item was in the inbox,
+    or ``None``."""
+    try:
+        async with asyncio.timeout(TAKEN_SECONDS):
+            return await handle.taken()
+    except TimeoutError:
+        return None
 
 
 class InputsComponent:
@@ -420,16 +436,17 @@ class InputsComponent:
             await db.run(write)
             try:
                 handle = await self.submit(request)
+                result = await _ended_early(handle)
             except BaseException:
                 await undo()
                 raise
-            if handle.done():
-                result = await handle.result()
-                if result.status in {"error", "cancelled"}:
-                    await undo()
-                    raise StoreError(
-                        result.error_code or result.status, result.error or "refused"
-                    )
+            # A change that merged into a waiting item ends at once with ``ok``.
+            if result is not None and result.status != "ok":
+                await undo()
+                raise StoreError(
+                    result.error_code or result.fallback_reason or result.status,
+                    result.error or "the agent did not get the change",
+                )
             await db.run(lambda _c: self._count(agent_id, "ha", self._clock()))
         self._publish("value", agent_id, key)
         return {"invocation_id": handle.invocation_id, "status": "queued"}

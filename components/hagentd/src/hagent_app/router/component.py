@@ -221,6 +221,8 @@ class _Job:
     # for example a message in the inbox of a machine agent. It stays
     # running, but it does not hold its lane.
     released: bool = False
+    # Set when the harness holds the invocation (``InvocationHandle.taken``).
+    taken: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @dataclass(eq=False, slots=True)
@@ -324,9 +326,15 @@ class _Lane:
 class InvocationHandle:
     """A submitted invocation. ``await handle.result()`` gives the result."""
 
-    def __init__(self, invocation_id: str, future: asyncio.Future[InvocationResult]):
+    def __init__(
+        self,
+        invocation_id: str,
+        future: asyncio.Future[InvocationResult],
+        taken: asyncio.Event,
+    ):
         self.invocation_id = invocation_id
         self._future = future
+        self._taken = taken
 
     def done(self) -> bool:
         """True when the invocation has ended."""
@@ -338,6 +346,18 @@ class InvocationHandle:
         Use ``RouterComponent.cancel`` to stop it (``on_timeout: cancel``).
         """
         return await asyncio.shield(self._future)
+
+    async def taken(self) -> InvocationResult | None:
+        """Wait until the harness holds the invocation (its item is in the inbox
+        of the agent), or until the invocation ended before that. Return
+        ``None``, or the result."""
+        event = asyncio.ensure_future(self._taken.wait())
+        try:
+            both: set[asyncio.Future[Any]] = {event, self._future}
+            await asyncio.wait(both, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            event.cancel()
+        return None if self._taken.is_set() else self._future.result()
 
 
 class RetryingChatModels:
@@ -555,7 +575,7 @@ class RouterComponent:
             asyncio.get_running_loop().create_future(),
             parent_guard=parent_guard,
         )
-        handle = InvocationHandle(job.id, job.future)
+        handle = InvocationHandle(job.id, job.future, job.taken)
         async with self._lock:
             if self._stopping:
                 msg = "the router is not running"
@@ -565,7 +585,7 @@ class RouterComponent:
                 # Synchronous, so the job cannot start between the look-up
                 # and the merge.
                 _join_trigger_fire(same, request)
-                return InvocationHandle(same.id, same.future)
+                return InvocationHandle(same.id, same.future, same.taken)
             agent = await self._agents().get(request.agent_id)
             if agent is not None:
                 job.parent_agent_id = agent.parent_agent_id
@@ -785,6 +805,7 @@ class RouterComponent:
         (TASK-151, ``HarnessRun.release``), so the next message starts after
         it in the same order. The job stays in ``running``, so a stop or a
         cancel still finds it."""
+        job.taken.set()
         if job.released or self._stopping:
             return
         job.released = True

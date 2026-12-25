@@ -465,6 +465,37 @@ async def test_the_rate_bound_counts_the_changes_from_ha_apart(env: Env) -> None
     await _change(env, agent.id, "target", 9)
 
 
+@pytest.mark.parametrize("cause", ["off", "inbox"])
+async def test_a_failure_after_the_submit_is_a_refusal_too(
+    env: Env, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """The router took the change, but no item came into the inbox."""
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "target", TARGET)
+    await _change(env, agent.id, "target", 20)
+    [item] = await _waiting(env, agent.id, 1)
+    await env.ack(agent.id, item["id"])
+    submit = env.inputs.submit
+    assert submit is not None
+
+    async def then_off(request: Any) -> Any:
+        handle = await submit(request)
+        await env.db("UPDATE agents SET enabled = 0")
+        return handle
+
+    async def broken(*_args: Any, **_fields: Any) -> Any:
+        raise RuntimeError
+
+    if cause == "off":
+        monkeypatch.setattr(env.inputs, "submit", then_off)
+    else:
+        monkeypatch.setattr(inbox_rows.Inbox, "put", broken)
+    code = await _refused(env, agent.id, "target", 22)
+    assert code == {"off": "agent_off", "inbox": "runtime_unavailable"}[cause]
+    [row] = await env.inputs.rows(agent.id)
+    assert (row.value, row.user_name) == (20, item["data"]["data"]["user_name"])
+
+
 async def test_a_closed_link_does_not_split_a_change(env: Env) -> None:
     """The link cancels its commands when it closes. The value and the item
     still agree."""

@@ -1241,7 +1241,7 @@ web search or notifications. Each group declares its own scope format.
 
 ### 9.1 Sources
 
-An invocation comes from one of six sources:
+An invocation comes from one of seven sources:
 
 1. An automation calls `hagent.invoke`.
 2. An automation or script calls an HA AI Task action on the agent's AI Task
@@ -1251,6 +1251,8 @@ An invocation comes from one of six sources:
 5. A time trigger that delivers to the conversation (sections 12 and 14),
    with the source `review`.
 6. A person, through Assist. The machine harness refuses it (section 15).
+7. A person or an automation that changes a managed input in HA (section 11),
+   with the source `input`.
 
 A peer agent adds the source `peer` (section 7.7). A mention in a room adds the
 source `room` (section 7.8). The app adds the source
@@ -1351,7 +1353,7 @@ as HA automation modes:
 |---|---|
 | `queued` (default) | The new invocation waits, and runs when the current one ends. The queue holds 10 invocations by default. |
 | `single` | The new invocation fails at once with an error. |
-| `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. |
+| `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. A peer message, a mention in a room and a change of a managed input wait as in mode `queued`, and nothing cancels them. |
 | `parallel` | Both run. The user chooses this only for agents with no outputs. |
 
 **Coalesced invocations (task-57).** An agent that subscribes to noisy
@@ -1380,6 +1382,8 @@ definition sets the mergeable sources (`concurrency.coalesce_sources`,
 turn the merge off (`concurrency.coalesce`). Chat, Assist,
 `hagent.invoke`, AI Task, wake-up, peer, parent and test invocations carry
 a request that a person or another agent waits for, so they never merge.
+The router also does not merge the changes of a managed input: the inbox of
+the machine agent merges them (`design-machine.md` section 5.7.6).
 A review (an invocation with `data.review`, section 14) never merges
 either: each review runs on its own. One exception (TASK-160): a further
 fire of a conversation trigger joins the waiting review of the same
@@ -1476,11 +1480,12 @@ decision paths of the channel send one. Section 16 describes the adapter.
     and put each output on one of them. The integration
     creates each device below the agent device (`via_device`), and sets
     its suggested area once, at the create, from an existing HA area
-    only. A device that outputs still use cannot be deleted
-    (`device_in_use`): the agent moves the outputs first, because a move
+    only. A device that outputs or inputs still use cannot be deleted
+    (`device_in_use`): the agent moves them first, because a move
     changes the HA names of the entities. A runaway bound of 50 devices
     for each agent applies. It is not a core field.
-  - `guardrails.max_outputs` limits the number of outputs (default 100).
+  - `guardrails.max_outputs` limits the number of outputs and managed inputs
+    together (default 100).
     `guardrails.max_output_changes` limits the value changes in 60 s
     (default 120, TASK-241.5). A sub-agent has no outputs.
   - The app stores each value, the time of its last change and the time of

@@ -899,8 +899,9 @@ The app does this:
 4. It stores the value, the time, the user and the context ID. Then it gives
    the change to the router with the source `input`. The agent gets one inbox
    item (`design-machine.md` section 5.7.6).
-5. It answers `{"invocation_id": "<ID>", "status": "queued"}` and sends an
-   `agent` message.
+5. It waits until the item is in the inbox, for at most 5 s. Then it answers
+   `{"invocation_id": "<ID>", "status": "queued"}` and sends an `agent`
+   message. A change that needs more time waits in the queue of the router.
 
 When a step fails, the app keeps the old value, and the agent gets no item.
 The command fails, and the integration raises an HA error. So HA shows the
@@ -945,7 +946,7 @@ Error codes of the link:
 | `agent_off` | `input` named an agent that is off. |
 | `rate_limited` | `input` passed the limit of changes in 60 s (`guardrails.max_output_changes`). |
 | `inbox_full`, `queue_full` | `input` found no room in the inbox of the agent. |
-| `harness_unavailable`, `unavailable` | `input` came while the machine harness or the input store does not run. |
+| `harness_unavailable`, `runtime_unavailable`, `unavailable` | `input` came while the machine harness or the input store does not run, or the item did not get into the inbox. |
 | `not_running` | The router is not running, for example while the app stops. |
 | `internal_error` | An unexpected error. The app log has the details. |
 
@@ -1142,4 +1143,4 @@ knows. A new protocol number therefore stops every older integration.
 | 17 | JSON output attributes: an output attribute value can be a list or an object, and the bounds are the bounds of HA (TASK-253). No new field. |
 | 18 | Radio tap: the `hello` field and the message `radio`, and the command `radio_records` (TASK-254.1). |
 | 19 | The inbox of an invocation: the field `inbox` of the command `invoke` (TASK-266.2). |
-| 20 | Inputs of machine agents: the input field `device`, the field `user_name` of the command `input`, and its error codes `agent_off`, `rate_limited`, `inbox_full`, `queue_full`, `harness_unavailable` and `unavailable` (TASK-271). |
+| 20 | Inputs of machine agents: the input field `device`, the field `user_name` of the command `input`, and its error codes `agent_off`, `rate_limited`, `inbox_full`, `queue_full`, `harness_unavailable`, `runtime_unavailable` and `unavailable` (TASK-271). |

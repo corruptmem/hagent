@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-25 21:59'
-updated_date: '2026-12-25 22:25'
+updated_date: '2026-12-25 22:30'
 labels:
   - machine
   - integration
@@ -94,4 +94,16 @@ Operator request of 2026-12-25. A machine agent makes its own controls in HA: bu
 
 - The app needs a deployment. The migration `20261225220729_managed_inputs` adds one table.
 - The integration needs a copy to HA and a restart of HA. The operator must approve the restart. Without it, the inputs work on the agent device, and the item has no user name.
+
+**Added after a review**
+
+- The app now waits until the item is in the inbox before it answers HA (at most 5 s). Before, a press could get lost when the agent went off or the inbox failed just after the router took the change. HA showed success. A test covers both causes.
+- 2354 app tests passed after this change (all `test_machine_*`, router, scheduler, link, CLI). 60 skipped.
+- The integration from before this branch ran against a fake app of revision 20. The inputs were on the agent device, each change went out with no user name, and a refusal gave an HA error. This check was temporary and is not in the repository.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Machine agents make buttons, selects, numbers, texts and switches in HA through the channel routes /inputs and hagent-cli input. Each change in HA becomes one inbox item with the value and the HA user, or an HA error. The limits of the outputs bound the inputs. The /outputs panel shows them read-only. Link revision 20 adds the device of an input and the name of the user. Verified with the app tests (2354 passed), the integration tests on HA 2026.10.4 (161) and 2026.11.1 (21), the hagent-cli tests (48 Rust, 22 against the channel), 45 web tests, and the type and lint checks. Not verified: the full mise run check, and a live HA.
+<!-- SECTION:FINAL_SUMMARY:END -->
