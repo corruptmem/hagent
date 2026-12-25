@@ -97,7 +97,7 @@ describe("the login (TASK-267.1)", () => {
     await screen.findByText("Person A");
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     await waitFor(() => {
-      expect(open).toHaveBeenCalledWith("http://localhost:3000/api/login");
+      expect(open).toHaveBeenCalledTimes(1);
     });
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
   });

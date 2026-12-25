@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
@@ -779,9 +779,10 @@ async def test_the_end_of_a_session_cancels_only_a_read(db: Database) -> None:
     done: list[str] = []
     started = asyncio.Semaphore(0)
     go = asyncio.Event()
+    requests = {m: make_mocked_request(m, "/") for m in ("GET", "POST")}
 
     async def handle(method: str) -> None:
-        with sessions.hold(session, make_mocked_request(method, "/")):
+        with sessions.hold(session, requests[method]):
             started.release()
             await go.wait()
             done.append(method)
@@ -790,6 +791,9 @@ async def test_the_end_of_a_session_cancels_only_a_read(db: Database) -> None:
     await started.acquire()
     await started.acquire()
     await sessions.end([session])
+    # Both connections close: a POST can have a long answer too.
+    for request in requests.values():
+        cast("Any", request.transport).abort.assert_called_once_with()
     go.set()
     results = await asyncio.gather(*tasks, return_exceptions=True)
     assert isinstance(results[0], asyncio.CancelledError)

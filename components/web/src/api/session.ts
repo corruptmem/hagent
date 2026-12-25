@@ -1,6 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import { appUrl } from "../base";
-import { navigation } from "../login";
+import { openLogin } from "../login";
 import { request } from "./client";
 
 /** `GET api/session`: the person who signed in. */
@@ -15,8 +14,9 @@ export const readSession = () => request<SessionState>("GET", "api/session");
 export const sessionQuery = () =>
   queryOptions({ queryKey: ["session"] as const, queryFn: readSession });
 
-/** End the session of this browser, then show the login page. */
+/** End the session of this browser, then show the login page. The event
+ * socket closes too and can open the same page first. */
 export async function signOut(): Promise<void> {
   await request("POST", "api/logout");
-  navigation.open(appUrl("api/login").toString());
+  openLogin();
 }
