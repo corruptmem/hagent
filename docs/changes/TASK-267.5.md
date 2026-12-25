@@ -1,0 +1,3 @@
+- An agent can name the people who get a notice or a question: the field `to` of `POST /messages`, and `--to` of `hagent-cli message post`, `ask` and `finish`. Only these people get the notice. All people can still read and answer the message. An unknown person refuses the message with `person_not_found` (TASK-267.5).
+- An agent can list the people who are signed in, with ID and name only: `GET /people` and `hagent-cli person list`. With the login off, the list is empty (TASK-267.5).
+- The chat shows for whom a message is, and marks the messages for you (TASK-267.5).

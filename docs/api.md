@@ -1152,7 +1152,8 @@ messages").
     "role": "agent", "kind": "text", "text": "The hall is at 19.5 °C.",
     "state": "final", "title": null, "in_reply_to": "inbox-1234",
     "started_by": "inbox-1234", "choices": null, "question": null,
-    "pin": null, "notify": null, "notice": "none", "notice_to": null, "expires_at": null,
+    "pin": null, "notify": null, "notice": "none", "notice_to": null,
+    "to": null, "expires_at": null,
     "trace": {"trace_id": "<32 hex>", "span_id": "<16 hex>"},
     "attachments": [], "created_at": "...", "updated_at": "...",
     "turn": {"trace_id": "<32 hex>", "item_id": "inbox-1234",
@@ -1181,7 +1182,8 @@ messages").
   `withdrawn`.
 - `notice` is `none`, `sent` (the notice goes to the Web Push devices and
   the targets of `pin_notify`; `notice_to` has the result), `no_target`
-  (nobody has a Web Push device and `pin_notify` is empty, so nothing went out),
+  (nobody has a Web Push device and `pin_notify` is empty, or this is true for each
+  person of `to`, so nothing went out),
   `limited` (the runaway limit of the pin notices held it back) or
   `downgraded` (`notify: "critical"` went out as a normal notice: the
   definition has no `machine.notify_critical`).
@@ -1190,10 +1192,14 @@ messages").
   a list of paths: `push` (Web Push) and `ha`. It holds each path that took the
   notice, or with `ok` false each path that the app tried. A person with a
   computer and a phone can have both. `ok` is true when the push service or HA took the
-  notice. This does not prove that the device showed it. `notice_to` is null when
+  notice. This does not prove that the device showed it. `via` is empty for a person
+  of `to` who has no path. `notice_to` is null when
   no notice went out and while the send runs. It is `"unknown"` for a message
   from before this function, and after a restart during the send. The entry of a
   harness request has `notice` and `notice_to` too.
+- `to` names the people for whom the message is (TASK-267.5): a list of
+  `{"id", "name"}`, or null for everyone. Only they get the notice. It is no
+  permission: each person can read the message and answer the question.
 - An operator message has `role` `operator` and `kind` `message` or
   `answer`. `failed` is true when its item failed (the agent did not
   take it).
@@ -1872,7 +1878,7 @@ deletes a file that no message uses after 24 hours.
 
 An agent message with `pin: true`, `choices` or `notify` sends a notice
 through Web Push and through HA (setting `pin_notify`; `design.md`, "Web Push
-notices", gives the rule). The tag is
+notices", gives the rule). A message with `to` sends it only to these people. The tag is
 `hagent_pin_<pin ID>` for a pinned message and `hagent_msg_<message
 ID>` for a message with no pin. `notify: "critical"` goes to the phones
 of the users with the critical keys of the HA Companion app (iOS
@@ -3968,7 +3974,8 @@ Errors: 400 `invalid_body`, 404 `history_not_found`.
 ```
 
 The app sends one HA notification for each new pin of an agent (see
-"Pins"). A user whose phone or tablet took the notice through Web Push gets no
+"Pins"). When the message names people (`to`), only the `users` among them get it,
+and the `services` get nothing. A user whose phone or tablet took the notice through Web Push gets no
 normal one. A computer does not replace it (`design.md`, "Web Push notices"). `users` holds HA user IDs (32 hexadecimal characters), each at
 most once. The app sends to the mobile app phones of the person of each
 user (see "Phones of a user"). `services` holds
