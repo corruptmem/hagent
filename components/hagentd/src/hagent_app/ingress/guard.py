@@ -1,8 +1,8 @@
 """The source-address check of the UI and the API (design section 6.1).
 
-The UI has no login. The guard refuses every connection from an address
-that is not in ``ingress.allowed_addresses``, for the API, the UI files and
-the event WebSocket.
+The guard refuses every connection from an address that is not in
+``ingress.allowed_addresses``, for the API, the UI files and the event
+WebSocket. The check of the login (``hagent_app.login``) runs after it.
 
 The guard uses the address of the TCP peer. It never reads
 ``X-Forwarded-For`` or a similar header, because a client can set them.

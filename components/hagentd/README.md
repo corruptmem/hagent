@@ -125,6 +125,9 @@ def default_components() -> list[Component]:
   for the event
   WebSocket. It uses the TCP peer address, never a header. Before it
   starts, it refuses all requests with 503.
+- `LoginComponent` checks the session after the two guards. Each new route needs
+  a session with no further step. A route that checks its caller itself must be
+  in `open_routes` in `app.py`, and in the list of `tests/test_login.py`.
 - The integration link connects from HA Core, not from that address.
   `default_components()` gives its exact path, and only that path, to
   `IngressGuard(exempt_paths=LinkComponent.exempt_paths)`. Subpaths of the
@@ -306,8 +309,9 @@ decides each tool call. No call waits for a person.
 - The retired tools `operator.ask`, `operator.request_call`,
   `manage.list_approvals` and `manage.get_approval` stay in the registry.
   Each call fails with `tool_removed`.
-- The API reads no user from a request header. The UI has no login, so a
-  reply to a pin has no HA user.
+- The API reads no user from a request header. With the login on, the session
+  gives the person (`person_of` in `hagent_app.login`). A reply to a pin has
+  no HA user yet.
 - No agent can subscribe to `call_service` events, at any level. Their
   data holds the service data of every call.
 - The redaction of old approval action IDs and tags stays
@@ -1088,6 +1092,9 @@ The `ingress` section of `options.json` has three keys (see
 
 Tests that connect to an app from `default_components()` must allow
 `127.0.0.1` in their `Config`. `test_ingress.py` shows the pattern.
+
+The `login` section turns the login on (`docs/api.md`, "Login options"). Leave
+it out for local development: the login needs HTTPS.
 
 ## Development settings
 

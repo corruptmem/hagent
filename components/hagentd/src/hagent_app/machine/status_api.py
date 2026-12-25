@@ -28,6 +28,7 @@ from aiohttp import ClientError, web
 
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.ingress.origin import ui_scheme
 from hagent_app.machine.browse import BrowseError
 from hagent_app.machine.browse_api import HEADERS, STATUS, watched
 from hagent_app.machine.incus import IncusError
@@ -210,7 +211,7 @@ def _url(request: web.Request, origin: int | None, port: dict[str, Any]) -> str 
     if origin is None or port["mode"] not in {"ui", "api"}:
         return None
     host = hostname(request.host)
-    return f"{request.scheme}://{host}:{origin}/{port['name']}{port['path']}"
+    return f"{ui_scheme(request)}://{host}:{origin}/{port['name']}{port['path']}"
 
 
 def _number(

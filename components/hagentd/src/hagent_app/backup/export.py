@@ -21,7 +21,8 @@ The export is consistent while the app runs
    When no app runs, no pause is necessary.
 2. It copies each database file with the SQLite online backup API. The
    copy of ``hagent.db`` loses the provider API keys (``api_key.*`` rows of
-   ``app_settings``). ``secure_delete`` and ``VACUUM`` remove their bytes.
+   ``app_settings``) and the login sessions. ``secure_delete`` and
+   ``VACUUM`` remove their bytes.
 3. It adds the copies and the other entries of the data folder to the
    export file. The git directories do not change during the pause.
 4. It ends the pause.
@@ -84,6 +85,8 @@ KEY_PREFIX = "api_key."
 # The table of the deploy keys of machine templates (TASK-210.30). The name
 # is text here: a shared module does not import a harness package.
 TEMPLATE_KEYS = "machine_template_keys"
+# The sessions of the people who signed in (TASK-267.1).
+SESSIONS = "login_sessions"
 # The export ends with an error when the pause of the git writes is this
 # close to its end (``PAUSE_MAX_SECONDS``): the app could then commit
 # during the copy of the repositories.
@@ -282,8 +285,9 @@ def _write_tar(
 
 
 def _drop_keys(database: Path) -> None:
-    """Remove the provider API keys and the deploy keys of the machine
-    templates (TASK-210.30) from the copy, and their bytes."""
+    """Remove the provider API keys, the deploy keys of the machine templates
+    (TASK-210.30) and the login sessions (TASK-267.1) from the copy, and their
+    bytes."""
     conn = sqlite3.connect(database, autocommit=True)
     try:
         conn.execute("PRAGMA secure_delete = ON")
@@ -291,12 +295,13 @@ def _drop_keys(database: Path) -> None:
             "DELETE FROM app_settings WHERE substr(key, 1, ?) = ?",
             (len(KEY_PREFIX), KEY_PREFIX),
         )
-        found = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-            (TEMPLATE_KEYS,),
-        ).fetchone()
-        if found is not None:
-            conn.execute(f"DELETE FROM {TEMPLATE_KEYS}")  # noqa: S608 - a constant
+        for table in (TEMPLATE_KEYS, SESSIONS):
+            found = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (table,),
+            ).fetchone()
+            if found is not None:
+                conn.execute(f"DELETE FROM {table}")  # noqa: S608 - a constant
         conn.execute("VACUUM")
     finally:
         conn.close()

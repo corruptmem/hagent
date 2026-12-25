@@ -126,6 +126,10 @@ const EMPTY =
   new URLSearchParams(location.search).get("empty") === "1";
 
 const GET: Route[] = [
+  [
+    /^api\/session$/,
+    () => ok({ login: true, person: { id: "p1", name: "Person A" } }),
+  ],
   [/^api\/agents$/, () => ok({ agents: EMPTY ? [] : AGENT_SUMMARIES })],
   [/^api\/agents\/defaults$/, () => ok(defaults)],
   [

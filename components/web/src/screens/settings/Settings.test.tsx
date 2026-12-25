@@ -485,6 +485,7 @@ describe("settings sidebar", () => {
       ["Pricing", "/settings/general/pricing"],
       ["Notifications", "/settings/general/notifications"],
       ["System", "/settings/general/system"],
+      ["Account", "/settings/general/account"],
     ]);
     // An agent type shows only the pages that it has settings for.
     // The machine type has its default skills (TASK-210.30).

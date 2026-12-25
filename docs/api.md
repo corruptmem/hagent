@@ -30,12 +30,12 @@ sets the UI stack. Design section 7 sets the data that the API manages.
   exempt: the integration link, `api/link/ws`. HA Core connects to it
   directly, and the link checks a shared secret instead (see "Integration
   link").
-- The API does not ask for a login. The network in front of the app admits
-  the operator (`deploy/standalone/README.md`). The app reads no user from
-  a request.
-- The **Origin check** (TASK-210.5) protects the API. The app has
-  no login, so a hostile page in a browser on the LAN could otherwise send
-  requests to the API. The check
+- With the login on, each request needs the cookie of a session (see
+  "Login"). Else the API answers 401 `login_required`. The login is off by
+  default. The network in front of the app then admits the operator
+  (`deploy/standalone/README.md`).
+- The **Origin check** (TASK-210.5) protects the API. A hostile page in a
+  browser on the LAN could otherwise send requests to the API. The check
   applies to each `api/` path except `api/link/ws`:
   - The `Host` header must be a **UI host**: `localhost`, `127.0.0.1` or
     `[::1]` on any port, `link.host` with the app port or with no port,
@@ -81,6 +81,7 @@ Each error response has this body:
 | 400 | `invalid_json` | The body is not JSON, or it holds `NaN`, `Infinity` or `-Infinity`. |
 | 400 | `invalid_body` | The body is JSON, but a field is missing or has the wrong type. |
 | 400 | `invalid_query` | A query parameter is missing or is not valid. |
+| 401 | `login_required` | The login is on, and the request has no session. |
 | 403 | `forbidden` | The connection does not come from an allowed address. |
 | 404 | `not_found` | The path does not exist. |
 | 404 | `agent_not_found` | The agent does not exist, or the user deleted it. |
@@ -103,6 +104,58 @@ For `definition_invalid`, each item of `details` has these fields:
 A sub-agent core that passes the core of an ancestor (design section 7.6)
 gives one item for each part, with the `type` `exceeds_parent`. A change of
 `kind` gives the `type` `kind_fixed`.
+
+## Login
+
+With the login on, a person signs in with HA. The app then sets the cookie
+`__Host-Http-hagent_session`. `design.md` section 6.1 gives the rules.
+
+These paths need no session: `api/login`, `api/login/callback`, `api/link/ws`
+and the webhooks (`hooks/...`). Each other path needs one, also a file of the UI
+and each path of a sandbox origin. With no session, the app sends a page load to
+`api/login`. It answers 401 `login_required` to each other request.
+
+The app also refuses an API request with no `Origin` header whose
+`Sec-Fetch-Site` header is not `same-origin` or `none` (403 `foreign_origin`). A
+page on another port or site started such a request.
+
+When a session ends, the app closes the open streams and WebSockets of the
+session. A script cannot read the status of a refused WebSocket. So the UI calls
+`GET api/session` after a WebSocket closes.
+
+### GET api/login
+
+The page with the button "Sign in with Home Assistant". The query `next` is the
+path of the UI to open after the login. The app uses `/` for each value that is
+not a plain path of the UI. With a session, or with the login off, the app
+redirects to this path. At an address that is not an `https` origin of
+`ingress.ui_origins`, the page shows the HTTPS address with status 400.
+
+### POST api/login
+
+The form of the page, with the field `next`. The app redirects (303) to the
+login page of HA. With the login off: 409 `login_off`.
+
+### GET api/login/callback
+
+HA sends the browser here with `code` and `state`. The app sets the session
+cookie and redirects to the `next` path. On a failure it shows the login page
+with a message: 400 (the login is not open any more), 403 (HA refused it) or 502
+(HA does not answer). A login must end in 30 minutes, and it works one time.
+
+### POST api/logout
+
+End the session of this browser, and its open streams. The response is `{}`.
+
+### GET api/session
+
+The person who signed in:
+
+```json
+{"login": true, "person": {"id": "0123456789abcdef0123456789abcdef", "name": "Person A"}}
+```
+
+With the login off, `login` is `false` and `person` is `null`.
 
 ## Agent definition
 
@@ -3802,6 +3855,17 @@ change.
 | `allowed_addresses` | `[]` | The addresses and CIDR networks that can connect. With an empty list, the app refuses every request and logs a warning at start. For local development, use `["127.0.0.1", "::1"]`. |
 | `ui_dir` | `""` | The directory of the UI build. An empty value selects `components/web/dist` in the source checkout. |
 | `ui_origins` | `[]` | The origins (`scheme://host[:port]`) at which the operator opens the UI, for the Origin check. `link.host` with the app port and with no port, and loopback names, are always allowed. Add an origin when you open the UI by another name or port, for example `["http://hagent.lan"]`. |
+
+### Login options
+
+The `login` section of the app options turns the login on (TASK-267.1).
+
+| Key | Default | Content |
+|---|---|---|
+| `ha_url` | `""` | The origin of HA in the browser of a person, for example `https://ha.example`. It can differ from `HAGENT_HA_URL`. An empty value turns the login off. |
+
+With `ha_url`, `ingress.ui_origins` must have at least one `https` origin. Else
+the app does not start. A person can sign in only at such an origin.
 
 ### Provider timeout options
 

@@ -249,6 +249,9 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: HARNESSES };
       case "GET /api/skills?owner=shared":
         return { status: 200, body: { skills: INSTALLED_SKILLS } };
+      // The login is off (TASK-267.1).
+      case "GET /api/session":
+        return { status: 200, body: { login: false, person: null } };
       // No GitHub connection (TASK-66.11.1).
       case "GET /api/github":
         return { status: 200, body: GITHUB_OFF };

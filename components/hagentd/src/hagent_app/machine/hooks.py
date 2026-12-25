@@ -27,7 +27,8 @@ the agent, with these rules:
 
 The Ingress guard of the app applies (``ingress.allowed_addresses``): the
 route is not exempt. So a webhook is reachable from the LAN only when the
-operator allows the address, and only after the opt-in.
+operator allows the address, and only after the opt-in. The route needs no
+login session, and the forward drops the cookies of a browser.
 """
 
 from __future__ import annotations
@@ -52,6 +53,9 @@ if TYPE_CHECKING:
     from hagent_app.storage import Database
 
 PREFIX: Final = "/hooks"
+# The routes, as the router names them. They need no login (TASK-267.1): the
+# caller is a program, and each port has its opt-in.
+ROUTES: Final = (PREFIX + "/{agent}/{name}", PREFIX + "/{agent}/{name}/{tail}")
 MAX_BODY: Final = 1024 * 1024
 MAX_CALLS: Final = 60
 WINDOW_SECONDS: Final = 60.0
