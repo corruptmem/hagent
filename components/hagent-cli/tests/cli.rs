@@ -587,6 +587,72 @@ fn api_sends_the_bytes_of_the_user() {
 }
 
 #[test]
+fn a_call_of_a_peer() {
+    let channel = fake(|_, seen, mut stream| {
+        let peer = "Hagent-Peer: b4\r\n";
+        let (status, header, body) = match seen.line.as_str() {
+            l if l.contains("/missing") => (404, peer, r#"{"error":{"code":"peer_off"}}"#),
+            l if l.contains("/moved") => (302, "Hagent-Peer: b4\r\nLocation: /apis/x\r\n", ""),
+            // A refusal of the channel has no Hagent-Peer.
+            l if l.contains("/shut") => (
+                403,
+                "",
+                r#"{"error":{"code":"port_closed","message":"no"}}"#,
+            ),
+            _ => (200, peer, "raw"),
+        };
+        let text = format!(
+            "HTTP/1.1 {status} X\r\n{header}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(text.as_bytes()).unwrap();
+    });
+    let path = channel.folder.join("out");
+    let target = path.to_str().unwrap();
+    fs::write(&path, b"\xFF\x00").unwrap();
+    let call = ["agent", "call", "b4", "da/ta", "post"];
+    let line = [
+        &call[..],
+        &["/v1/x?a=1", "--body-file", target, "--header", "X-A: b"],
+    ]
+    .concat();
+    let found = channel.run(&line, b"");
+    assert_eq!(
+        (found.code, found.out.as_str()),
+        (0, "raw\n"),
+        "{}",
+        found.err
+    );
+    let seen = channel.next();
+    assert_eq!(seen.line, "POST /apis/b4/da%2Fta/v1/x?a=1");
+    assert_eq!(seen.body, b"\xFF\x00");
+    assert!(seen.head.contains("X-A: b\r\n"));
+
+    let line = [&call[..], &["/missing", "--body", "-", "--output", target]].concat();
+    let found = channel.run(&line, b"{}");
+    assert_eq!(found.code, 11);
+    assert_eq!(found.out, "{\"error\":{\"code\":\"peer_off\"}}\n");
+    assert!(found.err.starts_with("error: peer_error: HTTP 404\n"));
+    assert_eq!(fs::read(&path).unwrap(), b"\xFF\x00");
+    assert_eq!(channel.next().body, b"{}");
+
+    let found = channel.run(&[&call[..], &["/shut"]].concat(), b"");
+    assert_eq!((found.code, found.out.as_str()), (6, ""));
+    assert!(found.err.starts_with("error: port_closed: no\n"));
+
+    let found = channel.run(&[&call[..], &["/moved"]].concat(), b"");
+    assert_eq!((found.code, found.out.as_str()), (0, ""));
+    assert_eq!(found.err, "note: HTTP 302: /apis/x\n");
+
+    let found = channel.run(&[&call[..], &["/x", "--output", target]].concat(), b"");
+    assert_eq!(found.code, 0, "{}", found.err);
+    assert_eq!(fs::read(&path).unwrap(), b"raw");
+    let both = ["/x", "--body", "a", "--body-file", target];
+    assert_eq!(channel.run(&[&call[..], &both].concat(), b"").code, 2);
+    fs::remove_file(&path).unwrap();
+}
+
+#[test]
 fn a_closed_pipe_is_no_error() {
     let body = format!(r#"[{}"x"]"#, "\"long text\",".repeat(50_000));
     let channel = fixed(200, &body);

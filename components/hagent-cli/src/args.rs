@@ -339,7 +339,7 @@ fn place(args: &mut Args, words: &[&String], stdin: &mut Stdin) -> Result<()> {
 
 /// Each required argument is there, or `--body` has its field.
 fn check(args: &Args) -> Result<()> {
-    let body = if args.cmd.run == table::Run::Api {
+    let body = if args.cmd.raw_body() {
         Map::new()
     } else {
         args.body_object()?
