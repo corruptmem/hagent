@@ -1949,7 +1949,7 @@ async def test_a_machine_of_the_old_layout_moves_at_its_next_start(
 
 async def _put_image_version(live: Live, version: str) -> None:
     """Set ``IMAGE_VERSION`` in /etc/hagent-image of the machine of ``live``,
-    past the allowlist of the template files, as ``update-agent.sh`` does."""
+    past the allowlist of the template files."""
     paths = live.machine.paths
     before = await live.incus.read_small_file(live.machine.name, paths, IMAGE_FILE)
     assert before is not None
@@ -1977,7 +1977,7 @@ async def test_a_machine_of_an_old_image_keeps_the_old_layout(live: Live) -> Non
     """Review of TASK-256: the app reads /etc/hagent-image of a stopped
     machine through the file API of Incus. A machine of the old layout with
     an image before version 11 keeps the old layout at its start and still
-    works. After ``update-agent.sh`` (version 11) its next start moves it."""
+    works. With version 11 in the file, its next start moves it."""
     async with _second_machine(live) as other:
         agent_id = other.machine.agent_id
         paths = other.machine.paths

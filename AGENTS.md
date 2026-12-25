@@ -34,12 +34,10 @@ use case. Agents build use-case logic from the generic primitives.
 - `components/hagentd/`: the hagent app (the machine harness, the channel of
   each machine and the management UI back end). A machine is the system
   container of one agent.
-- `machine-agent/`: the programs in a machine: the default agent and the
-  code-agent runner (`hagent_runner`). The runner runs a repository with
-  `agent.toml` and `handle()`.
-- `client/`: the client library `hagent` for the code of such a repository.
-  It runs in the machine, not in the app. The app generates its tool modules
-  (`python -m hagent_app.client_library.generate`).
+- `machine-agent/`: the default agent of the machine image and its channel
+  library (`hagent_machine`). They go with the image build (TASK-264.2). Do
+  not add another agent program: the channel API is the only contract with an
+  agent (ADR 2026-12-23).
 - `deploy/standalone/`: the image and the install guide of the app.
   `deploy/machine/`: the machine image and the set-up of Incus.
 - `components/integration/custom_components/hagent/`: the HA integration. HA
@@ -48,9 +46,9 @@ use case. Agents build use-case logic from the generic primitives.
   integration tests, because HA Core pins conflict with the app. `tests/` runs
   with pytest-homeassistant-custom-component (HA Core 2026.10.4).
   `tests_ha2611/` and mypy run against HA Core 2026.11.1.
-- `agent-program-tests/`: the tests that need the app and a program of
-  `machine-agent/` or `client/`. They go with these programs (TASK-261.5). A
-  test of the app must not need an agent program.
+- `agent-program-tests/`: the tests that need the app and the default agent.
+  They go with it (TASK-264.2). A test of the app must not need an agent
+  program.
 - `docs/link.md`: the link protocol between the app and the integration.
 
 All Python code targets Python 3.14, the version that HA Core requires. The
@@ -86,7 +84,8 @@ Run `mise run check` before you commit. It runs:
   security rules) and formatting.
 - `mypy` in strict mode: type checking.
 - `pytest`: tests.
-- the tests of the agent programs against the app (`test-agent-programs`).
+- the checks of the default agent (`check-machine-agent`) and its tests
+  against the app (`test-agent-programs`).
 - the checks of hagent-cli (`check-cli`): rustfmt, clippy, `cargo test` and
   the tests against the channel of the app.
 - the integration type check and tests (`typecheck-integration`,

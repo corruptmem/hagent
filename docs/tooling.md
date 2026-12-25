@@ -9,10 +9,10 @@ a slow test (TASK-236).
 - **mypy** is the reference type checker. It runs in strict mode with the
   Pydantic plugin. `mise run typecheck` runs it, and `mise run check` runs
   that task. It checks `components/hagentd/src`, `components/hagentd/tests` and
-  `client/src`.
+  `agent-program-tests`.
 - **ty** is a fast type checker from Astral. The pre-commit hook runs it
   (`uvx ty@1.3.0 check --error-on-warning`). `[tool.ty]` in
-  `pyproject.toml` sets its scope: `components/hagentd/src` and `client/src`.
+  `pyproject.toml` sets its scope: `components/hagentd/src`.
 
 Both checkers run through `scripts/heavy` with the lock class `typecheck`.
 The lock class lets one type check run at a time on the host.
@@ -27,6 +27,7 @@ Measured on 2026-12-09, on the same host. ty is version 1.3.0.
 | mypy strict, warm (incremental cache) | 647 | 2.5 s | 0.21 GB |
 | ty, no cache | `components/hagentd/src`, `client/src` | 1.0 s to 2.9 s | 0.37 GB |
 
+The measured files included `client/src`, which TASK-261.5 removed.
 The cold mypy run used the `typecheck` lock at the lowest CPU priority.
 An earlier measurement on a new worktree gave 35 s and 1.08 GB. A new
 worktree has no mypy cache, so its first commit pays the cold time.

@@ -10,11 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, Literal, Protocol
-
-if TYPE_CHECKING:
-    from hagent_app.providers.catalogue import CatalogueSort
-    from hagent_app.providers.usage import UsageWindow
+from typing import Any, Literal, Protocol
 
 type StateKind = Literal[
     "rule", "trigger", "output", "device", "schedule", "subscription"
@@ -99,52 +95,6 @@ class AgentStateStore(Protocol):
         guard: Guard | None = None,
     ) -> None:
         """Delete an item of the agent."""
-        ...
-
-
-class ModelCaller(Protocol):
-    """Model calls for the ``llm.ask`` and ``llm.decide`` tools.
-
-    ``tools/model_access.py`` (``ModelAccess``) implements it. The providers
-    component checks each model before the request (TASK-157). The calls
-    are metered and count towards the budget of the agent. ``list_models``
-    reads the model catalogue: no model call, no cost.
-    """
-
-    async def ask(
-        self,
-        agent: Any,
-        ref: Any,
-        *,
-        question: str,
-        instructions: str | None,
-        max_output_tokens: int,
-    ) -> dict[str, Any]:
-        """Send one question to an allowed chat model."""
-        ...
-
-    async def decide(self, agent_id: str, request: Any) -> Any:
-        """Send one decision request (``DecisionResult``)."""
-        ...
-
-    async def list_models(  # noqa: PLR0913 - keyword-only filters
-        self,
-        *,
-        provider: str | None,
-        text: str | None,
-        reasoning: bool | None,
-        limit: int,
-        usage: UsageWindow = "7d",
-        purpose: str | None = None,
-        sort: CatalogueSort | None = None,
-    ) -> dict[str, Any]:
-        """The catalogue models that match (``catalogue_listing``), with the
-        measured use of each model in the window ``usage`` (TASK-222), in
-        the order ``sort`` (TASK-226)."""
-        ...
-
-    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
-        """True when the app knows the model (TASK-157)."""
         ...
 
 

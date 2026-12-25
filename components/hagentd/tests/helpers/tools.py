@@ -252,74 +252,6 @@ class SpyOutputs:
         )
 
 
-@dataclass
-class FakeModels:
-    """A ``ModelCaller`` that records each model call (task-51.3)."""
-
-    calls: list[tuple[Any, ...]] = field(default_factory=list)
-    answers: dict[str, Any] = field(default_factory=dict)
-    # The filters of each list_models call (TASK-157): no model call.
-    listed: list[tuple[Any, ...]] = field(default_factory=list)
-    listed_usage: list[tuple[Any, ...]] = field(default_factory=list)
-    listed_sort: list[str | None] = field(default_factory=list)
-    # The models ("<provider>:<model>") that the app does not know: a
-    # pipeline write refuses them (model_unknown).
-    unknown: set[str] = field(default_factory=set)
-
-    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
-        return f"{provider}:{model}" not in self.unknown
-
-    async def list_models(  # noqa: PLR0913 - keyword-only filters
-        self,
-        *,
-        provider: str | None,
-        text: str | None,
-        reasoning: bool | None,
-        limit: int,
-        usage: str = "7d",
-        purpose: str | None = None,
-        sort: str | None = None,
-    ) -> dict[str, Any]:
-        self.listed.append((provider, text, reasoning, limit))
-        self.listed_usage.append((usage, purpose))
-        self.listed_sort.append(sort)
-        return {
-            "sources": {},
-            "refresh_enabled": False,
-            "total": 1,
-            "models": [{"provider": "openai", "model": "gpt-6-luna", "allowed": True}],
-        }
-
-    async def ask(
-        self,
-        agent: Any,
-        ref: Any,
-        *,
-        question: str,
-        instructions: str | None,
-        max_output_tokens: int,
-    ) -> dict[str, Any]:
-        self.calls.append(("ask", agent.id, ref.provider, ref.model, question))
-        return {"model": f"{ref.provider}/{ref.model}", "answer": "fake answer"}
-
-    async def decide(self, agent_id: str, request: Any) -> Any:
-        # Imported here: the helpers load before the app in some tests.
-        from hagent_app.providers.decisions import (  # noqa: PLC0415
-            DecisionResult,
-            YesNoAnswer,
-        )
-        from hagent_app.providers.prices import TokenUsage  # noqa: PLC0415
-
-        self.calls.append(
-            ("decide", agent_id, request.model.provider, request.model.model)
-        )
-        return DecisionResult(
-            model=request.model.model,
-            answers={q.name: YesNoAnswer(q.name, 0.9) for q in request.questions},
-            usage=TokenUsage(input_tokens=10),
-        )
-
-
 class _NoChat:
     """The chat of the pins in the harness: no secrets, no sends."""
 
@@ -340,7 +272,6 @@ class Harness:
     audit: AuditLog
     executor: ToolExecutor
     agent_state: FakeAgentState = field(default_factory=FakeAgentState)
-    models: FakeModels = field(default_factory=FakeModels)
     sub_router: FakeSubRouter | None = None
     peers: SpyPeers | None = None
     outputs: SpyOutputs | None = None
@@ -369,7 +300,6 @@ class Harness:
         """Every call that reached a fake store."""
         return (
             self.agent_state.calls
-            + self.models.calls
             + (self.peers.calls if self.peers is not None else [])
             + (self.outputs.calls if self.outputs is not None else [])
             + (
@@ -383,7 +313,6 @@ class Harness:
         """Forget the recorded commands and store calls."""
         self.ha.commands.clear()
         self.agent_state.calls.clear()
-        self.models.calls.clear()
         if self.peers is not None:
             self.peers.calls.clear()
         if self.outputs is not None:
@@ -408,7 +337,6 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
         try:
             await wait_until(lambda: states.ready and not registry.stale)
             agent_state = FakeAgentState()
-            models = FakeModels()
             agents = AgentService(db, ChangeEvents())
             sub_router = FakeSubRouter()
             peer_service = PeerService()
@@ -422,7 +350,6 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 ha=client,
                 states=states,
                 registry=registry,
-                models=models,
                 peers=peers,
                 outputs=outputs,
                 pins=pins,
@@ -439,7 +366,6 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 audit,
                 executor,
                 agent_state=agent_state,
-                models=models,
                 sub_router=sub_router,
                 peers=peers,
                 outputs=outputs,

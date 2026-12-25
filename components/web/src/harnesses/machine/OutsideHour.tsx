@@ -73,8 +73,8 @@ export function OutsideHour({
     <section className="machine-outside" aria-label="Outside a turn">
       <p className="meta">
         These calls came without a trace context, so they belong to no turn.
-        Code that runs outside a turn can start its own turn with
-        <code> hagent_machine.new_turn</code>.
+        Code that runs outside a turn can start its own turn: it sends a
+        <code> traceparent</code> header with a new trace ID.
       </p>
       {hour.model_calls > 0 ? (
         <>

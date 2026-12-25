@@ -1,14 +1,12 @@
-"""The texts and the numbers that the agent programs share with the app."""
+"""The texts and the numbers that the default agent shares with the app."""
 
 from __future__ import annotations
 
-import ast
 import re
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from hagent_app.machine import ha_api
 from hagent_app.machine.ports import REMOVED_MODES
 from hagent_app.machine.problems import REFUSED
 from test_machine_channel_index import _routes
@@ -55,21 +53,3 @@ def test_the_instructions_name_only_port_modes_that_exist(mode: str) -> None:
     text = INSTRUCTIONS.read_text()
     assert f"`{mode}`" not in text
     assert f'"mode": "{mode}"' not in text
-
-
-def test_the_statistics_limit_is_under_the_runner_wait() -> None:
-    # The runner waits STATISTICS_TIMEOUT for the answer. The channel must
-    # give up first, so that the machine gets the error of the channel.
-    source = (
-        Path(__file__).parents[1] / "machine-agent/src/hagent_runner/transport.py"
-    ).read_text()
-    tree = ast.parse(source)
-    [wait] = [
-        node.value.value
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and [getattr(t, "id", None) for t in node.targets] == ["STATISTICS_TIMEOUT"]
-        and isinstance(node.value, ast.Constant)
-    ]
-    assert isinstance(wait, float)
-    assert wait >= ha_api.STATISTICS_LIMIT + 10

@@ -793,7 +793,7 @@ def _old_layout(shell: Shell, name: str, image: str | None = "11") -> dict[str, 
     """Make the instance ``name`` look like a machine of the layout before
     TASK-256: /run/hagent on a tmpfs, /opt/hagent and the metadata at
     /hagent. ``image`` is the ``IMAGE_VERSION`` in its /etc/hagent-image
-    (``None``: no such file). Version 11: ``update-agent.sh`` ran."""
+    (``None``: no such file). Version 11: the /hagent layout."""
     files = shell.fake.files.setdefault(name, {})
     files.pop("/etc/hagent-image", None)
     if image is not None:
@@ -1016,7 +1016,8 @@ async def test_a_machine_of_an_old_image_keeps_the_old_layout_at_its_start(
     """Review of TASK-256: an image before version 11 loads only
     /opt/hagent/env. Such a machine keeps the old layout and starts. The
     app writes the env file of that layout, and the agent shows
-    ``image_outdated``. After ``update-agent.sh`` the next start moves it."""
+    ``image_outdated``. With version 11 in the file, the next start moves
+    it."""
     machine = await shell.machines.provision("a1")
     _old_layout(shell, machine.name, image=image)
     shell.fake.requests.clear()
@@ -1034,7 +1035,7 @@ async def test_a_machine_of_an_old_image_keeps_the_old_layout_at_its_start(
     assert not await shell.machines.mount_metadata("a1")
     _assert_old_layout(shell, machine.name)
     await shell.machines.stop("a1")
-    # update-agent.sh writes version 11 into /etc/hagent-image.
+    # The machine now shows version 11 in /etc/hagent-image.
     shell.fake.files[machine.name]["/etc/hagent-image"] = (
         "file",
         "0644",
@@ -1069,7 +1070,7 @@ async def test_a_failed_image_read_keeps_the_old_layout(
 
 
 async def test_a_restore_of_an_old_image_keeps_the_old_layout(shell: Shell) -> None:
-    """Review of TASK-256: a version saved before ``update-agent.sh`` keeps
+    """Review of TASK-256: a version saved with an older image keeps
     the old layout after the reset. The reset still sets the root disk and
     the egress device, and the machine starts."""
     machine = await shell.machines.provision("a1")

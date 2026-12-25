@@ -66,8 +66,6 @@ WORKDIR /opt/hagent
 # Dependencies first, so that a source change does not reinstall them.
 COPY source/pyproject.toml source/uv.lock source/.python-version ./
 COPY source/components/hagentd/pyproject.toml components/hagentd/pyproject.toml
-# A member of the uv workspace: uv reads its project file.
-COPY source/client/pyproject.toml client/pyproject.toml
 RUN uv sync --frozen --no-dev --package hagent-app --no-install-workspace \
         --python "${PYTHON_VERSION}"
 

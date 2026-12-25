@@ -26,9 +26,7 @@ machine has ``ToolContext.origin`` ``machine``. It takes the same steps. In
 step 5, each call gets an audit row, also a read. The row of a permitted
 read (no HA change, no write, no audited tool) gets ``code_read``: the
 retention rule deletes only such rows (TASK-66.16,
-``agents/record_retention.py``). A call of ``llm.ask`` or ``llm.decide``
-counts as a read too (TASK-214): it changes no HA state, and
-``provider_calls`` keeps its cost.
+``agents/record_retention.py``).
 
 The app has no approvals (TASK-159): the scope of the definition decides
 each call, and no call waits for a person.
@@ -61,9 +59,6 @@ from hagent_app.tools.base import (
     call_writes,
 )
 from hagent_app.tools.ha_tools import HA_TOOLS
-from hagent_app.tools.knowledge_tools import KNOWLEDGE_TOOLS
-from hagent_app.tools.model_tools import MODEL_TOOLS
-from hagent_app.tools.operator_tools import OPERATOR_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pin_tools import PIN_TOOLS
@@ -91,57 +86,15 @@ def _json_schema(model: type[BaseModel]) -> dict[str, Any]:
 
 def tools_with(harness_tools: Iterable[Tool] = ()) -> tuple[Tool, ...]:
     """The tools of the surface with the tools of the harnesses
-    (TASK-208.5). The harness tools go after the knowledge tools, so the model
-    tool list keeps its order."""
-    return HA_TOOLS + KNOWLEDGE_TOOLS + tuple(harness_tools) + _AFTER_HARNESS
+    (TASK-208.5). The harness tools go after the HA tools, so the model tool
+    list keeps its order."""
+    return HA_TOOLS + tuple(harness_tools) + _AFTER_HARNESS
 
 
-_AFTER_HARNESS: tuple[Tool, ...] = (
-    MODEL_TOOLS + PEER_TOOLS + OUTPUT_TOOLS + OPERATOR_TOOLS + PIN_TOOLS + RADIO_TOOLS
-)
+_AFTER_HARNESS: tuple[Tool, ...] = PEER_TOOLS + OUTPUT_TOOLS + PIN_TOOLS + RADIO_TOOLS
 # The tools of the surface: each executor has them. The harness tools come
 # from the app (``ToolsComponent.harness_tools``).
 SURFACE_TOOLS: tuple[Tool, ...] = tools_with()
-# The tools of the client library (design-code-first 10.3). The generator of
-# the library (``client_library/generate.py``) makes one function for each.
-CODE_TOOL_NAMES: frozenset[str] = frozenset(
-    {
-        "ha.get_state",
-        "ha.find_entities",
-        "ha.get_history",
-        "ha.get_statistics",
-        "ha.call_service",
-        "ha.admin_read",
-        "ha.admin_change",
-        "knowledge.list",
-        "knowledge.read",
-        "knowledge.search",
-        "knowledge.write",
-        "knowledge.delete",
-        "llm.ask",
-        "llm.decide",
-        "llm.list_models",
-        "output.set",
-        "peer.list",
-        "peer.send",
-        # Retired (TASK-158, TASK-159): each call fails with tool_removed.
-        "operator.ask",
-        "operator.request_call",
-        # TASK-158: the pins of chat messages for the operator.
-        "self.pin",
-        "self.unpin",
-        "self.list_pins",
-        # TASK-254.3: the reads of the radio store.
-        "radio.list_scanners",
-        "radio.list_devices",
-        "radio.get_device",
-        "radio.get_history",
-        "radio.list_present",
-    }
-)
-# The model tools of the client library. Their audit rows from code count as
-# reads for the retention rule (TASK-214).
-CODE_MODEL_TOOLS: frozenset[str] = frozenset({"llm.ask", "llm.decide"})
 # The origins whose calls each get an audit row, also a read: the channel of
 # a machine (design-machine section 5.2). The permitted reads go by the
 # retention rule (``code_read``).
@@ -300,17 +253,10 @@ class ToolExecutor:
             ctx.origin,
             # TASK-66.16: only a permitted read from a machine can go by the
             # retention rule. An HA change, a write and an audited tool stay.
-            # A model call counts as a read (TASK-214): it changes no HA
-            # state, and provider_calls keeps its cost.
             code_read=from_machine
-            and (
-                tool.name in CODE_MODEL_TOOLS
-                or (
-                    not call_changes_ha(tool, prepared)
-                    and not call_writes(tool, prepared)
-                    and not tool.audited
-                )
-            ),
+            and not call_changes_ha(tool, prepared)
+            and not call_writes(tool, prepared)
+            and not tool.audited,
         )
 
         # A dry run stops here for a call that writes.

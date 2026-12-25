@@ -134,9 +134,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         PinsComponent,
     )
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.providers.api import (  # noqa: PLC0415 - import cycle
-        catalogue_listing,
-    )
     from hagent_app.providers.chat_factory import (  # noqa: PLC0415 - import cycle
         provider_chat_model,
     )
@@ -152,9 +149,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.skills.component import (  # noqa: PLC0415 - import cycle
         SkillsComponent,
-    )
-    from hagent_app.tools.model_access import (  # noqa: PLC0415 - import cycle
-        ModelAccess,
     )
 
     http = HttpServer()
@@ -216,14 +210,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # Chat models retry a failed request with backoff (design section 18).
     models = RetryingChatModels(
         lambda ref, agent_id: provider_chat_model(providers, ref, agent_id)
-    )
-    # The model calls of the llm tools (task-51.3): metered chat models
-    # with retries, the decision client and the model catalogue (TASK-157).
-    tools.models = ModelAccess(
-        models,
-        lambda: providers.decisions,
-        partial(catalogue_listing, providers),
-        known=providers.model_known,
     )
     router = RouterComponent(models=models)
     # The output overview reads the required outputs through the harness of
