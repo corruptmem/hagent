@@ -658,6 +658,48 @@ no browser bars. This needs HTTPS.
 - After a restart of the app, an open page looks for a new version and reloads
   itself. When the person typed a text, it waits for the next screen.
 
+**Web Push notices (TASK-267.4)**
+
+**Web Push** is the web standard that brings a notice to a browser or an
+installed web app. The **push service** is the server of the browser vendor that
+delivers it. A **device** is one browser whose person turned the notices on.
+
+- A device belongs to one login session. The end of the session ends the device:
+  a sign-out, a user that HA removed or turned off, or 30 days with no use. The
+  app looks at the live sessions again before each request.
+- Web Push needs the login. With the login off, no session can own a device or
+  end it, and the browser needs HTTPS for Web Push too. The notices then go
+  through HA only.
+- **The path of a notice.** One message gives one notice on a device:
+  1. A normal notice goes to each device. A user of `pin_notify` gets it through
+     HA only when no device of the user took it.
+  2. A critical notice goes through HA for the users of `pin_notify`, because Web
+     Push cannot pass the silent mode of a phone. Web Push goes to the other
+     people, and to a user whose phones HA could not reach.
+  3. The services of `pin_notify` get the normal notice. The app leaves out
+     `notify.mobile_app_*` when it is the phone of a person who got the notice.
+- The app cannot see that a phone in HA and a browser are the same device. So the
+  rule is for each person. A person with Web Push on a computer only gets no
+  normal notice on the phone. A service that HA cannot tie to a person can give a
+  second notice.
+- When the push service gives no answer, the app tries one more time and then
+  uses HA. The push service can have the notice already. So a second notice is
+  possible, but no lost one.
+- The notice shows on a lock screen. It holds the title of the message and the
+  name of the agent, no more.
+- **The address.** The browser gives the address of its push service, and the app
+  sends to it. So the app permits only `https` on port 443 and public addresses.
+  It follows no redirect and uses no proxy of the environment. It checks the
+  address that it connects to, at each send. The app reads only the status of the
+  answer. No log and no response holds the address.
+- **The key.** A **VAPID key** ties a subscription to this installation (RFC
+  8292). The app makes it at the first start with the login on, in the file
+  `web-push-key` (mode 0600). The export leaves out the key and the devices.
+  After a restore, the app makes a new key, and each person turns the notices on
+  again. At start, the app deletes each device of another key.
+- The library `http-ece` encrypts the notice (RFC 8291). The app does not use
+  `pywebpush`: it sends the request itself, with no check of the address.
+
 **Slash commands**
 
 A **slash command** is a command that the operator types in the chat after

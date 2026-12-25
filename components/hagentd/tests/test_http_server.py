@@ -216,6 +216,7 @@ async def test_default_components_serve_the_api(
         "ingress_guard",
         "origin_guard",
         "login",
+        "push",
         "agents",
         "pins",
         "outputs",

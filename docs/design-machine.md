@@ -1398,7 +1398,7 @@ the management routes and what the UI shows.
 | `question` | `null` when `choices` is `null`. Else `{"state": "open" | "answered" | "expired" | "withdrawn", "answer": null | {"choice": "<id>", "text": "<optional text>", "user_id": "<HA user ID or null>", "user_name": "<name or null>", "at": "<time>"}, "inbox": "<name>"}`. `inbox` is the inbox that gets the answer or the expiry (section 5.7.4). |
 | `pin` | `null`, or the pin of the message: `{"id": "<32 hex>", "open": true}`. |
 | `notify` | `null`, `normal` or `critical` (section 5.7.5). |
-| `notice` | What the app did with the notice: `none`, `sent` (it goes to the targets of `pin_notify`; a later send problem is only in the log), `no_target` (`pin_notify` names no user and no service, so nothing went out), `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, because `machine.notify_critical` is off, section 5.7.5). |
+| `notice` | What the app did with the notice: `none`, `sent` (it goes to the Web Push devices and the targets of `pin_notify`; the send runs in the background), `no_target` (nobody has a Web Push device and `pin_notify` is empty, so nothing went out), `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, because `machine.notify_critical` is off, section 5.7.5). |
 | `expires_at` | The time at which an open question expires, or `null`. |
 | `user_id`, `user_name` | Only for the role `operator`: the person who wrote the message, or `null` (below, "The person"). |
 | `trace` | The trace context of the request that posted the message (header `traceparent`), or `null`. |
@@ -1529,8 +1529,9 @@ place of reasoning and tool calls (section 18.3).
 
 #### 5.7.5 Notices
 
-The notices use the pin notice path of code agents: the targets of the
-setting `pin_notify` (`pins/notify.py`, `pins/phones.py`).
+A notice goes through Web Push to the devices of the people, and through HA to
+the targets of the setting `pin_notify` (`pins/notify.py`, `pins/phones.py`,
+`push/`). `design.md` ("Web Push notices") gives the rule that chooses the path.
 
 - A new pin or a new question sends one notice, as for code agents. A
   message with `notify: "normal"` sends one notice also without a pin.
@@ -1540,11 +1541,11 @@ setting `pin_notify` (`pins/notify.py`, `pins/phones.py`).
 - The runaway limit of the pins applies: at most 10 notices for each
   agent in one hour, for pins, questions and `notify` together. Above
   the limit the message posts, and `notice` is `limited`.
-- When `pin_notify` names no user and no service, the message posts and
-  `notice` is `no_target` (TASK-210.34). Such a notice does not count
+- When `pin_notify` names no user and no service, and nobody has a Web Push
+  device, the message posts and `notice` is `no_target` (TASK-210.34). Such a notice does not count
   against the runaway limit.
-- `notify: "critical"` asks for a notice that passes Do Not Disturb. It
-  goes only to the phone targets (`users` of `pin_notify`), with the
+- `notify: "critical"` asks for a notice that passes Do Not Disturb. Web Push
+  has no such level. So the critical notice goes only to the phone targets (`users` of `pin_notify`), with the
   critical keys of the HA Companion app in `data` (checked on
   companion.home-assistant.io, page of 2026-05-28):
   - iOS: `push: {interruption-level: critical}`.
@@ -1558,8 +1559,12 @@ setting `pin_notify` (`pins/notify.py`, `pins/phones.py`).
   for each agent. Without it, the notice goes out as `normal`, and
   `notice` is `downgraded`. Critical notices have no limit of their own.
   They count against the runaway limit of 10 notices in one hour above.
-- A notice never fails the post. A send problem goes to the log, as for
-  pins.
+- A notice never fails or delays the post. The send runs in the background. A
+  send problem goes to the log.
+- **The receivers (TASK-267.4).** At the end of the send, the app stores who got
+  the notice and who did not. The chat shows it (`notice_to` in `docs/api.md`).
+  The channel does not give it to the agent, because it names people and notify
+  services. After a restart during a send, the result is `unknown`.
 
 #### 5.7.6 The inbox
 
