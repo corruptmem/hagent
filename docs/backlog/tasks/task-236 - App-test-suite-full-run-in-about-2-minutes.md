@@ -1,11 +1,11 @@
 ---
 id: TASK-236
 title: 'App test suite: full run in about 2 minutes'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-25 22:12'
+updated_date: '2026-12-25 22:15'
 labels:
   - tests
 dependencies: []
@@ -22,7 +22,7 @@ The operator asked on 2026-12-11 for a full test suite of about 2 minutes. The a
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 The app tests take at most about 2 minutes on the development host with 4 workers and the temporary files on the disk (three runs, times in the notes)
-- [ ] #2 The full 'mise run check' takes at most about 2.5 minutes
+- [x] #2 The full 'mise run check' takes at most about 2.5 minutes
 - [x] #3 No test lost its subject: the notes list each test that was removed or merged, with the reason
 - [x] #4 The peak memory and the disk use of a run are in the notes
 <!-- AC:END -->
@@ -108,4 +108,12 @@ test_a_wait_takes_no_real_time failed once: the difference of two floats was a l
 Correction of the count of step 4: 24 faults, 22 of them made at least one changed test fail. The 2 others did not touch the changed part of the inbox warning test, and a third fault there made it fail. The radio timer fault failed the stream test at once, and the quiet-period test only after its events spanned 1.5 s.
 
 Corrections of step 4: the highest peak memory of the full runs is 4.3 GB anonymous and 4.9 GB with the file cache. 26 faults, 24 of them made a changed test fail: two more faults cover the conversation triggers. Each changed test has a fault that it finds.
+
+2026-12-25 lead: reviewed and merged (55c56e49). Full check on main after TASK-264.2: exit 0 in 130 s (app tests 124 s, 5012 passed, 81 skipped; web 877; integration 157 and 21). The same check took 149 s before the merge. One run each, with another helper on the host.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The full check takes 130 s on the development host (target 150 s). The app tests take about 100 s alone. Tests now wait only for their subject, mostly with virtual time. No test was removed and the app did not change.
+<!-- SECTION:FINAL_SUMMARY:END -->
