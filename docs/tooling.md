@@ -8,8 +8,8 @@ a slow test (TASK-236).
 
 - **mypy** is the reference type checker. It runs in strict mode with the
   Pydantic plugin. `mise run typecheck` runs it, and `mise run check` runs
-  that task. It checks `components/hagentd/src`, `components/hagentd/tests` and
-  `agent-program-tests`.
+  that task. It checks `components/hagentd/src` and
+  `components/hagentd/tests`.
 - **ty** is a fast type checker from Astral. The pre-commit hook runs it
   (`uvx ty@1.3.0 check --error-on-warning`). `[tool.ty]` in
   `pyproject.toml` sets its scope: `components/hagentd/src`.
@@ -101,6 +101,8 @@ then runs its parts at the same time (task `check-parts`). Before, each test
 suite took the lock for itself. The app tests, the two integration suites and
 the tests of the machine agent then ran one after the other, and the small
 suites used one CPU each. The type checks still take their own lock.
+
+TASK-264.2 removed the machine agent and its tests after these measurements.
 
 The CPU time of each part alone, with a warm cache where a cache exists:
 

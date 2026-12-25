@@ -17,7 +17,6 @@ description = "Install dependencies and git hooks"
 run = [
   "uv sync --all-packages",
   "uv sync --project components/integration",
-  "uv sync --project machine-agent",
   "UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv sync --project components/integration --no-default-groups --group ha2611",
   "npm ci --prefix components/web",
   "pre-commit install",
@@ -61,27 +60,6 @@ description = "Static type checking of the integration (HA Core 2026.11.1)"
 dir = "components/integration"
 run = "HAGENT_HEAVY_CLASS=typecheck {{config_root}}/scripts/heavy env UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 mypy"
 
-# The default agent of the machine image has its own uv project
-# (machine-agent/pyproject.toml): it runs on the Python 3.13 of the image.
-[tasks.check-machine-agent]
-description = "Lint, type check and test the default machine agent"
-dir = "machine-agent"
-run = [
-  "uv run ruff check .",
-  "uv run ruff format --check .",
-  "uv run mypy",
-  "{{config_root}}/scripts/heavy uv run pytest",
-]
-
-# The tests that need the app and the default agent. They go with it
-# (TASK-264.2). The first run installs the packages of machine-agent/. No test
-# of the app needs an agent program.
-[tasks.test-agent-programs]
-description = "Test the default agent against the app"
-# Not beside the app tests: each one starts HAGENT_TEST_WORKERS processes.
-wait_for = ["test"]
-run = "{{config_root}}/scripts/heavy uv run pytest -n ${HAGENT_TEST_WORKERS:-4} --dist worksteal agent-program-tests"
-
 # hagent-cli, the program of the machines (components/hagent-cli). The last
 # step runs the program against the real channel code of the app.
 [tasks.check-cli]
@@ -102,10 +80,6 @@ run = [
   "cargo build --locked --release",
   "install -D -m 755 target/x86_64-unknown-linux-musl/release/hagent-cli dist/hagent-cli",
 ]
-
-[tasks.machine-image]
-description = "Build the default machine image (needs Docker or Podman)"
-run = "deploy/machine/image/build.sh"
 
 [tasks.frontend]
 description = "Front end: eslint, prettier, tsc and vitest"
@@ -130,7 +104,7 @@ usage = 'arg "<version>" help="The new version, X.Y.Z"'
 run = 'uv run python scripts/release.py "$usage_version"'
 
 # One lock of scripts/heavy covers all the tests of the check, so that the
-# four test suites run at the same time. With a lock for each suite they
+# test suites run at the same time. With a lock for each suite they
 # would run one after the other, and the small ones use one CPU only
 # (TASK-236, docs/tooling.md). The type checks take their own lock. With
 # `raw`, a failed check returns only when its other parts have stopped.
@@ -148,8 +122,6 @@ depends = [
   "test",
   "typecheck-integration",
   "test-integration",
-  "check-machine-agent",
   "check-cli",
-  "test-agent-programs",
   "frontend",
 ]

@@ -7,9 +7,8 @@
 
 [tool.uv.workspace]
 members = ["components/hagentd"]
-# components/integration/ (HA Core pins) and machine-agent/ (the Python of the
-# machine image) are uv projects with their own locks.
-exclude = ["components/integration", "machine-agent"]
+# components/integration/ (HA Core pins) is a uv project with its own lock.
+exclude = ["components/integration"]
 
 [dependency-groups]
 dev = [
@@ -44,7 +43,6 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = ["S101", "S105", "PLR2004"]
-"agent-program-tests/**" = ["S101", "S105", "PLR2004"]
 "components/integration/tests/**" = ["S101", "S105", "S106", "PLR2004"]
 "**/tests_ha2611/**" = ["S101", "S105", "PLR2004"]
 
@@ -53,10 +51,8 @@ python_version = "3.14"
 strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
-# It loads the conftest of the app tests: two modules of one name.
-exclude = ["^agent-program-tests/conftest\\.py$"]
-files = ["components/hagentd/src", "components/hagentd/tests", "agent-program-tests"]
-mypy_path = ["components/hagentd/src", "components/hagentd/tests", "agent-program-tests"]
+files = ["components/hagentd/src", "components/hagentd/tests"]
+mypy_path = ["components/hagentd/src", "components/hagentd/tests"]
 
 # APScheduler 3 ships no type information.
 # googleapis-common-protos ships stubs but no py.typed marker.
