@@ -5648,7 +5648,7 @@ button.machine-permission-add {
 }
 
 .traffic-messages,
-.traffic-messages li {
+.traffic-messages > li {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
