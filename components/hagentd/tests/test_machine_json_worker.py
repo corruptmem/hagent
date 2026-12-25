@@ -451,6 +451,10 @@ async def test_an_error_of_the_cleanup_does_not_hide_the_first_error(
 async def test_a_step_that_fails_after_a_cancel_logs_no_traceback(
     worker: JsonWorker, caplog: pytest.LogCaptureFixture
 ) -> None:
+    # The garbage of an earlier test can log an error of its own.
+    gc.collect()
+    await asyncio.sleep(0)
+    caplog.clear()
     task = asyncio.create_task(worker.run(_nothing))
     await asyncio.sleep(0)
     task.cancel()

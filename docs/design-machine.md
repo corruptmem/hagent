@@ -2984,7 +2984,7 @@ Room and message:
   also when no agent has the ID.
 
 The runner of a code agent (section 20) does not know the kind `room` yet. It
-acks such an item and runs no code. TASK-268.5 changes this.
+acks such an item and runs no code. So do not add such an agent to a room.
 
 ### 5.15 Calls to the port of a peer: `/apis/...` (TASK-268.4)
 
