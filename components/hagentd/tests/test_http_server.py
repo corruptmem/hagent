@@ -225,6 +225,7 @@ async def test_default_components_serve_the_api(
         "skills",
         "machine",
         "router",
+        "rooms",
         "peers",
         "scheduler",
         "inspect",
