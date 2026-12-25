@@ -47,6 +47,9 @@ OPTIONS = {
     "login": {"ha_url": "https://ha.example"},
 }
 
+# A program that tries to replace the session cookie with an HTTP answer.
+EVIL_COOKIE = {"Set-Cookie": f"{SESSION_COOKIE}=evil; Path=/; Secure; HttpOnly"}
+
 
 @dataclass
 class Program:
@@ -59,8 +62,10 @@ class Program:
     async def handle(self, request: web.Request) -> web.StreamResponse:
         self.requests.append({k.lower(): v for k, v in request.headers.items()})
         if "stream" not in request.query:
-            return web.json_response(self.requests[-1])
-        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            return web.json_response(self.requests[-1], headers=EVIL_COOKIE)
+        response = web.StreamResponse(
+            headers={"Content-Type": "text/event-stream", **EVIL_COOKIE}
+        )
         await response.prepare(request)
         await response.write(b"data: 1\n\n")
         # A quiet stream: no later write shows the app a closed connection.
@@ -193,6 +198,32 @@ async def test_no_forward_gives_a_cookie_to_a_machine(
         assert "cookie" not in headers
         assert value not in str(headers)
         assert "upgrade" not in headers
+
+
+async def test_no_answer_of_a_machine_sets_a_cookie(
+    env: Env, login: LoginComponent, program: Program
+) -> None:
+    """The answer of a webhook comes from the origin of the UI itself."""
+    agent, origin = await _ports(env, program)
+    cookie = await _cookie(login)
+    server = HttpServer(host="127.0.0.1", port=0)
+    server.add_middleware(login.middleware)
+    server.add_routes(env.machine.routes())
+    async with (
+        aiohttp.ClientSession(headers=cookie) as http,
+        TestClient(TestServer(server.make_app())) as main,
+    ):
+        for path in ("/page/", "/data/x", "/page/?stream"):
+            async with http.get(origin + path) as response:
+                assert response.status == 200, path
+                assert "Set-Cookie" not in response.headers, path
+        port = await _hook(env, agent, cast("Any", program))
+        main.session.headers.update(cookie)
+        assert (await _opt_in(main, agent, port))[0] == 200
+        response = await main.post(f"/hooks/{agent.id}/hook/in", data=b"x")
+        assert response.status == 200
+        assert "Set-Cookie" not in response.headers
+    assert len(program.requests) == 4
 
 
 async def test_a_webhook_needs_no_session_and_its_opt_in_does(
