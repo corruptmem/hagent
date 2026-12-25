@@ -55,7 +55,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
@@ -69,7 +69,7 @@ from hagent_app.machine import ports as port_rows
 from hagent_app.machine.traffic import Tap
 from hagent_app.machine.traffic_text import Raw
 from hagent_app.peers.rules import link_refusal, sender_refusal
-from hagent_app.peers.service import sent_in_window
+from hagent_app.peers.service import pair_count
 from hagent_app.router.models import PEER_KEY, PEER_SOURCE, InvocationRequest
 from hagent_app.storage.database import transaction
 
@@ -263,19 +263,6 @@ def with_sender(body: Any, sender: Agent) -> dict[str, Any]:
     return {**body, "message": message}
 
 
-def forwarded_in_window(
-    conn: sqlite3.Connection, sender_id: str, receiver_id: str, since: str
-) -> int:
-    """The A2A sends from the sender that the channel forwarded to an ``a2a``
-    port of the receiver since ``since``."""
-    row = conn.execute(
-        "SELECT COUNT(*) FROM machine_port_calls WHERE kind = 'a2a'"
-        " AND sender_id = ? AND agent_id = ? AND at >= ? AND counted = 1",
-        (sender_id, receiver_id, since),
-    ).fetchone()
-    return int(row[0])
-
-
 def record_call(  # noqa: PLR0913 - one record
     conn: sqlite3.Connection,
     *,
@@ -390,6 +377,9 @@ class A2aParts:
     held: Callable[[str], Awaitable[bool]] = _never_held
     # The record of the content (TASK-268.1), or ``None`` for no record.
     traffic: Traffic | None = None
+    # One lock over the count and the send, so that two messages at the same
+    # time cannot both pass the hourly limit. All paths of the limit share it.
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class A2a:
@@ -400,9 +390,7 @@ class A2a:
 
     def __init__(self, parts: A2aParts) -> None:
         self._parts = parts
-        # One lock over the count and the send, so that two calls at the same
-        # time cannot both pass the hourly limit.
-        self._lock = asyncio.Lock()
+        self._lock = parts.lock
         # The last peer message of each sender and receiver pair in
         # ``deliver``: each message waits for the one before it, so that the
         # messages of one sender reach the port in their order.
@@ -441,13 +429,9 @@ class A2a:
             receiver.definition.peers.max_per_hour,
         )
         since = (datetime.now(UTC) - RATE_WINDOW).isoformat()
-
-        def count(conn: sqlite3.Connection) -> int:
-            return sent_in_window(
-                conn, sender.id, receiver.id, since
-            ) + forwarded_in_window(conn, sender.id, receiver.id, since)
-
-        sent = await self._parts.db.run(count)
+        sent = await self._parts.db.run(
+            lambda c: pair_count(c, sender.id, receiver.id, since)
+        )
         if sent >= per_hour:
             msg = (
                 f"{sent} messages went to {receiver.name!r} in the last hour; the"

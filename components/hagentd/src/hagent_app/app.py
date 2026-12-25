@@ -135,6 +135,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.providers.chat_factory import (  # noqa: PLC0415 - import cycle
         provider_chat_model,
     )
+    from hagent_app.rooms.api import RoomsApi  # noqa: PLC0415 - import cycle
+    from hagent_app.rooms.component import (  # noqa: PLC0415 - import cycle
+        RoomsComponent,
+    )
     from hagent_app.router import (  # noqa: PLC0415 - import cycle
         RetryingChatModels,
         RouterComponent,
@@ -265,6 +269,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # A SendMessage of a machine agent to an agent of another kind becomes a
     # peer invocation (TASK-210.6).
     machine.submit = router.submit
+    # The rooms (TASK-268.2). One lock and one count serve the hourly limit of
+    # a pair on each path: peer messages, A2A and mentions.
+    rooms = RoomsComponent(router, http.events, peers.service.lock)
+    machine.peer_lock = peers.service.lock
+    machine.rooms = rooms.service
     # The managed outputs of the channel path /outputs (TASK-241.4).
     machine.outputs = outputs
     # The scheduler holds the agent state of the self tools and sees each
@@ -345,6 +354,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # holds a secret that the app knows.
     machine.secrets = inspect_secrets
     http.add_routes(TrafficApi(machine.db_parts, inspect_secrets).routes())
+    http.add_routes(RoomsApi(rooms.service, inspect_secrets).routes())
 
     # The inspect views of the harnesses (TASK-243): the inbox items of
     # machine agents.
@@ -438,6 +448,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         skills,
         machine,
         router,
+        rooms,
         peers,
         scheduler,
         inspect_area,

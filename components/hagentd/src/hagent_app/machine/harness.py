@@ -39,7 +39,7 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
 from hagent_app.machine.inbox import Inbox, InboxError, Item
-from hagent_app.router.models import PEER_KEY
+from hagent_app.router.models import PEER_KEY, ROOM_KEY
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
@@ -263,6 +263,22 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
                 "text": (request.text or "")[:MAX_PEER_TEXT],
             },
         )
+    if source == "room":
+        block = caller.get(ROOM_KEY)
+        mention = block if isinstance(block, Mapping) else {}
+        room, sender = mention.get("room") or {}, mention.get("sender") or {}
+        name = sender.get("name") or "a person"
+        return ItemSpec(
+            "room",
+            "room",
+            f"{name} in {room.get('name')}",
+            {
+                "room": dict(room),
+                "message_id": mention.get("message_id"),
+                "sender": dict(sender),
+                "text": request.text or "",
+            },
+        )
     if source == "system":
         return ItemSpec(
             "wake",
@@ -322,14 +338,14 @@ class MachineHarness(BaseHarness):
         return None
 
     def resumes(self, request: InvocationRequest) -> bool:
-        """A chat message waits for its item across an app restart: the
-        item is a database row, so the run finds it again."""
-        return request.source == "chat"
+        """A chat message and a mention in a room wait for their item across an
+        app restart: the item is a database row, so the run finds it again."""
+        return request.source in {"chat", "room"}
 
     def keeps_on_stop(self, run: HarnessRun) -> bool:
-        """A chat message stays running when the app stops: its item stays
-        in the inbox, and the next start resumes the wait (``resumes``)."""
-        return run.request.source == "chat"
+        """The invocation stays running when the app stops: its item stays in
+        the inbox, and the next start resumes the wait (``resumes``)."""
+        return self.resumes(run.request)
 
     async def cancelled(self, run: HarnessRun) -> None:
         """The operator cancelled the invocation: a queued item ends, so the
@@ -430,6 +446,8 @@ class MachineHarness(BaseHarness):
         except asyncio.CancelledError:
             delivery.inbox.forget(item, ended_future)
             raise
+        if ended.refused is not None:
+            return await run.refuse(*ended.refused)
         if ended.removed:
             # Nobody waits for ever: the caller of an invocation gets the
             # fallback result, and each other invocation is cancelled.

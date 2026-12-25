@@ -707,6 +707,8 @@ def _delete_one(conn: sqlite3.Connection, agent: Agent) -> None:
     # The registered repositories (TASK-241.7). The machine component
     # deletes their mirrors.
     conn.execute("DELETE FROM machine_repos WHERE agent_id = ?", (agent.id,))
+    # The agent leaves its rooms (TASK-268.2). Its messages stay with its name.
+    conn.execute("DELETE FROM room_members WHERE agent_id = ?", (agent.id,))
 
 
 # ------------------------------------------------------------------ diff

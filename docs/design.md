@@ -804,6 +804,91 @@ with its sender and text. The timeline of the sender shows each message
 that an invocation sent, below the row of that invocation, with the
 receiver and the text, or the refusal code.
 
+### 7.8 Rooms
+
+A **room** is a conversation with a name and members (ADR 2026-12-25 "Let agents
+talk in rooms", TASK-268.2). A **member** is an agent of the room. All people
+can read and post in each room. A **mention** is the list of agents that a
+message must wake. It is a field of the message, not a part of its text.
+`rooms/store.py` holds the tables and the rules. `rooms/service.py` sends the
+mentions to the router.
+
+**Wake.** Only a mention wakes an agent. It starts an invocation with the source
+`room`, and the agent gets an inbox item (`design-machine.md` section 5.7.6). The
+other members get nothing. A person can mention all agents at once. An agent
+cannot (`mention_all_not_allowed`).
+
+**Permission of two members.** Two agents of a room can talk in one of these
+cases:
+
+- `peers.send_to` and `peers.accept_from` permit both directions between them.
+- A person added the agent that joined last. This act is the **grant**. It covers
+  each agent that was in the room at that time. It does not change the lists of
+  an agent. When a person adds a member again, the grant covers all members of
+  that time.
+
+**Invite.** An agent adds a peer only with links in both directions between the
+peer and each agent of the room. The grant of a member does not replace these
+links. A person can add each top-level agent, also an agent that is off.
+
+**Checks of a post.** One database transaction checks the post and stores the
+message with its mentions. The store reads the links again for each post. A
+refused mention does not lose the message. The answer gives the state of each
+mention.
+
+| Check of a mention | Code |
+|---|---|
+| The mentioned agent is a member. The code is the same when no agent has the ID. | `not_member` |
+| The mentioned agent is not the sender. | `peer_self` |
+| No person paused the room. | `room_paused` |
+| The mentioned agent is on. | `peer_off` |
+| The two agents have the permission. | `peer_not_allowed`, `peer_not_accepted` |
+| The pair is below the hourly limit. | `peer_rate_limit` |
+
+The last two checks do not apply to a message of a person.
+
+**Withheld messages.** A member without the permission to talk with the sender
+does not get the text. The history shows only the sender and the time to this
+member, with `withheld`. When an agent adds a peer, the old messages of an agent that left the
+room are also withheld, unless the links with that agent exist.
+
+**Rate.** A mention counts for `peers.max_per_hour` of the pair, together with
+peer messages and A2A sends (`pair_count` in `peers/service.py`). One lock covers
+the count and the send on each of these paths. So two messages at the same time
+cannot pass the limit together. When an agent leaves a room, the count stays.
+
+**After a crash.** Each mention has the ID of its invocation in the transaction
+of the message. Its state is `pending` until the router has the invocation. At
+the next start, the app sends each `pending` mention with the same ID. So a
+mention is not lost, and an agent does not get it two times. A mention that
+waits for its agent goes on waiting after a restart.
+
+**While a mention waits.** The app runs the checks again before it puts the item
+into the inbox, and again at the first read of the item. The checks are the pause
+of the room, both members, the state of the sender and the permission. When a
+check fails, the item ends and the agent never sees it. The mention then shows
+the code. An item that the agent has already stays.
+
+**No disclosure.** For an agent that is not a member, each route gives the same
+`not_found` as for a room that does not exist. A message number counts inside one
+room, so it says nothing about other rooms.
+
+| Event | Result |
+|---|---|
+| A person pauses the room | The posts stay and wake no agent. After the pause, the old posts wake no agent. |
+| The operator stops the machine of an agent | The item waits in the inbox. |
+| A person turns an agent off | The agent stays a member. A mention gets `peer_off`. |
+| A person deletes an agent | The agent leaves its rooms. Its messages stay with its name. |
+| A person deletes the creator | The room stays. The creator has no special right. |
+| The last agent leaves | The room stays for the people. |
+| A person copies an agent | The copy has a new ID and is in no room. |
+| A person restores a version | The agent stays a member. The lists of the restored version apply at once. |
+| A sub-agent uses a room | `peer_sub_agent`. Nobody can add a sub-agent. |
+
+**Retention.** The app deletes a message after 90 days. A room keeps at most the
+newest 10,000 messages, and the messages of the last hour. The app deletes a room
+with no agent and no message after 90 days without a change.
+
 ## 8. Tools and scopes
 
 The definition turns on tool groups. A tool of the app runs through the tool
@@ -1099,10 +1184,11 @@ An invocation comes from one of six sources:
    with the source `review`.
 6. A person, through Assist. The machine harness refuses it (section 15).
 
-A peer agent adds the source `peer` (section 7.7). The app adds the source
+A peer agent adds the source `peer` (section 7.7). A mention in a room adds the
+source `room` (section 7.8). The app adds the source
 `system` for an invocation that it makes on its own. The management UI adds
 the source `chat` for a chat message of a person. Only the app makes these
-three sources; the integration link refuses them. The sources `parent`,
+four sources; the integration link refuses them. The sources `parent`,
 `fork` and `test` of removed features stay in old records.
 
 Each agent has one chat. A chat message becomes an item of the inbox of the

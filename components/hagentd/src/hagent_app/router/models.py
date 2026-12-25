@@ -31,6 +31,8 @@ type Path = Literal["rule", "agent_turn", "fallback", "code", "conversation", "m
 # peer service makes it, and the link refuses it. ``review`` is a
 # conversation delivery of a trigger (TASK-160). ``system`` is an invocation
 # that the app makes on its own. Only the app makes it; the link refuses it.
+# ``room`` is the mention of an agent in a room (TASK-268.2): only the room
+# service makes it, and the link refuses it.
 # Old rows also hold ``test``, ``fork``, ``input`` and ``operator``: the
 # harnesses that made them are removed (TASK-255.3, TASK-255.4).
 SOURCES = frozenset(
@@ -47,17 +49,24 @@ SOURCES = frozenset(
         "test",
         "parent",
         "peer",
+        "room",
         "fork",
         "input",
         "operator",
     }
 )
 PEER_SOURCE = "peer"
+ROOM_SOURCE = "room"
+# The sources of a message from another agent: a restart never cancels them.
+MESSAGE_SOURCES = frozenset({PEER_SOURCE, ROOM_SOURCE})
 # The chat of the management UI (task-23).
 CHAT_SOURCE = "chat"
 # The key of the sender block in the caller data and the turn data of a
 # peer message (task-55).
 PEER_KEY = "peer"
+# The key of the block of a mention in the caller data: the room, the message
+# and the sender (TASK-268.2).
+ROOM_KEY = "room"
 # Sources that the app no longer makes: forks (task-58) and test invocations.
 # Rows of an earlier version keep them.
 REMOVED_SOURCES = frozenset({"fork", "test"})

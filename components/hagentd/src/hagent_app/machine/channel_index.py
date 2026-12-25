@@ -76,6 +76,21 @@ TEXTS: Mapping[str, str] = {
     "POST /a2a/<agent>/<tail>": (
         "A2A 1.0 HTTP+JSON: message:send, message:stream, tasks/<id>:cancel."
     ),
+    "GET /rooms": "Your rooms, the last changed first.",
+    "POST /rooms": "Make a room: {name, agents}. You are its first member.",
+    "GET /rooms/<id>": "One of your rooms with its members.",
+    "POST /rooms/<id>/members": (
+        "Add an agent: {agent_id}. It needs links in both directions with each"
+        " agent of the room."
+    ),
+    "POST /rooms/<id>/leave": "Leave a room.",
+    "GET /rooms/<id>/messages": (
+        "The messages of a room. ?limit, and ?before or ?after with a number."
+    ),
+    "POST /rooms/<id>/messages": (
+        "Post a message: {text, mention: [agent IDs]}. Only a mentioned agent"
+        " gets an inbox item."
+    ),
     "POST /otel/v1/traces": "OTLP/HTTP traces. Inspect shows them.",
     "POST /otel/v1/metrics": "Accepts OTLP metrics and drops them.",
     "POST /otel/v1/logs": "Accepts OTLP logs and drops them.",

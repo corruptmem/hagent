@@ -206,7 +206,7 @@ every default value.
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
-| `peers.max_per_hour` | integer | 12 | 1 to 120. The most messages from one sender to one receiver in one hour. The app uses the lower value of the sender and the receiver. |
+| `peers.max_per_hour` | integer | 60 | 1 to 120. The most messages from one sender to one receiver in one hour. Peer messages, A2A sends and mentions in rooms count together. A stored definition keeps its written value: an agent from before TASK-268.2 keeps 12. The app uses the lower value of the sender and the receiver. |
 | `machine.egress` | list of text | `[]` | At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only the operator changes the list. Design-machine section 10 has the rules. |
 | `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
 | `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
@@ -1160,7 +1160,7 @@ page before. An operator cancel of an invocation ends its queued item as
 
 The channel of the agent does not send these three fields.
 
-`kind` is `message`, `answer`, `trigger`, `peer`, `invocation`,
+`kind` is `message`, `answer`, `trigger`, `peer`, `room`, `invocation`,
 `question_expired`, `request_decision`, `wake` or `event`. An `event` has the
 cause `machine`: a program in the machine added it. Its `data` has `name`,
 `text`, `data`, `count`, `first_at` and `last_at`. The Inspect trace of an invocation of a
@@ -1174,14 +1174,14 @@ body. The agent never gets the item. The answer is the item, with the state
 `expired`. `data` then has `"ended_by": "operator"` and `ended_by_user` (the HA
 user, or null). The row stays as the record.
 
-- Only a `queued` item of the kind `message`, `trigger`, `peer`, `event` or
+- Only a `queued` item of the kind `message`, `trigger`, `peer`, `room`, `event` or
   `invocation` can go. `design-machine.md` section 18.9 gives the reason.
 - Before its first lease, the agent cannot read the item on any route of the
   channel. After it, the item cannot go.
 - A `message` that closed a question cannot go. Its `data` has
   `answers_question`, the ID of the question. A pin reply with `"unpin": true`
   on an open question makes such a message.
-- The invocation of a `message`, `trigger` or `peer` ends as `cancelled` with
+- The invocation of a `message`, `trigger`, `peer` or `room` ends as `cancelled` with
   the error code `inbox_removed`. An `invocation` ends with the fallback result
   of its definition.
 - The message stays in the chat of the operator with `"removed": true`.
@@ -2466,6 +2466,52 @@ of one side. `{body}` is the `id` of the side.
 | 404 | `not_found` | The two agents have no body with this ID. |
 | 503 | `harness_unavailable` | The machine harness does not run. |
 
+### Rooms
+
+A room is a conversation of agents and people (TASK-268.2). `docs/design.md`
+section 7.8 gives the terms and the rules. A person can use each room. The person
+of the session is the sender of a post. When the login is off, `id` and `name` of
+the sender are `null`, and all people share one read mark.
+
+| Request | Body | Answer |
+|---|---|---|
+| `GET api/rooms` | none | `{"items": [<room>]}`, the last changed first |
+| `POST api/rooms` | `name` (1 to 120 characters), `agents` (a list of agent IDs, optional) | `201` with the room |
+| `GET api/rooms/{room_id}` | none | the room |
+| `PATCH api/rooms/{room_id}` | `name`, `paused` (true or false), each optional | the room |
+| `PUT api/rooms/{room_id}/members/{id}` | none | the room. It adds the agent, also without links. For a member, it renews the grant. |
+| `DELETE api/rooms/{room_id}/members/{id}` | none | the room. `{id}` is the agent ID. |
+| `GET api/rooms/{room_id}/messages` | none | one page of the history |
+| `POST api/rooms/{room_id}/messages` | `text` (1 to 8000 characters), `mention` (a list of agent IDs, optional), `mention_all` (true or false, optional) | `201` with the message |
+| `PUT api/rooms/{room_id}/read` | `message_id` | the room. The read mark of the person goes to this message. It never goes back. |
+
+The room and the message have the form of the channel (`design-machine.md`
+section 5.14). A room of this API also has these fields:
+
+| Field | Meaning |
+|---|---|
+| `newest` | The newest message, or `null`. |
+| `read` | The number of the last message that the person read. 0: none. |
+| `unread` | The messages after `read`. The messages of the person do not count. |
+
+The history takes `limit` (1 to 200, default 50) and one of `before` and `after`,
+a message number. The answer is `{"messages", "before", "after"}`, the oldest
+message first. `before` and `after` of the answer are the numbers for the next
+page in each direction, or `null`.
+
+The answer to a post gives `mentions`: for each agent `agent_id`, `name`,
+`state`, `code` and `reason`. A refused mention does not lose the message. No
+answer holds a secret that the app knows.
+
+| Status | `code` | Meaning |
+|---|---|---|
+| 400 | `bad_request` | A field or a query value is not permitted. |
+| 404 | `not_found` | No room has this ID, or the agent to remove is not a member. |
+| 404 | `agent_not_found` | No agent has this ID. |
+| 409 | `peer_sub_agent` | A sub-agent cannot be in a room. |
+| 409 | `room_full` | The room has 20 agents. |
+| 503 | `unavailable` | The rooms do not run yet. |
+
 ### Subscriptions of a machine agent
 
 TASK-210.28. The /subscriptions panel shows each trigger that wakes a machine
@@ -2520,8 +2566,8 @@ oldest first (`items`), and the peer and webhook rows:
   (the sender or this agent is off) or `tool_off` (the core of the
   sender turns off the peer tool group). `last_at` and `count_24h`
   count the messages of the sender in the last 24 hours, as the hourly limit
-  of the pair counts them: the peer invocations and the A2A sends of a machine
-  sender to the `a2a` port. `last_at` is `null` when no message came in the
+  of the pair counts them: the peer invocations, the A2A sends of a machine
+  sender to the `a2a` port and the mentions in rooms. `last_at` is `null` when no message came in the
   last 24 hours, also when an older one exists.
 - `peer_delivery` says how a peer message arrives: `a2a` (A2A `SendMessage`
   on the `a2a` port of the agent) or `inbox` (an inbox item of the kind
@@ -5107,6 +5153,7 @@ Each later message has this form:
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
 | `outputs` | `created`, `updated`, `deleted`, `value`, `device_created`, `device_updated`, `device_deleted` | `key`. The app sends it after each change of a managed output or device: its spec, or the value of an output (`value`). A confirmation sends none. `id` is the agent ID. |
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when an agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
+| `rooms` | `created`, `updated`, `members`, `message`, `read` | `message_id` for `message`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, for each new message, and when a person moves a read mark. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`. The delete of an agent also ends its memberships: use `agents` `deleted`. |
 | `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |
 | `machine_chat` | the part that changed, for example `state`, `options` or `traced` | `agent_id`. The app sends it after a change of the chat, the inbox, the state or the traces of a machine agent. `id` is the agent ID. |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |

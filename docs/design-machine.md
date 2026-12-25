@@ -802,6 +802,7 @@ which check applies. "Budget" says whether the call pays.
 | `/a2a/<agent>/...` | native (A2A) | peer allowlists of both agents | the receiver pays its own turns |
 | `/ports/...` | hagent | the agent's own ports | no |
 | `/messages/...`, `/pins/...` | hagent | the agent's own chat | no |
+| `/rooms/...` | hagent | the rooms of the agent | the receiver of a mention pays its own turns |
 | `/inbox/...` | hagent | the agent's own inboxes | no |
 | `/files/...` | hagent | the files of the agent's own chat | no (size limits) |
 | `/versions/...`, `/backup` | hagent | the agent's own machine | no (disk cap) |
@@ -1599,6 +1600,7 @@ always uses `default`. With no name, the item goes to `default`.
 | A message of the operator, also a reply that closes no question | `default` | The operator talks to the model. |
 | `reverted`, `definition_changed` and the router source `system` | `default` | The app tells the model that its limits or its files changed. |
 | A peer message | `default` | The inboxes are internal to the agent. A sender does not know them, and it must not choose who in the machine reads its message. |
+| A mention in a room | `default` | The same reason as for a peer message. |
 | AI Task (`ai_task`, `ai_task_evaluate`) and the router source `parent` | `default` | The caller waits for an answer of the model. The AI Task actions of HA have no field for a name. |
 | The router source `input` | `default` | No agent declares inputs since TASK-255.4, so nothing makes this item. |
 | Assist, `test`, `fork` and `operator` | none | These sources make no item (section 7.1). |
@@ -1666,6 +1668,7 @@ Kinds:
 | `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
 | `trigger` | `schedule`, `event`, `review` or `input` | `trigger` (the caller data of the router: `trigger`, `schedule`, `subscription`, `review` or `input`), `data`, `count`, `first_at`, `last_at` | a trigger of the agent (section 7.1) |
 | `peer` | `peer` | `sender` (`{"agent_id", "name"}`), `text` (at most 4000 characters) | a peer message when the agent has no `a2a` port |
+| `room` | `room` | `room` (`{"id", "name"}`), `message_id` (the number of the message in the room), `sender` (`{"kind", "id", "name"}`; `kind` is `agent` or `person`; `id` and `name` of a person are `null` when the login is off), `text` (at most 8000 characters) | a mention of the agent in a room (section 5.14) |
 | `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
 | `request_decision` | `request` | `request_id`, `decision` (`approved`, `partially_approved`, `denied` or `expired`), `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
 | `event` | `machine` | `name`, `text` or `null`, `data` (a JSON value or `null`), `count`, `first_at`, `last_at` | a program in the machine: `POST /inbox/items` |
@@ -1673,7 +1676,9 @@ Kinds:
 Data, not instructions: `text` of an operator message is the text of the
 operator. `text` of an event comes from code of the agent, not from the
 operator. `text` of a peer item is text of another agent, and `sender`
-names it. The library of the default agent puts peer text and trigger
+names it. `text` of a room item is data when `sender.kind` is `agent`. With
+the kind `person`, it has the weight of a chat message. The library of the
+default agent puts peer text and trigger
 data into a data frame, apart from operator text.
 
 Routes:
@@ -1788,7 +1793,7 @@ Merges and limits:
   leased item takes no merge.
 - One inbox has at most 1000 items that are `queued` or `leased`. A full inbox
   does not block another one. At the
-  limit, a new `trigger` or `peer` item that cannot merge is dropped and
+  limit, a new `trigger`, `peer` or `room` item that cannot merge is dropped and
   counted. No view shows this drop to the operator now: only `dropped` of
   `GET /inbox` and the end of the invocation (`inbox_full`) have it. Operator
   messages,
@@ -2863,6 +2868,54 @@ is a failed connection: the reader connects again. The radio trigger feed
 of the runner (section 20.3) also starts again after an unexpected error,
 with a wait that doubles from 1 s to 60 s.
 
+### 5.14 Rooms: `/rooms/...` (TASK-268.2)
+
+Design section 7.8 gives the terms and the rules. The app takes the agent from
+the socket. The agent of a request is never a value of the body.
+
+| Request | Body | Response |
+|---|---|---|
+| `GET /rooms` | none | `200` with `{"rooms": [<room>]}`, the last changed first |
+| `POST /rooms` | `name` (1 to 120 characters), `agents` (a list of agent IDs, optional) | `201` with the room. The agent is its first member. A refusal of one agent makes no room. |
+| `GET /rooms/<id>` | none | `200` with the room |
+| `POST /rooms/<id>/members` | `agent_id` | `200` with the room |
+| `POST /rooms/<id>/leave` | none | `200` with `{"id", "left": true}` |
+| `GET /rooms/<id>/messages?limit=<n>&before=<n>` or `&after=<n>` | none | `200` with `{"messages": [<message>], "before", "after"}` |
+| `POST /rooms/<id>/messages` | `text` (1 to 8000 characters), `mention` (a list of agent IDs, optional) | `201` with the message |
+
+Room and message:
+
+```json
+{"id": "room-<32 hex>", "name": "Heating plan",
+ "creator": {"kind": "agent", "id": "<agent ID>", "name": "Planner"},
+ "created_at": "...", "changed_at": "...", "paused": false, "last_message": 12,
+ "members": [{"agent_id": "<agent ID>", "name": "Planner", "enabled": true,
+              "added_by": "agent", "added_at": "..."}]}
+{"id": 12, "at": "...", "text": "Is the boiler on?", "withheld": false,
+ "sender": {"kind": "agent", "id": "<agent ID>", "name": "Planner"},
+ "mentions": [{"agent_id": "<agent ID>", "name": "Boiler",
+               "state": "waiting", "code": null}]}
+```
+
+- `state` of a mention is `waiting` (the agent did not finish), `done` (the agent
+  acked the item), `refused` (the agent never got the item) or `failed`. `code`
+  gives the reason of the last two. A mention stays `waiting` while its item waits
+  in the inbox, also when the machine does not start.
+- The answer to a post also has `reason` for each mention: the text of the
+  refusal, or `null`. It also lists the mentions with `not_member` and
+  `peer_self`. The history does not list these two.
+- A page of the history has its oldest message first. `before` and `after` of the
+  answer are the numbers for the next page in each direction, or `null`. With no
+  number, the page holds the newest messages. `limit` is 1 to 200, default 50.
+- Errors: `bad_request`, `not_found`, `peer_not_allowed`, `peer_not_accepted`,
+  `peer_sub_agent`, `mention_all_not_allowed` (403), `peer_not_found`,
+  `peer_off`, `room_full` (409), `rate_limited` and `unavailable`.
+- An invite of an agent that is not in `peers.send_to` gives `peer_not_allowed`,
+  also when no agent has the ID.
+
+The runner of a code agent (section 20) does not know the kind `room` yet. It
+acks such an item and runs no code. TASK-268.5 changes this.
+
 ## 6. Limits
 
 The budget is the guardrail. The limits below only stop a runaway, so
@@ -3017,7 +3070,8 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Spans | 5000 for each request; 50,000 in one hour, 200,000 in one day | trace service | dropped and counted, `200` with `partialSuccess` |
 | Files | 25 MiB each, 10 on one message, 1 GiB for each agent, 10 GiB for the install, 120 agent uploads in one hour | file store | `too_large`, `bad_request`, `rate_limited` |
 | Stored spans | 256 MiB for each agent, 2 GiB for the install (spans and message stores together), 7 days | trace service | the oldest traces go first, then the model messages that no kept span refers to |
-| A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
+| A2A sends and mentions in rooms | `peers.max_per_hour` for each pair, together | peer service | `peer_rate_limit` |
+| Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 600 posts of one agent in one hour | room service | `room_full`, `rate_limited` |
 | Attached skills in `/hagent/run` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
 | Radio streams (section 5.13) | 4 open for each agent, `/radio/stream` and `/radio/events` together | channel server | `rate_limited` |
@@ -3051,6 +3105,7 @@ table gives the item for each router source.
 | `chat` | `message` or `answer`, cause `operator` | when the agent acks the item | `reply`: the text of the first final agent message with `in_reply_to` the item, posted before the ack, else `null` |
 | `schedule`, `event`, `review`, `input` | `trigger` (merges, section 5.7.6) | when the agent acks the item | `null` |
 | `peer` (no `a2a` port) | `peer` | when the agent acks the item | `null` |
+| `room` | `room`, also when the agent has an `a2a` port | when the agent acks the item | `null` |
 | `system` | `wake`, cause `app` | when the agent acks the item | `null` |
 | `invoke`, `ai_task`, `ai_task_evaluate`, `parent` | `invocation` | when the agent posts a result, or at the deadline | the result of `POST /inbox/<id>/result` |
 | `test` | none | at once | refused with `not_supported`, as before |
@@ -5471,7 +5526,7 @@ and nobody can remove it.
 
 | Kind | Removable | What happens |
 |---|---|---|
-| `message`, `trigger`, `peer` | yes | The invocation ends as `cancelled` with the code `inbox_removed`. Nobody waits for a result. |
+| `message`, `trigger`, `peer`, `room` | yes | The invocation ends as `cancelled` with the code `inbox_removed`. Nobody waits for a result. |
 | `event` | yes | No invocation waits. A second add with the key of the item makes no new item. |
 | `invocation` | yes | The caller waits. It gets the fallback result of the definition at once, with the reason `runtime_unavailable`, also while the machine starts. The start goes on to its end. |
 | `message` that closed a question | no | The operator answered with their own text, and the reply closed the question. The agent waits for it as for an `answer`. `data.answers_question` has the ID of the question. |

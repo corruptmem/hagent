@@ -664,7 +664,7 @@ class Peers(_Model):
     send_to: AgentIdList = ()
     accept_from: AgentIdList = ()
     max_depth: int = Field(default=3, ge=1, le=10)
-    max_per_hour: int = Field(default=12, ge=1, le=120)
+    max_per_hour: int = Field(default=60, ge=1, le=120)
 
 
 # A pattern of output keys: the key characters (design-code-first 7.1),

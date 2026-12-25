@@ -80,7 +80,7 @@
       "send_to": [],
       "accept_from": [],
       "max_depth": 3,
-      "max_per_hour": 12
+      "max_per_hour": 60
     },
     "machine": {
       "egress": [],

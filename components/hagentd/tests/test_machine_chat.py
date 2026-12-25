@@ -38,6 +38,7 @@ from hagent_app.chat import ChatComponent
 from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError
+from hagent_app.http.events import ChangeEvents
 from hagent_app.http.server import HttpServer
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.allowlist import (
@@ -54,6 +55,7 @@ from hagent_app.machine.lifecycle import machine_name
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, HaPinNotifier, PinNotice, PinTargets
 from hagent_app.pins.phones import Delivery, PhoneMessage
+from hagent_app.rooms.component import RoomsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from helpers.fake_incus import FakeIncus, fake_incus, free_range, short_dir
@@ -101,6 +103,7 @@ class Env:
     api: TestClient[Any, Any]
     clock: Clock
     ctx: AppContext
+    rooms: RoomsComponent
 
     def sock(self, agent_id: str) -> Path:
         return self.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
@@ -200,8 +203,11 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         machine.pins = pins
         chat.machine = machine
         pins.machine_unpin = machine.unpin
+        rooms = RoomsComponent(router, ChangeEvents(), machine.peer_lock)
+        machine.rooms = rooms.service
         await machine.start(ctx)
         await router.start(ctx)
+        await rooms.start(ctx)
         clock = Clock()
         assert machine.inbox is not None
         assert machine.messages is not None
@@ -215,10 +221,22 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         await api.start_server()
         try:
             yield Env(
-                h, router, machine, chat, pins, notifier, fake, root, api, clock, ctx
+                h,
+                router,
+                machine,
+                chat,
+                pins,
+                notifier,
+                fake,
+                root,
+                api,
+                clock,
+                ctx,
+                rooms,
             )
         finally:
             await api.close()
+            await rooms.stop()
             await router.stop()
             await machine.stop()
             await pins.stop()

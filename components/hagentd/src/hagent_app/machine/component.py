@@ -144,6 +144,7 @@ if TYPE_CHECKING:
     from hagent_app.providers import ProvidersComponent
     from hagent_app.providers.meter import Meter, SpentBudget
     from hagent_app.providers.relay import ModelRelay
+    from hagent_app.rooms.service import RoomService
     from hagent_app.skills.service import SkillLibrary
     from hagent_app.storage import Database
     from hagent_app.tools.component import ToolsComponent
@@ -274,6 +275,10 @@ class MachineComponent:
         # The record of what the agents send to each other (TASK-268.1), and
         # the secrets that it must not hold. ``app.py`` binds them.
         self.traffic: Traffic | None = None
+        # The lock of the hourly limit of a pair, one for all paths, and the
+        # rooms (TASK-268.2). ``app.py`` sets both.
+        self.peer_lock = asyncio.Lock()
+        self.rooms: RoomService | None = None
         self.secrets: Callable[[], Iterable[str]] = tuple
         # The webhook route of the main HTTP port (TASK-210.6). It keeps the
         # call counts of the ports, so it lives as long as the component.
@@ -420,6 +425,7 @@ class MachineComponent:
                 submit=lambda: self.submit,
                 held=self.held,
                 traffic=self.traffic,
+                lock=self.peer_lock,
             )
         )
         self.repos = MachineRepos(
@@ -470,6 +476,7 @@ class MachineComponent:
                     else None
                 ),
                 radio_streams=self.radio_streams,
+                rooms=self.rooms,
             ),
             total,
         )

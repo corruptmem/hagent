@@ -442,6 +442,14 @@ class _Run:
         self.report.done_agents.append(agent_id)
 
 
+def prune_rooms(
+    conn: sqlite3.Connection, *, now: datetime, limit: int
+) -> dict[str, int]:
+    from hagent_app.rooms.store import prune_batch  # noqa: PLC0415 - import cycle
+
+    return prune_batch(conn, now=now, limit=limit)
+
+
 async def prune(
     db: Database,
     now: datetime,
@@ -473,6 +481,8 @@ async def prune(
         ),
         run.row_pace,
     )
+    # The rooms (TASK-268.2): 90 days of messages.
+    await run.until_empty(partial(prune_rooms, now=now), run.row_pace)
     run.report.total_ms = (time.perf_counter() - started) * 1000
     return run.report
 
