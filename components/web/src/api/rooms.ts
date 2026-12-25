@@ -91,7 +91,7 @@ export const roomsApi = {
     request<Room>("PUT", `${base(id)}/read`, { message_id: messageId }),
 };
 
-const page = (id: string, query: string, signal: AbortSignal) =>
+const page = (id: string, query: string, signal?: AbortSignal) =>
   request<RoomPage>("GET", `${base(id)}/messages?${query}`, undefined, signal);
 
 export const roomKeys = {
@@ -137,19 +137,23 @@ export const roomMessagesQuery = (id: string) =>
 /**
  * The messages after `last`, the newest one that the page has. The query puts
  * them into the history, so that a new message does not load each page again.
+ *
+ * `target` is the newest message of the room. It is in the key: after a failure,
+ * the next message starts a new request. The query takes no abort signal, because
+ * a fast row of messages would else stop each request before its answer.
  */
 export const newMessagesQuery = (
   client: QueryClient,
   id: string,
   last: number,
+  target: number,
 ) =>
   queryOptions({
-    queryKey: ["room-after", id, last] as const,
-    queryFn: async ({ signal }) => {
+    queryKey: ["room-after", id, last, target] as const,
+    queryFn: async () => {
       const found = await page(
         id,
         `limit=${String(MOST)}&after=${String(last)}`,
-        signal,
       );
       client.setQueryData<Pages>(
         roomKeys.messages(id),
@@ -208,23 +212,36 @@ export function trimMessages(client: QueryClient, id: string): void {
 const waits = (message: RoomMessage | undefined) =>
   message?.mentions.some((m) => m.state === "waiting") ?? false;
 
+/** The newer state of `message` in the answer of `mentionsQuery`. */
+export const newerOf = (
+  found: RoomMessage[] | undefined,
+  message: RoomMessage,
+): RoomMessage => found?.find((m) => m.id === message.id) ?? message;
+
 /**
- * The state of the mentions of one message. The query runs only while a mention
- * waits. The app sends no `rooms` event for this state: the events of the inbox
- * and of the invocations load it again (`src/events.ts`).
+ * The state of the mentions that wait. The messages 1 to 100 share one query, and
+ * so on: a room with many of them sends one request. The query runs only while a
+ * mention waits. The app sends no `rooms` event for this state: the events of the
+ * inbox and of the invocations load it again (`src/events.ts`).
  */
-export const mentionsQuery = (roomId: string, message: RoomMessage) =>
-  queryOptions({
-    queryKey: [...roomKeys.mentions, roomId, message.id] as const,
-    queryFn: async ({ signal }) => {
-      const query = `limit=1&before=${String(message.id + 1)}`;
-      const found = (await page(roomId, query, signal)).messages[0];
-      // The app deleted the message: keep what the page shows.
-      return found?.id === message.id ? found : message;
-    },
+export const mentionsQuery = (roomId: string, message: RoomMessage) => {
+  const start = Math.floor((message.id - 1) / ROOM_PAGE) * ROOM_PAGE;
+  return queryOptions({
+    queryKey: [...roomKeys.mentions, roomId, start] as const,
+    queryFn: async ({ signal }) =>
+      (
+        await page(
+          roomId,
+          `limit=${String(ROOM_PAGE)}&after=${String(start)}`,
+          signal,
+        )
+      ).messages,
     enabled: (query) =>
-      waits(message) && (!query.state.data || waits(query.state.data)),
+      waits(message) && waits(newerOf(query.state.data, message)),
+    // A new row can be younger than the answer.
+    staleTime: 0,
   });
+};
 
 /** The message comes from the person of this page. */
 export function isOwn(

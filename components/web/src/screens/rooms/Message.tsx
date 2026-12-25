@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { memo } from "react";
 import {
   mentionsQuery,
+  newerOf,
   type RoomMention,
   type RoomMessage,
 } from "../../api/rooms";
@@ -76,7 +77,7 @@ function Mentions({
   // The history can be older than the state of a mention that waited.
   const newer = useQuery(mentionsQuery(roomId, message)).data;
   const waited = message.mentions.some((m) => m.state === "waiting");
-  const { mentions } = waited && newer ? newer : message;
+  const { mentions } = waited ? newerOf(newer, message) : message;
   return (
     <ul className="room-mentions" aria-label={ROOMS_TEXT.mentions}>
       {mentions.map((m) => (

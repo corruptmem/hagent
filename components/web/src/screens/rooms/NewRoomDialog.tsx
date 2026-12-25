@@ -13,7 +13,7 @@ export function NewRoomDialog({
   agents,
   onClose,
 }: {
-  /** The agents that can be in a room: no sub-agent. */
+  /** All agents. The dialog leaves out the sub-agents: they use no room. */
   agents: AgentSummary[];
   onClose: () => void;
 }) {
@@ -31,7 +31,9 @@ export function NewRoomDialog({
       await navigate({ to: "/rooms/$roomId", params: { roomId: room.id } });
     },
   });
-  const sorted = [...agents].sort((a, b) => a.name.localeCompare(b.name));
+  const sorted = agents
+    .filter((a) => !a.parent_agent_id)
+    .sort((a, b) => a.name.localeCompare(b.name));
   return (
     <Dialog
       label={ROOMS_TEXT.create}

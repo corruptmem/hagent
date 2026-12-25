@@ -156,7 +156,7 @@ function Conversation({
   const last = pages.data ? newestId(pages.data) : null;
   // The list of rooms says that the room has a newer message.
   useQuery({
-    ...newMessagesQuery(client, room.id, last ?? 0),
+    ...newMessagesQuery(client, room.id, last ?? 0, room.last_message),
     enabled: last !== null && room.last_message > last,
   });
   useEffect(

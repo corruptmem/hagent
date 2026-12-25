@@ -621,8 +621,8 @@ It is beside the agents, not in the chat of one agent. The code is in
 - A new message loads only the messages after the newest one (`newMessagesQuery`).
   The list of rooms (`last_message`) says that there is one. A reconnect loads
   each loaded page again.
-- A message with a mention that waits has an own query (`mentionsQuery`). The
-  events `invocations` `finished` and `machine_chat` (`acked`, `ended`, `failed`,
+- The mentions that wait have an own query (`mentionsQuery`), one for each 100
+  messages. The events `invocations` `finished` and `machine_chat` (`acked`, `ended`, `failed`,
   `removed`) load it again. The app sends no `rooms` event for this state.
 - The person picks the agents that wake (`WakePicker`). A sentence names them. The
   UI sends their IDs and never `mention_all`: an agent that joins at that moment

@@ -515,7 +515,7 @@ export function AgentsList() {
       {phone && agents.data?.length ? null : <PinnedList />}
       {newRoom ? (
         <NewRoomDialog
-          agents={topLevel}
+          agents={agents.data ?? []}
           onClose={() => {
             setNewRoom(false);
           }}

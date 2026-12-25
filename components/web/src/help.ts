@@ -1058,6 +1058,26 @@ export const MENTION_REASONS: Readonly<Record<string, string>> = {
   app_stopped: "the app stopped before the end",
   harness_unavailable: "machine agents cannot run now",
   machine_not_running: "the machine did not run",
+  machine_busy: "the machine did not answer",
+  rate_limited: "too many messages for the agent",
+  too_large: "the message was too large for the inbox",
+  cancelled: "a person or the app stopped it",
+  busy: "the agent was busy",
+  not_running: "the app was not ready",
+  parent_off: "the parent of the agent was off",
+  parent_not_found: "the parent of the agent no longer exists",
+  exceeds_parent: "the agent may do more than its parent",
+  // The app stores these two in place of the first reason.
+  fallback_error: "the agent could not answer",
+  no_last_result: "the agent could not answer",
+  budget: "the budget of the agent is spent",
+  provider_unreachable: "the model did not answer",
+  tool_call_limit: "the agent used too many tool calls",
+  token_limit: "the agent used too many tokens",
+  request_limit: "the agent used too many model requests",
+  invalid_result: "the answer of the agent was not valid",
+  turn_failed: "the turn of the agent failed",
+  runtime_unavailable: "the agent could not run",
 };
 
 export const AGENTS_TEXT = {

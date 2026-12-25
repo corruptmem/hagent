@@ -83,13 +83,16 @@ function app({
     messages,
     /** Answers a call before the fake does. */
     fail: null as null | ((path: string) => boolean),
+    failed: 0,
+    /** The number of the last message that the app deleted. */
+    gone: 0,
   };
   const shown = () =>
     state.rooms.map((r) =>
       r.id === ROOM
         ? {
             ...r,
-            last_message: state.messages.at(-1)?.id ?? 0,
+            last_message: state.messages.at(-1)?.id ?? state.gone,
             newest: state.messages.at(-1) ?? null,
           }
         : r,
@@ -107,8 +110,10 @@ function app({
     const url = new URL(call.path, "http://x");
     const path = url.pathname;
     const key = `${call.method} ${path}`;
-    if (state.fail?.(key))
+    if (state.fail?.(key)) {
+      state.failed += 1;
       return { status: 500, body: { error: { code: "x", message: "broken" } } };
+    }
     if (key === "GET /api/session")
       return {
         status: 200,
@@ -534,6 +539,72 @@ describe("a room", () => {
     emit("machine_chat", "acked", BEN);
     expect(await screen.findByText("Ben: done")).toBeVisible();
   });
+
+  it("asks one time for many mentions that wait", async () => {
+    const { state, api, emit } = app({
+      messages: many(100).map((m) =>
+        m.id > 50 ? { ...m, mentions: [mention()] } : m,
+      ),
+    });
+    const asks = () =>
+      api.calls.filter((c) => c.path.includes("/messages?limit=100&after="));
+    open();
+    await waitFor(() => {
+      expect(screen.getAllByText("Ben: waiting")).toHaveLength(50);
+    });
+    await waitFor(() => {
+      expect(asks()).toHaveLength(1);
+    });
+    state.messages = state.messages.map((m) =>
+      m.id === 100 ? { ...m, mentions: [mention({ state: "done" })] } : m,
+    );
+    emit("machine_chat", "acked", BEN);
+    expect(await screen.findByText("Ben: done")).toBeVisible();
+    expect(asks()).toHaveLength(2);
+  });
+
+  it("shows a new message after the old ones went", async () => {
+    // The app deleted messages 1 to 12.
+    const { state, emit } = app({ rooms: [makeRoom({ last_message: 12 })] });
+    state.gone = 12;
+    open();
+    await screen.findByText(ROOMS_TEXT.start);
+    state.messages = [message(13)];
+    emit("rooms", "message");
+    expect(await screen.findByText("text 13")).toBeVisible();
+  });
+
+  it("loads the next message after a request that failed", async () => {
+    const { state, emit } = app({ messages: many(3) });
+    open();
+    await screen.findByText("text 3");
+    state.fail = (key) => key.endsWith("/messages");
+    state.messages = many(4);
+    emit("rooms", "message");
+    await waitFor(() => {
+      expect(state.failed).toBeGreaterThan(0);
+    });
+    state.fail = null;
+    state.messages = many(5);
+    emit("rooms", "message");
+    expect(await screen.findByText("text 5")).toBeVisible();
+    expect(screen.getByText("text 4")).toBeVisible();
+  });
+
+  it.each(["fallback_error", "rate_limited", "cancelled", "machine_busy"])(
+    "has words for the code %s",
+    async (code) => {
+      app({
+        messages: [
+          message(1, { mentions: [mention({ state: "failed", code })] }),
+        ],
+      });
+      open();
+      const words = MENTION_REASONS[code] ?? "no words";
+      expect(await screen.findByText(words)).toBeVisible();
+      expect(screen.queryByText(code)).toBeNull();
+    },
+  );
 
   it("says which agent did not get a text", async () => {
     app({
