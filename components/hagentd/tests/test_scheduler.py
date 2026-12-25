@@ -563,7 +563,10 @@ async def test_a_conversation_event_of_another_inbox_takes_no_slot(
 ) -> None:
     async with scheduler_env(home, tmp_path) as env:
         agent = await env.agent(
-            kind="machine", scheduling__min_interval_seconds=60, **READ_HALL
+            kind="machine",
+            scheduling__min_interval_seconds=60,
+            scheduling__debounce_seconds=0,
+            **READ_HALL,
         )
         turn = {"deliver": "conversation", "instructions": "Look at the hall."}
         await env.create(
@@ -590,7 +593,9 @@ async def test_each_kind_of_trigger_carries_its_inbox(
     home: FakeHA, tmp_path: Path, deliver: str
 ) -> None:
     async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(kind="machine", **READ_HALL)
+        agent = await env.agent(
+            kind="machine", scheduling__debounce_seconds=0, **READ_HALL
+        )
         extra = {"deliver": deliver, "inbox": "sensors"}
         if deliver == "conversation":
             extra["instructions"] = "Look at the hall."
@@ -693,18 +698,18 @@ async def test_debounce_merges_changes_and_the_definition_is_a_floor(
     home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(scheduling__debounce_seconds=600, **READ_HALL)
+        agent = await env.agent(scheduling__debounce_seconds=60, **READ_HALL)
         sub = await env.create(
             agent, "subscription", {"entity_ids": ["light.hall"], "debounce_seconds": 0}
         )
         listed = await env.call(agent, "self.list", {"kind": "trigger"})
-        assert listed.data[0]["debounce_seconds"] == 600
+        assert listed.data[0]["debounce_seconds"] == 60
         for value in ("off", "on", "off"):
             await home.set_state("light.hall", value)
         await wait_until(lambda: len(env.scheduler._subs[sub].pending) == 3)
         assert env.router.requests == []
         with jump_clock(monkeypatch):
-            await asyncio.sleep(1300)
+            await asyncio.sleep(130)
         assert len(env.router.requests) == 1
         data = env.router.requests[0].data
         assert data["subscription"]["id"] == sub

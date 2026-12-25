@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import aiohttp
 import pytest
-from aiohttp import ClientSession, WSMsgType
+from aiohttp import ClientSession, ClientWSTimeout, WSMsgType
 from hagent_app.http.server import HttpServer
 from hagent_app.machine import terminal_api
 from hagent_app.machine.allowlist import (
@@ -86,12 +86,16 @@ class Env:
         return machine_name(self.machines.config, AGENT)
 
     def open(
-        self, headers: dict[str, str] | None = None, query: dict[str, str] | None = None
+        self,
+        headers: dict[str, str] | None = None,
+        query: dict[str, str] | None = None,
+        **options: Any,
     ) -> Any:
         return self.api.ws_connect(
             f"/api/agents/{AGENT}/machine/terminal",
             params=query or {},
             headers=ORIGIN if headers is None else headers,
+            **options,
         )
 
 
@@ -396,7 +400,9 @@ async def test_the_slot_is_free_after_a_cancelled_open(env: Env) -> None:
         return await state(agent_id)
 
     machines.state = slow  # type: ignore[method-assign]
-    async with env.open() as ws:
+    # The app does not answer the close, because the gate holds it. So the
+    # browser gives up after its own limit (10 s by default).
+    async with env.open(timeout=ClientWSTimeout(ws_close=0.1)) as ws:
         await wait_until(lambda: env.terminals.places() == 1)
         await ws.close()
     gate.set()

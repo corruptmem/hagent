@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-25 21:09'
+updated_date: '2026-12-25 21:26'
 labels:
   - tests
 dependencies: []
@@ -44,6 +44,12 @@ Step 3 (branch steady-tests): tests that do not depend on the speed of the host.
 2. Run the suspect tests on a simulated slow host (a late thread, a late process start, a loop that gets no CPU), with no change to them. A test that fails there is on the list.
 3. Change each test: hold the gate in the test, use a count and not a time, or wait for the end state. Use a higher limit only where the broken app needs minutes or hours.
 4. For each changed test: it passes on the slow host, and it fails with a fault in the app. Write the report.
+
+Step 4 (branch fast-check, base 5f8569c6).
+1. Measure the wall time and the CPU time of each phase of each test, and of each part of the check.
+2. Remove waits that are not the subject of a test (default debounce, close handshake), and the CPU cost of the clock and of busy threads in the most expensive tests. Prove each changed test with a fault in the app.
+3. Record the timeline of the parts. Run parts of the front end at the same time only if the timeline and the memory allow it.
+4. Compare base and branch in alternating full runs. Record the peak memory of the cgroup and the disk use.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

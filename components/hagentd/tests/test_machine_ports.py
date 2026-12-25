@@ -287,6 +287,7 @@ class Upstream:
 @pytest.fixture
 async def upstream() -> AsyncIterator[Upstream]:
     found = Upstream(_free_port())
+    end = asyncio.Event()
 
     async def handle(request: web.Request) -> web.StreamResponse:
         found.requests.append(
@@ -298,7 +299,9 @@ async def upstream() -> AsyncIterator[Upstream]:
             )
         )
         if "slow" in request.query:
-            await asyncio.sleep(5)
+            # The answer comes after 5 s, or when the test ends.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(end.wait(), 5)
         response = web.Response(
             text="<script>alert(1)</script>", content_type="text/html"
         )
@@ -322,6 +325,7 @@ async def upstream() -> AsyncIterator[Upstream]:
     try:
         yield found
     finally:
+        end.set()
         await runner.cleanup()
 
 

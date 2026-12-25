@@ -34,6 +34,7 @@ from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
 from helpers.other_kind import other_kind
+from helpers.scheduling import keep_limits, set_limits
 from test_scheduler import Env, eventually, scheduler_env
 
 _TWO_DAYS_AGO = (datetime.now(UTC) - timedelta(days=2)).isoformat()
@@ -44,6 +45,13 @@ READ_HALL = {"level": "read", "scope": {"entities": ["light.hall"]}}
 def home(fake_ha: FakeHA) -> FakeHA:
     populate(fake_ha)
     return fake_ha
+
+
+@pytest.fixture
+def no_debounce(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scheduler delivers an event at once, and not after 5 s."""
+    keep_limits(monkeypatch)
+    set_limits({"scheduling__debounce_seconds": 0})
 
 
 @dataclass
@@ -95,6 +103,7 @@ async def _box(home: FakeHA, tmp_path: Path) -> AsyncIterator[Box]:
             await client.close()
 
 
+@pytest.mark.usefixtures("no_debounce")
 async def test_a_paused_event_trigger_gets_no_event_and_no_wake(
     home: FakeHA, tmp_path: Path
 ) -> None:
@@ -159,6 +168,7 @@ async def test_a_paused_time_trigger_has_no_job(home: FakeHA, tmp_path: Path) ->
         assert box.env.job(f"item:{item}") is not None
 
 
+@pytest.mark.usefixtures("no_debounce")
 async def test_the_operator_sets_the_inbox_of_a_trigger(
     home: FakeHA, tmp_path: Path
 ) -> None:
