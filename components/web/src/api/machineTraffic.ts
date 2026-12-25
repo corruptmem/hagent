@@ -13,7 +13,10 @@ export interface TrafficPeer {
 
 export interface TrafficThread extends TrafficPeer {
   last_at: string;
+  /** The messages of the two agents. */
   count: number;
+  /** The calls to an api port of the other agent (TASK-268.4). */
+  api_count: number;
 }
 
 export interface TextPart {
@@ -61,6 +64,16 @@ export interface TrafficRead {
   answer: TrafficBody | null;
 }
 
+/** A call to an `api` port (TASK-268.4). */
+export interface ApiCall {
+  port: string;
+  method: string;
+  path: string;
+  query: string | null;
+  /** Null while the call is open. */
+  duration_ms: number | null;
+}
+
 export interface TrafficItem {
   ref: string;
   at: string;
@@ -75,6 +88,8 @@ export interface TrafficItem {
   answer: TrafficBody | null;
   /** The last read of the task that the answer named. */
   read: TrafficRead | null;
+  /** Not null: the item is an API call, and its bodies have no parts. */
+  api: ApiCall | null;
 }
 
 export interface TrafficPage {
