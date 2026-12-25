@@ -399,6 +399,20 @@ describe("a room", () => {
     expect(await screen.findByText("/status")).toBeVisible();
   });
 
+  it("says all with many agents, and no agent that is off", async () => {
+    const members = Array.from({ length: 6 }, (_, i) =>
+      member(String(i).repeat(32), `Agent ${String(i)}`, i !== 0),
+    );
+    app({ rooms: [makeRoom({ members })] });
+    open();
+    await userEvent.click(await screen.findByRole("button", { name: "All" }));
+    expect(screen.getByText(ROOMS_TEXT.wakesAll(5))).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Agent 5" }));
+    expect(
+      screen.getByText("Wakes Agent 1, Agent 2, Agent 3 and Agent 4."),
+    ).toBeVisible();
+  });
+
   it("does not wake a picked agent that left, and says so", async () => {
     const { state, emit, sent } = app();
     open();

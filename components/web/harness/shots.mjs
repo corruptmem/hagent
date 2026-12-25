@@ -90,8 +90,12 @@ const SCREENS = [
     "room-wake",
     room(1),
     async (page) => {
-      await page.getByRole("button", { name: "Hot water" }).click();
-      await page.getByRole("button", { name: "Tariff watcher" }).click();
+      await page
+        .getByRole("button", { name: "Hot water", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "Tariff watcher", exact: true })
+        .click();
       await page.getByRole("textbox", { name: "Message" }).fill("Go on.");
     },
   ],

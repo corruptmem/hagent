@@ -8714,8 +8714,12 @@ i.theme-window-card {
   display: flex;
   align-items: center;
   gap: var(--hg-space-3);
-  padding: var(--hg-space-2) 0;
+  padding: var(--hg-space-2) var(--hg-space-3);
   border-bottom: 1px solid var(--hg-color-divider);
+}
+
+.dialog .room-agents + h3 {
+  margin: var(--hg-space-4) 0 var(--hg-space-1);
 }
 
 .room-head-main {
@@ -8750,7 +8754,7 @@ button.ghost.room-members {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--hg-space-2);
-  margin: var(--hg-space-2) 0 0;
+  margin: var(--hg-space-2) var(--hg-space-3) 0;
   font-size: var(--hg-font-size-s);
 }
 
@@ -8877,6 +8881,14 @@ button.ghost.room-members {
 @media (max-width: 720px) {
   .room-wake {
     padding: 8px 10px 0;
+  }
+
+  .room-head {
+    padding-inline: var(--hg-space-2);
+  }
+
+  .room-paused {
+    margin-inline: var(--hg-space-2);
   }
 
   .room-wake-agents .filter-chip,

@@ -1000,6 +1000,7 @@ export const ROOMS_TEXT = {
   wakesNoMember: "No agent wakes. This room has no agent.",
   wakesPaused: "No agent wakes. This room is paused.",
   wakes: (names: string) => `Wakes ${names}.`,
+  wakesAll: (n: number) => `Wakes all ${String(n)} agents that are on.`,
   notWoken: (names: string) =>
     `Your message did not wake ${names}: not in this room now.`,
   members: "Agents in this room",

@@ -2,6 +2,9 @@ import type { RoomMember } from "../../api/rooms";
 import { ROOMS_TEXT } from "../../help";
 import { agentName, listOf } from "./names";
 
+/** With all agents picked, a longer list of names says less than "all". */
+const MOST_NAMES = 4;
+
 /**
  * The agents that the next message wakes (TASK-268.3). A sentence names them
  * before the person sends. With no pick, it says that no agent wakes.
@@ -72,7 +75,11 @@ export function WakePicker({
             ? ROOMS_TEXT.wakesNoMember
             : picked.length === 0
               ? ROOMS_TEXT.wakesNone
-              : ROOMS_TEXT.wakes(listOf(picked.map((m) => agentName(m.name))))}
+              : all && ids.length > MOST_NAMES
+                ? ROOMS_TEXT.wakesAll(ids.length)
+                : ROOMS_TEXT.wakes(
+                    listOf(picked.map((m) => agentName(m.name))),
+                  )}
       </p>
     </div>
   );
