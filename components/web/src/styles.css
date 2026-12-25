@@ -5601,6 +5601,158 @@ button.machine-permission-add {
   gap: 8px;
 }
 
+/* /peers: the agents, then the messages with one of them (TASK-268.1). */
+.machine-rows li.traffic-peer {
+  padding: 0;
+}
+
+.traffic-peer button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 4px;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  font-weight: inherit;
+  text-align: left;
+}
+
+.traffic-peer button:hover {
+  background: var(--hg-color-neutral-tint);
+}
+
+.traffic-peer-name {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.traffic-peer time {
+  flex: none;
+}
+
+.traffic-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.traffic-head h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.traffic-messages,
+.traffic-messages li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.traffic-messages {
+  margin-top: 14px;
+}
+
+.traffic-message {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 88%;
+  min-width: 0;
+}
+
+.traffic-message.is-own {
+  align-items: flex-end;
+  margin-left: auto;
+}
+
+.traffic-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin: 0;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.traffic-bubble {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 8px;
+  max-width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--hg-color-divider);
+  border-radius: 14px 14px 14px 4px;
+  background: var(--hg-color-neutral-tint);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.traffic-bubble > * {
+  max-width: 100%;
+  margin: 0;
+}
+
+.is-own > .traffic-bubble {
+  border-color: var(--hg-bubble-edge);
+  border-radius: 14px 14px 4px;
+  background: var(--hg-bubble);
+}
+
+.traffic-parts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.traffic-parts:empty {
+  display: none;
+}
+
+.traffic-parts.is-folded {
+  max-height: 320px;
+  overflow: hidden;
+}
+
+.traffic-part {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+}
+
+.traffic-part svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+button.traffic-raw {
+  font-size: 11px;
+}
+
+.traffic-raw-body {
+  width: 100%;
+}
+
+.traffic-raw-body:empty {
+  display: none;
+}
+
+.traffic-reads {
+  margin-top: 18px;
+  font-size: 12px;
+}
+
 /* /subscriptions: one row for each trigger. */
 .machine-subscription-rows {
   margin: 0;

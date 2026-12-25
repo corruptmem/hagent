@@ -139,6 +139,14 @@ export const PANELS: readonly PanelSpec[] = [
     content: load(() => import("./InboxPanel")),
   },
   {
+    name: "peers",
+    title: "Peers",
+    hint: "Messages with other agents",
+    icon: "M4 5h11v8H9l-3 3v-3H4zM18 9h2v8h-2v3l-3-3h-4",
+    aliases: ["traffic", "a2a"],
+    content: load(() => import("./PeersPanel")),
+  },
+  {
     name: "pins",
     title: "Pins",
     hint: "Open pins: notices, questions, requests",
