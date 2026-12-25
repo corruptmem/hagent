@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-25 21:26'
+updated_date: '2026-12-25 22:09'
 labels:
   - tests
 dependencies: []
@@ -21,10 +21,10 @@ The operator asked on 2026-12-11 for a full test suite of about 2 minutes. The a
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The app tests take at most about 2 minutes on the development host with 4 workers and the temporary files on the disk (three runs, times in the notes)
+- [x] #1 The app tests take at most about 2 minutes on the development host with 4 workers and the temporary files on the disk (three runs, times in the notes)
 - [ ] #2 The full 'mise run check' takes at most about 2.5 minutes
 - [x] #3 No test lost its subject: the notes list each test that was removed or merged, with the reason
-- [ ] #4 The peak memory and the disk use of a run are in the notes
+- [x] #4 The peak memory and the disk use of a run are in the notes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -92,4 +92,18 @@ Correction: the model catalogue does not load anthropic at the start of the app.
 2026-12-11 lead: found the cause of the failures of test_first_chunk_after_the_read_timeout_completes. The jump clock took 20 ms with no event as idle, but a busy kernel can bring data to 127.0.0.1 later. A network delay of 15 ms (netem, own network namespace on the VM) made the test fail each time. The clock now reads /proc/net/tcp and does not jump while data is on its way (d0087a64). With the fix the test passes at a delay of 150 ms, and 388 tests of 7 files pass at 30 ms. The one failure there comes from an old copy of the link fixture on the VM.
 
 2026-12-25 backlog review at 6339f742. Criterion 3: the notes of each step say that no test was removed or merged. Criterion 4 stays open: the notes give the lowest free memory of the host, not the peak memory of a run. Criteria 1 and 2 are not met: the last times are 228 s and 238 s.
+
+2026-12-25 builder, step 4 (branch fast-check, base 5f8569c6). App tests alone, 4 workers, files on the disk: 98 s, 99 s and 101 s, each 4997 passed (base: 121 s, one failure from a temporary path that was too long for a socket). Criterion 1 is met for the app tests alone. Inside the check they took 142 s (base 153 s).
+
+mise run check: 168 s (base 178 s), one run each, with another helper on the host. Criterion 2 is not met. Without check-machine-agent and test-agent-programs, which TASK-264.2 removes: 130 s (base 150 s), app tests 122 s (base 144 s). So the target of 2.5 minutes needs TASK-264.2. Measure the full check again after it.
+
+Peak memory of a full check, from its cgroup: 4.2 GB anonymous, 4.6 GB with the file cache (base 4.2 GB and 4.5 GB). The temporary files use at most 45 MB at one time. The app tests write 4.4 GB to the disk in a run (base 7.4 GB).
+
+What changed: only tests and their helpers. Tests no longer wait for a debounce, a retry wait, a long-poll check or the close limit of a client that is not their subject. Radio, link and stream tests use the jump clock. The debounce test uses 60 s and not 600 s of virtual time. The spawn test uses a short thread switch interval. The template database is copied with the journal off, then the WAL mode comes back. No test was removed, merged or skipped.
+
+Proof: 24 faults in the app. 21 made the changed tests fail. Three did not: a radio timer that never moves (the quiet-period test did not see it on the base either; its events now span 1.5 s and it fails), and two faults that did not touch the changed part of the inbox warning test (a third fault there made it fail).
+
+test_a_wait_takes_no_real_time failed once: the difference of two floats was a little below 600. The test now allows for the rounding. No effect: typescript-eslint with project in place of projectService (64 to 66 s of CPU against 61 to 63 s).
+
+Correction of the count of step 4: 24 faults, 22 of them made at least one changed test fail. The 2 others did not touch the changed part of the inbox warning test, and a third fault there made it fail. The radio timer fault failed the stream test at once, and the quiet-period test only after its events spanned 1.5 s.
 <!-- SECTION:NOTES:END -->

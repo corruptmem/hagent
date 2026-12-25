@@ -131,6 +131,36 @@ Caches and isolation:
 - eslint has no cache. Its rules read the types of other files, and its cache
   looks only at the file itself.
 
+### Update of 2026-12-25
+
+Measured with 4 test workers on the same host. Another worktree ran tests at
+the same time. "Base" is commit `5f8569c6`. "Branch" is `bee8337a`. Each value
+is one run, and the runs alternated.
+
+| Check | Base | Branch |
+| --- | --- | --- |
+| `mise run check` | 178 s | 168 s |
+| The app tests in it | 153 s | 142 s |
+| The check without the default agent | 150 s | 130 s |
+| The app tests in it | 144 s | 122 s |
+
+"Without the default agent" is the check without `check-machine-agent` and
+`test-agent-programs`. TASK-264.2 removes these two parts.
+
+The app tests alone took 121 s on the base. One test failed in that run,
+because the path of the temporary folder was too long for a socket. On the
+branch they took 98 s, 99 s and 101 s.
+
+The memory of a full check has a peak of 4.2 GB (4.6 GB with the file cache).
+The temporary files use at most 45 MB at one time. The app tests write 4.4 GB
+to the disk in a run (base: 7.4 GB).
+
+The largest cost was not the CPU. A small number of tests waited for a time
+that was not their subject: a default debounce of 5 s, a retry wait of 1 s, or
+the close limit of a client. Each such test holds one of the 4 workers. A list
+of the tests with the largest difference between wall time and CPU time finds
+them.
+
 ## Why the app loads the provider packages at its start
 
 The import of the app takes 3.3 s of CPU time, and `anthropic` takes 1.1 s of
@@ -183,6 +213,11 @@ Rules for a fast test:
   thread. Where no count is possible (the frontend render), use the CPU time.
 - Set a large limit of the app (for example a commit count) to a small
   value in the test.
+- Set a wait of the app that is not the subject of the test to a small value.
+  Examples are `BUSY_WAIT_SECONDS`, `ALIVE_SECONDS` and the debounce
+  (`set_limits` of `components/hagentd/tests/helpers/scheduling.py`).
+- A fake server or client must not hold the end of the test. Let its handler
+  wait for an event, and set the event in the teardown.
 - Share only data that no test changes. `components/hagentd/tests/conftest.py`
   shares the migrated database, the model catalogue and the tool schemas.
 - Do not limit a step to a few seconds of wall time. Two limits exist in
