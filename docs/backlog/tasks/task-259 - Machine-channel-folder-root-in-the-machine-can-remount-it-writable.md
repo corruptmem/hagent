@@ -1,10 +1,10 @@
 ---
 id: TASK-259
 title: 'Machine channel folder: root in the machine can remount it writable'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-19 03:03'
-updated_date: '2026-12-23 04:42'
+updated_date: '2026-12-25 21:06'
 labels:
   - machine
   - security
@@ -36,4 +36,6 @@ B. Replace the raw.lxc bind with a read-only Incus disk device, as for /hagent/b
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-23, sandbox test on Incus: confirmed. Root in a machine can remount /hagent/ipc writable and write to the host root disk outside its disk limit. Production has this fault already. Not tested: whether a symlink planted there can redirect the root-side proxy or the app.
+
+2026-12-25 backlog review at 6339f742. In Progress, because the sandbox test of 2026-12-23 proved the fault. The fix has not started: allowlist.py still writes the bind with ro.
 <!-- SECTION:NOTES:END -->

@@ -5,11 +5,10 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:16'
-updated_date: '2026-12-08 17:21'
+updated_date: '2026-12-25 21:09'
 labels:
   - providers
   - reliability
-  - observing
 dependencies: []
 ordinal: 229000
 ---
@@ -24,8 +23,8 @@ OpenRouter returns HTTP 402 (ModelQuotaExceededError) with metadata.reason 'in_f
 <!-- AC:BEGIN -->
 - [ ] #1 A 402 with reason in_flight_budget_exhausted is retried after Retry-After (bounded attempts and total wait); other 402s still fail at once
 - [ ] #2 The turn error and the logs name the reason when the retries run out
-- [ ] #3 The app reads the provider credit balance periodically (OpenRouter credits endpoint) and raises a low-balance alert or HA repair below a configurable threshold, and clears it when topped up
-- [ ] #4 Tests cover the retry decision, the Retry-After wait, and the alert raise and clear without a live provider
+- [x] #3 The app reads the provider credit balance periodically (OpenRouter credits endpoint) and raises a low-balance alert or HA repair below a configurable threshold, and clears it when topped up
+- [x] #4 Tests cover the retry decision, the Retry-After wait, and the alert raise and clear without a live provider
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -57,4 +56,6 @@ Follow-up commit: the credit low state is three-valued (true, false, null before
 Review round 2 (fixes B1, S1-S4, N1-N7): low_credit_threshold_usd is operator-only (OPERATOR_ONLY_SETTINGS); an agent cannot turn the warning off. The credits read works with the inference key (lead checked on 2026-12-07), so Q1 is closed with no new key setting; the earlier note about a management key and a 403 is wrong. A 403 now gives a neutral hint. The in-flight Retry-After wait has jitter (up to half on top) in InFlightRetries (private _delay override, pinned by a test) and in RetryingModel. docs/link-messages.json names revision 12, and test_link checks it against PROTOCOL_REVISION. The changelog fragment names no router options. The watcher clears a kick before a read, sends a credit update when the balance or the threshold changes while low, and reads soon after an API key change. A settings save fetches the credit line again. New test for an in-flight 402 at stream open.
 
 2026-12-08 backlog review: label observing: the code is live in the app. The integration part (link revision 12, low_credit repair issue) needs an HA Core restart, then a live check of AC3.
+
+2026-12-25 backlog review at 6339f742. Criterion 3: test_providers_credits.py and test_repairs.py of the integration. Criterion 4: these tests and test_providers_retry.py. Criteria 1 and 2 stay open. The retry works only for the llm tools of the app (ModelAccess). No route of a machine runs these tools since TASK-255. A model call of a machine agent goes through the relay, which sends the 402 to the agent with no retry. The label observing is removed: this needs a decision, not live data.
 <!-- SECTION:NOTES:END -->

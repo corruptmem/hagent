@@ -1,11 +1,11 @@
 ---
 id: TASK-210.16
 title: 'Machine channel: messages and the inbox (replace AG-UI chat)'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 05:01'
+updated_date: '2026-12-25 21:07'
 labels:
   - machine
 dependencies:
@@ -23,11 +23,11 @@ Build the message interface of ADR docs/decisions/2026-12-10-split-the-machine-c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The agent posts a message and the chat shows it; a draft that the agent extends shows its text as it grows (test)
-- [ ] #2 The agent reads operator messages, answers to its questions, triggers, schedules, wakes and peer messages from its inbox; each item reaches the agent once, also across an app restart (test)
-- [ ] #3 A question with choices shows as a pin; the operator answers each open question on its own while the chat stays usable; an expired question tells the agent (test)
-- [ ] #4 The agui port, /ui/events, /ui/thread and the AG-UI code and run view are removed; docs and api.md updated
-- [ ] #5 notify critical sends a phone notification through the existing notification targets when the agent has the per-agent opt-in machine.notify_critical; without it the notice goes out as normal; no critical-only cap (test)
+- [x] #1 The agent posts a message and the chat shows it; a draft that the agent extends shows its text as it grows (test)
+- [x] #2 The agent reads operator messages, answers to its questions, triggers, schedules, wakes and peer messages from its inbox; each item reaches the agent once, also across an app restart (test)
+- [x] #3 A question with choices shows as a pin; the operator answers each open question on its own while the chat stays usable; an expired question tells the agent (test)
+- [x] #4 The agui port, /ui/events, /ui/thread and the AG-UI code and run view are removed; docs and api.md updated
+- [x] #5 notify critical sends a phone notification through the existing notification targets when the agent has the per-agent opt-in machine.notify_critical; without it the notice goes out as normal; no critical-only cap (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -55,4 +55,12 @@ Build the message interface of ADR docs/decisions/2026-12-10-split-the-machine-c
 Follow-ups, not in this task: N5, the channel has no rate limit on cheap reads (GET /inbox?wait=0, GET /messages) and text posts. N6, MachineComponent.chat_item polls the database every 20 ms; a future on the inbox put would replace the poll. The file prune leaves empty agent folders in machine-files. TASK-210.19: the library must post a result for each invocation item, because the app refuses a plain ack of it, and it must read the refused list of an ack.
 
 2026-12-10: merged into main (15059a35, fix 286a118c for the shape-key test). Full check green: 5829+ app tests, 709 frontend, integration 132+21. Not deployed: the image agent needs TASK-210.19.
+
+2026-12-25 backlog review at 6339f742. Criteria 1 to 3 and 5: test_machine_chat.py (draft, lease, restart, question, expiry, critical opt-in), test_machine_inbox_routing.py and test_machine_a2a.py. Criterion 4: machine/agui.py is gone, the port mode agui gives bad_request, and design-machine.md sections 5 and 8 say so. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Messages and the inbox replace the AG-UI chat. The tests of the chat, the inbox and the routing prove each criterion.
+<!-- SECTION:FINAL_SUMMARY:END -->

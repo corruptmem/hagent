@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 19:23'
-updated_date: '2026-12-18 22:35'
+updated_date: '2026-12-25 21:10'
 labels:
   - machine
 dependencies: []
@@ -21,10 +21,10 @@ The outputs store lets each agent change at most 120 output values in 60 s (MAX_
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A definition field guardrails.max_output_changes (changed output values in 60 s) sets the bound per agent; the default is 120; docs/api.md gives the range
-- [ ] #2 The outputs store, the self tools, output.set, rule writes and the machine /outputs routes all use the bound of the agent; a test covers a raised and a lowered bound
+- [x] #1 A definition field guardrails.max_output_changes (changed output values in 60 s) sets the bound per agent; the default is 120; docs/api.md gives the range
+- [x] #2 The outputs store, the self tools, output.set, rule writes and the machine /outputs routes all use the bound of the agent; a test covers a raised and a lowered bound
 - [ ] #3 The management UI shows and edits the field with the other guardrails
-- [ ] #4 A changes fragment names the field
+- [x] #4 A changes fragment names the field
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,4 +50,6 @@ Tests: test_outputs (default 120, raised 200, lowered 2), test_machine_outputs (
 Machine agents: the definition view shows only MACHINE_SHOWN_FIELDS. Added guardrails.max_output_changes to that list, with a probe in test_machine_fields.py (bounds 1 and 2 through the outputs store of the /outputs routes) and the harnesses fixture. Found: guardrails.max_outputs, output_keys and output_platforms are not in that list, but the /outputs routes read them. A machine agent cannot see or edit them. Not changed here (outside the criteria).
 
 Merged (e18b0082) and on the VM. The Climate machine agent runs two code-agent repositories with max_output_changes = 400: 5 minutes, 32 runs, no rate_limited.
+
+2026-12-25 backlog review at 6339f742. Criteria 1, 2 and 4: test_outputs.py (the_rate_bound_is_the_guardrail_of_each_agent), test_machine_outputs.py, api.md and docs/changes/TASK-241.5.md. Criterion 3 is not true now: the definition view shows the field, but it is read-only. No screen of a machine agent edits a guardrail.
 <!-- SECTION:NOTES:END -->

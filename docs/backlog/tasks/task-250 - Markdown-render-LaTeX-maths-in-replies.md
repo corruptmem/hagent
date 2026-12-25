@@ -1,11 +1,11 @@
 ---
 id: TASK-250
 title: 'Markdown: render LaTeX maths in replies'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-14 02:55'
-updated_date: '2026-12-14 03:23'
+updated_date: '2026-12-25 21:09'
 labels:
   - frontend
 dependencies: []
@@ -20,12 +20,12 @@ Models often write maths as LaTeX inside Markdown: $...$ and \(...\) inline, $$.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Inline $x$ and \(x\), and block $$x$$ and \[x\] (also over several lines), render as typeset maths
-- [ ] #2 Currency and other plain dollar signs (for example 'costs $5 and $10') stay text
-- [ ] #3 Maths inside code spans and code blocks stays code
-- [ ] #4 The maths library loads only when a text has maths; a text without maths does not load it
-- [ ] #5 Bad TeX shows as its source text, not as an error; untrusted input cannot make links, HTML or unbounded work (trust off, size and expansion limits)
-- [ ] #6 Tests cover the delimiters, the currency rule, code exclusion, bad TeX and the size limit; changes/ fragment added
+- [x] #1 Inline $x$ and \(x\), and block $$x$$ and \[x\] (also over several lines), render as typeset maths
+- [x] #2 Currency and other plain dollar signs (for example 'costs $5 and $10') stay text
+- [x] #3 Maths inside code spans and code blocks stays code
+- [x] #4 The maths library loads only when a text has maths; a text without maths does not load it
+- [x] #5 Bad TeX shows as its source text, not as an error; untrusted input cannot make links, HTML or unbounded work (trust off, size and expansion limits)
+- [x] #6 Tests cover the delimiters, the currency rule, code exclusion, bad TeX and the size limit; changes/ fragment added
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,4 +53,12 @@ Commit 41c1e1e1 on math:
 - The next unescaped $ after an opener now decides. When it cannot close, the opener is text. In 'It costs $5. Then $x$' only $x$ is maths (tested).
 - One text typesets at most 200 expressions (MAX_MATHS). Each further expression shows its source. Reason: with KaTeX loaded, 16,000 inline expressions took more than 4 s. With the cap: 1.1 s.
 - New cost cases run with KaTeX loaded. npm run check passed: 1167 tests. The main chunk still holds no KaTeX code.
+
+2026-12-25 backlog review at 6339f742. MarkdownMath.test.tsx covers the delimiters, prices, code, bad TeX and the limits. MarkdownMathLoad.test.tsx covers the load on demand. docs/changes/TASK-250.md exists. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Markdown renders LaTeX maths with a library that loads on demand. Tests with the real library prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

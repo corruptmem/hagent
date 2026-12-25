@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-13 22:57'
+updated_date: '2026-12-25 21:10'
 labels:
   - security
 dependencies: []
@@ -15,11 +15,11 @@ ordinal: 363000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 AgentDefinition has tools.ha.read, tools.ha.control, tools.ha.services {any, allow} and tools.ha.admin; the field outputs is gone
-- [ ] #2 agent_scope (tools/scope.py) decides read and control per target; a test matrix proves identical decisions for converted old definitions
+- [x] #1 AgentDefinition has tools.ha.read, tools.ha.control, tools.ha.services {any, allow} and tools.ha.admin; the field outputs is gone
+- [x] #2 agent_scope (tools/scope.py) decides read and control per target; a test matrix proves identical decisions for converted old definitions
 - [ ] #3 Each stored old definition loads and converts with identical behaviour; new saves use the new form; agent.toml [core] renders and parses the new form
 - [ ] #4 The sub-agent rule uses the new scopes and services; tests prove a child never exceeds its parent
-- [ ] #5 Every tool that changes HA keeps its out-of-scope test: an out-of-scope call never reaches HA
+- [x] #5 Every tool that changes HA keeps its out-of-scope test: an out-of-scope call never reaches HA
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -69,4 +69,6 @@ Deploy notes:
 
 Deploy note (F2, P4): before the release, check the live sub-agents for a parent at control with a services list and outputs, and a child with outputs and no services list. Such a child fails each invocation with exceeds_parent after the upgrade, until TASK-248.2.
 GET /ha/api/services follows read_service_permitted (F4). The docs in design-machine.md section 5.9 now say so. The F4 undo refusal points to /permissions, but the HA edits there are off until TASK-248.3. So today the operator cannot take back such a grant in the UI.
+
+2026-12-25 backlog review at 6339f742. Criterion 1: agents/definition.py and test_agent_definition.py. Criterion 2: test_ha_permissions_matrix.py. Criterion 5: test_tool_scope.py and test_machine_ha.py. Criterion 3: the conversion and the new form are tested, but no code of the app reads or writes agent.toml [core] since TASK-255.4. Criterion 4: agents/bounds.py still holds the rule, but no test covers it since TASK-255.3 removed the sub-agent tools.
 <!-- SECTION:NOTES:END -->

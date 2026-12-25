@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-23 01:37'
+updated_date: '2026-12-25 21:06'
 labels:
   - machine
   - cleanup
@@ -25,5 +25,11 @@ Operator decision of 2026-12-23: this repository holds only the app, the HA inte
 - [ ] #1 No agent program, runner or client library is in this repository
 - [ ] #2 A new machine agent starts from hagent-default-template by default
 - [ ] #3 Climate and Occupancy run with no file from the machine image runtime folder /usr/local/lib/hagent-agent
-- [ ] #4 An ADR records the decision and replaces the affected part of the ADR of 2026-12-18
+- [x] #4 An ADR records the decision and replaces the affected part of the ADR of 2026-12-18
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25 backlog review at 6339f742. Criterion 4: ADR 2026-12-23 records the decision, and the ADR of 2026-12-18 names the part that it replaces.
+<!-- SECTION:NOTES:END -->

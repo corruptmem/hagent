@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-18 22:33'
+updated_date: '2026-12-25 21:09'
 labels:
   - performance
   - app
@@ -110,4 +110,6 @@ m8: the lag test bound is 0.4 s, measured from the first byte that the client re
 Machine routes keep the 4 MiB inline limit. Follow-up: stream the machine answer (dump each entity in a thread, write it with a StreamResponse); then the limit can go up to 32 MiB.
 
 2026-12-12: review (B1 lost climate attribute rows, fixed with the start state kept and dropped per page; I1 time zones; m1-m8) and fix round merged (642afb84). Lead: a large frame below 16 MiB logs at info (61325047): the VM showed get_states 2.0 MB and the entity registry 3.9 MB at each connect, parsed in pieces in 0.08 s; max lag after start 244 ms, 0 stalls. Full check passed at 61325047 (7922 app). AC3 waits for a live release (24 h with no stall above 2 s). Follow-up noted: stream the machine HA answer, then raise its 4 MiB limit.
+
+2026-12-25 backlog review at 6339f742. Criterion 3 needs a load test and 24 h of live data. The live app started again on 2026-12-25 at 20:58 UTC, so 24 h are not over. This review ran no load test.
 <!-- SECTION:NOTES:END -->

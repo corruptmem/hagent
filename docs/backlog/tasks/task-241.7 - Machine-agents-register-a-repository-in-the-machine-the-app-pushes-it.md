@@ -1,11 +1,11 @@
 ---
 id: TASK-241.7
 title: 'Machine agents: register a repository in the machine; the app pushes it'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-13 16:47'
-updated_date: '2026-12-18 22:34'
+updated_date: '2026-12-25 21:08'
 labels:
   - machine
   - code-first
@@ -25,11 +25,11 @@ A machine agent can keep a git repository in the machine (for example a code-age
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A machine agent registers one or more repository paths in the machine, through the machine channel or the agent definition; the registration is visible in the UI
-- [ ] #2 After a new commit in a registered repository, the app pushes main to the configured remote with no secret in the machine, and a test proves it
-- [ ] #3 The app does not run hooks, filters or configuration from the machine repository, and a test proves that a hostile .git/config or hook has no effect on the app
-- [ ] #4 docs/design-machine.md and docs/api.md describe the registration and the push
-- [ ] #5 A push failure does not block the machine; the app retries with backoff and shows the state
+- [x] #1 A machine agent registers one or more repository paths in the machine, through the machine channel or the agent definition; the registration is visible in the UI
+- [x] #2 After a new commit in a registered repository, the app pushes main to the configured remote with no secret in the machine, and a test proves it
+- [x] #3 The app does not run hooks, filters or configuration from the machine repository, and a test proves that a hostile .git/config or hook has no effect on the app
+- [x] #4 docs/design-machine.md and docs/api.md describe the registration and the push
+- [x] #5 A push failure does not block the machine; the app retries with backoff and shows the state
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -74,4 +74,12 @@ Review fix (commit 5e593e2b). C1: a nudge waits for the sync lock and never spin
 Review fix, second pass: list_objects closes each listing with aclosing. Section 21.3 now says that only a mirror error in steps 3 to 7 deletes the quarantine; a check refusal changes nothing in it. Section 21.2 states that a thread step can end after the delete; the start-up sweep removes what it writes. Tests: 252 passed. Strict mypy on hagent_app/machine, repos/push.py and the machine test modules: no issues.
 
 Merged to main (merge + 4db5f71c: machine.repos in the harness field lists and the UI fixture). Full check: 8104 passed before the two list tests; both fixed; frontend 1095 passed. VM updated 2026-12-13 ~20:00 UTC (rollback image rollback-pre2417, data copy /var/lib/hagent.bak-2417). New runner in the Climate machine (old copy /root/old-runner-2417). Live: the runner registered climate-agent (/srv/climate-agent); the first mirror took 22 s, commit d1c3aee (1532 commits), 243 MB in /var/lib/hagent/machine-repos, no error. Remote not set yet (operator).
+
+2026-12-25 backlog review at 6339f742. Criterion 1: test_machine_repos.py and machineRepos.test.tsx. Criterion 2: a_new_commit_reaches_the_mirror_and_the_remote and the_token_of_a_machine_mirror_covers_one_repository. Criterion 3: a_hostile_configuration_has_no_effect. Criterion 4: design-machine.md section 21 and api.md. Criterion 5: a_push_failure_backs_off_and_blocks_nothing. No push to GitHub ran: TASK-66.11.1 holds that check. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A machine registers its repositories, and the app copies and pushes them with no secret in the machine. Tests with real git prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

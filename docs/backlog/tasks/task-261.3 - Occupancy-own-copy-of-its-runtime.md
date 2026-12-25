@@ -1,10 +1,10 @@
 ---
 id: TASK-261.3
 title: 'Occupancy: own copy of its runtime'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-25 03:04'
+updated_date: '2026-12-25 20:57'
 labels:
   - machine
 dependencies: []

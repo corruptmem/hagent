@@ -5,10 +5,11 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-18 23:42'
+updated_date: '2026-12-25 21:10'
 labels:
   - radio
   - app
+  - observing
 dependencies:
   - TASK-254.1
 parent_task_id: TASK-254
@@ -31,11 +32,11 @@ Phones change their random address often, so the count of addresses grows withou
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Raw records older than the raw window and aggregates older than the long window are deleted
-- [ ] #2 The disk and memory caps hold under a load test at 10 times the measured live rate; the oldest data goes first and the app logs it
+- [x] #1 Raw records older than the raw window and aggregates older than the long window are deleted
+- [x] #2 The disk and memory caps hold under a load test at 10 times the measured live rate; the oldest data goes first and the app logs it
 - [ ] #3 A query for one device over the long window, and for all devices of one scanner over one hour, each finish in under one second on the VM
-- [ ] #4 An app restart keeps the stored data; records that the link sends during the restart are lost, and the gap is visible in the data
-- [ ] #5 The settings page shows the store size, the record rate and the retention settings
+- [x] #4 An app restart keeps the stored data; records that the link sends during the restart are lost, and the gap is visible in the data
+- [x] #5 The settings page shows the store size, the record rate and the retention settings
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -84,4 +85,6 @@ Fix round 1 (review 2026-12-18), commits 84fda536 and 080991c4, branch rebased o
 - Ingest at 5000 records/s for 300 s, cap 30 MB: 0 dropped, used 31.0 MB, RSS 281.9 then 282.4 MB.
 - M-1 to M-8 fixed (M-8 help text waits for TASK-255.6). M-3: a raw history over 1 hour raises ValueError. M-7: one constant RAW_LATE_SECONDS = 120 s.
 - Schema stays version 1: no store file exists outside the tests.
+
+2026-12-25 backlog review at 6339f742. Criterion 1: retention_deletes_old_raw_and_minutes. Criterion 2: the load test at 5000 records a second in these notes. Criterion 4: restart_keeps_data_and_shows_the_gap (test_radio_store.py). Criterion 5: RadioStore.test.tsx. Criterion 3 needs a measurement on the VM with a filled long window.
 <!-- SECTION:NOTES:END -->

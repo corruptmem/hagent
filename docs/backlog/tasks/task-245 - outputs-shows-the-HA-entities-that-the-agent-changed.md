@@ -1,11 +1,11 @@
 ---
 id: TASK-245
 title: /outputs shows the HA entities that the agent changed
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:17'
-updated_date: '2026-12-13 21:11'
+updated_date: '2026-12-25 21:08'
 labels:
   - machine
   - frontend
@@ -23,13 +23,13 @@ The /outputs panel shows the managed outputs of the agent and the entities of th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The /outputs panel has a section of the HA entities that the agent changed in a window (for example 7 days), from the audit rows: entity, name, last service, last time, result, and the current state
-- [ ] #2 A press on an entity opens its write history (service, data summary, time, result, context ID), with paging
-- [ ] #3 Calls recorded by the testing switch of the runner show in the same section, marked 'would change', with their history
-- [ ] #4 The section shows only the calls of this agent, and a test proves that another agent's calls never appear
-- [ ] #5 The route is documented in docs/api.md; frontend and backend tests cover the section
-- [ ] #6 Each device, the entities without a device, and the entities the agent changed are separate sections, each collapsed by default
-- [ ] #7 A press on an entity opens its history inline below that row; numeric values show the graph only (no full list of writes); other values show the last 10 changes
+- [x] #1 The /outputs panel has a section of the HA entities that the agent changed in a window (for example 7 days), from the audit rows: entity, name, last service, last time, result, and the current state
+- [x] #2 A press on an entity opens its write history (service, data summary, time, result, context ID), with paging
+- [x] #3 Calls recorded by the testing switch of the runner show in the same section, marked 'would change', with their history
+- [x] #4 The section shows only the calls of this agent, and a test proves that another agent's calls never appear
+- [x] #5 The route is documented in docs/api.md; frontend and backend tests cover the section
+- [x] #6 Each device, the entities without a device, and the entities the agent changed are separate sections, each collapsed by default
+- [x] #7 A press on an entity opens its history inline below that row; numeric values show the graph only (no full list of writes); other values show the last 10 changes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -76,4 +76,12 @@ Known limit (finding 9): record_history can miss calls of a second record output
 Correction to the notes above:
 - The list reads 500 targets for each page, not 100. The UI has no 60 s refresh while open: the list and the histories refetch when a section opens again after 60 s (staleTime).
 - Finding 9 is gone. record_history now reads the newest limit + 1 matches of each record output below before, and then merges them. So no call above next_before is lost. A test pages through two record outputs with interleaved writes.
+
+2026-12-25 backlog review at 6339f742. Criteria 1, 2, 4 and 5: test_outputs_changed.py and api.md. Criterion 3: record_writes_would_change. Criteria 6 and 7: machineOutputs.test.tsx. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The /outputs panel lists the HA entities that the agent changed, with their history. App and panel tests prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

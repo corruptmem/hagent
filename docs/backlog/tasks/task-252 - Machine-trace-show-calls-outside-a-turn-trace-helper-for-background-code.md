@@ -1,11 +1,11 @@
 ---
 id: TASK-252
 title: 'Machine trace: show calls outside a turn; trace helper for background code'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-14 03:21'
-updated_date: '2026-12-16 00:23'
+updated_date: '2026-12-25 21:07'
 labels:
   - machine
   - frontend
@@ -61,4 +61,12 @@ Review fixes (advisor pass):
 Decision 2026-12-16 (Cameron): the app does not store prompt or reply text of untraced model calls. Background code that needs full traces uses new_turn. AC 2 reworded to match.
 
 Merged d7da1e0f; full check passed (app 8226, frontend 1182, machine-agent 329, integration 133+21). Deployed to the VM 2026-12-16 00:23 UTC (rollback-pre252, /var/lib/hagent.bak-252). Live check: outside/{hour}/ha_calls returns groups for the Climate agent; turn list returns outside hours. Open: browser check of the hour view; optional partial index on tool_audit (agent_id, created_at) WHERE trace_id IS NULL if the first page gets slow.
+
+2026-12-25 backlog review at 6339f742. All criteria were checked. test_machine_traces.py, machinePanels.test.tsx and the machine-agent tests pass. This review did not check the hour view in a browser.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The trace panel shows the calls outside a turn for each hour, and new_turn starts a turn for background code. App, library and panel tests prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

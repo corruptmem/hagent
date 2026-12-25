@@ -1,11 +1,11 @@
 ---
 id: TASK-251
 title: 'Chat: wide content overflows the column and cannot scroll'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-14 03:10'
-updated_date: '2026-12-14 03:24'
+updated_date: '2026-12-25 21:09'
 labels:
   - frontend
   - bug
@@ -21,11 +21,11 @@ In the chat views, a reply with a wide unwrapped part (a long code line, a wide 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A long unwrapped code line, a wide table and a long unbroken token do not widen the chat column, in the machine chat and in the code-agent chat
-- [ ] #2 Normal paragraphs wrap at the container width while a wide element is present
-- [ ] #3 Code blocks and tables scroll sideways inside their own box; a long word or URL in text breaks
-- [ ] #4 Works at phone width (360 px) and desktop width
-- [ ] #5 A test guards the CSS rules (min-width: 0 on the flex/grid chain, overflow on pre and table wrappers)
+- [x] #1 A long unwrapped code line, a wide table and a long unbroken token do not widen the chat column, in the machine chat and in the code-agent chat
+- [x] #2 Normal paragraphs wrap at the container width while a wide element is present
+- [x] #3 Code blocks and tables scroll sideways inside their own box; a long word or URL in text breaks
+- [x] #4 Works at phone width (360 px) and desktop width
+- [x] #5 A test guards the CSS rules (min-width: 0 on the flex/grid chain, overflow on pre and table wrappers)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -49,4 +49,12 @@ Test: frontend/src/screens/chat/chatOverflow.test.ts. npm run check passed (1132
 Open: display maths (.md-math*, TASK-250 on branch math) needs the same max-width 100% and overflow-x auto after the merge.
 
 Follow-up commit: .markdown now uses overflow-wrap anywhere, not break-word. break-word overrode the inherited anywhere in other Markdown views and changed their look. Table cells keep break-word, so a wide table still scrolls. Checked again in headless Chrome at 360 px and 1280 px, also with the tool arguments and results of the transcript open: no overflow.
+
+2026-12-25 backlog review at 6339f742. Criteria 1 to 4: the check in headless Chrome at 360 px and 1280 px in these notes. The code-agent chat is gone since TASK-255.4. Criterion 5: chatOverflow.test.ts. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wide content scrolls in its own box, and the chat column keeps its width. The recorded browser check and the CSS test prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

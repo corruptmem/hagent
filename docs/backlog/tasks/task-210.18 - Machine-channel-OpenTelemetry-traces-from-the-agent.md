@@ -1,11 +1,11 @@
 ---
 id: TASK-210.18
 title: 'Machine channel: OpenTelemetry traces from the agent'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 14:09'
+updated_date: '2026-12-25 21:06'
 labels:
   - machine
   - observability
@@ -76,4 +76,12 @@ Second fix round after the re-review: S1, S2, N1 and N2 are fixed. main is merge
 Evidence: app/tests/test_machine_traces.py (68 tests) and app/tests/test_json_text.py (23 tests). Measured costs: docs/design-machine.md section 18.6.
 
 2026-12-10: merged into main (d89b918f) after review, two fix rounds and a re-review. Full check green. Follow-up: TASK-210.31 (bounded JSON on the other channel paths). Not deployed (needs TASK-210.19); no real OTel exporter has sent a trace yet.
+
+2026-12-25 backlog review at 6339f742. All criteria were checked. test_machine_traces.py passes. The code is in the live revision 78d11480.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The channel takes OTLP traces with limits and retention, and links each span to its item. No cost or audit value comes from a span. test_machine_traces.py proves the three criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

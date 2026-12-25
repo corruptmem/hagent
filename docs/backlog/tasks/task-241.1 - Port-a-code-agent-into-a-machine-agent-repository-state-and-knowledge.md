@@ -3,11 +3,11 @@ id: TASK-241.1
 title: >-
   Code-agent runner for machine agents: run a code-agent repository in a machine
   without changes
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-12 00:01'
-updated_date: '2026-12-18 22:36'
+updated_date: '2026-12-25 21:07'
 labels:
   - machine
 dependencies: []
@@ -23,14 +23,14 @@ A code-agent repository is a git repository with a handle() entry function, the 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The procedure is in the standalone README or design-machine.md
-- [ ] #2 The runner gives the hagent client library over the machine channel: HA reads and service calls through /ha/api, outputs through /outputs; the same scope checks apply
-- [ ] #3 The runner calls handle() with the typed Invocation values, from machine triggers made from the agent.toml schedules and subscriptions
-- [ ] #4 A testing switch turns each HA service call into an output value and sends nothing to HA; a test proves that no call reaches HA
-- [ ] #5 Two code-agent repositories can run side by side in one machine, each with its own handle(), state and tests
-- [ ] #6 The scope, inputs, outputs and triggers of a repository (agent.toml) map to the machine definition and its triggers; the procedure lists each field that has no machine equivalent
-- [ ] #7 A library call with no machine equivalent (for example llm.* or peer.*) fails with a clear error code, and a test covers it
-- [ ] #8 A test port of a sample code-agent repository runs on the VM and publishes its outputs
+- [x] #1 The procedure is in the standalone README or design-machine.md
+- [x] #2 The runner gives the hagent client library over the machine channel: HA reads and service calls through /ha/api, outputs through /outputs; the same scope checks apply
+- [x] #3 The runner calls handle() with the typed Invocation values, from machine triggers made from the agent.toml schedules and subscriptions
+- [x] #4 A testing switch turns each HA service call into an output value and sends nothing to HA; a test proves that no call reaches HA
+- [x] #5 Two code-agent repositories can run side by side in one machine, each with its own handle(), state and tests
+- [x] #6 The scope, inputs, outputs and triggers of a repository (agent.toml) map to the machine definition and its triggers; the procedure lists each field that has no machine equivalent
+- [x] #7 A library call with no machine equivalent (for example llm.* or peer.*) fails with a clear error code, and a test covers it
+- [x] #8 A test port of a sample code-agent repository runs on the VM and publishes its outputs
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -85,4 +85,12 @@ VM test port 2026-12-12 (criterion #3), on the standalone VM after the update to
 - hagent-runner.service ran 2 scheduled runs in 140 s with no error, after one fix: the service starts in /, python -m puts the start folder on the path, and /hagent (the metadata folder) imported as an empty namespace package. Commit 4648425f fixes it, with a test.
 - The sample of the build report had no output name. The app and the runner both require name; real repositories give it.
 - Runner service disabled again after the test.
+
+2026-12-25 backlog review at 6339f742. Criterion 1: design-machine.md section 20.8. Criteria 2 to 5 and 7: test_runner.py and test_machine_runner.py. Criterion 6: section 20.9 lists the fields. Criterion 8: the VM test of 2026-12-12 in these notes. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The runner runs code-agent repositories in a machine with no change of their code. The runner tests and the recorded VM test prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

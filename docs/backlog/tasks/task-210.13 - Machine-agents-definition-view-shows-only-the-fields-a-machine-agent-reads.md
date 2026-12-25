@@ -1,11 +1,11 @@
 ---
 id: TASK-210.13
 title: 'Machine agents: definition view shows only the fields a machine agent reads'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 00:44'
-updated_date: '2026-12-18 22:35'
+updated_date: '2026-12-25 21:06'
 labels:
   - machine
   - frontend
@@ -66,4 +66,12 @@ Fix round after the review (commit 205bc293, after a merge of main at c1bde9c9 a
 - N2: the chat model panel shows a catalogue error. N3: no useMemo.
 - Question 8: follow-up TASK-229.
 - Checks: touched pytests 206 passed, ruff, strict mypy on changed files, npm run check (693 passed).
+
+2026-12-25 backlog review at 6339f742. All criteria were checked. test_machine_fields.py, test_harnesses_api.py and DefinitionView.test.tsx pass. The code is in the live revision 78d11480. This review did not open the screen on the live system.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The definition view of a machine agent shows only the fields that the harness reads. A probe test covers each shown field.
+<!-- SECTION:FINAL_SUMMARY:END -->
