@@ -493,7 +493,7 @@ async def test_the_ports_show_their_health(env: Env) -> None:
         b"/proc/1/net/tcp",
         kernel_file(b"head\n 0: 0100007F:1F90 00000000:0000 0A 0\n"),
     )
-    common = {"title": None, "state": "active", "methods": None}
+    common = {"title": None, "state": "active", "methods": None, "peers": None}
     env.values.ports = [
         {"name": "views", "mode": "mcp", "port": 8080, "path": "/mcp", **common},
         {"name": "old", "mode": "ui", "port": 9000, "path": "/a", **common},

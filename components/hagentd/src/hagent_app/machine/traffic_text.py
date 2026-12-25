@@ -21,7 +21,8 @@ import zlib
 from collections.abc import Iterable, Iterator
 from compression import zstd
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Self
+from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 from hagent_app.logredact import MIN_SECRET_LENGTH, REDACTED
 
@@ -32,6 +33,7 @@ MAX_STORED: Final = 64 * 1024
 MAX_PARTS: Final = 100
 MAX_NAME: Final = 200
 MAX_ERROR: Final = 500
+FORM: Final = "application/x-www-form-urlencoded"
 # A shorter start of a secret at the end of a cut text says nothing.
 MIN_START: Final = 4
 
@@ -48,6 +50,12 @@ class Raw:
     cut: bool = False
     early: bool = False
 
+    @classmethod
+    def start_of(cls, data: bytes, content_type: str | None) -> Self:
+        """A whole plain body, of which the record needs only the start."""
+        cut = len(data) > CAPTURE
+        return cls(data[:CAPTURE], len(data), content_type, cut=cut)
+
 
 @dataclass(frozen=True, slots=True)
 class Stored:
@@ -62,8 +70,8 @@ class Stored:
 
 
 def forms(secrets: Iterable[str]) -> list[str]:
-    """Each form of each secret in a text: as it is, and in a JSON string
-    with and without ASCII escapes. The longest is first, so that no short
+    """Each form of each secret in a text: as it is, in a JSON string with and
+    without ASCII escapes, and in a URL. The longest is first, so that no short
     secret breaks a longer one."""
     found = {
         form
@@ -73,6 +81,8 @@ def forms(secrets: Iterable[str]) -> list[str]:
             s,
             json.dumps(s)[1:-1],
             json.dumps(s, ensure_ascii=False)[1:-1],
+            quote(s, safe=""),
+            quote_plus(s),
         )
     }
     return sorted(found, key=len, reverse=True)
@@ -82,6 +92,21 @@ def scrub(text: str, secret_forms: Iterable[str]) -> str:
     for form in secret_forms:
         text = text.replace(form, REDACTED)
     return text
+
+
+def plain_url_text(text: str, secret_forms: list[str]) -> str:
+    """The readable form of an encoded path, query or form body, with no known
+    secret. A program can encode any character, so only the decoded text shows
+    each secret. ``+`` is a space or a plus: both readings must be clean."""
+    clean = scrub(unquote(text), secret_forms)
+    spaced = unquote_plus(text)
+    hidden = scrub(spaced, secret_forms)
+    if hidden == spaced:
+        return clean
+    if clean in (unquote(text), hidden):
+        return hidden
+    # Each reading shows a secret that the other one hides.
+    return REDACTED
 
 
 def without_start(text: str, secret_forms: Iterable[str]) -> str:
@@ -297,8 +322,9 @@ def _events(text: str) -> Iterator[Any]:
                 continue
 
 
-def read(raw: Raw, secrets: Iterable[str]) -> Stored:
-    """The record of a body. It is CPU work: run it off the event loop."""
+def read(raw: Raw, secrets: Iterable[str], *, a2a: bool = True) -> Stored:
+    """The record of a body. It is CPU work: run it off the event loop. Without
+    ``a2a``, the body is of an API call: it has no summary."""
     secret_forms = forms(secrets)
     plain = _unpack(raw)
     text = None if plain is None else _text(plain[0])
@@ -306,6 +332,10 @@ def read(raw: Raw, secrets: Iterable[str]) -> Stored:
         return Stored(cut=raw.cut)
     cut = plain[1]
     text = scrub(text, secret_forms)
+    if (raw.content_type or "").lower().startswith(FORM) and (
+        REDACTED in (decoded := plain_url_text(text, secret_forms))
+    ):
+        text = decoded
     if cut or raw.early:
         text = without_start(text, secret_forms)
     reader = _Reader()
@@ -317,7 +347,7 @@ def read(raw: Raw, secrets: Iterable[str]) -> Stored:
             shown = json.dumps(value, ensure_ascii=False)
             hidden = hidden or scrub(shown, secret_forms) != shown
         found, split = reader.summary(secret_forms)
-        summary = json.dumps(found) if reader.found else None
+        summary = json.dumps(found) if reader.found and a2a else None
         hidden = hidden or split
     except RecursionError:
         # No message is that deep, and the check for secrets did not end.

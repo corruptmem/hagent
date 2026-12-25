@@ -45,6 +45,7 @@ from hagent_app.ingress.origin import origin_ports, ui_hosts
 from hagent_app.login import SessionCheck, check_without_login
 from hagent_app.machine import egress_log, ports, states
 from hagent_app.machine.a2a import A2a, A2aParts, Submit
+from hagent_app.machine.apis import ApiParts, PeerApis
 from hagent_app.machine.bodies import Total
 from hagent_app.machine.browse import BrowseError, MachineFiles
 from hagent_app.machine.browse_api import BrowseApi
@@ -272,6 +273,8 @@ class MachineComponent:
         # a peer invocation.
         self.a2a: A2a | None = None
         self.submit: Submit | None = None
+        # The calls to the api ports of peers (TASK-268.4).
+        self.apis: PeerApis | None = None
         # The record of what the agents send to each other (TASK-268.1), and
         # the secrets that it must not hold. ``app.py`` binds them.
         self.traffic: Traffic | None = None
@@ -428,6 +431,15 @@ class MachineComponent:
                 lock=self.peer_lock,
             )
         )
+        self.apis = PeerApis(
+            ApiParts(
+                db=ctx.db,
+                reader=self._reader,
+                socket_of=machines.port_path,
+                held=self.held,
+                traffic=self.traffic,
+            )
+        )
         self.repos = MachineRepos(
             ctx.db,
             Mirror(data_dir / MIRROR_DIR),
@@ -468,6 +480,7 @@ class MachineComponent:
                 files=self.files,
                 requests=self.requests,
                 a2a=self.a2a,
+                apis=self.apis,
                 outputs=self.outputs,
                 repos=self.repos,
                 radio=(
@@ -495,6 +508,7 @@ class MachineComponent:
             self._incus = self.machines = self.channel = self.browse = None
             self.records = self.monitor = self.logs = self.egress = None
             self.endpoints = self.ui = self.origins = self.a2a = None
+            self.apis = None
             self.traces = None
             self.versions = None
             self.inbox = self.messages = self.options = None

@@ -10,12 +10,14 @@ request. So a request can reach only the port that the caller checked.
 The rules for each forward:
 
 - The request body is read in full, to a limit that the caller gives.
-- The request loses the hop-by-hop headers, ``Host``, ``Cookie``, the
+- The request loses the hop-by-hop headers (also each header that
+  ``Connection`` names), ``Host``, ``Cookie``, the
   ``Forwarded`` headers, each ``Hagent-*`` or ``X-Hagent-*`` header and each
   header whose name has a ``_``. The
   port gets ``Host: 127.0.0.1:<port>``.
-- The answer loses the hop-by-hop headers, ``Set-Cookie``,
-  ``Clear-Site-Data`` and ``Service-Worker-Allowed``. A browser keeps one
+- The answer loses the hop-by-hop headers, each ``Hagent-*`` or
+  ``X-Hagent-*`` header, ``Set-Cookie``, ``Clear-Site-Data`` and
+  ``Service-Worker-Allowed``. A browser keeps one
   cookie jar for each host name, for all ports. So a cookie of one agent would
   reach the UI and the pages of each other agent on the same host. A caller
   can drop more headers (``drop``): a ``ui`` or ``api`` answer loses each
@@ -35,13 +37,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Final, Protocol
 
 import aiohttp
 from aiohttp import web
-from multidict import CIMultiDict
+from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
 _LOG = logging.getLogger(__name__)
@@ -104,6 +106,14 @@ class PortDownError(RuntimeError):
     machine."""
 
 
+class PortUnreachableError(PortDownError):
+    """No connection to the host socket: the machine does not run."""
+
+
+class PortTimeoutError(PortDownError):
+    """The port has the request, but its answer did not start in time."""
+
+
 class BodyTooLargeError(ValueError):
     """The request body is larger than the limit."""
 
@@ -144,6 +154,10 @@ class Gate:
                 del self._open[key]
 
 
+# The new value of a ``Location`` header, or ``None`` to drop the header.
+type Relocate = Callable[[str], str | None]
+
+
 def same_origin_path(value: str) -> bool:
     """True for a ``Location`` that is a path of the same origin."""
     return (
@@ -154,9 +168,22 @@ def same_origin_path(value: str) -> bool:
     )
 
 
+_OWN = ("hagent-", "x-hagent-")
+
+
+def _named_hop(headers: CIMultiDictProxy[str] | CIMultiDict[str]) -> set[str]:
+    """The headers that ``Connection`` names: they are for one hop too."""
+    return {
+        name.strip().lower()
+        for value in headers.getall("Connection", ())
+        for name in value.split(",")
+    }
+
+
 def request_headers(request: web.Request, port: int) -> CIMultiDict[str]:
     """The headers that go to the port."""
     out: CIMultiDict[str] = CIMultiDict()
+    named = _named_hop(request.headers)
     for name, value in request.headers.items():
         lower = name.lower()
         # A name with "_": a WSGI server reads "Hagent_Sender" as
@@ -164,8 +191,9 @@ def request_headers(request: web.Request, port: int) -> CIMultiDict[str]:
         if (
             "_" in lower
             or lower in _HOP
+            or lower in named
             or lower in _REQUEST_DROP
-            or lower.startswith(("hagent-", "x-hagent-"))
+            or lower.startswith(_OWN)
         ):
             continue
         out.add(name, value)
@@ -174,18 +202,33 @@ def request_headers(request: web.Request, port: int) -> CIMultiDict[str]:
 
 
 def response_headers(
-    headers: Mapping[str, str],
+    headers: CIMultiDictProxy[str] | CIMultiDict[str],
     keep: Collection[str] | None = None,
     drop: Collection[str] = (),
+    location: Relocate | None = None,
 ) -> CIMultiDict[str]:
     """The headers of the answer that go back to the caller. The headers of
     ``drop`` (lower case) do not pass. With ``keep``, only those headers pass
-    (lower case), and ``Location`` only as a path of the same origin."""
+    (lower case), and ``Location`` only as a path of the same origin.
+    ``location`` gives the new ``Location``, or ``None`` to drop it."""
     out: CIMultiDict[str] = CIMultiDict()
-    for name, value in headers.items():
+    named = _named_hop(headers)
+    for name, found in headers.items():
         lower = name.lower()
-        if lower in _HOP or lower in _RESPONSE_DROP or lower in drop:
+        if (
+            lower in _HOP
+            or lower in named
+            or lower in _RESPONSE_DROP
+            or lower in drop
+            or lower.startswith(_OWN)
+        ):
             continue
+        value = found
+        if location is not None and lower == "location":
+            moved = location(found)
+            if moved is None:
+                continue
+            value = moved
         if keep is not None and (
             lower not in keep or (lower == "location" and not same_origin_path(value))
         ):
@@ -234,6 +277,14 @@ async def read_body(
             raise BodyTooLargeError(msg)
 
 
+def _down(err: Exception) -> type[PortDownError]:
+    """The kind of a fault before the answer. A timeout of the connect is a
+    ``ConnectionTimeoutError``, and one of the answer is each other timeout."""
+    if isinstance(err, aiohttp.ClientConnectorError | aiohttp.ConnectionTimeoutError):
+        return PortUnreachableError
+    return PortTimeoutError if isinstance(err, TimeoutError) else PortDownError
+
+
 async def forward(  # noqa: PLR0913 - one request and its parts
     request: web.Request,
     socket: str,
@@ -247,6 +298,7 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     total: float | None = None,
     drop: Collection[str] = (),
     tap: Tap | None = None,
+    location: Relocate | None = None,
 ) -> web.StreamResponse:
     """Send the request to the port behind ``socket`` and stream the answer.
     ``path_qs`` is the encoded path and query for the port. ``extra`` adds or
@@ -255,8 +307,10 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     ``total`` limits the whole call, in seconds. ``drop`` is a list of answer
     headers (lower case) that do not pass. ``tap`` sees each part of the
     answer after the caller got it, and the end only of a whole answer.
+    ``location`` changes the ``Location`` header (``response_headers``).
     Raise ``PortDownError`` when the port does not answer before the answer
-    starts."""
+    starts: ``PortUnreachableError`` when there was no connection, and
+    ``PortTimeoutError`` when no answer came in time."""
     sent = request_headers(request, port) if headers is None else headers
     connector = aiohttp.UnixConnector(path=socket)
     timeout = aiohttp.ClientTimeout(
@@ -276,13 +330,13 @@ async def forward(  # noqa: PLR0913 - one request and its parts
             )
         except (aiohttp.ClientError, OSError, TimeoutError) as err:
             msg = f"the port does not answer: {err}"
-            raise PortDownError(msg) from err
+            raise _down(err)(msg) from err
         async with upstream:
             if tap is not None:
                 tap.start(upstream.status, upstream.headers)
             response = web.StreamResponse(
                 status=upstream.status,
-                headers=response_headers(upstream.headers, keep, drop),
+                headers=response_headers(upstream.headers, keep, drop, location),
             )
             for name, value in (extra or {}).items():
                 response.headers[name] = value
