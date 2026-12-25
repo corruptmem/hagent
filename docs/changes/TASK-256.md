@@ -11,7 +11,5 @@
   only `/opt/hagent/env`.
 - Machine agents: the app moves a machine only when its image is version 11
   or later. An older machine keeps the old layout and shows the problem
-  `image_outdated`. The app refuses to create a machine from an image with no
-  `hagent.image_version` of 11 or later. The availability check only logs a
-  warning, so the machines that exist keep running.
+  `image_outdated`. The machines that exist keep running.
 - Machine agents: a program in `/hagent/bin` has mode 0755.

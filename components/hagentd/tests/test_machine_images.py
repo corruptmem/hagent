@@ -688,6 +688,30 @@ async def test_an_import_that_incus_ends_late_is_found_again(
     assert [r["state"] for r in await _rows(api, "machine_images")] == ["ready"]
 
 
+async def test_a_late_import_during_the_next_download_stays_our_image(
+    api: Api,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Incus ends the first import while the second create downloads. The app
+    imported the image, so the clean-up can still remove it."""
+    monkeypatch.setattr(incus_module, "IMAGE_SECONDS", 1.0)
+    fake = _fake(api)
+    fake.late_import = True
+    assert (await _create(api))[0] == 502
+    (image,) = [r["fingerprint"] for r in await _rows(api, "machine_images")]
+    fake.late_import = False
+    late = fake.images.pop(image)
+    api.files.gate = asyncio.Event()
+    create = asyncio.create_task(_made(api))
+    await wait_until(lambda: len(api.files.downloads) == 2)
+    fake.images[image] = late
+    api.files.gate.set()
+    await create
+    assert [(r["state"], r["own"]) for r in await _rows(api, "machine_images")] == [
+        ("ready", 1)
+    ]
+
+
 async def test_a_lost_image_comes_back_from_the_pinned_address(api: Api) -> None:
     """After a restore on another host, Incus has no image and no machine. The
     record gives the same file, not the newest one."""
@@ -775,7 +799,13 @@ async def test_an_upgrade_keeps_each_machine_and_image(
         agents.append(agent.id)
     await wait_until(lambda: [_status(env, a) for a in agents] == ["Running"] * 2)
     local = "b" * 64
-    fake.images[local] = {"properties": {"hagent.image_version": "11"}, "aliases": []}
+    fake.images[local] = {
+        "properties": {"hagent.image_version": "11"},
+        "aliases": [{"name": "hagent-default"}],
+    }
+    for instance in fake.instances.values():
+        instance["config"]["volatile.base_image"] = local
+    images = json.dumps(fake.images, sort_keys=True)
     before = {n: json.dumps(i, sort_keys=True) for n, i in fake.instances.items()}
     fake.requests.clear()
     await env.restart_machine()
@@ -785,7 +815,7 @@ async def test_an_upgrade_keeps_each_machine_and_image(
     )
     writes = [(m, p) for m, p, _ in fake.writes() if not p.endswith("/state")]
     assert writes == []
-    assert set(fake.images) == {TEST_IMAGE, local}
+    assert json.dumps(fake.images, sort_keys=True) == images
 
     # The same start with no image at all: the harness stays available.
     fake.images.clear()
@@ -839,7 +869,8 @@ def test_the_migration_keeps_the_agents_and_drops_the_templates(
         for r in conn.execute("SELECT name, sql FROM sqlite_master")
         if "machine_template" not in r["name"]
     }
-    assert migrate(conn) == [20261225212012]
+    only = before(tmp_path / "only", 20261225212013)
+    assert migrate(conn, only) == [20261225212012]
     after = {
         r["name"]: r["sql"] for r in conn.execute("SELECT name, sql FROM sqlite_master")
     }

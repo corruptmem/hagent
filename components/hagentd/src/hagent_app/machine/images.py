@@ -379,8 +379,10 @@ class Images:
             raise ImageError("hash_mismatch", msg)
         size = await self._inspect(path)
         fingerprint = saved.prefixed
-        # An image that is there with no row of this install is not its own.
-        own = not await self._incus.own_image(fingerprint)
+        # An image that is there with no row of this install is not its own. A row
+        # is there when Incus ended an earlier import after the time limit.
+        there = await self._incus.own_image(fingerprint)
+        own = not there or await self._imported_before(fingerprint)
         await self._db.run(
             lambda c: c.execute(
                 "INSERT OR REPLACE INTO machine_images"
@@ -395,11 +397,19 @@ class Images:
                 ),
             )
         )
-        if own:
+        if not there:
             await self._send(metadata, path, fingerprint)
         await self._mark(fingerprint, "ready")
         _LOG.info("imported the machine image %s as %s", source.url, fingerprint[:12])
         return Image(fingerprint, size)
+
+    async def _imported_before(self, fingerprint: str) -> bool:
+        row = await self._db.run(
+            lambda c: c.execute(
+                "SELECT own FROM machine_images WHERE fingerprint = ?", (fingerprint,)
+            ).fetchone()
+        )
+        return row is not None and bool(row["own"])
 
     async def _send(self, metadata: bytes, path: Path, fingerprint: str) -> None:
         try:
