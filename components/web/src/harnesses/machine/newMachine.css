@@ -21,8 +21,14 @@
   stroke: var(--hg-color-success);
 }
 
+.machine-check span {
+  min-width: 0;
+}
+
 .machine-check code {
   font-size: var(--hg-font-size-xs);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .machine-image-actions {
