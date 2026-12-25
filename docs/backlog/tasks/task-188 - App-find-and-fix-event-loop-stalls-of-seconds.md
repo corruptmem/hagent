@@ -5,11 +5,10 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-25 21:09'
+updated_date: '2026-12-25 21:15'
 labels:
   - performance
   - app
-  - observing
 dependencies: []
 ordinal: 231000
 ---
@@ -112,4 +111,6 @@ Machine routes keep the 4 MiB inline limit. Follow-up: stream the machine answer
 2026-12-12: review (B1 lost climate attribute rows, fixed with the start state kept and dropped per page; I1 time zones; m1-m8) and fix round merged (642afb84). Lead: a large frame below 16 MiB logs at info (61325047): the VM showed get_states 2.0 MB and the entity registry 3.9 MB at each connect, parsed in pieces in 0.08 s; max lag after start 244 ms, 0 stalls. Full check passed at 61325047 (7922 app). AC3 waits for a live release (24 h with no stall above 2 s). Follow-up noted: stream the machine HA answer, then raise its 4 MiB limit.
 
 2026-12-25 backlog review at 6339f742. Criterion 3 needs a load test and 24 h of live data. The live app started again on 2026-12-25 at 20:58 UTC, so 24 h are not over. This review ran no load test.
+
+2026-12-25 correction of the backlog review: the live part of criterion 3 is met. The journal of the VM has app lines for each day and no loop stall record from 2026-12-19 to 2026-12-24. The app ran with no restart from 2026-12-22 01:49 UTC to 2026-12-25 20:36 UTC. The watch records each stall above 0.5 s. Only the load test (no stall above 250 ms) is missing, so the label observing is removed.
 <!-- SECTION:NOTES:END -->

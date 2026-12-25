@@ -4,7 +4,7 @@ title: Parallel run and cutover of a machine agent that replaces live agents
 status: In Progress
 assignee: []
 created_date: '2026-12-12 00:01'
-updated_date: '2026-12-25 21:06'
+updated_date: '2026-12-25 21:15'
 labels:
   - machine
   - deploy
@@ -31,4 +31,6 @@ The machine harness has no shadow mode (design-machine.md section 13). A replace
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25 backlog review at 6339f742. In Progress: the parallel run and the cut-over took place (notes of TASK-241.5, TASK-241.8 and TASK-261.4). Design-machine.md section 20.8 has the cut-over. It has no written step for the consumers of the old entities (criterion 4) and only one sentence about the way back (criterion 3).
+
+2026-12-25 correction of the backlog review: the evidence for the cut-over is ADR 2026-12-18: all live agents ran as machine agents on the VM install. TASK-261.4 is only the move to an own runtime.
 <!-- SECTION:NOTES:END -->

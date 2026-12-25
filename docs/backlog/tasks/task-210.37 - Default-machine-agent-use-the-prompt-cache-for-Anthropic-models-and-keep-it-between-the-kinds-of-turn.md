@@ -7,9 +7,8 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 21:15'
-updated_date: '2026-12-11 16:49'
-labels:
-  - observing
+updated_date: '2026-12-25 21:15'
+labels: []
 dependencies: []
 parent_task_id: TASK-210
 priority: medium
@@ -54,4 +53,6 @@ Built (2026-12-11, branch machine-cache):
 Second round (2026-12-11): a call with cache marks that does not fit the rest of a budget runs with marks for 5 minutes, and then with no marks. The channel changes the marks before it sends, so the agent sends one request. No hold and no problem come from the check. The new agent also works with the app of main (tested one time with the real code; a test keeps the case).
 
 2026-12-11 lead: merged (1c649712), full check PASS, released on the VM with agent image 6. Measured on the VM with gpt-5.6-luna and about 48,000 tokens: the first call after a change between a background turn and a chat turn reads 47,600 to 48,300 tokens from the cache and costs 0.001 USD (0.012 USD before). Open: the same measurement with a Claude model. The VM has no Anthropic key; the operator must add one.
+
+2026-12-25 backlog review: all criteria are checked. The task stays open for the measurement with a Claude model. It waits for an Anthropic key on the VM, not for live data, so the label observing is removed.
 <!-- SECTION:NOTES:END -->
