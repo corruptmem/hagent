@@ -4,6 +4,7 @@ import { afterEach, beforeEach, vi } from "vitest";
 import { LAYOUT, installLayout, layout } from "./layout";
 import { KINDS_KEY } from "../api/prefetch";
 import { HARNESSES_KEY } from "../api/harnessStore";
+import { contactBack } from "../connection";
 import { resetPulse } from "../pulse";
 
 installLayout();
@@ -43,6 +44,7 @@ beforeEach(() => {
   FakeWebSocket.instances = [];
   // The pulse store is one for the page (TASK-231.1).
   resetPulse();
+  contactBack();
   Object.assign(layout, LAYOUT);
   vi.stubGlobal("WebSocket", FakeWebSocket);
 });

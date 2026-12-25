@@ -39,7 +39,7 @@ from hagent_app.agents.models import AgentError
 from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.machine import grants
+from hagent_app.machine import chat_reads, grants
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine import messages as message_rows
 from hagent_app.machine import options as option_rows
@@ -218,10 +218,11 @@ def chat_entries(
             entries.append({"type": "message", "cursor": cursor, **row, "turn": turn})
         last_at = row["created_at"]
     entries.reverse()
-    return {
-        "entries": entries,
-        "next_cursor": next_cursor,
-    }
+    page = {"entries": entries, "next_cursor": next_cursor}
+    if before is None:
+        # What a person read who saw this page (``chats_api.py``).
+        page["read_to"] = chat_reads.last_position(conn, agent_id)
+    return page
 
 
 def _gap(last: str | None, now: str) -> bool:

@@ -11,6 +11,7 @@ import {
   PagePending,
   useModalFocus,
 } from "../../components/ui";
+import { ShellBars } from "../../screens/ShellBars";
 import { PathIcon } from "./PathIcon";
 import type { PanelSpec } from "./panels/registry";
 
@@ -90,6 +91,8 @@ export function PanelFrame({
           <Icon name="cross" size={16} />
         </button>
       </header>
+      {/* The panel covers the bars of the page. */}
+      {docked ? null : <ShellBars />}
       <div className="machine-panel-body">
         <NarrowBox.Provider value={docked}>
           <Suspense fallback={<PagePending />}>

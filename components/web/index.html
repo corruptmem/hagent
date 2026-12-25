@@ -2,12 +2,34 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <!-- resizes-content: the on-screen keyboard makes the page smaller and
+    <!-- viewport-fit=cover gives the env(safe-area-inset-*) values.
+         resizes-content: the on-screen keyboard makes the page smaller and
          does not cover it (Chrome, Firefox). useFillHeight.ts does this for
          Safari. -->
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <!-- The installed web app (TASK-267.3). The app wants the session for
+         each file, and a browser asks for a manifest with no cookie unless
+         crossorigin says so. -->
+    <link
+      rel="manifest"
+      href="./manifest.webmanifest"
+      crossorigin="use-credentials"
+    />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-title" content="hagent" />
+    <!-- src/theme/scheme.ts sets the colour of the theme setting. -->
+    <meta
+      name="theme-color"
+      content="#f6f6f8"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#1c1c21"
+      media="(prefers-color-scheme: dark)"
     />
     <!-- The Latin Inter face loads at once, so that it is ready within the
          short wait of font-display: optional (src/theme/fonts.css). -->

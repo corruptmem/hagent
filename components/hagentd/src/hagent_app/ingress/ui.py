@@ -88,7 +88,7 @@ class UiComponent:
             if path == root / "index.html":
                 return self._index(root)
             if path.is_file():
-                return web.FileResponse(path, headers=_cache_headers(path))
+                return web.FileResponse(path, headers=_file_headers(path))
             if PurePosixPath(tail).suffix:
                 raise ApiError(404, "not_found", "the path does not exist")
         return self._index(root)
@@ -107,8 +107,14 @@ class UiComponent:
         )
 
 
-def _cache_headers(path: Path) -> dict[str, str]:
+def _file_headers(path: Path) -> dict[str, str]:
     # Vite puts a content hash in each file name under ``assets/``.
     if path.parent.name == "assets":
         return {"Cache-Control": "public, max-age=31536000, immutable"}
-    return {"Cache-Control": "no-cache"}
+    # The service worker (``sw.js``) and the manifest keep their name in each
+    # version. So the browser must ask for them again (TASK-267.3).
+    headers = {"Cache-Control": "no-cache"}
+    if path.suffix == ".webmanifest":
+        # Python does not know this type.
+        headers["Content-Type"] = "application/manifest+json"
+    return headers

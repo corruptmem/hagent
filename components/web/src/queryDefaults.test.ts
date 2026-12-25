@@ -9,6 +9,11 @@ function retries(failures: number, error: Error): boolean {
   return retry(failures, error);
 }
 
+it("asks also with no network, so that the screen shows the failure", () => {
+  expect(QUERY_DEFAULTS.queries?.networkMode).toBe("always");
+  expect(QUERY_DEFAULTS.mutations?.networkMode).toBe("always");
+});
+
 describe("query retry (TASK-185)", () => {
   it("does not retry a client error", () => {
     expect(retries(0, new ApiError(404, "not_found", "gone"))).toBe(false);

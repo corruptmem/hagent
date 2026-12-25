@@ -100,6 +100,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.machine.chat_api import (  # noqa: PLC0415 - import cycle
         MachineChatApi,
     )
+    from hagent_app.machine.chats_api import (  # noqa: PLC0415 - import cycle
+        CHATS_TOPIC,
+        ChatsApi,
+    )
     from hagent_app.machine.component import (  # noqa: PLC0415 - import cycle
         MachineComponent,
     )
@@ -395,6 +399,14 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
             # requests, which write definitions (TASK-210.17).
             decisions=RequestDecisions(machine, agents.service),
             secrets=inspect_secrets,
+        ).routes()
+    )
+    # The newest message and the unread count of each chat (TASK-267.3).
+    http.add_routes(
+        ChatsApi(
+            machine.db_parts,
+            partial(http.events.publish, CHATS_TOPIC, "read"),
+            inspect_secrets,
         ).routes()
     )
     # The turns and the traces of machine agents (TASK-210.18).

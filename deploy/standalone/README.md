@@ -566,6 +566,9 @@ two options.
 
 ## 12. HTTPS and the login
 
+HTTPS also lets a phone install the UI as an app (see "Install the app on a
+phone").
+
 With the login on, each person signs in with their own HA account. The login
 needs HTTPS: a browser accepts the cookie of the app only over HTTPS. An install
 with no HTTPS stays as it is, with the login off.
@@ -698,3 +701,16 @@ Do this when you cannot sign in.
    app sees only the address of the proxy. So with the login off, each computer
    that nginx allows has all rights of the operator.
 2. Remove `login.ha_url` and restart the app.
+
+### Install the app on a phone
+
+The phone must trust the certificate, and it must reach hagent: at home, or
+through your VPN.
+
+- iPhone or iPad: open hagent in Safari. Tap Share, then "Add to Home Screen".
+- Android: open hagent in Chrome. Open the menu, then tap "Add to Home screen"
+  or "Install app".
+
+Open hagent from the new icon and sign in there. On an iPhone, the installed app
+does not share the login of Safari. After an upgrade of hagent, the app loads the
+new version by itself.

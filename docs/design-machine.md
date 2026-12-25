@@ -6548,6 +6548,36 @@ characters starts folded.
 `machineTraffic.test.tsx`. Each rule for a secret fails a test when a mutation
 removes it. So does the rule that a raw body belongs to its two agents.
 
+### 18.19 Unread messages (TASK-267.3)
+
+The app counts the unread messages of each chat. `docs/api.md` ("Unread
+messages") gives the routes.
+
+| Table | Content |
+|---|---|
+| `machine_chat_order` | One row for each message that ended: a number that only grows, the agent and the message. |
+| `machine_chat_reads` | The number up to which a reader read the chat of an agent. |
+| `machine_chat_readers` | The number at which a reader started. Older messages count as read. |
+
+- **A number, not a time.** The creation time of a draft is before its end. A
+  person can read a later message first, and the draft would then never count.
+  The update time does not work: an answer changes it, and the question would
+  count again.
+- **The end of a message gives the number.** A message ends as `final`, or as
+  `cut` with a text. The card of a harness request counts, because it waits for a
+  person.
+- **The session names the reader.** The body of a request holds only the
+  position. So a person cannot change the count of another person. With the login
+  off, the reader is the empty string.
+- **The position only goes forward**, and never past the newest message. So a
+  slow device or a wrong number hides no later message.
+- **An own event topic.** `chats` tells the other devices. `machine_chat` would
+  load the whole chat again.
+- The migration gives a number to each old message, and marks them as read.
+- The retention removes the number with its message. A deleted agent takes its
+  numbers and its reads with it. The reads of a person who left HA stay: a row
+  holds the ID of the person and a number.
+
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 
 A person can create a machine agent from a template repository. A template

@@ -41,6 +41,10 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
 const pulseAt = (i: number) =>
   6 + Math.round(Math.abs(Math.sin(i * 1.7)) * 14) + (i % 37 === 20 ? 120 : 0);
 
+/** `?fault=offline` (TASK-267.3): the first socket ends, and no other opens. */
+const OFFLINE = new URLSearchParams(location.search).get("fault") === "offline";
+let sockets = 0;
+
 /** A change-event socket that opens and sends only the pulse (TASK-231.1):
  * 120 s of history, then one value each second. */
 class QuietSocket extends EventTarget {
@@ -55,6 +59,13 @@ class QuietSocket extends EventTarget {
   onerror: ((e: Event) => void) | null = null;
   constructor(readonly url: string) {
     super();
+    sockets += 1;
+    if (OFFLINE)
+      setTimeout(() => {
+        this.close();
+        this.onclose?.(new CloseEvent("close"));
+      }, 300);
+    if (OFFLINE && sockets > 1) return;
     setTimeout(() => {
       this.readyState = 1;
       const e = new Event("open");

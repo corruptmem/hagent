@@ -43,6 +43,8 @@ def _ui_dir(tmp_path: Path) -> Path:
     (ui / "index.html").write_text(INDEX, encoding="utf-8")
     (ui / "assets" / "index-abc.js").write_text("console.log(1)", encoding="utf-8")
     (ui / "favicon.svg").write_text("<svg/>", encoding="utf-8")
+    (ui / "sw.js").write_text("// worker", encoding="utf-8")
+    (ui / "manifest.webmanifest").write_text("{}", encoding="utf-8")
     (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
     return ui
 
@@ -237,6 +239,22 @@ async def test_ui_loads_with_the_base_element(ui_server: str) -> None:
             assert resp.status == 200
         async with session.get(ui_server + "/") as resp:
             assert '<base href="/">' in await resp.text()
+
+
+async def test_the_files_of_the_web_app_are_never_old(ui_server: str) -> None:
+    """TASK-267.3: these names are the same in each version, so an upgrade
+    must reach the browser."""
+    types = {
+        "/sw.js": "text/javascript",
+        "/manifest.webmanifest": "application/manifest+json",
+        "/": "text/html",
+    }
+    async with aiohttp.ClientSession() as session:
+        for path, content_type in types.items():
+            async with session.get(ui_server + path) as resp:
+                assert resp.status == 200, path
+                assert resp.content_type == content_type, path
+                assert resp.headers["Cache-Control"] == "no-cache", path
 
 
 async def test_ui_refuses_missing_files_and_traversal(ui_server: str) -> None:

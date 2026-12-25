@@ -19,6 +19,7 @@ import { agentQuery, agentsQuery, costQuery } from "../api/queries";
 import type { AgentSummary } from "../api/types";
 import { Icon, Logo } from "../components/ui";
 import { useChangeEvents } from "../events";
+import { ShellBars } from "./ShellBars";
 import { StatusPill } from "./health/StatusPill";
 import { formatUsd } from "./inspect/format";
 import { InspectAgentScope } from "./inspect/common";
@@ -44,7 +45,10 @@ export function Shell() {
   const chat = /\/agents\/[^/]+\/chat\/?$/.test(pathname);
   return (
     <div className="shell">
-      <TopBar />
+      <div className="shell-top">
+        <TopBar />
+        <ShellBars />
+      </div>
       <main className={chat ? "main-chat" : undefined}>
         <div className={chat ? undefined : "content"}>
           <Outlet />

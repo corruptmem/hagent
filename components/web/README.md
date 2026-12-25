@@ -631,6 +631,37 @@ React context (`InspectAgentScope` in `src/screens/inspect/common.tsx`). A
 screen reads it with `useScopedAgent` (`scope.ts`). It then shows only the
 data of that agent and has no agent filter.
 
+## Installed web app (TASK-267.3)
+
+| File                          | Content                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------ |
+| `public/manifest.webmanifest` | The name, the icons and the start page of the installed app.                         |
+| `public/icons/`               | The icons. `harness/icons.mjs` draws them from `public/favicon.svg`.                 |
+| `public/sw.js`                | The service worker: the script that the browser runs between a page and the network. |
+| `src/worker.ts`               | Registers the service worker. Only a production build does this.                     |
+| `src/version.ts`              | Reloads an open page after an upgrade.                                               |
+| `src/connection.ts`           | Whether the page has contact with the app.                                           |
+| `src/screens/ShellBars.tsx`   | The bars: no connection, and a new version.                                          |
+
+Rules:
+
+- The service worker has no cache. Do not add one: the app must not show old
+  data or an old login page. It handles page loads only, and no path below
+  `api/`.
+- The worker sends the request of a page as it is. A changed request loses the
+  way to the login page.
+- To remove the worker, ship a `sw.js` that unregisters itself, and remove the
+  call of `registerWorker` in `src/main.tsx`. A missing `sw.js` removes nothing.
+- With an ended session, the browser cannot get a new `sw.js`. The person must
+  sign in first.
+- Each query and mutation has `networkMode: "always"`. With no network, a request
+  fails and the screen says so.
+- Use `--hg-safe-top`, `--hg-safe-right`, `--hg-safe-bottom` and
+  `--hg-safe-left` for a box at an edge of the window. They hold the room for the
+  camera and the home line of a phone.
+- `useMarkRead` tells the app that the person read a chat. It does this only
+  while the page is visible, the chat is at its end, and no panel covers it.
+
 ## Packaging
 
 Git does not hold the build. The app image builds it (`deploy/standalone/Dockerfile`):

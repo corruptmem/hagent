@@ -13,6 +13,8 @@ import "./styles.css";
 import "./theme/motion.css";
 import { startTheme } from "./theme/scheme";
 import { screenFadeListener } from "./theme/motion";
+import { screenChanged, watchTyping } from "./version";
+import { registerWorker } from "./worker";
 
 // Select the light or dark scheme before the first render, to prevent a
 // flash of the wrong colours.
@@ -24,6 +26,13 @@ const basepath = routerBasePath();
 routeReturn(window, basepath);
 const router = makeRouter(queryClient, basepath);
 router.subscribe("onResolved", screenFadeListener(window));
+// TASK-267.3: an open page changes to a new version by itself.
+watchTyping();
+router.subscribe("onResolved", ({ pathChanged }) => {
+  if (pathChanged) screenChanged();
+});
+// Not in the development server: its page must not depend on a worker.
+if (import.meta.env.PROD) registerWorker();
 
 const root = document.getElementById("root");
 if (root) {

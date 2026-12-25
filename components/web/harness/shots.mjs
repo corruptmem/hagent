@@ -45,6 +45,33 @@ const SCREENS = [
     "agents",
     (page) => page.getByRole("button", { name: "Agent kinds" }).click(),
   ],
+  [
+    "agents-manage",
+    "agents",
+    async (page) => {
+      const section = page.getByText("Manage agents");
+      if (await section.isVisible()) await section.click();
+    },
+  ],
+  [
+    "agents-offline",
+    "agents?fault=offline",
+    (page) => page.getByText(/^No connection to hagent/).waitFor(),
+  ],
+  [
+    "machine-chat-offline",
+    `agents/${MACHINE}/chat?fault=offline`,
+    (page) => page.getByText(/^No connection to hagent/).waitFor(),
+  ],
+  [
+    "machine-panel-offline",
+    `agents/${MACHINE}/chat?view=status&fault=offline`,
+    (page) =>
+      page
+        .getByText(/^No connection to hagent/)
+        .first()
+        .waitFor(),
+  ],
   ["agents-empty", "agents?empty=1"],
   ["agent-new", "agents/new"],
   ["agent-new-machine", "agents/new/machine"],

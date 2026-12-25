@@ -950,6 +950,29 @@ export const DENIED_EVENT_TEXT = {
 } as const;
 
 /** The agents list and the Create agent menu (TASK-231.2). */
+/** The bars below the top bar (TASK-267.3). */
+export const SHELL_TEXT = {
+  offline: (time: string) =>
+    `No connection to hagent. This page can be old: the last contact was at ${time}.`,
+  newVersion: "hagent has a new version.",
+  reload: "Reload",
+} as const;
+
+/** The list of chats on a phone, and the unread counts (TASK-267.3). */
+export const CHATS_TEXT = {
+  list: "Chats",
+  none: "No messages yet",
+  unread: (n: number) =>
+    n >= 100
+      ? "99 or more unread messages"
+      : `${n} unread ${n === 1 ? "message" : "messages"}`,
+  manage: "Manage agents",
+  off: "Off",
+  unavailable: "Unavailable",
+  /** Before a message that a person sent to the agent. */
+  sent: "Sent:",
+} as const;
+
 export const AGENTS_TEXT = {
   create: "Create agent",
   kinds: "Agent kinds",

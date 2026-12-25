@@ -13,6 +13,7 @@ import harnessFixture from "../src/test/fixtures/harnesses.json";
 import { MACHINE_NEW, templatePreview } from "./seed/machineNew";
 import type { Agent } from "../src/api/types";
 import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
+import { chatSummaries } from "./seed/chats";
 import {
   machineAnswer,
   machineOutputs,
@@ -179,6 +180,7 @@ const GET: Route[] = [
       }),
   ],
   [/^api\/pins$/, () => ok({ pins: [] })],
+  [/^api\/chats$/, () => ok({ chats: chatSummaries() })],
   [
     /^api\/agents\/(\w+)\/machine\/(.+)$/,
     (m, q) => {

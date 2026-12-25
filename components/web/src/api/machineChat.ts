@@ -322,6 +322,9 @@ export interface MachineChatPage {
   agent_id: string;
   entries: MachineEntry[];
   next_cursor: string | null;
+  /** Only on the newest page: the position that a person read who saw it
+   * (TASK-267.3). */
+  read_to?: number;
 }
 
 /** A cause that stops the work of the agent (TASK-210.33, TASK-210.36,

@@ -50,6 +50,7 @@ import { MachineProblems } from "./MachineProblems";
 import { PanelFrame } from "./PanelFrame";
 import { activityOf, blocksOf, entryKey, useMachinePages } from "./entries";
 import { MachineNavContext, type MachineNav } from "./nav";
+import { useMarkRead } from "./useMarkRead";
 import { MACHINE_COMMANDS, PANEL_TITLES, panelOf } from "./panels/registry";
 
 export default function MachineChat({
@@ -129,6 +130,7 @@ export default function MachineChat({
               // The closed panel gives the focus back first.
               target={docked || !panel ? target : null}
               onTarget={setTarget}
+              covered={Boolean(panel) && !docked}
             />
           </div>
           {panel ? (
@@ -197,6 +199,7 @@ function Conversation({
   onCommand,
   target,
   onTarget,
+  covered,
 }: Pick<
   ChatViewProps,
   "agentId" | "disabled" | "agentLoading" | "onCommand"
@@ -204,6 +207,8 @@ function Conversation({
   /** The message that the chat must show, or null. */
   target: string | null;
   onTarget: (messageId: string | null) => void;
+  /** A panel covers the chat. */
+  covered: boolean;
 }) {
   const client = useQueryClient();
   const sectionRef = useRef<HTMLElement>(null);
@@ -256,6 +261,8 @@ function Conversation({
   const unseen = atEnd ? 0 : unseenMessages(entries, seenKey);
   const unseenText =
     unseen === 1 ? "1 new message" : unseen > 1 ? `${unseen} new messages` : "";
+
+  useMarkRead(agentId, pages.data?.pages[0]?.read_to, atEnd && !covered);
 
   const missing = useShowMessage(scrollRef, pages, target, onTarget);
 

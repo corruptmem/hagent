@@ -15,6 +15,9 @@ import { ApiError } from "./api/client";
  * - `retry`: a client error (4xx, for example a deleted agent) does not
  *   change on a retry, so it shows at once (408 and 429 retry). Other errors retry 3 times,
  *   the library default.
+ * - `networkMode`: with no network, a request fails and the screen says so.
+ *   The library default holds it: a query then shows "Loading" for ever, and
+ *   a message that waits goes when the phone closes the app (TASK-267.3).
  */
 /** A 4xx answer other than a timeout (408) or a rate limit (429). */
 function clientError(error: unknown): boolean {
@@ -29,9 +32,11 @@ function clientError(error: unknown): boolean {
 
 export const QUERY_DEFAULTS: DefaultOptions = {
   queries: {
+    networkMode: "always",
     refetchOnWindowFocus: false,
     staleTime: 10_000,
     gcTime: 30 * 60_000,
     retry: (failures, error) => failures < 3 && !clientError(error),
   },
+  mutations: { networkMode: "always" },
 };
