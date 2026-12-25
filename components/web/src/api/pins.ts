@@ -10,6 +10,7 @@ export interface PinReply {
   invocation_id: string;
   /** The HA user of the reply, or null. */
   user_id: string | null;
+  user_name?: string | null;
   text: string;
   at: string;
 }

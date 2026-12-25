@@ -310,8 +310,8 @@ decides each tool call. No call waits for a person.
   `manage.list_approvals` and `manage.get_approval` stay in the registry.
   Each call fails with `tool_removed`.
 - The API reads no user from a request header. With the login on, the session
-  gives the person (`person_of` in `hagent_app.login`). A reply to a pin has
-  no HA user yet.
+  gives the person (`person_of` in `hagent_app.common.people`). Each message,
+  answer, decision and definition version records it (TASK-267.2).
 - No agent can subscribe to `call_service` events, at any level. Their
   data holds the service data of every call.
 - The redaction of old approval action IDs and tags stays

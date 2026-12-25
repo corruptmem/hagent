@@ -21,6 +21,7 @@ import { QuestionCard } from "./QuestionCard";
 import { RequestCard } from "./RequestCard";
 import { partsOf, type Block, type TurnEntry } from "./entries";
 import { useMachineNav } from "./nav";
+import { Actor } from "./PersonName";
 
 /** A longer group of steps shows only its newest steps. */
 const STEPS_SHOWN = 3;
@@ -249,8 +250,16 @@ function OperatorMessage({
 }) {
   return (
     <div className="machine-operator">
+      {entry.user_name ? (
+        <span className="machine-person" title={entry.user_name}>
+          <Actor of={entry} />
+          <span className="visually-hidden">: </span>
+        </span>
+      ) : null}
       <div className="machine-bubble">
-        <span className="visually-hidden">You: </span>
+        {entry.user_name ? null : (
+          <span className="visually-hidden">You: </span>
+        )}
         <span className="chat-user-text">{entry.text}</span>
       </div>
       <Files agentId={agentId} files={entry.attachments ?? []} />

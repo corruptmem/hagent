@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.agents.api import AgentsApi, agent_json
+from hagent_app.agents.api import AgentsApi, CopyAgent, CreateAgent, agent_json
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import Agent
 from hagent_app.agents.service import AgentKinds, AgentService
@@ -104,8 +104,8 @@ class AgentsComponent:
     def bind_new_agents(
         self,
         kind: str,
-        create: Callable[[AgentDefinition], Awaitable[Agent]],
-        copy: Callable[[str, str | None], Awaitable[Agent]],
+        create: CreateAgent,
+        copy: CopyAgent,
     ) -> None:
         """The harness ``kind`` adds its own parts to each new agent
         (TASK-261.2)."""

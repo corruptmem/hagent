@@ -152,6 +152,8 @@ export interface MachineMessageEntry {
       choice?: string;
       text?: string | null;
       user_id?: string | null;
+      /** The name of the person, as it was at that time (TASK-267.2). */
+      user_name?: string | null;
       at?: string;
     } | null;
   } | null;
@@ -162,7 +164,10 @@ export interface MachineMessageEntry {
   expires_at?: string | null;
   attachments?: MachineFile[];
   turn?: MachineTurn;
-  /** Operator messages. */
+  /** Operator messages. The person who wrote it, as the login names them
+   * (TASK-267.2). Null with no login and on an old message. */
+  user_id?: string | null;
+  user_name?: string | null;
   chips?: { key: string; label: string; value_label: string }[];
   failed?: boolean;
   /** The operator removed the message from the inbox (TASK-210.26). */
@@ -271,6 +276,8 @@ export interface HarnessRequest {
   expires_at: string;
   decision: {
     by: string;
+    user_id?: string | null;
+    user_name?: string | null;
     at: string;
     note: string | null;
     version: number | null;
@@ -290,6 +297,8 @@ export interface HarnessRequest {
  * version that took the grant back, or null when it changed nothing. */
 export interface RequestUndo {
   by: string;
+  user_id?: string | null;
+  user_name?: string | null;
   at: string;
   decision: "approved" | "partially_approved" | "denied";
   version: number | null;

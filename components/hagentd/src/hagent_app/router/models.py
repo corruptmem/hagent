@@ -67,6 +67,10 @@ PEER_KEY = "peer"
 # The key of the block of a mention in the caller data: the room, the message
 # and the sender (TASK-268.2).
 ROOM_KEY = "room"
+# The key of the person of the session in the caller data of a chat message
+# (TASK-267.2). ``user_id`` in the caller data of the integration is another
+# fact: HA gives that user. No code copies one to the other.
+PERSON_KEY = "person"
 # Sources that the app no longer makes: forks (task-58) and test invocations.
 # Rows of an earlier version keep them.
 REMOVED_SOURCES = frozenset({"fork", "test"})

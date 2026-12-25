@@ -37,6 +37,7 @@ from aiohttp import BodyPartReader, web
 from hagent_app import json_text
 from hagent_app.agents.models import AgentError
 from hagent_app.common.inboxes import DEFAULT_INBOX
+from hagent_app.common.people import person_of
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.machine import chat_reads, grants
@@ -393,6 +394,7 @@ class MachineChatApi:
             found = await decisions.approve(
                 agent.id,
                 ident,
+                person=person_of(request),
                 note=note,
                 subset=body.get("subset"),
                 base_version=base,
@@ -410,6 +412,7 @@ class MachineChatApi:
             found = await decisions.deny(
                 agent.id,
                 request.match_info["request_id"],
+                person=person_of(request),
                 note=grants.parse_note(body.get("note")),
             )
         except RequestError as err:
@@ -430,6 +433,7 @@ class MachineChatApi:
             found = await decisions.undo(
                 agent.id,
                 request.match_info["request_id"],
+                person=person_of(request),
                 decided_at=decided_at,
             )
         except (RequestError, AgentError) as err:
@@ -448,9 +452,14 @@ class MachineChatApi:
         if not isinstance(body, dict):
             raise ApiError(400, "bad_request", "the body must be an object")
         message_id = request.match_info["message_id"]
+        person = person_of(request)
         try:
             question, choice = await messages.claim_answer(
-                agent_id, message_id, body.get("choice"), body.get("text")
+                agent_id,
+                message_id,
+                body.get("choice"),
+                body.get("text"),
+                person=person,
             )
         except MessageError as err:
             raise _error(err) from None
@@ -460,14 +469,13 @@ class MachineChatApi:
             sent = await self._chat.send(
                 agent_id,
                 text,
+                person=person,
                 machine={
                     "answer": {
                         "message_id": message_id,
                         "title": question.get("title"),
                         "choice": choice,
                         "text": extra,
-                        # Always null: the UI has no login (TASK-255.6).
-                        "user_id": None,
                     },
                 },
             )
@@ -475,7 +483,7 @@ class MachineChatApi:
             await messages.unclaim_answer(agent_id, message_id)
             raise
         found = await messages.answered(
-            agent_id, message_id, sent["invocation_id"], text
+            agent_id, message_id, sent["invocation_id"], text, person=person
         )
         return self._json(found)
 

@@ -50,6 +50,7 @@ from urllib.parse import quote, unquote, urlsplit
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
+from hagent_app.common.people import PERSON, person_of
 from hagent_app.ha.client import HAError
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.login import pages
@@ -62,11 +63,9 @@ from hagent_app.login.ha_auth import (
 )
 from hagent_app.login.sessions import (
     MAX_SECONDS,
-    PERSON,
     Session,
     Sessions,
     key_of,
-    person_of,
 )
 
 if TYPE_CHECKING:

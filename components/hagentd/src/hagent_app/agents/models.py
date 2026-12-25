@@ -46,6 +46,9 @@ class AgentVersion:
     # approved harness request, or ``None``.
     note: str | None = None
     request_id: str | None = None
+    # The person of the session who saved the version (TASK-267.2).
+    user_id: str | None = None
+    user_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

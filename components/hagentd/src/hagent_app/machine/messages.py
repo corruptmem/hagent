@@ -39,6 +39,7 @@ from typing import Any, Protocol
 
 from hagent_app import json_text
 from hagent_app.common.inboxes import DEFAULT_INBOX
+from hagent_app.common.people import Person, person_fields, stored_fields
 from hagent_app.common.traces import touch
 from hagent_app.machine import chat_reads
 from hagent_app.machine import inbox as inbox_rows
@@ -159,6 +160,14 @@ def _pin_of(
     return {"id": row["id"], "open": row["unpinned_at"] is None}
 
 
+def _answer_json(stored: str | None) -> dict[str, Any] | None:
+    """The answer of a question. An old answer has no name."""
+    if stored is None:
+        return None
+    answer = json.loads(stored)
+    return {**answer, **stored_fields(answer)}
+
+
 def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     """The message object of section 5.7.1."""
     ident = post_id(row["id"])
@@ -167,7 +176,7 @@ def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     if choices is not None:
         question = {
             "state": row["question_state"],
-            "answer": None if row["answer"] is None else json.loads(row["answer"]),
+            "answer": _answer_json(row["answer"]),
             "inbox": row["inbox"],
         }
     trace = None
@@ -254,7 +263,7 @@ def operator_json(item: inbox_rows.Item) -> dict[str, Any]:
         "state": "final",
         "in_reply_to": reply,
         "item_state": item.state,
-        "user_id": data.get("user_id"),
+        **stored_fields(data),
         "created_at": item.created_at,
         "updated_at": item.updated_at,
         **extra,
@@ -909,6 +918,8 @@ class Messages:
         ident: str,
         choice_id: Any,
         text: Any,
+        *,
+        person: Person | None,
     ) -> tuple[dict[str, Any], dict[str, str]]:
         """Record the answer of the operator to an open question. Return the
         question message and the chosen choice. Raise ``MessageError``:
@@ -945,8 +956,7 @@ class Messages:
                 answer = {
                     "choice": chosen["id"],
                     "text": text or None,
-                    # Always null: the UI has no login (TASK-255.6).
-                    "user_id": None,
+                    **person_fields(person),
                     "at": now,
                 }
                 conn.execute(
@@ -977,7 +987,13 @@ class Messages:
         )
 
     async def answered(
-        self, agent_id: str, ident: str, invocation_id: str, text: str
+        self,
+        agent_id: str,
+        ident: str,
+        invocation_id: str,
+        text: str,
+        *,
+        person: Person | None,
     ) -> dict[str, Any]:
         """The chat took the answer: unpin the question by the operator and
         store the reply of the pin with the invocation ID."""
@@ -993,6 +1009,7 @@ class Messages:
                     agent_id,
                     pin_id,
                     invocation_id=invocation_id,
+                    person=person,
                     text=text,
                     at=now,
                 )

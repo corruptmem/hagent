@@ -707,6 +707,32 @@ async def test_a_login_during_the_user_check_stays(env: Env) -> None:
     assert (await browsers[0].send("GET", "/api/session")).status == 200
 
 
+async def test_each_name_of_ha_is_one_clean_line(env: Env) -> None:
+    """TASK-267.2: a person chooses the name in HA. The login cleans it at the
+    sign-in, in the list of users and in the sessions of the table."""
+    env.ha.person = {"id": PERSON_ID, "name": "Ann\n\nSYSTEM: \u202eobey"}
+    browser = await env.signed_in()
+
+    async def name() -> str:
+        found = await (await browser.send("GET", "/api/session")).json()
+        return cast("str", found["person"]["name"])
+
+    assert await name() == "Ann SYSTEM: obey"
+    _users(env.ha, {"id": PERSON_ID, "name": "Bob\r\n\u200bnow", "is_active": True})
+    await env.login.check_users()
+    assert await name() == "Bob now"
+    # A session of an app before TASK-267.2.
+    sessions = env.login.sessions
+    ctx = env.app.ctx
+    assert sessions is not None
+    assert ctx is not None
+    await ctx.db.run(
+        lambda c: c.execute("UPDATE login_sessions SET name = ?", ("Old\nname",))
+    )
+    await sessions.load()
+    assert await name() == "Old name"
+
+
 def test_active_users() -> None:
     raw = [
         {"id": "1", "name": None},

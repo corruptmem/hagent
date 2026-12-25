@@ -20,6 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, AgentService
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.chat.component import ChatComponent
+from hagent_app.common.people import Person
 from hagent_app.http import ChangeEvents, HttpServer
 from hagent_app.http.errors import ApiError
 from hagent_app.pins.component import PinsComponent
@@ -44,8 +45,10 @@ class FakeChat:
         agent_id: str,
         text: str,
         *,
+        person: Person | None,
         reply_to: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        assert person is None
         if self.off:
             raise ApiError(409, "agent_off", "the agent is turned off")
         self.sent.append((agent_id, text, reply_to))

@@ -181,10 +181,10 @@ async def test_the_agents_api_and_a_copy_keep_the_template(
 ) -> None:
     """``POST /api/agents`` and the copy use the same code."""
     new = api.env.machine.new_agent_api(api.agents)
-    made = await new.create(AgentDefinition(**_machine_definition()))
+    made = await new.create(AgentDefinition(**_machine_definition()), person=None)
     record = await _template(api, made.id)
     assert record is not None
-    copied = await new.copy(made.id, "Second")
+    copied = await new.copy(made.id, "Second", person=None)
     again = await _template(api, copied.id)
     assert again is not None
     assert (again["url"], again["commit"]) == (record["url"], record["commit"])
@@ -197,7 +197,10 @@ async def test_the_agents_api_and_a_copy_keep_the_template(
     plain = await api.agents.service().create(
         AgentDefinition(**definition(kind="machine", name="Plain"))
     )
-    assert await _template(api, (await new.copy(plain.id, "Third")).id) is None
+    assert (
+        await _template(api, (await new.copy(plain.id, "Third", person=None)).id)
+        is None
+    )
 
 
 async def test_a_copy_of_a_private_template_is_refused(
@@ -205,14 +208,14 @@ async def test_a_copy_of_a_private_template_is_refused(
     default: tuple[str, str],
 ) -> None:
     new = api.env.machine.new_agent_api(api.agents)
-    made = await new.create(AgentDefinition(**_machine_definition()))
+    made = await new.create(AgentDefinition(**_machine_definition()), person=None)
     await api.env.h.db.run(
         lambda c: c.execute(
             "UPDATE machine_templates SET url = 'git@git.example.org:a.git'"
         )
     )
     with pytest.raises(ApiError) as caught:
-        await new.copy(made.id, "Second")
+        await new.copy(made.id, "Second", person=None)
     assert caught.value.code == "deploy_key_needed"
     assert len(await api.env.h.agents.list_agents()) == 1
 

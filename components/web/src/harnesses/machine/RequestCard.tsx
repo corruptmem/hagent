@@ -32,6 +32,7 @@ import { chatTime } from "../../screens/inspect/format";
 import { AgentCard } from "./AgentCard";
 import { expiresIn } from "./expiry";
 import { isIndirect } from "./haAccess";
+import { Actor } from "./PersonName";
 
 type Choice = "control" | "read" | "grant" | "none";
 
@@ -200,6 +201,12 @@ function DecidedResult({
     <>
       <p className="agent-card-result">
         <strong>{STATE[request.state]}</strong>
+        {request.decision?.user_name ? (
+          <>
+            {" by "}
+            <Actor of={request.decision} />
+          </>
+        ) : null}
         {request.decision?.at && !Number.isNaN(Date.parse(request.decision.at))
           ? ` · ${chatTime(request.decision.at)}`
           : null}
@@ -223,7 +230,8 @@ function DecidedResult({
         ) : null}
         {request.decision?.note ? (
           <span className="agent-card-note">
-            Your note: <span>{request.decision.note}</span>
+            {request.decision.user_name ? "Note" : "Your note"}:{" "}
+            <span>{request.decision.note}</span>
           </span>
         ) : null}
       </p>
@@ -240,7 +248,7 @@ function LastUndo({ request }: { request: HarnessRequest }) {
   return (
     <div className="agent-card-main agent-card-undone">
       <p>
-        You undid the {UNDONE[last.decision]}
+        <Actor of={last} /> undid the {UNDONE[last.decision]}
         {!Number.isNaN(Date.parse(last.at)) ? ` · ${chatTime(last.at)}` : null}
         {last.version ? ` · Definition version ${String(last.version)}` : null}.
       </p>

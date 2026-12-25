@@ -1436,9 +1436,13 @@ async def test_message_options_go_with_each_operator_message(env: Env) -> None:
     ]
 
     with pytest.raises(ApiError) as refused:
-        await env.chat.send(agent.id, "go", machine={"options": {"depth": "huge"}})
+        await env.chat.send(
+            agent.id, "go", person=None, machine={"options": {"depth": "huge"}}
+        )
     assert (refused.value.status, refused.value.code) == (400, "invalid_options")
-    sent = await env.chat.send(agent.id, "go", machine={"options": {"dry": True}})
+    sent = await env.chat.send(
+        agent.id, "go", person=None, machine={"options": {"dry": True}}
+    )
     assert sent["options"] == {"depth": "quick", "dry": True}
     assert sent["item_id"] is not None
     (item,) = await env.read(agent.id, wait=25)
@@ -1571,7 +1575,7 @@ async def test_an_operator_file_goes_with_its_item(env: Env) -> None:
 
     stored = await files.store(agent.id, "operator", "plan.txt", None, content())
     sent = await env.chat.send(
-        agent.id, "See this.", machine={"attachments": [stored["id"]]}
+        agent.id, "See this.", person=None, machine={"attachments": [stored["id"]]}
     )
     (item,) = await env.read(agent.id, wait=25)
     assert item["id"] == sent["item_id"]

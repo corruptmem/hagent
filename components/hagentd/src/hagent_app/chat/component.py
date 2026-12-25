@@ -23,10 +23,11 @@ from hagent_app.agents import Agent, AgentReader
 from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
 from hagent_app.common.inboxes import ANSWERS
+from hagent_app.common.people import Person, person_fields
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
 from hagent_app.router.errors import RouterNotRunningError
-from hagent_app.router.models import AGENT_OFF, InvocationRequest
+from hagent_app.router.models import AGENT_OFF, PERSON_KEY, InvocationRequest
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -156,6 +157,7 @@ class ChatComponent:
         agent_id: str,
         text: str,
         *,
+        person: Person | None,
         reply_to: dict[str, Any] | None = None,
         machine: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -165,14 +167,16 @@ class ChatComponent:
         ``pins/component.py``): the pin, its title and the quoted message.
 
         ``machine`` holds the fields of a message to a machine agent
-        (TASK-210.16): ``in_reply_to``, ``options``, ``attachments``,
-        ``user_id`` and ``answer``. The response then holds the ID of
-        the inbox item.
+        (TASK-210.16): ``in_reply_to``, ``options``, ``attachments`` and
+        ``answer``. The response then holds the ID of the inbox item.
+
+        ``person`` is the person of the session (TASK-267.2), or ``None``
+        when the login is off. It never comes from a body.
         """
         agent = await self.enabled_agent(agent_id)
         if has(agent.definition, Feature.INBOX):
-            return await self._send_machine(agent, text, reply_to, machine)
-        caller: dict[str, Any] = {"chat": True}
+            return await self._send_machine(agent, text, person, reply_to, machine)
+        caller: dict[str, Any] = {"chat": True, PERSON_KEY: person_fields(person)}
         if reply_to is not None:
             caller[queries.REPLY_TO] = reply_to
         request = InvocationRequest(
@@ -193,6 +197,7 @@ class ChatComponent:
         self,
         agent: Agent,
         text: str,
+        person: Person | None,
         reply_to: dict[str, Any] | None,
         fields: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
@@ -200,7 +205,7 @@ class ChatComponent:
         if self.machine is None:
             raise ApiError(503, "not_ready", "the machine harness does not run")
         fields = fields or {}
-        caller: dict[str, Any] = {"chat": True}
+        caller: dict[str, Any] = {"chat": True, PERSON_KEY: person_fields(person)}
         caller.update(
             await self.machine.chat_caller(
                 agent.id,
@@ -212,9 +217,8 @@ class ChatComponent:
         )
         if reply_to is not None:
             caller[queries.REPLY_TO] = reply_to
-        for key in ("user_id", "answer"):
-            if fields.get(key) is not None:
-                caller[key] = fields[key]
+        if fields.get("answer") is not None:
+            caller["answer"] = fields["answer"]
         request = InvocationRequest(
             agent.id,
             queries.CHAT_SOURCE,
