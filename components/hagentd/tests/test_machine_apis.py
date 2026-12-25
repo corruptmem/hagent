@@ -13,7 +13,7 @@ import gzip
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -751,7 +751,7 @@ async def test_the_pages_hold_calls_of_the_same_time_once(
     for n in range(5):
         await box.env.db(
             "INSERT INTO machine_api_calls VALUES (?, ?, ?, 'data', ?, 'GET', '/',"
-            " NULL, 200, NULL, 1)",
+            " NULL, 200, NULL, 1, 0)",
             f"{n}",
             receiver.id,
             sender.id,
@@ -881,6 +881,22 @@ async def test_the_bodies_of_one_agent_have_a_total(
     assert await refs() == ["api:c9", "call:2"]
 
 
+async def test_the_queries_count_in_the_total(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call with no body still stores its query."""
+    monkeypatch.setattr(traffic, "MAX_AGENT_BYTES", 100)
+    monkeypatch.setattr(traffic, "KEEP_PART", 1.0)
+    found = Traffic(env.h.db)
+    found.put("call:1", "request", "r", "s", Raw(b"m" * 40, 40))
+    for n in range(4):
+        _end(found, replace(_call(n), query="q" * 25), None)
+    await found.close()
+    rows = await env.db("SELECT query, stored FROM machine_api_calls ORDER BY at")
+    assert [tuple(r) for r in rows] == [(None, 0)] * 2 + [("q" * 25, 25)] * 2
+    assert len(await env.db("SELECT id FROM machine_call_bodies")) == 1
+
+
 async def test_an_agent_keeps_a_bounded_number_of_calls(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -923,12 +939,12 @@ async def test_a_call_that_the_app_left_open_ends_at_the_next_start(env: Env) ->
 
 
 async def test_the_sum_of_the_bodies_reads_no_body(env: Env) -> None:
-    rows = await env.db(
-        "EXPLAIN QUERY PLAN SELECT SUM(stored) FROM machine_call_bodies"
-        " WHERE agent_id = ?",
-        "r",
-    )
-    assert "COVERING INDEX machine_call_bodies_stored" in rows[0]["detail"]
+    for table in ("machine_call_bodies", "machine_api_calls"):
+        rows = await env.db(
+            f"EXPLAIN QUERY PLAN SELECT SUM(stored) FROM {table} WHERE agent_id = ?",  # noqa: S608
+            "r",
+        )
+        assert f"COVERING INDEX {table}_stored" in rows[0]["detail"]
 
 
 # ---------------------------------------------------------- the migration

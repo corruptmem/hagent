@@ -3028,8 +3028,8 @@ one of the sandbox origin. So peers cannot stop the operator from opening the
 port.
 
 **A loop.** The code of A calls B, and B calls A before it answers. Each level
-holds one open call, at most 8 in each direction. The 17th call gets
-`rate_limited`, and all levels end. A loop that does not wait stops at 600 calls
+holds one open call, at most 8 for each caller and port. With one port on each
+side, the 17th call gets `rate_limited`, and all levels end. A loop that does not wait stops at 600 calls
 in 60 s for each direction. No level costs model money by itself.
 
 **Streams.** The app passes each part of an answer as it comes, for example
@@ -3193,7 +3193,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Stored spans | 256 MiB for each agent, 2 GiB for the install (spans and message stores together), 7 days | trace service | the oldest traces go first, then the model messages that no kept span refers to |
 | A2A sends and mentions in rooms | `peers.max_per_hour` for each pair, together | peer service | `peer_rate_limit` |
 | API calls (section 5.15) | 600 in 60 s for each caller and receiver; 8 open for each caller and port; 4 MiB for one request body; 300 s to the start of the answer and between two parts of it | channel server | `rate_limited`, `too_large`, `port_timeout` |
-| Stored bodies of the calls to one agent (section 18.20) | 64 MiB for the A2A and API calls together; 250,000 API calls | traffic record | the app removes the oldest API bodies, then the oldest message bodies |
+| Stored bodies of the calls to one agent (section 18.20) | 64 MiB for the A2A and API calls together, queries included; 250,000 API calls | traffic record | the app removes the oldest API bodies, then the oldest queries, then the oldest message bodies |
 | Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 600 posts of one agent in one hour | room service | `room_full`, `rate_limited` |
 | Attached skills in `/hagent/run` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
@@ -6737,10 +6737,11 @@ loses its bodies. A call with no end at the next start of the app gets 502 and
 `app_restart`. A refused call has no row: the caller could fill the record of an
 agent that did not permit it.
 
-**The total size.** `machine_call_bodies.stored` holds the bytes that a row
-keeps. The bodies of the calls to one agent have at most 64 MiB together. Above
-that, the app removes the oldest bodies of API calls first, and then the oldest
-bodies of messages. Reason: a program that polls would push out the messages of a
+**The total size.** The field `stored` of the two tables holds the bytes that a
+row keeps: a body, or the query of a call. The bodies and the queries of the calls
+to one agent have at most 64 MiB together. Above that, the app removes the oldest
+bodies of API calls first, then the oldest queries, and then the oldest bodies of
+messages. Reason: a program that polls would push out the messages of a
 month. The rows of the calls stay, up to 250,000 for each receiver. The writer
 counts in memory, and counts in the database again before it removes.
 
@@ -6753,6 +6754,8 @@ counts in memory, and counts in the database again before it removes.
   open port can lead to the new port number of the same agent.
 - A call that waits for its answer uses a place of the 256 open channel requests
   of the caller.
+- When the app cannot write the end of a call, the call shows "open" until the
+  next start of the app.
 - A caller that polls makes many lines in the thread. The panel does not group
   them.
 

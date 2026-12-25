@@ -387,6 +387,7 @@ class Traffic:
     async def _write_api(self, item: _Api) -> None:
         call = item.call
         path, query = await self._address(call)
+        address = len((query or "").encode("utf-8", "replace"))
         sides: list[tuple[_Body, Stored]] = []
         for side, raw in (("request", item.request), ("answer", item.answer)):
             if raw is not None:
@@ -404,8 +405,8 @@ class Traffic:
             with transaction(conn):
                 conn.execute(
                     "INSERT INTO machine_api_calls (id, agent_id, sender_id, port,"
-                    " at, method, path, query, status, code, duration_ms)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    " at, method, path, query, status, code, duration_ms, stored)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                     " ON CONFLICT (id) DO UPDATE SET status = excluded.status,"
                     " code = excluded.code, duration_ms = excluded.duration_ms",
                     (
@@ -420,6 +421,7 @@ class Traffic:
                         item.status,
                         item.code,
                         item.duration_ms,
+                        address,
                     ),
                 )
                 for body, stored in sides:
@@ -427,7 +429,7 @@ class Traffic:
 
         await self._db.run(run)
         if item.status:
-            size = sum(_size(stored) for _, stored in sides)
+            size = address + sum(_size(stored) for _, stored in sides)
             await self._limit(call.agent_id, size, 1)
 
     async def _address(self, call: ApiCall) -> tuple[str, str | None]:
@@ -524,7 +526,9 @@ def _size(stored: Stored) -> int:
 
 def _count(conn: sqlite3.Connection, agent_id: str) -> _Kept:
     size = conn.execute(
-        "SELECT COALESCE(SUM(stored), 0) FROM machine_call_bodies WHERE agent_id = ?",
+        "SELECT (SELECT COALESCE(SUM(stored), 0) FROM machine_call_bodies"
+        " WHERE agent_id = ?1) + (SELECT COALESCE(SUM(stored), 0)"
+        " FROM machine_api_calls WHERE agent_id = ?1)",
         (agent_id,),
     ).fetchone()[0]
     calls = conn.execute(
@@ -533,24 +537,39 @@ def _count(conn: sqlite3.Connection, agent_id: str) -> _Kept:
     return _Kept(int(size), int(calls))
 
 
+# The stored texts of an agent, in the order in which they go: what to read and
+# how to remove one. The bodies and the queries of API calls go before the
+# messages: a caller that polls must not push out the messages.
+_DROPS: Final = (
+    (
+        "SELECT id, stored FROM machine_call_bodies WHERE agent_id = ?"
+        " AND stored > 0 AND ref GLOB 'api:*' ORDER BY id LIMIT ?",
+        "DELETE FROM machine_call_bodies WHERE id = ?",
+    ),
+    (
+        "SELECT id, stored FROM machine_api_calls WHERE agent_id = ?"
+        " AND stored > 0 ORDER BY at, id LIMIT ?",
+        "UPDATE machine_api_calls SET query = NULL, stored = 0 WHERE id = ?",
+    ),
+    (
+        "SELECT id, stored FROM machine_call_bodies WHERE agent_id = ?"
+        " AND stored > 0 AND ref NOT GLOB 'api:*' ORDER BY id LIMIT ?",
+        "DELETE FROM machine_call_bodies WHERE id = ?",
+    ),
+)
+
+
 def _drop_bodies(conn: sqlite3.Connection, agent_id: str, size: int) -> int:
-    """Remove the oldest bodies of the agent, about ``size`` bytes and at most one
-    batch. The bodies of API calls go first: a caller that polls must not push out
-    the messages. Return the bytes."""
+    """Remove the oldest texts of one kind of ``_DROPS``, about ``size`` bytes and
+    at most one batch. Return the bytes."""
     freed = 0
     with transaction(conn):
-        for which in ("ref GLOB 'api:*'", "ref NOT GLOB 'api:*'"):
-            rows = conn.execute(
-                "SELECT id, stored FROM machine_call_bodies WHERE agent_id = ?"  # noqa: S608 - fixed words
-                f" AND stored > 0 AND {which} ORDER BY id LIMIT ?",
-                (agent_id, DROP_BATCH),
-            ).fetchall()
+        for read_sql, drop_sql in _DROPS:
+            rows = conn.execute(read_sql, (agent_id, DROP_BATCH)).fetchall()
             for row in rows:
                 if freed >= size:
                     break
-                conn.execute(
-                    "DELETE FROM machine_call_bodies WHERE id = ?", (row["id"],)
-                )
+                conn.execute(drop_sql, (row["id"],))
                 freed += int(row["stored"])
             if rows:
                 break
