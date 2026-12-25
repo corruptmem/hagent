@@ -1,4 +1,8 @@
-import type { NoticeReceiver, NoticeState } from "../../api/machineChat";
+import type {
+  MessagePerson,
+  NoticeReceiver,
+  NoticeState,
+} from "../../api/machineChat";
 
 export interface NoticeText {
   text: string;
@@ -6,18 +10,25 @@ export interface NoticeText {
   problem: boolean;
 }
 
-function names(receivers: readonly NoticeReceiver[]): string {
+function names(receivers: readonly { name: string }[]): string {
   return receivers.map((r) => r.name).join(", ");
 }
 
-/** What the chat says about the notice of a message (TASK-267.4), or null. */
+/** What the chat says about the notice of a message (TASK-267.4), or null.
+ * `named`: the people for whom the message is (TASK-267.5). */
 export function noticeText(
   notice: NoticeState | undefined,
   to: NoticeReceiver[] | "unknown" | null | undefined,
+  named?: readonly MessagePerson[] | null,
 ): NoticeText | null {
   if (notice === undefined || notice === "none") return null;
   if (notice === "no_target")
-    return { text: "No notice: nobody has notices on", problem: false };
+    return named?.length
+      ? {
+          text: `No notice: ${names(named)} ${named.length > 1 ? "have" : "has"} notices off`,
+          problem: true,
+        }
+      : { text: "No notice: nobody has notices on", problem: false };
   if (notice === "limited")
     return {
       text: "No notice: the agent sent too many in one hour",

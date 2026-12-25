@@ -134,8 +134,15 @@ export interface MachineChoice {
 export type NoticeState =
   "none" | "sent" | "no_target" | "limited" | "downgraded";
 
+/** A person that a message names, with the name of that time (TASK-267.5). */
+export interface MessagePerson {
+  id: string;
+  name: string;
+}
+
 /** One receiver of a notice (TASK-267.4). `via`: the paths that took it (Web
- * Push, HA), or with `ok` false the paths that the app tried. */
+ * Push, HA), or with `ok` false the paths that the app tried: none for a named
+ * person with no path. */
 export interface NoticeReceiver {
   kind: "person" | "service";
   id: string;
@@ -163,6 +170,8 @@ export interface MachineMessageEntry extends EntryNotice {
   created_at: string;
   /** Agent messages. */
   state?: "draft" | "final" | "cut";
+  /** The only people who get the notice. Null: the message is for everyone. */
+  to?: MessagePerson[] | null;
   title?: string | null;
   choices?: MachineChoice[] | null;
   question?: {

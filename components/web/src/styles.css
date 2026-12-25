@@ -4583,6 +4583,19 @@ td.col-name > .unread-badge {
   color: var(--hg-color-warning-text);
 }
 
+/* For whom a message is (TASK-267.5). */
+.machine-for {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+}
+
+.machine-for.mine {
+  color: var(--hg-color-primary-text);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
 .machine-message-title {
   display: flex;
   flex-wrap: wrap;

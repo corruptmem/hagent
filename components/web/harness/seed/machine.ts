@@ -113,6 +113,8 @@ const LONG = {
   user_name: `Maximiliane-Theodora ${"von und zu Beispielhausen ".repeat(3)}`,
 };
 const UNBROKEN = { user_id: hexId(0xe001, 4), user_name: "M".repeat(100) };
+// The person of the session in `fakeApi.ts`.
+const READER = { id: "p1", name: "Person A" };
 const MARKUP = { user_id: hexId(0xe001, 3), user_name: "<b>Sam</b> **Test**" };
 
 function operator(
@@ -269,6 +271,9 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
       { id: "keep", label: "Keep them" },
     ],
     question: { state: "open", answer: null },
+    to: [{ id: LONG.user_id, name: LONG.user_name.trim() }],
+    notify: "normal",
+    notice: "no_target",
     pin: { id: hexId(0xd301, 1), open: true },
     expires_at: ago(-2 * DAY - HOUR),
   }),
@@ -339,10 +344,18 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
   ),
   message(42, HOUR - 2 * MINUTE, BOILER, "I read it again each 10 minutes.", {
     title: "Pressure watch is on",
+    to: [READER, { id: ALEX.user_id, name: ALEX.user_name }],
     notify: "normal",
     notice: "sent",
     notice_to: [
-      { kind: "person", id: "1", name: "User A", via: ["push"], ok: true },
+      { kind: "person", ...READER, via: ["push"], ok: true },
+      {
+        kind: "person",
+        id: ALEX.user_id,
+        name: ALEX.user_name,
+        via: [],
+        ok: false,
+      },
     ],
     pin: { id: hexId(0xd301, 4), open: true },
   }),

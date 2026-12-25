@@ -1,4 +1,4 @@
-"""The channel routes of the messages, the pins, the inbox, the message
+"""The channel routes of the people, the messages, the pins, the inbox, the message
 options and the attachments (design-machine sections 5.7.2 to 5.7.8).
 ``messages.py``, ``inbox.py``, ``options.py`` and ``files.py`` hold the
 services.
@@ -48,7 +48,7 @@ def _int(request: web.Request, name: str, default: int, low: int, high: int) -> 
 
 
 class MessageRoutes:
-    """``/messages...``, ``/pins...`` and ``/inbox...``.
+    """``/people``, ``/messages...``, ``/pins...`` and ``/inbox...``.
 
     ``error`` builds a hagent error response (``channel.channel_error``).
     ``problem`` checks the result of an invocation item (section 7.1).
@@ -92,6 +92,7 @@ class MessageRoutes:
                 "/inbox/{item:inbox-[0-9]{1,18}}/files/{id:file-[0-9a-f]{32}}",
                 self._item_file,
             )
+        r.add_get("/people", self._people)
         r.add_post("/messages", self._post)
         r.add_get("/messages", self._read)
         r.add_get("/messages/{id:post-[0-9a-f]{32}}", self._get)
@@ -114,6 +115,14 @@ class MessageRoutes:
     ) -> web.Response:
         retry = 60.0 if err.code == "rate_limited" else None
         return self._error(err.code, err.message, retry_after=retry)
+
+    # ------------------------------------------------------------ people
+
+    async def _people(self, _request: web.Request) -> web.Response:
+        """The ID and the name only: an agent needs no more to name a
+        person."""
+        found = [{"id": p.id, "name": p.name} for p in self._messages.people()]
+        return json_response({"people": found})
 
     # ------------------------------------------------------------ messages
 

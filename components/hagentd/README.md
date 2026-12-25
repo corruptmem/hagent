@@ -24,7 +24,7 @@ SIGINT.
 | `src/hagent_app/machine/` | `MachineComponent`: the machine harness. It makes and starts the machines, serves the channel of each machine and holds the inbox, the messages, the traces, the ports, the egress proxy and the repository mirrors. See `docs/design-machine.md`. |
 | `src/hagent_app/harness/` | The harness interface: the descriptor of each harness, its features and its settings (TASK-208). The machine harness is the only one. |
 | `src/hagent_app/pins/`, `chat/`, `peers/`, `skills/` | The pins and their notices, the chat API, the peer messages, and the shared skills. |
-| `src/hagent_app/push/` | `PushComponent`: the Web Push devices of the people, the VAPID key and the send to a push service (TASK-267.4). `pins/notify.py` chooses between Web Push and HA. |
+| `src/hagent_app/push/` | `PushComponent`: the Web Push devices of the people, the VAPID key and the send to a push service (TASK-267.4). `pins/notify.py` chooses between Web Push and HA, and keeps a notice to the people that a message names (TASK-267.5). |
 | `src/hagent_app/repos/`, `github/` | The push of a repository to GitHub, and the GitHub App that gives the token. |
 | `src/hagent_app/backup/` | The export and the restore of the data folder, and the gate that pauses the git writes. |
 | `src/hagent_app/client_library/` | The generator of the client library `hagent` (`client/`). |

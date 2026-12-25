@@ -110,6 +110,7 @@ LATER_PATHS: tuple[tuple[str, str], ...] = ()
 STATUS: Mapping[str, int] = {
     "bad_request": 400,
     "not_found": 404,
+    "person_not_found": 404,
     "not_supported": 404,
     "scope_denied": 403,
     "model_not_allowed": 403,

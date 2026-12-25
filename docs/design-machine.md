@@ -733,6 +733,7 @@ of its own error shape that best fits it.
 |---|---|---|---|---|---|---|
 | `bad_request` | The request does not parse or breaks the subset. | 400 | `invalid_request_error`, `bad_request` | `invalid_request_error` | 400 | `invalid_format` |
 | `not_found` | Unknown path, entity, output, agent or version. | 404 | `invalid_request_error`, `not_found` | `not_found_error` | 404 | `not_found` |
+| `person_not_found` | A message names a person who is not in the list of the people (section 5.7.2). | 404 | n/a | n/a | n/a | n/a |
 | `not_supported` | The path or command is outside the subset. | 404 | `invalid_request_error`, `not_supported` | `not_found_error` | 404 | `unknown_command` |
 | `scope_denied` | The scope check refused the call. | 403 | `permission_error`, `scope_denied` | `permission_error` | 403 | `unauthorized` |
 | `model_not_allowed` | The model is unknown or `allowed_models` does not allow it. | 403 | `permission_error`, `model_not_allowed` | `permission_error` | n/a | n/a |
@@ -807,6 +808,7 @@ which check applies. "Budget" says whether the call pays.
 | `/a2a/<agent>/...` | native (A2A) | peer allowlists of both agents | the receiver pays its own turns |
 | `/apis/...` | native (HTTP of the port) | peer allowlists of both agents, and the declaration of the port | no |
 | `/ports/...` | hagent | the agent's own ports | no |
+| `/people` | hagent | the ID and the name of each signed-in person | no |
 | `/messages/...`, `/pins/...` | hagent | the agent's own chat | no |
 | `/rooms/...` | hagent | the rooms of the agent | the receiver of a mention pays its own turns |
 | `/inbox/...` | hagent | the agent's own inboxes | no |
@@ -1387,7 +1389,7 @@ the management routes and what the UI shows.
 ```json
 {"id": "post-<32 hex>", "role": "agent", "kind": "text",
  "text": "The tank is full.", "state": "final", "title": null,
- "in_reply_to": "inbox-1234", "started_by": "inbox-1234",
+ "in_reply_to": "inbox-1234", "started_by": "inbox-1234", "to": null,
  "choices": null, "question": null, "pin": null,
  "notify": null, "notice": "none", "expires_at": null,
  "trace": {"trace_id": "<32 hex>", "span_id": "<16 hex>"},
@@ -1404,11 +1406,12 @@ the management routes and what the UI shows.
 | `title` | A short title for the pin, the question and the notice: one line, 1 to 120 characters. Model text. |
 | `in_reply_to` | The message that this message answers: an agent message (`post-...`) or an operator message or answer (`inbox-...`), or `null`. |
 | `started_by` | The inbox item that caused this message (`inbox-...`), or `agent` when the agent started the work itself. |
+| `to` | `null`: the message is for everyone. Else the **named people**: `[{"id": "<HA user ID>", "name": "<name>"}]`, with the name of that time. Only they get the notice (below, "People"). |
 | `choices` | `null`, or 2 to 6 choices `{"id": "<1 to 32 of [a-z0-9_-]>", "label": "<1 to 80 characters>"}` with unique IDs. A message with choices is a **question**. |
 | `question` | `null` when `choices` is `null`. Else `{"state": "open" | "answered" | "expired" | "withdrawn", "answer": null | {"choice": "<id>", "text": "<optional text>", "user_id": "<HA user ID or null>", "user_name": "<name or null>", "at": "<time>"}, "inbox": "<name>"}`. `inbox` is the inbox that gets the answer or the expiry (section 5.7.4). |
 | `pin` | `null`, or the pin of the message: `{"id": "<32 hex>", "open": true}`. |
 | `notify` | `null`, `normal` or `critical` (section 5.7.5). |
-| `notice` | What the app did with the notice: `none`, `sent` (it goes to the Web Push devices and the targets of `pin_notify`; the send runs in the background), `no_target` (nobody has a Web Push device and `pin_notify` is empty, so nothing went out), `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, because `machine.notify_critical` is off, section 5.7.5). |
+| `notice` | What the app did with the notice: `none`, `sent` (it goes to the Web Push devices and the targets of `pin_notify`; the send runs in the background), `no_target` (nobody has a Web Push device and `pin_notify` is empty, or this is true for each named person, so nothing went out), `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, because `machine.notify_critical` is off, section 5.7.5). |
 | `expires_at` | The time at which an open question expires, or `null`. |
 | `user_id`, `user_name` | Only for the role `operator`: the person who wrote the message, or `null` (below, "The person"). |
 | `trace` | The trace context of the request that posted the message (header `traceparent`), or `null`. |
@@ -1418,6 +1421,7 @@ the management routes and what the UI shows.
 
 | Request | Body | Response |
 |---|---|---|
+| `GET /people` | none | `200` with `{"people": [{"id", "name"}]}` |
 | `POST /messages` | the fields below | `201` with `<message>` |
 | `PATCH /messages/<id>` | a change of a draft (below) | `200` with `<message>` |
 | `GET /messages?after=<id>&limit=<n>` | none | `200` with `{"messages": [<message>], "next": "<id or null>"}` |
@@ -1442,15 +1446,35 @@ Fields of `POST /messages`:
 | `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. |
 | `inbox` | name or `null` | Only with `choices`. The inbox that gets the answer or the expiry (section 5.7.6). The default is `default`. |
 | `notify` | `null`, `normal` or `critical` | Section 5.7.5. |
+| `to` | list of person IDs or `null` | 1 to 50 IDs of `GET /people`, each once. Only with `notify`, `pin` or `choices`: with none of them no notice goes out. |
 | `traceparent` | text | Optional. The W3C `traceparent` value, for a client that cannot set the header. The header wins. |
 | `attachments` | list of file IDs | 0 to 10 files that the agent uploaded (section 5.7.8). |
+
+People (TASK-267.5):
+
+- `GET /people` lists the people that a message can name: each person who is
+  signed in to hagent, once, sorted by name. It gives the ID of the HA user and
+  the name, and nothing about devices, sessions or times. The list needs no
+  connection to HA.
+- With the login off, the list is empty, and an agent can name nobody. A message
+  with no name works as before.
+- **A name is an address, not a permission.** All people see the message, and all
+  people can answer it. The name only chooses who gets the notice.
+- A person chooses the name, so the name is data. Two people can have the same
+  name. So `to` takes only IDs.
+- An ID that is not in the list gives `person_not_found`. The app refuses the
+  whole post before it stores a part of it, and it sends nothing. In a final
+  `PATCH`, the draft does not change.
+- An empty list is `bad_request`. An agent that computes an empty list must not
+  send a notice to everyone.
+- The message keeps the ID and the name of a person who lost access later.
 
 Drafts:
 
 - `PATCH /messages/<id>` takes `{"append": "<text>"}` or
   `{"text": "<whole text>"}`, and optionally `"final": true`. With
-  `final`, it can also set `title`, `pin`, `choices`, `expires_at`, `inbox`
-  and `notify`. The pin, the question and the notice start when the message
+  `final`, it can also set `title`, `pin`, `choices`, `expires_at`, `inbox`,
+  `notify` and `to`. The pin, the question and the notice start when the message
   becomes final, not before.
 - The text of a draft stays within 64,000 characters. An append past the
   limit fails with `too_large` and changes nothing.
@@ -1491,7 +1515,8 @@ Pins:
   its pin. A question that is not open fails with `conflict`.
 
 Errors: `bad_request` (shape, lengths, a field that the kind does not
-permit), `not_found`, `conflict`, `too_large`, `rate_limited`.
+permit), `not_found`, `person_not_found`, `conflict`, `too_large`,
+`rate_limited`.
 
 #### 5.7.3 Steps
 
@@ -1529,6 +1554,8 @@ place of reasoning and tool calls (section 18.3).
   `message` item has `answers_question`. `question.inbox` of the message object
   gives the name.
 - A question has one answer. A second answer fails with `conflict`.
+- A question can name people with `to` (section 5.7.2). Another person can still
+  answer. `user_id` and `user_name` of the answer say who did.
 - At `expires_at`, the question becomes `expired`. The app unpins the pin
   (by `app`) and puts a `question_expired` item into the inbox of the
   question, in one transaction. An answer
@@ -1571,6 +1598,21 @@ the targets of the setting `pin_notify` (`pins/notify.py`, `pins/phones.py`,
   They count against the runaway limit of 10 notices in one hour above.
 - A notice never fails or delays the post. The send runs in the background. A
   send problem goes to the log.
+- **Named people (TASK-267.5).** A message with `to` sends its notice only to these
+  people. A later pin of the message does the same.
+  - The names only make the receivers fewer. `pin_notify` stays the choice of the
+    operator for the way through HA. So a named person gets Web Push on each
+    device, and HA only as a user of `pin_notify`.
+  - The services of `pin_notify` get no such notice, because a service is not a
+    person.
+  - A critical notice follows the same rule. It goes to the named people only.
+  - The notice never goes to the others in the place of a named person. An agent
+    with an alarm names nobody.
+  - When no named person has a device or a place in `users`, `notice` is
+    `no_target`. When some have one, `notice` is `sent`, and `notice_to` also has
+    the others, with no path.
+  - A sign-out after the post ends Web Push for this person. The way through HA
+    does not need a session.
 - **The receivers (TASK-267.4).** At the end of the send, the app stores who got
   the notice and who did not. The chat shows it (`notice_to` in `docs/api.md`).
   The channel does not give it to the agent, because it names people and notify
@@ -3180,6 +3222,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Ports | 16 | channel server | `rate_limited` |
 | Pins | 20 open | pin service | `rate_limited` |
 | Drafts | 20 at the same time | message service | `rate_limited` |
+| Named people | 50 on one message | message service | `bad_request` |
 | Steps | 600 in one hour | message service | `rate_limited` |
 | Notices | 10 in one hour, all kinds together | pin notifier | the message posts; `notice` is `limited` |
 | Inbox items waiting | 1000 queued or leased for each inbox; events count only against events | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |
@@ -4559,6 +4602,10 @@ where a point says otherwise:
 - **Questions** show their choices as buttons, in the chat and in the
   pinned bar. Each open question takes its own answer. An expired or
   withdrawn question shows its state and no buttons.
+- **Named people** (TASK-267.5). A line above the message says for whom it is,
+  for example "For Ann". When the reader is one of them, the line starts with
+  "For you" and has another colour. Each person can answer a question for
+  another person.
 - **Harness requests** show as an app card: an app title, the reason of
   the agent (marked as agent text), the requested entities with their
   friendly names (an entity that HA does not know is marked), the

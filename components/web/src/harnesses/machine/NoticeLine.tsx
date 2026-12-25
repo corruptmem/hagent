@@ -1,4 +1,8 @@
-import type { NoticeReceiver, NoticeState } from "../../api/machineChat";
+import type {
+  MessagePerson,
+  NoticeReceiver,
+  NoticeState,
+} from "../../api/machineChat";
 import { Icon } from "../../components/ui";
 import { noticeText } from "./noticeText";
 
@@ -6,11 +10,14 @@ import { noticeText } from "./noticeText";
 export function NoticeLine({
   notice,
   to,
+  named,
 }: {
   notice?: NoticeState | undefined;
   to?: NoticeReceiver[] | "unknown" | null | undefined;
+  /** The people for whom the message is. */
+  named?: MessagePerson[] | null | undefined;
 }) {
-  const found = noticeText(notice, to);
+  const found = noticeText(notice, to, named);
   if (!found) return null;
   return (
     <p className={found.problem ? "machine-notice problem" : "machine-notice"}>

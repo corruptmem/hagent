@@ -682,6 +682,11 @@ delivers it. A **device** is one browser whose person turned the notices on.
   3. The services of `pin_notify` get the normal notice. The app leaves out
      `notify.mobile_app_*` when HA or a phone or tablet with Web Push already gave
      the notice to the phone of this person.
+- **Named people (TASK-267.5).** An agent can name the people who get the notice of
+  a message. The rule above then sees only these people. The names never add a way:
+  a person who is not in `pin_notify` gets nothing through HA. The services of
+  `pin_notify` get no such notice. The names are no permission: all people can read
+  and answer the message. `design-machine.md` section 5.7.5 has the details.
 - **Phone, tablet or computer.** The app reads the header `User-Agent` when the
   person turns the notices on, and stores the kind of the device (`handheld`). An
   iPhone, an iPad and Android are phones and tablets. Each other system, also an

@@ -50,7 +50,7 @@ from urllib.parse import quote, unquote, urlsplit
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
-from hagent_app.common.people import PERSON, person_of
+from hagent_app.common.people import PERSON, Person, person_of
 from hagent_app.ha.client import HAError
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.login import pages
@@ -245,6 +245,10 @@ class LoginComponent:
         self._attempts.clear()
         if sessions is not None:
             await sessions.store_seen()
+
+    def people(self) -> list[Person]:
+        """The people who are signed in. Empty when the login is off."""
+        return [] if self.sessions is None else self.sessions.people()
 
     def routes(self) -> list[web.RouteDef]:
         """The routes for ``HttpServer.add_routes``."""
