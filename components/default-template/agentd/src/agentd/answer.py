@@ -26,12 +26,14 @@ from agentd.channel import (
     ChannelError,
     ChannelUnavailableError,
     Draft,
+    Item,
 )
 
 log = logging.getLogger(__name__)
 
 # The limit of the channel for one message.
 MAX_TEXT = 64_000
+MAX_ROOM_TEXT = 8_000
 CUT = "\n\n[The agent cut this answer: it is too long for one message.]"
 # The length at which an answer becomes a draft, and the time between two
 # changes of a draft.
@@ -58,13 +60,15 @@ async def must_arrive[T](call: Callable[[], T]) -> T:
     return await asyncio.to_thread(call)
 
 
-def _cut(text: str, limit: int = MAX_TEXT) -> str:
+def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - len(CUT)] + CUT
 
 
 class Answer:
     """The answer to the item ``item_id``: the text that ends its turn.
     ``again`` is true when an earlier attempt can have posted the answer."""
+
+    limit = MAX_TEXT
 
     def __init__(self, channel: Channel, item_id: str, *, again: bool = False) -> None:
         self._channel = channel
@@ -125,8 +129,8 @@ class Answer:
         model, also when the app cuts a long text."""
         tail = "\n\n".join(t for t in extra if t)
         if not tail:
-            return _cut(self.text or "Done.")
-        text = _cut(self.text, MAX_TEXT - len(tail) - 2)
+            return _cut(self.text or "Done.", self.limit)
+        text = _cut(self.text, self.limit - len(tail) - 2)
         return f"{text}\n\n{tail}" if text else tail
 
     async def posted(self) -> bool:
@@ -161,3 +165,40 @@ class Answer:
             found = await must_arrive(lambda: self._channel.message(draft.id))
             return found.state == "final"
         return True
+
+
+class RoomAnswer(Answer):
+    """The answer to a ``room`` item: one message in the room, with no draft in
+    the chat. It mentions nobody, so it never wakes an agent. Two agents that
+    answer each other with it stop at once."""
+
+    limit = MAX_ROOM_TEXT
+
+    def __init__(self, channel: Channel, item: Item) -> None:
+        super().__init__(channel, item.id, again=item.attempt > 1)
+        self._room = item.room
+        self._after = int(item.data.get("message_id") or 0)
+
+    async def _grow(self) -> None:
+        """A room has no drafts."""
+
+    async def posted(self) -> bool:
+        """A message of a room does not name the item that it answers. So only
+        the text of the ready answer can show that it arrived (``_post``)."""
+        return False
+
+    async def finish(self, text: str) -> None:
+        try:
+            await must_arrive(lambda: self._post(text))
+        except ChannelError as err:
+            if err.code != "not_found":
+                raise
+            # The agent is not in the room now, so nobody there can get it.
+            log.warning("no answer to %s: %s", self._item, err)
+
+    def _post(self, text: str) -> None:
+        # A call that failed can have arrived: its response got lost.
+        if self._unsure and self._channel.in_room(self._room, self._after, text):
+            return
+        self._unsure = True
+        self._channel.room_post(self._room, text)

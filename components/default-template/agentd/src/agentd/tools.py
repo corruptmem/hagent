@@ -35,6 +35,7 @@ from pydantic_ai_harness import Shell
 
 from agentd.answer import Answer
 from agentd.channel import Channel, ChannelError, Item
+from agentd.prompts import room_post
 from agentd.trace import traceparent
 
 log = logging.getLogger(__name__)
@@ -142,14 +143,25 @@ def end_silently(ctx: RunContext[Turn]) -> None:
     # A text that is there is the answer. A refusal makes the model write it
     # a second time.
     if turn.reply and not (turn.answer and turn.answer.text):
-        msg = "The operator waits for an answer. End the turn with a text."
+        who = "A person in the room" if turn.item.kind == "room" else "The operator"
+        msg = f"{who} waits for an answer. End the turn with a text."
         raise ModelRetry(msg)
 
 
 def _plain_text(ctx: RunContext[Turn], text: str) -> str:
     """A plain text in a turn that nobody waits for. A model writes one by
     habit, so the model must first choose an end. The text of the last try
-    goes to the chat: a lost message is worse than one too many."""
+    goes to the chat, or to the room of the item: a lost message is worse than
+    one too many."""
+    item = ctx.deps.item
+    if ctx.retry < ctx.max_retries and item.kind == "room":
+        msg = (
+            "This text did not get into the room. When the sender needs it to go on,"
+            f" send it now with `{room_post(item)}` in the shell. When the others can"
+            " read it later, leave out `--mention`. Then, or when nobody needs it,"
+            " call `end_silently`."
+        )
+        raise ModelRetry(msg)
     if ctx.retry < ctx.max_retries:
         msg = (
             "This text did not reach the operator. When it tells them something"

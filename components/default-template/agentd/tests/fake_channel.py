@@ -15,6 +15,9 @@ from agentd.channel import Channel
 
 TRACE = "ab" * 16
 SPAN = "cd" * 8
+# The agent, and another agent.
+ME = "a1b2c3"
+PEER = "b4d5e6"
 TRACEPARENT = f"00-{TRACE}-{SPAN}-01"
 
 
@@ -32,11 +35,13 @@ class FakeChannel:
     """``down`` makes the next calls fail with a transport error.
     ``refuse`` maps ``"METHOD /path"`` to a status and a code. ``lost_posts``
     final messages arrive, but their responses get lost. ``page`` is the size
-    of a page of ``GET /messages``. A lease of ``ends`` seconds ends at once:
+    of a page of ``GET /messages`` and of a room. ``rooms`` has the messages of each
+    room; an app with no rooms has none. A lease of ``ends`` seconds ends at once:
     the item comes back, or it is failed after 5 attempts."""
 
     facts: dict[str, Any] = field(
         default_factory=lambda: {
+            "agent_id": ME,
             "chat_model": {"key": "openai/gpt-4o-mini", "problem": None},
             "operator_instructions": "Be brief.",
         }
@@ -49,6 +54,8 @@ class FakeChannel:
     down: int = 0
     lost_acks: int = 0
     lost_posts: int = 0
+    lost_room_posts: int = 0
+    rooms: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     page: int = 200
     ends: int = 0
 
@@ -72,6 +79,32 @@ class FakeChannel:
                 **fields,
             }
             return ident
+
+    def mention(
+        self, sender: Mapping[str, Any], text: str, room: str = "room-1"
+    ) -> str:
+        """A message in ``room`` that mentions the agent, and its inbox item."""
+        message = self.write(room, sender, text)
+        data = {
+            "room": {"id": room, "name": "Heating plan"},
+            "message_id": message["id"],
+            "sender": dict(sender),
+            "text": text,
+        }
+        return self.put("room", data, cause="room", cause_text="A mention")
+
+    def write(self, room: str, sender: Mapping[str, Any], text: str) -> dict[str, Any]:
+        written = self.rooms.setdefault(room, [])
+        message = {
+            "id": len(written) + 1,
+            "at": "2026-12-25T10:00:00+00:00",
+            "sender": dict(sender),
+            "text": text,
+            "withheld": False,
+            "mentions": [],
+        }
+        written.append(message)
+        return message
 
     def state(self, ident: str) -> str:
         return str(self.items[ident]["state"])
@@ -109,6 +142,8 @@ class FakeChannel:
                 found = self._read(int(request.url.params["limit"]))
             elif (request.method, path) == ("GET", "/messages"):
                 return self._chat(request.url.params.get("after"))
+            elif path.startswith("/rooms/"):
+                return self._room(request, path.split("/")[2], body)
             else:
                 answer = self._route(request.method, path, body)
                 posted = (request.method, path) == ("POST", "/messages")
@@ -137,6 +172,31 @@ class FakeChannel:
         page = found[: self.page]
         more = len(found) > len(page)
         return _json({"messages": page, "next": page[-1]["id"] if more else None})
+
+    def _room(self, request: httpx2.Request, room: str, body: Any) -> httpx2.Response:
+        if room not in self.rooms:
+            return _error(404, "not_found")
+        if request.method == "POST":
+            if len(body["text"]) > 8000:
+                return _error(400, "bad_request")
+            me = {"kind": "agent", "id": self.facts["agent_id"], "name": "Me"}
+            message = self.write(room, me, body["text"])
+            if self.lost_room_posts:
+                self.lost_room_posts -= 1
+                msg = "the response got lost"
+                raise httpx2.ReadError(msg, request=request)
+            return _json(message, 201)
+        params = request.url.params
+        found, limit = self.rooms[room], min(self.page, int(params["limit"]))
+        if "after" in params:
+            found = [m for m in found if m["id"] > int(params["after"])][:limit]
+        else:
+            found = found[-limit:]
+        first, last = (found[0]["id"], found[-1]["id"]) if found else (1, 0)
+        more = bool(found) and last < len(self.rooms[room])
+        before = first if first > 1 else None
+        page = {"messages": found, "before": before, "after": last if more else None}
+        return _json(page)
 
     def _read(self, limit: int) -> list[dict[str, Any]]:
         found = [i for i in self.items.values() if i["state"] == "queued"][:limit]

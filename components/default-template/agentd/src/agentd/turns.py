@@ -30,7 +30,7 @@ from pydantic_ai_harness.compaction import (
 )
 
 from agentd import metadata
-from agentd.answer import Answer, must_arrive
+from agentd.answer import Answer, RoomAnswer, must_arrive
 from agentd.channel import Channel, ChannelError, ChannelUnavailableError, Item
 from agentd.files import attach_file
 from agentd.history import (
@@ -52,7 +52,7 @@ from agentd.models import (
     reasoning_effort,
     run_settings,
 )
-from agentd.prompts import prompt
+from agentd.prompts import TALK_MESSAGES, prompt
 from agentd.settings import Settings
 from agentd.tools import (
     QUIET_OUTPUT,
@@ -339,8 +339,14 @@ class Turns:
         """A turn of the chat. With ``reply``, the operator waits: the whole
         text of the model is the answer, and a failure is an answer too.
         Without it, the model sends each message with ``hagent-cli`` and ends
-        with nothing, and a failure raises."""
-        answer = Answer(self._channel, item.id, again=item.attempt > 1)
+        with nothing, and a failure raises. The answer to a ``room`` item goes
+        into its room."""
+        room = item.kind == "room"
+        answer = (
+            RoomAnswer(self._channel, item)
+            if room
+            else Answer(self._channel, item.id, again=item.attempt > 1)
+        )
         if await self._answered(answer, item):
             return
         turn = Turn(self._channel, item, answer, reply=reply)
@@ -348,7 +354,14 @@ class Turns:
         question = await self._question(item)
         basis = await self._basis()
         before = self._briefs.last
-        text = prompt(item, question=question, before=before, brief=basis.brief)
+        text = prompt(
+            item,
+            question=question,
+            before=before,
+            brief=basis.brief,
+            talk=await self._talk(item),
+            own=basis.facts.get("agent_id"),
+        )
         if item.kind == "wake" or before is None:
             # Another turn can use a new brief before its wake, but it does not
             # check the change. So the wake must still show it.
@@ -360,7 +373,10 @@ class Turns:
         self.chats += 1
         said = run.said
         note = await self._save(run.messages, run.lost)
-        lost = self._history.lost
+        # These two lines are for the operator. After a turn of a room, the next
+        # answer in the chat tells about a lost history.
+        lost = "" if room else self._history.lost
+        note = "" if room else note
         if not reply:
             if said is None and not lost:
                 return
@@ -432,11 +448,14 @@ class Turns:
         if not turn.reply or isinstance(err, ChannelError):
             raise err
         log.warning("the turn of %s failed: %r", turn.item.id, err)
-        text = answer.whole(failure, note, self._history.lost)
+        extra = () if turn.item.kind == "room" else (note, self._history.lost)
+        text = answer.whole(failure, *extra)
         await self._finish(answer, turn.item, text)
 
     async def settle(self, item: Item) -> None:
-        """Call it when ``item`` ended: its turn checked the brief."""
+        """Call it when ``item`` ended: its turn checked the brief, and its
+        answer cannot post again."""
+        await asyncio.to_thread(self._ready.remove, item.id)
         await asyncio.to_thread(self._briefs.settle, item.id)
 
     async def _answered(self, answer: Answer, item: Item) -> bool:
@@ -447,14 +466,20 @@ class Turns:
             if ready is None:
                 return False
             await self._post(answer, ready)
-        await asyncio.to_thread(self._ready.remove, item.id)
+        await self._sent(item)
         return True
 
     async def _finish(self, answer: Answer, item: Item, text: str) -> None:
         """Post the answer. Keep it until the channel took it."""
         await asyncio.to_thread(self._ready.add, item.id, text)
         await self._post(answer, text)
-        await asyncio.to_thread(self._ready.remove, item.id)
+        await self._sent(item)
+
+    async def _sent(self, item: Item) -> None:
+        """Forget the ready answer of the chat. The one of a room stays until
+        ``settle``: after a crash, only its text shows that it is in the room."""
+        if item.kind != "room":
+            await asyncio.to_thread(self._ready.remove, item.id)
 
     async def _post(self, answer: Answer, text: str) -> None:
         await answer.finish(text)
@@ -489,6 +514,21 @@ class Turns:
             log.warning("no question %s: %s", ident, err)
             return None
         return found.raw
+
+    async def _talk(self, item: Item) -> Mapping[str, Any] | None:
+        """The newest messages of the room of a ``room`` item. The turn also runs
+        without them."""
+        if item.kind != "room":
+            return None
+        try:
+            return await asyncio.to_thread(
+                self._channel.room_messages, item.room, limit=TALK_MESSAGES
+            )
+        except ChannelUnavailableError:
+            raise
+        except ChannelError as err:
+            log.warning("no messages of the room %s: %s", item.room, err)
+            return None
 
     async def invocation(self, item: Item) -> None:
         """Post the result of an invocation. It runs beside the chat and does
