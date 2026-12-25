@@ -34,12 +34,13 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.common.inboxes import ANSWERS
+from hagent_app.common.people import stored_fields
 from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
 from hagent_app.machine.inbox import Inbox, InboxError, Item
-from hagent_app.router.models import PEER_KEY, ROOM_KEY
+from hagent_app.router.models import PEER_KEY, PERSON_KEY, ROOM_KEY
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
@@ -205,6 +206,9 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
     source = request.source
     caller = request.caller
     if source == "chat":
+        # Only the chat has the person of a session. ``user_id`` in the caller
+        # data of the integration is another fact: HA names that user.
+        person = stored_fields(caller.get(PERSON_KEY))
         answer = caller.get("answer")
         if isinstance(answer, Mapping):
             return ItemSpec(
@@ -215,7 +219,7 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
                     "message_id": answer.get("message_id"),
                     "choice": answer.get("choice"),
                     "text": answer.get("text"),
-                    "user_id": answer.get("user_id"),
+                    **person,
                 },
             )
         reply = caller.get("reply_to")
@@ -237,7 +241,7 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
                 "options_version": int(caller.get("options_version") or 0),
                 "attachments": list(caller.get("attachments") or []),
                 "in_reply_to": in_reply_to,
-                "user_id": caller.get("user_id"),
+                **person,
                 **({ANSWERS: answers} if answers else {}),
             },
         )

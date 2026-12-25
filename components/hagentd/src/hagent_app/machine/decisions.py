@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent, Amendment, DefinitionInvalidError
+from hagent_app.common.people import Person
 from hagent_app.machine import grants, undo
 from hagent_app.machine.grants import Access, HAView, RequestError
 from hagent_app.machine.inbox import iso
@@ -106,11 +107,12 @@ class RequestDecisions:
 
         return await requests.db.run(run)
 
-    async def approve(
+    async def approve(  # noqa: PLR0913 - the parts of one decision
         self,
         agent_id: str,
         ident: str,
         *,
+        person: Person | None,
         note: str | None,
         subset: Any,
         base_version: int,
@@ -142,6 +144,7 @@ class RequestDecisions:
                 parts["row"],
                 "approved" if whole else "partially_approved",
                 by=OPERATOR,
+                person=person,
                 now=now,
                 note=note,
                 version=version,
@@ -150,7 +153,7 @@ class RequestDecisions:
             )
 
         found = await self._service().amend(
-            agent_id, change, done, base_version=base_version
+            agent_id, change, done, person=person, base_version=base_version
         )
         # The change event clears the scope cache too. This clear comes
         # first, so the agent has the new scope when it reads the decision.
@@ -160,7 +163,7 @@ class RequestDecisions:
         return found
 
     async def deny(
-        self, agent_id: str, ident: str, *, note: str | None
+        self, agent_id: str, ident: str, *, person: Person | None, note: str | None
     ) -> dict[str, Any]:
         """Deny the request. The definition does not change."""
         requests = self._requests()
@@ -169,7 +172,15 @@ class RequestDecisions:
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             with transaction(conn):
                 row = find_open(conn, agent_id, ident, iso(now))
-                return end(conn, row, "denied", by=OPERATOR, now=now, note=note)
+                return end(
+                    conn,
+                    row,
+                    "denied",
+                    by=OPERATOR,
+                    person=person,
+                    now=now,
+                    note=note,
+                )
 
         found = await requests.db.run(run)
         requests.ended(agent_id, "denied", found["inbox"])
@@ -180,6 +191,7 @@ class RequestDecisions:
         agent_id: str,
         ident: str,
         *,
+        person: Person | None,
         decided_at: str,
     ) -> dict[str, Any]:
         """Undo the decision on a request (TASK-210.42). An undo of a grant
@@ -215,13 +227,25 @@ class RequestDecisions:
                     found = decided(conn)
                     taken = None if found["state"] == "denied" else _NOTHING
                     return undo_row(
-                        conn, found, by=by, now=now, version=None, taken=taken
+                        conn,
+                        found,
+                        by=by,
+                        person=person,
+                        now=now,
+                        version=None,
+                        taken=taken,
                     )
 
             found = await requests.db.run(run)
         else:
             found = await self._undo_grant(
-                agent_id, ident, decided=decided, by=by, view=view, now=now
+                agent_id,
+                ident,
+                decided=decided,
+                by=by,
+                person=person,
+                view=view,
+                now=now,
             )
         if self._machine.ha is not None:
             self._machine.ha.invalidate(agent_id)
@@ -235,6 +259,7 @@ class RequestDecisions:
         *,
         decided: Callable[[sqlite3.Connection], sqlite3.Row],
         by: str,
+        person: Person | None,
         view: HAView,
         now: datetime,
     ) -> dict[str, Any]:
@@ -259,12 +284,13 @@ class RequestDecisions:
                 conn,
                 parts["row"],
                 by=by,
+                person=person,
                 now=now,
                 version=version,
                 taken=found.to_json(),
             )
 
-        return await self._service().amend(agent_id, change, done)
+        return await self._service().amend(agent_id, change, done, person=person)
 
     async def for_ui(
         self, agent: Agent, requests: list[dict[str, Any]]

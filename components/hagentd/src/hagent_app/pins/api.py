@@ -2,8 +2,8 @@
 
 The ``IngressGuard`` middleware checks every request first, as for every
 other management route. Each person who can open the management UI can
-reply to a pin and unpin it. The UI has no login, so the app records no
-user: ``unpinned_by`` is ``operator``.
+reply to a pin and unpin it. A reply records the person of the session
+(TASK-267.2). An unpin records only the role: ``unpinned_by`` is ``operator``.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from aiohttp import web
 from hagent_app import json_text
 from hagent_app.chat.api import MAX_TEXT, REDACTED
 from hagent_app.chat.model_choice import refuse_model_choice
+from hagent_app.common.people import person_of
 from hagent_app.http.errors import ApiError, json_response, read_json
 
 if TYPE_CHECKING:
@@ -90,6 +91,7 @@ class PinsApi:
             request.match_info["agent_id"],
             request.match_info["pin_id"],
             text,
+            person=person_of(request),
             unpin=unpin,
         )
         return self._json(sent, status=202)

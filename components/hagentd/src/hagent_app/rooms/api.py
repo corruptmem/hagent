@@ -14,8 +14,8 @@ from typing import Any, Final
 from aiohttp import web
 
 from hagent_app import json_text
+from hagent_app.common.people import person_of
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.login import person_of
 from hagent_app.machine.traffic_text import forms, scrub
 from hagent_app.rooms import store
 from hagent_app.rooms.service import RoomService

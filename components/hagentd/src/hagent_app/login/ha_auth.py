@@ -22,14 +22,13 @@ from urllib.parse import urlencode, urlsplit
 
 import aiohttp
 
-from hagent_app.login.sessions import Person
+from hagent_app.common.people import Person, clean_name
 
 _LOG = logging.getLogger(__name__)
 
 SOCKET_PATH: Final = "/api/websocket"
 # The time for each call to HA.
 CALL_SECONDS: Final = 15.0
-_MAX_NAME = 200
 _FAULTS = (aiohttp.ClientError, OSError, TimeoutError)
 
 
@@ -148,7 +147,7 @@ class HaAuth:
         if not isinstance(user, dict) or not isinstance(user_id, str) or not user_id:
             msg = "HA sent no user for the login"
             raise HaUnreachableError(msg)
-        return Person(user_id, str(user.get("name") or user_id)[:_MAX_NAME])
+        return Person(user_id, clean_name(user.get("name"), user_id))
 
     async def _revoke(self, http: aiohttp.ClientSession, token: object) -> None:
         """Revoke the refresh token. HA then ends its access tokens too."""

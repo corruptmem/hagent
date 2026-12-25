@@ -26,6 +26,7 @@ from hagent_app.agents.models import (
     FieldChange,
     ResetKeep,
 )
+from hagent_app.common.people import Person
 from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
 from hagent_app.http.events import ChangeEvents
 from hagent_app.storage import Database, transaction
@@ -160,7 +161,11 @@ class AgentKinds:
 
 
 class AgentService:
-    """Create, change and delete agents. For the management API only."""
+    """Create, change and delete agents. For the management API only.
+
+    ``person`` of a write is the person of the session. The new version records
+    it (TASK-267.2).
+    """
 
     def __init__(
         self,
@@ -211,6 +216,7 @@ class AgentService:
         definition: AgentDefinition,
         *,
         parent_agent_id: str | None = None,
+        person: Person | None = None,
         also: Callable[[sqlite3.Connection, str], None] | None = None,
     ) -> Agent:
         """Create an agent.
@@ -222,7 +228,11 @@ class AgentService:
         self.check(definition)
         agent = await self._db.run(
             lambda c: store.create_agent(
-                c, definition, parent_agent_id=parent_agent_id, also=also
+                c,
+                definition,
+                parent_agent_id=parent_agent_id,
+                person=person,
+                also=also,
             )
         )
         self._publish("created", agent)
@@ -233,12 +243,14 @@ class AgentService:
         agent_id: str,
         definition: AgentDefinition,
         base_version: int | None = None,
+        *,
+        person: Person | None = None,
     ) -> Agent:
         """Save a changed definition as a new version."""
         self.check(definition)
         agent, changed = await self._db.run(
             lambda c: store.update_agent(
-                c, agent_id, definition, base_version=base_version
+                c, agent_id, definition, base_version=base_version, person=person
             )
         )
         if changed:
@@ -251,6 +263,7 @@ class AgentService:
         change: Callable[[sqlite3.Connection, Agent], Amendment],
         done: Callable[[sqlite3.Connection, int | None], R],
         *,
+        person: Person | None = None,
         base_version: int | None = None,
     ) -> R:
         """Change the current definition in one transaction with the records
@@ -273,6 +286,7 @@ class AgentService:
                     base_version=base_version,
                     note=new.note,
                     request_id=new.request_id,
+                    person=person,
                 )
                 agent = store.get_agent(conn, agent_id)
                 return agent, changed, done(conn, agent.version if changed else None)
@@ -288,12 +302,18 @@ class AgentService:
         name: str | None = None,
         base_version: int | None = None,
         *,
+        person: Person | None = None,
         also: Callable[[sqlite3.Connection, str], None] | None = None,
     ) -> Agent:
         """Copy an agent. ``also`` is the one of ``create``."""
         agent = await self._db.run(
             lambda c: store.copy_agent(
-                c, agent_id, name, base_version=base_version, also=also
+                c,
+                agent_id,
+                name,
+                base_version=base_version,
+                person=person,
+                also=also,
             )
         )
         self._publish("created", agent)
@@ -345,13 +365,18 @@ class AgentService:
         return await self.reader.diff(agent_id, old, new)
 
     async def restore(
-        self, agent_id: str, version: int, base_version: int | None = None
+        self,
+        agent_id: str,
+        version: int,
+        base_version: int | None = None,
+        *,
+        person: Person | None = None,
     ) -> Agent:
         """Save an earlier version as the new current version."""
         self.check((await self.version(agent_id, version)).definition)
         agent, changed = await self._db.run(
             lambda c: store.restore_version(
-                c, agent_id, version, base_version=base_version
+                c, agent_id, version, base_version=base_version, person=person
             )
         )
         if changed:
@@ -376,6 +401,8 @@ class AgentService:
         defaults: dict[str, Any],
         keep: ResetKeep,
         base_version: int | None = None,
+        *,
+        person: Person | None = None,
     ) -> Agent:
         """Save the reset definition as a normal new version (an edit).
 
@@ -385,7 +412,9 @@ class AgentService:
         def run(conn: Any) -> tuple[Agent, bool]:
             _, target = store.reset_target(conn, agent_id, defaults, keep)
             self.check(target)
-            return store.update_agent(conn, agent_id, target, base_version=base_version)
+            return store.update_agent(
+                conn, agent_id, target, base_version=base_version, person=person
+            )
 
         agent, changed = await self._db.run(run)
         if changed:

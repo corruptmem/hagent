@@ -19,10 +19,10 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.agents.retention import prune
 from hagent_app.app import default_components
+from hagent_app.common.people import PERSON, Person
 from hagent_app.http.events import ChangeEvent
 from hagent_app.http.server import _error_middleware
 from hagent_app.link.protocol import LINK_SOURCES
-from hagent_app.login.sessions import PERSON, Person
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.subscriptions_api import peer_wakes
 from hagent_app.peers.component import PeersComponent

@@ -7,7 +7,7 @@ import contextlib
 import copy
 import json
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Protocol
 
 from aiohttp import web
 
@@ -25,6 +25,7 @@ from hagent_app.agents.models import (
 )
 from hagent_app.agents.service import AgentService
 from hagent_app.agents.store import parse_definition
+from hagent_app.common.people import Person, person_of
 from hagent_app.harness.descriptor import (
     DESCRIPTORS,
     HARNESS_FIELDS,
@@ -81,6 +82,8 @@ def version_json(version: AgentVersion, *, definition: bool = True) -> dict[str,
         "created_at": version.created_at,
         "note": version.note,
         "request_id": version.request_id,
+        "user_id": version.user_id,
+        "user_name": version.user_name,
     }
     if definition:
         data["definition"] = version.definition.to_data()
@@ -122,6 +125,22 @@ def _int_query(request: web.Request, key: str) -> int:
         ) from err
 
 
+class CreateAgent(Protocol):
+    """Create an agent for the person of the session."""
+
+    def __call__(
+        self, definition: AgentDefinition, /, *, person: Person | None
+    ) -> Awaitable[Agent]: ...
+
+
+class CopyAgent(Protocol):
+    """Copy an agent for the person of the session."""
+
+    def __call__(
+        self, agent_id: str, name: str | None, /, *, person: Person | None
+    ) -> Awaitable[Agent]: ...
+
+
 class AgentsApi:
     """The routes of the agents area. They call ``AgentService``."""
 
@@ -140,8 +159,8 @@ class AgentsApi:
         self._check_lock = asyncio.Lock()
         # The create and the copy of the agents of a harness that adds its own
         # parts, by kind (TASK-261.2): a machine agent gets its template.
-        self.creators: dict[str, Callable[[AgentDefinition], Awaitable[Agent]]] = {}
-        self.copiers: dict[str, Callable[[str, str | None], Awaitable[Agent]]] = {}
+        self.creators: dict[str, CreateAgent] = {}
+        self.copiers: dict[str, CopyAgent] = {}
 
     def routes(self) -> list[web.RouteDef]:
         """The route table. ``HttpServer.add_routes`` takes it."""
@@ -285,7 +304,11 @@ class AgentsApi:
                 }
             )
         agent = await self._service().reset(
-            agent_id, self._reset_defaults(), keep, _optional_int(body, "base_version")
+            agent_id,
+            self._reset_defaults(),
+            keep,
+            _optional_int(body, "base_version"),
+            person=person_of(request),
         )
         return json_response(agent_json(agent))
 
@@ -306,7 +329,7 @@ class AgentsApi:
         body = _object(await read_json(request))
         definition = _definition(body, new=True)
         create = self.creators.get(definition.kind, self._service().create)
-        agent = await create(definition)
+        agent = await create(definition, person=person_of(request))
         return json_response(agent_json(agent), status=201)
 
     async def get(self, request: web.Request) -> web.Response:
@@ -321,6 +344,7 @@ class AgentsApi:
             request.match_info["agent_id"],
             _definition(body),
             _optional_int(body, "base_version"),
+            person=person_of(request),
         )
         return json_response(agent_json(agent))
 
@@ -344,7 +368,7 @@ class AgentsApi:
         service = self._service()
         source = await service.get(request.match_info["agent_id"])
         copy_agent = self.copiers.get(source.definition.kind, service.copy)
-        agent = await copy_agent(source.id, name)
+        agent = await copy_agent(source.id, name, person=person_of(request))
         return json_response(agent_json(agent), status=201)
 
     async def delete(self, request: web.Request) -> web.Response:
@@ -381,6 +405,7 @@ class AgentsApi:
             request.match_info["agent_id"],
             int(request.match_info["version"]),
             _optional_int(body, "base_version"),
+            person=person_of(request),
         )
         return json_response(agent_json(agent))
 

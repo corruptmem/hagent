@@ -32,6 +32,7 @@ from hagent_app.agents.definition import fill_new_agent
 from hagent_app.agents.models import AgentError
 from hagent_app.agents.store import parse_definition
 from hagent_app.common.git_remote import is_ssh
+from hagent_app.common.people import person_of
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.machine.limits import defaults_data
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentReader
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.agents.service import AgentService
+    from hagent_app.common.people import Person
     from hagent_app.machine.config import MachineConfig
     from hagent_app.machine.templates import Templates
 
@@ -187,15 +189,16 @@ class NewAgentApi:
         # limits and the budget at the save, as for each other save.
         definition = parse_definition(json.dumps(fill_new_agent(raw)))
         key = body.get("deploy_key")
+        person = person_of(request)
         template = body.get("template")
         if template is None and key:
             raise ApiError(400, "invalid_body", "a deploy key needs a template")
         if "template" not in body:
-            agent = await self._create_default(parts, definition)
+            agent = await self._create_default(parts, definition, person)
         elif template is None:
-            agent = await parts.service().create(definition)
+            agent = await parts.service().create(definition, person=person)
         elif isinstance(template, dict) and not set(template) - _TEMPLATE_KEYS:
-            agent = await self._create_from(parts, definition, template, key)
+            agent = await self._create_from(parts, definition, template, key, person)
         else:
             raise ApiError(
                 400,
@@ -205,7 +208,10 @@ class NewAgentApi:
         return json_response(parts.agent_json(agent), status=201)
 
     async def _create_default(
-        self, parts: NewAgentParts, definition: AgentDefinition
+        self,
+        parts: NewAgentParts,
+        definition: AgentDefinition,
+        person: Person | None,
     ) -> Agent:
         """Create the agent from the default template, at the head of its default
         branch. With an empty setting, the machine has no template. A template
@@ -213,7 +219,7 @@ class NewAgentApi:
         service = parts.service()
         url = parts.default_template()
         if url is None:
-            return await service.create(definition)
+            return await service.create(definition, person=person)
         service.check(definition)
         try:
             found = await parts.templates.check(url, None, None)
@@ -225,7 +231,7 @@ class NewAgentApi:
             "ref_kind": found.ref_kind,
             "commit": found.commit,
         }
-        return await self._create_from(parts, definition, template, None)
+        return await self._create_from(parts, definition, template, None, person)
 
     @staticmethod
     async def _create_from(
@@ -233,6 +239,7 @@ class NewAgentApi:
         definition: AgentDefinition,
         template: dict[str, Any],
         key: Any,
+        person: Person | None,
     ) -> Agent:
         service = parts.service()
 
@@ -240,7 +247,7 @@ class NewAgentApi:
             found: AgentDefinition,
             also: Callable[[sqlite3.Connection, str], None],
         ) -> Agent:
-            return await service.create(found, also=also)
+            return await service.create(found, person=person, also=also)
 
         # The checks of the definition run before the fetch, so that a bad
         # limit costs no download.
@@ -250,11 +257,15 @@ class NewAgentApi:
         except TemplateError as err:
             raise template_error(err) from None
 
-    async def create(self, definition: AgentDefinition) -> Agent:
+    async def create(
+        self, definition: AgentDefinition, *, person: Person | None
+    ) -> Agent:
         """The create of ``POST /api/agents`` for a machine agent."""
-        return await self._create_default(self._need(), definition)
+        return await self._create_default(self._need(), definition, person)
 
-    async def copy(self, agent_id: str, name: str | None) -> Agent:
+    async def copy(
+        self, agent_id: str, name: str | None, *, person: Person | None
+    ) -> Agent:
         """The copy of a machine agent. The new machine starts from the template
         of the source, at the same commit: a copy holds no file of the source
         machine. The app no longer has the deploy key of a private template, so
@@ -262,7 +273,7 @@ class NewAgentApi:
         parts = self._need()
         found = await parts.templates.record(agent_id)
         if found is None:
-            return await parts.service().copy(agent_id, name)
+            return await parts.service().copy(agent_id, name, person=person)
         if is_ssh(found.url):
             raise ApiError(
                 422,
@@ -271,7 +282,10 @@ class NewAgentApi:
                 " agent from the template",
             )
         return await parts.service().copy(
-            agent_id, name, also=lambda c, new: insert_copy(c, new, agent_id)
+            agent_id,
+            name,
+            person=person,
+            also=lambda c, new: insert_copy(c, new, agent_id),
         )
 
     async def _template(self, request: web.Request) -> web.Response:

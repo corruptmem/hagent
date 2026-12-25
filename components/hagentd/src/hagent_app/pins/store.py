@@ -27,6 +27,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from hagent_app.common.people import Person, person_fields
+
 # The most open pins of one agent. It only stops a runaway agent.
 MAX_OPEN_PINS = 20
 MAX_TITLE_CHARS = 120
@@ -210,19 +212,28 @@ def add_reply(  # noqa: PLR0913 - one column each
     pin_id: str,
     *,
     invocation_id: str,
+    person: Person | None,
     text: str,
     at: str,
 ) -> None:
-    """Store one reply of the operator to a pin of the agent."""
+    """Store one reply of the operator to a pin of the agent. ``person`` is
+    the person of the session."""
     found = conn.execute(
         "SELECT 1 FROM code_pins WHERE id = ? AND agent_id = ?", (pin_id, agent_id)
     ).fetchone()
     if found is None:
         raise PinError("not_found", f"no pin with the ID {pin_id!r}")
     conn.execute(
-        "INSERT INTO code_pin_replies (pin_id, invocation_id, text, "
-        "created_at) VALUES (?, ?, ?, ?)",
-        (pin_id, invocation_id, text, at),
+        "INSERT INTO code_pin_replies (pin_id, invocation_id, user_id, "
+        "user_name, text, created_at) VALUES (:pin, :invocation, :user_id, "
+        ":user_name, :text, :at)",
+        {
+            "pin": pin_id,
+            "invocation": invocation_id,
+            "text": text,
+            "at": at,
+            **person_fields(person),
+        },
     )
 
 
@@ -338,8 +349,8 @@ def _pin(
     agent_id = row["agent_id"]
     found = message(conn, agent_id, row["message_id"])
     replies = conn.execute(
-        "SELECT invocation_id, user_id, text, created_at FROM code_pin_replies "  # noqa: S608 - fixed text
-        f"WHERE pin_id = ? AND {shown} ORDER BY id DESC LIMIT ?",
+        "SELECT invocation_id, user_id, user_name, text, created_at"  # noqa: S608 - fixed text
+        f" FROM code_pin_replies WHERE pin_id = ? AND {shown} ORDER BY id DESC LIMIT ?",
         (row["id"], -1 if all_replies else MAX_LIST_REPLIES),
     ).fetchall()
     count = conn.execute(
@@ -365,6 +376,7 @@ def _pin(
             {
                 "invocation_id": r["invocation_id"],
                 "user_id": r["user_id"],
+                "user_name": r["user_name"],
                 "text": r["text"],
                 "at": r["created_at"],
             }

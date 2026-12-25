@@ -28,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from hagent_app import json_text
+from hagent_app.common.people import Person, person_fields, stored_fields
 from hagent_app.machine import grants
 from hagent_app.machine.grants import Access, HAView, RequestError
 from hagent_app.machine.inbox import Inbox, InboxError, inbox_name, insert_item, iso
@@ -78,6 +79,7 @@ def _decision_json(decision: Mapping[str, Any] | None) -> dict[str, Any] | None:
         return None
     return {
         **decision,
+        **stored_fields(decision),
         "granted": grants.normal_json(decision.get("granted")),
         "not_granted": grants.normal_json(decision.get("not_granted")),
     }
@@ -88,7 +90,7 @@ def request_json(row: sqlite3.Row) -> dict[str, Any]:
     has ``level`` and a list of services; it comes back in the current
     shape."""
     undos = [
-        {**u, "decided": _decision_json(u.get("decided"))}
+        {**u, **stored_fields(u), "decided": _decision_json(u.get("decided"))}
         for u in json.loads(row["undos"])
     ]
     return {
@@ -160,6 +162,7 @@ def end(  # noqa: PLR0913 - one value for each part of the decision
     state: str,
     *,
     by: str,
+    person: Person | None,
     now: datetime,
     note: str | None = None,
     version: int | None = None,
@@ -177,14 +180,22 @@ def end(  # noqa: PLR0913 - one value for each part of the decision
         "granted": None if granted is None else granted.to_json(),
         "not_granted": None if rest is None else rest.to_json(),
     }
-    _close(conn, row, state, by, stamp, {"by": by, "at": stamp, "note": note, **parts})
+    who = person_fields(person)
+    decision = {"by": by, **who, "at": stamp, "note": note, **parts}
+    _close(conn, row, state, by, stamp, decision)
     insert_item(
         conn,
         agent_id,
         "request_decision",
         "request",
         _CAUSE_TEXT[state],
-        {"request_id": request_id(row["id"]), "decision": state, "note": note, **parts},
+        {
+            "request_id": request_id(row["id"]),
+            "decision": state,
+            **who,
+            "note": note,
+            **parts,
+        },
         now=now,
         over_limit=True,
         inbox=row["inbox"],
@@ -250,6 +261,7 @@ def undo_row(  # noqa: PLR0913 - one value for each part of the undo
     row: sqlite3.Row,
     *,
     by: str,
+    person: Person | None,
     now: datetime,
     version: int | None,
     taken: Mapping[str, Any] | None,
@@ -273,6 +285,7 @@ def undo_row(  # noqa: PLR0913 - one value for each part of the undo
         raise RequestError("conflict", f"the request {ident} cannot open again: {why}")
     record = {
         "by": by,
+        **person_fields(person),
         "at": stamp,
         "decision": row["state"],
         "decided": json.loads(row["decision"]),
@@ -426,7 +439,7 @@ class Requests:
                     (iso(now_dt),),
                 ).fetchall()
                 for row in rows:
-                    end(conn, row, "expired", by=APP_UNPIN, now=now_dt)
+                    end(conn, row, "expired", by=APP_UNPIN, person=None, now=now_dt)
                 return [(r["agent_id"], r["inbox"]) for r in rows]
 
         expired = await self.db.run(run)

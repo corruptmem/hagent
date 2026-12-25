@@ -32,6 +32,8 @@ from typing import TYPE_CHECKING, Final
 
 from aiohttp import web
 
+from hagent_app.common.people import Person, clean_name
+
 if TYPE_CHECKING:
     import sqlite3
 
@@ -43,22 +45,6 @@ MAX_SECONDS: Final = 180 * DAY
 # The table gets a new ``seen_at`` only when it is this much newer.
 SEEN_SECONDS: Final = 3600.0
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-
-
-@dataclass(frozen=True, slots=True)
-class Person:
-    """The HA user who signed in."""
-
-    id: str
-    name: str
-
-
-PERSON: Final = web.RequestKey("person", Person)
-
-
-def person_of(request: web.Request) -> Person | None:
-    """The person who sent the request. ``None`` when the login is off."""
-    return request.get(PERSON)
 
 
 @dataclass(eq=False, slots=True)
@@ -107,7 +93,7 @@ class Sessions:
         self._by_key = {
             row["token_hash"]: Session(
                 row["token_hash"],
-                Person(row["user_id"], row["name"]),
+                Person(row["user_id"], clean_name(row["name"], row["user_id"])),
                 row["created_at"],
                 row["seen_at"],
                 row["seen_at"],
@@ -182,7 +168,8 @@ class Sessions:
         gone = []
         renamed = []
         for session in self._by_key.values():
-            name = names.get(session.person.id)
+            found = names.get(session.person.id)
+            name = None if found is None else clean_name(found, session.person.id)
             if name is None:
                 if session.created_at < asked_at:
                     gone.append(session)

@@ -16,6 +16,7 @@ from aiohttp import web
 from hagent_app import json_text
 from hagent_app.chat import queries
 from hagent_app.chat.model_choice import refuse_model_choice
+from hagent_app.common.people import person_of
 from hagent_app.http.errors import ApiError, json_response, read_json
 
 if TYPE_CHECKING:
@@ -94,6 +95,9 @@ class ChatApi:
             if isinstance(body, dict) and body.get(k) is not None
         }
         sent = await self._component.send(
-            request.match_info["agent_id"], text, machine=machine
+            request.match_info["agent_id"],
+            text,
+            person=person_of(request),
+            machine=machine,
         )
         return self._json(sent, status=202)

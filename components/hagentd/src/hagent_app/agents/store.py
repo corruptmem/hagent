@@ -35,6 +35,7 @@ from hagent_app.agents.models import (
     VersionConflictError,
     VersionNotFoundError,
 )
+from hagent_app.common.people import Person, person_fields
 from hagent_app.harness.descriptor import DESCRIPTORS, Feature, has
 from hagent_app.json_schema import SchemaRefusedError, safe_validator
 from hagent_app.storage import transaction
@@ -60,7 +61,7 @@ def _kind_filter() -> tuple[str, list[str]]:
 
 _VERSION_SELECT = """
 SELECT agent_id, version, definition, change, source_agent_id, source_version,
-       created_at, note, request_id
+       created_at, note, request_id, user_id, user_name
 FROM agent_versions
 """
 
@@ -118,6 +119,8 @@ def _version(row: sqlite3.Row) -> AgentVersion:
         created_at=row["created_at"],
         note=row["note"],
         request_id=row["request_id"],
+        user_id=row["user_id"],
+        user_name=row["user_name"],
     )
 
 
@@ -343,12 +346,14 @@ def _insert_version(  # noqa: PLR0913, PLR0917 - one argument per column
     definition: AgentDefinition,
     change: Change,
     now: str,
-    source: tuple[str, int] | None = None,
+    source: tuple[str, int] | None,
+    person: Person | None,
 ) -> None:
+    who = person_fields(person)
     conn.execute(
         "INSERT INTO agent_versions (agent_id, version, definition, change, "
-        "source_agent_id, source_version, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "source_agent_id, source_version, created_at, user_id, user_name) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             agent_id,
             version,
@@ -357,6 +362,8 @@ def _insert_version(  # noqa: PLR0913, PLR0917 - one argument per column
             source[0] if source else None,
             source[1] if source else None,
             now,
+            who["user_id"],
+            who["user_name"],
         ),
     )
 
@@ -392,6 +399,7 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     change: Change = "create",
     source: tuple[str, int] | None = None,
     parent_agent_id: str | None = None,
+    person: Person | None = None,
     also: Callable[[sqlite3.Connection, str], None] | None = None,
 ) -> Agent:
     """Create an agent and version 1.
@@ -426,7 +434,7 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
         _check_peers(conn, agent_id, definition)
         if parent_agent_id is not None:
             _check_bounds(conn, parent_agent_id, definition)
-        _insert_version(conn, agent_id, 1, definition, change, now, source)
+        _insert_version(conn, agent_id, 1, definition, change, now, source, person)
         if also is not None:
             also(conn, agent_id)
     return get_agent(conn, agent_id)
@@ -440,6 +448,7 @@ def update_agent(  # noqa: PLR0913
     base_version: int | None = None,
     change: Change = "edit",
     source_version: int | None = None,
+    person: Person | None = None,
 ) -> tuple[Agent, bool]:
     """Add a new version. Return the agent and whether a version was added.
 
@@ -453,6 +462,7 @@ def update_agent(  # noqa: PLR0913
             base_version=base_version,
             change=change,
             source_version=source_version,
+            person=person,
         )
     return get_agent(conn, agent_id), changed
 
@@ -465,6 +475,7 @@ def save_version(  # noqa: PLR0913
     base_version: int | None = None,
     change: Change = "edit",
     source_version: int | None = None,
+    person: Person | None = None,
     note: str | None = None,
     request_id: str | None = None,
 ) -> bool:
@@ -498,7 +509,7 @@ def save_version(  # noqa: PLR0913
     except sqlite3.IntegrityError as err:
         raise _name_conflict(definition.name) from err
     source = (agent_id, source_version) if source_version is not None else None
-    _insert_version(conn, agent_id, version, definition, change, now, source)
+    _insert_version(conn, agent_id, version, definition, change, now, source, person)
     if note is not None or request_id is not None:
         # Only the approval of a harness request says why (TASK-210.17).
         conn.execute(
@@ -515,6 +526,7 @@ def restore_version(
     version: int,
     *,
     base_version: int | None = None,
+    person: Person | None = None,
 ) -> tuple[Agent, bool]:
     """Add a new version with the content of an earlier version.
 
@@ -537,6 +549,7 @@ def restore_version(
         base_version=base_version,
         change="restore",
         source_version=version,
+        person=person,
     )
 
 
@@ -586,12 +599,13 @@ def _check_base(agent: Agent, base_version: int | None) -> None:
         raise VersionConflictError(msg, {"current_version": agent.version})
 
 
-def copy_agent(
+def copy_agent(  # noqa: PLR0913 - keyword-only options
     conn: sqlite3.Connection,
     agent_id: str,
     name: str | None,
     *,
     base_version: int | None = None,
+    person: Person | None = None,
     also: Callable[[sqlite3.Connection, str], None] | None = None,
 ) -> Agent:
     """Create a new agent from the current definition of another agent.
@@ -623,6 +637,7 @@ def copy_agent(
         change="copy",
         source=(source.id, source.version),
         parent_agent_id=source.parent_agent_id,
+        person=person,
         also=also,
     )
 

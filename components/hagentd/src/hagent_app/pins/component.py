@@ -38,6 +38,7 @@ from aiohttp import web
 
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.common.inboxes import ANSWERS
+from hagent_app.common.people import Person
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
 from hagent_app.pins import store
@@ -364,6 +365,7 @@ class PinsComponent:
         pin_id: str,
         text: str,
         *,
+        person: Person | None,
         unpin: bool,
     ) -> dict[str, Any]:
         """Send a reply of the operator to a pin as a chat message. Store
@@ -386,7 +388,7 @@ class PinsComponent:
             # The reply closes this question of a machine agent, so the
             # operator cannot remove it from the inbox (TASK-210.26).
             reply_to[ANSWERS] = found["message_id"]
-        sent = await self._chat.send(agent_id, text, reply_to=reply_to)
+        sent = await self._chat.send(agent_id, text, person=person, reply_to=reply_to)
         now = _now()
         # An agent with an inbox (a machine agent) unpins through its
         # messages, so that an open question of the pin becomes
@@ -402,6 +404,7 @@ class PinsComponent:
                     agent_id,
                     pin_id,
                     invocation_id=sent["invocation_id"],
+                    person=person,
                     text=text,
                     at=now,
                 )
