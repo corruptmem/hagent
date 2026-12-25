@@ -8,8 +8,9 @@
 // The name of this file never changes, and the app serves it with
 // "no-cache". The browser compares it with the server at each page load, so an
 // upgrade also replaces a worker with a fault. To remove the worker, ship a
-// file that calls `self.registration.unregister()` on "activate". A missing
-// file removes nothing.
+// file that calls `self.registration.unregister()` on "activate", and remove
+// the call of `registerWorker` in src/main.tsx: it brings the worker back. A
+// missing file removes nothing.
 //
 // TASK-267.4 adds the "push" and "notificationclick" listeners here.
 

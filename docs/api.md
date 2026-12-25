@@ -1046,7 +1046,9 @@ Errors: 400 `invalid_body`, `bad_request` or `invalid_options`; 404
 
 Returns one page of entries, newest first. `limit` is 1 to 200 (default
 50). `next_cursor` is the `cursor` of the oldest entry of the page when
-older entries exist, else null.
+older entries exist, else null. The newest page (no `before`) also has
+`read_to`: the number to send when a person saw this page (see "Unread
+messages").
 
 ```json
 {"agent_id": "<agent ID>",
@@ -1073,7 +1075,7 @@ older entries exist, else null.
     "text": "Check the hall.", "options": {"depth": "deep"},
     "chips": [{"key": "depth", "label": "Depth", "value_label": "Deep"}],
     "failed": false, "created_at": "..."}],
- "next_cursor": null}
+ "next_cursor": null, "read_to": 57}
 ```
 
 - An agent message has `role` `agent`. `state` is `draft`, `final` or
@@ -1106,6 +1108,40 @@ older entries exist, else null.
   comes from a span.
 
 Errors: 400 `invalid_query`.
+
+##### Unread messages
+
+The app counts the unread messages (TASK-267.3), so two devices of one person
+show the same count. The **reader** is the person of the session. With the login
+off, all requests are one reader. A request cannot name a reader.
+
+`GET api/chats` gives one row for each machine agent:
+
+```json
+{"chats": [
+  {"agent_id": "<agent ID>", "unread": 2,
+   "newest": {"role": "agent", "text": "The hall is at 19.5 °C.",
+              "at": "2026-12-10T09:00:00+00:00"}}]}
+```
+
+- `unread` counts the messages of the agent and the cards of harness requests. A
+  draft counts from its end. A step and an operator message do not count. The app
+  counts to 100, so 100 means "100 or more".
+- `newest` is the newest message, or null. `role` is `agent`, `operator` or
+  `app` (the card of a harness request). `text` is the start of the text in one
+  line, at most 200 characters. The app removes its secrets before it cuts the
+  text.
+- For a new reader, each message before the first request counts as read.
+- With no machine harness, `chats` is empty.
+
+`POST api/agents/{id}/machine/chat/read` says that the reader saw the chat. The
+body is `{"to": <read_to of the chat page>}` and has no other key. The response
+is `{"read": true}` when the position moved, else `{"read": false}`. The position
+never goes back. A number above the newest message counts as the newest message.
+A move sends the change event `chats` `read`.
+
+Errors: 400 `bad_request`; 404 `agent_not_found`; 503 `not_ready` (the machine
+harness does not run).
 
 ##### Answer a question
 
@@ -3919,6 +3955,13 @@ Each change of the connection sends the change event `github` `updated`.
 
 `GET {tail}`: each path that does not start with `api/` is a UI path.
 
+- The files below `assets/` have a hash of the content in the name. A browser
+  can keep them. Each other file has `Cache-Control: no-cache`, so the browser
+  asks for it again. This includes `index.html`, `sw.js` (the service worker)
+  and `manifest.webmanifest` (TASK-267.3).
+- With the login on, each file needs a session. So the link to the manifest has
+  `crossorigin="use-credentials"`.
+
 - A file of the UI build: the app sends the file.
 - A path with a file extension and no file: 404 `not_found`.
 - Any other path: `index.html`, so that a deep link opens its screen.
@@ -5109,6 +5152,7 @@ Each later message has this form:
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when an agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
 | `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |
 | `machine_chat` | the part that changed, for example `state`, `options` or `traced` | `agent_id`. The app sends it after a change of the chat, the inbox, the state or the traces of a machine agent. `id` is the agent ID. |
+| `chats` | `read` | none. The app sends it when a reader read more of a chat (TASK-267.3). It does not name the reader. `id` is the agent ID. |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
 | `pulse` | `tick` | `ms`: the pulse since the last pulse message (the largest lag of the heartbeats after it, or the time that the next heartbeat is overdue). It looks back at most 2 s. `stall_ms`: the stall threshold. The app sends it each second while a WebSocket is open (TASK-231.1). It is no change event: no in-process listener gets it, and the UI loads no data for it. `id` is empty. |
 

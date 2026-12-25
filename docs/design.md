@@ -642,6 +642,21 @@ and the current pause. It links to the System health page.
   labels.
 - Chat with the agent (section 9.1).
 - The agent drop-down shows each agent with its status and its cost today.
+- The agents list shows the number of unread messages of each agent. On a phone,
+  the list is a list of chats with the newest message of each agent.
+
+**Installed web app (TASK-267.3)**
+
+A person can install the UI on a phone. The phone then opens it as an app, with
+no browser bars. This needs HTTPS.
+
+- A **service worker** is a script that the browser runs between a page and the
+  network. The service worker of hagent has no cache. When a page load gets no
+  answer, it shows a page that says so. It does not touch the API.
+- A bar on each screen says when the page has no contact with the app, with the
+  time of the last contact.
+- After a restart of the app, an open page looks for a new version and reloads
+  itself. When the person typed a text, it waits for the next screen.
 
 **Slash commands**
 
