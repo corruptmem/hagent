@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-23 02:13'
+updated_date: '2026-12-25 21:11'
 labels:
   - machine
 dependencies: []
@@ -38,4 +38,6 @@ Operator 2026-12-23: the licence is MIT.
 2026-12-23: the final commit for the review is ccf5a03 (it replaces 5ee9473). check.sh now fits a machine of 1 GiB; mypy is only in check.sh all.
 
 G1 opened by the lead for commit ccf5a03. The repository corruptmem/hagent-default-template is public. An anonymous clone gives this commit.
+
+2026-12-25 backlog review at 6339f742. The criteria are older than TASK-264.1. The repository now has agentd/ and image/, and no hagent_machine, manifest or setup script. Criteria 1 and 3 need new text before a check.
 <!-- SECTION:NOTES:END -->

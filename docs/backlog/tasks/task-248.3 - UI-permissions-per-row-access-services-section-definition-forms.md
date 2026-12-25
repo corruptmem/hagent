@@ -1,11 +1,11 @@
 ---
 id: TASK-248.3
 title: 'UI: /permissions per-row access, services section, definition forms'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-18 22:33'
+updated_date: '2026-12-25 21:08'
 labels:
   - frontend
 dependencies: []
@@ -15,10 +15,10 @@ ordinal: 365000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each row's Read or Control switch maps directly to read or control; no level step
-- [ ] #2 A Services section lists, adds and removes services with suggestions from the HA catalogue, and has an explicit Any service choice
-- [ ] #3 Frontend tests cover each change
-- [ ] #4 The machine definition view shows the new fields; the outputs field control is gone
+- [x] #1 Each row's Read or Control switch maps directly to read or control; no level step
+- [x] #2 A Services section lists, adds and removes services with suggestions from the HA catalogue, and has an explicit Any service choice
+- [x] #3 Frontend tests cover each change
+- [x] #4 The machine definition view shows the new fields; the outputs field control is gone
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -48,4 +48,12 @@ Follow-up 886429d1: the card shows only the parts when the grant has no change l
 Review 248.23 fixes (branch ha-all):
 - M1: a change that gives the first Control target asks first (row switch, Add with a name, Add with All entities). With any on, the dialog offers Keep Any service or Turn Any service off; the second is one save with any false. With any off and a read target, the dialog names the read data services that then need a listed name. The Services part says 'Any service has no effect until a Control row exists.' Helper: haAccess.firstControl.
 - L5: the request card marks an indirect service name ('(indirect: can run with no target)').
+
+2026-12-25 backlog review at 6339f742. Criteria 1 to 3: haAccess.test.ts and machinePermissionPanels.test.tsx. Criterion 4: DefinitionView.test.tsx (the per-target HA fields and no outputs field). The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The permissions panel edits read, control and services for each target. Panel tests prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

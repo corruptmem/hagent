@@ -1,11 +1,11 @@
 ---
 id: TASK-241.4
 title: 'Machine channel: managed outputs on /outputs'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12 18:40'
-updated_date: '2026-12-18 22:34'
+updated_date: '2026-12-25 21:08'
 labels:
   - machine
 dependencies: []
@@ -21,10 +21,10 @@ docs/design-machine.md section 5.3 describes /outputs (declare outputs and devic
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Tests cover each route, each refusal and that a machine agent cannot change an output of another agent
-- [ ] #2 LATER_PATHS no longer lists /outputs; section 5.3 matches the code
-- [ ] #3 The channel serves every request of design-machine.md section 5.3, with the rules of the outputs store: own outputs only, guardrails.max_outputs, the value rate limit, the 1 MiB bound and managed devices
-- [ ] #4 A value that a machine agent publishes shows on its HA entity through the link
+- [x] #1 Tests cover each route, each refusal and that a machine agent cannot change an output of another agent
+- [x] #2 LATER_PATHS no longer lists /outputs; section 5.3 matches the code
+- [x] #3 The channel serves every request of design-machine.md section 5.3, with the rules of the outputs store: own outputs only, guardrails.max_outputs, the value rate limit, the 1 MiB bound and managed devices
+- [x] #4 A value that a machine agent publishes shows on its HA entity through the link
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -61,4 +61,12 @@ L1: added POST /outputs/values ({values, attributes}). It maps to one set_values
 L2: kept bad_request for limit_reached and not_allowed.
 N1: StoreError has an optional retry_after. The rate check sets the real wait. The route gives it in whole seconds (at least 1), or 60 when the store gives none.
 Tests: test_machine_outputs.py (context_id, many values, bad many-values bodies, rate bound, real retry_after, scope), test_runner.py (one write for output.set, key mapping, own write per repository, record context ID), test_machine_runner.py.
+
+2026-12-25 backlog review at 6339f742. Criteria 1 and 3: test_machine_outputs.py. Criterion 2: LATER_PATHS is empty and section 5.3 describes the routes. Criterion 4: a_value_reaches_the_link, the output tests of the integration, and the live check of 2026-12-18 in TASK-253. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The channel serves /outputs with the rules of the outputs store. Tests on both sides of the link prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

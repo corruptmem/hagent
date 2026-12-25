@@ -1,11 +1,11 @@
 ---
 id: TASK-210.17
 title: 'Machine channel: harness requests (HA scope requests with operator approval)'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 11:12'
+updated_date: '2026-12-25 21:07'
 labels:
   - machine
   - security
@@ -24,9 +24,9 @@ Build the harness request interface of ADR docs/decisions/2026-12-10-split-the-m
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The agent requests HA read or service scope with a reason; the operator sees it in the chat with Approve and Deny (test)
-- [ ] #2 Approve changes the scope through a new definition version and the agent gets the decision in its inbox; Deny changes nothing (test)
-- [ ] #3 A request outside the allowed kinds, or past a runaway limit of open requests, fails with a clear error; no request reaches HA (test)
+- [x] #1 The agent requests HA read or service scope with a reason; the operator sees it in the chat with Approve and Deny (test)
+- [x] #2 Approve changes the scope through a new definition version and the agent gets the decision in its inbox; Deny changes nothing (test)
+- [x] #3 A request outside the allowed kinds, or past a runaway limit of open requests, fails with a clear error; no request reaches HA (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -55,4 +55,12 @@ Second fix round after the re-review. The app refuses a subset that leaves out a
 Third pass. The app also refuses a subset that leaves out a requested service when the agent is already at control with an empty services list and the subset adds control of a new part. So a refusal never gives more than the full approval gives for the new part. An output of an indirect domain no longer counts as held for control, so the request keeps it. Both rules have tests, the first one also through the channel. The touched tests, ruff and strict mypy pass.
 
 2026-12-10: merged into main (87f02d79) after two security fix rounds and a re-review. Full check green except test_api_doc (doc used {request_id}; test fixed on main). Open text points: on a rise from none the read-access error suggests 'allow less' though no smaller approval helps; the outputs sentence on the card shows for agents with no outputs. Card not yet seen in a browser. Not deployed (needs TASK-210.19).
+
+2026-12-25 backlog review at 6339f742. Criterion 1: the_operator_sees_the_request_in_the_chat and requestCard.test.tsx. Criterion 2: approve_makes_a_version_and_the_agent_gets_the_scope and deny_changes_nothing. Criterion 3: a_refused_request_never_reaches_ha and the_limits_of_the_requests (test_machine_requests.py). The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+An agent requests HA scope with a reason, and only the operator decides. The tests prove the card, the decision and that no request reaches HA.
+<!-- SECTION:FINAL_SUMMARY:END -->

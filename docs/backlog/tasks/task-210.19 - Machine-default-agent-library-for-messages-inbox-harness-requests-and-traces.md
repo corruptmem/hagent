@@ -3,11 +3,11 @@ id: TASK-210.19
 title: >-
   Machine default agent: library for messages, inbox, harness requests and
   traces
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 16:16'
+updated_date: '2026-12-25 21:07'
 labels:
   - machine
 dependencies:
@@ -26,9 +26,9 @@ Change the default agent of the machine image for ADR docs/decisions/2026-12-10-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The default agent answers operator messages from its inbox and posts its answers, with no AG-UI code (test)
-- [ ] #2 A fresh machine agent, given only its instructions, posts an agent-started message, asks a question with choices and makes an HA scope request correctly (manual check on the VM, recorded in the notes)
-- [ ] #3 The instructions name only routes and port modes that exist; GET /self lists the routes
+- [x] #1 The default agent answers operator messages from its inbox and posts its answers, with no AG-UI code (test)
+- [x] #2 A fresh machine agent, given only its instructions, posts an agent-started message, asks a question with choices and makes an HA scope request correctly (manual check on the VM, recorded in the notes)
+- [x] #3 The instructions name only routes and port modes that exist; GET /self lists the routes
 - [x] #4 The machine image is rebuilt and the VM runs it
 <!-- AC:END -->
 
@@ -97,4 +97,12 @@ Local check of the update script, 2026-12-10: the image of this branch built wit
 
 2026-12-10 lead, VM release (app 0.6.0, main cdb4247c then 987903b3): DB backup /var/lib/hagent.bak-20261210-pre21019; image 2 imported (fingerprint 55582f94b1c3 matches), alias hagent-default moved, image 1 kept as hagent-default-v1; snapshot schedule-20261210t155149z-prerel before and schedule-...-postup after the agent update; update-agent.sh dry run then update of hagent-02b4dcd9...: IMAGE_VERSION=2, active, /root/AGENTS.md link, /hagent read-only (touch fails), chat answer in 8 s with cost and 4 spans. test_machine_incus.py: 27 passed on the VM. Live agent answered after the tests. AC 4 done.
 AC 2 with a fresh agent (gpt-5-mini): timed disk report 3 posts then stop - pass; question with 3 choices and a turn that used the answer - pass; scope request with a reason, approved - pass for the request, but the decision turn posted no temperature (TASK-210.34 item 1); brief change via operator_instructions - next reply ends with OK - pass. Found and fixed on main: machine chat page 2 gave 500 (987903b3). Findings in TASK-210.34.
+
+2026-12-25 backlog review at 6339f742. Criterion 1: test_agent.py and test_machine_default_agent.py. Criterion 2: the check on the VM of 2026-12-10 in these notes shows the message, the question and the scope request. Its other finding went to TASK-210.34 (Done). Criterion 3: test_machine_channel_index.py and test_default_agent_texts.py. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The default agent uses the inbox, the messages, the requests and the traces. Tests and the recorded check on the VM prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-231.4
 title: 'Settings redesign: sidebar, per-field save and the General pages'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-18 22:35'
+updated_date: '2026-12-25 21:07'
 labels:
   - frontend
 dependencies: []
@@ -71,4 +71,12 @@ Fix round after the review, commit 4eedc231. The task stays In Progress.
 Open: S2. The HA app schema has no option for the provider routing, the two output limits and the cache lifetime overrides. The operator decides.
 
 2026-12-10: merged into main (7a171a43). Full check green except one flaky test from TASK-210.16 (race in the test, fixed 2d7da5f0). Open: operator decision on HA app schema lines for the config-only settings (review S2). Not deployed.
+
+2026-12-25 backlog review at 6339f742. All criteria were checked. Settings.test.tsx, test_settings.py and test_ha_catalog.py pass. The open question about the HA app schema has no object now: TASK-255.6 removed the HA app packaging.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Settings has a sidebar, stable page addresses and a Save for each field. The tests of the settings screens and of the settings API prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

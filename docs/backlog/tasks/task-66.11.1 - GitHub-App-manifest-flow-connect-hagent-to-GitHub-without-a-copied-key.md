@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 17:03'
-updated_date: '2026-12-18 22:36'
+updated_date: '2026-12-25 21:12'
 labels:
   - code-first
 dependencies: []
@@ -25,12 +25,12 @@ The operator decided (2026-12-13, design-code-first section 21) that the app pus
 <!-- AC:BEGIN -->
 - [ ] #1 Connect GitHub creates a private App with only the contents read and write permission and no webhook, through the manifest flow
 - [ ] #2 Each redirect step checks a one-time random state value; a wrong or reused state or an expired code fails with no stored change, and a test proves it
-- [ ] #3 The App ID, private key and installation ID are stored in the data folder with mode 0600; no route returns them, the UI never shows them, and they never reach a sandbox, a machine or a repository
-- [ ] #4 The pusher mints an installation token for each push; the key and each token join inspect_secrets, and a test proves they never appear in logs or errors
-- [ ] #5 The UI shows the connection state and a Manage on GitHub link to the App install page, and Disconnect removes the stored credentials
-- [ ] #6 Tests use no network: GitHub API calls go to a fake server
+- [x] #3 The App ID, private key and installation ID are stored in the data folder with mode 0600; no route returns them, the UI never shows them, and they never reach a sandbox, a machine or a repository
+- [x] #4 The pusher mints an installation token for each push; the key and each token join inspect_secrets, and a test proves they never appear in logs or errors
+- [x] #5 The UI shows the connection state and a Manage on GitHub link to the App install page, and Disconnect removes the stored credentials
+- [x] #6 Tests use no network: GitHub API calls go to a fake server
 - [ ] #7 The flow works on the standalone install
-- [ ] #8 docs/api.md and the design docs describe the routes and the flow
+- [x] #8 docs/api.md and the design docs describe the routes and the flow
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -73,6 +73,8 @@ Review fixes (commit 15b968d9, review-66.11.1-report.md):
 Operator 2026-12-13: no 'use an existing App' import. The operator deletes the hand-made App and uses Connect GitHub only.
 
 Merged to main (merge + c2001d08: the full check found two structure lists without github/remote; fixed). Full check after the fix of the two tests: 8052 passed before, both fixed tests pass. VM updated 2026-12-13 18:2x UTC, rollback image rollback-pre66111, data copy /var/lib/hagent.bak-66111. GET api/github answers on the Tailscale origin (not connected). Next: operator presses Connect GitHub; live check of the return and the first push.
+
+2026-12-25 backlog review at 6339f742. test_github_app.py proves criteria 3, 4 and 6, and GitHub.test.tsx criterion 5. Criterion 8: api.md and design-code-first.md section 21. Criterion 2 stays open: the install return accepts a missing state (see the deviation above). Criteria 1 and 7 need a run against GitHub.
 <!-- SECTION:NOTES:END -->
 
 ## Comments

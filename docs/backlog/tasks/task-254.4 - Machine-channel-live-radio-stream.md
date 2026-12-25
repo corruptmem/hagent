@@ -1,11 +1,11 @@
 ---
 id: TASK-254.4
 title: 'Machine channel: live radio stream'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:33'
-updated_date: '2026-12-19 00:54'
+updated_date: '2026-12-25 21:09'
 labels:
   - radio
   - app
@@ -24,11 +24,11 @@ A machine agent reads a live stream of radio records through the machine channel
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The stream sends each new record that matches its filters, in time order, within 2 seconds of its arrival at the app
-- [ ] #2 A slow reader does not grow app memory: the stream has a bounded buffer, drops the oldest records when it is full, and tells the reader how many it dropped
-- [ ] #3 An agent without the radio scope gets the error of the channel error model and no data
-- [ ] #4 A reconnect with the last record time resumes from the store, inside the raw window
-- [ ] #5 docs/design-machine.md describes the paths, the filters and the limits
+- [x] #1 The stream sends each new record that matches its filters, in time order, within 2 seconds of its arrival at the app
+- [x] #2 A slow reader does not grow app memory: the stream has a bounded buffer, drops the oldest records when it is full, and tells the reader how many it dropped
+- [x] #3 An agent without the radio scope gets the error of the channel error model and no data
+- [x] #4 A reconnect with the last record time resumes from the store, inside the raw window
+- [x] #5 docs/design-machine.md describes the paths, the filters and the limits
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -68,4 +68,12 @@ Fix round 1 (review-254.4): commits 5f6b577c (app) and f13ef936 (runner, client,
 - Each B and I fix has a test that failed before the fix. No new tool, route or code tool name.
 
 Second review (2026-12-19): no blocker, no important finding. Two minor follow-ups: m-1 a resume seq above the store top (a new store file) skips the records of the first read; the missed event states last_seq, so the gap is visible. m-2 an idle client stream kept by code past its invocation holds one of the 4 app stream slots until the child restarts. Full check on main with TASK-254.2 to 254.4 merged: passed (app 8380, machine-agent 372, integration 158+21, frontend 1188).
+
+2026-12-25 backlog review at 6339f742. Criterion 1: the_stream_of_a_real_store and the filter tests. Criterion 2: a_slow_reader_drops_the_oldest_and_gets_the_count. Criterion 3: a_stream_without_the_radio_scope_never_reaches_the_store. Criterion 4: the resume tests (all in test_radio_stream.py). Criterion 5: design-machine.md section 5.13. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The channel streams radio records and events with filters, bounds and a resume. test_radio_stream.py proves the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

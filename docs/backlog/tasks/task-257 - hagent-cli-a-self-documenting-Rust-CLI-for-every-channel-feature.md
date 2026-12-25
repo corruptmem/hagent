@@ -1,11 +1,11 @@
 ---
 id: TASK-257
 title: 'hagent-cli: a self-documenting Rust CLI for every channel feature'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-23 03:32'
+updated_date: '2026-12-25 21:07'
 labels:
   - machine
   - cli
@@ -48,4 +48,12 @@ Operator 2026-12-23: build it as components/hagent-cli, and put it into every ma
 Built on branch hagent-cli (8cffbe05), merged into main 2026-12-23, not deployed. Lead review: app part, transport and command code read, help and errors tried. Full check green: app 4489, cli 47 and 12, integration 155 and 21, machine-agent 377, agent programs 58, web 767. The check found one bug: a signal during a quiet inbox read gave exit 3 in place of 130 under load (5376 of 28887 runs before the fix, 0 of 30316 after). Open: AC 7 needs the change of hagent-default-template (text ready, publish it with the release that has the program); a run in a real machine; the PATH link needs a new machine image.
 
 2026-12-23, operator decision: the default template has one way to reach hagent, hagent-cli. hagent_machine is gone from hagent-default-template (commit c84adebc); the agent keeps a private client in hagent_agent/channel.py. Open: hagent-cli cannot start a turn of its own, so calls of a service or a timer show as counts for each hour. hagent_machine.new_turn did that. The UI text in OutsideHour.tsx still names it.
+
+2026-12-25 backlog review at 6339f742. All criteria were checked. Read-only check of the live system: hagent-cli help runs from /hagent/bin in both machines. test_hagent_cli_routes.py passes. The PATH link still needs a new machine image; no criterion asks for it.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The app puts hagent-cli into each machine, with a command for each channel route. The route test, the checks of the crate and a run in two live machines prove the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

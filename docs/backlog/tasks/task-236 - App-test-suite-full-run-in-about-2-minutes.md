@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 12:24'
+updated_date: '2026-12-25 21:09'
 labels:
   - tests
 dependencies: []
@@ -23,7 +23,7 @@ The operator asked on 2026-12-11 for a full test suite of about 2 minutes. The a
 <!-- AC:BEGIN -->
 - [ ] #1 The app tests take at most about 2 minutes on the development host with 4 workers and the temporary files on the disk (three runs, times in the notes)
 - [ ] #2 The full 'mise run check' takes at most about 2.5 minutes
-- [ ] #3 No test lost its subject: the notes list each test that was removed or merged, with the reason
+- [x] #3 No test lost its subject: the notes list each test that was removed or merged, with the reason
 - [ ] #4 The peak memory and the disk use of a run are in the notes
 <!-- AC:END -->
 
@@ -84,4 +84,6 @@ Correction: the model catalogue does not load anthropic at the start of the app.
 2026-12-11 lead: step 3 merged (fdf94051). The first full check found a test with a gap between the item and the start of the machine (b5b968c6). The second found that the jump clock also counted real time, so a host that gave the process no CPU for 5 s ended a limit of 5 s (27134170: the clock now stands still while the loop works). The third full check passed. The tests that need root and belong to this step passed in a container of the app image on the VM.
 
 2026-12-11 lead: found the cause of the failures of test_first_chunk_after_the_read_timeout_completes. The jump clock took 20 ms with no event as idle, but a busy kernel can bring data to 127.0.0.1 later. A network delay of 15 ms (netem, own network namespace on the VM) made the test fail each time. The clock now reads /proc/net/tcp and does not jump while data is on its way (d0087a64). With the fix the test passes at a delay of 150 ms, and 388 tests of 7 files pass at 30 ms. The one failure there comes from an old copy of the link fixture on the VM.
+
+2026-12-25 backlog review at 6339f742. Criterion 3: the notes of each step say that no test was removed or merged. Criterion 4 stays open: the notes give the lowest free memory of the host, not the peak memory of a run. Criteria 1 and 2 are not met: the last times are 228 s and 238 s.
 <!-- SECTION:NOTES:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-248.2
 title: Harness requests and grants on the new model
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-14 00:00'
+updated_date: '2026-12-25 21:08'
 labels:
   - machine
 dependencies: []
@@ -15,9 +15,9 @@ ordinal: 364000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 ha_scope requests carry read, control and services and no level; the grant adds exactly the approved targets and services
-- [ ] #2 The request card names what changes (for example Control: 4 entities; Services: input_number.set_value) and no longer warns about a level rise
-- [ ] #3 Partial approval, expiry and undo work on the new model, with tests
+- [x] #1 ha_scope requests carry read, control and services and no level; the grant adds exactly the approved targets and services
+- [x] #2 The request card names what changes (for example Control: 4 entities; Services: input_number.set_value) and no longer warns about a level rise
+- [x] #3 Partial approval, expiry and undo work on the new model, with tests
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -61,4 +61,12 @@ Review 248.23 fixes (branch ha-all):
 - L2: open_twin() compares grants.normal_json of the stored text. The new-request check and the reopen check of an undo both use it.
 - L3: the chat tool and the module helper request_ha_scope take any_service.
 - L4 (accepted): normal_json drops level, so the history of an old decision shows no level. An old partial approval that only lowered the level shows no 'Not granted' part, and an old level-rise grant shows its targets as Read. Display only: the undo reads the raw level and the versions.
+
+2026-12-25 backlog review at 6339f742. Criterion 1: test_machine_grants.py and test_machine_requests.py. Criterion 2: the_card_says_which_services_new_control_gets and requestCard.test.tsx. Criterion 3: test_machine_undo_plan.py, test_machine_request_undo.py and a_request_expires_after_7_days. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Requests and grants use read, control and services with no level. Tests prove the grant, the card, the partial approval and the undo.
+<!-- SECTION:FINAL_SUMMARY:END -->

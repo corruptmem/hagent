@@ -1,10 +1,10 @@
 ---
 id: TASK-249
 title: 'Machine chat: stay put while scrolled up, show ''N new messages'''
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-13 22:30'
-updated_date: '2026-12-13 22:39'
+updated_date: '2026-12-25 21:08'
 labels:
   - frontend
   - machine
@@ -21,11 +21,11 @@ The machine chat (frontend/src/harnesses/machine/MachineChat.tsx) scrolls to the
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 While the view is at the bottom (within a small slack), a new entry or more draft text keeps it at the bottom
-- [ ] #2 While the operator is scrolled up, new entries and draft updates do not move the view
-- [ ] #3 While scrolled up with unseen entries, a button shows 'N new messages' (singular for 1); a press scrolls to the bottom and the button goes; scrolled up with none unseen shows 'Jump to latest'
-- [ ] #4 A send by the operator scrolls to the bottom; loading older pages and the scroll to a linked message still work
-- [ ] #5 Vitest covers stay-put, the count, the button and send; the button is reachable by keyboard and the count is announced politely
+- [x] #1 While the view is at the bottom (within a small slack), a new entry or more draft text keeps it at the bottom
+- [x] #2 While the operator is scrolled up, new entries and draft updates do not move the view
+- [x] #3 While scrolled up with unseen entries, a button shows 'N new messages' (singular for 1); a press scrolls to the bottom and the button goes; scrolled up with none unseen shows 'Jump to latest'
+- [x] #4 A send by the operator scrolls to the bottom; loading older pages and the scroll to a linked message still work
+- [x] #5 Vitest covers stay-put, the count, the button and send; the button is reachable by keyboard and the count is announced politely
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,4 +53,12 @@ Built on branch chat-scroll (commit 5a9667a1).
 - useShowMessage did not change. Its scrollIntoView sends a scroll event, so the view then stays at the linked message.
 - npm run check: 1109 tests pass. Structure tests: 43 pass.
 - Not checked in a real browser.
+
+2026-12-25 backlog review at 6339f742. Criteria 1 to 3 and 5: machineChatScroll.test.tsx, with the keyboard and the status region. Criterion 4: the send test there, and the pinned message from an older page in machinePanels.test.tsx. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The machine chat stays in place while the operator reads older messages, and counts the new ones. Vitest proves the criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,9 +1,10 @@
 ---
 id: TASK-241.2
 title: Parallel run and cutover of a machine agent that replaces live agents
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12 00:01'
+updated_date: '2026-12-25 21:06'
 labels:
   - machine
   - deploy
@@ -25,3 +26,9 @@ The machine harness has no shadow mode (design-machine.md section 13). A replace
 - [ ] #3 A rollback procedure gives the entity IDs and control back to the old agents
 - [ ] #4 The procedure lists how to find each consumer of the old entities before the cutover
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25 backlog review at 6339f742. In Progress: the parallel run and the cut-over took place (notes of TASK-241.5, TASK-241.8 and TASK-261.4). Design-machine.md section 20.8 has the cut-over. It has no written step for the consumers of the old entities (criterion 4) and only one sentence about the way back (criterion 3).
+<!-- SECTION:NOTES:END -->

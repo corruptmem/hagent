@@ -5,11 +5,12 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-19 00:14'
+updated_date: '2026-12-25 21:10'
 labels:
   - radio
   - integration
   - app
+  - observing
 dependencies: []
 ordinal: 373000
 ---
@@ -34,6 +35,12 @@ Decisions (operator, 2026-12-18):
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 The subtasks are Done
-- [ ] #2 docs/design.md and docs/link.md describe the radio feature, the link messages and the scopes
+- [x] #2 docs/design.md and docs/link.md describe the radio feature, the link messages and the scopes
 - [ ] #3 A live install runs the feature for 24 hours with no HA Core event-loop stall from the tap
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25 backlog review at 6339f742. Criterion 2: design.md section 6 and section 8, and docs/link.md. Criterion 3 needs 24 h of live data. The tap sends records to the live app since its start on 2026-12-25 at 20:58 UTC.
+<!-- SECTION:NOTES:END -->

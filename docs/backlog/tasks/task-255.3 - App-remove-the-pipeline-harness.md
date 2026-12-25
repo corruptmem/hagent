@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-18 22:22'
-updated_date: '2026-12-19 02:30'
+updated_date: '2026-12-25 21:11'
 labels:
   - machine
   - app
@@ -24,9 +24,9 @@ Remove the pipeline harness: pipeline/, the rule engine and backtests, sub-agent
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 No module, route, setting or screen of the pipeline harness remains
-- [ ] #2 A new timestamp migration drops the pipeline tables; old migrations stay
-- [ ] #3 A test proves that a stored agent of a removed kind does not stop the app start
-- [ ] #4 The touched tests, ruff and mypy pass
+- [x] #2 A new timestamp migration drops the pipeline tables; old migrations stay
+- [x] #3 A test proves that a stored agent of a removed kind does not stop the app start
+- [x] #4 The touched tests, ruff and mypy pass
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -66,4 +66,6 @@ Merge of main into rm-pipeline (commit 168fd7fa, not pushed):
 - Regenerated: template lock hash (new client wheel); client library and frontend fixtures already matched the generators.
 - Checks: ruff, ruff format --check, strict mypy (719 files), app tests for touched/radio/link files (817 passed, 4 skipped), machine-agent radio tests (34 passed), integration test_radio (25 passed), npm run check (88 files, 1092 tests). Full app suite not run.
 - Lead decision: no /compact replacement for code agents; the chat_compaction job model stays for TASK-255.4.
+
+2026-12-25 backlog review at 6339f742. Criterion 2: test_migration_drop_pipeline.py. Criterion 3: test_unsupported_kind.py. Criterion 4: the touched tests, ruff and mypy pass. Criterion 1 stays open: the sub-agent code is still there (agents/bounds.py, parent_agent_id in the store, the router and the UI), and nothing makes a sub-agent now.
 <!-- SECTION:NOTES:END -->

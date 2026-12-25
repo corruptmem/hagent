@@ -1,11 +1,11 @@
 ---
 id: TASK-241.3
 title: 'Machine channel: read HA long-term statistics in the read scope'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12 18:34'
-updated_date: '2026-12-12 18:56'
+updated_date: '2026-12-25 21:08'
 labels:
   - machine
 dependencies: []
@@ -21,10 +21,10 @@ A code agent can call ha.get_statistics (HA long-term statistics, recorder/stati
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The channel gives HA long-term statistics for statistic IDs in the read scope, with the same arguments and result shape as the code-harness tool ha.get_statistics
-- [ ] #2 A statistic ID outside the read scope is refused and never reaches HA; a test proves it
-- [ ] #3 The runner maps ha.get_statistics to the channel path; a runner test covers it
-- [ ] #4 docs/design-machine.md section 5.2 and section 20.10 match the code
+- [x] #1 The channel gives HA long-term statistics for statistic IDs in the read scope, with the same arguments and result shape as the code-harness tool ha.get_statistics
+- [x] #2 A statistic ID outside the read scope is refused and never reaches HA; a test proves it
+- [x] #3 The runner maps ha.get_statistics to the channel path; a runner test covers it
+- [x] #4 docs/design-machine.md section 5.2 and section 20.10 match the code
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -57,4 +57,12 @@ Review fixes 2026-12-12 (review-241.3 findings 1 to 4):
 - Finding 2: the runner checks statistic_ids (list of 1 to 50 entity IDs, pattern of the code harness) and period (the five values; None and empty text are refused) before it sends a command. A bad argument gives invalid_arguments, not call_failed.
 - Finding 3: design-machine 20.10 names no_channel for a socket that closes or does not answer, and the argument check of the runner. 5.2 describes the task per read, the cap and the 60 s limit.
 - Finding 4: a message whose type is not a text gets invalid_format before the lookup. The connection stays open. Test added.
+
+2026-12-25 backlog review at 6339f742. Criteria 1 and 2: the statistics tests of test_machine_ha.py. Criterion 3: the get_statistics tests of test_runner.py. Criterion 4: design-machine.md sections 5.2 and 20.10. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The channel gives long-term statistics in the read scope, and the runner maps ha.get_statistics to it. Channel and runner tests prove it.
+<!-- SECTION:FINAL_SUMMARY:END -->

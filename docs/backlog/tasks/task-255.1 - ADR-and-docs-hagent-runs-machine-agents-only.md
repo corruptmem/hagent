@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 22:22'
-updated_date: '2026-12-18 22:36'
+updated_date: '2026-12-25 21:11'
 labels:
   - machine
   - docs
@@ -22,8 +22,8 @@ Record the decision of 2026-12-18 in an ADR. Mark the ADRs that it replaces, for
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An accepted ADR states what goes, what stays and why
-- [ ] #2 docs/api.md lists no route that the app no longer serves
+- [x] #1 An accepted ADR states what goes, what stays and why
+- [x] #2 docs/api.md lists no route that the app no longer serves
 - [ ] #3 AGENTS.md and the README files name no removed package or command
 <!-- AC:END -->
 
@@ -31,4 +31,6 @@ Record the decision of 2026-12-18 in an ADR. Mark the ADRs that it replaces, for
 
 <!-- SECTION:NOTES:BEGIN -->
 ADR docs/decisions/2026-12-18-run-machine-agents-only.md written and indexed (801e7d5b). Replacement notes added to the ADRs of 2026-11-22, 2026-11-28, 2026-12-02 (verifier, judge), 2026-12-08 (surface, VM), 2026-12-09, 2026-12-10 (knowledge) and 2026-12-11. Open: design.md, api.md, AGENTS.md and README updates after TASK-255.3 to 255.6, which remove the routes.
+
+2026-12-25 backlog review at 6339f742. Criterion 1: ADR 2026-12-18 is accepted and in the index. Criterion 2: a script compared the api/ paths of docs/api.md with the served routes: no removed route is listed as served. Criterion 3 stays open: deploy/machine/README.md still says that code and pipeline agents work as before, and lists the removed reason code app_install.
 <!-- SECTION:NOTES:END -->

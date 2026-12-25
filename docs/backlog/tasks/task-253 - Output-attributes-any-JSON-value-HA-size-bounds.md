@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 01:07'
-updated_date: '2026-12-18 02:07'
+updated_date: '2026-12-25 21:10'
 labels:
   - app
   - integration
@@ -22,12 +22,12 @@ TASK-152 limits output attributes to scalar values, 16 names, 32-character names
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 output.set and POST /outputs accept each JSON value as an attribute value: text, finite number in the orjson integer range, bool, null, list and object, at any depth up to a documented bound
-- [ ] #2 The size bounds are the HA maximum: total attribute JSON at most 16384 bytes less a documented room for the attributes that HA sets; no per-text or count bound below that
-- [ ] #3 The integration keeps list and object values; link revision 17 documents the change
+- [x] #1 output.set and POST /outputs accept each JSON value as an attribute value: text, finite number in the orjson integer range, bool, null, list and object, at any depth up to a documented bound
+- [x] #2 The size bounds are the HA maximum: total attribute JSON at most 16384 bytes less a documented room for the attributes that HA sets; no per-text or count bound below that
+- [x] #3 The integration keeps list and object values; link revision 17 documents the change
 - [ ] #4 The Outputs tab shows list and object values as short JSON
-- [ ] #5 Docs (api.md, link.md, design), client regen and a changes fragment
-- [ ] #6 Tests cover nested values, non-finite nested floats, out-of-range ints, the depth bound, the size bound and the integration
+- [x] #5 Docs (api.md, link.md, design), client regen and a changes fragment
+- [x] #6 Tests cover nested values, non-finite nested floats, out-of-range ints, the depth bound, the size bound and the integration
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,4 +51,6 @@ Follow-up: HA reserve raised to 2048 bytes (worst case of friendly_name/unit/dev
 Merged b6a09f41, pushed. Deployed to the VM 2026-12-18 01:54 UTC (rollback image localhost/hagent:rollback-pre253, data copy /var/lib/hagent.bak-253); running app reports link revision 17 and bound 14336, link reconnected, no errors. The first build was OOM-killed (VM now has 3.7 GiB): moved 718 MB of tarballs from tmpfs /tmp to /var/tmp/from-tmp-20261218, then the build passed. Machine image 10 built in ~/image10 on the VM (fingerprint 5a5a1b4c...); not put into any machine yet. Open: live HA integration copy (needs an HA restart) so HA keeps list/object values; update of the Occupancy machine to image 10 (only changes the testing-output bound).
 
 2026-12-18 02:05 UTC: copied the main integration into HA /config/custom_components/hagent (backup /config/hagent-integration.bak-253) and restarted HA 2026.12.2. HA now shows the nested Occupancy attributes (sensor.kitchen_occupancy_dwell anna_pct etc.). Live app local_hagent 0.6.0 started; VM link reconnected. Open: Occupancy machine to image 10 (optional).
+
+2026-12-25 backlog review at 6339f742. Criteria 1, 2 and 6: test_output_attributes.py. Criterion 3: test_outputs.py of the integration and docs/link.md, revision 17. Criterion 5: api.md, link.md, test_client_library.py and the fragment. Criterion 4 is not true now: the Outputs tab went with the code harness (TASK-255.4), and the /outputs panel shows no attributes.
 <!-- SECTION:NOTES:END -->

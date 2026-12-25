@@ -4,7 +4,7 @@ title: 'Machine: remove the layout before TASK-256 (fallbacks, old env files, op
 status: To Do
 assignee: []
 created_date: '2026-12-19 02:15'
-updated_date: '2026-12-23 01:36'
+updated_date: '2026-12-25 21:11'
 labels: []
 dependencies:
   - TASK-256
@@ -34,4 +34,6 @@ TASK-256 moved each machine to one /hagent folder (ipc/, bin/, run/). To keep th
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-23: AC 1 to 3 cover code that TASK-261 removes from this repository. Do them there, or drop them when TASK-261 is done.
+
+2026-12-25 backlog review at 6339f742. To Do is correct: no work started. No live machine has the old layout, so the task can start. The host folder opt/ is still on the VM.
 <!-- SECTION:NOTES:END -->

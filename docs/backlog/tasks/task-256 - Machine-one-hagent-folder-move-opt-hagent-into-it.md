@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-22 01:54'
+updated_date: '2026-12-25 21:11'
 labels:
   - machine
 dependencies: []
@@ -33,11 +33,11 @@ Remove /opt/hagent, /run/hagent, the Python stub program (client_dir.PROGRAM) an
 <!-- AC:BEGIN -->
 - [ ] #1 A new machine has /hagent/ipc/hagent.sock, /hagent/bin/ and /hagent/run/ (with env and the metadata files), all read-only in the machine; a test on Incus proves that root in the machine cannot change them
 - [ ] #2 An unrelated host user cannot connect to the socket; the test of TASK-210.3 passes on the new path
-- [ ] #3 Each service and login shell loads /hagent/run/env
-- [ ] #4 No machine has /opt/hagent or /run/hagent; the allowlist refuses the old devices and mount entries
+- [x] #3 Each service and login shell loads /hagent/run/env
+- [x] #4 No machine has /opt/hagent or /run/hagent; the allowlist refuses the old devices and mount entries
 - [ ] #5 A machine of an older image gets the new layout through update-agent.sh or at its next start, and keeps a working channel and env; a test proves the path
 - [ ] #6 The updates of /hagent/bin and /hagent/run stay atomic, and a revert or restore keeps the three mounts
-- [ ] #7 design-machine.md sections 3.1 to 3.6 and the default agent instructions describe the layout
+- [x] #7 design-machine.md sections 3.1 to 3.6 and the default agent instructions describe the layout
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -103,4 +103,6 @@ VM order: import image 11 (README step 3) before the app deploy; then the steps 
 2026-12-19 lead: review 2 (briefs/review2-256-report.md) found the branch ready. Lead fixed finding 1 (67ff49fa: 5 s limit and aiohttp/OS errors on the /etc/hagent-image read; test fails without the fix) and the README nits 3 and 7. Left for TASK-256.1: more unit tests of hostile image-file cases (directory, oversized file, bad value), the fallback that also drops /hagent/bin when only /hagent/run blocks, and stale .env-* temp files after a killed app run.
 
 2026-12-22 deploy on the VM: image 11 is hagent-default (old image kept as hagent-default-v6). update-agent.sh ran on both machines, then the app (d888d971) started. A restart through the app moved each machine to /hagent/{ipc,bin,run}. A second update-agent.sh run removed the old-layout files and /opt/hagent. Snapshots: schedule-20261222t014556z-pre256 and schedule-20261222t015329z-post256. App data backup: /var/lib/hagent.bak-20261222-pre256. Podman rollback tag: localhost/hagent:rollback-pre256. The Incus tests on the VM found four test faults (fixed in fefdef62) and TASK-259.
+
+2026-12-25 backlog review at 6339f742. Read-only check of both live machines: no /opt/hagent and no /run/hagent, and a login shell and the units load /hagent/run/env. Criterion 4 also has the_allowlist_refuses_the_old_layout. Criterion 7: design-machine.md sections 3.1 to 3.6 and the agent instructions. Criterion 1 is not met: TASK-259 shows that root can remount /hagent/ipc. Criteria 2, 5 and 6 need a recorded pass of the Incus tests.
 <!-- SECTION:NOTES:END -->

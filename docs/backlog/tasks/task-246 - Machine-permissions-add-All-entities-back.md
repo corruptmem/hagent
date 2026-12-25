@@ -1,11 +1,11 @@
 ---
 id: TASK-246
 title: 'Machine /permissions: add All entities back'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:26'
-updated_date: '2026-12-13 20:35'
+updated_date: '2026-12-25 21:08'
 labels:
   - machine
   - frontend
@@ -23,9 +23,9 @@ The /permissions panel of a machine agent shows the row 'All entities' when tool
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The add form offers 'All entities' with Read or Control; a save sets tools.ha.scope.all and the level, as one definition version
-- [ ] #2 Removing 'All entities', or the last HA target, asks for confirmation that names the effect (the agent loses all HA access)
-- [ ] #3 Frontend tests cover adding All entities with Read and with Control, and the confirmation on removal
+- [x] #1 The add form offers 'All entities' with Read or Control; a save sets tools.ha.scope.all and the level, as one definition version
+- [x] #2 Removing 'All entities', or the last HA target, asks for confirmation that names the effect (the agent loses all HA access)
+- [x] #3 Frontend tests cover adding All entities with Read and with Control, and the confirmation on removal
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -46,4 +46,12 @@ Built removalEffect. The panel computes the removal first. When the level goes t
 The add form shows the checkbox All entities only when scope.all is false. The checkbox hides the name field. CSS: .machine-permission-all takes a full line for phones.
 No back-end change: HAScope accepts all=true at read or control. kinds.py lists tools.ha.scope.all only as a shown field.
 Checks: touched vitest files pass (37 tests). npm run check passes (90 files, 1102 tests). Structure tests pass (43).
+
+2026-12-25 backlog review at 6339f742. TASK-248 replaced scope.all and the level with read.all and control.all; the behaviour is the same. machinePermissionPanels.test.tsx adds all entities with Read and with Control as one save, and asks before a removal. The named tests passed in this review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The operator can add All entities again, and a removal asks first. Panel tests prove the criteria on the new permission model.
+<!-- SECTION:FINAL_SUMMARY:END -->

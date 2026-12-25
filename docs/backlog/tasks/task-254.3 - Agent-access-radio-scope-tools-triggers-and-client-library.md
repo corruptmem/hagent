@@ -1,11 +1,11 @@
 ---
 id: TASK-254.3
 title: 'Agent access: radio scope, tools, triggers and client library'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:33'
-updated_date: '2026-12-18 23:59'
+updated_date: '2026-12-25 21:07'
 labels:
   - radio
   - app
@@ -65,4 +65,12 @@ Fix round 1 (2026-12-18), branch radio-tools, rebased onto the fixed store (radi
 - M-2 to M-8: fixed. M-5 is fixed in the tool (next_since, the last time of a cut history is left out), not in reader.py.
 - New: radio.list_present, GET /radio/present and hagent.radio.list_present.
 - Checks: touched tests, structure tests and runner tests pass; ruff and strict mypy clean on the changed files.
+
+2026-12-25 backlog review at 6339f742. All criteria were checked. test_radio_tools.py, test_radio_triggers.py and the runner tests pass. The code is in the live revision 78d11480.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Machine agents read the radio store through /radio routes with their own scope, and triggers fire on derived radio events. The tests prove the scope refusal and one fire for a burst.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-241
 title: Move live code agents to machine agents on the standalone install
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12 00:01'
-updated_date: '2026-12-18 22:33'
+updated_date: '2026-12-25 21:06'
 labels:
   - machine
   - deploy
@@ -24,7 +24,7 @@ The operator decided to move live code agents from the HA app install to machine
 - [ ] #1 A machine agent can run beside the old agent with read scope and outputs under new keys, and a cutover gives the old entity IDs back to the new outputs
 - [ ] #2 The old agent can take control again in one step after a cutover
 - [ ] #3 Each harness gap that blocks a live controller has its own task
-- [ ] #4 A documented procedure moves the repository and the learned state of an agent into a machine agent
+- [x] #4 A documented procedure moves the repository and the learned state of an agent into a machine agent
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -37,4 +37,6 @@ Operator decisions 2026-12-12:
 - The cutover happens when the operator is satisfied that the behaviour is identical. A unified model and a new planner come only after the cutover.
 - The machine egress allowlist is set by the operator path (management API), not by an agent.
 - Blocker for the cutover: TASK-210.43.
+
+2026-12-25 backlog review at 6339f742. In Progress, because the subtasks have finished work. Criterion 4: design-machine.md section 20.8 gives the procedure, with the repository, state/ and the cut-over. Criteria 1 to 3 stay open for the lead.
 <!-- SECTION:NOTES:END -->
