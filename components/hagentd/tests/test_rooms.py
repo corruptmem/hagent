@@ -318,10 +318,8 @@ async def test_a_removed_link_stops_the_next_mention(rooms: Rooms) -> None:
     assert (hidden["text"], hidden["withheld"], hidden["mentions"]) == (None, True, [])
     (seen,) = (await rooms.agent(c, "GET", path))["messages"]
     assert (seen["text"], seen["withheld"]) == ("for you", False)
-    # The link back also counts: the answer of Ben goes to nobody.
-    assert _codes(await rooms.post(b, room["id"], a)) == {a.id: "peer_not_allowed"} or (
-        _codes(await rooms.post(b, room["id"], a)) == {a.id: "peer_not_accepted"}
-    )
+    # The link back also counts: the answer of Ben wakes nobody.
+    assert _codes(await rooms.post(b, room["id"], a)) == {a.id: "peer_not_accepted"}
 
 
 async def test_a_person_adds_any_agent_and_the_grant_holds_for_the_members_of_then(
@@ -341,6 +339,19 @@ async def test_a_person_adds_any_agent_and_the_grant_holds_for_the_members_of_th
     assert refused["error"]["code"] == "peer_not_allowed"
     await rooms.person("PUT", f"/{room}/members/{c.id}")
     assert _codes(await rooms.post(c, room, b)) == {b.id: None}
+
+
+async def test_a_grant_does_not_cover_an_agent_that_joins_later(rooms: Rooms) -> None:
+    """A person added Ada. Ada added Cid, so only the links permit their talk."""
+    a, c = await _linked(rooms.env, "Ada", "Cid")
+    room = await rooms.room(a)
+    await rooms.agent(a, "POST", f"/{room}/members", {"agent_id": c.id})
+    assert _codes(await rooms.post(a, room, c)) == {c.id: None}
+    await _peers(rooms.env, c, accept_from=[])
+    assert _codes(await rooms.post(a, room, c)) == {c.id: "peer_not_accepted"}
+    # A person adds Cid again: the grant covers Ada now.
+    await rooms.person("PUT", f"/{room}/members/{c.id}")
+    assert _codes(await rooms.post(a, room, c)) == {c.id: None}
 
 
 async def test_a_peer_reads_no_old_text_of_an_agent_that_left(rooms: Rooms) -> None:
@@ -476,10 +487,9 @@ async def test_a_change_applies_to_a_mention_that_waits(
         return (mention["state"], mention["code"]) == ("refused", code)
 
     await _until(refused)
-    rows = await rooms.env.db(
-        "SELECT 1 FROM machine_inbox WHERE attempt > 0 AND kind = 'room'"
-    )
-    assert rows == []
+    assert await rooms.env.db(f"{ROOM_ITEMS} AND attempt > 0") == []
+    # A change before the item goes in makes no item, and starts no machine.
+    assert len(await rooms.env.db(ROOM_ITEMS)) == (0 if early else 1)
 
 
 async def test_an_item_that_the_agent_has_stays_after_a_pause(rooms: Rooms) -> None:
@@ -559,6 +569,21 @@ async def test_a_mention_and_an_a2a_message_share_the_limit(rooms: Rooms) -> Non
     since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
     wakes = await rooms.env.h.db.run(lambda c: peer_wakes(c, b.id, since))
     assert wakes[a.id][1] == 2
+
+
+async def test_a_call_to_an_a2a_port_counts_for_the_mentions(
+    rooms: Rooms, a2a_port: Port
+) -> None:
+    a, b = await _linked(rooms.env, "Ada", "Ben", max_per_hour=1)
+    status, found = await rooms.env.call(
+        b.id, "PUT", "/ports/calls", {"port": a2a_port.port, "mode": "a2a"}
+    )
+    assert status == 201, found
+    room = await rooms.room(a, b)
+    path = f"/a2a/{b.id}/message:send"
+    status, found = await rooms.env.call(a.id, "POST", path, _send())
+    assert status == 200, found
+    assert _codes(await rooms.post(a, room, b)) == {b.id: "peer_rate_limit"}
 
 
 async def test_posts_at_the_same_time_do_not_pass_the_limit_together(
@@ -642,6 +667,8 @@ async def test_a_crash_after_the_submit_makes_no_second_item(rooms: Rooms) -> No
     await _restart(rooms)
     (item,) = await rooms.items(b, wait=20)
     assert len(await rooms.env.db(ROOM_ITEMS)) == 1
+    states = await rooms.env.db("SELECT state FROM room_mentions")
+    assert [r["state"] for r in states] == ["sent"]
     # The invocation waits for the item again after the restart.
     await rooms.env.ack(b.id, item["id"])
 
