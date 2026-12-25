@@ -598,6 +598,8 @@ async def test_deny_changes_nothing(env: Env) -> None:
     assert item["data"] == {
         "request_id": found["id"],
         "decision": "denied",
+        "user_id": None,
+        "user_name": None,
         "note": "Not now.",
         "version": None,
         "granted": None,
