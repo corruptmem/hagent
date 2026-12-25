@@ -7693,12 +7693,6 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
   overflow-wrap: anywhere;
 }
 
-.machine-problem-output {
-  max-height: 12rem;
-  overflow: auto;
-  white-space: pre-wrap;
-}
-
 .machine-problem-cause {
   display: -webkit-box;
   overflow: hidden;

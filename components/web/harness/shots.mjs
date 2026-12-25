@@ -114,52 +114,14 @@ const SCREENS = [
   ["agent-new", "agents/new"],
   ["agent-new-machine", "agents/new/machine"],
   [
-    "agent-new-machine-template",
+    "agent-new-machine-image",
     "agents/new/machine",
     async (page) => {
       await page.getByLabel("Name").fill("Energy planner");
-      await page.getByRole("radio", { name: /Template repository/ }).click();
-      const field = page.getByLabel("Repository");
-      await field.fill("https://github.com/example/energy-planner-machine");
+      const field = page.getByLabel("Machine image");
+      await field.fill("https://files.example.org/planner/v3/machine.tar.xz");
       await field.press("Enter");
-      await page.getByText(/Template found at/).waitFor();
-    },
-  ],
-  [
-    "agent-new-machine-ssh",
-    "agents/new/machine",
-    async (page) => {
-      await page.getByLabel("Name").fill("Energy planner");
-      await page.getByRole("radio", { name: /Template repository/ }).click();
-      const field = page.getByLabel("Repository");
-      await field.fill(
-        "git@git.example.org:example/energy-planner-machine.git",
-      );
-      await field.press("Enter");
-      await page.getByText(/Template found at/).waitFor();
-      await page.getByRole("button", { name: /Branch or tag: main/ }).click();
-      await page.getByRole("option", { name: /overnight/ }).click();
-      await page.getByText(/5e6f7a8/).waitFor();
-    },
-  ],
-  [
-    "agent-new-machine-ssh-menu",
-    "agents/new/machine",
-    async (page) => {
-      await page.getByLabel("Name").fill("Energy planner");
-      await page.getByRole("radio", { name: /Template repository/ }).click();
-      const field = page.getByLabel("Repository");
-      await field.fill(
-        "git@git.example.org:example/energy-planner-machine.git",
-      );
-      await field.press("Enter");
-      await page.getByText(/Template found at/).waitFor();
-      await page.getByRole("button", { name: /Branch or tag: main/ }).click();
-      await page.getByRole("option", { name: /overnight/ }).click();
-      await page.getByText(/5e6f7a8/).waitFor();
-      await page
-        .getByRole("button", { name: /Branch or tag: feature/ })
-        .click();
+      await page.getByText(/hagent downloads it/).waitFor();
     },
   ],
   [
@@ -313,8 +275,7 @@ const SCREENS = [
     `machine-panel-status-${name}`,
     `agents/${MACHINE}/chat?view=status&fault=${name}`,
   ]),
-  ["machine-setup-failed", `agents/${MACHINE}/chat?fault=setup`],
-  ["settings-machine-template", "settings/machine/template"],
+  ["settings-machine-image", "settings/machine/image"],
   ["machine-inbox-not-read", `agents/${MACHINE}/chat?fault=inbox`],
   ["machine-inboxes-named", `agents/${MACHINE}/chat?fault=named-inboxes`],
   [

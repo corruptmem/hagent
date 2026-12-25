@@ -71,12 +71,12 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     Content: RetentionPage,
     settings: ["record_retention", "trace_limits"],
   },
-  // TASK-261.2: the template of a new machine agent.
+  // TASK-264.2: the image of a new machine agent.
   {
-    id: "template",
-    title: "Template",
+    id: "image",
+    title: "Image",
     Content: NewMachinesPage,
-    settings: ["default_template"],
+    settings: ["default_image"],
   },
   // TASK-210.40: the refused networks of the egress proxy.
   {

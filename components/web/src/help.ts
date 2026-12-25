@@ -432,9 +432,9 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: "The models that agents may use. Each entry is a pattern of <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. * alone allows each model. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Only a person can change this setting.",
     example: "openai/* or openrouter/anthropic/claude-*",
   },
-  default_template: {
-    label: "Default template",
-    help: "The git repository that a new machine starts from when you name no other one. An https URL of a public repository. Its setup script and its agent run as root in the new machine. Empty: a machine with no template. A change applies only to new agents.",
+  default_image: {
+    label: "Default image",
+    help: "The https address of the machine image that a new machine agent starts from when you name no other one. The release must have a SHA-256 file or digest. The code of the image runs as root in the new machine. A change applies only to new agents.",
   },
   library_skills_default: {
     label: "Default skills",
@@ -540,9 +540,9 @@ export const SETTINGS_SECTIONS = {
       "The web proxy of machine agents refuses private addresses and the networks of the sandbox host. Add the other networks of your home here. Only you can change this value.",
   },
   newMachines: {
-    title: "Template of new machines",
+    title: "Image of new machines",
     intro:
-      "A new machine agent starts from this template. The agent owns its copy, and hagent never updates it. Only you can change this value.",
+      "A new machine agent starts from the newest release at this address. The agent owns its copy, and hagent never updates it. Only you can change this value.",
   },
   traceLimits: {
     title: "Traces",
@@ -1123,37 +1123,23 @@ export const NEW_MACHINE_TEXT = {
   namePlaceholder: "Energy planner",
   briefPlaceholder:
     "Plan the dishwasher and washing machine runs for the cheapest hours of the day. Read the tariff sensor; never start an appliance yourself.",
-  base: "Machine base",
-  defaultTitle: "Default agent",
-  defaultText:
-    "The hagent default agent. It chats, runs shell commands and keeps timers. The agent owns its copy and can change it.",
-  plainTitle: "Machine with no template",
-  plainText:
-    "Debian with Python. No template repository is set in Settings, Machine, Template.",
-  tryAgain: "Try again",
+  image: "Machine image",
+  imageHint:
+    "The https address of a machine image. The image holds the system and the agent program. Its code runs as root in the machine of the agent.",
+  check: "Check",
+  useDefault: "Use the default image",
+  checking: "Reading the release…",
+  needCheck: "Check the address before Create.",
+  release: (name: string) => `Release ${name}`,
+  noRelease: "No release name",
+  imported: "already on this host",
+  notImported: "hagent downloads it at the create",
+  creating: "hagent creates the agent…",
+  importing:
+    "hagent downloads and imports the image. This can take some minutes. Keep this page open.",
   pypi: "Allow downloads of Python packages (pypi.org)",
   pypiNote:
-    "The default agent installs its packages at its first start. You can change the allowed hosts later in the permissions of the agent.",
-  templateTitle: "Template repository",
-  templateText:
-    "A git repository with a setup script and your own agent code. hagent builds the machine from it.",
-  repository: "Repository",
-  repositoryPlaceholder: "https://github.com/example/energy-planner-machine",
-  ref: "Branch or tag",
-  check: "Check",
-  checking: "Reading the template…",
-  found: "Template found at",
-  setup: "setup script",
-  noSetup: "no setup script",
-  port: (n: number, mode: string) =>
-    `${String(n)} ${mode} port${n === 1 ? "" : "s"}`,
-  needCheck: "Check the repository before Create.",
-  hostKey: (host: string, type: string) =>
-    `First connection to ${host}. Compare this ${type} host key fingerprint with the one that the host publishes:`,
-  privateRepo: "Private repository",
-  deployKey: "Deploy key",
-  deployKeyHint:
-    "An SSH private key with read access to this repository only. Use an ssh URL (git@host:owner/repo.git). hagent stores the key and never shows it again.",
+    "The agent can then install packages. You can change the allowed hosts later in the permissions of the agent.",
   skills: "Customise skills",
   defaultSkills: "Default skills",
   noDefaultSkills:

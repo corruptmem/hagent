@@ -69,8 +69,8 @@ export const MACHINE_NEW: MachineNew = {
     max: { daily_usd: 5, memory_mib: 2048, cpus: 2, disk_gib: 16 },
   },
   skills: [{ name: "tariff-math", description: "Tariffs.", source: null }],
-  base: { name: "debian-13", label: "Debian 13" },
-  template: "https://git.example.com/owner/default.git",
+  image:
+    "https://github.com/example/image/releases/latest/download/machine.tar.xz",
 };
 /** GET api/github with no connection (TASK-66.11.1). */
 export const GITHUB_OFF = {

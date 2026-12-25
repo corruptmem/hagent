@@ -10,7 +10,7 @@ import {
 } from "./seed/cache";
 import defaults from "../src/test/fixtures/defaults.json";
 import harnessFixture from "../src/test/fixtures/harnesses.json";
-import { MACHINE_NEW, templatePreview } from "./seed/machineNew";
+import { AGENT_IMAGE, MACHINE_NEW, imageCheck } from "./seed/machineNew";
 import type { Agent } from "../src/api/types";
 import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
 import { pushState } from "./push";
@@ -340,9 +340,11 @@ export function answer(
   }
   if (method === "POST" && path === "api/skills/import")
     return ok(SKILL_PREVIEW);
-  // The New machine agent page (TASK-210.30): any URL is a template.
-  if (method === "POST" && path === "api/machine/template/check")
-    return ok(templatePreview(body));
+  // The New machine agent page (TASK-264.2): any URL is an image.
+  if (method === "POST" && path === "api/machine/image/check")
+    return ok(imageCheck(body));
+  if (method === "GET" && /^api\/agents\/\w+\/machine\/image$/.test(path))
+    return ok({ image: AGENT_IMAGE });
   if (method === "POST" && path === "api/machine/agents" && agent)
     return ok(agent);
   // The undo of a decision on a harness request (TASK-210.42).

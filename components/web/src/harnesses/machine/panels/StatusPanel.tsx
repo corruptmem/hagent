@@ -22,6 +22,7 @@ import {
   type MachineRunState,
   type MachineState,
 } from "../../../api/machineState";
+import { machineNewApi, machineNewKeys } from "../../../api/machineNew";
 import { agentQuery } from "../../../api/queries";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
@@ -149,6 +150,7 @@ function Machine({
         ) : null}
       </Steps>
       <p className="meta machine-image">{aboutOf(data)}</p>
+      <Origin agentId={agentId} />
       {late ? (
         <p className="meta" role="status">
           No new values: the app did not answer the last read.
@@ -197,6 +199,25 @@ function Machine({
       <h3 className="machine-previous">Processes</h3>
       <Processes data={data} />
     </>
+  );
+}
+
+/** The release and the hash of the image that the agent started from
+ * (TASK-264.2). An older agent has no record. */
+function Origin({ agentId }: { agentId: string }) {
+  const { data } = useQuery({
+    queryKey: machineNewKeys.image(agentId),
+    queryFn: () => machineNewApi.image(agentId),
+    staleTime: Infinity,
+    retry: false,
+  });
+  if (!data?.image) return null;
+  const { address, release, sha256 } = data.image;
+  return (
+    <p className="meta machine-image" title={address}>
+      Created from {release === null ? "an image" : nameText(release, 80)} ·
+      SHA-256 <code>{sha256.slice(0, 12)}</code>
+    </p>
   );
 }
 

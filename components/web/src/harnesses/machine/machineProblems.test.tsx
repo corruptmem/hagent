@@ -3,7 +3,6 @@
  * call of the agent works, and how many inbox items wait.
  */
 import { screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { MachineProblems } from "../../api/machineChat";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
@@ -162,59 +161,6 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText(title)).toBeVisible();
-  });
-
-  it("shows the error of a failed setup and runs it again", async () => {
-    const message =
-      "The setup of the machine from its template failed: it ended with exit code 1.\nno such package\n<b>end</b>";
-    const { calls } = machineApp({
-      problems: [
-        {
-          code: "setup_failed",
-          message,
-          since: "2026-12-23T10:00:00+00:00",
-          until: null,
-        },
-      ],
-      waiting: 1,
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const title = await screen.findByText("The setup of the machine failed");
-    const box = within(title.parentElement as HTMLElement);
-    expect(box.getByText(/it ended with exit code 1\.$/)).toBeVisible();
-    // The output is text of the machine: no markup.
-    expect(box.getByText(/no such package/).textContent).toBe(
-      "no such package\n<b>end</b>",
-    );
-    await userEvent.click(
-      box.getByRole("button", { name: "Run the setup again" }),
-    );
-    expect(calls).toContainEqual(
-      expect.objectContaining({
-        method: "POST",
-        path: `${BASE}/state`,
-        body: { action: "restart" },
-      }),
-    );
-  });
-
-  it("offers no new try while the setup runs", async () => {
-    machineApp({
-      problems: [
-        {
-          code: "setup_running",
-          message: "The setup script of the template runs.",
-          since: "2026-12-23T10:00:00+00:00",
-          until: null,
-        },
-      ],
-      waiting: 1,
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(
-      await screen.findByText("The machine is being set up"),
-    ).toBeVisible();
-    expect(screen.queryByRole("button", { name: /setup again/ })).toBeNull();
   });
 
   it("gives a next step with the commands of the chat", async () => {

@@ -6,7 +6,7 @@
   "compaction_max_output_tokens",
   "daily_budget_usd",
   "database_warning_mb",
-  "default_template",
+  "default_image",
   "egress_refused_networks",
   "genai_prices_auto_update",
   "library_skills_default",

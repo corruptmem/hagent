@@ -28,6 +28,7 @@ export function NewAgentForm({
   submit = api.createAgent,
   blocked = false,
   namePlaceholder = NEW_AGENT_TEXT.namePlaceholder,
+  pendingText,
 }: {
   kind: AgentKind;
   /** The definition fields that the harness sets from its controls. It
@@ -43,6 +44,8 @@ export function NewAgentForm({
   /** True while a field of the harness is not ready: Create is off. */
   blocked?: boolean;
   namePlaceholder?: string;
+  /** What a long create does now. */
+  pendingText?: string;
 }) {
   const defaults = useQuery(defaultsQuery());
   const client = useQueryClient();
@@ -109,6 +112,11 @@ export function NewAgentForm({
             {createLabel}
           </button>
         </div>
+        {create.isPending && pendingText ? (
+          <p className="new-agent-hint" role="status">
+            {pendingText}
+          </p>
+        ) : null}
         {issues.length ? (
           <div className="error-box" role="alert">
             {issues.map((issue, i) => (

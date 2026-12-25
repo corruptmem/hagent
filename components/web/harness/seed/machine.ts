@@ -507,24 +507,9 @@ const OPTIONS: MachineOption[] = [
 ];
 
 /** `?fault=named-inboxes`: the agent has more than one inbox (TASK-266.3).
- * `?fault=inbox`: the agent does not read its inbox (TASK-210.33).
- * `?fault=setup`: the setup of the template failed (TASK-261.2). */
+ * `?fault=inbox`: the agent does not read its inbox (TASK-210.33). */
 function problems(): MachineProblems {
   const fault = new URLSearchParams(location.search).get("fault");
-  if (fault === "setup")
-    return {
-      problems: [
-        {
-          code: "setup_failed",
-          message:
-            "The setup of the machine from its template failed: it ended with exit code 2.\nhagent: the setup script setup.sh starts\nerror: Failed to fetch: `https://files.pythonhosted.org/packages/example-1.0.0-py3-none-any.whl`\n  Caused by: tunnel error: unsuccessful",
-          since: ago(4 * MINUTE),
-          until: null,
-        },
-      ],
-      waiting: 1,
-      last_read: null,
-    };
   if (fault === "named-inboxes")
     return {
       problems: [

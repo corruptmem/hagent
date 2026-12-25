@@ -1,11 +1,12 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useId, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useId, useState } from "react";
 import {
   machineNewApi,
   machineNewKeys,
+  type ImageCheck,
   type MachineNew,
-  type TemplatePreview,
 } from "../../api/machineNew";
+import { ApiError } from "../../api/client";
 import { skillsQuery } from "../../api/queries";
 import type { AgentDefinition } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -19,29 +20,12 @@ import { NewAgentForm } from "../NewAgentForm";
 import type { NewAgentProps } from "../registry";
 import "./newMachine.css";
 
-type Base = "default" | "template";
-
 /** The text values of the limit inputs. */
 interface LimitDraft {
   daily_usd: string;
   memory_mib: string;
   cpus: string;
   disk_gib: string;
-}
-
-/** The short form of a commit, as git shows it. */
-const short = (commit: string) => commit.slice(0, 7);
-
-/** The facts of the check line: the base, the setup script, the entry and
- * the ports. */
-function previewFacts(preview: TemplatePreview): string[] {
-  const facts = [preview.base.label, preview.setup ? TEXT.setup : TEXT.noSetup];
-  if (preview.agent) facts.push(preview.agent);
-  const ports = preview.ports;
-  const first = ports[0];
-  if (ports.length === 1 && first) facts.push(TEXT.port(1, first.name));
-  else if (ports.length > 1) facts.push(TEXT.port(ports.length, "network"));
-  return facts;
 }
 
 /** A number of an input, or null for an empty or bad value. */
@@ -52,11 +36,10 @@ function numberOf(text: string): number | null {
 }
 
 /**
- * The creation screen of a machine agent (TASK-210.3, TASK-210.30): the
- * name, the brief, the machine base (the default template or another
- * repository), the skills and the limits. A template must pass the check
- * before Create; the create names the commit that the check showed, and
- * the app builds from that commit.
+ * The creation screen of a machine agent (TASK-210.3, TASK-264.2): the
+ * name, the brief, the image, the skills and the limits. The page shows the
+ * release and the hash of the image before Create. The create names that
+ * hash, and the app refuses another one.
  */
 export default function NewMachineAgent({ kind }: NewAgentProps) {
   const info = useQuery({
@@ -64,10 +47,10 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
     queryFn: machineNewApi.defaults,
   });
   const [brief, setBrief] = useState("");
-  const [base, setBase] = useState<Base>("default");
-  const [url, setUrl] = useState("");
-  const [key, setKey] = useState("");
-  const [preview, setPreview] = useState<TemplatePreview | null>(null);
+  // The text of the address field, and the address of the last check. Null:
+  // the default image.
+  const [typed, setTyped] = useState<string | null>(null);
+  const [asked, setAsked] = useState<string | null>(null);
   const [customSkills, setCustomSkills] = useState(false);
   const [chosen, setChosen] = useState<readonly string[] | null>(null);
   const [customLimits, setCustomLimits] = useState(false);
@@ -75,26 +58,12 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
   const [pypi, setPypi] = useState(true);
   const briefId = useId();
 
-  const check = useMutation({
-    mutationFn: (args: { url: string; ref: string | null }) =>
-      machineNewApi.check({
-        url: args.url,
-        ref: args.ref,
-        deploy_key: key.trim() || null,
-      }),
-    onSuccess: setPreview,
-    onMutate: () => {
-      setPreview(null);
-    },
-  });
-
-  // The default template (TASK-261.2): the page shows its commit, and the
-  // create names that commit.
-  const defaultUrl = info.data?.template ?? null;
-  const standard = useQuery({
-    queryKey: machineNewKeys.template(defaultUrl ?? ""),
-    queryFn: () => machineNewApi.check({ url: defaultUrl ?? "" }),
-    enabled: defaultUrl !== null && base === "default",
+  const defaultImage = info.data?.image ?? "";
+  const address = asked ?? defaultImage;
+  const check = useQuery({
+    queryKey: machineNewKeys.check(address),
+    queryFn: () => machineNewApi.check(address),
+    enabled: address !== "",
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -105,18 +74,16 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
   const defaults = data.skills.map((s) => s.name);
   const names = chosen ?? defaults;
   const draft = limits ?? draftOf(data);
-  const current =
-    preview !== null && preview.url === url.trim() ? preview : null;
-  const picked = base === "template" ? current : (standard.data ?? null);
-  const blocked =
-    base === "template"
-      ? current === null || check.isPending
-      : defaultUrl !== null && picked === null;
-
-  const runCheck = (ref: string | null) => {
-    const typed = url.trim();
-    if (!typed) return;
-    check.mutate({ url: typed, ref });
+  const url = (typed ?? defaultImage).trim();
+  // An edit of the address after the check needs a new check.
+  const image =
+    url === address && !check.isFetching && !check.error
+      ? (check.data ?? null)
+      : null;
+  const runCheck = () => {
+    if (!url) return;
+    if (url === address) void check.refetch();
+    else setAsked(url);
   };
 
   const fields = (d: AgentDefinition): Partial<AgentDefinition> => {
@@ -151,21 +118,22 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
       aside={<BriefGuide />}
       createLabel={TEXT.create}
       namePlaceholder={TEXT.namePlaceholder}
-      blocked={blocked}
-      submit={(definition) =>
-        machineNewApi.create({
-          definition,
-          template: picked
-            ? {
-                url: picked.url,
-                ref: picked.ref,
-                ref_kind: picked.ref_kind,
-                commit: picked.commit,
-              }
-            : null,
-          deploy_key: base === "template" && key.trim() ? key : null,
-        })
-      }
+      blocked={image === null}
+      pendingText={image?.imported ? TEXT.creating : TEXT.importing}
+      submit={async (definition) => {
+        if (!image) throw new Error(TEXT.needCheck);
+        try {
+          return await machineNewApi.create({
+            definition,
+            image: { url: image.address, sha256: image.sha256 },
+          });
+        } catch (error) {
+          // Show the new release and its hash.
+          if (error instanceof ApiError && error.code === "image_changed")
+            void check.refetch();
+          throw error;
+        }
+      }}
     >
       <div className="new-agent-field">
         <label className="new-agent-label" htmlFor={briefId}>
@@ -185,63 +153,58 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
       </div>
 
       <div className="new-agent-field">
-        <span className="new-agent-label" id={`${briefId}-base`}>
-          {TEXT.base}
-        </span>
-        <div
-          className="machine-base"
-          role="radiogroup"
-          aria-labelledby={`${briefId}-base`}
-        >
-          <BaseCard
-            checked={base === "default"}
-            title={defaultUrl === null ? TEXT.plainTitle : TEXT.defaultTitle}
-            text={defaultUrl === null ? TEXT.plainText : TEXT.defaultText}
-            onPick={() => {
-              setBase("default");
-            }}
-          />
-          <BaseCard
-            checked={base === "template"}
-            title={TEXT.templateTitle}
-            text={TEXT.templateText}
-            onPick={() => {
-              setBase("template");
-            }}
-          />
+        <label className="new-agent-label" htmlFor={`${briefId}-image`}>
+          {TEXT.image}
+        </label>
+        <p className="new-agent-hint" id={`${briefId}-image-hint`}>
+          {TEXT.imageHint}
+        </p>
+        <input
+          id={`${briefId}-image`}
+          type="text"
+          data-path="image.url"
+          inputMode="url"
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          aria-describedby={`${briefId}-image-hint`}
+          value={typed ?? defaultImage}
+          onChange={(e) => {
+            setTyped(e.target.value);
+          }}
+          onBlur={() => {
+            if (url && url !== address) setAsked(url);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              runCheck();
+            }
+          }}
+        />
+        <ImageLine
+          image={image}
+          pending={check.isFetching}
+          error={url === address ? check.error : null}
+        />
+        <div className="machine-image-actions">
+          {image || check.isFetching ? null : (
+            <button type="button" disabled={!url} onClick={runCheck}>
+              {TEXT.check}
+            </button>
+          )}
+          {url === defaultImage ? null : (
+            <button
+              type="button"
+              onClick={() => {
+                setTyped(null);
+                setAsked(null);
+              }}
+            >
+              {TEXT.useDefault}
+            </button>
+          )}
         </div>
-        {base === "template" ? (
-          <Template
-            url={url}
-            onUrl={setUrl}
-            deployKey={key}
-            onDeployKey={setKey}
-            preview={current}
-            pending={check.isPending}
-            error={check.error}
-            onCheck={runCheck}
-          />
-        ) : defaultUrl !== null ? (
-          <div className="machine-template">
-            <code className="machine-default-url">{defaultUrl}</code>
-            <CheckLine
-              preview={standard.data ?? null}
-              pending={standard.isFetching}
-              error={standard.error}
-            />
-            {standard.error && !standard.isFetching ? (
-              <button
-                type="button"
-                className="machine-again"
-                onClick={() => {
-                  void standard.refetch();
-                }}
-              >
-                {TEXT.tryAgain}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
       </div>
 
       <div className="new-machine-group">
@@ -327,167 +290,13 @@ function draftOf(data: MachineNew): LimitDraft {
   };
 }
 
-function BaseCard({
-  checked,
-  title,
-  text,
-  onPick,
-}: {
-  checked: boolean;
-  title: string;
-  text: string;
-  onPick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={checked}
-      className="machine-base-card"
-      onClick={onPick}
-    >
-      <span className="machine-base-dot" aria-hidden="true" />
-      <span>
-        <span className="machine-base-title">{title}</span>
-        <span className="machine-base-text">{text}</span>
-      </span>
-    </button>
-  );
-}
-
-/** The repository field with its branch picker, the check line and the
- * deploy key of a private repository. */
-function Template({
-  url,
-  onUrl,
-  deployKey,
-  onDeployKey,
-  preview,
-  pending,
-  error,
-  onCheck,
-}: {
-  url: string;
-  onUrl: (url: string) => void;
-  deployKey: string;
-  onDeployKey: (key: string) => void;
-  preview: TemplatePreview | null;
-  pending: boolean;
-  error: unknown;
-  onCheck: (ref: string | null) => void;
-}) {
-  const id = useId();
-  const [open, setOpen] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
-  const ref = preview?.ref ?? "main";
-  return (
-    <div className="machine-template">
-      <div className="new-agent-field">
-        <label className="new-agent-label" htmlFor={`${id}-url`}>
-          {TEXT.repository}
-        </label>
-        <div className="machine-repo">
-          <div className="machine-repo-field">
-            <input
-              id={`${id}-url`}
-              type="text"
-              data-path="template.url"
-              inputMode="url"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={TEXT.repositoryPlaceholder}
-              value={url}
-              onChange={(e) => {
-                onUrl(e.target.value);
-              }}
-              onBlur={() => {
-                if (url.trim() && preview?.url !== url.trim()) onCheck(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  onCheck(null);
-                }
-              }}
-            />
-            <button
-              ref={button}
-              type="button"
-              className="machine-ref"
-              aria-haspopup="listbox"
-              aria-expanded={open}
-              aria-label={`${TEXT.ref}: ${ref}`}
-              disabled={!preview || pending}
-              onClick={() => {
-                setOpen(!open);
-              }}
-            >
-              <BranchIcon />
-              <code>{ref}</code>
-              <span aria-hidden="true">⌄</span>
-            </button>
-          </div>
-          {open && preview ? (
-            <ul
-              className="machine-ref-menu"
-              role="listbox"
-              aria-label={TEXT.ref}
-            >
-              {preview.refs.map((item) => (
-                <li key={`${item.kind}:${item.name}`}>
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={item.name === preview.ref}
-                    onClick={() => {
-                      setOpen(false);
-                      button.current?.focus();
-                      if (item.name !== preview.ref) onCheck(item.name);
-                    }}
-                  >
-                    <code>{item.name}</code>
-                    <span>{item.kind}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-        <CheckLine preview={preview} pending={pending} error={error} />
-      </div>
-      <details className="machine-key">
-        <summary>{TEXT.privateRepo}</summary>
-        <div className="new-agent-field">
-          <label className="new-agent-label" htmlFor={`${id}-key`}>
-            {TEXT.deployKey}
-          </label>
-          <p className="new-agent-hint" id={`${id}-key-hint`}>
-            {TEXT.deployKeyHint}
-          </p>
-          <textarea
-            id={`${id}-key`}
-            className="machine-key-text"
-            aria-describedby={`${id}-key-hint`}
-            autoComplete="off"
-            spellCheck={false}
-            rows={4}
-            value={deployKey}
-            onChange={(e) => {
-              onDeployKey(e.target.value);
-            }}
-          />
-        </div>
-      </details>
-    </div>
-  );
-}
-
-function CheckLine({
-  preview,
+/** The release and the hash of the image, or why there is none. */
+function ImageLine({
+  image,
   pending,
   error,
 }: {
-  preview: TemplatePreview | null;
+  image: ImageCheck | null;
   pending: boolean;
   error: unknown;
 }) {
@@ -498,41 +307,26 @@ function CheckLine({
       </p>
     );
   if (error) return <ErrorMessage error={error} />;
-  if (!preview)
+  if (!image)
     return (
       <p className="machine-check" role="status">
         {TEXT.needCheck}
       </p>
     );
-  const key = preview.host_key;
   return (
-    <>
-      <p className="machine-check machine-check-found" role="status">
-        <svg width="10" height="8" viewBox="0 0 10 8" aria-hidden="true">
-          <path d="M1 4l3 3 5-6" fill="none" strokeWidth="1.6" />
-        </svg>
-        <span>
-          {TEXT.found} <code>{short(preview.commit)}</code>
-          {previewFacts(preview).map((fact) => ` · ${fact}`)}
-        </span>
-      </p>
-      {key?.first_use ? (
-        <p className="machine-host-key">
-          {TEXT.hostKey(key.host, key.type)} <code>{key.fingerprint}</code>
-        </p>
-      ) : null}
-    </>
-  );
-}
-
-function BranchIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="6" cy="5" r="2.2" />
-      <circle cx="6" cy="19" r="2.2" />
-      <circle cx="18" cy="8" r="2.2" />
-      <path d="M6 7v10M18 10c0 4-6 3-11.2 7" />
-    </svg>
+    <div className="machine-check machine-check-found" role="status">
+      <svg width="10" height="8" viewBox="0 0 10 8" aria-hidden="true">
+        <path d="M1 4l3 3 5-6" fill="none" strokeWidth="1.6" />
+      </svg>
+      <span>
+        {image.release === null
+          ? TEXT.noRelease
+          : TEXT.release(nameText(image.release, 80))}
+        {" · SHA-256 "}
+        <code>{image.sha256}</code>
+        {` · ${image.imported ? TEXT.imported : TEXT.notImported}`}
+      </span>
+    </div>
   );
 }
 
