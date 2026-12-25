@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-23 03:55'
-updated_date: '2026-12-25 21:17'
+updated_date: '2026-12-25 21:56'
 labels:
   - machine
   - app
@@ -23,11 +23,11 @@ A setting holds the address of the image (https, only a person changes it). At t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The create page shows the image address, the release and the hash, and a person can name another image
-- [ ] #2 A wrong hash, a too large file, a file that is no root file system or an image of another contract version makes no agent and shows the reason
-- [ ] #3 The metadata of the image, with its templates, comes only from hagent: nothing in the downloaded file reaches it
-- [ ] #4 A second agent of the same release uses the imported image with no download, and hagent removes only unused images that it imported
-- [ ] #5 An app upgrade from the production version keeps each machine, also those of the old image
+- [x] #1 The create page shows the image address, the release and the hash, and a person can name another image
+- [x] #2 A wrong hash, a too large file, a file that is no root file system or an image of another contract version makes no agent and shows the reason
+- [x] #3 The metadata of the image, with its templates, comes only from hagent: nothing in the downloaded file reaches it
+- [x] #4 A second agent of the same release uses the imported image with no download, and hagent removes only unused images that it imported
+- [x] #5 An app upgrade from the production version keeps each machine, also those of the old image
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,4 +50,20 @@ A setting holds the address of the image (https, only a person changes it). At t
 The unit of the agent in the published image is agentd.service: add it to AGENT_UNITS in journal.py. The asset names are fixed: machine.tar.xz and machine.tar.xz.sha256. Until this task lands, hagent main cannot make an agent from HEAD of the template repository.
 
 The published image has IMAGE_VERSION=12. The contract is the section 'The contract with hagent' in the README of hagent-default-template. GET <repo>/releases/latest/download/machine.tar.xz is the newest file.
+
+Built on the branch image-import. The migration 20261225212012_machine_images has a revert file. ADR: 2026-12-25 'Start machine agents from published images'.
+
+Evidence. Criterion 1: vitest of the page and test_new_machine_agent.py/test_machine_images.py, and screenshots at 390 and 1440 px. Criteria 2 to 4: test_machine_images.py with the fake Incus and a local file server. Criterion 5: test_an_upgrade_keeps_each_machine_and_image (no write to a machine or an image, also with the old image gone) and the migration test from the schema of 78d11480.
+
+The published v1.0.0 passed the import code by hand against the fake Incus: 6.5 s, peak of the app process 52 MiB (47 MiB before), peak of the check process 52 MiB or less.
+
+Not proved: the import, the unpack and the first boot in a real Incus, and the memory that Incus needs for them on the live host. The 60 tests of test_machine_incus.py need a real Incus and did not run.
+
+The rest of TASK-261.5 is done here: machine-agent/, agent-program-tests/ and deploy/machine/image are gone, with their mentions.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A new machine agent starts from a published image: hagent finds the release, downloads and checks the file, writes the metadata itself and imports it into Incus. The agent record pins the release and the hash. The git templates, the setup status, the default agent and the image build are gone. Verified with the fake Incus and a local file server; the live import is still open.
+<!-- SECTION:FINAL_SUMMARY:END -->
