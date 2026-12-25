@@ -593,6 +593,7 @@ the user owns.
 | Shared skills (section 13.7) | The user | The user, in the management UI. Agents only read them. |
 | Triggers | The agent | The agent, in the programs of its machine. Section 12 describes the triggers of the app scheduler. |
 | Managed outputs | The agent | The agent, through the channel. A managed output is an HA entity that the agent defines (section 11). Only the agent sets its value. The user can delete it. |
+| Managed inputs | The agent | The agent, through the channel. A managed input is an HA entity that the agent defines and that people change (section 11). The agent, each HA user who can use the entity, and automations set its value. The user can delete it. |
 | Run records | The runtime | The runtime records them. Retention deletes old records (section 13). |
 | Radio records: the radio store (section 6) | The runtime | The radio store records what the radio tap sends. Agents and the user only read it. Retention and the disk cap delete the oldest records. The export leaves the store out. |
 
@@ -615,7 +616,7 @@ machine path reads these parts (`design-machine.md` section 5.9):
 | HA access | `tools.ha`: what the agent can read and control (section 8). |
 | Inputs | Entities or devices that the agent can read too. |
 | Radio | `tools.radio`: read access to the radio store (section 8). |
-| Guardrails | The number of managed outputs, their changes in 60 s, and the permitted keys and platforms (section 11). |
+| Guardrails | The number of managed outputs and inputs, their changes in 60 s, and the permitted keys and platforms (section 11). |
 | Budget | A daily cost limit. An empty value uses the default agent budget of the settings (section 17). |
 | Concurrency | How the router handles an invocation that arrives while another runs (section 9.6). |
 | On failure | What the router returns when the agent gives no result (section 9.7). |
@@ -1502,6 +1503,21 @@ decision paths of the channel send one. Section 16 describes the adapter.
     outputs too large fails.
   - The user sees the outputs in the outputs panel and can delete one.
     Deleting the agent deletes its outputs.
+- **Managed inputs** (TASK-83, TASK-271). A managed input is an HA entity that
+  the agent defines, and that a person, an automation or a dashboard changes.
+  The agent uses the `/inputs` routes of the channel (`design-machine.md`
+  section 5.3.1). The rules:
+  - The platform is a `button`, `select`, `number`, `text` or `switch`. The key
+    and the platform are fixed. The HA unique ID is `<agent ID>_input_<key>`.
+    An input can be on a managed device.
+  - A change in HA becomes an item in an inbox of the agent, with the value and
+    the HA user. The app checks the change against the spec. It does not trust
+    the integration.
+  - Each HA user who can use the entity can change it, also a user who is not
+    an administrator. The value is data for the agent. It gives no right in HA.
+  - The limits of the outputs also bound the inputs.
+  - HA shows an error when the agent is off, or when its inbox does not take the
+    change.
 - **Text and structured results.** The agent returns the result to the
   caller. The runtime validates a structured result against the JSON schema.
   A result that fails the check is refused, and the agent can correct it until

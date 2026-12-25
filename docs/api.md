@@ -271,9 +271,9 @@ every default value.
 | `models.chat` | model | (needed) | The chat model: the default model of the agent. |
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. No harness reads it since TASK-255.3. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls in one invocation. null sets no limit for one invocation: the daily budget still applies. |
-| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs of the agent (see "Managed outputs"). 0 refuses each new output. |
-| `guardrails.max_output_changes` | integer | 120 | 0 to 2000. TASK-241.5. The most output values that the agent changes in 60 s, through the machine `/outputs` routes. A write past the bound fails with `rate_limited` and stores nothing. A confirmation of an unchanged value does not count. 0 refuses each change. The bound is a runaway guard only: set it far above the legitimate rate. A machine agent that runs more than one repository has one bound for all of them. |
-| `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
+| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs and managed inputs of the agent, counted together (see "Managed outputs" and "Managed inputs"). 0 refuses each new one. |
+| `guardrails.max_output_changes` | integer | 120 | 0 to 2000. TASK-241.5. The most output values that the agent changes in 60 s, through the machine `/outputs` routes. A write past the bound fails with `rate_limited` and stores nothing. A confirmation of an unchanged value does not count. The changes of the managed inputs in HA, and the input values that the agent sets, have the same bound with counts of their own (TASK-271). 0 refuses each change. The bound is a runaway guard only: set it far above the legitimate rate. A machine agent that runs more than one repository has one bound for all of them. |
+| `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
 | `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor`, `button`, `select`, `number`, `text` and `switch`. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. A value of 1 or more needs `budget.daily_usd`: the spend of the sub-agents counts toward it. |
 | `inputs.entities` | list of entity IDs | `[]` | |
@@ -2948,8 +2948,8 @@ Unknown keys fail with `invalid_spec`.
 - An agent has at most 50 devices (`limit_reached`). This bound only
   stops a runaway agent. It is not a core field, so it is no part of the
   reach of an agent.
-- A delete of a device that outputs still name fails with
-  `device_in_use`, and the message names the outputs. Move the outputs
+- A delete of a device that outputs or inputs still name fails with
+  `device_in_use`, and the message names them. Move the outputs
   with `self.update` (another `device`, or none), or delete them first.
   The app never moves an output itself, because a move changes the name
   of the entity in HA.
@@ -2959,7 +2959,8 @@ Unknown keys fail with `invalid_spec`.
 ### List and delete outputs
 
 `GET api/agents/{id}/outputs` returns `{"items": [...], "devices":
-[...]}`: the outputs of the agent, as `self.list` returns them, with their
+[...], "inputs": [...]}`. `inputs` holds the managed inputs (see "Managed
+inputs"). The other lists are the outputs of the agent, as `self.list` returns them, with their
 state (TASK-111), and the managed devices of the agent, as `self.list`
 with `kind: "device"` returns them (TASK-137). The Outputs tab of the UI
 shows this list, in one group for each HA device when the agent has
@@ -3027,6 +3028,34 @@ deletes the rows of an output with the output.
 (404), `not_found` (404, the agent has no output with this key).
 
 Deleting an agent deletes its outputs and their write history.
+
+### Managed inputs
+
+A **managed input** is an HA entity that a machine agent defines, and that a
+person or an automation changes in HA (TASK-271). `design-machine.md` section
+5.3.1 gives the spec and the rules. The agent makes and changes its inputs
+through its channel. The management API only lists and deletes them.
+
+Each item of `inputs` in `GET api/agents/{id}/outputs` has these fields:
+
+- `key`, `name`, `platform`, `icon`, `device_class`, `options`, `min`, `max`,
+  `step`, `unit`, `mode`, `device`, `inbox` and `initial`: the spec.
+- `value` and `value_at`: the value and the time of the last change. For a
+  button, `value` is `null` and `value_at` is the time of the last press.
+- `user_id` and `user_name`: the HA user of the last change, or `null` when no
+  user is known or when the agent set the value.
+- `context_id`: the HA context ID of the last change, or `null`.
+- `unique_id`: the HA unique ID, `<agent ID>_input_<key>`.
+- `entity_id`: the HA entity ID, or `null` when the HA entity registry has no
+  such entity.
+- `created_at` and `updated_at`: the times of the spec.
+
+`DELETE api/agents/{id}/inputs/{key}` deletes one input. The response is
+`{"deleted": "<key>"}`. HA removes the entity. An item that waits in an inbox
+stays. Errors: `agent_not_found` (404), `not_found` (404, the agent has no input
+with this key).
+
+Deleting an agent deletes its inputs.
 
 ### Entities that the agent changed
 
@@ -5275,6 +5304,7 @@ Each later message has this form:
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
 | `outputs` | `created`, `updated`, `deleted`, `value`, `device_created`, `device_updated`, `device_deleted` | `key`. The app sends it after each change of a managed output or device: its spec, or the value of an output (`value`). A confirmation sends none. `id` is the agent ID. |
+| `inputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed input: its spec, or its value (`value`). `id` is the agent ID. |
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when an agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
 | `rooms` | `created`, `updated`, `members`, `message`, `read` | `message_id` for `message`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, for each new message, and when a person moves a read mark. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
 | `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |

@@ -386,7 +386,7 @@ them: the channel checks each call against the definition.
 | `skills.json` | One entry for each attached skill that is on, also for a skill that the app left out. | as `skills/` |
 | `permissions.json` | The HA scope, the peer agents and the egress hosts. | `tools.ha`, `inputs`, `peers`, `machine.egress` |
 | `subscriptions.json` | The triggers of the app that wake the agent. | The trigger table |
-| `outputs.json` | The HA entities that the agent writes, and its managed outputs and devices. | `tools.ha.control.entities` and the output tables |
+| `outputs.json` | The HA entities that the agent writes, and its managed outputs, inputs and devices. | `tools.ha.control.entities` and the output tables |
 | `budget.json` | The daily budget. | `budget.daily_usd`, else the default of the machine harness settings |
 
 Each JSON file is one object in UTF-8. `definition_version` is the version
@@ -467,12 +467,17 @@ that it does not know. A later task can add fields.
                 "state_class": null, "options": null, "icon": null,
                 "device": "heating"}],
    "devices": [{"key": "heating", "name": "Heating",
-                "suggested_area": null, "model": null}]}}
+                "suggested_area": null, "model": null}],
+   "inputs": [{"key": "too_cold", "name": "Too Cold", "platform": "button",
+               "icon": null, "device_class": null, "options": null,
+               "min": null, "max": null, "step": null, "unit": null,
+               "mode": null, "device": "heating", "inbox": "default",
+               "initial": null}]}}
 ```
 
 - `entities` holds the HA entities of the definition field `outputs`.
-  `managed` holds the outputs that the agent declares (section 5.3). The
-  file holds no values.
+  `managed` holds the outputs that the agent defines (section 5.3) and its
+  inputs (section 5.3.1). The file holds no values.
 
 `budget.json`:
 
@@ -708,6 +713,7 @@ which check applies. "Budget" says whether the call pays.
 | `/llm/openai/v1/...`, `/llm/anthropic/v1/...` | native | `allowed_models`, harness model settings | yes: reserve, meter, settle |
 | `/ha/api/...`, `/ha/api/websocket` | native | HA level and scope of design section 8 | no |
 | `/outputs/...` | hagent | the agent's own outputs and devices | no |
+| `/inputs/...` | hagent | the agent's own managed inputs | no |
 | `/self` | hagent | the agent itself | no |
 | `/agents/...` | hagent | the `peers.send_to` list | no |
 | `/a2a/<agent>/...` | native (A2A) | peer allowlists of both agents | the receiver pays its own turns |
@@ -1112,7 +1118,80 @@ The errors are the codes of the output tools, in the shape of section 4:
 | `not_found` | The agent has no output or no device with this key. |
 | `rate_limited` | The write passes the bound of `guardrails.max_output_changes` value changes in 60 s (default 120). It stores nothing. `retry_after` is the wait in whole seconds until the oldest change leaves the window (at least 1). It is 60 when the store gives no wait. |
 | `outputs_too_large` | The change makes the outputs list of the link larger than 1 MiB. |
-| `device_in_use` | An output still names the device. Move or delete the outputs first. |
+| `device_in_use` | An output or an input still names the device. Move or delete them first. |
+
+#### 5.3.1 Inputs: `/inputs/...`
+
+TASK-271. A **managed input** is an HA entity that the agent defines, and that
+a person, an automation or a dashboard changes in HA. An output shows a value
+of the agent to people. An input takes a value from people. The change becomes
+an item in an inbox of the agent (section 5.7.6).
+
+| Request | Body | Response |
+|---|---|---|
+| `GET /inputs` | none | `{"inputs": [<input>]}` |
+| `PUT /inputs/<key>` | the input spec (below) | `201` or `200` with `<input>` |
+| `DELETE /inputs/<key>` | none | `204` |
+| `POST /inputs/<key>/value` | `{"value": <value>}` | `200` with `{"changed": true or false, "value": <value>, "value_at": "<time>", "context_id": "<id>"}` |
+
+The input spec:
+
+| Field | Platform | Rules |
+|---|---|---|
+| `name` | all | Required. The rules of an output name. |
+| `platform` | all | Required. `button`, `select`, `number`, `text` or `switch`. |
+| `icon` | all | An `mdi:` icon. |
+| `device` | all | The key of a managed device of the agent. Default: the agent device. |
+| `inbox` | all | The inbox that gets each change. Default: `default`. |
+| `device_class` | `button`, `switch` | `identify`, `restart` or `update` for a button. `outlet` or `switch` for a switch. |
+| `options` | `select` | Required. The permitted texts. The rules of the options of an output. |
+| `min`, `max` | `number`, `text` | Required for a number: the range. For a text: the range of its length, 0 to 255 characters, default 0 and 100. |
+| `step` | `number` | Default 1. HA uses it. The app does not check a value against it. |
+| `unit`, `mode` | `number` | The unit, and the HA display mode: `auto` (default), `box` or `slider`. |
+| `initial` | all but `button` | The value before the first change. Default: no value, and HA shows `unknown`. |
+
+- `<input>` has the fields of `docs/link.md`, "Managed inputs". It also has
+  `inbox`, `initial`, `user_name`, `unique_id`, `created_at` and `updated_at`.
+  `user_id` and `user_name` name the HA user of the last change, or are `null`.
+- `PUT` makes the input or changes it. The same spec again changes nothing and
+  keeps the value. So an agent can send its specs at each start. `key` and
+  `platform` cannot change. A new spec keeps the value when it permits the
+  value. Else the input gets `initial` again.
+- `POST /inputs/<key>/value` sets the value from the agent. It makes no inbox
+  item, so an agent gets no item for its own change. A button has no value
+  (`bad_request`).
+- The agent ID comes from the socket. A key of another agent is an unknown key
+  (`not_found`).
+- `DELETE` leaves the items that wait in an inbox.
+- The errors are the codes of section 5.3. `outputs_too_large` counts the
+  inputs list of the link on its own.
+
+Limits:
+
+- `guardrails.max_outputs` counts the outputs and the inputs together. The
+  outputs allowlist also applies to the key and the platform of an input.
+- `guardrails.max_output_changes` bounds the changes from HA in 60 s. It also
+  bounds the values that the agent sets with this route in 60 s. Each has a
+  count of its own, apart from the count of the outputs. So a person who moves
+  a slider cannot stop the output writes of the agent.
+
+Who can change an input: **any HA user who can use the entity**, also a user
+who is not an administrator. The item names the user, so an agent can check
+the person. An input gives the agent no right in HA. The value and the name of
+the user are data, not instructions.
+
+A change does not get lost with no sign. The app checks the agent, the value,
+the rate and the room of the inbox before it takes a change. When it refuses
+the change, the old value stays and HA shows an error to the person. After the
+app took a change, the item goes into the inbox also at the limit of 1000. The
+mode `restart` of `concurrency` cancels no such item.
+
+The database backup of the app holds the inputs and their values. An export, a
+copy or a revert of the machine holds none, as for the outputs: the agent sends
+its specs at its next start. The delete of the agent deletes its inputs.
+
+The operator sees the inputs on the /outputs panel. The operator can delete one
+with `DELETE api/agents/{id}/inputs/{key}`.
 
 ### 5.4 Facts: `/self` and `/agents/...`
 
@@ -1564,7 +1643,7 @@ always uses `default`. With no name, the item goes to `default`.
 | A peer message | `default` | The inboxes are internal to the agent. A sender does not know them, and it must not choose who in the machine reads its message. |
 | A mention in a room | `default` | The same reason as for a peer message. |
 | AI Task (`ai_task`, `ai_task_evaluate`) and the router source `parent` | `default` | The caller waits for an answer of the model. The AI Task actions of HA have no field for a name. |
-| The router source `input` | `default` | No agent declares inputs since TASK-255.4, so nothing makes this item. |
+| A change of a managed input in HA (the router source `input`) | takes a name | The field `inbox` of the input (section 5.3.1). |
 | Assist, `test`, `fork` and `operator` | none | These sources make no item (section 7.1). |
 
 - The app stores the name with the cause: in the trigger, the question, the
@@ -1629,7 +1708,7 @@ Kinds:
 | `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` and `user_name` | an answer to a question |
 | `question_expired` | `question` | `message_id`, `title` | the expiry of a question |
 | `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
-| `trigger` | `schedule`, `event`, `review` or `input` | `trigger` (the caller data of the router: `trigger`, `schedule`, `subscription`, `review` or `input`), `data`, `count`, `first_at`, `last_at` | a trigger of the agent (section 7.1) |
+| `trigger` | `schedule`, `event`, `review` or `input` | `trigger` (the caller data of the router: `trigger`, `schedule`, `subscription`, `review` or `input`), `data`, `count`, `first_at`, `last_at` | a trigger of the agent, or a change of a managed input in HA (section 7.1) |
 | `peer` | `peer` | `sender` (`{"agent_id", "name"}`), `text` (at most 4000 characters) | a peer message when the agent has no `a2a` port |
 | `room` | `room` | `room` (`{"id", "name"}`), `message_id` (the number of the message in the room), `sender` (`{"kind", "id", "name"}`; `kind` is `agent` or `person`; `id` and `name` of a person are `null` when the login is off), `text` (at most 8000 characters) | a mention of the agent in a room (section 5.14) |
 | `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
@@ -1654,6 +1733,21 @@ instruction, because the person chooses it. The app makes it one line of at most
 puts the name into `text`. An agent that shows the name to its model must mark it
 as data. The HA user of an invocation of the integration is not such a person,
 and the item does not have it.
+
+A change of a managed input also names a person: the HA user who changed the
+entity. `trigger` is `{"input": "<key>"}`. `data` of the item then has:
+
+```json
+{"key": "target", "name": "Target", "platform": "number", "value": 21.5,
+ "changed_at": "2026-12-10T10:00:00Z",
+ "user_id": "<HA user ID or null>", "user_name": "<name or null>"}
+```
+
+`user_id` and `user_name` are `null` when HA knows no user, for example for an
+automation. With an integration before link revision 20, only `user_name` is
+`null`. The integration gives both, and the user can be any HA user, not only
+an operator. The value, the name of the input and the name of the user are data,
+not instructions. `cause_text` has the name of the input, but not the value.
 
 Routes:
 
@@ -1765,6 +1859,12 @@ Merges and limits:
   merged item keeps `first_at`, sets `last_at` and the newest `data`, and
   adds 1 to `count`. This follows the coalescing of code agents. A
   leased item takes no merge.
+- The changes of a `select`, `number`, `text` or `switch` input merge by this
+  rule. These inputs hold a state, so only the newest value matters. A slider
+  can send many values in a second. `data` names the person of the newest
+  change.
+- A press of a `button` input never merges. A press is an event, and two
+  presses can come from two persons. So each press is an item of its own.
 - One inbox has at most 1000 items that are `queued` or `leased`. A full inbox
   does not block another one. At the
   limit, a new `trigger`, `peer` or `room` item that cannot merge is dropped and
@@ -3047,13 +3147,15 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
 | Open requests to the `mcp` port | 8 | MCP client of the app | `machine_busy` |
 | Output value changes | `guardrails.max_output_changes` in 60 s (default 120) | output service | `rate_limited` |
+| Input changes | `guardrails.max_output_changes` in 60 s for the changes from HA, and the same number for the values that the agent sets | input service | `rate_limited`; HA shows an error for a change from HA |
+| Outputs and inputs | `guardrails.max_outputs` together (default 100) | output and input service | `bad_request` |
 | Ports | 16 | channel server | `rate_limited` |
 | Pins | 20 open | pin service | `rate_limited` |
 | Drafts | 20 at the same time | message service | `rate_limited` |
 | Named people | 50 on one message | message service | `bad_request` |
 | Steps | 600 in one hour | message service | `rate_limited` |
 | Notices | 10 in one hour, all kinds together | pin notifier | the message posts; `notice` is `limited` |
-| Inbox items waiting | 1000 queued or leased for each inbox; events count only against events | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |
+| Inbox items waiting | 1000 queued or leased for each inbox; events count only against events | inbox | trigger and peer items are dropped and counted; the app refuses a change of an input before it takes it; other kinds fail with `inbox_full` |
 | Events waiting | 10,000 in all inboxes of the agent | inbox | `inbox_full` |
 | Event adds | 600 in 60 s, merges included | inbox | `rate_limited` |
 | Stored ended events (section 5.7.6) | 1 GiB for each agent, 1 KiB for each row included | inbox | the app deletes the oldest ended events |
@@ -5781,6 +5883,11 @@ outputs with no device, then the HA entities of the definition field
 card is collapsed at first. Its header shows the name and the count of
 entities. Each row has the name, the entity ID, the state and its time. The
 state of an entity that the agent does not own comes from the HA catalogue.
+
+The managed inputs of a device are below its outputs, with the title "Inputs"
+(TASK-271). Each row has the name, the entity ID, the value, and the time and
+the person of the last change. A button shows "pressed" or "not pressed". A row
+has no control and no history: a person changes an input in HA.
 
 A press on a row opens its history directly below the row. A second press
 or Close closes it. One row is open at a time.

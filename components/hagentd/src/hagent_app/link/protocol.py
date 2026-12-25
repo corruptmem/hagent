@@ -26,7 +26,7 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # knows. A change that an old integration can ignore therefore raises the
 # revision only (task-64: revision 2 adds the managed outputs; TASK-66.8.1:
 # revision 3 adds the blocked fingerprints of a code agent; TASK-83:
-# revision 4 adds the declared inputs and the command ``input``; TASK-131:
+# revision 4 adds the inputs of an agent and the command ``input``; TASK-131:
 # revision 5 adds the spent budgets of an agent; TASK-137: revision 6 adds
 # the managed devices and the output field ``device``; TASK-138: revision 7
 # adds the approval delivery problems; TASK-150: revision 8 sends the

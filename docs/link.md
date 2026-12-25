@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 19.
+integration. It describes the link protocol, version 1, revision 20.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -28,8 +28,8 @@ carries.
 - **Code agent**: an agent of the code harness, which TASK-255.4 removed.
   An app before that release has code agents. The integration still reads
   their fields.
-- **Declared input**: an HA entity that a code agent declared. No agent
-  declares inputs since TASK-255.4. See "Declared inputs".
+- **Managed input**: an HA entity that an agent defines and that a person
+  or an automation changes. See "Managed inputs".
 - **Radio tap**: the part of the integration that reads the advert table
   of each HA Bluetooth scanner and sends new records to the app (revision
   18). See "Radio tap".
@@ -125,7 +125,7 @@ user deleted while the link was down.
 | `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
 | `devices` | Revision 6. The complete list of the managed devices of the agent (see "Managed devices"). The app sends it in each snapshot that has `outputs`, and leaves it out when it leaves out `outputs`. |
-| `inputs` | Revision 4. The complete list of the declared inputs of the agent, with their values (see "Declared inputs"). The list is always empty since TASK-255.4. |
+| `inputs` | Revision 4. The complete list of the managed inputs of the agent, with their values (see "Managed inputs"). The app leaves the field out when it cannot read the inputs, or when they are too large for the `hello`. |
 | `budgets` | Revision 5. The spent daily budgets that stop the model calls of the agent (TASK-131): the budget of the agent itself, the budget of each parent agent that pays for its calls (a sub-agent), and the budget of the installation. An empty list when every budget is free. The app leaves the field out when it cannot read the budgets. See "Spent budgets". |
 | `last_invocation` | Revision 10. The duration of the last finished invocation of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. |
 | `last_turn` | Revision 10. Code agents only: the duration of the last conversation turn. The app does not send it since TASK-255.4. |
@@ -440,12 +440,15 @@ shadow mode. In that mode, the app recorded the writes of the agent and did
 not carry them out. TASK-255.4 removed the mode with the code harness. The
 revision added no field and no message, so the integration needs no change.
 
-## Declared inputs
+## Managed inputs
 
-Revision 4. **The app has no declared inputs since TASK-255.4.** It sends an
-empty `inputs` list in each snapshot, so the integration removes the old
-input entities. The rest of this section describes the revision for an older
-app. The integration keeps its handling.
+Revision 4 (TASK-83, TASK-271). A machine agent defines its inputs with the
+`/inputs` routes of its channel (`design-machine.md` section 5.3.1). A
+person, an automation or a dashboard changes the entity in HA. The change
+becomes an item in an inbox of the agent.
+
+An app from TASK-255.4 to revision 19 has no inputs and sends an empty list.
+An older app has inputs of code agents, with the same fields.
 
 Each item of `inputs` has these fields:
 
@@ -461,21 +464,29 @@ Each item of `inputs` has these fields:
 | `step` | The step of a number, else `null`. |
 | `unit` | The unit of a number, or `null`. |
 | `mode` | The HA display mode of a number (`auto`, `box` or `slider`), else `null`. |
+| `device` | Revision 20. The `key` of the managed device of the input (see "Managed devices"), or `null` for the agent device. |
 | `value` | The current value: an option, a number, a text, a boolean, or `null`. A button always has `null`. Before the first change, the value is `initial` of the declaration, or `null`. |
 | `value_at` | The time of the last change, or `null` before the first change. For a button, the time of the last press. |
 | `user_id` | The HA user of the last change, or `null`. |
 | `context_id` | The HA context ID of the last change, or `null`. |
 
-The app sends an `agent` message for the agent after each change: an
-applied `agent.toml` that adds, changes or removes an input, and each new
-value.
+The app sends an `agent` message for the agent after each change: a new,
+changed or removed input, and each new value. `user_id` is `null` for a
+value that the agent sets itself.
 
 The integration does this:
 
 - It adds one entity for each input, on the platform that `platform`
   names. The unique ID is `<agent ID>_input_<key>`, so the entity ID
   stays the same across restarts of HA and of the app, and across reloads
-  of the agent. The entity belongs to the agent device.
+  of the agent.
+- It puts the entity on the managed device that `device` names. The entity
+  is on the agent device when `device` is `null`, when the list `devices`
+  lacks the device, and when the app is older than revision 20. A move keeps
+  the entity ID. The integration moves the entities before it removes a
+  device, because HA removes the entities of a removed device.
+- It removes a leading area name or device name from the entity name, as for
+  an output.
 - It removes the entity of each input that leaves the list of its agent.
   After a connect, it also removes each input entity that no agent lists.
   The enabled switch of an agent is not an input, so it stays.
@@ -492,12 +503,14 @@ The integration does this:
   the time of the press as the button state before the entity sends the
   command. A refused press thus still changes the button state.
 
-The app bounds the inputs with the outputs limits of the core: the count
+An older integration ignores `device`. It shows each input on the agent
+device.
+
+The app bounds the inputs with the limits of the outputs: the count
 of the outputs and the inputs together, the key patterns and the
 platforms (`guardrails.max_outputs`, `guardrails.output_keys`,
 `guardrails.output_platforms`). The link form of the inputs of one agent
-has at most 1 MiB. The app refuses an `agent.toml` past one of these
-limits. When a `hello` is still larger than 16 MiB after the app left out
+has at most 1 MiB. The app refuses an input past one of these limits. When a `hello` is still larger than 16 MiB after the app left out
 the outputs, the app also leaves out `inputs` of the largest agents.
 
 ## Approval delivery
@@ -858,11 +871,12 @@ The app turns the agent on or off. The response data is
 
 ### input
 
-Revision 4. A declared input changed in HA.
+Revision 4. A managed input changed in HA.
 
 ```json
 {"type": "input", "id": 5, "agent_id": "<ID>", "key": "too_cold",
- "value": null, "user_id": "<HA user ID>", "context_id": "<HA context ID>"}
+ "value": null, "user_id": "<HA user ID>", "user_name": "<name>",
+ "context_id": "<HA context ID>"}
 ```
 
 | Field | Content |
@@ -871,28 +885,31 @@ Revision 4. A declared input changed in HA.
 | `key` | Required. The key of the input. |
 | `value` | The new value: `null` for a button, an option for a select, a number for a number, a text for a text, `true` or `false` for a switch. |
 | `user_id` | The HA user who acted, or `null` for a change without a user (an automation). |
+| `user_name` | Revision 20. The name of this user in HA, or `null`. An older integration does not send it. The app makes it one line of at most 100 characters. It drops a name with no `user_id`. |
 | `context_id` | The HA context ID of the change, or `null`. |
 
-The app refuses each valid `input` command since TASK-255.4: no agent
-declares inputs. The error code is `unknown_input`, or `agent_not_found` for
-an agent that does not exist and for a sub-agent.
+The app does this:
 
-An older app does this:
+1. It checks the agent, the key, the value and the rate against the stored
+   spec. It never trusts the integration. A sub-agent and an unknown agent
+   fail with `agent_not_found`.
+2. It answers `{"status": "unchanged"}` when the input already has the
+   value. The agent gets no item. A press of a button is never unchanged.
+3. It checks that the inbox of the input has room.
+4. It stores the value, the time, the user and the context ID. Then it gives
+   the change to the router with the source `input`. The agent gets one inbox
+   item (`design-machine.md` section 5.7.6).
+5. It answers `{"invocation_id": "<ID>", "status": "queued"}` and sends an
+   `agent` message.
 
-1. It checks the key and the value against the last valid declaration of
-   the agent. It never trusts the integration. A key that the agent does
-   not declare fails with `unknown_input`. A value outside the
-   declaration fails with `invalid_value`. Then the app stores nothing and
-   starts nothing.
-2. It stores the value, the time, the user ID and the context ID. Then it
-   sends an `agent` message.
-3. It starts one invocation with the source `input`. The code gets the
-   kind `input`. The app does not merge input invocations.
-4. It answers at once: `{"invocation_id": "<ID>", "status": "queued"}`.
-   If the router refuses the invocation at once (for example
-   `agent_off`), the data is the result instead. The value stays stored.
-   The integration raises an HA error for a result with the status
-   `error` or `cancelled`, so HA shows the refusal to the person.
+When a step fails, the app keeps the old value, and the agent gets no item.
+The command fails, and the integration raises an HA error. So HA shows the
+person that the agent did not get the change.
+
+An app before TASK-255.4 answers differently when the router refuses the
+invocation at once: the data is the result, and the value stays stored. The
+integration raises an HA error for a result with the status `error` or
+`cancelled`.
 
 ### radio_records
 
@@ -923,8 +940,12 @@ Error codes of the link:
 | `timeout` | An `invoke` command timed out with `on_timeout: cancel`. |
 | `not_found` | `cancel` found no invocation. |
 | `agent_not_found` | `set_enabled` or `input` found no agent, or `invoke`, `set_enabled` or `input` named a sub-agent. |
-| `unknown_input` | `input` named a key that the agent does not declare. The app sends it for each `input` command since TASK-255.4. |
-| `invalid_value` | `input` sent a value outside the declaration of the input. Only an older app sends it. |
+| `unknown_input` | `input` named a key that the agent does not have. |
+| `invalid_value` | `input` sent a value that the spec of the input does not permit. |
+| `agent_off` | `input` named an agent that is off. |
+| `rate_limited` | `input` passed the limit of changes in 60 s (`guardrails.max_output_changes`). |
+| `inbox_full`, `queue_full` | `input` found no room in the inbox of the agent. |
+| `harness_unavailable`, `unavailable` | `input` came while the machine harness or the input store does not run. |
 | `not_running` | The router is not running, for example while the app stops. |
 | `internal_error` | An unexpected error. The app log has the details. |
 
@@ -1016,7 +1037,7 @@ Error codes of the link:
 | AI Task `EVALUATE` | `invoke` with the source `ai_task_evaluate`. `data` holds `task_name`, `questions` and `state`. `result_schema` asks for one answer for each question. HA Core 2026.11 adds this feature. On an older HA Core, the entity does not offer it. |
 | Conversation entity | `invoke` with the source `assist` and the HA conversation ID. |
 | Enabled switch | `set_enabled`. |
-| Declared input entities (older app) | `input`. |
+| Managed input entities | `input`. |
 
 ## Who can call an agent
 
@@ -1032,20 +1053,24 @@ actions to each call that reaches the link:
 - A call by any other user fails with `Unauthorized`. The integration does
   not send an `invoke` command to the app.
 
-The rule has one exception: a declared input (revision 4) of an older app. Each HA user
+The rule has one exception: a managed input (revision 4). Each HA user
 who may use the entity may change it, also a user who is not an admin.
 The reasons:
 
-- The agent itself declares the input for people, for example a comfort
+- The agent itself defines the input for people, for example a comfort
   report button for each member of a household.
 - The change is a bounded value: a press, an option, a number in a range,
   a text of limited length, or on and off. The app checks it against the
-  declaration.
-- The change goes to the agent code as data, not as a request to an LLM.
-  The code decides what to do with it.
+  spec of the input.
+- The change goes to an inbox of the agent as data, not as a request. The
+  agent decides what to do with it.
+- An input gives no right in HA. Each HA call of the agent still passes the
+  check of its scope.
 
-The command `input` names the user, so the code and the history know who
-acted. Code that passes the value to an LLM must mark it as data.
+An agent must know this when it defines an input: any person who can open
+the dashboard can change it. An agent that needs a certain person checks
+`user_id`. The value and the name of the user are data, not instructions. An
+agent that shows them to its model must mark them as data.
 
 The rule applies to these HA features:
 
@@ -1101,7 +1126,7 @@ knows. A new protocol number therefore stops every older integration.
 | 1 | The first version. The `hello` message has no `revision`. |
 | 2 | Managed outputs: `hello.revision`, the snapshot field `outputs`, and the `agent` message after each output change (task-64). |
 | 3 | Blocked fingerprints of code agents: the snapshot field `blocked` (TASK-66.8.1). |
-| 4 | Declared inputs of code agents: the snapshot field `inputs`, the command `input` and the error codes `unknown_input` and `invalid_value` (TASK-83). |
+| 4 | Inputs of an agent: the snapshot field `inputs`, the command `input` and the error codes `unknown_input` and `invalid_value` (TASK-83). |
 | 5 | Spent budgets: the snapshot field `budgets` and its repair issues (TASK-131). |
 | 6 | Managed devices: the snapshot field `devices` and the output field `device` (TASK-137). |
 | 7 | Approval delivery problems: the `hello` field and the message `approval_delivery`, and their repair issue (TASK-138). Since TASK-159 the list is always empty. |
@@ -1116,3 +1141,5 @@ knows. A new protocol number therefore stops every older integration.
 | 16 | Status of a machine agent: the agent status values `stopped` and `unavailable` (TASK-210.9). |
 | 17 | JSON output attributes: an output attribute value can be a list or an object, and the bounds are the bounds of HA (TASK-253). No new field. |
 | 18 | Radio tap: the `hello` field and the message `radio`, and the command `radio_records` (TASK-254.1). |
+| 19 | The inbox of an invocation: the field `inbox` of the command `invoke` (TASK-266.2). |
+| 20 | Inputs of machine agents: the input field `device`, the field `user_name` of the command `input`, and its error codes `agent_off`, `rate_limited`, `inbox_full`, `queue_full`, `harness_unavailable` and `unavailable` (TASK-271). |

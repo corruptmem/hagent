@@ -35,6 +35,7 @@ SIGINT.
 | `src/hagent_app/diagnostics/` | `DiagnosticsComponent`: the event loop stall watch, the memory report of the container processes and the opt-in tracemalloc trace (TASK-180). It starts first and stops last. It gives the pulse of the event WebSocket and reads the stall threshold from the setting `stall_threshold_ms` (TASK-231.1). See `docs/api.md`, "Diagnostics". |
 | `src/hagent_app/inspection/` | `InspectComponent`: the read-only inspect routes (invocations, traces, audit log, permissions, schedules, cost) and the `invocations` change events (task-19). See "Inspect routes" below. |
 | `src/hagent_app/outputs/` | `OutputsComponent`: managed outputs, the HA entities that an agent defines (task-64, ADR 2026-11-26). It holds the outputs that an agent declares, the values of `output.set`, and the routes `api/agents/{id}/outputs`. The tool is in `tools/output_tools.py`. |
+| `src/hagent_app/inputs/` | `InputsComponent`: managed inputs, the HA entities that an agent defines and that people change (TASK-271). It checks each change from the link, stores the value and gives the change to the router. |
 | `src/hagent_app/link/` | `LinkComponent`: the integration link WebSocket and its shared secret (task-17). See "The integration link" below and `docs/link.md`. |
 | `src/hagent_app/own_writes.py` | `OwnWriteTracker`. It links state changes to the service calls that caused them (task-2). |
 | `tests/` | The tests. |
