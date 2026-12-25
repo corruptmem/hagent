@@ -40,6 +40,7 @@ from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvents
 from hagent_app.http.server import HttpServer
+from hagent_app.inputs.component import InputsComponent
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.allowlist import (
     ForbiddenConfigError,
@@ -52,6 +53,7 @@ from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.files import FileError, Files
 from hagent_app.machine.lifecycle import machine_name
+from hagent_app.outputs import OutputsComponent
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, NoticeSender, PinNotice, PinTargets
 from hagent_app.pins.phones import Delivery, PhoneMessage
@@ -105,6 +107,7 @@ class Env:
     clock: Clock
     ctx: AppContext
     rooms: RoomsComponent
+    inputs: InputsComponent
 
     def sock(self, agent_id: str) -> Path:
         return self.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
@@ -206,6 +209,13 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         pins.machine_unpin = machine.unpin
         rooms = RoomsComponent(router, ChangeEvents(), machine.peer_lock)
         machine.rooms = rooms.service
+        # The managed inputs and the devices (TASK-271).
+        machine.outputs = OutputsComponent()
+        machine.outputs.bind(h.db)
+        machine.inputs = inputs = InputsComponent(h.agents._events)
+        inputs.bind(h.db)
+        inputs.submit = router.submit
+        inputs.room = machine.input_refusal
         await machine.start(ctx)
         await router.start(ctx)
         await rooms.start(ctx)
@@ -234,6 +244,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
                 clock,
                 ctx,
                 rooms,
+                inputs,
             )
         finally:
             await api.close()

@@ -60,7 +60,18 @@ TEXTS: Mapping[str, str] = {
     "PUT /outputs/devices/<key>": (
         "Make or change a device: {name, suggested_area, model}."
     ),
-    "DELETE /outputs/devices/<key>": "Delete a device that no output names.",
+    "DELETE /outputs/devices/<key>": (
+        "Delete a device that no output and no input names."
+    ),
+    "GET /inputs": "Your managed inputs: HA entities that a person changes.",
+    "PUT /inputs/<key>": (
+        "Make or change an input: {name, platform, inbox, device, icon,"
+        " device_class, options, min, max, step, unit, mode, initial}. platform:"
+        " button, select, number, text or switch. Each change in HA is an item"
+        " of the inbox. The same body changes nothing."
+    ),
+    "DELETE /inputs/<key>": "Delete an input and its HA entity.",
+    "POST /inputs/<key>/value": "Set the value yourself: {value}. No inbox item.",
     "GET /ports": "Your declared ports.",
     "PUT /ports/<name>": (
         "Declare a port: {port, mode, title, path, methods, peers}. Mode: ui,"

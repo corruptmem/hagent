@@ -1,4 +1,4 @@
-"""The declared button inputs of code agents (TASK-83)."""
+"""The managed button inputs of agents (TASK-83, TASK-271)."""
 
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ async def async_setup_entry(
     entry: HagentConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add a button for each declared button input."""
+    """Add a button for each managed button input."""
     setup_input_platform(hass, entry, async_add_entities, "button", HagentInputButton)
 
 
 class HagentInputButton(HagentInputEntity, ButtonEntity):
-    """A button. Each press starts one invocation of the agent code."""
+    """A button. Each press becomes an inbox item of the agent."""
 
     @property
     def device_class(self) -> ButtonDeviceClass | None:

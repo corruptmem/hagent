@@ -1,4 +1,4 @@
-"""The declared number inputs of code agents (TASK-83)."""
+"""The managed number inputs of agents (TASK-83, TASK-271)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ async def async_setup_entry(
     entry: HagentConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add a number for each declared number input."""
+    """Add a number for each managed number input."""
     setup_input_platform(hass, entry, async_add_entities, "number", HagentInputNumber)
 
 
@@ -29,7 +29,7 @@ def _number(value: object, default: float) -> float:
 
 
 class HagentInputNumber(HagentInputEntity, NumberEntity):
-    """A number. Each change starts one invocation of the agent code."""
+    """A number. Each change becomes an inbox item of the agent."""
 
     @property
     def native_value(self) -> float | None:

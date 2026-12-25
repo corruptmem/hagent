@@ -74,21 +74,21 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "The most model calls that the handlers make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 100,000.",
   },
   "guardrails.max_outputs": {
-    label: "Maximum managed outputs",
-    help: "The most managed outputs that the agent defines itself. A managed output is an HA sensor or binary sensor under the device of the agent. The agent creates, changes and deletes it with its self tools, and sets its value. hagent refuses a new output past the limit. 0 refuses every new output. 0 to 500.",
+    label: "Maximum managed outputs and inputs",
+    help: "The most managed outputs and inputs, counted together, that the agent defines itself. A managed output is an HA sensor or binary sensor of the agent. A managed input is an HA button, select, number, text or switch that a person changes. hagent refuses a new one past the limit. 0 refuses every new one. 0 to 500.",
   },
   "guardrails.max_output_changes": {
-    label: "Maximum output value changes per minute",
-    help: "The most managed output values that the agent changes in 60 seconds, from all its write paths together. hagent refuses a write past the limit, and the write stores nothing. A write of an unchanged value does not count. The limit only stops a runaway agent: set it far above the normal rate. 0 refuses every change. 0 to 2000.",
+    label: "Maximum output and input value changes per minute",
+    help: "The most managed output values that the agent changes in 60 seconds, from all its write paths together. hagent refuses a write past the limit, and the write stores nothing. A write of an unchanged value does not count. The changes of inputs in HA, and the input values that the agent sets, have the same limit with counts of their own. The limit only stops a runaway agent: set it far above the normal rate. 0 refuses every change. 0 to 2000.",
   },
   "guardrails.output_keys": {
     label: "Allowed output keys (JSON)",
-    help: "The keys that a new managed output may have, as a JSON list of patterns. * matches any characters and ? one character. An empty list (the default) permits each key. hagent refuses a new output whose key matches no pattern, whatever tool asks for it.",
+    help: "The keys that a new managed output or input may have, as a JSON list of patterns. * matches any characters and ? one character. An empty list (the default) permits each key. hagent refuses a new one whose key matches no pattern.",
     example: '["flow_*", "heating_on"]',
   },
   "guardrails.output_platforms": {
     label: "Allowed output platforms (JSON)",
-    help: 'The platforms that a new managed output or a declared input may have, as a JSON list: "sensor" and "binary_sensor" for outputs, "button", "select", "number", "text" and "switch" for inputs. An empty list (the default) permits each platform. hagent refuses a new output on another platform, and refuses such an input.',
+    help: 'The platforms that a new managed output or input may have, as a JSON list: "sensor" and "binary_sensor" for outputs, "button", "select", "number", "text" and "switch" for inputs. An empty list (the default) permits each platform. hagent refuses a new output on another platform, and refuses such an input.',
     example: '["sensor"]',
   },
   "guardrails.sub_agent_depth": {

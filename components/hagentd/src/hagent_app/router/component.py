@@ -76,7 +76,7 @@ from hagent_app.router.models import (
     EXCEEDS_PARENT,
     FALLBACK_ERROR,
     HARNESS_UNAVAILABLE,
-    MESSAGE_SOURCES,
+    KEPT_SOURCES,
     NO_LAST_RESULT,
     NOT_RUNNING,
     PARENT_NOT_FOUND,
@@ -221,6 +221,8 @@ class _Job:
     # for example a message in the inbox of a machine agent. It stays
     # running, but it does not hold its lane.
     released: bool = False
+    # Set when the harness holds the invocation (``InvocationHandle.taken``).
+    taken: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @dataclass(eq=False, slots=True)
@@ -324,9 +326,15 @@ class _Lane:
 class InvocationHandle:
     """A submitted invocation. ``await handle.result()`` gives the result."""
 
-    def __init__(self, invocation_id: str, future: asyncio.Future[InvocationResult]):
+    def __init__(
+        self,
+        invocation_id: str,
+        future: asyncio.Future[InvocationResult],
+        taken: asyncio.Event,
+    ):
         self.invocation_id = invocation_id
         self._future = future
+        self._taken = taken
 
     def done(self) -> bool:
         """True when the invocation has ended."""
@@ -338,6 +346,18 @@ class InvocationHandle:
         Use ``RouterComponent.cancel`` to stop it (``on_timeout: cancel``).
         """
         return await asyncio.shield(self._future)
+
+    async def taken(self) -> InvocationResult | None:
+        """Wait until the harness holds the invocation (its item is in the inbox
+        of the agent), or until the invocation ended before that. Return
+        ``None``, or the result."""
+        event = asyncio.ensure_future(self._taken.wait())
+        try:
+            both: set[asyncio.Future[Any]] = {event, self._future}
+            await asyncio.wait(both, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            event.cancel()
+        return None if self._taken.is_set() else self._future.result()
 
 
 class RetryingChatModels:
@@ -555,7 +575,7 @@ class RouterComponent:
             asyncio.get_running_loop().create_future(),
             parent_guard=parent_guard,
         )
-        handle = InvocationHandle(job.id, job.future)
+        handle = InvocationHandle(job.id, job.future, job.taken)
         async with self._lock:
             if self._stopping:
                 msg = "the router is not running"
@@ -565,7 +585,7 @@ class RouterComponent:
                 # Synchronous, so the job cannot start between the look-up
                 # and the merge.
                 _join_trigger_fire(same, request)
-                return InvocationHandle(same.id, same.future)
+                return InvocationHandle(same.id, same.future, same.taken)
             agent = await self._agents().get(request.agent_id)
             if agent is not None:
                 job.parent_agent_id = agent.parent_agent_id
@@ -604,11 +624,11 @@ class RouterComponent:
                 self._add_part(lane, target, job)
                 return handle
             if mode == "restart":
-                # A message of another agent is never cancelled by a restart
-                # (task-55 review L2): the sender got "queued" and does not
-                # learn of a loss.
+                # A message of another agent and a change of an input are never
+                # cancelled by a restart (task-55 review L2, TASK-271): the
+                # sender got "queued" and does not learn of a loss.
                 for other in [*lane.running, *lane.waiting]:
-                    if other.request.source not in MESSAGE_SOURCES:
+                    if other.request.source not in KEPT_SOURCES:
                         self._cancel_job(lane, other, "cancelled")
             lane.waiting.append(job)
             self._pump(lane)
@@ -764,9 +784,10 @@ class RouterComponent:
             # ``_release``).
             return "queued", self._config.assist_queue_size
         concurrency = agent.definition.concurrency
-        if request.source in MESSAGE_SOURCES and concurrency.mode == "restart":
+        if request.source in KEPT_SOURCES and concurrency.mode == "restart":
             # A message never cancels the work of another agent
-            # (task-55): it waits as in mode queued.
+            # (task-55), and a change of an input never cancels another one
+            # (TASK-271): it waits as in mode queued.
             return "queued", concurrency.queue_size
         return concurrency.mode, concurrency.queue_size
 
@@ -784,6 +805,7 @@ class RouterComponent:
         (TASK-151, ``HarnessRun.release``), so the next message starts after
         it in the same order. The job stays in ``running``, so a stop or a
         cancel still finds it."""
+        job.taken.set()
         if job.released or self._stopping:
             return
         job.released = True

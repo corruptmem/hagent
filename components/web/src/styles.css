@@ -6150,6 +6150,14 @@ button.traffic-raw {
   list-style: none;
 }
 
+.machine-input-title {
+  margin: 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--hg-color-divider);
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
 .machine-output-row {
   display: flex;
   flex-wrap: wrap;

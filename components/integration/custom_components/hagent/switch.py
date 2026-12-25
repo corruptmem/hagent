@@ -1,5 +1,5 @@
-"""The enabled switch of each agent, and the declared switch inputs of code
-agents (TASK-83)."""
+"""The enabled switch of each agent, and the managed switch inputs of agents
+(TASK-83, TASK-271)."""
 
 from __future__ import annotations
 
@@ -68,8 +68,8 @@ class AgentEnabledSwitch(HagentAgentEntity, SwitchEntity):
 
 
 class HagentInputSwitch(HagentInputEntity, SwitchEntity):
-    """A declared switch input. Each toggle starts one invocation of the
-    agent code."""
+    """A managed switch input. Each change becomes an inbox item of the
+    agent."""
 
     @property
     def is_on(self) -> bool | None:

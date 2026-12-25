@@ -173,6 +173,10 @@ To test the build with the app, run `npm run build`. The app serves
   The history chart (`src/screens/outputs/ValueChart.tsx`, TASK-111) is an
   inline SVG with no chart library. A numeric output (from its spec:
   `isNumeric`) gets the chart; every output gets the list of writes.
+- TASK-271: the same panel lists the managed inputs below the outputs of
+  their device (`inputsOn`, `inputText`). A row is a status: the value, the
+  time and the person of the last change. It has no control, because a person
+  changes an input in HA. The event topic `inputs` refetches the outputs key.
 - TASK-245: the card "Entities the agent changed" (`ChangedEntities`) is
   in the /outputs panel of a machine agent. It reads
   `GET api/agents/{id}/outputs/changed`, and the HA catalogue for the name

@@ -593,6 +593,7 @@ the user owns.
 | Shared skills (section 13.7) | The user | The user, in the management UI. Agents only read them. |
 | Triggers | The agent | The agent, in the programs of its machine. Section 12 describes the triggers of the app scheduler. |
 | Managed outputs | The agent | The agent, through the channel. A managed output is an HA entity that the agent defines (section 11). Only the agent sets its value. The user can delete it. |
+| Managed inputs | The agent | The agent, through the channel. A managed input is an HA entity that the agent defines and that people change (section 11). The agent, each HA user who can use the entity, and automations set its value. The user can delete it. |
 | Run records | The runtime | The runtime records them. Retention deletes old records (section 13). |
 | Radio records: the radio store (section 6) | The runtime | The radio store records what the radio tap sends. Agents and the user only read it. Retention and the disk cap delete the oldest records. The export leaves the store out. |
 
@@ -615,7 +616,7 @@ machine path reads these parts (`design-machine.md` section 5.9):
 | HA access | `tools.ha`: what the agent can read and control (section 8). |
 | Inputs | Entities or devices that the agent can read too. |
 | Radio | `tools.radio`: read access to the radio store (section 8). |
-| Guardrails | The number of managed outputs, their changes in 60 s, and the permitted keys and platforms (section 11). |
+| Guardrails | The number of managed outputs and inputs, their changes in 60 s, and the permitted keys and platforms (section 11). |
 | Budget | A daily cost limit. An empty value uses the default agent budget of the settings (section 17). |
 | Concurrency | How the router handles an invocation that arrives while another runs (section 9.6). |
 | On failure | What the router returns when the agent gives no result (section 9.7). |
@@ -1240,7 +1241,7 @@ web search or notifications. Each group declares its own scope format.
 
 ### 9.1 Sources
 
-An invocation comes from one of six sources:
+An invocation comes from one of seven sources:
 
 1. An automation calls `hagent.invoke`.
 2. An automation or script calls an HA AI Task action on the agent's AI Task
@@ -1250,6 +1251,8 @@ An invocation comes from one of six sources:
 5. A time trigger that delivers to the conversation (sections 12 and 14),
    with the source `review`.
 6. A person, through Assist. The machine harness refuses it (section 15).
+7. A person or an automation that changes a managed input in HA (section 11),
+   with the source `input`.
 
 A peer agent adds the source `peer` (section 7.7). A mention in a room adds the
 source `room` (section 7.8). The app adds the source
@@ -1350,7 +1353,7 @@ as HA automation modes:
 |---|---|
 | `queued` (default) | The new invocation waits, and runs when the current one ends. The queue holds 10 invocations by default. |
 | `single` | The new invocation fails at once with an error. |
-| `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. |
+| `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. A peer message, a mention in a room and a change of a managed input wait as in mode `queued`, and nothing cancels them. |
 | `parallel` | Both run. The user chooses this only for agents with no outputs. |
 
 **Coalesced invocations (task-57).** An agent that subscribes to noisy
@@ -1379,6 +1382,8 @@ definition sets the mergeable sources (`concurrency.coalesce_sources`,
 turn the merge off (`concurrency.coalesce`). Chat, Assist,
 `hagent.invoke`, AI Task, wake-up, peer, parent and test invocations carry
 a request that a person or another agent waits for, so they never merge.
+The router also does not merge the changes of a managed input: the inbox of
+the machine agent merges them (`design-machine.md` section 5.7.6).
 A review (an invocation with `data.review`, section 14) never merges
 either: each review runs on its own. One exception (TASK-160): a further
 fire of a conversation trigger joins the waiting review of the same
@@ -1475,11 +1480,12 @@ decision paths of the channel send one. Section 16 describes the adapter.
     and put each output on one of them. The integration
     creates each device below the agent device (`via_device`), and sets
     its suggested area once, at the create, from an existing HA area
-    only. A device that outputs still use cannot be deleted
-    (`device_in_use`): the agent moves the outputs first, because a move
+    only. A device that outputs or inputs still use cannot be deleted
+    (`device_in_use`): the agent moves them first, because a move
     changes the HA names of the entities. A runaway bound of 50 devices
     for each agent applies. It is not a core field.
-  - `guardrails.max_outputs` limits the number of outputs (default 100).
+  - `guardrails.max_outputs` limits the number of outputs and managed inputs
+    together (default 100).
     `guardrails.max_output_changes` limits the value changes in 60 s
     (default 120, TASK-241.5). A sub-agent has no outputs.
   - The app stores each value, the time of its last change and the time of
@@ -1502,6 +1508,21 @@ decision paths of the channel send one. Section 16 describes the adapter.
     outputs too large fails.
   - The user sees the outputs in the outputs panel and can delete one.
     Deleting the agent deletes its outputs.
+- **Managed inputs** (TASK-83, TASK-271). A managed input is an HA entity that
+  the agent defines, and that a person, an automation or a dashboard changes.
+  The agent uses the `/inputs` routes of the channel (`design-machine.md`
+  section 5.3.1). The rules:
+  - The platform is a `button`, `select`, `number`, `text` or `switch`. The key
+    and the platform are fixed. The HA unique ID is `<agent ID>_input_<key>`.
+    An input can be on a managed device.
+  - A change in HA becomes an item in an inbox of the agent, with the value and
+    the HA user. The app checks the change against the spec. It does not trust
+    the integration.
+  - Each HA user who can use the entity can change it, also a user who is not
+    an administrator. The value is data for the agent. It gives no right in HA.
+  - The limits of the outputs also bound the inputs.
+  - HA shows an error when the agent is off, or when its inbox does not take the
+    change.
 - **Text and structured results.** The agent returns the result to the
   caller. The runtime validates a structured result against the JSON schema.
   A result that fails the check is refused, and the agent can correct it until

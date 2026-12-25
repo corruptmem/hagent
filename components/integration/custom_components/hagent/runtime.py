@@ -29,12 +29,13 @@ sends. It keeps HA in step with the app:
   for an agent with a non-empty list, and removes it when the list is
   empty, when the agent goes, and when the config entry is removed. A
   snapshot without the field (an older app) changes no issue.
-- Declared inputs (link revision 4, TASK-83): each snapshot of a code agent
-  holds the complete list of its declared inputs. The runtime removes the
+- Managed inputs (link revision 4, TASK-83, TASK-271): each snapshot holds
+  the complete list of the inputs of the agent. The runtime removes the
   entity of each input that left the list, and after a connect each input
   entity that no agent lists. A snapshot without the field ``inputs``
   changes no input entity: the runtime keeps the last list. A change of an
-  input entity in HA sends the command ``input``.
+  input entity in HA sends the command ``input``. Since revision 20 an input
+  can name a managed device, as an output does.
 - Managed devices (link revision 6, TASK-137): each snapshot with
   ``outputs`` also holds the complete list ``devices``. The runtime keeps
   one HA device for each, below the agent device (``via_device``), and
@@ -240,8 +241,8 @@ EMPTY_INDEX = AgentIndex(outputs={}, inputs={}, devices=None)
 
 
 def output_device(devices: Mapping[str, Item] | None, output: Item) -> str | None:
-    """The key of the managed device of an output, or ``None`` for the agent
-    device: an output that names no listed device stays on the agent device.
+    """The key of the managed device of an output or an input, or ``None`` for
+    the agent device: an item that names no listed device stays there.
     ``devices`` is the device index of the agent snapshot."""
     key = output.get("device")
     return key if isinstance(key, str) and key in (devices or {}) else None
@@ -262,12 +263,12 @@ def output_ids(agent: Mapping[str, Any]) -> set[tuple[str, str]] | None:
 
 
 def input_unique_id(agent_id: str, key: str) -> str:
-    """The unique ID of a declared input entity."""
+    """The unique ID of a managed input entity."""
     return f"{agent_id}_input_{key}"
 
 
 def input_ids(agent: Mapping[str, Any]) -> set[tuple[str, str]] | None:
-    """The (platform, unique ID) of each declared input of the agent, or
+    """The (platform, unique ID) of each managed input of the agent, or
     ``None`` if the snapshot has no input list (an app before revision 4,
     or an app that could not read the inputs)."""
     inputs = agent.get("inputs")
@@ -957,8 +958,8 @@ class HagentRuntime:
 
     def _sync_devices(self, agent: Agent) -> None:
         """Keep the managed devices of the agent in step with the snapshot
-        (TASK-137): create and update each device, move each output entity
-        to its device, then remove the devices that left the list."""
+        (TASK-137): create and update each device, move each output and input
+        entity to its device, then remove the devices that left the list."""
         wanted = self.index(agent).devices
         if wanted is None:
             return
@@ -971,7 +972,7 @@ class HagentRuntime:
                 if domain == DOMAIN and name.startswith(prefix):
                     current[name.removeprefix(prefix)] = entry.id
         if not wanted and not current:
-            return  # No managed device: the outputs stay on the agent device.
+            return  # No managed device: the entities stay on the agent device.
         parent = self._agent_device(agent)
         targets: dict[str | None, str] = {None: parent.id}
         for key, item in wanted.items():
@@ -995,7 +996,7 @@ class HagentRuntime:
                     devices.async_update_device(device.id, area_id=area_id) or device
                 )
             targets[key] = device.id
-        self._move_outputs(agent, targets)
+        self._move_entities(agent, targets)
         for key, device_id in current.items():
             if key not in wanted:
                 devices.async_remove_device(device_id)
@@ -1033,10 +1034,11 @@ class HagentRuntime:
         return clean_name(raw, [self._area_name(area_id)])
 
     def _output_names(
-        self, agent: Mapping[str, Any], output: Mapping[str, Any]
+        self, agent: Mapping[str, Any], output: Mapping[str, Any], unique_id: str
     ) -> tuple[str | None, str, str, list[str | None]]:
         """The area name, the device name from the agent, the output name
-        from the agent, and the prefixes to remove from the output name."""
+        from the agent, and the prefixes to remove from the output name.
+        ``output`` is an output or an input, and ``unique_id`` its unique ID."""
         agent_id = str(agent["id"])
         devices = self.index(agent).devices
         key = output_device(devices, output)
@@ -1058,9 +1060,7 @@ class HagentRuntime:
                 names.append(room)
         area_id = None if device is None else device.area_id
         entity_id = er.async_get(self.hass).async_get_entity_id(
-            str(output.get("platform")),
-            DOMAIN,
-            output_unique_id(agent_id, str(output.get("key"))),
+            str(output.get("platform")), DOMAIN, unique_id
         )
         if entity_id is not None:
             entry = er.async_get(self.hass).async_get(entity_id)
@@ -1072,10 +1072,12 @@ class HagentRuntime:
         raw_output = str(output.get("name") or output.get("key"))
         return area, raw_device, raw_output, [*names, area]
 
-    def output_name(self, agent: Mapping[str, Any], output: Mapping[str, Any]) -> str:
-        """The clean name of an output entity: the name from the agent
+    def output_name(
+        self, agent: Mapping[str, Any], output: Mapping[str, Any], unique_id: str
+    ) -> str:
+        """The clean name of an output or input entity: the name from the agent
         without a leading area name or device name (TASK-154)."""
-        _area, _device, raw, prefixes = self._output_names(agent, output)
+        _area, _device, raw, prefixes = self._output_names(agent, output, unique_id)
         return clean_name(raw, prefixes)
 
     def _clean_output_ids(self, agent: Agent) -> None:
@@ -1098,10 +1100,9 @@ class HagentRuntime:
         for output in agent.get("outputs") or ():
             if not isinstance(output, Mapping):
                 continue
+            unique_id = output_unique_id(agent_id, str(output.get("key")))
             entity_id = entities.async_get_entity_id(
-                str(output.get("platform")),
-                DOMAIN,
-                output_unique_id(agent_id, str(output.get("key"))),
+                str(output.get("platform")), DOMAIN, unique_id
             )
             entry = None if entity_id is None else entities.async_get(entity_id)
             if entry is None:
@@ -1109,7 +1110,9 @@ class HagentRuntime:
             options = dict(entry.options.get(DOMAIN) or {})
             if options.get(NAMES_CLEANED):
                 continue
-            area, raw_device, raw_output, prefixes = self._output_names(agent, output)
+            area, raw_device, raw_output, prefixes = self._output_names(
+                agent, output, unique_id
+            )
             key = output_device(self.index(agent).devices, output)
             found = self._device_entry(agent_id, key)
             device = (found.name_by_user if found is not None else None) or (
@@ -1147,22 +1150,28 @@ class HagentRuntime:
             options[NAMES_CLEANED] = True
             entities.async_update_entity_options(new_id, DOMAIN, options)
 
-    def _move_outputs(self, agent: Agent, targets: Mapping[str | None, str]) -> None:
-        """Put the entity of each output on the device of the output."""
+    def _move_entities(self, agent: Agent, targets: Mapping[str | None, str]) -> None:
+        """Put the entity of each output and each input on its device. HA
+        removes the entities of a removed device, so the move comes first."""
         agent_id = str(agent["id"])
         entities = er.async_get(self.hass)
         devices = self.index(agent).devices
-        for output in agent.get("outputs") or ():
-            if not isinstance(output, Mapping):
-                continue
+        items = [
+            (item, unique_id(agent_id, str(item.get("key"))))
+            for field, unique_id in (
+                ("outputs", output_unique_id),
+                ("inputs", input_unique_id),
+            )
+            for item in agent.get(field) or ()
+            if isinstance(item, Mapping)
+        ]
+        for item, unique_id in items:
             entity_id = entities.async_get_entity_id(
-                str(output.get("platform")),
-                DOMAIN,
-                output_unique_id(agent_id, str(output.get("key"))),
+                str(item.get("platform")), DOMAIN, unique_id
             )
             if entity_id is None:
                 continue  # The platform adds it on its device.
-            target = targets[output_device(devices, output)]
+            target = targets[output_device(devices, item)]
             entry = entities.async_get(entity_id)
             if entry is not None and entry.device_id != target:
                 entities.async_update_entity(entity_id, device_id=target)
@@ -1289,18 +1298,22 @@ class HagentRuntime:
     async def set_input(
         self, agent_id: str, key: str, value: Any, context: Context | None
     ) -> Any:
-        """Send the change of a declared input: the command ``input``.
+        """Send the change of a managed input: the command ``input``.
 
         ``context`` is the HA context of the change. Its user ID is the user
-        who acted, or ``None`` for an automation.
+        who acted, or ``None`` for an automation. An app before revision 20
+        ignores the name of the user.
         """
+        user_id = None if context is None else context.user_id
+        user = None if user_id is None else await self.hass.auth.async_get_user(user_id)
         return await self._client().call(
             "input",
             {
                 "agent_id": agent_id,
                 "key": key,
                 "value": value,
-                "user_id": None if context is None else context.user_id,
+                "user_id": user_id,
+                "user_name": None if user is None else user.name,
                 "context_id": None if context is None else context.id,
             },
             COMMAND_TIMEOUT,

@@ -60,7 +60,28 @@ class HagentAgentEntity(Entity):
             model="Agent",
             sw_version=device_version(agent),
         )
+        # The agent device. ``device_info`` of an output or an input can give a
+        # managed device instead (TASK-137, TASK-271).
+        self._agent_device_info: DeviceInfo | None = cast(
+            DeviceInfo | None, self._attr_device_info
+        )
         self._seen: Any = _UNSEEN
+
+    def _device_info_of(self, item: Mapping[str, Any]) -> DeviceInfo | None:
+        """The device of an output or an input: the managed device that it
+        names, or the agent device."""
+        agent = self.agent
+        devices = self.runtime.index(agent).devices
+        device = output_device(devices, item)
+        if device is None:
+            return self._agent_device_info
+        found = (devices or {}).get(device, {})
+        return DeviceInfo(
+            identifiers={(DOMAIN, device_identifier(self.agent_id, device))},
+            name=self.runtime.managed_device_name(agent, device),
+            manufacturer=MANUFACTURER,
+            model=str(found.get("model") or DEVICE_MODEL),
+        )
 
     @property
     def agent(self) -> Agent:
@@ -172,11 +193,6 @@ class HagentOutputEntity(HagentAgentEntity):
         super().__init__(runtime, agent_id, f"output_{key}")
         self.key = key
         self._value_at: Any = None
-        # The agent device. ``device_info`` gives the managed device of the
-        # output instead (TASK-137).
-        self._agent_device_info: DeviceInfo | None = cast(
-            DeviceInfo | None, self._attr_device_info
-        )
 
     @property
     def device_info(self) -> DeviceInfo | None:
@@ -189,18 +205,7 @@ class HagentOutputEntity(HagentAgentEntity):
         change), so it must follow the snapshot, not the state at
         construction (review S1).
         """
-        agent = self.agent
-        devices = self.runtime.index(agent).devices
-        device = output_device(devices, self.output or {})
-        if device is None:
-            return self._agent_device_info
-        item = (devices or {}).get(device, {})
-        return DeviceInfo(
-            identifiers={(DOMAIN, device_identifier(self.agent_id, device))},
-            name=self.runtime.managed_device_name(agent, device),
-            manufacturer=MANUFACTURER,
-            model=str(item.get("model") or DEVICE_MODEL),
-        )
+        return self._device_info_of(self.output or {})
 
     @property
     def output(self) -> Mapping[str, Any] | None:
@@ -240,7 +245,9 @@ class HagentOutputEntity(HagentAgentEntity):
         output = self.output
         if output is None:
             return self.key
-        return self.runtime.output_name(self.agent, output)
+        return self.runtime.output_name(
+            self.agent, output, output_unique_id(self.agent_id, self.key)
+        )
 
     @property
     def icon(self) -> str | None:
@@ -324,11 +331,11 @@ def setup_output_platform(
 
 
 class HagentInputEntity(HagentAgentEntity):
-    """A declared input of a code agent (link revision 4, TASK-83).
+    """A managed input of an agent (link revision 4, TASK-83, TASK-271).
 
-    The agent declares it in ``agent.toml``. A person, an automation or a
-    dashboard changes it. The entity sends the change to the app with the
-    command ``input``, and the app starts one invocation of the agent code.
+    The agent defines it. A person, an automation or a dashboard changes it.
+    The entity sends the change to the app with the command ``input``, and the
+    app puts an item into an inbox of the agent.
     The app holds the value: the entity shows the value of the snapshot, so
     a refused change never shows in HA.
 
@@ -350,9 +357,15 @@ class HagentInputEntity(HagentAgentEntity):
         mapping belongs to the snapshot: do not change it."""
         return self.runtime.index(self.agent).inputs.get(self.key)
 
+    @property
+    def device_info(self) -> DeviceInfo | None:
+        """The device of the input, from the current agent snapshot, as for an
+        output. An app before revision 20 names no device."""
+        return self._device_info_of(self.spec or {})
+
     def _source(self) -> Any:
-        """The input and the availability."""
-        return (self.available, self.spec)
+        """The input, the name and the availability, as for an output."""
+        return (self.available, self.spec, self.name)
 
     @property
     def input_value(self) -> Any:
@@ -366,8 +379,14 @@ class HagentInputEntity(HagentAgentEntity):
 
     @property
     def name(self) -> str | None:
-        """The name that the agent gave the input."""
-        return str((self.spec or {}).get("name") or self.key)
+        """The name that the agent gave the input, without a leading area
+        name or device name, as for an output."""
+        spec = self.spec
+        if spec is None:
+            return self.key
+        return self.runtime.output_name(
+            self.agent, spec, input_unique_id(self.agent_id, self.key)
+        )
 
     @property
     def icon(self) -> str | None:
@@ -378,10 +397,10 @@ class HagentInputEntity(HagentAgentEntity):
     async def _send(self, value: Any) -> None:
         """Send the change with the context of the action that made it.
 
-        Raise ``HomeAssistantError`` when the app refuses the change, and
-        when the router refuses the invocation at once (for example
-        ``agent_off`` or ``queue_full``): the app keeps the value, but a
-        press has no value, so HA shows the error to the person.
+        Raise ``HomeAssistantError`` when the app refuses the change (for
+        example ``agent_off``, ``queue_full`` or ``inbox_full``), so HA shows
+        the error to the person. An older app can answer with the result of a
+        refused invocation instead.
         """
         try:
             data = await self.runtime.set_input(
@@ -420,7 +439,7 @@ def setup_input_platform(
     platform: str,
     factory: Callable[[HagentRuntime, str, str], Entity],
 ) -> None:
-    """Add an entity for each new declared input of ``platform``."""
+    """Add an entity for each new managed input of ``platform``."""
     runtime = entry.runtime_data
 
     @callback

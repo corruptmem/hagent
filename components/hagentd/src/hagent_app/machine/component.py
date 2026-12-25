@@ -59,7 +59,7 @@ from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
 from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
-from hagent_app.machine.harness import Delivery, MachineHarness
+from hagent_app.machine.harness import INBOX_FULL, Delivery, MachineHarness, item_spec
 from hagent_app.machine.hooks import HookParts, Hooks
 from hagent_app.machine.images import WORK_DIR, Images
 from hagent_app.machine.inbox import (
@@ -137,11 +137,13 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.harness.interface import HarnessRuntimes
     from hagent_app.http.events import ChangeEvents
+    from hagent_app.inputs.component import InputsComponent
     from hagent_app.outputs.component import OutputsComponent
     from hagent_app.providers import ProvidersComponent
     from hagent_app.providers.meter import Meter, SpentBudget
     from hagent_app.providers.relay import ModelRelay
     from hagent_app.rooms.service import RoomService
+    from hagent_app.router.models import InvocationRequest
     from hagent_app.skills.service import SkillLibrary
     from hagent_app.storage import Database
     from hagent_app.tools.component import ToolsComponent
@@ -249,6 +251,8 @@ class MachineComponent:
         # The managed outputs of ``/outputs`` (TASK-241.4). The app binds
         # them; without them the channel has no ``/outputs`` routes.
         self.outputs: OutputsComponent | None = None
+        # The managed inputs of ``/inputs`` (TASK-271), as for the outputs.
+        self.inputs: InputsComponent | None = None
         # The registered git repositories and their push (TASK-241.7).
         # ``repo_secret`` gives the push secret of a remote URL: the app
         # binds the GitHub App. Without it no mirror is pushed.
@@ -477,6 +481,7 @@ class MachineComponent:
                 a2a=self.a2a,
                 apis=self.apis,
                 outputs=self.outputs,
+                inputs=self.inputs,
                 repos=self.repos,
                 radio=(
                     RadioChannel(self._reader, self._executor)
@@ -742,6 +747,19 @@ class MachineComponent:
             return None
         seconds = self._config.invocation_seconds
         return Delivery(self.inbox, self.messages, lambda: seconds, peer_port=self.a2a)
+
+    async def input_refusal(self, request: InvocationRequest) -> tuple[str, str] | None:
+        """Why the agent cannot get the item of an input change now (code,
+        message), or ``None``. The app asks before it takes the change, so that
+        HA can show the refusal (TASK-271)."""
+        delivery, spec = self.delivery(), item_spec(request, "none")
+        if delivery is None or spec is None:
+            return "harness_unavailable", "the machine harness does not run"
+        if await delivery.inbox.has_room(
+            request.agent_id, request.inbox, spec.merge_key
+        ):
+            return None
+        return INBOX_FULL, f"the inbox {request.inbox} of the agent is full"
 
     # ------------------------------------------------- chat (TASK-210.16)
 
