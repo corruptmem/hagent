@@ -40,6 +40,7 @@ from hagent_app.skills import store as skill_store
 from hagent_app.skills.format import compose_skill
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.skills.store import SkillSource
+from helpers.images import TEST_IMAGE
 from helpers.wait import HANG_SECONDS, WAIT_SECONDS, wait_until
 from test_machine_harness import Env, _env, _status
 
@@ -800,17 +801,17 @@ async def test_the_allowlist_refuses_another_metadata_device(
     body: dict[str, Any] = {
         "name": paths.machine,
         "type": "container",
-        "source": {"type": "image", "alias": paths.image},
+        "source": {"type": "image", "fingerprint": TEST_IMAGE},
         "profiles": [],
         "config": machines._instance_config(
             "a1", machines.config.idmap_base_first, paths
         ),
         "devices": machines._devices(paths, reserve=False),
     }
-    check_create(body, paths, machines.config)
+    check_create(body, paths, machines.config, TEST_IMAGE)
     del body["devices"][RUN_DEVICE]
     with pytest.raises(ForbiddenConfigError, match="exactly"):
-        check_create(body, paths, machines.config)
+        check_create(body, paths, machines.config, TEST_IMAGE)
 
 
 async def test_a_machine_of_an_earlier_app_gets_the_device_with_no_stop(

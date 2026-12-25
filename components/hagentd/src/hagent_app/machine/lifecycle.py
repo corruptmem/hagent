@@ -74,6 +74,7 @@ from hagent_app.machine.allowlist import port_device_name as port_device
 from hagent_app.machine.allowlist import port_socket_name as port_socket
 from hagent_app.machine.client_dir import write_env, write_old_env
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
+from hagent_app.machine.images import Image, ImageError
 from hagent_app.machine.incus import IMAGE_FILE, IncusClient, IncusError
 from hagent_app.machine.limits import Limits, effective
 from hagent_app.machine.pool import DiskUse, Pool
@@ -81,7 +82,8 @@ from hagent_app.machine.states import Change, StateRecords, caused
 
 _LOG = logging.getLogger(__name__)
 # The first image version with the /hagent layout (TASK-256). A machine of an
-# older image keeps the old layout.
+# older image keeps the old layout. It is not the version that a new image
+# needs (``images.CONTRACT``).
 LAYOUT_IMAGE_VERSION = 11
 # The time limit of the read of /etc/hagent-image. Root in the machine controls
 # that path, for example with a named pipe, so the read must not hold the
@@ -141,6 +143,11 @@ def machine_name(config: MachineConfig, agent_id: str) -> str:
         msg = f"no machine name for the agent ID {agent_id!r}"
         raise MachineError(msg)
     return name
+
+
+async def _no_image(_agent_id: str) -> Image:
+    msg = "no image source is bound"
+    raise MachineError(msg)
 
 
 def _already(err: IncusError, state: str) -> bool:
@@ -287,6 +294,11 @@ class Machines:
         # field ``machine.limits`` under the settings. The app binds it; the
         # default gives the settings.
         self.limits_of: Callable[[str], Limits] = lambda _id: effective(config, None)
+        # The image of a new machine, and its disk space in MiB (TASK-264.2).
+        # ``None``: a machine with no image record has the size of the settings.
+        # The app binds both. A machine that exists never needs its image.
+        self.image_of: Callable[[str], Awaitable[Image]] = _no_image
+        self.image_mib_of: Callable[[str], int | None] = lambda _id: None
 
     @property
     def config(self) -> MachineConfig:
@@ -390,20 +402,25 @@ class Machines:
             existing = await self.get(agent_id)
             if existing is not None:
                 return existing
+            # Before the create lock: it can download the image again.
+            try:
+                image = await self.image_of(agent_id)
+            except ImageError as err:
+                msg = f"{err.code}: {err.message}"
+                raise MachineError(msg) from err
             async with self._create_lock:
-                await self._check_image(paths)
                 base = await self._free_idmap_base()
                 self._channel_dir(paths, base)
                 self._meta_dir(paths)
                 body = {
                     "name": paths.machine,
                     "type": "container",
-                    "source": {"type": "image", "alias": paths.image},
+                    "source": {"type": "image", "fingerprint": image.fingerprint},
                     "profiles": [],
                     "config": self._instance_config(agent_id, base, paths),
                     "devices": self._devices(paths, reserve=False, agent_id=agent_id),
                 }
-                await self._incus.create(body, paths)
+                await self._incus.create(body, paths, image.fingerprint)
             _LOG.info("machine %s provisioned for agent %s", paths.machine, agent_id)
             return Machine(paths.machine, agent_id, base, paths)
 
@@ -511,21 +528,6 @@ class Machines:
             self._meta_checked.discard(paths.machine)
             _LOG.warning("machine %s moved to the /hagent layout", paths.machine)
         return moved
-
-    async def _check_image(self, paths: MachinePaths) -> None:
-        """Refuse a create from an image before version 11 (TASK-256): its
-        units load only ``/opt/hagent/env``, so a new machine of the /hagent
-        layout would have no env file and no socket."""
-        version = await self._incus.image_version(paths.image)
-        if version is None or version < LAYOUT_IMAGE_VERSION:
-            shown = "no version" if version is None else f"version {version}"
-            msg = (
-                f"image_outdated: the image {paths.image!r} has {shown}. A new"
-                f" machine needs version {LAYOUT_IMAGE_VERSION} or later. Import"
-                " the new image (deploy/machine/README.md, section 3), then try"
-                " again"
-            )
-            raise MachineError(msg)
 
     async def _may_move(self, agent_id: str, paths: MachinePaths) -> bool:
         """True when the stopped machine of the old layout may move to the
@@ -1085,7 +1087,10 @@ class Machines:
         # Set the size, never add to it: a second recovery gives the same
         # size as the first.
         disk = None if agent_id is None else self.limits_of(agent_id).disk_gib
-        size = self._config.root_size_bytes(reserve=reserve, disk_gib=disk)
+        image = None if agent_id is None else self.image_mib_of(agent_id)
+        size = self._config.root_size_bytes(
+            reserve=reserve, disk_gib=disk, image_mib=image
+        )
         return {"type": "disk", "path": "/", "pool": paths.pool, "size": f"{size}B"}
 
     async def _grow(self, paths: MachinePaths, agent_id: str) -> None:

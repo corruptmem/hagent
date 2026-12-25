@@ -21,9 +21,12 @@ from hagent_app.harness.descriptor import (
     HarnessDescriptor,
 )
 
-# The template of a new machine agent when the person names no other one
-# (TASK-261.2): the default agent.
-DEFAULT_TEMPLATE_URL = "https://github.com/corruptmem/hagent-default-template.git"
+# The image of a new machine agent when the person names no other one
+# (TASK-264.2): the newest release with the default agent.
+DEFAULT_IMAGE_URL = (
+    "https://github.com/corruptmem/hagent-default-template"
+    "/releases/latest/download/machine.tar.xz"
+)
 
 # The rows of the definition view of a machine agent (TASK-210.13): the
 # definition fields that the machine path reads, and who reads each one.
@@ -127,12 +130,12 @@ MACHINE = HarnessDescriptor(
         "trace_limits",
         "record_retention",
         "egress_refused_networks",
-        # TASK-261.2: the template repository of a new machine agent.
-        "default_template",
+        # TASK-264.2: the image of a new machine agent.
+        "default_image",
     ),
     setting_defaults={
         "library_skills_default": (),
-        "default_template": DEFAULT_TEMPLATE_URL,
+        "default_image": DEFAULT_IMAGE_URL,
     },
     new_agent_egress=PYPI_HOSTS,
     # The Code tab shows the machine of the agent: the versions,

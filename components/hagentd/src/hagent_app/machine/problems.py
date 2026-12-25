@@ -8,8 +8,7 @@ it. The operator sees the problem in the UI.
 Each problem comes from the records of the app: the checks of the relay, the
 budgets, the model calls of the meter and the reads of the inbox. No value comes
 from the agent, so the problem also shows for an agent of its own and for an
-agent that stopped. The one exception is the setup of a template
-(``setup_status.py``): its error is a text of the machine.
+agent that stopped.
 """
 
 from __future__ import annotations
@@ -30,9 +29,8 @@ from hagent_app.providers.errors import IN_FLIGHT_REASON, QUOTA_CODES
 from hagent_app.providers.meter import SpentBudget
 
 # The statuses of a call that fails again in the same way. 408 and 429 pass,
-# and so does a 5xx. The default agent has the same list
-# (``machine-agent/src/hagent_agent/models.py``). An account with no credit
-# gives 402, or 429 with one of ``QUOTA_CODES``.
+# and so does a 5xx. The default agent has the same list. An account with no
+# credit gives 402, or 429 with one of ``QUOTA_CODES``.
 REFUSED = frozenset({400, 401, 403, 404, 413, 422})
 PAYMENT_REQUIRED = 402
 TOO_MANY = 429

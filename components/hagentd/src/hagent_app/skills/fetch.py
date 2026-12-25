@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
+import hashlib
 import ipaddress
 import os
 import re
@@ -39,7 +41,7 @@ import signal
 import socket
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -142,7 +144,7 @@ _local_cache: tuple[float, tuple[Network, ...]] = (-_LOCAL_SECONDS, ())
 def local_networks() -> tuple[Network, ...]:
     """The global networks of the interfaces of this host (review N3 of
     TASK-210.30). A home with global IPv6 addresses has public addresses
-    that are not the internet: a template or a skill import must not reach
+    that are not the internet: an image download or a skill import must not reach
     them. The list stays for a minute."""
     global _local_cache  # noqa: PLW0603 - a small cache of the module
     now = time.monotonic()
@@ -354,6 +356,24 @@ class Download:
 
     url: str
     data: bytes
+    # Each URL of the fetch: the first one, then each redirect.
+    hops: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Saved:
+    """A fetch that went to a file: its size, its SHA-256 and the SHA-256 of
+    ``prefix`` and the file together."""
+
+    size: int
+    sha256: str
+    prefixed: str
+
+
+# A file download with no byte for this time fails.
+STALL_SECONDS = 60.0
+# With no known length, the check of the free space runs again after this.
+_ROOM_STEP = 64 * 1024 * 1024
 
 
 class HttpFetcher:
@@ -408,26 +428,115 @@ class HttpFetcher:
         return checked
 
     async def _get(self, url: str, headers: Mapping[str, str], limit: int) -> Download:
+        async with self._open(url, headers) as (hops, response):
+            data = await self._read(response, limit)
+        return Download(hops[-1], data, hops)
+
+    async def save(
+        self, url: str, path: Path, *, prefix: bytes = b"", keep_free: int = 0
+    ) -> Saved:
+        """Fetch ``url`` into the new file ``path`` with the checks and the
+        limits of ``get``. The bytes go to the disk as they come: no more than
+        one chunk is in memory. ``keep_free``: fail with ``no_space`` when the
+        disk has fewer free bytes than this. The caller removes the file, also
+        after an error."""
+        try:
+            async with (
+                asyncio.timeout(self._timeout),
+                # The hash is the one of the file on the server.
+                self._open(url, {"Accept-Encoding": "identity"}, raw=True) as (
+                    _,
+                    response,
+                ),
+            ):
+                return await self._save(response, path, prefix, keep_free)
+        except TimeoutError as err:
+            msg = f"the fetch took longer than {self._timeout:.0f} seconds"
+            raise FetchError(msg, "timeout") from err
+
+    async def _save(
+        self,
+        response: aiohttp.ClientResponse,
+        path: Path,
+        prefix: bytes,
+        keep_free: int,
+    ) -> Saved:
+        if response.headers.get("Content-Encoding", "identity") != "identity":
+            msg = "the server sent the file in another encoding"
+            raise FetchError(msg)
+        limit = self.max_bytes
+        too_large = FetchError(
+            f"the download is larger than {limit} bytes", "too_large"
+        )
+        length = response.content_length
+        if length is not None and length > limit:
+            raise too_large
+        plain = hashlib.sha256()
+        both = hashlib.sha256(prefix)
+
+        def room(more: int) -> None:
+            if shutil.disk_usage(path.parent).free - more < keep_free:
+                msg = "the disk of hagent has too little free space for the file"
+                raise FetchError(msg, "no_space")
+
+        await asyncio.to_thread(room, length or 0)
+        total = checked = 0
+        handle = await run_to_end(lambda: path.open("xb"))
+
+        def write(chunk: bytes) -> None:
+            handle.write(chunk)
+            plain.update(chunk)
+            both.update(chunk)
+
+        try:
+            async for chunk in response.content.iter_chunked(1024 * 1024):
+                total += len(chunk)
+                if total > limit:
+                    raise too_large
+                if length is None and total - checked >= _ROOM_STEP:
+                    checked = total
+                    await asyncio.to_thread(room, 0)
+                await run_to_end(functools.partial(write, chunk))
+        finally:
+            await run_to_end(handle.close)
+        return Saved(total, plain.hexdigest(), both.hexdigest())
+
+    @contextlib.asynccontextmanager
+    async def _open(
+        self, url: str, headers: Mapping[str, str], *, raw: bool = False
+    ) -> AsyncIterator[tuple[tuple[str, ...], aiohttp.ClientResponse]]:
+        """The answer 200 for ``url``, after the checked redirects, and each URL
+        on the way. ``raw``: the body as the server sent it, with no limit but
+        ``STALL_SECONDS`` for one read; the caller limits the whole time."""
         connector = aiohttp.TCPConnector(
             resolver=PublicResolver(allow_private=self._allow_private),
             use_dns_cache=False,
             force_close=True,
         )
-        async with aiohttp.ClientSession(
-            connector=connector, trust_env=False, cookie_jar=aiohttp.DummyCookieJar()
-        ) as session:
-            current = url
-            for _ in range(MAX_REDIRECTS + 1):
-                checked = self._check(current)
-                try:
+        timeout = (
+            aiohttp.ClientTimeout(
+                total=None, sock_connect=FETCH_SECONDS, sock_read=STALL_SECONDS
+            )
+            if raw
+            else aiohttp.ClientTimeout(total=self._timeout)
+        )
+        try:
+            async with aiohttp.ClientSession(
+                connector=connector,
+                trust_env=False,
+                cookie_jar=aiohttp.DummyCookieJar(),
+                timeout=timeout,
+                auto_decompress=not raw,
+            ) as session:
+                hops: list[str] = []
+                current = url
+                for _ in range(MAX_REDIRECTS + 1):
+                    checked = self._check(current)
+                    hops.append(checked.url)
                     async with session.get(
                         checked.url,
                         allow_redirects=False,
-                        headers={
-                            "Accept": "*/*",
-                            "User-Agent": USER_AGENT,
-                            **headers,
-                        },
+                        headers={"Accept": "*/*", "User-Agent": USER_AGENT, **headers},
                     ) as response:
                         if response.status in {301, 302, 303, 307, 308}:
                             location = response.headers.get("Location")
@@ -438,12 +547,13 @@ class HttpFetcher:
                             continue
                         if response.status != 200:  # noqa: PLR2004
                             raise HttpStatusError(response.status, response.headers)
-                        return Download(checked.url, await self._read(response, limit))
-                except aiohttp.ClientError as err:
-                    msg = f"the fetch failed: {err}"
-                    raise FetchError(msg) from err
-            msg = f"more than {MAX_REDIRECTS} redirects"
-            raise FetchError(msg, "too_many_redirects")
+                        yield tuple(hops), response
+                        return
+                msg = f"more than {MAX_REDIRECTS} redirects"
+                raise FetchError(msg, "too_many_redirects")
+        except aiohttp.ClientError as err:
+            msg = f"the fetch failed: {err}"
+            raise FetchError(msg) from err
 
     async def _read(self, response: aiohttp.ClientResponse, limit: int) -> bytes:
         length = response.content_length

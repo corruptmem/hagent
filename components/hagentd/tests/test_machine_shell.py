@@ -55,6 +55,7 @@ from hagent_app.machine.lifecycle import (
     machine_name,
 )
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.images import TEST_IMAGE
 
 MIB = 1024 * 1024
 
@@ -102,7 +103,7 @@ def _create_body(shell: Shell, agent_id: str = "a1") -> dict[str, Any]:
     return {
         "name": paths.machine,
         "type": "container",
-        "source": {"type": "image", "alias": paths.image},
+        "source": {"type": "image", "fingerprint": TEST_IMAGE},
         "profiles": [],
         "config": machines._instance_config(
             agent_id, shell.config.idmap_base_first, paths
@@ -113,7 +114,7 @@ def _create_body(shell: Shell, agent_id: str = "a1") -> dict[str, Any]:
 
 def test_the_body_of_the_outer_shell_passes(shell: Shell) -> None:
     body = _create_body(shell)
-    check_create(body, shell.machines.paths("a1"), shell.config)
+    check_create(body, shell.machines.paths("a1"), shell.config, TEST_IMAGE)
 
 
 @pytest.mark.parametrize(
@@ -139,6 +140,11 @@ def test_the_body_of_the_outer_shell_passes(shell: Shell) -> None:
         (lambda b: b.update({"profiles": ["default"]}), "profile"),
         (lambda b: b.update({"type": "virtual-machine"}), "containers"),
         (lambda b: b.update({"source": {"type": "image", "alias": "x"}}), "image"),
+        (
+            lambda b: b["source"].update({"fingerprint": TEST_IMAGE[:12]}),
+            "image",
+        ),
+        (lambda b: b["source"].update({"fingerprint": "0" * 64}), "image"),
         (lambda b: b.update({"ephemeral": True}), "not allowed"),
         (
             lambda b: b["devices"].update({"eth0": {"type": "nic", "network": "x"}}),
@@ -218,7 +224,7 @@ async def test_a_refused_create_sends_no_request(
     body = _create_body(shell)
     change(body)
     with pytest.raises(ForbiddenConfigError, match=match):
-        await shell.incus.create(body, shell.machines.paths("a1"))
+        await shell.incus.create(body, shell.machines.paths("a1"), TEST_IMAGE)
     assert shell.fake.requests == []
 
 
@@ -700,44 +706,16 @@ def test_the_programs_of_the_bin_dir_are_executable(tmp_path: Path) -> None:
     assert not program.exists()
 
 
-async def test_the_check_warns_about_an_outdated_image(
-    shell: Shell, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Decision after the review of TASK-256: an image before version 11 is a
-    warning of the check, not a failure. The machines that exist keep
-    running."""
-    base = {"incus_socket": shell.fake.socket, "root_dir": shell.config.root_dir}
-    for value in ("10", "", "x", None):
-        shell.fake.image_properties.clear()
-        if value is not None:
-            shell.fake.image_properties["hagent.image_version"] = value
-        caplog.clear()
-        assert await asyncio.to_thread(check, _app_config(**base)) is None
-        assert "image_outdated" in caplog.text
-    shell.fake.image_properties["hagent.image_version"] = "12"
-    caplog.clear()
-    assert await asyncio.to_thread(check, _app_config(**base)) is None
-    assert "image_outdated" not in caplog.text
-
-
-@pytest.mark.parametrize("value", ["10", None])
-async def test_a_create_refuses_an_outdated_image(
-    shell: Shell, value: str | None
-) -> None:
-    """Decision after the review of TASK-256: only a create refuses an image
-    before version 11, with a clear error. A machine that exists still
-    starts."""
-    await shell.machines.provision("a1")
-    shell.fake.image_properties.clear()
-    if value is not None:
-        shell.fake.image_properties["hagent.image_version"] = value
-    shell.fake.requests.clear()
-    with pytest.raises(MachineError, match=r"image_outdated.*Import the new image"):
-        await shell.machines.provision("a2")
-    assert shell.fake.writes() == []
-    assert await shell.machines.get("a2") is None
-    await shell.machines.start("a1")
-    assert shell.fake.instances["hagent-a1"]["status"] == "Running"
+async def test_the_check_needs_no_image(shell: Shell) -> None:
+    """TASK-264.2: a create imports its image, so an Incus with no image can
+    run machines. The key ``image`` of an old options file still loads."""
+    shell.fake.images.clear()
+    config = _app_config(
+        incus_socket=shell.fake.socket,
+        root_dir=shell.config.root_dir,
+        image="hagent-default",
+    )
+    assert await asyncio.to_thread(check, config) is None
 
 
 def test_the_bin_dir_is_one_set_with_no_program(tmp_path: Path) -> None:
@@ -1157,7 +1135,6 @@ async def test_the_check_reports_each_reason(shell: Shell) -> None:
     assert await reason(memory_mib=0) == "incus_access"
     assert await reason(project="other") == "incus_access"
     assert await reason(pool="other") == "pool_missing"
-    assert await reason(image="other") == "image_missing"
     assert await reason(root_dir="/nonexistent/machines") == "client_missing"
     fake.pools["machines"]["driver"] = "zfs"
     assert await reason() == "pool_driver"

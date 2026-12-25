@@ -59,6 +59,7 @@ from hagent_app.rooms.component import RoomsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from helpers.fake_incus import FakeIncus, fake_incus, free_range, short_dir
+from helpers.images import TEST_IMAGE
 from helpers.no_machines import NO_MACHINES
 from helpers.other_kind import other_kind
 from helpers.router import make_router
@@ -1728,13 +1729,13 @@ def test_the_allowlist_removes_but_never_adds_an_agui_device() -> None:
     body = {
         "name": paths.machine,
         "type": "container",
-        "source": {"type": "image", "alias": paths.image},
+        "source": {"type": "image", "fingerprint": TEST_IMAGE},
         "profiles": [],
         "config": {},
         "devices": {"hagent-port-agui": device},
     }
     with pytest.raises(ForbiddenConfigError):
-        check_create(cast("Any", body), paths, config)
+        check_create(cast("Any", body), paths, config, TEST_IMAGE)
 
 
 async def test_the_chat_route_takes_the_machine_fields(

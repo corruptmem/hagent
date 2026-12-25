@@ -32,14 +32,13 @@ from hagent_app.router import InvocationRequest
 from helpers.agents import definition
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
-from test_machine_default_template import default  # noqa: F401 - the fixture
 from test_machine_requests import KITCHEN
 from test_machine_requests import Env as RequestEnv
 from test_machine_requests import (
     env as request_env,  # noqa: F401 - the fixture
 )
-from test_machine_template import Api
-from test_machine_template import api as api  # noqa: PLC0414 - the fixture
+from test_new_machine_agent import Api
+from test_new_machine_agent import api as api  # noqa: PLC0414 - the fixture
 
 LOGIN = {
     "ingress": {
@@ -413,11 +412,6 @@ async def _create_page(ui: Ui, _agent: str) -> Any:
     return await ui.ok(ANN, "POST", "/api/machine/agents", body)
 
 
-async def _create_empty(ui: Ui, _agent: str) -> Any:
-    body = {"definition": definition(kind="machine", name="New"), "template": None}
-    return await ui.ok(ANN, "POST", "/api/machine/agents", body)
-
-
 async def _update(ui: Ui, agent: str) -> Any:
     found = await ui.ok(ANN, "GET", f"/api/agents/{agent}")
     body = {"definition": {**found["definition"], "name": "Changed"}, **FALSE}
@@ -428,7 +422,7 @@ async def _copy(ui: Ui, agent: str) -> Any:
     return await ui.ok(ANN, "POST", f"/api/agents/{agent}/copy", dict(FALSE))
 
 
-async def _copy_with_template(ui: Ui, _agent: str) -> Any:
+async def _copy_with_image(ui: Ui, _agent: str) -> Any:
     body = {"definition": definition(kind="machine", name="New")}
     made = await ui.ok(BOB, "POST", "/api/machine/agents", body)
     return await ui.ok(ANN, "POST", f"/api/agents/{made['id']}/copy", {})
@@ -455,20 +449,17 @@ async def _restore(ui: Ui, agent: str) -> Any:
         _create,
         _create_machine,
         _create_page,
-        _create_empty,
         _update,
         _copy,
-        _copy_with_template,
+        _copy_with_image,
         _reset,
         _restore,
     ],
 )
 async def test_each_version_has_the_person_of_the_session(
     api: Api,
-    default: tuple[str, str],  # noqa: F811
     write: Write,
 ) -> None:
-    del default
     h = api.env.h
     service = api.agents.service
     new = api.env.machine.new_agent_api(
@@ -478,7 +469,9 @@ async def test_each_version_has_the_person_of_the_session(
     agents.creators["machine"] = new.create
     agents.copiers["machine"] = new.copy
     agent = await h.agent(kind="machine")
-    config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=api.repo_root)
+    config = Config(
+        ha_url=h.ha.url, ha_token=h.ha.token, data_dir=api.env.ctx.config.data_dir
+    )
     ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
     async with _ui(config, ctx, [*agents.routes(), *new.routes()]) as ui:
         saved = await write(ui, agent.id)

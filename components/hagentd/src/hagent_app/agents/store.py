@@ -405,7 +405,7 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     """Create an agent and version 1.
 
     ``also`` writes the rows of a caller in the same transaction, with the
-    ID of the new agent: the template of a machine agent (TASK-210.30). Its
+    ID of the new agent: the image of a machine agent (TASK-264.2). Its
     error rolls the create back.
 
     ``parent_agent_id`` makes a sub-agent of that live agent (task-51.5).

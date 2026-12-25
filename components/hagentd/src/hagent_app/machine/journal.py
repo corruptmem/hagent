@@ -50,9 +50,13 @@ JOURNAL = (
 )
 _ERR, _WARNING, _INFO = 3, 4, 6
 _BYTE = 255
-# The agent of the image, and the agent of a template (``template_files.py``).
-# Only one of them runs in a machine.
-AGENT_UNITS = ("hagent-agent.service", "hagent-template-agent.service")
+# The agent of a published image, and the agents of the images and the templates
+# before TASK-264.2. Only one of them runs in a machine.
+AGENT_UNITS = (
+    "agentd.service",
+    "hagent-agent.service",
+    "hagent-template-agent.service",
+)
 # The services of the system itself. The panel shows them as one source.
 _SYSTEM = ("systemd-", "dbus", "getty@", "console-getty", "container-getty@", "user@")
 # 2000-01-01 and 2200-01-01 in microseconds: a time outside has no use.

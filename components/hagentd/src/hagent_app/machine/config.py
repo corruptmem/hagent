@@ -53,12 +53,12 @@ class MachineConfig:
     - ``incus_socket``: the Incus admin socket (decision D1).
     - ``project``: the Incus project of the machines.
     - ``pool``: the storage pool of the machines (decision D3: btrfs).
-    - ``image``: the image alias of a new machine. The default is the
-      default image of ``deploy/machine/image`` (TASK-210.8).
-    - ``image_size_mib``: the unpacked size of the image. The btrfs quota
+    - ``image``: not in use since TASK-264.2: a new agent names its image. The
+      key stays, so that an old ``options.json`` still loads.
+    - ``image_size_mib``: the smallest disk space of an image. The btrfs quota
       counts the shared image data, so the root disk gets this size on top
-      of the disk limit. The Incus API does not report the unpacked size.
-      The default image (version 1) unpacks to 363 MiB.
+      of the disk limit. A larger image gets its own size (``images.py``).
+      A machine from before TASK-264.2 has this size.
     - ``root_dir``: the host directory of the machine files: ``bin/`` (the
       source of ``/hagent/bin`` of each machine), ``channels/<machine>/``
       (the host endpoint of each machine, at ``/hagent/ipc``) and
@@ -122,7 +122,7 @@ class MachineConfig:
     incus_socket: str = "/var/lib/incus/unix.socket"
     project: str = "default"
     pool: str = "machines"
-    image: str = "hagent-default"
+    image: str = ""
     image_size_mib: int = 512
     root_dir: str = "/var/lib/hagent-machines"
     name_prefix: str = "hagent-"
@@ -260,11 +260,17 @@ class MachineConfig:
         return f"{self.pool_dir}/containers/{self._storage_name(machine)}"
 
     def root_size_bytes(
-        self, *, reserve: bool = False, disk_gib: int | None = None
+        self,
+        *,
+        reserve: bool = False,
+        disk_gib: int | None = None,
+        image_mib: int | None = None,
     ) -> int:
         """The root disk size: the disk limit (``disk_gib`` of one agent, else
-        the setting), the image and, after a full-disk event, the reserve."""
-        mib = (disk_gib or self.disk_gib) * 1024 + self.image_size_mib
+        the setting), the image (``image_mib`` of one agent, at least the
+        setting) and, after a full-disk event, the reserve."""
+        mib = (disk_gib or self.disk_gib) * 1024
+        mib += max(image_mib or 0, self.image_size_mib)
         if reserve:
             mib += self.disk_reserve_mib
         return mib * 1024 * 1024
