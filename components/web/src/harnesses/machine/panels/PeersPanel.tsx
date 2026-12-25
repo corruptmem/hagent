@@ -17,6 +17,7 @@ import {
   type TrafficItem,
   type TrafficPeer,
   type TrafficRead,
+  type TrafficThread,
 } from "../../../api/machineTraffic";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { formatBytes } from "../../../components/format";
@@ -32,12 +33,25 @@ import {
   StatusChip,
 } from "../../../components/ui";
 import { chatTime } from "../../../screens/inspect/format";
+import { ApiCallRow } from "./ApiCallRow";
 import type { PanelProps } from "./registry";
 
 const nameOf = (peer: TrafficPeer) =>
   peer.name === null ? "Unknown agent" : nameText(peer.name, 80);
 
-const messages = (n: number) => `${String(n)} message${n === 1 ? "" : "s"}`;
+const amount = (n: number, what: string) =>
+  `${String(n)} ${what}${n === 1 ? "" : "s"}`;
+
+/** What the two agents exchanged: "3 messages · 120 calls". */
+const traffic = (peer: TrafficThread) =>
+  [
+    peer.count > 0 || peer.api_count === 0
+      ? amount(peer.count, "message")
+      : null,
+    peer.api_count > 0 ? amount(peer.api_count, "call") : null,
+  ]
+    .filter((part) => part !== null)
+    .join(" · ");
 
 /** Why a message did not arrive. */
 const FAILURES: Record<string, string> = {
@@ -108,7 +122,7 @@ function Threads({
             <span className="traffic-peer-name">
               <strong>{nameOf(peer)}</strong>
               <span className="meta">
-                {messages(peer.count)}
+                {traffic(peer)}
                 {peer.deleted ? " · deleted" : ""}
               </span>
             </span>
@@ -168,15 +182,26 @@ function Thread({
         <EmptyState>No messages in 30 days.</EmptyState>
       ) : null}
       <ol className="traffic-messages" aria-label="Messages">
-        {items.map((item) => (
-          <Exchange
-            key={item.ref}
-            agentId={agentId}
-            peerId={peerId}
-            peer={peer}
-            item={item}
-          />
-        ))}
+        {items.map((item) =>
+          item.api ? (
+            <ApiCallRow
+              key={item.ref}
+              agentId={agentId}
+              peerId={peerId}
+              who={item.direction === "out" ? "This agent" : peer}
+              item={item}
+              api={item.api}
+            />
+          ) : (
+            <Exchange
+              key={item.ref}
+              agentId={agentId}
+              peerId={peerId}
+              peer={peer}
+              item={item}
+            />
+          ),
+        )}
       </ol>
       {first && first.reads.length > 0 ? (
         <LazyDetails

@@ -429,6 +429,9 @@ function Ports({ agentId, data }: { agentId: string; data: MachineState }) {
                 <code>{nameText(p.name, 80)}</code>
               )}
               <span className="machine-mode">{nameText(p.mode, 20)}</span>
+              {p.peers ? (
+                <span className="machine-mode is-open">open to agents</span>
+              ) : null}
               <span className="meta">{word}</span>
               <code className="machine-port">:{p.port}</code>
               {p.mode === "webhook" ? (

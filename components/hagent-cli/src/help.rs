@@ -132,7 +132,7 @@ fn right(arg: &Arg) -> String {
 /// The arguments of a command and the flags of each command.
 pub fn arguments(cmd: &Command) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = cmd.args.iter().map(|a| (left(a), right(a))).collect();
-    if cmd.run == Run::Api {
+    if cmd.raw_body() {
         out.push(("--body BODY".into(), "The body. - reads stdin.".into()));
     } else if cmd.takes_body() {
         let text = "The body of the route as a JSON object. The other arguments replace its \

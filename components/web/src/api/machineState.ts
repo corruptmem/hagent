@@ -68,6 +68,8 @@ export interface MachinePort {
   state: "active" | "waiting_opt_in" | "refused";
   /** The methods of a webhook port, else null. */
   methods: string[] | null;
+  /** True: linked agents can call the api port. Null for another mode. */
+  peers: boolean | null;
   /** The address of a ui or api port on the sandbox origin, else null. */
   url: string | null;
   listening: boolean | null;

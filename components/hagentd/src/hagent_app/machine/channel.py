@@ -31,6 +31,7 @@ from hagent_app.common.traces import current_trace
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine.a2a import A2aRoutes
+from hagent_app.machine.apis import ApiRoutes
 from hagent_app.machine.bodies import (
     BODIES,
     HOLD,
@@ -74,6 +75,7 @@ from hagent_app.providers.relay import (
 if TYPE_CHECKING:
     from hagent_app.ha.client import HAClient
     from hagent_app.machine.a2a import A2a
+    from hagent_app.machine.apis import PeerApis
     from hagent_app.machine.files import Files
     from hagent_app.machine.ha_api import HAGateway
     from hagent_app.machine.inbox import Inbox
@@ -186,6 +188,8 @@ class ChannelServices:
     versions: MachineVersions | None = None
     # The agent calls over A2A (TASK-210.6).
     a2a: A2a | None = None
+    # The calls to the api ports of peers (TASK-268.4).
+    apis: PeerApis | None = None
     # The managed outputs and devices (TASK-241.4).
     outputs: OutputsComponent | None = None
     # The registered git repositories (TASK-241.7).
@@ -356,6 +360,8 @@ class ChannelServer:
             )
         if services.a2a is not None:
             A2aRoutes(services.a2a, channel_error, lambda r: r.app[AGENT]).add(app)
+        if services.apis is not None:
+            ApiRoutes(services.apis, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.versions is not None:
             VersionRoutes(services.versions, channel_error, lambda r: r.app[AGENT]).add(
                 app

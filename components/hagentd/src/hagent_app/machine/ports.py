@@ -4,7 +4,9 @@ The agent declares each port through the channel path ``/ports``. The modes:
 
 - ``mcp`` (TASK-210.5): the app connects to it for MCP Apps views.
 - ``ui`` and ``api`` (TASK-210.6): the operator reaches them on the sandbox
-  origin of the agent (``port_proxy.py``).
+  origin of the agent (``port_proxy.py``). A linked peer calls an ``api`` port
+  through its channel only when the declaration has ``peers: true``
+  (``apis.py``, TASK-268.4).
 - ``a2a`` (TASK-210.6): other agents call it through their channel
   (``a2a.py``).
 - ``webhook`` (TASK-210.6): outside services call it on the main HTTP port,
@@ -92,6 +94,8 @@ class Port:
     path: str
     # The methods of a webhook port; empty for the other modes.
     methods: tuple[str, ...] = ()
+    # An ``api`` port that linked peers can call (TASK-268.4).
+    peers: bool = False
 
     @property
     def key(self) -> str:
@@ -111,6 +115,8 @@ class Port:
         }
         if self.mode == "webhook":
             out["methods"] = list(self.methods)
+        if self.mode == "api":
+            out["peers"] = self.peers
         return out
 
 
@@ -180,6 +186,17 @@ def _methods(mode: str, body: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(m for m in WEBHOOK_METHODS if m in value)
 
 
+def _peers(mode: str, body: Mapping[str, Any]) -> bool:
+    if mode != "api":
+        if "peers" in body:
+            raise PortError("bad_request", "only an api port has peers")
+        return False
+    value = body.get("peers", False)
+    if not isinstance(value, bool):
+        raise PortError("bad_request", "peers must be true or false")
+    return value
+
+
 def parse(name: str, body: Any) -> Port:
     """Check one declaration. Raise ``PortError``."""
     if not NAME.match(name) or name in RESERVED_NAMES:
@@ -190,7 +207,7 @@ def parse(name: str, body: Any) -> Port:
         raise PortError("bad_request", msg)
     if not isinstance(body, Mapping):
         raise PortError("bad_request", "the body must be a JSON object")
-    extra = set(body) - {"port", "mode", "title", "path", "methods"}
+    extra = set(body) - {"port", "mode", "title", "path", "methods", "peers"}
     if extra:
         msg = f"unknown fields: {', '.join(sorted(extra))}"
         raise PortError("bad_request", msg)
@@ -227,7 +244,7 @@ def parse(name: str, body: Any) -> Port:
             " with no '.' or '..' segment, no '//', no '%', no query"
         )
         raise PortError("bad_request", msg)
-    return Port(name, mode, port, title, path, _methods(mode, body))
+    return Port(name, mode, port, title, path, _methods(mode, body), _peers(mode, body))
 
 
 def _row(row: sqlite3.Row) -> Port:
@@ -239,6 +256,7 @@ def _row(row: sqlite3.Row) -> Port:
         row["title"],
         row["path"] or "/",
         tuple(json.loads(methods)) if methods else (),
+        bool(row["peers"]),
     )
 
 
@@ -302,10 +320,12 @@ def save(conn: sqlite3.Connection, agent_id: str, port: Port) -> None:
     methods = json.dumps(list(port.methods)) if port.mode == "webhook" else None
     conn.execute(
         "INSERT INTO machine_ports (agent_id, name, mode, port, title, path,"
-        " methods, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        " methods, peers, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT (agent_id, name) DO UPDATE SET mode = excluded.mode,"
         " port = excluded.port, title = excluded.title, path = excluded.path,"
-        " methods = excluded.methods, updated_at = excluded.updated_at",
+        " methods = excluded.methods, peers = excluded.peers,"
+        " updated_at = excluded.updated_at",
         (
             agent_id,
             port.name,
@@ -314,6 +334,7 @@ def save(conn: sqlite3.Connection, agent_id: str, port: Port) -> None:
             port.title,
             port.path,
             methods,
+            int(port.peers),
             now,
             now,
         ),

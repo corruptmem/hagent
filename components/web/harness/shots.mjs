@@ -389,6 +389,16 @@ const SCREENS = [
       await page.getByRole("dialog").getByText("# PDF forms").waitFor();
     },
   ],
+  ["machine-panel-peers", `agents/${MACHINE}/chat?view=peers`],
+  [
+    "machine-panel-peers-call",
+    `agents/${MACHINE}/chat?view=peers`,
+    async (page) => {
+      await page.getByRole("button", { name: /^Hot water/ }).click();
+      await page.getByText(/^POST .tanks/).click();
+      await page.getByLabel("Answer", { exact: true }).waitFor();
+    },
+  ],
   ["report-machine", `agents/${MACHINE}/report`],
   [
     "machine-panel-inbox-ask",

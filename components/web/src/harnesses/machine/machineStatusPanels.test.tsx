@@ -48,6 +48,7 @@ function port(change: Partial<MachinePort>): MachinePort {
     path: "/",
     state: "active",
     methods: null,
+    peers: null,
     url: null,
     listening: true,
     ...change,
@@ -74,6 +75,8 @@ const STATE: MachineState = {
     port({ name: "views", port: 8811, listening: true }),
     port({ name: "old", port: 9000, listening: false }),
     port({ name: "new", port: 9001, listening: null }),
+    port({ name: "data", mode: "api", port: 9002, peers: true }),
+    port({ name: "shut", mode: "api", port: 9003, peers: false }),
   ],
   sub_agents: [
     { id: "b".repeat(32), name: "Reader", enabled: true, cost_today_usd: 0.5 },
@@ -253,6 +256,8 @@ describe("/status (TASK-210.25)", () => {
       "viewsmcplistens:8811",
       "oldmcpnothing listens:9000",
       "newmcpnot known:9001",
+      "dataapiopen to agentslistens:9002",
+      "shutapilistens:9003",
     ]);
     expect(panel.getByRole("link", { name: "Reader" })).toHaveAttribute(
       "href",

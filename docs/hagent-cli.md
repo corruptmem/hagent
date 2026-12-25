@@ -19,12 +19,13 @@ The channel decides what is allowed. The program adds no rule of its own.
 | 2 | Bad usage. The program sent nothing. | `usage` |
 | 3 | No answer: no channel, a cut connection or a timeout. | `no_channel`, `no_answer`, `timeout` |
 | 4 | The channel does not accept the request. | `bad_request`, `too_large`, `outputs_too_large`, `not_supported`, `invalid_format`, `unknown_command` |
-| 5 | Not found. | `not_found`, `person_not_found`, `peer_not_found` |
-| 6 | Not allowed. | `scope_denied`, `model_not_allowed`, `request_not_allowed`, `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent`, `mention_all_not_allowed`, `unauthorized` |
+| 5 | Not found. | `not_found`, `person_not_found`, `peer_not_found`, `port_not_found` |
+| 6 | Not allowed. | `scope_denied`, `model_not_allowed`, `request_not_allowed`, `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent`, `mention_all_not_allowed`, `port_closed`, `unauthorized` |
 | 7 | The budget is spent. | `budget_spent` |
 | 8 | Too many calls: wait, then try again. | `rate_limited`, `peer_rate_limit` |
 | 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `room_full`, `peer_off` |
-| 10 | A part behind the channel failed: HA, a provider or a peer. | `ha_unavailable`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `home_assistant_error` |
+| 10 | A part behind the channel failed: HA, a provider or a peer. | `ha_unavailable`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `port_down`, `port_timeout`, `home_assistant_error` |
+| 11 | The other agent answered with an HTTP error. | `peer_error` |
 | 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |
 
 ## self
@@ -1245,6 +1246,48 @@ Errors: `bad_request`, `not_supported`, `peer_not_allowed`, `peer_not_accepted`,
 hagent-cli agent cancel-task b4d5e6 task-1
 ```
 
+### hagent-cli agent list-ports
+
+The api ports of other agents that you may call.
+
+Route: `GET /apis`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+```sh
+hagent-cli agent list-ports
+```
+
+### hagent-cli agent call
+
+Send one request to the api port of an agent and print the answer as it is.
+
+Route: `GET /apis/<agent>/<port>/<tail>`, `POST /apis/<agent>/<port>/<tail>`, `PUT /apis/<agent>/<port>/<tail>`, `PATCH /apis/<agent>/<port>/<tail>`, `DELETE /apis/<agent>/<port>/<tail>`
+
+| Argument | Meaning |
+|---|---|
+| `AGENT` | The agent ID, from agent list. |
+| `PORT` | The name of the port, from agent list-ports. |
+| `METHOD` | GET, POST, PUT, PATCH or DELETE. |
+| `PATH` | The path on the port with its query. It starts with the path of agent list-ports. |
+| `--header 'NAME: VALUE'` | A header. Repeat the flag for more. |
+| `--body-file PATH` | Read the body from a file. |
+| `--output PATH` | Write the content to this file. The default is stdout. |
+| `--body BODY` | The body. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 600. |
+
+Errors: `bad_request`, `not_supported`, `too_large`, `peer_not_allowed`, `peer_sub_agent`, `peer_off`, `port_not_found`, `port_closed`, `rate_limited`, `machine_busy`, `port_down`, `port_timeout`, `peer_error`.
+
+An HTTP error of the agent has exit status 11: its body is on stdout, and no file changes. A refusal of hagent has another exit status and no output. The body goes as application/json when no --header names a content-type. A stream prints as it comes. The agent gets your agent ID in the header Hagent-Sender.
+
+```sh
+hagent-cli agent call b4d5e6 data GET '/rooms?floor=1'
+```
+
 ## room
 
 The conversations with other agents and people.
@@ -1429,6 +1472,7 @@ Route: `PUT /ports/<name>`
 | `--title TEXT` | The title in the hagent UI. |
 | `--path PATH` | The path of the program. |
 | `--method METHOD` | A method of a webhook. Repeat the flag for more. The default is POST. |
+| `--peers BOOL` | true: linked agents can call the port. Only for an api port. The default is false. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |

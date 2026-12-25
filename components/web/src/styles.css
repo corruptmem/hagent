@@ -5945,6 +5945,60 @@ button.traffic-raw {
   display: none;
 }
 
+/* A call to an api port: a closed line, with the bodies on a click. */
+.traffic-api details {
+  min-width: 0;
+  border: 1px solid var(--hg-color-divider);
+  border-radius: var(--hg-radius-m);
+}
+
+.traffic-api summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.traffic-api-line {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.traffic-api-call {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+
+.traffic-api-call code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.traffic-api-bodies {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 4px 12px 12px;
+}
+
+.traffic-api-bodies h4 {
+  margin: 0 0 4px;
+  font-size: 12px;
+}
+
+.traffic-api-bodies pre {
+  max-height: 320px;
+  margin: 0;
+  overflow: auto;
+}
+
 .traffic-reads {
   margin-top: 18px;
   font-size: 12px;
@@ -6993,6 +7047,12 @@ button.machine-again {
   border-radius: 6px;
   color: var(--hg-color-text-muted);
   font-size: 11px;
+}
+
+.machine-mode.is-open {
+  border-color: var(--hg-color-primary-tint-strong);
+  background: var(--hg-color-primary-tint);
+  color: inherit;
 }
 
 .machine-port {

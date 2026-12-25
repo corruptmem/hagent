@@ -110,6 +110,7 @@ MACHINE_TABLES = (
     "machine_egress",
     "machine_egress_days",
     "machine_port_calls",
+    "machine_api_calls",
     "machine_port_optins",
     "machine_call_reads",
 )
@@ -357,6 +358,12 @@ def prune_machine_ended_batch(
             "SELECT rowid FROM machine_port_calls WHERE at < ? LIMIT ?",
             (before, limit),
         )
+        api_calls = _delete_rowids(
+            conn,
+            "machine_api_calls",
+            "SELECT rowid FROM machine_api_calls WHERE at < ? LIMIT ?",
+            (before, limit),
+        )
         reads = _delete_rowids(
             conn,
             "machine_call_reads",
@@ -369,6 +376,7 @@ def prune_machine_ended_batch(
         "machine_egress": egress,
         "machine_egress_days": days,
         "machine_port_calls": calls,
+        "machine_api_calls": api_calls,
         "machine_call_reads": reads,
         "machine_inbox_drops": drops,
         "machine_messages": fields,

@@ -63,8 +63,9 @@ TEXTS: Mapping[str, str] = {
     "DELETE /outputs/devices/<key>": "Delete a device that no output names.",
     "GET /ports": "Your declared ports.",
     "PUT /ports/<name>": (
-        "Declare a port: {port, mode, title, path, methods}. Mode: ui, api,"
-        " a2a, webhook or mcp. methods: webhook only."
+        "Declare a port: {port, mode, title, path, methods, peers}. Mode: ui,"
+        " api, a2a, webhook or mcp. methods: webhook only. peers: api only;"
+        " true permits calls of linked agents."
     ),
     "DELETE /ports/<name>": "Remove a declared port.",
     "GET /agents": "The agents that you may call (peers.send_to).",
@@ -76,6 +77,15 @@ TEXTS: Mapping[str, str] = {
     "POST /a2a/<agent>/<tail>": (
         "A2A 1.0 HTTP+JSON: message:send, message:stream, tasks/<id>:cancel."
     ),
+    "GET /apis": "The api ports of other agents that you may call.",
+    **{
+        f"{method} /apis/<agent>/<port>/<tail>": (
+            "Call the api port of an agent. <tail> is the path on the port. An"
+            " answer of the agent has the header Hagent-Peer; a refusal of hagent"
+            " has not."
+        )
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE")
+    },
     "GET /rooms": "Your rooms, the last changed first.",
     "POST /rooms": "Make a room: {name, agents}. You are its first member.",
     "GET /rooms/<id>": "One of your rooms with its members.",

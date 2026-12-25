@@ -345,6 +345,40 @@ async def test_an_agent_call_and_its_refusal(
     refused(done, "peer_not_allowed", 6)
 
 
+async def test_a_call_to_the_port_of_a_peer(
+    chat_env: ChatEnv,  # noqa: F811
+    a2a_port: Port,
+    tmp_path: Path,
+) -> None:
+    """TASK-268.4: the list, a call, an error of the peer and a refusal."""
+    sender, receiver = await _pair(chat_env, port=a2a_port.port)
+    sock, theirs = chat_env.sock(sender.id), chat_env.sock(receiver.id)
+    line = ("port", "set", "data", "--port", str(a2a_port.port), "--mode", "api")
+    call = ("agent", "call", receiver.id, "data")
+    assert (await cli(theirs, *line)).code == 0
+    refused(await cli(sock, *call, "GET", "/tasks/t1"), "port_closed", 6)
+    assert (await cli(theirs, *line, "--peers", "true")).code == 0
+    listed = await cli(sock, "agent", "list-ports")
+    assert listed.out.splitlines()[1].startswith(f"{receiver.id}\tReceiver\tdata\t/")
+    before = len(a2a_port.requests)
+    body = tmp_path / "body.json"
+    body.write_text(json.dumps({"message": {"parts": [{"text": "Hello"}]}}))
+    target, out = "/message:send", tmp_path / "out"
+    save = ("--body-file", str(body), "--output", str(out))
+    done = await cli(sock, *call, "POST", target, *save)
+    assert done.code == 0, done.err
+    assert json.loads(out.read_text())["task"]["id"] == "t1"
+    assert a2a_port.requests[before][3]["Hagent-Sender"] == sender.id
+    done = await cli(sock, *call, "GET", "/nothing")
+    assert (done.code, done.err.split(":")[1]) == (11, " peer_error"), done.err
+    refused(await cli(sock, *call, "GET", "/%2e%2e/x"), "bad_request", 4)
+    refused(
+        await cli(theirs, "agent", "call", sender.id, "data", "GET", "/"),
+        "peer_not_allowed",
+        6,
+    )
+
+
 def _examples(*nouns: str) -> list[list[str]]:
     """The words of the examples of ``nouns`` in the reference."""
     lines = re.findall(r"^```sh\nhagent-cli (.*)$", DOC.read_text(), re.MULTILINE)

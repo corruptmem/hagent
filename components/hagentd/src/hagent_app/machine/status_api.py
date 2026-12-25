@@ -101,6 +101,8 @@ class StatusApi:
                 "path": p["path"],
                 "state": p["state"],
                 "methods": p.get("methods"),
+                # True: linked peers can call the api port. None: another mode.
+                "peers": p.get("peers"),
                 "url": _url(request, origin, p),
                 # True: a program of the machine listens there. None: the app
                 # could not read it.
