@@ -1,6 +1,10 @@
 // The New machine agent page (TASK-210.30): the defaults of a new machine
-// agent and the preview of a template repository. Synthetic data only.
-import type { MachineNew, TemplatePreview } from "../../src/api/machineNew";
+// agent and the check of an image. Synthetic data only.
+import type {
+  AgentImage,
+  ImageCheck,
+  MachineNew,
+} from "../../src/api/machineNew";
 
 export const MACHINE_NEW: MachineNew = {
   limits: {
@@ -17,53 +21,28 @@ export const MACHINE_NEW: MachineNew = {
       source: null,
     },
   ],
-  base: { name: "debian-13", label: "Debian 13" },
-  template: "https://git.example.com/owner/default.git",
+  image:
+    "https://github.com/example/image/releases/latest/download/machine.tar.xz",
 };
 
-const REFS: [string, "branch" | "tag"][] = [
-  ["main", "branch"],
-  ["dev", "branch"],
-  ["v1.2.0", "tag"],
-  ["v1.1.0", "tag"],
-  ["feature/overnight-charging-window-with-a-long-branch-name", "branch"],
-];
+const SHA256 = "3f9c2a18d41e07c0".repeat(4);
 
-/** The preview of any URL, at the branch or tag that the body names. */
-export function templatePreview(body: unknown): TemplatePreview {
-  const { url, ref } = JSON.parse(String(body)) as {
-    url: string;
-    ref?: string | null;
-  };
-  const refs = REFS.map(([name, kind], n) => ({
-    name,
-    kind,
-    commit: `${["3f9c2a1", "8d41e07", "c0ffee5", "a1b2c3d", "5e6f7a8"][n] ?? "0000000"}${"e".repeat(33)}`,
-  }));
-  const chosen = refs.find((r) => r.name === (ref ?? "main")) ?? refs[0];
-  if (!chosen) throw new Error("no refs");
+/** The image at any address. */
+export function imageCheck(body: unknown): ImageCheck {
+  const { url } = JSON.parse(String(body)) as { url: string };
   return {
-    url,
-    ref: chosen.name,
-    ref_kind: chosen.kind,
-    commit: chosen.commit,
-    default_ref: "main",
-    refs,
-    manifest: true,
-    base: { name: "debian-13", label: "Debian 13" },
-    setup: "setup.sh",
-    agent: "agent/main.py",
-    ports: [{ name: "chat", mode: "ui", port: 8080 }],
-    files: 14,
-    bytes: 48_213,
-    skipped: [],
-    host_key: url.startsWith("git@")
-      ? {
-          host: url.slice(4).split(":")[0] ?? url,
-          type: "ssh-ed25519",
-          fingerprint: "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
-          first_use: true,
-        }
-      : null,
+    address: url,
+    url: url.replace("latest/download", "download/v1.2.0"),
+    release: "v1.2.0",
+    sha256: SHA256,
+    imported: url === MACHINE_NEW.image,
   };
 }
+
+export const AGENT_IMAGE: AgentImage = {
+  address: MACHINE_NEW.image,
+  url: MACHINE_NEW.image.replace("latest/download", "download/v1.2.0"),
+  release: "v1.2.0",
+  sha256: SHA256,
+  created_at: "2026-12-20T09:00:00+00:00",
+};

@@ -891,7 +891,7 @@ class MachineFields(_Model):
 
 
 # The definition fields that the app removed. Stored definitions, old
-# versions, machine templates and API clients can hold them. Each path is
+# versions, copies and API clients can hold them. Each path is
 # dropped before the validation (``drop_removed_fields``), so such data
 # still loads, and the next save leaves the field out.
 REMOVED_FIELDS = (

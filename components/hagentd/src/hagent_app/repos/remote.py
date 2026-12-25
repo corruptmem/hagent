@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-# The URL forms are shared with the template repositories of machine
+# The URL forms are shared with the skill sources of machine
 # agents (TASK-210.30); the names stay here for the code of this package.
 from hagent_app.common.git_remote import (
     _SCP,

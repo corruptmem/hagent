@@ -23,8 +23,8 @@ from urllib.parse import quote
 
 from hagent_app.config import Config, ConfigError
 from hagent_app.machine.config import MachineConfig
-from hagent_app.machine.incus import probe, property_version
-from hagent_app.machine.lifecycle import LAYOUT_IMAGE_VERSION, foreign_overlaps
+from hagent_app.machine.incus import probe
+from hagent_app.machine.lifecycle import foreign_overlaps
 
 _LOG = logging.getLogger(__name__)
 
@@ -90,37 +90,10 @@ def check_incus(settings: MachineConfig) -> str | None:  # noqa: PLR0911 - one r
     if driver not in POOL_DRIVERS:
         return f"pool_driver: The pool {settings.pool!r} uses {driver!r}, not btrfs."
     _warn_root_disk(settings.pool, pool)
-    alias = quote(settings.image)
-    found = _meta(*probe(sock, f"/1.0/images/aliases/{alias}?project={project}"))
-    if found is None:
-        return f"image_missing: The image {settings.image!r} is not on the server."
-    _warn_image_outdated(sock, project, settings.image, found)
     root = Path(settings.root_dir)
     if not root.is_dir() or not os.access(root, os.W_OK):
         return f"client_missing: The machine directory {root} is missing or read-only."
     return _check_idmap(settings)
-
-
-def _warn_image_outdated(
-    sock: str, project: str, alias: str, found: dict[str, Any]
-) -> None:
-    """``image_outdated`` is a warning only (section 14). A new machine needs
-    an image with the /hagent layout (TASK-256): the image property
-    ``IMAGE_PROPERTY`` is at least ``LAYOUT_IMAGE_VERSION``. The machines that
-    exist keep running. Only a create refuses such an image
-    (``Machines.provision``)."""
-    target = quote(str(found.get("target", "")))
-    image = _meta(*probe(sock, f"/1.0/images/{target}?project={project}")) or {}
-    version = property_version(image)
-    if version is not None and version >= LAYOUT_IMAGE_VERSION:
-        return
-    _LOG.warning(
-        "image_outdated: the image %r has %s. A new machine needs version %d"
-        " or later, so the app creates no machine. Import the new image",
-        alias,
-        "no version" if version is None else f"version {version}",
-        LAYOUT_IMAGE_VERSION,
-    )
 
 
 def _check_idmap(settings: MachineConfig) -> str | None:

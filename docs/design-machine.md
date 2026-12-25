@@ -18,17 +18,17 @@ are in the table of that document.
 **The channel API is the only contract with an agent** (ADR 2026-12-23 "Keep
 agent programs out of this repository"). Sections 3 to 7 specify it: the
 socket, the environment file, the metadata files and the routes. `GET /self`
-lists the routes. A template repository can have a manifest (section 19). The
-app needs no other program, library or file format of an agent. It uses only
-these names of units, for the logs panel and the template
-drop-in: `hagent-agent.service` and `hagent-template-agent.service`. An agent
+lists the routes. A machine image must follow the image contract (section 3.5).
+The app needs no other program, library or file format of an agent. It uses
+only these names of units, for the logs panel: `agentd.service`,
+`hagent-agent.service` and `hagent-template-agent.service`. An agent
 with a testing mode can use the output format of section 20.6.
 
-**The default agent is still here.** The machine image contains the default
-agent of `machine-agent/` until hagent starts machines from a published image
-(TASK-264.2). A machine with no template, and a machine from a template with no
-agent entry, runs it. The text about `hagent_agent` and `hagent_machine` in
-this document describes that program. It is not a part of the contract.
+**The default agent is in its own repository.** `hagent-default-template` builds
+the default machine image with the default agent, and publishes it at each
+release (section 19). No program of an agent is in this repository. Where this
+document names the default agent, it describes an example of a client of the
+channel, not a part of the contract.
 
 This document specifies the interface and the rules of the machine
 harness. It does not plan the implementation. The backlog tasks
@@ -205,7 +205,6 @@ mount covers another.
 | `http://127.0.0.1:3180` | The channel over TCP, for stock libraries that need a TCP URL. | Proxy device, `bind=instance`, listen `tcp:127.0.0.1:3180`, connect to the host endpoint of this machine. |
 | `http://127.0.0.1:3128` | The egress proxy. | Proxy device, `bind=instance`, listen `tcp:127.0.0.1:3128`, connect to the egress socket of this machine (section 10). |
 | `/mnt/broken/` | A broken version, read-only, only after a revert with this option. | Disk device (section 11). |
-| `/srv/agent/` | The tree of a template repository (section 19). Root owns it. | The app writes a tar file through the Incus file API before the first start; a unit in the machine extracts it. |
 
 Both channel forms reach the same host endpoint, so both carry the
 identity of the machine. TASK-210.3 tested both forms on Incus 6.0.4
@@ -267,17 +266,11 @@ it:
   the problem `image_outdated` (section 18.8). Root in the machine can
   change the file. A false value harms only its own machine: the machine
   keeps the old layout, or it loses its env file.
-- A create needs an image of version 11 or later. `build.sh` sets the
-  image property `hagent.image_version`. The app refuses the create of a
-  machine from an image with a lower value or with no value. The error
-  starts with `image_outdated` and names the next step: import the new
-  image. The availability check only logs a warning for such an image
-  (section 14). The machines that exist keep running.
+- A new machine needs an image of the current contract version (sections 3.5
+  and 19). So it never has the old layout.
 - No script moves such a machine to a newer image: TASK-261.5 removed
   `update-agent.sh`. The operator reverts the machine to a version with a
-  newer image, or moves the agent to a new machine. The default agent uses
-  `/run/hagent/hagent.sock` when only that socket exists, and reads `/hagent`
-  when only that folder holds the brief.
+  newer image, or moves the agent to a new machine.
 - The app writes the host folder `opt/` only for a machine of an old
   image. The operator deletes it when no machine has the old layout and no
   machine shows `image_outdated`.
@@ -351,126 +344,31 @@ Reasons:
 - Each response has the header `Hagent-Request`: the ID of the record of
   the call.
 
-### 3.5 The default image and the default agent (TASK-210.8)
+### 3.5 The image contract (TASK-210.8, TASK-264.2)
 
-**Image.** The outer shell makes each new machine from the image alias
-`hagent-default` (setting `machine.image`).
+A **machine image** is the root file system that a new machine starts from. It
+holds the system and the agent program. The **image contract** is the set of
+rules that an image must follow. The app checks the rules with the mark "yes"
+before it imports an image (section 19.3).
 
-- Content: Debian 13 `minbase` with `systemd-sysv`, `dbus`,
-  `ca-certificates`, `curl`, `git`, `python3` (3.13), `python3-venv`,
-  `procps`, `iproute2`, `less`, `jq` and `tzdata`. uv is in `/usr/local/bin`.
-- git is for the repositories of the agent in the machine. The image has no
-  git credential and no remote configuration. The machine does not push: the
-  app pushes a registered repository (TASK-241.7). Image version 7 adds git.
-  Unpacked size: 363 MiB.
-- `/hagent` is a folder of root with the three empty mount points `ipc/`,
-  `bin/` and `run/` (section 3.2, image version 11). The image has no
-  `/opt/hagent` and no `/usr/bin/hagent`. `/root/AGENTS.md` is a link to
-  `/hagent/run/AGENTS.md`.
-- `/etc/systemd/system/service.d/10-hagent-env.conf` gives each service
-  `EnvironmentFile=-/hagent/run/env`. `/etc/profile.d/hagent.sh` loads the
-  file in each login shell. `incus exec` without a login shell does not
-  load it.
-- `/etc/machine-id` is empty, so each machine gets its own ID at its
-  first start. `/etc/hagent-image` names the image version.
-- `systemd-modules-load.service` is masked. A container cannot load
-  kernel modules, so without the mask each machine starts `degraded`.
-
-**Build.** `deploy/machine/image/build.sh` runs mmdebstrap in a builder
-container. The pins are in `deploy/machine/image/pins.env`:
-
-- the builder `debian:trixie-slim` by digest;
-- one time of `snapshot.debian.org` for every Debian package of the
-  builder and of the image;
-- the Python packages of `machine-agent/uv.lock`, installed offline from
-  the build with `--require-hashes` and wheels only;
-- uv by version and SHA-256.
-
-`SOURCE_DATE_EPOCH` is the snapshot time, so the tar files and the
-compiled Python files hold no build time. Two builds give the same
-fingerprint. The image metadata has the templates for `/etc/hostname` and
-`/etc/hosts`.
-
-**Default agent.** `machine-agent/` holds the source. It runs as
-`hagent-agent.service` (enabled, `Restart=always`). TASK-210.19
-changed it from AG-UI to the interfaces of sections 5.7, 5.10 and 5.11.
-Section 18.7 gives the build notes:
-
-- It has no AG-UI code and declares no port. Its loop reads the inbox with
-  a long poll (`GET /inbox?wait=60`), handles each item and acks it.
-- For an operator message, an answer or a decision on a request, it runs
-  one Pydantic AI agent run and posts the answer as a message with
-  `in_reply_to` and `started_by` set to this item. A long answer goes out
-  as a draft that grows.
-- Before each tool call, it posts a step message with a short summary of
-  the call (section 5.7.3).
-- For each other item of the chat, for example a trigger or a wake, the
-  model ends the turn with one message for the operator or with nothing
-  (section 18.7).
-- For an invocation item, it posts the result to
-  `POST /inbox/<id>/result` (section 7.1).
-- It keeps the history of the chat in its machine
-  (`/var/lib/hagent-agent/threads/chat.json`). A model call gets at most
-  about `HAGENT_AGENT_HISTORY_TOKENS` of it (default 60,000, an estimate).
-  Past it, the agent first clears old tool results and then drops the
-  oldest messages (TASK-210.11 AC 1). The prompt of the turn always stays.
-- It sends OTel traces of each run to the channel with the
-  instrumentation of Pydantic AI (section 5.11). It continues the trace
-  context of each inbox item, so its spans link to the item.
-- The model is `HAGENT_AGENT_MODEL` from `/etc/default/hagent-agent`,
-  else `chat_model.key` of `GET /self`. When `chat_model.problem` is set,
-  the agent answers each operator message with a message that names the
-  cause. It does not fall back to another model of `models`
-  (TASK-210.12). The start of the key decides the model API of the channel
-  (TASK-210.36): `anthropic/` uses Anthropic messages, `openai/` uses
-  OpenAI responses, and each other key uses OpenAI chat completions.
-- An Anthropic call has the output limit `HAGENT_AGENT_MAX_TOKENS`
-  (default 4096). Without a limit, Pydantic AI asks for the full output
-  limit of the model. The channel reserves the cost of that limit, and
-  the reservation is above the default daily budget of 0.50 USD (2.56
-  USD for one model). The two OpenAI APIs get no limit from the agent: the
-  channel reserves `chat_max_output_tokens` for each call.
-- The instructions are `/etc/hagent-agent/instructions.md` (the agent can
-  change them), then the brief `/hagent/run/brief.md` and the skills of
-  `/hagent/run/skills/` (section 3.6). The agent reads them at each run.
-  Without `/hagent/run/brief.md`, it takes the operator instructions of
-  `GET /self`. The instructions describe only routes and port modes that exist. The `ui`
-  and `api` port modes stay out of them until TASK-210.6 builds them.
-- The tool `shell` runs one command with `bash -lc` as root. The time
-  limit is 120 s by default, at most 600 s. Each output stream is cut
-  after 16 KiB. The tools `post_message`, `ask_operator` and
-  `request_ha_scope` call the client library. Each turn of the chat has the
-  same tools. In a turn that nobody waits for, `post_message` refuses, and
-  `tell_operator` ends the turn with a message (section 18.7).
-- An Anthropic call has cache marks. `HAGENT_AGENT_CACHE` sets the lifetime of
-  the prompt cache (default `1h`, section 18.7).
-
-**Client library (TASK-210.19).** The image holds a small Python library,
-`hagent_machine`, for the agent and for code that the agent writes. It
-uses only the standard library and `httpx2`. When the OpenTelemetry API is
-there, it takes the trace context from the current span. `new_turn` also
-uses the OpenTelemetry SDK and the OTLP exporter when they are there
-(section 5.11.4). It has these
-functions:
-
-| Function | Channel call |
+| Rule | The app checks it |
 |---|---|
-| `post(text, *, in_reply_to=None, started_by=None, pin=False, title=None, notify=None) -> Message` | `POST /messages` |
-| `draft(*, in_reply_to=None, started_by=None) -> Draft`; `Draft.append(text)`; `Draft.finish(**fields)` | `POST /messages` with `draft: true`, then `PATCH /messages/<id>` |
-| `step(summary, *, started_by=None) -> Message` | `POST /messages` with `kind: "step"` and the current trace context |
-| `ask(text, choices, *, title=None, expires_at=None, notify=None, started_by=None) -> Message` | `POST /messages` with `choices` |
-| `inbox(wait=60) -> Iterator[Item]`; `Item.ack()`; `Item.result(value)` | `GET /inbox`, `POST /inbox/ack`, `POST /inbox/<id>/result` |
-| `request_ha_scope(reason, *, read=(), control=(), services=()) -> Request` | `POST /requests` |
-| `trace_context(item)` | a context manager that makes the trace context of the item current, so OTel spans and channel calls carry it |
-| `new_turn(name)` | a context manager (`with`, `async with`) and a decorator that starts a new trace of the agent: a turn with the cause `agent` (TASK-252, section 5.11.4) |
-| `trace_headers()` | the header `traceparent` of the current trace context as a dict, for an HTTP client of the code |
+| The file `/etc/hagent-image` has the line `IMAGE_VERSION=12`. The number is the version of the contract. | yes |
+| `/sbin/init` is systemd, or a link to it. | yes |
+| `/hagent/ipc`, `/hagent/bin` and `/hagent/run` are empty folders. The app mounts them (section 3.2). | yes |
+| The system is Linux for `x86_64`. | no |
+| Each service and each login shell loads `/hagent/run/env` (section 3.3). | no |
+| `/etc/machine-id` is empty, so each machine gets its own ID at its first start. | no |
+| A service of the image starts the agent. The agent reads its inbox (section 5.7). | no |
 
-`Channel` has two more calls. `messages(after, limit)` reads a page of the
-chat. `reply_to(item_id)` finds the final message that answers an inbox
-item.
+The app gives the machine its host name: the metadata of hagent has the
+templates for `/etc/hostname` and `/etc/hosts` (section 19.4).
 
-Each function sends the current trace context as `traceparent`. The
-library raises `ChannelError` with the hagent code of section 4.
+The app of this version takes version 12 only. A machine that exists keeps its
+file system, so it can have an older version (section 3.2).
+
+The default image is in the repository `hagent-default-template`. That
+repository documents its content, its build and its agent.
 
 ### 3.6 The metadata directory: `/hagent/run` (TASK-210.21, TASK-256)
 
@@ -2596,27 +2494,12 @@ for the agent (TASK-210.18, AC 2).
   of the turn (section 18.3).
 - **Work that the agent starts.** The agent starts a new trace. The trace
   ID is the ID of the turn. The turn has the cause `agent`.
-  `hagent_machine.new_turn(name)` does this for code of the agent, for
-  example one pass of a loop in a service (TASK-252):
-  - It makes a new trace ID, also inside the trace of an inbox item: the
-    root span has an empty context as its parent context.
-  - With the OpenTelemetry SDK, it starts the root span `name`, and the
-    trace view shows it. Without the SDK, it makes a random trace context.
-  - A process with no tracer provider of its own gets one that sends its
-    spans to the address of `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (the env
-    file). The library does this once for each process, at the first
-    `new_turn`. `OTEL_SDK_DISABLED=true` stops it. The default agent sets
-    its own provider, so nothing changes there. Code with a provider of its
-    own (for example for Pydantic AI or Logfire) must set it before the
-    first `new_turn`. OpenTelemetry keeps the first provider: a later
-    `set_tracer_provider` only logs a warning.
+  Code that runs outside a turn does this too, for example for one pass of a
+  loop in a service (TASK-252):
+  - It makes a new trace ID, also inside the trace of an inbox item, and sends
+    it as `traceparent` with each call of the channel.
   - The turn shows in the list also without a span: the records of the
-    app make the row of the trace. The span only adds the name.
-  - A decorated function gets a new turn for each call. An `async def`
-    function keeps its turn for the whole run.
-  - The trace context goes to each call of `channel().http`, so also to the
-    HA calls through `/ha/...`. Another HTTP client takes the header from
-    `trace_headers()`. The library does not change other clients.
+    app make the row of the trace. A root span only adds the name.
 - **Messages.** `POST /messages` and `PATCH /messages/<id>` store the
   trace context of their `traceparent` in `trace`. A step links to its
   span this way (section 5.7.3).
@@ -2657,56 +2540,13 @@ agent and tool spans:
 - No budget, meter, audit, scope or security check reads a span (TASK-210.18,
   AC 3).
 
-#### 5.11.6 The default agent (TASK-210.19)
+#### 5.11.6 Clients that send no trace context
 
-Pydantic AI 2.80.0 has no `instrument` argument of `Agent`. The default
-agent sets the OTel SDK up by hand, with no Logfire:
-
-- a `TracerProvider` with a `BatchSpanProcessor` and the HTTP
-  `OTLPSpanExporter` (`opentelemetry-sdk` and
-  `opentelemetry-exporter-otlp-proto-http` 1.46.1). The exporter reads
-  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` of the env file;
-- `Agent.instrument_all(InstrumentationSettings(version=5,
-  include_content=True, include_binary_content=False))`. Version 5 is the
-  default of 2.80.0. It names the spans `invoke_agent <agent>`,
-  `chat <model>` and `execute_tool <tool>`;
-- the trace context of each inbox item as the parent of its run;
-- an `httpx2` client with a request event hook that calls
-  `opentelemetry.propagate.inject` on the headers. The agent gives this
-  client to the OpenAI and Anthropic providers of Pydantic AI
-  (`http_client`). The library has its own client with the same hook for HA
-  and channel calls.
-  Pydantic AI 2.80.0 does not send `traceparent` on its model requests
-  (checked in the source: it only reads the current context for its run
-  metadata). Without the hook, the meter records of model calls carry no
-  trace ID;
-- each step posted inside the span that it describes, for example inside
-  the `execute_tool <tool>` span of the tool call. So `trace.span_id` of
-  the step names the span of the tool, and the icon of the step opens
-  that span.
-
-**Shell commands (TASK-210.34).** The tool `shell` sets `TRACEPARENT` to
-the span of its tool call. Two clients send it as the header
-`traceparent` with no work of the model:
-
-- `hagent_machine` reads the variable.
-- curl does not read it. So the tool also sets `CURL_HOME` to a folder of
-  the agent package. The `.curlrc` in it makes the header from the
-  variable. It needs curl 8.3; the image has 8.14. curl reads only one
-  such file. So the tool does not set `CURL_HOME` when the machine has
-  settings of its own: a `CURL_HOME`, a `~/.curlrc`, or a `curlrc` in
-  `$XDG_CONFIG_HOME` (without this variable, in `~/.config`). The curl
-  calls of such a machine then count outside the turn.
-
-Each other HTTP client, for example `urllib` or a Home Assistant library,
-must send the header itself. The instructions of the agent say so. A curl
-call to a host outside the machine has the header too. It holds only two
-random IDs.
-
-A channel call without trace context goes into the "outside a turn"
-group of its hour (section 13). It adds nothing to the cost of a turn.
-An agent of its own makes the same choice: it sends the header, or its
-turns show no cost.
+A call without `traceparent` belongs to no turn. Pydantic AI 2.80.0 does not
+send this header with its model requests: an agent must add it, for example
+with a request hook of its HTTP client. curl sends it only when its settings
+say so. The app counts the calls without the header in the hourly group
+"outside a turn" (TASK-252).
 
 ### 5.12 Radio: `/radio/...` (TASK-254.3)
 
@@ -4065,7 +3905,7 @@ The operator sees the records in the /report panel (`GET
   - **The budget of all machine agents (TASK-238).** When the operator raises it,
     only `budget.spent` of `GET /self` changes. The waiting items run at the next
     read, so in less than a minute. Work that paid and met a spent budget 3 times
-    is the exception (section 18.7). A default agent of an older image does not
+    is the exception. A default agent of an older image does not
     know the field. Its items wait for the next budget day, for a change of the
     own budget or the chat model, or for a restart of the agent. A new agent with
     an older app waits in the same way. The image version is now 5.
@@ -4206,8 +4046,6 @@ shows it as unavailable (TASK-208.3).
 | The app has the access of decision D1 (the project exists, or the app can make it). | `incus_access` |
 | The storage pool exists and has a supported driver (decision D3). | `pool_missing`, `pool_driver` |
 | The pool is not on the root disk of the sandbox host. | `pool_on_root_disk` (warning only) |
-| The image of the machine is present or can be fetched. | `image_missing` |
-| The image has the property `hagent.image_version` of 11 or later (TASK-256, section 3.2). | `image_outdated` (warning only) |
 | The machine directory exists and the app can write to it (the source of `/hagent/bin`, `/hagent/ipc` and `/hagent/run`). | `client_missing` |
 
 A machine agent of an unavailable harness keeps its definition and its
@@ -4225,10 +4063,8 @@ Implementation (TASK-210.3):
   app can write to it. The app writes `/hagent/bin` itself at each start
   (TASK-256).
 - `pool_on_root_disk` is a log warning for a pool with a file source.
-- `image_outdated` is a log warning for an image with no
-  `hagent.image_version` of 11 or later. The harness stays available, and
-  the machines that exist keep running. The create of a new machine fails
-  with an error that starts with `image_outdated` (section 3.2).
+- The check reads no image. The app imports the image of a new machine at the
+  create of its agent (section 19).
 - The egress proxy has no check and no reason code `egress_down`. Each machine
   has its own egress socket, and the app opens it before the machine starts, as
   the channel socket. So no part of the proxy starts before the machines.
@@ -5187,341 +5023,17 @@ option for each one:
 - **Not in this task.** The channel does not serve `/outputs`, so no output
   write has a trace context yet. The trace panel comes with TASK-210.27.
 
-### 18.7 Build notes of TASK-210.19
+### 18.7 Removed: the build notes of the default agent (TASK-210.19)
 
-The spec was silent on these points. The build chose the simplest safe
-option for each one:
+The default agent is in the repository `hagent-default-template` (section 19).
+The git history before TASK-264.2 has its build notes. Two notes are about the
+app:
 
-- **Two lanes.** The items of the chat run one after the other and share one
-  history. An invocation has a deadline, so it runs beside them, and it does
-  not see the chat history. The agent holds at most 8 items. So an operator
-  message waits for the end of a running trigger or wake turn. The limit of
-  one turn is 2 hours, so the wait can be that long.
-- **Leases.** A lease is 120 s. The agent renews each lease every 30 s. At a
-  stop, it sets the leases to 30 s, so the items come back soon.
-- **No second answer.** The agent posts the answer, writes the item ID to
-  `/var/lib/hagent-agent/ended-items.json`, then acks the item. When the ack
-  gets lost, the item comes back and the agent only acks it. When a post
-  gets no response, or when an item comes a second time, the agent first
-  looks in `GET /messages` for a final message with this `in_reply_to`.
-- **Ready answers.** The agent writes a finished answer to
-  `/var/lib/hagent-agent/ready-answers.json` before it posts it. After a long
-  outage of the app, the next attempt only posts this answer. The turn does
-  not run again.
-- **Full disk.** A failed write of the history or of the two files above
-  never stops an answer. When the history does not save, the answer has a
-  line with the cause, and the next turn does not know this one. The process
-  still has the ended items and the ready answers in its memory.
-- **OpenAI models (TASK-210.36).** Newer OpenAI models refuse function tools
-  in chat completions, so an `openai/` key uses the Responses API.
-  - The agent sends the model ID without `openai/`. The channel sends such an
-    ID to OpenAI (section 5.1). Pydantic AI finds the profile of a model by
-    its plain ID. With the prefix, it finds no profile, and then it does not
-    ask for the encrypted reasoning. The agent also removes `anthropic/`, for
-    the same reason. An ID with a slash of its own keeps the prefix, because
-    the channel reads the first part of an ID as a provider.
-  - Each request has `store: false`, so OpenAI keeps no response. The history
-    in the machine is the only copy.
-  - OpenAI returns its reasoning in encrypted form. The agent keeps it in the
-    history and sends it back with each call. So the reasoning continues over
-    the tool calls of a turn and over the turns. Pydantic AI asks for the
-    reasoning of all turns (`reasoning.context`) when the model takes it.
-  - The agent sets no prompt cache key and no cache mark.
-- **Reasoning effort (TASK-210.36).** The agent sends `reasoning_effort` of
-  `GET /self` with each call of the chat model. A model of
-  `HAGENT_AGENT_MODEL` gets none, because the operator chose the effort for the
-  chat model.
-  - OpenAI gets `reasoning.effort`. An OpenAI model with no reasoning gets no
-    effort.
-  - OpenRouter gets `reasoning`, for each model, as from the code harness.
-    OpenRouter decides what a model does with it. Some models refuse a forced
-    tool call with reasoning. So the agent then forces none for the result of an
-    invocation.
-  - A newer Anthropic model gets `output_config.effort`. An older one gets a
-    **thinking budget**: the tokens that it can use to think. Anthropic refuses
-    a budget that is not below the output limit. So the agent sends at most
-    half of `HAGENT_AGENT_MAX_TOKENS`. With the default of 4096, `low`,
-    `medium` and `high` all give 2048 tokens.
-  - The records of the app do not show the effort of a relay call.
-- **Open result schema (TASK-210.36).** An **open schema** permits a property
-  that it does not name, or a value of any type, in one of its parts. An example
-  is `{"type": "object"}`. The output format of Anthropic closes each object, so
-  a model can return only `{}` there. Pydantic AI also fails for a part with a
-  list of types. So the agent writes such a schema into the prompt of the
-  invocation, for each model, and the model answers with JSON text. The channel
-  checks the result in both cases.
-- **Change of the model API (TASK-210.36).** The history file has no API form
-  of its own: Pydantic AI writes it for the API of each call. A history of an
-  older agent, and a history after a change between an OpenAI, an OpenRouter
-  and an Anthropic model, goes on. The other provider gets the texts, the tool
-  calls and their results. It never gets the encrypted reasoning or the
-  signature of the first one.
-- **No budget or no model.** A spent budget of hagent (HTTP 402 of the app) and
-  a chat model that is not callable stop each model call. A reply turn gives an answer with the cause.
-  Each other item of the chat waits in the agent. The agent renews its lease,
-  so the wait costs no attempt. It reads `GET /self` every 30 s. The items
-  go on when the budget day, the daily budget or the chat model changes. After a
-  spent budget, they also go on when `budget.spent` is false (TASK-238). But a
-  run can pay for calls, use tools and then meet the spent budget. A budget that
-  is free again can be too small for the same run. So such an item starts again
-  for a free budget at most 2 times. After that, it waits for a new budget day,
-  or for a change of the own budget or the chat model. A raise of the budget of
-  all machine agents does not start it. The agent posts one message that its work
-  waits for budget. Other items go on. The agent keeps the count in memory. A
-  restart of the agent loses it, and costs one of the 5 attempts of the app. A
-  restart of the agent gives the items back and costs one attempt. Two
-  waiting items of the same trigger become one, as in the queue of the app
-  (section 5.7.6). The count of the merged triggers is only in the agent: after
-  a restart, the app gives the item with its own count.
-- **Refused call (TASK-210.36).** A model call can fail in the same way each
-  time: HTTP 400, 401, 403, 404, 413 or 422, or an account of the app at the
-  provider with no credit (HTTP 402, or HTTP 429 with a code such as
-  `insufficient_quota`). The channel changes 401 and 403 of the provider to 502,
-  so the agent knows this case by its message (section 5.1). An HTTP 402 of the
-  app starts with "daily budget of", so the agent knows it too. On the VM, ten
-  items went back to the inbox each 600 s, and the operator saw nothing. Now an
-  item waits in the agent when the provider refuses the **first** call of its
-  run. The agent posts nothing about the wait. The app shows the cause (section
-  18.8). A reply turn still gives an answer with the cause.
-  - The items go on when the budget, the chat model or its effort changes, when
-    another run works, and after 600 s. The agent cannot see each repair, for
-    example a new key or a payment. Then one item tries, and the others wait for
-    its result. A refused call costs nothing.
-  - A run can also make calls that work, and then a refused call. The model
-    takes calls, so the fault is in this run. Each new run pays and uses its
-    tools again. So the item goes back to the inbox with a lease of 600 s
-    ("Failure"), and 5 attempts end it.
-  - The first call of one item can fail each time, for example for its content.
-    The items with a refused call go last, so they do not stop the others again.
-    When such an item fails again after another turn of the chat worked, it also
-    goes back to the inbox. An invocation does not count here: it has no chat
-    history, so it proves nothing about the call of a chat item.
-- **Refused history (TASK-210.36).** Each turn of the chat sends the saved
-  history. A provider can refuse it, for example when a new OpenAI key cannot
-  read the old encrypted reasoning. Then each later turn fails too.
-  - After HTTP 400, 413 or 422 for the first call of a turn with a history, the
-    agent tries again with less, in these steps:
-    1. The history without its reasoning. The agent also does this step when the
-       history has no reasoning. It is then a second try of the same messages.
-       So one wrong refusal loses nothing, and the operator gets no note.
-    2. The newest turns, at most half of the text, without reasoning. The last
-       turn stays also when it is larger. The cut is at the start of a turn, so
-       no tool output loses its call. A history of one turn skips this step.
-    3. No history.
-
-    So one run has at most 4 refused calls. No tool ran before such a try.
-  - When the first call of a try works, its history replaces the saved one. The
-    old file stays as `threads/chat.bad`, but it never replaces a larger
-    `chat.bad`. So after two losses, the file with the most text is still there.
-    When no try works, the saved history stays.
-  - The agent writes the new history to the disk first, then `chat.bad` (a hard
-    link, so it needs no space) and the note. The last step gives the new
-    history its name. So a full disk keeps the old history and gives no note.
-    After a crash at any step, `chat.json` is the old or the new history.
-  - The operator gets one note that says what the agent lost. The note is in the
-    next message that ends a turn. A quiet turn with nothing to tell posts the
-    note alone. The file `threads/chat.lost` keeps the note until the message is
-    in the chat. After two losses, it keeps the note of the larger one.
-  - The history never gets the content that the provider refused with HTTP 400,
-    413 or 422. Else each later turn sends it again and loses the old talk. When
-    no try of the first call works, the history gets a short text in place of the
-    prompt. When a later call fails, the history gets the prompt and the failure,
-    but not the tool calls and outputs of the run. The text says that the run can
-    have used tools.
-  - The agent saves no last response that holds only reasoning.
-- **Question of an answer.** The prompt of an `answer` item holds the
-  `cause_text`, the question and its choices. The agent reads the question
-  with `GET /messages/<id>`, because the history does not always hold it.
-- **Failure.** An item of a reply turn always gets an answer. After a failure,
-  the answer names the cause, and the item is acked. After another failure
-  than a missing budget, a missing model or a refused first call, each other
-  item goes back with a lease of 600 s. After 5 attempts the app marks it as `failed`.
-  So a failure that repeats does not fill the chat. A failed invocation
-  gets no result, and its deadline ends it.
-- **Two kinds of turn (TASK-210.34).** The operator waits for the end of a
-  **reply turn**: an operator message, an answer or a `request_decision`.
-  The whole text of the run is the answer, and a failure is an answer too. Nobody waits for the end of a **quiet turn**: each
-  other item of the chat. The text of the model does not go to the chat. The
-  model ends the turn with one of two output tools:
-  - `tell_operator(text, title, pin, notify)` posts one message, with
-    `in_reply_to` and `started_by` set to the item.
-  - `end_silently` posts nothing.
-
-  The prompt of each quiet turn names both ends. So the rule also holds when
-  the agent changed its file of instructions.
-- **A decision is a reply turn (TASK-210.34).** The operator decided a moment
-  ago and can wait for the work that needed the access. On the VM, the model
-  wrote the correct result as plain text after an approval, and a quiet turn
-  lost it. The prompt of an approval asks for this work and its result. The
-  prompt of a denied or expired request asks what the agent cannot do. With a
-  spent budget or no callable model, the answer names the cause. The item does
-  not wait for the budget, so the operator must ask again.
-- **Change of the brief (TASK-210.34).** The prompt of a `wake` shows the
-  brief of the last check and the new brief, as text of the operator. On the
-  VM, the model saw only the name of the changed field, and it ended the turn
-  with no look at its timer.
-  - The file `brief.json` in the state folder holds the brief of the last
-    check. A wake that ended sets it. When the file has no brief, the first
-    turn of any kind sets it. A message turn after that does not set it: it
-    can use a new brief before the wake, but it does not check the change.
-  - The agent writes the new value after it marks the item as ended. So a
-    second attempt shows the same change, also after a crash.
-  - With no brief in the file, the prompt shows only the new brief. When the
-    brief is the same as at the last check, the prompt says so.
-  - A `reverted` wake shows the difference too. The revert also brings back
-    the older `brief.json`.
-  - After a failed write of `/hagent`, the wake can come before the new files
-    (section 3.6). The prompt then says that the brief is the same. The next
-    wake shows the change. The agent does not compare the versions.
-  - For each other setting, the prompt names only the field. A skill is a
-    folder of files, so it has no simple difference.
-  - Two briefs with more than 16,000 characters together show only their
-    changed lines, at most 16,000 characters. The compaction never cuts the
-    prompt of the running turn. After the turn, the limit of the history
-    applies to this prompt as to each other one.
-- **One message for each quiet turn (TASK-210.34).** The tool `post_message`
-  refuses in a quiet turn, and posts nothing. The tool stays in the list, so the
-  prompt cache works ("Prompt cache"). `tell_operator` is the only message tool
-  that works, and it ends the turn. So the tools of a quiet turn post at most
-  one message.
-  When one response holds more than one `tell_operator` call, the first call
-  counts. On the VM, a model called `post_message` 7 times in one quiet turn,
-  with the same content in other words. Three limits stay:
-  - `ask_operator` and `request_ha_scope` stay in a quiet turn, and they do
-    not end it. The limits are 20 open pins and 10 notices in one hour.
-  - A command in the tool `shell` can call `POST /messages`. Programs of the
-    agent need this route, so the channel does not refuse it.
-  - The model can call `post_message` although it refuses. It then gets the
-    reason and the two ends of the turn. The third such call fails the run, and
-    the item comes back later ("Failure").
-- **`tell_operator` in a reply turn (TASK-210.37).** The tool refuses there,
-  and tells the model to write its answer as text. After two refusals, the text
-  of the third call is the answer, with no pin and no notice. A lost answer is
-  worse than an answer with no pin.
-- **What a quiet turn loses (TASK-210.34).** The agent cannot send a message
-  before a long piece of work and then go on. The operator sees the steps of
-  the turn in that time. The agent cannot send two messages in one turn, for
-  example one with a pin and one without. The model also does not learn the
-  message ID or the value of `notice`, because the turn is over. A reply turn
-  and an invocation keep `post_message`. In an invocation, the output goes to
-  the caller, so the model has no other way to the operator.
-- **Protections of the message (TASK-210.34).** The message of
-  `tell_operator` goes out once, through the same protections as an answer
-  ("No second answer" and "Ready answers"). `ready-answers.json` also keeps
-  the title, the pin and the notice level, so they survive a crash. The agent
-  still reads the older form of this file, which holds only the text. When
-  the app refuses the pin with `rate_limited`, for example past 20 open pins,
-  the agent posts the message without the pin and asks for a notice.
-- **Plain text in a quiet turn (TASK-210.34).** A turn of the chat never
-  forces a tool call: its requests have `tool_choice: auto`. Some
-  models refuse a forced call (for example Claude Opus 5.5, and older Claude
-  models with thinking). A model that must call a tool can also repeat it. So
-  a model can write plain text in a quiet turn. The agent does not post the
-  first two texts. It tells the model that the text did not reach the
-  operator, and asks for `tell_operator` when the text has something new. The
-  third text goes to the chat as the one message of the turn: a lost message
-  is worse than one message too many. The item does not fail, because a new
-  run would do the same work again. An empty response is a silent end at once.
-- **Silent end of a reply turn (TASK-210.34).** A reply turn refuses
-  `end_silently` while the run has no text. With a text, the turn ends and
-  the text is the answer: after a refusal, the model writes the same answer
-  again.
-- **No repeat of a message (TASK-210.34).** When the answer of a reply turn
-  is equal to a text that `post_message` posted in the same turn, the agent
-  does not post it again. The operator has the answer, and `reply` of the
-  invocation is `null` (section 7.1). The agent does not find a repeat in
-  other words.
-- **Prompt cache (TASK-210.37).** A provider can keep the start of a prompt
-  for a short time, the **prompt cache**. A later call with the same start
-  reads it at a low price. A **cache write** puts the prompt into the cache.
-  The order of a prompt is: tools, instructions, history. A change in one part
-  ends the cache of all parts after it.
-  - *Marks.* Anthropic caches only a request with marks, at most 4. The agent
-    uses the setting `cache` of Pydantic AI. It sets 3 marks: after the tools,
-    after the instructions and on the last block. So each call reads the prompt
-    of the call before it. The agent does not use the capability `Caching` of
-    Pydantic AI, because it also changes the requests of newer OpenAI models.
-    OpenAI caches with no mark.
-  - *The same start in each kind of turn.* A reply turn and a quiet turn have
-    the same tools in the same order. `post_message` refuses in a quiet turn,
-    and `tell_operator` refuses in a reply turn. The refusal comes before a
-    request to the channel. So no turn gets a right that it did not have. An
-    invocation has no history of the chat, so its prompt is its own.
-  - *What else changes the start.* The brief comes after the starter
-    instructions, and the note on the skills comes after the brief. A change of
-    one of them ends the cache of the history one time. The agent reads the
-    file of the instructions one time for each run, so a change of the file
-    does not end the cache inside a turn. The time, the cause and the data of
-    an item are in the prompt of the turn, after the history. The history
-    keeps each prompt in the form of its first call.
-  - *A smaller history.* The compaction changes the start of the history. It
-    cuts seldom and deep: in 5 simulated chats, 2 to 6 of 90 to 210 calls wrote
-    the history again. This was at most 2.5 percent of all input tokens.
-  - *Lifetime.* Anthropic keeps a prompt for 5 minutes or for 1 hour after its
-    last use. The default is 1 hour. An invocation uses 5 minutes, because no
-    later run reads its prompt. `HAGENT_AGENT_CACHE` changes the lifetime:
-    `1h`, `5m` or `off`. The table shows the calculated cost in USD for Claude
-    Opus 5.5. Each turn has 2 calls, a history of 48,000 tokens, 600 new tokens
-    and 200 output tokens for each call.
-
-    | Use | Off | 5 minutes | 1 hour |
-    |---|---|---|---|
-    | A wake each 10 minutes, for 1 day | 57.14 | 37.96 | 5.67 |
-    | A chat of 20 turns, 2 minutes apart | 7.94 | 0.89 | 1.11 |
-    | The same chat, with 15 minutes before each 4th turn | 7.94 | 1.82 | 1.11 |
-    | A wake each 2 hours, for 1 day | 4.76 | 3.16 | 4.93 |
-
-    The other Claude models have the same order of the costs. An agent that
-    wakes less often than once each hour is cheaper with `5m`.
-  - *A write that no call reads* costs more than no cache: 0.048 USD more with 5
-    minutes and 0.192 USD more with 1 hour, for 48,000 tokens of Claude Opus
-    5.5.
-  - *The budget.* The reservation counts a cold cache (section 5.1). For the
-    history of the table it is about 0.54 USD with 1 hour, 0.37 USD with 5
-    minutes and 0.31 USD with no cache. The default daily budget of an agent is
-    0.50 USD. When the rest of the budget is too small, the channel makes the
-    lifetime shorter or removes the marks (section 5.1). So the cache never stops
-    an agent. But a call with no marks pays the full input price. With 0.50 USD,
-    an agent with Claude Opus 5.5 and this history can make about 1 call each
-    day, with or without the cache. With 1 USD it can make about 14 calls, and
-    with no cache 4. Such an agent needs a higher budget or a smaller
-    `HAGENT_AGENT_HISTORY_TOKENS`.
-  - *OpenRouter.* An `openrouter/anthropic/` key uses chat completions, and the
-    agent sets no marks there. Such a model caches nothing.
-- **Calls that count under a turn (TASK-210.34).** In the tool `shell`,
-  only curl and `hagent_machine` send the trace context with no work of
-  the model (section 5.11.6). Each other HTTP client must send the header
-  `traceparent` itself. Without it, its Home Assistant calls count outside
-  the turn. The project accepts this limit. Code that runs outside a turn
-  starts its own turn with `hagent_machine.new_turn` (TASK-252).
-- **Drafts.** Only a reply turn makes a draft. An answer becomes a draft at
-  400 characters. It changes at most once each second. When the app cuts a
-  draft after 10 minutes with no change, the agent posts the whole answer as
-  a new message.
-- **Steps.** A `shell` call and a skill load get a step. `post_message`,
-  `tell_operator`, `ask_operator` and `request_ha_scope` get none, because
-  the chat shows their result. `end_silently` gets none too.
-- **Full app (TASK-210.31).** A final message, a result and an ack that get
-  `rate_limited` go out again after a wait. The requests of other agents can
-  fill the memory of the app.
-- **Runaway limits.** One turn has at most 500 model calls and 2 hours. The
-  daily budget is the real limit.
-- **Skills.** A skill with `trusted: true` goes into the instructions with
-  its name and description. Each other skill reaches the model only as the
-  output of the tools `list_skills` and `load_skill`. Without a good
-  `skills.json`, no skill is trusted.
-- **Data of other sources.** The prompt puts the data of triggers, peers,
-  wakes and invocations into a `<data>` frame as JSON, with no `<` in it. So
-  no text in the data can close the frame. The note of the operator on a
-  scope decision stays outside the frame, because it is text of the operator.
-- **Packages.** The image has `pydantic-ai-harness` 0.80.0 for the skills
-  and the history bound. Version 0.79.0 needs Pydantic AI 2.79.0.
-- **Stop of the app.** An agent always has a long poll open. Before this
-  task, the stop of a channel waited up to 60 s for it. Section 5.7.6 gives
-  the new rule.
-- **Image version.** A machine keeps the root disk of its create, so a new
-  image does not change a machine that exists. The app never updates the agent
-  of such a machine: the machine owns its copy (ADR 2026-12-23).
+- **Full app (TASK-210.31).** A message, a result or an ack can get
+  `rate_limited`, because the requests of other agents can fill the memory of
+  the app. The agent sends it again after a wait.
+- **Stop of the app.** An agent always has a long poll open. Section 5.7.6 gives
+  the rule for the stop of a channel.
 
 ### 18.8 Problems that stop the agent (TASK-210.33, TASK-210.36, TASK-210.38, TASK-266.3)
 
@@ -5538,8 +5050,6 @@ of the inbox for `inbox_not_read` and `inbox_behind`, else null:
 | `disk_start_failed` | The last start failed, because the disk is full and Incus cannot write there. The host switch is then off (section "A full disk"). The message names the host service to start. | the error of Incus |
 | `disk_full` | The machine runs or is stopped, and less than 4 MiB of its disk are free. The message says to remove files or to revert. | the qgroup of the machine in sysfs |
 | `image_outdated` | The machine has an image before version 11, so it keeps the layout before TASK-256 (section 3.2). The machine still works. The message names the version and the next step: revert the machine to a version with a newer image, or move the agent to a new machine. | `/etc/hagent-image` of the machine, through the file API of Incus |
-| `setup_running` | The setup script of the template runs, so the agent did not start yet (section 19.4). | `setup-status` of the machine, through the file API of Incus |
-| `setup_failed` | The setup failed, or the app could not write the template. The message has the cause and the end of the output. The UI adds a button that restarts the machine. | the same file, or the record of the template |
 | `inbox_not_read` | The machine runs, an item waits in an inbox, and no program read this inbox for 5 minutes (below). One problem for each inbox. `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `inbox_behind` | A program reads an inbox, but 20 items or more each wait for 30 minutes and no read took them (below). One problem for each inbox. `since` is the time since which 20 items wait. | `machine_inbox` and the state records |
 | `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
@@ -5547,14 +5057,12 @@ of the inbox for `inbox_not_read` and `inbox_behind`, else null:
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
 | `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). `since` is the time of that call. | the model calls of the meter |
 
-- **The app finds each problem.** No value comes from the agent. The one
-  exception is the setup of a template: its text comes from the machine, and the
-  UI shows it as plain text. So the box also
+- **The app finds each problem.** No value comes from the agent. So the box also
   shows for an agent that the operator or the agent itself wrote, and for an
   agent that stopped. The agent posts no message about a problem, so the chat
   has no repeat of a cause. An answer to an operator message still names it. One
   message is different: paid work that waits for budget after 2 new starts
-  (section 18.7). The budget can be free then, so the box does not show it.
+  of the default agent. The budget can be free then, so the box does not show it.
 - **Refused call with waiting items.** The default agent tries again every 10
   minutes. So only a refusal of the last 30 minutes counts. The app reads the
   last model call of the agent, and the last call of its chat model. A program
@@ -5576,13 +5084,13 @@ of the inbox for `inbox_not_read` and `inbox_behind`, else null:
   the box shows this cause. The app removes control and format characters. The
   UI shows at most three lines of a cause.
 - **No problem.** HTTP 408, 429 for a rate limit, and 5xx can pass, so the agent
-  tries again (section 18.7, "Failure"). An OpenRouter 402 for the cost of the
+  can try again. An OpenRouter 402 for the cost of the
   other open calls (`in_flight_budget_exhausted`) passes too.
 - **What the box cannot know.**
   - The app does not know if the agent or a program in the machine made a call.
     With waiting items, a bad call of a program shows as a problem until the
     next call, at most 30 minutes.
-  - The app does not know the model of `HAGENT_AGENT_MODEL`. With no waiting
+  - The app does not know a model that the agent chose itself. With no waiting
     item, a refusal of this model does not show.
   - The app does not see a repair, for example a new key. The box stays until
     the next call.
@@ -6057,10 +5565,8 @@ machine, also of the agent.
   another value. So a bad line never hides the others.
 - **Levels.** The agent writes the level before each line (`<4>` is a warning),
   and the journal keeps it.
-- **The need of a new image.** The agent is a part of the machine image, so the
-  levels need an image that the operator built after TASK-210.24. `IMAGE_VERSION`
-  did not change for it. With an older image, the panel works, but each agent
-  line has the level info.
+- **An older agent.** The agent is a part of the machine. An agent from before
+  TASK-210.24 writes no level, so each of its lines has the level info.
 - **A quiet agent.** A healthy agent with no work writes no line. So the source
   `agent` can be empty.
 - **Follow.** The panel asks each 2.5 seconds for the lines after the last one.
@@ -6594,7 +6100,7 @@ device that makes a program act as if a person types at a real terminal.
 
 - **Decision: the operator gets a root login shell.** The shell is
   `/usr/bin/bash --login`, as root, in `/root`. A login shell loads
-  `/hagent/run/env` (section 3.5). The operator owns the machine and can already
+  `/hagent/run/env` (section 3.3). The operator owns the machine and can already
   revert it, stop it and read its files. A shell adds no new access to the
   host: root in the machine is the unprivileged root of the container.
 - **The allowlist.** The new check `check_terminal` takes this one command
@@ -6794,186 +6300,127 @@ counts in memory, and counts in the database again before it removes.
 for each check of the link, the field, the path and the limits that no connection
 reaches the machine.
 
-## 19. New machine agent: template repository, skills and limits (TASK-210.30)
+## 19. New machine agent: image, skills and limits (TASK-210.30, TASK-264.2)
 
-A person can create a machine agent from a template repository. A template
-repository is a git repository with the agent code and an optional setup
-script. The setup script is a program that prepares the machine, for
-example `apt-get install` and `pip install`. The New machine agent page shows
-what the template holds before Create. The app builds from the commit that
-the page showed.
+A new machine agent starts from a published **machine image** (section 3.5). A
+**release** is one published version of an image. It has the image file
+`machine.tar.xz` and a **hash file** with its SHA-256. The app finds the release,
+downloads the file, checks it and imports it into Incus. ADR 2026-12-25 "Start
+machine agents from published images" gives the reasons.
 
-### 19.1 The manifest
+### 19.1 The address
 
-The file `hagent-machine.toml` in the root of the repository is the
-manifest. It is optional. It has these keys only:
+- The setting `machine.default_image` holds the address of the image of each new
+  agent. The built-in value is the newest release of `hagent-default-template`.
+  Only a person can change the setting, because the code of the image runs as
+  root in the new machine. An agent gets no route and no tool for it.
+- A person can give another address on the New machine agent page.
+- The address must use `https`. The app reads the hash from the address with
+  `.sha256` at its end. It follows redirects to `https` addresses only.
+- When a redirect shows the name of a release (`/releases/download/<name>/`), the
+  app keeps the address of that release. So a newer release cannot replace the
+  file during the create. Another server gives no release name.
 
-| Key | Value | Default |
-|---|---|---|
-| `base` | The image of the machine. Only `debian-13`. | `debian-13` |
-| `setup` | The path of the setup script. | `setup.sh`, if the root holds it |
-| `agent` | The path of the agent program. An executable file or a `.py` file. | none: the default agent runs |
-| `ports` | A list of `{name, mode, port}`, as the port rules of section 8. | none |
+### 19.2 The pinned hash
 
-The app refuses a manifest with another key, a path outside the tree, a
-path that the tree does not hold, or a reserved port.
+The page shows the address, the release and the hash before Create. The create
+request names the address and the hash. When the address has another hash by
+then, the create fails with `image_changed`, and the page shows the new release
+and its hash. The agent record keeps the address, the file address, the release
+and the hash (table `machine_agent_images`).
 
-### 19.2 Where the clone runs, and why
+The hash comes from the same server as the file. So it protects against a
+damaged or cut download only. It does not protect against a publisher or a
+server with bad intent. After the create, the hash in the record protects
+against a later change of the file: a copy of the agent, and a new download for
+the same agent, must have the same hash.
 
-The app reads the template on the host side, not in the machine. Reasons:
+### 19.3 The download and the check
 
-- The page needs the preview before the machine exists.
-- A deploy key must not go into the machine. The agent in the machine is
-  not trusted with secrets.
-- The egress allowlist of a new machine is empty (section 10). The egress
-  proxy also passes only `CONNECT` for HTTPS, not SSH.
+The file is untrusted. The app does these steps, and each failure makes no
+agent and removes the file:
 
-The host side runs only git plumbing. It never checks out a tree and never
-runs code of the repository:
+1. The download goes to the disk as it comes (`machine-images/` in the data
+   folder). The app calculates the hash at the same time. The app refuses
+   private addresses and the networks of its own interfaces, as for each other
+   download.
+2. The app compares the hash.
+3. A separate process reads the tar file (`machine/image_tar.py`). It unpacks
+   nothing. It has a memory limit of 512 MiB and a CPU limit of 300 s.
+4. The process refuses an absolute path, a path with `..`, a link that leaves
+   the file system of the image, a path through a link, two entries for one
+   path, a special file outside `/dev`, and a file at the place of the Incus
+   metadata (`metadata.yaml`, `templates/`).
+5. The process checks the rules of the image contract. An image with another
+   contract version fails with `contract_mismatch`.
 
-- git runs with no system or global configuration, no hooks
-  (`core.hooksPath=/dev/null`), no submodules, no redirects, `fsck` of
-  each object, and only the protocol of the URL (`https` or `ssh`). A
-  `file://` URL or a local path is refused; only a test switch allows it.
-- The app resolves the host first and refuses a private address. It also
-  refuses each address in a network of the interfaces of the host, IPv4
-  and IPv6 (`/proc/net/route` and `/proc/net/if_inet6`). A home with
-  global IPv6 addresses has public addresses that are not the internet:
-  a template or a skill import must not reach a device of the home. git
-  then connects only to the checked address (`http.curloptResolve` for
-  HTTPS, `HostName` with `HostKeyAlias` for SSH).
-- The whole check, and the whole build, has one time limit (120 s). The
-  fetch has a size limit (256 MiB). The tree has a limit of 20,000 files
-  and 128 MiB.
-- Each git command has a memory limit (`RLIMIT_AS`, 1 GiB; a `/bin/sh`
-  `ulimit -v` sets it, so no Python code runs in the child) and small pack
-  windows. A delta bomb (a small pack that expands to a large blob) fails
-  with `too_large`. The app reads the output of git as a stream with a
-  byte limit for each command. It stops `ls-tree` at 20,001 records, so a
-  tree bomb (trees that repeat one subtree) never comes into memory. At a
-  limit, a cancel or a time-out, the app kills git and its children and
-  waits for them.
-- `git archive` makes the tar file from the commit. The app writes
-  `info/attributes` into the clone, so no `.gitattributes` of the
-  repository changes the tar (`export-ignore`, `export-subst`, line ends,
-  `ident`, filters). The tar holds exactly the blobs that the check
-  showed. The app reads the manifest with `git cat-file`.
-- At start, the app removes each clone folder that a killed app left in
-  the work folders (`machine-templates-git`, `skill-imports`). A clone
-  folder can hold a deploy key. The backup leaves out
-  `machine-templates-git`.
+| Limit | Value |
+|---|---|
+| Image file | 1 GiB |
+| Download | 900 s |
+| Unpacked files | 4 GiB |
+| Entries of the tar file | 300,000 |
+| Free disk space that the download keeps | 2 GiB |
 
-SSH uses trust on first use (TOFU) for the host key: the first connection
-to a host keeps its key. The app keeps one known hosts file for all
-template hosts, `machine-templates-known_hosts` in the app data. A later
-connection with another key fails with `host_key_changed`: somebody can be
-between the app and the host. At the first connection the check returns
-the key fingerprint, and the page shows it, so the person can compare it
-with the fingerprint that the host publishes. To trust a new key, an
-administrator removes the old line from the file.
+### 19.4 The import
 
-The pinned commit does not prove the origin of the content. A commit ID
-names a tree, but a server that sits between the app and the host can
-serve its own commit at the first check. The host key and the HTTPS
-certificate protect the first check; the pinned commit then makes sure
-that the build gets the tree that the check showed.
+- The app writes the metadata of the image itself and sends it to Incus as a
+  separate file. So no template and no property of the download has an effect.
+- The app calculates the **fingerprint** before the import. A fingerprint is the
+  ID of an image in Incus: the SHA-256 of the metadata and the file. Incus
+  refuses other content.
+- The table `machine_images` gets a row with the state `importing` before the
+  import, and `ready` after it. After a stop of the app in between, the next
+  start of the app finds the row.
+- A second agent of the same release uses the imported image. The app then
+  downloads only the hash file.
+- One lock covers the import and the write of the agent. So two creates of the
+  same release make one download.
+- The root disk of a machine is its disk limit plus the size of its image, with a
+  margin of 5 percent for btrfs. The setting `image_size_mib` is the lower bound.
 
-### 19.3 The pinned commit
+### 19.5 The clean-up
 
-The check gives the commit of the branch or the tag. The create request
-names that commit. The app fetches the branch with depth 1. If the head
-moved, it fetches the commit by its ID. If the server no longer has the
-commit, the create fails with `template_moved` and makes no agent.
+At the delete of an agent and at each start, the app removes an image when each of these
+points is true:
 
-A create with no template takes the **default template** (TASK-261.2): the
-repository in the setting `machine.default_template`, at the head of its
-default branch. The built-in value is `hagent-default-template`, the default
-agent (ADR 2026-12-23). It has no special rights: the machine owns its copy,
-and the app never updates it. A new machine agent also gets the hosts of PyPI
-on its egress allowlist, because this template installs its packages at the
-first start. A stored definition never gets them.
+- This install imported it: it has a row, and the image has the mark of hagent.
+- No agent record names its hash, and no instance in Incus uses it.
+- It has no alias. A person can give it an alias to keep it.
+- It is not the newest image of this install.
 
-### 19.4 What runs in the machine
+The app never changes or removes an image that a person imported.
 
-The app creates the machine stopped. It writes these files through the
-Incus file API before the first start. The outer shell refuses each other
-path, mode or content (`template_files.check_file`):
+### 19.6 Agents from before TASK-264.2
 
-- the tar file of the tree, mode 0600;
-- the env file with the setup path, the entry path and the commit;
-- a fixed apply script, a fixed report script and a fixed oneshot unit
-  `hagent-template.service`;
-- if the manifest names an agent: a unit `hagent-template-agent.service`
-  that runs it, and a drop-in that stops the default agent. Only one
-  program reads the inbox.
+A machine keeps the root file system of its create, so the app needs no image for
+a machine that exists. Such an agent has no image record. When its machine is
+gone, the app does not choose an image for it: the start fails with
+`image_unknown`. A copy of such an agent starts from the default image.
 
-At boot, the oneshot unit extracts the tree to `/srv/agent` and runs the
-setup script as root, in the machine. It writes a mark when the script
-succeeds. A failed script runs again at the next boot.
-
-The apply script writes its state into
-`/var/lib/hagent-template/setup-status`. The report script is the
-`ExecStopPost` of the unit. When the unit fails, it writes the cause and the
-last output there. It also runs after a kill and after the time limit of 30
-minutes. The app reads this file through the Incus file API and shows the
-problem `setup_running` or `setup_failed` (section 18.8). A restart of the
-machine is a new try. So the setup
-script runs only inside the machine, with the egress rules of section 10.
-A setup script that downloads packages needs the hosts on the allowlist.
-
-The agent of a template reads the inbox in place of the default agent. It
-continues the trace of each item: it sends the `traceparent` of the item with
-its calls. For each piece of its own work, for example a pass of a loop, it
-starts a new trace (section 5.11.4). Else its calls show only as counts in the
-hourly group "outside a turn" (TASK-252).
-
-The app deletes its copy of the tar file after the write. The table
-`machine_templates` keeps the URL, the commit and the state (`staged` or
-`applied`).
-
-### 19.5 The deploy key
-
-A private repository needs a deploy key: an SSH private key with read
-access. The person gives it once, at the check and at Create. The app:
-
-- stores it in the table `machine_template_keys`, apart from the
-  definition. It deletes the row when the machine has its files
-  (`applied`), and with the agent. A trigger on the soft delete of the
-  agent, and the foreign keys, delete the rows also when the machine
-  harness does not run;
-- never returns it from the API: the record shows only `deploy_key: true`;
-- removes it from each git error text before a log or an answer;
-- leaves it out of the export, and leaves out the work folder of the fetch;
-- never writes it into the machine or into `/hagent`.
-
-During a fetch the key is in a 0600 file in a temporary folder of the app
-data. The app deletes the folder after the fetch.
-
-### 19.6 Limits
+### 19.7 Limits
 
 Each save of a definition (the create and an update)
 checks the daily budget against the budget of the machine type, and
 `machine.limits` against the machine settings (`limit_above_setting`). The outer shell clamps again
 when it applies the limits. Only a person sets `machine.limits`.
 
-### 19.7 Skills
+### 19.8 Skills
 
 A machine loads only installed skills (shared skills of the library). The
 setting `library_skills_default` of the machine type names the default
 skills. Its default is empty. The page shows the default skills
 as chips; "Customise skills" shows the finder and a switch for each
 installed skill. The metadata writer puts each skill into
-`/hagent/skills/<name>/` (section 3.6).
+`/hagent/run/skills/<name>/` (section 3.6).
 
-### 19.8 Known gaps
+### 19.9 Known gaps
 
-- A template that runs its own agent must read the inbox itself. The
-  default agent stops while the template agent runs.
-- The UI shows only the end of the output of a failed setup. The journal of
-  `hagent-template.service` holds all of it (logs panel).
-- A copy of an agent with an SSH template fails: the app has no deploy key.
-- The page does not show the port list as port records before the first
-  start: the agent declares its ports through the channel (section 5.6).
+- The create request stays open during the download and the import. A proxy
+  between the browser and the app can end it first. The app can then still make
+  the agent, and the agent list shows it.
+- The app does not start the image for a test before it makes the agent. An
+  image that passes the check can still fail at its first boot.
 - The networks of the host come from the network namespace of the app.
   When the app runs in a container with its own network, the app sees only the networks of the container.
   A global IPv6 network of the home is then not refused.

@@ -88,7 +88,7 @@ const PAGE_NAMES: Record<string, RegExp> = Object.fromEntries(
     "models",
     "skills",
     "retention",
-    "template",
+    "image",
     "network",
   ].map((id) => [id, new RegExp(`^${id}$`, "i")]),
 );
@@ -171,22 +171,25 @@ describe("settings", () => {
     });
   });
 
-  it("saves the default template, also an empty one", async () => {
-    const builtIn = "https://git.example.com/owner/default.git";
+  it("saves the default image", async () => {
+    const builtIn =
+      "https://github.com/example/image/releases/latest/download/machine.tar.xz";
     const api = settingsApi((call) =>
       call.path === "/api/settings"
-        ? ok(makeSettings({ defaults: { default_template: builtIn } }))
+        ? ok(makeSettings({ defaults: { default_image: builtIn } }))
         : undefined,
     );
-    await openSettings("machine", "template");
-    const field = screen.getByRole("textbox", { name: "Default template" });
+    await openSettings("machine", "image");
+    const field = screen.getByRole("textbox", { name: "Default image" });
     expect(field).toHaveValue(builtIn);
+    const other = "https://files.example.com/v2/machine.tar.xz";
     await userEvent.clear(field);
+    await userEvent.type(field, other);
     await userEvent.click(
-      screen.getByRole("button", { name: "Save: Default template" }),
+      screen.getByRole("button", { name: "Save: Default image" }),
     );
     await waitFor(() => {
-      expect(patches(api)).toEqual([{ "machine.default_template": "" }]);
+      expect(patches(api)).toEqual([{ "machine.default_image": other }]);
     });
   });
 
@@ -495,7 +498,7 @@ describe("settings sidebar", () => {
         "Models",
         "Skills",
         "Retention",
-        "Template",
+        "Image",
         "Network",
       ]);
     });

@@ -82,7 +82,8 @@ EXPORT_DIR = "exports"
 # The prefix of the provider API keys in ``app_settings``
 # (``hagent_app.settings.service``).
 KEY_PREFIX = "api_key."
-# The table of the deploy keys of machine templates (TASK-210.30). The name
+# The table of the deploy keys of machine templates (TASK-210.30). TASK-264.2
+# removed it, but an older database can still hold it. The name
 # is text here: a shared module does not import a harness package.
 TEMPLATE_KEYS = "machine_template_keys"
 # The sessions of the people who signed in (TASK-267.1).
@@ -113,8 +114,12 @@ LEFT_OUT: Mapping[str, str] = {
     "host and the provider API keys",
     EXPORT_DIR: "earlier export files",
     "skill-imports": "the work folder of the skill imports; the app fetches again",
-    "machine-templates-git": "the work folder of the template fetches of new "
-    "machine agents (TASK-210.30); it can hold a deploy key during a fetch",
+    "machine-images": "the downloads of machine images (TASK-264.2); the app "
+    "downloads a pinned image again",
+    "machine-templates": "a work folder of the removed machine templates",
+    "machine-templates-git": "a work folder of the removed machine templates; "
+    "it can hold a deploy key",
+    "machine-templates-known_hosts": "a file of the removed machine templates",
     "machine-repos": "the mirrors of the git repositories of machines "
     "(TASK-241.7); the app copies them again from the machines",
     "sandbox-probe": "a work folder of the removed code harness",

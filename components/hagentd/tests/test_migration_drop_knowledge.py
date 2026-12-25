@@ -91,7 +91,10 @@ def test_the_migration_drops_the_tables_of_the_stores(tmp_path: Path) -> None:
     conn = _old(tmp_path)
     old = _tables(conn)
     assert old >= DROPPED
-    assert migrate(conn)[0] == DROP_KNOWLEDGE
+    # A later migration can drop other tables.
+    assert migrate(conn, before(tmp_path / "only", DROP_KNOWLEDGE + 1)) == [
+        DROP_KNOWLEDGE
+    ]
     # The full-text index has shadow tables. They go with it.
     gone = old - _tables(conn)
     assert {t for t in gone if not t.startswith("search_fts_")} == DROPPED

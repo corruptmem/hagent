@@ -797,9 +797,9 @@ export interface SettingValues {
   /** The networks that the egress proxy also refuses for each machine agent,
    * in CIDR form (TASK-210.40). An older app has no field. */
   egress_refused_networks?: string[] | null;
-  /** The template repository of a new machine agent (TASK-261.2). An empty
-   * text: no template. An older app has no field. */
-  default_template?: string | null;
+  /** The address of the image of a new machine agent (TASK-264.2). An older
+   * app has no field. */
+  default_image?: string | null;
   /** General: the used database size in MiB above which HA shows a repair
    * issue (TASK-219); 0 is off. An older app has no field. */
   database_warning_mb?: number | null;

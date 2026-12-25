@@ -2,15 +2,16 @@
 
 The module runs only with ``HAGENT_INCUS_TEST=1`` and an Incus socket. It
 needs root on the sandbox host (the Incus admin socket and the host
-cgroup files). It uses the pool and the image of the machine settings
-(``HAGENT_INCUS_POOL``, ``HAGENT_INCUS_IMAGE``; defaults ``machines`` and
-``hagent-default``, the default image of ``deploy/machine/image``), small
-limits, and machines with the name prefix ``h210t-``. It removes its
+cgroup files). ``HAGENT_INCUS_IMAGE_FILE`` is the path of a published image
+file: the module imports it with the code of the app and removes it at the
+end. ``HAGENT_INCUS_POOL`` is the pool (default ``machines``). The module uses
+small limits, and machines with the name prefix ``h210t-``. It removes its
 machines at the end.
 
 It covers:
 
-- a machine runs with the default image (AC #1);
+- TASK-264.2: Incus takes the image file with the metadata of hagent, and a
+  machine runs with it (AC #1);
 - no app data, key or token is visible inside the machine (AC #2);
 - limits stop a runaway machine, and the channel still answers (AC #3);
 - no network interface except ``lo`` (AC #5);
@@ -30,14 +31,7 @@ It covers:
 - TASK-210.4: one model call through a fake provider and one HA read
   through the fake HA, from inside the machine. The key of the app never
   shows in the machine.
-- TASK-210.8 and TASK-210.19: the default agent of the image takes an
-  operator message from its inbox, runs a shell command, and posts the
-  answer. It keeps the chat history, sends its traces, reads ``/hagent/run``,
-  and adds a systemd timer that stays after a restart of the machine.
-- TASK-210.4 AC #1 with the default image: the stock OpenAI SDK, the stock
-  Anthropic SDK and Pydantic AI call the fake providers from inside the
-  machine with only the base URLs of ``/hagent/run/env``. Each call is
-  metered, and a spent budget stops a call with 402 before the provider.
+- TASK-210.8: a systemd timer stays after a restart of the machine.
 - TASK-210.7: the agent saves a version through the channel. The
   operator reverts to it with the broken version at ``/mnt/broken``: the
   agent reads its old files there with their owners, root cannot write
@@ -91,18 +85,14 @@ It covers:
   A machine that runs without the filter restarts at the next start of the
   app. The filter holds the whole default policy of Incus. A kernel with
   x32 refuses the ioctls there too (skipped without x32).
-- TASK-210.30: a machine from a template repository gets the tree of the
-  pinned commit, not the newer head. Its setup script runs as root inside
-  the machine and leaves no file on the host. The tar file goes after the
-  setup.
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import errno
+import hashlib
 import io
 import ipaddress
 import json
@@ -147,9 +137,11 @@ from hagent_app.machine.egress import Egress, HostNetworks, Stream
 from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.export import write_export
 from hagent_app.machine.ha_api import HAGateway, HAServices
-from hagent_app.machine.inbox import Inbox, Item
+from hagent_app.machine.image_tar import inspect
+from hagent_app.machine.images import Image, metadata_tar, size_mib
+from hagent_app.machine.inbox import Inbox
 from hagent_app.machine.incus import IMAGE_FILE, IncusClient, IncusError
-from hagent_app.machine.journal import LogLimits, MachineLogs
+from hagent_app.machine.journal import AGENT_UNITS, LogLimits, MachineLogs
 from hagent_app.machine.lifecycle import (
     Machine,
     Machines,
@@ -164,16 +156,19 @@ from hagent_app.machine.states import Record, StateRecords, caused, records
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.versions import MachineVersions
-from helpers.fake_providers import ANTHROPIC_BASE, OPENAI_BASE
+from helpers.fake_providers import OPENAI_BASE
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 
 SOCKET = os.environ.get("HAGENT_INCUS_SOCKET", "/var/lib/incus/unix.socket")
 POOL = os.environ.get("HAGENT_INCUS_POOL", "machines")
+IMAGE = os.environ.get("HAGENT_INCUS_IMAGE_FILE", "")
 pytestmark = [
     pytest.mark.skipif(
-        os.environ.get("HAGENT_INCUS_TEST") != "1" or not Path(SOCKET).exists(),
-        reason="needs HAGENT_INCUS_TEST=1 and an Incus socket",
+        os.environ.get("HAGENT_INCUS_TEST") != "1"
+        or not Path(SOCKET).exists()
+        or not Path(IMAGE).is_file(),
+        reason="needs HAGENT_INCUS_TEST=1, HAGENT_INCUS_IMAGE_FILE and an Incus socket",
     ),
     # One machine for the module: the tests share its event loop.
     pytest.mark.asyncio(loop_scope="module"),
@@ -212,6 +207,7 @@ CHAT_REPLY = {
 class Live:
     config: MachineConfig
     incus: IncusClient
+    image: Image
     machines: Machines
     channel: ChannelServer
     machine: Machine
@@ -237,203 +233,17 @@ class _OneAgent:
 
 
 OPENAI_MODEL = "openai/gpt-4o-mini"
-ANTHROPIC_MODEL = "claude-opus-5-5"
-# A user message that holds this marker makes the fake model call
-# the shell tool with the rest of the text.
-SHELL = "SHELL: "
-
-
-def _last_text(messages: list[dict[str, Any]], role: str) -> str:
-    for message in reversed(messages):
-        if message.get("role") != role:
-            continue
-        content = message.get("content")
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return "".join(
-                str(p.get("text", "")) for p in content if isinstance(p, dict)
-            )
-    return ""
-
-
-def _openai_turn(body: dict[str, Any]) -> tuple[str, str | None]:
-    """The scripted model: the text of the reply, or a shell command.
-
-    After a tool result it answers ``Done: <result>``. A user message with
-    the shell marker calls the shell tool. Else it answers ``Blue.``.
-    """
-    messages = body.get("messages") or []
-    if messages and messages[-1].get("role") == "tool":
-        return f"Done: {_last_text(messages, 'tool')}", None
-    # The default agent puts a line about the inbox item before the text.
-    _, marker, command = _last_text(messages, "user").partition(SHELL)
-    if marker:
-        return "", command
-    return "Blue.", None
-
-
-def _openai_reply(body: dict[str, Any]) -> httpx2.Response:
-    text, command = _openai_turn(body)
-    usage = {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}
-    arguments = json.dumps({"command": command, "summary": "Run the command"})
-    call = {
-        "index": 0,
-        "id": "call_1",
-        "type": "function",
-        "function": {"name": "shell", "arguments": arguments},
-    }
-    finish = "stop" if command is None else "tool_calls"
-    if not body.get("stream"):
-        message: dict[str, Any] = {"role": "assistant", "content": text or None}
-        if command is not None:
-            message["tool_calls"] = [{k: v for k, v in call.items() if k != "index"}]
-        reply = {
-            **CHAT_REPLY,
-            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-        }
-        return httpx2.Response(200, json=reply)
-    base = {"id": "chatcmpl-2", "object": "chat.completion.chunk", "created": 1}
-    base["model"] = "gpt-4o-mini"
-    delta: dict[str, Any] = {"role": "assistant"}
-    if command is None:
-        delta["content"] = text
-    else:
-        delta["tool_calls"] = [call]
-    chunks = [
-        {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
-        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
-        {**base, "choices": [], "usage": usage},
-    ]
-    data = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
-    return httpx2.Response(
-        200, content=data.encode(), headers={"content-type": "text/event-stream"}
-    )
-
-
-def _responses_reply(body: dict[str, Any]) -> httpx2.Response:
-    """The same scripted model for the Responses API of the default agent. It
-    always streams, because the agent does."""
-    items = body["input"]
-    if items[-1].get("type") == "function_call_output":
-        messages = [{"role": "tool", "content": items[-1]["output"]}]
-    else:
-        messages = [i for i in items if "role" in i]
-    text, command = _openai_turn({"messages": messages})
-    item: dict[str, Any] = {"id": "msg_1", "type": "message", "role": "assistant"}
-    item |= {"status": "completed", "content": []}
-    parts = [{"type": "output_text", "text": text, "annotations": []}]
-    if command is not None:
-        arguments = json.dumps({"command": command, "summary": "Run the command"})
-        item = {"id": "fc_1", "type": "function_call", "call_id": "call_1"}
-        item |= {"name": "shell", "arguments": arguments, "status": "completed"}
-    done = item if command is not None else {**item, "content": parts}
-    reply = {
-        "id": "resp_1",
-        "object": "response",
-        "created_at": 1,
-        "status": "completed",
-        "model": "gpt-4o-mini",
-        "output": [done],
-        "parallel_tool_calls": True,
-        "tool_choice": "auto",
-        "tools": [],
-        "usage": {
-            "input_tokens": 20,
-            "input_tokens_details": {"cached_tokens": 0},
-            "output_tokens": 5,
-            "output_tokens_details": {"reasoning_tokens": 0},
-            "total_tokens": 25,
-        },
-    }
-    place = {"output_index": 0}
-    added = item if command is None else {**item, "arguments": ""}
-    if command is None:
-        name, piece = "response.output_text.delta", text
-        more: dict[str, Any] = {"content_index": 0, "logprobs": []}
-    else:
-        name, piece = "response.function_call_arguments.delta", item["arguments"]
-        more = {}
-    start = {**reply, "status": "in_progress", "output": [], "usage": None}
-    events: list[dict[str, Any]] = [
-        {"type": "response.created", "response": start},
-        {"type": "response.output_item.added", **place, "item": added},
-        {"type": name, **place, "item_id": item["id"], **more, "delta": piece},
-        {"type": "response.output_item.done", **place, "item": done},
-        {"type": "response.completed", "response": reply},
-    ]
-    data = "".join(
-        f"event: {e['type']}\ndata: {json.dumps({**e, 'sequence_number': n})}\n\n"
-        for n, e in enumerate(events)
-    )
-    return httpx2.Response(
-        200, content=data.encode(), headers={"content-type": "text/event-stream"}
-    )
-
-
-def _anthropic_reply(body: dict[str, Any]) -> httpx2.Response:
-    message = {
-        "id": "msg_1",
-        "type": "message",
-        "role": "assistant",
-        "model": ANTHROPIC_MODEL,
-        "content": [{"type": "text", "text": "Blue."}],
-        "stop_reason": "end_turn",
-        "stop_sequence": None,
-        "usage": {"input_tokens": 12, "output_tokens": 3},
-    }
-    if not body.get("stream"):
-        return httpx2.Response(200, json=message)
-    start = {**message, "content": [], "stop_reason": None}
-    start["usage"] = {"input_tokens": 12, "output_tokens": 1}
-    events = [
-        ("message_start", {"type": "message_start", "message": start}),
-        (
-            "content_block_start",
-            {
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {"type": "text", "text": ""},
-            },
-        ),
-        (
-            "content_block_delta",
-            {
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {"type": "text_delta", "text": "Blue."},
-            },
-        ),
-        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
-        (
-            "message_delta",
-            {
-                "type": "message_delta",
-                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-                "usage": {"output_tokens": 3},
-            },
-        ),
-        ("message_stop", {"type": "message_stop"}),
-    ]
-    data = "".join(f"event: {n}\ndata: {json.dumps(d)}\n\n" for n, d in events)
-    return httpx2.Response(
-        200, content=data.encode(), headers={"content-type": "text/event-stream"}
-    )
+PYTHON = "/usr/bin/python3"
 
 
 def _upstream(seen: list[httpx2.Request]) -> httpx2.MockTransport:
-    """The fake providers: the two APIs of OpenAI, and Anthropic messages."""
+    """The fake provider: the chat completions of OpenAI."""
 
     def handle(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
-        body = json.loads(request.content) if request.content else {}
         url = str(request.url)
-        if url.startswith(f"{ANTHROPIC_BASE}/v1/messages"):
-            return _anthropic_reply(body)
         if url.startswith(f"{OPENAI_BASE}/chat/completions"):
-            return _openai_reply(body)
-        if url.startswith(f"{OPENAI_BASE}/responses"):
-            return _responses_reply(body)
+            return httpx2.Response(200, json=CHAT_REPLY)
         return httpx2.Response(404, json={"error": {"message": f"no fake: {url}"}})
 
     return httpx2.MockTransport(handle)
@@ -522,6 +332,27 @@ def host_script() -> Iterator[None]:
             switch.write_text(before)
 
 
+async def _import(incus: IncusClient, path: Path) -> tuple[Image, bool]:
+    """Import the image file as ``Images`` does. False: Incus had it already."""
+
+    def read() -> tuple[int, bytes, str]:
+        with path.open("rb") as handle:
+            sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
+            metadata = metadata_tar(sha256)
+            handle.seek(0)
+            both = hashlib.sha256(metadata)
+            while chunk := handle.read(1024 * 1024):
+                both.update(chunk)
+        return inspect(path)["size"], metadata, both.hexdigest()
+
+    size, metadata, fingerprint = await asyncio.to_thread(read)
+    found = await incus.own_image(fingerprint)
+    if not found:
+        await incus.import_image(metadata, path, fingerprint)
+        assert await incus.own_image(fingerprint)
+    return Image(fingerprint, size), not found
+
+
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def live(host_script: None) -> AsyncIterator[Live]:
     os.environ["HAGENT_HA_TOKEN"] = CANARY
@@ -531,7 +362,6 @@ async def live(host_script: None) -> AsyncIterator[Live]:
             incus_socket=SOCKET,
             pool=POOL,
             pool_dir=f"/var/lib/incus/storage-pools/{POOL}",
-            image=os.environ.get("HAGENT_INCUS_IMAGE", "hagent-default"),
             root_dir=root,
             name_prefix="h210t-",
             idmap_base_first=510_000_000,
@@ -543,6 +373,13 @@ async def live(host_script: None) -> AsyncIterator[Live]:
         write_bin_dir(config.bin_dir)
         incus = IncusClient(config)
         machines = Machines(config, incus)
+        image, added = await _import(incus, Path(IMAGE))
+
+        async def image_of(_agent_id: str) -> Image:
+            return image
+
+        machines.image_of = image_of
+        machines.image_mib_of = lambda _id: size_mib(image.size)
 
         async def facts(agent_id: str) -> dict[str, Any] | None:
             return {
@@ -627,6 +464,7 @@ async def live(host_script: None) -> AsyncIterator[Live]:
                 live = Live(
                     config,
                     incus,
+                    image,
                     machines,
                     channel,
                     machine,
@@ -644,16 +482,22 @@ async def live(host_script: None) -> AsyncIterator[Live]:
             finally:
                 await channel.close_all()
                 await machines.remove(AGENT)
+                if added:
+                    await incus.delete_image(image.fingerprint)
                 await incus.close()
                 await providers.close()
                 os.environ.pop("HAGENT_HA_TOKEN", None)
 
 
-async def test_a_machine_runs_the_default_image(live: Live) -> None:
+async def test_a_machine_runs_the_imported_image(live: Live) -> None:
     assert await live.machines.state(AGENT) == "running"
     code, out, _ = await sh(live, "cat /etc/os-release")
     assert code == 0
-    assert "trixie" in out
+    assert "ID=" in out
+    # The templates of hagent give the machine its name.
+    code, out, _ = await sh(live, "cat /etc/hostname && getent hosts $(hostname)")
+    assert code == 0
+    assert out.split()[0] == live.machine.name
 
 
 async def test_no_network_interface_except_lo(live: Live) -> None:
@@ -728,7 +572,6 @@ ENV_VALUES = {
     "ANTHROPIC_BASE_URL": "http://127.0.0.1:3180/llm/anthropic",
     "HTTPS_PROXY": "http://127.0.0.1:3128",
 }
-PYTHON = "/usr/local/lib/hagent-agent/venv/bin/python"
 
 
 async def test_the_image_loads_the_env_for_services_and_login_shells(
@@ -748,168 +591,7 @@ async def test_the_image_loads_the_env_for_services_and_login_shells(
     assert code != 0
 
 
-# The stock SDKs and Pydantic AI, with only the base URLs and dummy keys
-# of /hagent/run/env: no argument names a URL or a key.
-STOCK_SDKS = textwrap.dedent(
-    f"""
-    import json
-
-    import anthropic
-    import openai
-    from pydantic_ai import Agent
-    from pydantic_ai.models.anthropic import AnthropicModel
-    from pydantic_ai.models.openai import OpenAIChatModel
-
-    out = {{}}
-    reply = openai.OpenAI().chat.completions.create(
-        model="{OPENAI_MODEL}", messages=[{{"role": "user", "content": "Hi"}}]
-    )
-    out["openai"] = reply.choices[0].message.content
-    message = anthropic.Anthropic().messages.create(
-        model="{ANTHROPIC_MODEL}",
-        max_tokens=64,
-        messages=[{{"role": "user", "content": "Hi"}}],
-    )
-    out["anthropic"] = message.content[0].text
-    agent = Agent(OpenAIChatModel("{OPENAI_MODEL}"))
-    out["pydantic_ai_openai"] = agent.run_sync("Hi").output
-    agent = Agent(AnthropicModel("{ANTHROPIC_MODEL}"))
-    out["pydantic_ai_anthropic"] = agent.run_sync("Hi").output
-    try:
-        openai.OpenAI().chat.completions.create(
-            model="{OPENAI_MODEL}",
-            max_tokens=20_000_000,
-            messages=[{{"role": "user", "content": "Hi"}}],
-        )
-    except openai.APIStatusError as err:
-        out["budget"] = [err.status_code, err.response.headers.get("x-should-retry")]
-    print(json.dumps(out))
-    """
-)
-
-
-async def test_stock_sdks_and_pydantic_ai_work_with_only_a_base_url(
-    live: Live,
-) -> None:
-    """TASK-210.4 AC #1: each call is metered, and a call past the budget
-    gets 402 and never reaches the provider."""
-    rows_before = len(await live.providers.calls())
-    seen_before = len(live.upstream)
-    script = base64.b64encode(STOCK_SDKS.encode()).decode()
-    code, out, err = await sh(
-        live,
-        f"echo {script} | base64 -d > /root/sdks.py && "
-        f"systemd-run --quiet --wait --pipe {PYTHON} /root/sdks.py 2>&1",
-    )
-    assert code == 0, (out, err)
-    result = json.loads(out.strip().splitlines()[-1])
-    assert result == {
-        "openai": "Blue.",
-        "anthropic": "Blue.",
-        "pydantic_ai_openai": "Blue.",
-        "pydantic_ai_anthropic": "Blue.",
-        "budget": [402, "false"],
-    }
-    sent = live.upstream[seen_before:]
-    assert [str(r.url).split("/")[-1] for r in sent] == [
-        "completions",
-        "messages",
-        "completions",
-        "messages",
-    ]
-    assert sent[0].headers["authorization"] == f"Bearer {CANARY}"
-    assert sent[1].headers["x-api-key"] == f"{CANARY}-a"
-    rows = (await live.providers.calls())[rows_before:]
-    assert [(r["provider"], r["status"], r["agent_id"]) for r in rows[:4]] == [
-        ("openai", "ok", AGENT),
-        ("anthropic", "ok", AGENT),
-        ("openai", "ok", AGENT),
-        ("anthropic", "ok", AGENT),
-    ]
-    assert all(r["status"] != "ok" for r in rows[4:])
-
-
-async def _chat(live: Live, text: str) -> tuple[str, Item]:
-    """Send one operator message. Return the final answer and the ended
-    item."""
-    put = await live.inbox.put(
-        AGENT, "message", "operator", "Operator message", {"text": text}
-    )
-    assert put.item is not None
-    item = put.item
-    for _ in range(240):
-        found = await live.inbox.get(AGENT, item.id)
-        if found is not None and found.state == "acked":
-            break
-        await asyncio.sleep(0.5)
-    else:
-        _, out, _ = await sh(live, "journalctl -u hagent-agent -n 30 --no-pager")
-        msg = f"the default agent did not end its item: {out}"
-        raise AssertionError(msg)
-
-    chat, _ = await live.messages.read(AGENT, None, 200)
-    (answer,) = [m for m in chat if m.get("in_reply_to") == item.id]
-    assert answer["state"] == "final"
-    return str(answer["text"]), item
-
-
-async def test_the_default_agent_answers_and_runs_a_shell_command(live: Live) -> None:
-    """TASK-210.8 AC #1 and TASK-210.19 AC #1."""
-    folder = live.machines.prepare_metadata(AGENT)
-    await asyncio.to_thread(write_set, folder, {"brief.md": "Use one line."})
-    reply, item = await _chat(live, f"{SHELL}hostname > /root/from-agent && echo made")
-    assert reply.startswith("Done: exit code: 0")
-    assert "made" in reply
-    _, host, _ = await sh(live, "hostname")
-    _, out, _ = await sh(live, "cat /root/from-agent")
-    assert out == host
-    # The model got the instructions of the image and the brief of /hagent/run.
-    body = json.loads(live.upstream[-1].content)
-    system = f"{body.get('instructions')} " + " ".join(
-        str(m["content"])
-        for m in body["input"]
-        if m.get("role") in {"system", "developer"}
-    )
-    assert "systemctl daemon-reload" in system
-    assert "Use one line." in system
-
-    # The agent keeps the history of the chat.
-    assert (await _chat(live, "And now?"))[0] == "Blue."
-    body = json.loads(live.upstream[-1].content)
-    users = [m for m in body["input"] if m.get("role") == "user"]
-    assert SHELL in _last_text(users[:1], "user")
-    assert _last_text(users, "user").endswith("And now?")
-
-    # The exporter of the agent sends the spans of the turn (TASK-210.18).
-    def spans(conn: Any) -> set[str]:
-        rows = conn.execute(
-            "SELECT s.name FROM machine_spans s JOIN machine_traces t"
-            " ON t.id = s.trace WHERE t.agent_id = ? AND t.trace_id = ?",
-            (AGENT, item.trace_id),
-        )
-        return {str(row["name"]) for row in rows}
-
-    for _ in range(40):
-        names = await live.providers.db.run(spans)
-        if any(n.startswith("invoke_agent") for n in names):
-            break
-        await asyncio.sleep(0.5)
-    assert any(n.startswith("execute_tool shell") for n in names), names
-
-
-async def test_the_channel_library_works_for_code_of_the_agent(live: Live) -> None:
-    """TASK-210.19: a script in the machine posts with ``hagent_machine``."""
-    code, out, err = await sh(
-        live,
-        "/usr/local/lib/hagent-agent/venv/bin/python -c"
-        " 'import hagent_machine as h; print(h.post(\"From a script\").state)'",
-    )
-    assert (code, out.strip()) == (0, "final"), err
-    _, out, _ = await sh(live, "readlink /root/AGENTS.md")
-    assert out.strip() == "/hagent/run/AGENTS.md"
-
-
-# The timer that the agent adds: it writes a line at each start of the
+# A timer that the agent adds: it writes a line at each start of the
 # machine.
 # systemd can run a timer up to one minute late (AccuracySec), at a time
 # that depends on the machine ID. Without AccuracySec=1s, the timer ran 2 to
@@ -925,11 +607,11 @@ TIMER = (
 )
 
 
-async def test_the_agent_adds_a_timer_that_survives_a_restart(live: Live) -> None:
-    """TASK-210.8 AC #2: the agent adds its own systemd timer through its
-    shell tool, and the timer runs again after a restart of the machine."""
-    reply, _ = await _chat(live, f"{SHELL}{TIMER}")
-    assert "exit code: 0" in reply, reply
+async def test_a_timer_survives_a_restart(live: Live) -> None:
+    """TASK-210.8 AC #2: a systemd timer that an agent adds runs again after a
+    restart of the machine."""
+    code, _, err = await sh(live, TIMER)
+    assert code == 0, err
     _, out, _ = await sh(live, "systemctl is-enabled tick.timer")
     assert out.strip() == "enabled"
     await sh(live, "rm -f /root/ticks")
@@ -944,8 +626,6 @@ async def test_the_agent_adds_a_timer_that_survives_a_restart(live: Live) -> Non
             break
         await asyncio.sleep(1)
     assert code == 0, "the timer did not run after the restart"
-    # The default agent starts again and takes its next item.
-    assert (await _chat(live, "Still there?"))[0] == "Blue."
 
 
 # Root fills the disk to the last block: one large file, then small files.
@@ -1038,9 +718,9 @@ async def test_a_machine_with_a_full_disk_always_starts(live: Live) -> None:
         # A version of a full machine works too.
         version = await live.versions.save(AGENT, "schedule")
         await live.versions.delete(AGENT, version.id)
-        # The agent itself makes room on its full disk.
-        reply, _ = await _chat(live, f"{SHELL}rm -f /root/fill*; sync")
-        assert "exit code: 0" in reply, reply
+        # A program in the machine makes room on its full disk.
+        code, _, err = await sh(live, "rm -f /root/fill*; sync")
+        assert code == 0, err
         code, _, err = await sh(live, "head -c 64M /dev/urandom > /root/ok && sync")
         assert code == 0, err
     finally:
@@ -1432,7 +1112,7 @@ async def test_the_filter_starts_with_the_default_policy_of_incus(
     def run(*args: str, check: bool = True) -> None:
         subprocess.run([*incus, *args], check=check, capture_output=True, timeout=120)  # noqa: S603
 
-    image = live.config.image
+    image = live.image.fingerprint
     try:
         await asyncio.to_thread(
             run,
@@ -1949,7 +1629,7 @@ async def test_a_machine_of_the_old_layout_moves_at_its_next_start(
 
 async def _put_image_version(live: Live, version: str) -> None:
     """Set ``IMAGE_VERSION`` in /etc/hagent-image of the machine of ``live``,
-    past the allowlist of the template files."""
+    with the file API of Incus."""
     paths = live.machine.paths
     before = await live.incus.read_small_file(live.machine.name, paths, IMAGE_FILE)
     assert before is not None
@@ -2377,7 +2057,7 @@ async def _agent_line(live: Live, logs: MachineLogs) -> dict[str, Any]:
     The service runs in the test machine, but a healthy agent with no work writes
     no line. So the service gets one more command that writes a line before each
     start. The other tests use the same machine, so the command goes again."""
-    unit = "hagent-agent.service"
+    unit = AGENT_UNITS[0]
     folder = f"/run/systemd/system/{unit}.d"
     async with asyncio.timeout(60):
         while (await sh(live, f"systemctl is-active --quiet {unit}"))[0] != 0:  # noqa: ASYNC110 - polls the machine
@@ -2694,13 +2374,13 @@ async def test_incus_takes_a_pinned_base_that_is_in_use(live: Live) -> None:
     body = {
         "name": paths.machine,
         "type": "container",
-        "source": {"type": "image", "alias": paths.image},
+        "source": {"type": "image", "fingerprint": live.image.fingerprint},
         "profiles": [],
         "config": live.machines._instance_config("dup", live.machine.idmap_base, paths),
         "devices": live.machines._devices(paths, reserve=False),
     }
     try:
-        await live.incus.create(body, paths)
+        await live.incus.create(body, paths, live.image.fingerprint)
         data = await live.incus.instance(paths.machine)
         assert data["config"]["security.idmap.base"] == str(live.machine.idmap_base)
     finally:
@@ -3190,62 +2870,3 @@ async def test_a_list_change_closes_a_tunnel(live: Live) -> None:
         code, text, err = await waits
         assert code == 0, err
         assert text.split("\n")[:2] == ["b'HTTP/1.1 200'", "closed"]
-
-
-async def test_a_template_sets_up_the_machine_from_its_pinned_commit(
-    live: Live, tmp_path: Path
-) -> None:
-    """TASK-210.30 AC 1 on a real machine, with a local repository."""
-    from hagent_app.machine.template import TemplateGit  # noqa: PLC0415
-    from hagent_app.machine.template_files import writes  # noqa: PLC0415
-    from test_machine_template import _repo  # noqa: PLC0415
-
-    host_mark = tmp_path / "setup-ran-here"
-    setup = (
-        "#!/bin/sh\nset -eu\n"
-        "id -u > /root/setup-uid\n"
-        "cat /srv/agent/README.md > /root/setup-readme\n"
-        # The path exists only on the host: inside the machine the touch fails.
-        f"touch {host_mark} 2>/dev/null || true\n"
-    )
-    repo, first = _repo(tmp_path, {"setup.sh": setup, "README.md": "first\n"})
-    repo.commit({"README.md": "second\n"})
-    tar = tmp_path / "template.tar"
-    git = TemplateGit(work_dir=tmp_path / "git", allow_file=True)
-    built = await git.build(repo.url, "main", first, None, tar)
-    assert built.commit == first
-
-    agent_id = "inttest3"
-    try:
-        machine = await live.machines.provision(agent_id)
-        await live.channel.open(
-            agent_id, Path(machine.paths.channel_socket), machine.idmap_base
-        )
-        other = replace(live, machine=machine)
-        await _write_brief(other)
-        for item in writes(tar, setup="setup.sh", entry=None, commit=first):
-            await live.incus.write_file(machine.name, machine.paths, item)
-        await live.machines.start(agent_id)
-        await _wait_running(other)
-        for _ in range(120):
-            code, _, _ = await sh(other, "test -e /var/lib/hagent-template/done")
-            if code == 0:
-                break
-            await asyncio.sleep(1)
-        code, out, err = await sh(
-            other,
-            "cat /root/setup-uid /root/setup-readme /srv/agent/README.md;"
-            " test ! -e /var/lib/hagent-template/template.tar && echo gone",
-        )
-        assert code == 0, err
-        assert out.split() == ["0", "first", "first", "gone"]
-        # The setup script ran in the machine: the host has no mark.
-        assert not host_mark.exists()
-        # A restart does not run the setup again.
-        await sh(other, "rm /root/setup-uid")
-        await _restart(other)
-        code, _, _ = await sh(other, "test ! -e /root/setup-uid")
-        assert code == 0
-    finally:
-        await live.channel.close(agent_id)
-        await live.machines.remove(agent_id)

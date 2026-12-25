@@ -158,7 +158,7 @@ class AgentsApi:
         self.harness_runs: Callable[[str], bool] = lambda _kind: True
         self._check_lock = asyncio.Lock()
         # The create and the copy of the agents of a harness that adds its own
-        # parts, by kind (TASK-261.2): a machine agent gets its template.
+        # parts, by kind (TASK-261.2): a machine agent gets its image.
         self.creators: dict[str, CreateAgent] = {}
         self.copiers: dict[str, CopyAgent] = {}
 

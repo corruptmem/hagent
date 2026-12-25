@@ -1,10 +1,3 @@
-- New machine agents start from the default machine image
-  `hagent-default` (TASK-210.8). The image is Debian 13 with systemd,
-  Python 3.13, uv and the default agent. `deploy/machine/image/build.sh`
-  builds it from pinned inputs: a Debian snapshot, a builder container by
-  digest, Python packages with hashes and uv with a hash. Two builds give
-  the same fingerprint. `deploy/machine/README.md` gives the import
-  steps. The setting `machine.image` now defaults to `hagent-default`.
 - The default agent runs as the systemd unit `hagent-agent.service`. It
   answers the operator chat over AG-UI, uses the model APIs of the
   channel, runs shell commands in its machine and keeps the chat history

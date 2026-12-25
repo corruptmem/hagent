@@ -10,9 +10,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import hashlib
+import io
 import json
 import os
 import socket
+import tarfile
 import tempfile
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -22,7 +25,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from aiohttp import web
+import yaml
+from aiohttp import BodyPartReader, web
+
+from helpers.images import TEST_IMAGE
 
 # The JSON body of a request, or an empty object.
 BODY: web.RequestKey[dict[str, Any]] = web.RequestKey("body", dict)
@@ -51,7 +57,6 @@ class FakeIncus:
         }
     )
     projects: set[str] = field(default_factory=lambda: {"default"})
-    aliases: set[str] = field(default_factory=lambda: {"hagent-default"})
     extensions: list[str] = field(default_factory=lambda: list(EXTENSIONS))
     auth: str = "trusted"
     # The number of starts that fail with a full disk.
@@ -129,15 +134,19 @@ class FakeIncus:
     terminal_input: list[bytes] = field(default_factory=list)
     # The shell takes no notice of the hang-up signal: only a kill ends it.
     hangup_ignored: bool = False
-    # The writes of the file API by instance and path: the type, the mode and
-    # the data (TASK-210.30). ``running_writes`` counts writes to a machine
-    # that runs.
+    # The files that the file API reads, by instance and path: the type, the
+    # mode and the data.
     files: dict[str, dict[str, tuple[str, str, bytes]]] = field(default_factory=dict)
-    # The properties of the image "fp" (TASK-256: the image version).
-    image_properties: dict[str, str] = field(
-        default_factory=lambda: {"hagent.image_version": "11"}
+    # The images by fingerprint: the properties, the aliases and the parts of
+    # the import (TASK-264.2). ``TEST_IMAGE`` is an image that a person made.
+    images: dict[str, dict[str, Any]] = field(
+        default_factory=lambda: {
+            TEST_IMAGE: {"properties": {}, "aliases": [{"name": "hagent-default"}]}
+        }
     )
-    running_writes: int = 0
+    # The error of each import, and an import that Incus ends after the wait.
+    import_error: str | None = None
+    late_import: bool = False
 
     async def lifecycle(self, name: str, action: str, *, asked: bool = False) -> None:
         """Send a lifecycle event to each listener."""
@@ -260,7 +269,10 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
     ) -> web.StreamResponse:
         # The file API takes the bytes of a file, not JSON (TASK-210.30).
-        is_json = request.can_read_body and not request.path.endswith("/files")
+        # An image import takes a multipart body (TASK-264.2).
+        is_json = request.can_read_body and not request.path.endswith(
+            ("/files", "/images")
+        )
         body: dict[str, Any] = await request.json() if is_json else {}
         fake.requests.append((request.method, request.path, body))
         request[BODY] = body
@@ -307,15 +319,52 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             }
         )
 
-    async def alias(request: web.Request) -> web.Response:
-        if request.match_info["name"] not in fake.aliases:
-            return _error(404, "Image alias not found")
-        return _sync({"name": request.match_info["name"], "target": "fp"})
-
     async def image(request: web.Request) -> web.Response:
-        if request.match_info["fingerprint"] != "fp":
-            return _error(404, "Image not found")
-        return _sync({"fingerprint": "fp", "properties": dict(fake.image_properties)})
+        # As Incus: the start of a fingerprint is enough.
+        start = request.match_info["fingerprint"]
+        for fingerprint, found in fake.images.items():
+            if fingerprint.startswith(start):
+                shown = {k: v for k, v in found.items() if k != "parts"}
+                return _sync({"fingerprint": fingerprint, **shown})
+        return _error(404, "Image not found")
+
+    async def delete_image(request: web.Request) -> web.Response:
+        found = fake.images.pop(request.match_info["fingerprint"], None)
+        return _error(404, "Image not found") if found is None else op(ok=True)
+
+    async def import_image(request: web.Request) -> web.Response:  # noqa: PLR0911 - one for each error
+        """The split import of Incus 6.0.4 (``getImgPostInfo``): the part
+        ``metadata``, then the part ``rootfs``. The fingerprint is the hash of
+        both, and the metadata must have an architecture and a date."""
+        parts: dict[str, bytes] = {}
+        async for part in await request.multipart():
+            assert isinstance(part, BodyPartReader)
+            parts[str(part.name)] = await part.read()
+        if list(parts) != ["metadata", "rootfs"]:
+            return op(ok=False, err="Invalid multipart image")
+        fingerprint = hashlib.sha256(parts["metadata"] + parts["rootfs"]).hexdigest()
+        if fingerprint != request.headers["X-Incus-fingerprint"]:
+            return op(ok=False, err="fingerprints don't match")
+        if fake.import_error is not None:
+            return op(ok=False, err=fake.import_error)
+        with tarfile.open(fileobj=io.BytesIO(parts["metadata"])) as tar:
+            text = tar.extractfile("metadata.yaml")
+            assert text is not None
+            metadata = yaml.safe_load(text)
+        if not metadata["creation_date"] or metadata["architecture"] != "x86_64":
+            return op(ok=False, err="Missing creation date")
+        if fingerprint in fake.images:
+            return op(ok=False, err="Image with same fingerprint already exists")
+        fake.images[fingerprint] = {
+            "properties": metadata["properties"],
+            "aliases": [],
+            "parts": parts,
+        }
+        if fake.late_import:
+            answer = op(ok=True)
+            next(reversed(fake._operations.values()))["status"] = "Running"
+            return answer
+        return op(ok=True)
 
     async def read_file(request: web.Request) -> web.Response:
         if find(request) is None:
@@ -343,13 +392,18 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         name = body["name"]
         if name in fake.instances:
             return _error(409, "Instance already exists")
+        if body["source"].get("fingerprint") not in fake.images:
+            return _error(404, "Image not found")
         fake.creating += 1
         if fake.create_gate is not None:
             await fake.create_gate.wait()
         if fake.create_delay:
             await asyncio.sleep(fake.create_delay)
         fake.instances[name] = {
-            "config": dict(body["config"]),
+            "config": {
+                **body["config"],
+                "volatile.base_image": body["source"]["fingerprint"],
+            },
             "devices": copy.deepcopy(body["devices"]),
             "profiles": list(body["profiles"]),
             "status": "Stopped",
@@ -634,27 +688,11 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
                     operation["status"] = "Success"
         return ws
 
-    async def write_file(request: web.Request) -> web.Response:
-        found = find(request)
-        if found is None:
-            return _error(404, "Instance not found")
-        name = request.match_info["name"]
-        if fake.live.get(name, {}).get("status") == "Running" or (
-            found.get("status") == "Running"
-        ):
-            fake.running_writes += 1
-        data = await request.read()
-        fake.files.setdefault(name, {})[request.query["path"]] = (
-            request.headers["X-Incus-type"],
-            request.headers["X-Incus-mode"],
-            data,
-        )
-        return _sync({})
-
-    app = web.Application(middlewares=[record])
-    app.router.add_post("/1.0/instances/{name}/files", write_file)
+    app = web.Application(middlewares=[record], client_max_size=256 * 1024 * 1024)
     app.router.add_get("/1.0/instances/{name}/files", read_file)
     app.router.add_get("/1.0/images/{fingerprint}", image)
+    app.router.add_delete("/1.0/images/{fingerprint}", delete_image)
+    app.router.add_post("/1.0/images", import_image)
     app.router.add_get("/1.0/events", events)
     app.router.add_get("/1.0/metrics", metrics)
     app.router.add_post("/1.0/instances/{name}/exec", execute)
@@ -662,7 +700,6 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
     app.router.add_get("/1.0", server)
     app.router.add_get("/1.0/projects/{name}", project)
     app.router.add_get("/1.0/storage-pools/{name}", pool)
-    app.router.add_get("/1.0/images/aliases/{name}", alias)
     app.router.add_get("/1.0/networks", networks)
     app.router.add_get("/1.0/networks/{name}/state", network_state)
     app.router.add_get("/1.0/instances", list_instances)

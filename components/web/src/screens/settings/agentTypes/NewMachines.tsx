@@ -1,5 +1,5 @@
-/** The New machines page (TASK-261.2): the template repository that a new
- * machine agent starts from. One field that saves itself. */
+/** The New machines page (TASK-264.2): the image that a new machine agent
+ * starts from. One field that saves itself. */
 import { useState } from "react";
 import type { ScopedSettings } from "../../../api/types";
 import { helpId } from "../../../components/helpProps";
@@ -8,7 +8,7 @@ import { has } from "../model";
 import { SelfSaving, SettingCard } from "../parts";
 import { usePatch } from "../usePatch";
 
-const NAME = "default_template";
+const NAME = "default_image";
 
 export function NewMachinesPage({ data }: { data: ScopedSettings }) {
   const patch = usePatch();

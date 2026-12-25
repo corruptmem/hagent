@@ -182,8 +182,8 @@ HARNESS_SETTINGS = frozenset(
         "trace_limits",
         # TASK-210.40: the networks that the egress proxy also refuses.
         "egress_refused_networks",
-        # TASK-261.2: the template of a new machine agent.
-        "default_template",
+        # TASK-264.2: the image of a new machine agent.
+        "default_image",
     }
 )
 

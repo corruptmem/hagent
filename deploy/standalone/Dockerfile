@@ -50,8 +50,7 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/python \
 
 COPY --from=uv /uv /usr/local/bin/uv
 
-# git fetches skill imports (design section 13.7) and machine templates, and
-# pushes the repositories of the machine agents.
+# git fetches skill imports (design section 13.7) and pushes the repositories of the machine agents.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*

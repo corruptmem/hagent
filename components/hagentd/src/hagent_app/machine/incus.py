@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 from ipaddress import ip_network
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -28,6 +29,7 @@ import aiohttp
 from hagent_app.common.egress_hosts import IPNetwork
 from hagent_app.machine.allowlist import (
     BIN_DEVICE,
+    FINGERPRINT,
     OLD_LAYOUT_DEVICES,
     RETIRED_DEVICES,
     RUN_DEVICE,
@@ -46,13 +48,17 @@ from hagent_app.machine.allowlist import (
 )
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.sftp import SftpClient, SftpRefusedError, connect
-from hagent_app.machine.template_files import SETUP_STATUS, FileWrite, check_file
 
-# The image property with the image version (``deploy/machine/image/inside.sh``).
+# The image properties that hagent writes at an import (``images.py``): the
+# version of the image contract, the hash of the file, and the mark.
 IMAGE_PROPERTY = "hagent.image_version"
+IMAGE_SHA256 = "hagent.image_sha256"
+IMAGE_MARK = "hagent.imported"
+# The time limit of the upload of an image, and of its import.
+IMAGE_SECONDS = 600.0
 # The files that the app reads in a machine (``read_small_file``).
 IMAGE_FILE = "/etc/hagent-image"
-READABLE_FILES = frozenset({IMAGE_FILE, SETUP_STATUS})
+READABLE_FILES = frozenset({IMAGE_FILE})
 # The error texts of a full root disk.
 _DISK_FULL = (
     "disk quota exceeded",
@@ -73,6 +79,11 @@ class IncusError(RuntimeError):
     @property
     def not_found(self) -> bool:
         return self.status == HTTPStatus.NOT_FOUND
+
+    @property
+    def goes_on(self) -> bool:
+        """True when the app stopped to wait and Incus goes on."""
+        return self.status == HTTPStatus.GATEWAY_TIMEOUT
 
     @property
     def port_used(self) -> bool:
@@ -208,25 +219,30 @@ class IncusClient:
         ) as response:
             data = await response.json(content_type=None)
             etag = response.headers.get("ETag")
+        return etag, await self._result(response.status, data)
+
+    async def _result(
+        self, status: int, data: Any, seconds: float | None = None
+    ) -> Any:
+        """The metadata of an answer, or of its operation after the end."""
         if not isinstance(data, dict):
-            raise IncusError(response.status, "Incus sent no JSON object")
+            raise IncusError(status, "Incus sent no JSON object")
         if data.get("type") == "error":
             raise IncusError(
-                int(data.get("error_code") or response.status),
+                int(data.get("error_code") or status),
                 str(data.get("error") or "unknown Incus error"),
             )
         if data.get("type") == "async":
-            return etag, await self._wait(str(data["operation"]))
-        return etag, data.get("metadata")
+            return await self._wait(str(data["operation"]), seconds)
+        return data.get("metadata")
 
-    async def _wait(self, operation: str) -> Any:
-        timeout = str(int(self._config.timeout_seconds))
+    async def _wait(self, operation: str, seconds: float | None = None) -> Any:
+        seconds = self._config.timeout_seconds if seconds is None else seconds
+        timeout = str(int(seconds))
         path = operation.split("?", 1)[0]
         # Incus answers at its time limit. The client waits a little longer, else
         # its own timeout can end the call before this answer.
-        limit = aiohttp.ClientTimeout(
-            total=self._config.timeout_seconds + WAIT_GRACE_SECONDS
-        )
+        limit = aiohttp.ClientTimeout(total=seconds + WAIT_GRACE_SECONDS)
         async with self._http().get(
             self._url(f"{path}/wait", {"timeout": timeout}), timeout=limit
         ) as response:
@@ -481,9 +497,12 @@ class IncusClient:
 
     # ----------------------------------------------------------- writes
 
-    async def create(self, body: Mapping[str, Any], paths: MachinePaths) -> None:
-        """Create an instance. The allowlist checks the body first."""
-        check_create(body, paths, self._config)
+    async def create(
+        self, body: Mapping[str, Any], paths: MachinePaths, image: str
+    ) -> None:
+        """Create an instance from the image with the fingerprint ``image``.
+        The allowlist checks the body first."""
+        check_create(body, paths, self._config, image)
         await self._request("POST", "/1.0/instances", body)
 
     def _target(self, name: str, paths: MachinePaths, what: str) -> None:
@@ -503,51 +522,62 @@ class IncusClient:
         check_patch(body, paths, self._config)
         await self._request("PATCH", f"/1.0/instances/{quote(name)}", body)
 
-    async def write_file(
-        self, name: str, paths: MachinePaths, write: FileWrite
-    ) -> None:
-        """Write one file, directory or symlink of a template into the
-        machine with the file API of Incus (TASK-210.30). Incus writes into
-        the file system of a stopped machine too. The allowlist of the
-        template files checks the write first (``template_files.check_file``).
-        The owner is root of the machine."""
-        self._target(name, paths, "file write")
-        check_file(write)
-        headers = {
-            "X-Incus-type": write.kind,
-            "X-Incus-uid": "0",
-            "X-Incus-gid": "0",
-            "X-Incus-mode": f"{write.mode:04o}",
-            "X-Incus-write": "overwrite",
-            "Content-Type": "application/octet-stream",
-        }
-        url = self._url(f"/1.0/instances/{quote(name)}/files", {"path": write.path})
-        handle = None
-        try:
-            if write.source is not None:
-                handle = await asyncio.to_thread(write.source.open, "rb")
-                body: Any = handle
-            else:
-                body = write.data
-            async with self._http().post(url, data=body, headers=headers) as response:
-                data = await response.json(content_type=None)
-        finally:
-            if handle is not None:
-                await asyncio.to_thread(handle.close)
-        if not isinstance(data, dict) or data.get("type") == "error":
-            error = data if isinstance(data, dict) else {}
-            raise IncusError(
-                int(error.get("error_code") or response.status),
-                str(error.get("error") or "unknown Incus error"),
-            )
+    # ----------------------------------------------------------- images
 
-    async def image_version(self, alias: str) -> int | None:
-        """The value of ``IMAGE_PROPERTY`` of the image ``alias``, or ``None``
-        when the image has no such value (images before version 11)."""
-        found = await self._request("GET", f"/1.0/images/aliases/{quote(alias)}")
-        target = str(dict(found).get("target", ""))
-        image = await self._request("GET", f"/1.0/images/{quote(target)}")
-        return property_version(dict(image))
+    async def own_image(self, fingerprint: str) -> bool:
+        """True when Incus has the image ``fingerprint`` with the mark of
+        hagent."""
+        image = await self._image(fingerprint)
+        return image is not None and _marked(image)
+
+    async def _image(self, fingerprint: str) -> dict[str, Any] | None:
+        try:
+            found = await self._request("GET", f"/1.0/images/{_checked(fingerprint)}")
+        except IncusError as err:
+            if err.not_found:
+                return None
+            raise
+        # Incus also takes the start of a fingerprint.
+        image = dict(found)
+        return image if image.get("fingerprint") == fingerprint else None
+
+    async def import_image(self, metadata: bytes, path: Path, fingerprint: str) -> None:
+        """Import the root file system ``path`` with the metadata tar file
+        ``metadata``. Incus refuses the image when its hash is not
+        ``fingerprint``. The file goes to Incus as a stream. The image gets no
+        alias."""
+        url = self._url("/1.0/images")
+        headers = {"X-Incus-fingerprint": _checked(fingerprint)}
+        limit = aiohttp.ClientTimeout(total=IMAGE_SECONDS)
+        handle = await asyncio.to_thread(path.open, "rb")
+        try:
+            # Incus reads the two parts in this order.
+            with aiohttp.MultipartWriter("form-data") as body:
+                for name, content in (("metadata", metadata), ("rootfs", handle)):
+                    part = body.append(
+                        content, {"Content-Type": "application/octet-stream"}
+                    )
+                    part.set_content_disposition("form-data", name=name, filename=name)
+            async with self._http().post(
+                url, data=body, headers=headers, timeout=limit
+            ) as response:
+                data = await response.json(content_type=None)
+                status = response.status
+        finally:
+            await asyncio.to_thread(handle.close)
+        await self._result(status, data, IMAGE_SECONDS)
+
+    async def delete_image(self, fingerprint: str) -> bool:
+        """Remove the image ``fingerprint``. The client itself refuses an image
+        without the mark of hagent and an image with an alias: a person uses
+        such an image. False when it stays."""
+        image = await self._image(fingerprint)
+        if image is None:
+            return True
+        if not _marked(image) or image.get("aliases"):
+            return False
+        await self._request("DELETE", f"/1.0/images/{fingerprint}")
+        return True
 
     async def read_small_file(
         self, name: str, paths: MachinePaths, path: str, limit: int = 4096
@@ -758,11 +788,15 @@ async def _drop(stream: aiohttp.ClientWebSocketResponse) -> None:
             pass
 
 
-def property_version(image: Mapping[str, Any]) -> int | None:
-    """``IMAGE_PROPERTY`` of the image record ``image`` as a number, or
-    ``None``."""
-    value = str((image.get("properties") or {}).get(IMAGE_PROPERTY, ""))
-    return int(value) if value.isdigit() else None
+def _checked(fingerprint: str) -> str:
+    if not FINGERPRINT.fullmatch(fingerprint):
+        msg = "not a full image fingerprint"
+        raise ValueError(msg)
+    return fingerprint
+
+
+def _marked(image: Mapping[str, Any]) -> bool:
+    return (image.get("properties") or {}).get(IMAGE_MARK) == "true"
 
 
 def probe(socket_path: str, path: str, timeout: float = 3.0) -> tuple[int, Any]:

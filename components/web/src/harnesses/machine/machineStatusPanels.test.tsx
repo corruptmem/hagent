@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentImage } from "../../api/machineNew";
 import type {
   LogLine,
   LogPage,
@@ -28,6 +29,9 @@ import { formatCpus, formatPercent, formatSince, formatSize } from "./amounts";
 const BASE = `/api/agents/${AGENT_ID}`;
 const MIB = 1024 ** 2;
 const HOSTILE = '<img src=x onerror="boom()"> \u202etxt';
+
+/** The image record of the agent. Null: an agent from before the records. */
+let image: AgentImage | null = null;
 
 interface Reply {
   status: number;
@@ -175,6 +179,7 @@ function app(logs: (query: URLSearchParams) => Reply = () => ok(page([]))) {
   };
   const { calls } = fakeApi((call) => {
     const [path = "", query] = call.path.split("?");
+    if (path === `${BASE}/machine/image`) return ok({ image });
     if (call.method === "POST" && path === `${BASE}/machine/state`)
       return now.step;
     if (call.method !== "GET") return ok({});
@@ -227,11 +232,36 @@ const open = async (view: string, name: string) => {
 };
 
 afterEach(() => {
+  image = null;
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe("/status (TASK-210.25)", () => {
+  it("shows the image that the agent started from (TASK-264.2)", async () => {
+    image = {
+      address: "https://files.example.com/latest/machine.tar.xz",
+      url: "https://files.example.com/v1/machine.tar.xz",
+      release: "v1.0.0",
+      sha256: "3f9c2a18".repeat(8),
+      created_at: "2026-12-25T10:00:00+00:00",
+    };
+    app();
+    const { panel } = await open("status", "Status");
+    const line = await panel.findByText(/^Created from v1\.0\.0/);
+    expect(line).toHaveTextContent("SHA-256 3f9c2a183f9c");
+  });
+
+  it("shows no image for an agent with no image record", async () => {
+    const { calls } = app();
+    const { panel } = await open("status", "Status");
+    await panel.findByText("Running");
+    await waitFor(() => {
+      expect(calls.map((c) => c.path)).toContain(`${BASE}/machine/image`);
+    });
+    expect(panel.queryByText(/^Created from/)).toBeNull();
+  });
+
   it("shows the state, the limits, the ports and the processes", async () => {
     app();
     const { panel, box } = await open("status", "Status");

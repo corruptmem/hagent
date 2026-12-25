@@ -41,6 +41,8 @@ BROKEN_PATH = "/mnt/broken"
 MANAGED_KEY = "user.hagent.managed"
 # The name of a version (an Incus snapshot) that the outer shell makes:
 # the reason, the UTC time and a random part (TASK-210.7).
+# The full fingerprint of an image: Incus also takes the start of one.
+FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 SNAPSHOT_NAME = re.compile(
     r"^(agent|schedule|definition|broken)-[0-9]{8}t[0-9]{6}z-[a-z0-9]{6}$"
 )
@@ -65,7 +67,7 @@ LOG_UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.@\\-]{0,99}", re.ASCII)
 _EXEC_PLACE = re.compile(
     r"(--lines=[1-9][0-9]{0,3}\n--since=-[1-9][0-9]{0,3}d\n--reverse"
     rf"|--lines=\+[1-9][0-9]{{0,3}}\n--after-cursor={CURSOR.pattern})"
-    rf"(\n_SYSTEMD_UNIT={LOG_UNIT.pattern}\.service){{0,2}}",
+    rf"(\n_SYSTEMD_UNIT={LOG_UNIT.pattern}\.service){{0,3}}",
     re.ASCII,
 )
 
@@ -128,7 +130,6 @@ class MachinePaths:
     # The host source of ``/hagent/bin``: one folder for all machines.
     bin_dir: str
     pool: str
-    image: str
     # The host directory of the snapshots of the machine (TASK-210.7).
     snapshots_dir: str = ""
     # The host source of ``/hagent/run`` (TASK-210.21, TASK-256).
@@ -165,7 +166,6 @@ def paths_for(config: MachineConfig, machine: str) -> MachinePaths:
         channel_dir=str(config.channel_dir(machine)),
         bin_dir=str(config.bin_dir),
         pool=config.pool,
-        image=config.image,
         snapshots_dir=config.snapshots_dir(machine),
         meta_dir=str(config.meta_dir(machine)),
     )
@@ -487,9 +487,10 @@ def check_devices(devices: Mapping[str, Any], paths: MachinePaths) -> None:
 
 
 def check_create(
-    body: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig
+    body: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig, image: str
 ) -> None:
-    """Check the body of an instance create. Raise ``ForbiddenConfigError``."""
+    """Check the body of an instance create. ``image`` is the fingerprint of the
+    image of the agent. Raise ``ForbiddenConfigError``."""
     allowed = {"name", "type", "source", "profiles", "config", "devices"}
     extra = set(body) - allowed
     if extra:
@@ -501,7 +502,8 @@ def check_create(
     if body.get("type") != "container":
         msg = "only containers are allowed (decision D2)"
         raise ForbiddenConfigError(msg)
-    if body.get("source") != {"type": "image", "alias": paths.image}:
+    source = {"type": "image", "fingerprint": image}
+    if not FINGERPRINT.fullmatch(image) or body.get("source") != source:
         msg = "the instance source is not the machine image"
         raise ForbiddenConfigError(msg)
     # No profile: a NIC in a profile would reach each machine.

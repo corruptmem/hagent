@@ -18,11 +18,14 @@ import httpx2
 import pytest
 from hagent_app.diagnostics import component as diagnostics_component
 from hagent_app.diagnostics import loop_watch
+from hagent_app.machine import lifecycle
+from hagent_app.machine.images import Image, Images
 from hagent_app.providers import catalogue
 from hagent_app.providers import service as providers_service
 from hagent_app.storage import database
 from hagent_app.storage.migrate import migrate
 from helpers.fake_ha import FakeHA
+from helpers.images import TEST_IMAGE
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import _function_schema
 
@@ -93,6 +96,36 @@ def _template_database() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(database, "migrate", _migrate_from_template)
         yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _an_image_for_each_machine() -> Iterator[None]:
+    """Most tests make a machine agent with no create route, so it has no image
+    record. Such a new machine gets the image of the fake Incus. A test with
+    the fixture ``real_images`` runs without this."""
+    of_agent = Images.of_agent
+
+    async def find(self: Images, agent_id: str) -> Image:
+        if await self.record(agent_id) is None:
+            return Image(TEST_IMAGE, 1)
+        return await of_agent(self, agent_id)
+
+    async def one(_agent_id: str) -> Image:
+        return Image(TEST_IMAGE, 1)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Images, "of_agent", find)
+        patch.setattr(lifecycle, "_no_image", one)
+        _REAL.append(of_agent)
+        yield
+
+
+_REAL: list[Any] = []
+
+
+@pytest.fixture
+def real_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Images, "of_agent", _REAL[0])
 
 
 @pytest.fixture(autouse=True, scope="session")

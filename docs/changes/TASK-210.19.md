@@ -15,9 +15,6 @@
   long outage of the app or a full disk. With a spent budget or no callable
   model, triggers, wakes and decisions wait for the next budget day or a
   change of the operator.
-- The machine image holds the Python library `hagent_machine`. Code in the
-  machine uses it to post messages, ask questions, read the inbox and request
-  Home Assistant access.
 - `GET /self` of the machine channel lists the routes that exist, in `routes`.
 - A long poll of a machine inbox ends when its reader is gone or the app
   stops. Before this change, the poll of a stopped agent could take the next

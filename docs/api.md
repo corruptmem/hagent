@@ -681,15 +681,14 @@ Body: `{"definition": <definition>}`.
 The app creates the agent and version 1. It returns the agent with status
 201.
 
-A machine agent starts from the default template (the setting
-`default_template`, TASK-261.2), as `POST api/machine/agents` with no
-`template`. The template errors of that route apply. With no
+A machine agent starts from the default image (the setting `default_image`,
+TASK-264.2), as `POST api/machine/agents` with no `image`. The image errors of
+that route apply, and the request can last some minutes. With no
 `machine.egress`, the app adds `pypi.org:443` and
 `files.pythonhosted.org:443`. A list in the body stays as it is, also an empty
-one. A copy of a machine agent starts from the template of its source, at the
-same commit. A copy with an SSH template fails with 422 `deploy_key_needed`,
-because the app no longer has the key. A copy of an agent with no template has
-no template. While the machine harness does not run, both routes give 503
+one. A copy of a machine agent starts from the image of its source, with the same
+hash. When the source has no image record, the copy starts from the default
+image. While the machine harness does not run, both routes give 503
 `harness_unavailable` for a machine agent.
 
 A chat model that the app does not know fails with 422
@@ -1335,17 +1334,10 @@ The list is empty when the agent can work.
 ```
 
 - `code` is `disk_start_failed`, `disk_full`, `image_outdated`,
-  `setup_running`, `setup_failed`, `inbox_not_read`, `model_not_callable`, `budget_spent`,
+  `inbox_not_read`, `model_not_callable`, `budget_spent`,
   `model_call_refused`, `inbox_behind` or `inbox_limit`. A problem of the disk comes first, then
-  `image_outdated`, then the setup, then `inbox_not_read` and
+  `image_outdated`, then `inbox_not_read` and
   `inbox_behind`. `inbox_limit` comes last.
-- `setup_running` and `setup_failed` (TASK-261.2): the setup of the template
-  runs or failed. `since` is the time of that state. The first line of
-  `message` gives the cause. The other lines are the end of the output, at most
-  1,500 characters of text from the machine. `inbox_not_read` does not come
-  with them. To run a failed setup again, restart the machine: `POST
-  api/agents/{id}/machine/state` with `{"action": "restart"}`. A machine of an
-  older app gives no such state.
 - `image_outdated` (TASK-256): the machine has an image before version 11, so
   it keeps the layout with `/opt/hagent`. The machine still works. `message`
   names the version and the next step. The availability check does not make
@@ -1866,12 +1858,11 @@ notice. Critical notices count against the same runaway limit.
 
 ### New machine agent
 
-The New machine agent page (TASK-210.30, design-machine section 19). A
-machine agent can start from a template repository: a git repository with
-a setup script and the agent code. The app reads the repository on the
-host. It runs no code of the repository on the host. The setup script runs
-only inside the machine. Each route gives 503 `harness_unavailable` while
-the machine harness does not run.
+The New machine agent page (TASK-210.30, TASK-264.2, design-machine section 19).
+A machine agent starts from a published machine image: one file with the system
+and the agent program, and a second file with its SHA-256. Only the management
+API has these routes: an agent cannot call them. Each route gives 503
+`harness_unavailable` while the machine harness does not run.
 
 `GET api/machine/new`
 
@@ -1882,70 +1873,45 @@ the machine harness does not run.
     "max": {"daily_usd": 5.0, "memory_mib": 1024, "cpus": 1.0, "disk_gib": 10}
   },
   "skills": [{"name": "<skill>", "description": "<text>", "source": "<source>"}],
-  "base": {"name": "debian-13", "label": "Debian 13"},
-  "template": "https://<host>/<owner>/<repo>.git"
+  "image": "https://<host>/<path>/releases/latest/download/machine.tar.xz"
 }
 ```
 
-`template` is the URL of the default template, or null when the setting
-`default_template` is empty. `limits` holds the default limits of a new machine agent and their
+`image` is the address of the default image (the setting `default_image`).
+`limits` holds the default limits of a new machine agent and their
 ceilings: the daily budget of a machine agent and of the machine type,
 and the memory, CPU and disk settings of the machine. `skills` holds the
 installed skills that the setting `library_skills_default` of the machine
 type names, in its order. A name with no installed skill is not in the
 list.
 
-`POST api/machine/template/check`
+`POST api/machine/image/check`
 
 ```json
-{"url": "https://<host>/<owner>/<repo>.git", "ref": "main", "deploy_key": null}
+{"url": "https://<host>/<path>/machine.tar.xz"}
 ```
 
-Reads the template and gives its preview. `url` is `https://`, `ssh://`
-or `user@host:path`; a local path or a `file://` URL gives 422
-`invalid_url`. The host must resolve to public addresses, and not to an
-address in a network of the host (422 `address_refused`). `ref` is a
-branch or a tag; null takes the default branch. `deploy_key` is an SSH
-private key (OpenSSH or PEM form) for a private repository, only with an
-SSH URL. The app keeps no copy of the key after the check.
+Reads the hash file of the image, at the address with `.sha256` at its end. It
+does not download the image.
 
 ```json
 {
-  "url": "<url>", "ref": "main", "ref_kind": "branch",
-  "commit": "<40 hex>", "default_ref": "main",
-  "refs": [{"name": "main", "kind": "branch", "commit": "<40 hex>"}],
-  "manifest": true,
-  "base": {"name": "debian-13", "label": "Debian 13"},
-  "setup": "setup.sh", "agent": "agent/main.py",
-  "ports": [{"name": "chat", "mode": "ui", "port": 8080}],
-  "files": 4, "bytes": 1234, "skipped": [],
-  "host_key": {"host": "<host>", "type": "ssh-ed25519",
-               "fingerprint": "SHA256:<base64>", "first_use": true}
+  "address": "<the address of the request>",
+  "url": "<the address of the file of this release>",
+  "release": "v1.0.0", "sha256": "<64 hex>", "imported": false
 }
 ```
 
-`host_key` is null for an `https` URL. For an SSH URL it gives the host
-key of the host. `first_use` is true when the app saw the key first in
-this check: the page shows the fingerprint. The app keeps the key in its
-known hosts file; a later check with another key gives 502
-`host_key_changed`.
-
-`manifest` is true when the root holds `hagent-machine.toml`. With no
-manifest, `setup` is `setup.sh` if the root holds it, else null. `skipped`
-lists the entries that the machine does not get (submodules). `refs` holds
-at most 200 branches and tags. Errors: 422 `invalid_url`, `invalid_key`,
-`address_refused`, `not_found`, `manifest_invalid`, `base_unknown` or
-`too_large` (also when git needs more than its memory limit); 502
-`git_failed`, `resolve_failed` or `host_key_changed`; 503 `git_missing`;
-504 `timeout` (one time limit for the whole check).
+`release` is null when the redirects of the server show no release name.
+`imported` is true when the app imported this image before: a create then
+downloads only the hash file.
 
 `POST api/machine/agents`
 
 ```json
 {
   "definition": {"kind": "machine", "name": "<name>", "...": "..."},
-  "template": {"url": "<url>", "ref": "main", "ref_kind": "branch", "commit": "<40 hex>"},
-  "deploy_key": null
+  "image": {"url": "<address>", "sha256": "<64 hex>"}
 }
 ```
 
@@ -1954,39 +1920,43 @@ Creates a machine agent. `definition` is a definition of the kind
 api/machine/new`. The daily budget must stay at or below the budget of the
 machine type, and `machine.limits` at or below the machine settings, else
 422 `definition_invalid` with the error type `limit_above_setting`. Each
-other save of the definition checks the same limits.
-With no `template` key, the app takes the head of the default template (the
-setting `default_template`). If it cannot read that repository, it gives the
-error of the check and creates no agent. `template` null gives a machine with
-no template. With no `machine.egress` in the definition, the app adds the two
-hosts of PyPI, as `POST api/agents`. With a template, the app
-fetches the commit that the check showed, not a newer head of the branch.
-If the repository no longer holds that commit, the route gives 409
-`template_moved` and creates no agent. The app writes the tree of the
-commit into the machine before its first start. The machine extracts it
-to `/srv/agent` and runs the setup script once, as root. A
-`deploy_key` needs an SSH URL. The app stores it in its own table. No
-route gives it back, and the export leaves it out. The app deletes it when
-the machine has its files, and with the agent. The answer is 201 with the agent, as `POST api/agents`.
-The template errors are the errors of the check.
+other save of the definition checks the same limits. With no `machine.egress` in
+the definition, the app adds the two hosts of PyPI, as `POST api/agents`.
 
-`GET api/agents/{id}/machine/template`
+`image` names the address and the hash that the check showed. With no `image`,
+the app takes the default image. The app downloads the file, checks it and imports
+it into Incus, unless Incus has this image. Then it makes the agent. So the
+request can last some minutes. The answer is 201 with the agent, as `POST
+api/agents`. A failed step makes no agent and leaves no file.
+
+The errors of the image, for the check and the create:
+
+| Status | Code | Cause |
+|---|---|---|
+| 409 | `image_changed` | The address has another hash than the request names. |
+| 422 | `invalid_url` | The address is not an `https` address that the app takes. |
+| 422 | `address_refused` | The host has a private address or an address in a network of the app. |
+| 422 | `no_hash` | The hash file has no SHA-256. |
+| 422 | `too_large` | The file is larger than 1 GiB. |
+| 422 | `hash_mismatch` | The downloaded file has another hash. |
+| 422 | `image_refused` | The file is no machine image that the app takes, for example with no root file system. The message has the reason. |
+| 422 | `contract_mismatch` | The image has another version of the image contract. |
+| 502 | `fetch_failed`, `resolve_failed` | The app cannot read the address. A host with a refused address can also give `fetch_failed`. |
+| 502 | `import_failed`, `incus_failed` | Incus did not take the image or did not answer. |
+| 504 | `timeout` | The download took too long. |
+| 507 | `no_space` | The disk has too little free space. |
+
+`GET api/agents/{id}/machine/image`
 
 ```json
-{"template": {
-  "url": "<url>", "ref": "main", "ref_kind": "branch", "commit": "<40 hex>",
-  "base": "debian-13", "setup": "setup.sh", "agent": "agent/main.py",
-  "ports": [{"name": "chat", "mode": "ui", "port": 8080}],
-  "files": 4, "bytes": 1234, "state": "applied", "error": null,
-  "created_at": "<time>", "applied_at": "<time>", "deploy_key": false
+{"image": {
+  "address": "<address>", "url": "<url>", "release": "v1.0.0",
+  "sha256": "<64 hex>", "created_at": "<time>"
 }}
 ```
 
-`template` is null for an agent with no template. `state` is `staged`
-until the app wrote the files into the machine, then `applied`. `error`
-holds the last error of the write. `deploy_key` tells if the agent has a
-key; the key itself never shows. 404 `agent_not_found` for an agent of
-another harness.
+The image that the agent started from. `image` is null for an agent from before
+TASK-264.2. 404 `agent_not_found` for an agent of another harness.
 
 ### Views of a machine agent
 
@@ -3853,7 +3823,7 @@ The settings (the plain names):
 | `record_retention` | Harness setting (TASK-66.16). The retention of the audit and chat rows of agents (see "Retention of agent rows"). An object with 4 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads in the audit log. `chat_days` (2 to 3,660, default 400) and `chats_per_agent` (100 to 10,000,000, default 20,000): the messages and the invocations. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `trace_limits` | Harness setting of the machine harness (TASK-210.18). The limits of the stored traces of machine agents (see "Turns and traces"). An object with 7 fields; each field can be `null` for its default. `retention_days` (1 to 90, default 7): a span goes this many days after its start. `spans_per_request` (100 to 100,000, default 5,000), `spans_per_hour` (1,000 to 10,000,000, default 50,000) and `spans_per_day` (1,000 to 100,000,000, default 200,000): the app drops and counts the spans of an agent past them. `mib_per_hour` (16 to 1,000,000, default 256): the trace data that the app writes for one agent in one hour; the app drops and counts the spans past it. `agent_mib` (16 to 1,000,000, default 256) and `install_mib` (16 to 1,000,000, default 2,048): the stored data of one agent and of all agents; the oldest traces go first. Each limit only stops a runaway. Only the operator changes it. A change applies to the next request, and to the stored traces at the next hourly prune. |
 | `egress_refused_networks` | Harness setting of the machine harness (TASK-210.40). More networks that the egress proxy refuses for each machine agent, after the DNS answer and also for a listed name (design-machine section 10.2). A list of IPv4 and IPv6 networks in CIDR form, at most 1000. An address with no prefix length is one address (`/32` or `/128`). A save writes the canonical form of each network, for example `2001:db8::/48`. A network with host bits set, a text that is no network and a network twice fail with `settings_invalid`. An IP literal in the egress list of an agent still opens its one address. The default is `[]`. Only the operator changes it, so that an agent cannot open a network of the home. A change applies to the next request, and the proxy closes each open connection to an address in a refused network. |
-| `default_template` | Harness setting of the machine harness (TASK-261.2). The template repository of a new machine agent when the person names no other one: an `https` URL with at most 500 characters. An empty text gives a machine with no template. Another form fails with `settings_invalid`. Its code runs as root in the new machine, so only the operator changes it. A change applies only to new agents. |
+| `default_image` | Harness setting of the machine harness (TASK-264.2). The address of the image of a new machine agent when the person names no other one: an `https` URL with at most 500 characters. Another form fails with `settings_invalid`. `null` takes the built-in address. The code of the image runs as root in the new machine, so only the operator changes it. A change applies only to new agents. |
 | `stall_threshold_ms` | General setting (TASK-231.1). The stall threshold of the stall watch in ms, 500 to 60,000, default 500. A pause of the event loop above it is a stall: the app log gets its stack (see "Diagnostics"). The app applies a change at once. Only the operator changes it, so that an agent cannot hide the stalls that it causes. |
 | `database_warning_mb` | General setting (TASK-219). The used size of the database in MiB above which HA shows the repair issue `database_size`, 0 to 10,000,000. 0 turns the warning off. The default is 4,096. Only the operator changes it. See "Read the database size" and `docs/link.md`, "Database size". |
 | `model_labels` | General setting (TASK-223). The operator label of each model: an object keyed by `<provider>:<model>` (the provider `openai`, `openrouter` or `anthropic`), at most 500 entries. Each label has `tier` (`light`, `standard` or `heavy`, or `null`) and `note` (1 to 200 characters, or `null`); one of them at least. The **tier** is the weight class of the model in the judgement of the operator. A twin (the same model through another provider) does not share the label. The catalogue returns `tier` and `note` for each model. The default is `{}`. `model_label_suggestions` of the settings object gives suggestions, not stored values. Only the operator changes it, so that an agent cannot rate the models that it chooses from. A change applies at the next listing or turn. |

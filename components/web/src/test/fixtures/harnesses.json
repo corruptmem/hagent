@@ -64,7 +64,7 @@
         "trace_limits",
         "record_retention",
         "egress_refused_networks",
-        "default_template"
+        "default_image"
       ],
       "available": false,
       "unavailable_reason": "incus_unreachable: No Incus socket at /nonexistent/incus.sock."

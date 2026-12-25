@@ -177,7 +177,8 @@ const SETTING_DEFAULTS: SettingValues = {
     install_mib: 2048,
   },
   egress_refused_networks: [],
-  default_template: "https://git.example.com/owner/default.git",
+  default_image:
+    "https://github.com/example/image/releases/latest/download/machine.tar.xz",
   database_warning_mb: 4096,
   stall_threshold_ms: 500,
   pin_notify: { users: [], services: [] },

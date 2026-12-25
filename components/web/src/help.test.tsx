@@ -123,7 +123,8 @@ function settings(): SettingsResponse {
         install_mib: 2048,
       },
       egress_refused_networks: [],
-      default_template: "https://git.example.com/owner/default.git",
+      default_image:
+        "https://github.com/example/image/releases/latest/download/machine.tar.xz",
       database_warning_mb: 4096,
       allowed_models: ["*"],
       library_skills_default: ["agent-notes", "systematic-debugging"],
@@ -205,7 +206,7 @@ describe("help text of the settings screen", () => {
       ["general", ["providers", "pricing", "notifications", "system"]],
       ...SCOPES.slice(1).map(({ scope }): [string, string[]] => [
         scope,
-        ["budget", "models", "skills", "retention", "template", "network"],
+        ["budget", "models", "skills", "retention", "image", "network"],
       ]),
     ];
     for (const [scope, pages] of PAGES) {

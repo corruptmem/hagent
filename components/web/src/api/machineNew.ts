@@ -1,6 +1,6 @@
 /**
- * The routes of the New machine agent page (TASK-210.30, docs/api.md "New
- * machine agent").
+ * The routes of the New machine agent page (TASK-210.30, TASK-264.2,
+ * docs/api.md "New machine agent").
  */
 import { request } from "./client";
 import type { Agent, AgentDefinition, SkillSource } from "./types";
@@ -30,74 +30,53 @@ export interface MachineNewSkill {
 export interface MachineNew {
   limits: MachineNewLimits;
   skills: MachineNewSkill[];
-  base: { name: string; label: string };
-  /** The URL of the default template (TASK-261.2), or null for a machine
-   * with no template. */
-  template: string | null;
+  /** The address of the default image (TASK-264.2). */
+  image: string;
 }
 
-/** A branch or a tag of a template repository. */
-export interface TemplateRef {
-  name: string;
-  kind: "branch" | "tag";
-  commit: string;
-}
-
-/** `POST api/machine/template/check`: what the template holds. */
-export interface TemplatePreview {
+/** `POST api/machine/image/check`: the image at an address. */
+export interface ImageCheck {
+  /** The address that the person gave. */
+  address: string;
+  /** The address of the file after the redirects to the release. */
   url: string;
-  ref: string;
-  ref_kind: "branch" | "tag";
-  commit: string;
-  default_ref: string | null;
-  refs: TemplateRef[];
-  manifest: boolean;
-  base: { name: string; label: string };
-  setup: string | null;
-  agent: string | null;
-  ports: { name: string; mode: string; port: number }[];
-  files: number;
-  bytes: number;
-  skipped: string[];
-  /** The SSH host key of the template host. `first_use` is true when hagent
-   * saw the key first in this check: the page shows the fingerprint. */
-  host_key: TemplateHostKey | null;
+  release: string | null;
+  sha256: string;
+  /** True: Incus has the image, so the create downloads nothing. */
+  imported: boolean;
 }
 
-export interface TemplateHostKey {
-  host: string;
-  type: string;
-  fingerprint: string;
-  first_use: boolean;
-}
-
-/** The template of a create: the commit that the page showed. */
-export interface TemplateChoice {
+/** The image that an agent started from. */
+export interface AgentImage {
+  address: string;
   url: string;
-  ref: string;
-  ref_kind: "branch" | "tag";
-  commit: string;
+  release: string | null;
+  sha256: string;
+  created_at: string;
 }
 
 export interface MachineCreate {
   definition: AgentDefinition;
-  /** Null: a machine with no template. */
-  template: TemplateChoice | null;
-  deploy_key?: string | null;
+  /** The image that the page showed. The app refuses another hash. */
+  image: { url: string; sha256: string };
 }
 
 export const machineNewApi = {
   defaults: () => request<MachineNew>("GET", "api/machine/new"),
-  check: (body: {
-    url: string;
-    ref?: string | null;
-    deploy_key?: string | null;
-  }) => request<TemplatePreview>("POST", "api/machine/template/check", body),
+  check: (url: string) =>
+    request<ImageCheck>("POST", "api/machine/image/check", { url }),
   create: (body: MachineCreate) =>
     request<Agent>("POST", "api/machine/agents", body),
+  /** Null: the agent is older than the image records. */
+  image: (agentId: string) =>
+    request<{ image: AgentImage | null }>(
+      "GET",
+      `api/agents/${agentId}/machine/image`,
+    ),
 };
 
 export const machineNewKeys = {
   defaults: ["machine-new"] as const,
-  template: (url: string) => ["machine-new", "template", url] as const,
+  check: (url: string) => ["machine-new", "image", url] as const,
+  image: (agentId: string) => ["machine-image", agentId] as const,
 };

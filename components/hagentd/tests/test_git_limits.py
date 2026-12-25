@@ -1,6 +1,5 @@
-"""Review B1 and I5 of TASK-210.30: the limits of the git runner of the
-template check (``machine/template.py``) and of the skill import
-(``skills/fetch.py``). Both share ``GitFetcher._run_bytes``.
+"""Review B1 and I5 of TASK-210.30: the limits of the git runner of the skill
+import (``skills/fetch.py``, ``GitFetcher._run_bytes``).
 
 A tree bomb and a delta bomb (``helpers/git_bombs.py``) are a few KiB on
 the disk. Without the limits, each one takes many GiB of memory of the app
@@ -20,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.machine.template import TemplateError, TemplateGit
 from hagent_app.skills import fetch
 from hagent_app.skills.fetch import GIT_MEMORY_BYTES, FetchError, GitFetcher
 from helpers.git_bombs import delta_bomb, tree_bomb
@@ -40,22 +38,8 @@ def bombs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     }
 
 
-def _template(tmp_path: Path) -> TemplateGit:
-    return TemplateGit(work_dir=tmp_path / "work", allow_file=True)
-
-
 def _skills(tmp_path: Path) -> GitFetcher:
     return GitFetcher(work_dir=tmp_path / "work", allow_file=True)
-
-
-async def test_a_tree_bomb_stops_the_template_check(
-    tmp_path: Path, bombs: dict[str, Path]
-) -> None:
-    async with asyncio.timeout(LIMIT_SECONDS):
-        with pytest.raises(TemplateError) as found:
-            await _template(tmp_path).preview(f"file://{bombs['tree']}", "main")
-    assert found.value.code == "too_large"
-    assert "20000 files" in found.value.message
 
 
 async def test_a_tree_bomb_stops_the_skill_import(
@@ -65,16 +49,6 @@ async def test_a_tree_bomb_stops_the_skill_import(
         with pytest.raises(FetchError) as found:
             await _skills(tmp_path).fetch(f"file://{bombs['tree']}", "main", "")
     assert found.value.code == "too_large"
-
-
-async def test_a_delta_bomb_stops_the_template_check(
-    tmp_path: Path, bombs: dict[str, Path]
-) -> None:
-    async with asyncio.timeout(LIMIT_SECONDS):
-        with pytest.raises(TemplateError) as found:
-            await _template(tmp_path).preview(f"file://{bombs['delta']}", "main")
-    assert found.value.code == "too_large"
-    assert "memory" in found.value.message
 
 
 async def test_a_delta_bomb_stops_the_skill_import(
