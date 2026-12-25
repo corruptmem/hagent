@@ -4,7 +4,7 @@ title: 'Climate: own copy of its runtime'
 status: To Do
 assignee: []
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-23 03:16'
+updated_date: '2026-12-25 20:33'
 labels:
   - machine
 dependencies:
@@ -35,4 +35,8 @@ The same as for Occupancy, for the Climate agent. It controls the heating, so it
 2026-12-23: correction: the pattern search gave 2 hits. Both are ContextVar reset tokens in nmpc/test365.py, not secrets.
 
 2026-12-23: preparation complete, no restart. New folder with venv in the machine; the repository change is a local commit. The cutover and the rollback are rehearsed in a container. Waits for gate G3.
+
+2026-12-25: the plan of 2026-12-23 is withdrawn. A new plan moves the boiler writer alone and first, then the other appliers, the runner and the rest. Each step has its own check and way back. The rehearsal passed in a container: the good path, a failure of each step, a lost SSH connection, a killed script, the full way back and the rename. The live machine did not change. The next step is a commit of its open work by the agent, then a new build and one more good run. Gate G3 stays closed.
+
+2026-12-25: cutover done, 20:18 to 20:26 UTC. All 10 steps passed; the longest gap between two boiler writes was 12.3 s; the heating gave results from the new runtime. The texts are applied and the agent has the message. The old folder keeps its name. The rename (acceptance criterion 1) and the deletions wait for approval.
 <!-- SECTION:NOTES:END -->

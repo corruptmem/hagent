@@ -4,7 +4,7 @@ title: 'Occupancy: own copy of its runtime'
 status: To Do
 assignee: []
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-23 03:16'
+updated_date: '2026-12-25 03:04'
 labels:
   - machine
 dependencies: []
@@ -34,4 +34,6 @@ Operator 2026-12-23: git may be installed in the Occupancy machine.
 2026-12-23: installed git 1:2.47.3-0+deb13u1 and 10 dependencies in the Occupancy machine, with safe.directory for its repository. No service restarted. The runtime code is identical to 7729b066. Read-only inventory done. No cutover work started.
 
 2026-12-23: preparation complete, no restart. New folder with venv in the machine; the repository change is a local commit. The cutover and the rollback are rehearsed in a container. Waits for gate G3.
+
+2026-12-25 03:00 UTC: occ-review passed on the new folder (exit 0, 42 s). It read /hagent/run/brief.md and the model answered. The 4 failed tests in its report are the same as on 23 and 24 December, before the cutover. Step 7 is complete. Open: the first real noon run of the radar archive fix (2026-12-25 12:00 UTC); the old folders stay until G4.
 <!-- SECTION:NOTES:END -->
