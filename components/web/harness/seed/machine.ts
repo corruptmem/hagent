@@ -103,6 +103,14 @@ function step(
   return { type: "step", id: post(n), text, at: ago(at), turn: of };
 }
 
+// The people of the login (TASK-267.2). One name is long, and one has markup.
+const ALEX = { user_id: hexId(0xe001, 1), user_name: "Alex Example" };
+const LONG = {
+  user_id: hexId(0xe001, 2),
+  user_name: `Maximiliane-Theodora ${"von und zu Beispielhausen ".repeat(3)}`,
+};
+const MARKUP = { user_id: hexId(0xe001, 3), user_name: "<b>Sam</b> **Test**" };
+
 function operator(
   n: number,
   at: number,
@@ -181,6 +189,7 @@ let approved: HarnessRequest = {
   expires_at: ago(-7 * DAY + 4 * HOUR),
   decision: {
     by: "operator",
+    ...LONG,
     at: ago(4 * HOUR - 6 * MINUTE),
     note: null,
     version: 3,
@@ -260,6 +269,7 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
     expires_at: ago(-2 * DAY - HOUR),
   }),
   operator(2, 4 * HOUR, "Is the hall damp? Compare it with the outside air.", {
+    ...ALEX,
     chips: [{ key: "depth", label: "Model", value_label: "Thorough" }],
     attachments: [
       {
@@ -286,7 +296,7 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
     ],
     question: {
       state: "answered",
-      answer: { choice: "yes", text: null, at: ago(3.9 * HOUR) },
+      answer: { choice: "yes", text: null, ...ALEX, at: ago(3.9 * HOUR) },
     },
     pin: { id: hexId(0xd301, 9), open: false },
   }),
@@ -324,6 +334,7 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
     pin: { id: hexId(0xd301, 4), open: true },
   }),
   operator(6, 20 * MINUTE, "Also send me the weekly graph.", {
+    ...LONG,
     failed: true,
     item_state: "failed",
   }),
@@ -333,6 +344,7 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
     state: "cut",
   }),
   operator(7, MINUTE, "Tell me when it is above 1.0 bar.", {
+    ...MARKUP,
     item_state: "leased",
   }),
 ];

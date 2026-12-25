@@ -18,6 +18,7 @@ import { chatTime } from "../../screens/inspect/format";
 import { AgentCard } from "./AgentCard";
 import { expiresIn } from "./expiry";
 import { useMachineNav } from "./nav";
+import { Actor } from "./PersonName";
 
 type Answer = { choice: string } | { text: string } | { decline: true };
 
@@ -152,7 +153,7 @@ function Result({ message }: { message: MachineMessageEntry }) {
           : "";
       return (
         <>
-          You answered{" "}
+          <Actor of={answer} /> answered{" "}
           <strong>{label ?? answer?.choice ?? answer?.text ?? ""}</strong>
           {at}
         </>

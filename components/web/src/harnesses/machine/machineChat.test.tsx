@@ -155,6 +155,54 @@ describe("the chat of a machine agent (TASK-210.16)", () => {
     expect(within(card).queryByRole("button", { name: "pinned" })).toBeNull();
   });
 
+  it("shows who wrote a message and who answered (TASK-267.2)", async () => {
+    // A person chooses the name, so it can hold markup.
+    const name = "<b>Ann</b> **Example**";
+    const chat = page();
+    const question = chat.entries[0];
+    if (question?.type !== "message") throw new Error("no question");
+    question.question = {
+      state: "answered",
+      answer: { choice: "no", text: null, user_id: "a", user_name: name },
+    };
+    const written = chat.entries.find(
+      (e) => e.type === "message" && e.role === "operator",
+    );
+    if (written?.type !== "message") throw new Error("no message");
+    // An old message has no person.
+    const old = { ...written, id: "inbox-0", cursor: "c0", text: "Old text" };
+    Object.assign(written, { user_id: "a", user_name: name });
+    chat.entries.push(old);
+    fakeApi((call) => {
+      const path = call.path.split("?")[0] ?? "";
+      const agent = makeAgent();
+      if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
+        return {
+          status: 200,
+          body: {
+            ...agent,
+            definition: { ...agent.definition, kind: "machine" },
+          },
+        };
+      if (call.method === "GET" && path === `${BASE}/chat`)
+        return { status: 200, body: chat };
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const list = await screen.findByRole("list", { name: "Chat history" });
+    const row = (text: string) =>
+      within(list).getByText(text).closest(".machine-operator");
+    await within(list).findByText("Is the hall damp?");
+    expect(row("Is the hall damp?")).toHaveTextContent(
+      `${name}: Is the hall damp?`,
+    );
+    expect(row("Is the hall damp?")).not.toHaveTextContent("You:");
+    expect(row("Old text")).toHaveTextContent("You: Old text");
+    expect(row("Old text")).not.toHaveTextContent("Ann");
+    const card = within(list).getByRole("region", { name: "Question" });
+    expect(card).toHaveTextContent(`${name} answered No`);
+  });
+
   it("answers a question and sends a message", async () => {
     const { calls } = machineApp();
     renderApp(`/agents/${AGENT_ID}/chat`);

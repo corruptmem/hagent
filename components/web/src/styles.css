@@ -4490,6 +4490,16 @@ button.ghost.machine-step-trace:hover {
   margin-left: auto;
 }
 
+/* The person who wrote the message (TASK-267.2): one line. */
+.machine-person {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .machine-bubble {
   max-width: 100%;
   padding: 10px 14px;

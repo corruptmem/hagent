@@ -543,6 +543,45 @@ describe("the undo of a decision (TASK-210.42)", () => {
     expect(view.getByRole("button", { name: "Approve all" })).toBeVisible();
   });
 
+  it("names the person of a decision and of an undo (TASK-267.2)", async () => {
+    const person = { user_id: "a", user_name: "Ann <i>Example</i>" };
+    app(
+      makeRequest({
+        state: "denied",
+        grant: null,
+        decision: {
+          by: "operator",
+          ...person,
+          at: "x",
+          note: "Not now.",
+          version: null,
+          granted: null,
+          not_granted: null,
+        },
+        undos: [
+          {
+            by: "operator",
+            user_id: "b",
+            user_name: "Bob Example",
+            at: "2026-12-10T12:00:00+00:00",
+            decision: "approved",
+            version: 5,
+            taken_back: [],
+            kept: [],
+          },
+        ],
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const region = await screen.findByRole("region", {
+      name: "Approval request",
+    });
+    expect(region).toHaveTextContent("Denied by Ann <i>Example</i>");
+    expect(region).toHaveTextContent("Note: Not now.");
+    expect(region).toHaveTextContent("Bob Example undid the approval");
+    expect(region).not.toHaveTextContent(/\byou(r)?\b/i);
+  });
+
   it("shows a revoked grant without undo", async () => {
     const found = approved();
     app({
