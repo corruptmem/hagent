@@ -50,6 +50,7 @@ from hagent_app.pins.notify import (
     PinNotifier,
     PinTargets,
     Receiver,
+    only_people,
 )
 from hagent_app.pins.phones import MobileAppPhones, Phones, person_name
 from hagent_app.storage.database import transaction
@@ -251,6 +252,7 @@ class PinsComponent:
         message_id: str,
         title: str,
         level: str,
+        to: Sequence[Person] | None,
         done: Done | None = None,
     ) -> str:
         """The notice of a machine message (design-machine section 5.7.5).
@@ -261,18 +263,22 @@ class PinsComponent:
         (``critical`` went out as ``normal``: the agent has no
         ``machine.notify_critical``) or ``sent`` (the send runs in the
         background, and ``done`` gets the receivers). Critical notices count
-        against the same guard. A notice with no target does not count."""
+        against the same guard. A notice with no target does not count.
+
+        ``to`` holds the only people who get the notice (TASK-267.5), or ``None``
+        for everyone. ``no_target`` then says that none of them has a way."""
         if self.notifier is None or self._reader is None:
             return "none"
         agent = await self._reader.get(agent_id)
         if agent is None:
             return "none"
         if self.targets is not None:
-            targets = self.targets()
+            targets = self.targets().only(to)
+            devices = {} if self.push is None else await self.push.people()
             if (
                 not targets.users
                 and not targets.services
-                and (self.push is None or not await self.push.people())
+                and not only_people(devices, to)
             ):
                 return "no_target"
         if not self._may_notify(agent_id):
@@ -293,6 +299,7 @@ class PinsComponent:
             self.redact(title),
             message_id=_post_id(message_id),
             critical=critical,
+            to=None if to is None else tuple(to),
         )
         self._send(self.notifier, notice, done)
         if level == "critical" and not allowed:

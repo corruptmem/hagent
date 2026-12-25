@@ -27,6 +27,12 @@ A notice has two paths:
 3. ``services`` get the normal notice. A service that is a phone in HA is left
    out when the person got the notice on a phone by rule 1 or 2.
 
+**Named people (TASK-267.5).** A message can name its receivers
+(``PinNotice.to``). The rule then sees only these people. The names only make the
+receivers fewer: a named person who is not in ``users`` gets nothing through HA.
+``services`` get nothing, because a service is not a person. The notice never goes
+to the others when it reaches none of the named people.
+
 The app cannot see that a phone in HA and a browser are one device, so it takes
 each phone or tablet of a person as the phone in HA. An iPad can name itself a
 Mac. It then counts as a computer, and it can get a second notice through HA.
@@ -42,10 +48,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from hagent_app.common.people import Person
 from hagent_app.ha.client import HAError
 from hagent_app.pins.phones import SERVICE_PREFIX, PhoneMessage
 from hagent_app.push.service import PushNotice, Reached
@@ -86,6 +93,8 @@ class PinNotice:
     # A critical notice goes to the phones with ``CRITICAL_DATA``. The
     # ``services`` targets get the normal notice.
     critical: bool = False
+    # The only people who get the notice. ``None``: everyone.
+    to: tuple[Person, ...] | None = None
 
     @property
     def tag(self) -> str:
@@ -101,12 +110,29 @@ class PinTargets:
     users: tuple[str, ...] = ()
     services: tuple[str, ...] = ()
 
+    def only(self, to: Collection[Person] | None) -> PinTargets:
+        """The targets of a notice for ``to``. ``None``: all targets."""
+        if to is None:
+            return self
+        named = {p.id for p in to}
+        return PinTargets(users=tuple(u for u in self.users if u in named))
+
+
+def only_people(
+    names: Mapping[str, str], to: Collection[Person] | None
+) -> dict[str, str]:
+    """The people of ``names`` (name by ID) that are in ``to``. ``None``: all."""
+    if to is None:
+        return dict(names)
+    named = {p.id for p in to}
+    return {ident: name for ident, name in names.items() if ident in named}
+
 
 @dataclass(frozen=True, slots=True)
 class Receiver:
     """One person or notify service of a notice. ``ok`` is false when no path
     took the notice. ``via`` holds each path that took it, or with ``ok`` false
-    each path that the app tried."""
+    each path that the app tried. It is empty for a named person with no path."""
 
     kind: Literal["person", "service"]
     id: str
@@ -181,8 +207,9 @@ class NoticeSender:
 
     async def pin_added(self, notice: PinNotice) -> tuple[Receiver, ...]:
         """Send the notice by the rule of the module text."""
-        targets = self._targets()
-        names = await self._people()
+        targets = self._targets().only(notice.to)
+        names = only_people(await self._people(), notice.to)
+        named = {p.id: p.name for p in notice.to or ()}
         listed, users = set(targets.users), list(dict.fromkeys(targets.users))
         if notice.critical:
             # HA does not wait for a push service.
@@ -200,14 +227,14 @@ class NoticeSender:
         found = [
             _person(
                 user,
-                names.get(user) or self._name_of(user),
+                names.get(user) or named.get(user) or self._name_of(user),
                 tried={"push": user in names, "ha": user in listed},
                 took={
                     "push": user in handhelds or user in pushed.computers,
                     "ha": user in phoned,
                 },
             )
-            for user in dict.fromkeys([*names, *users])
+            for user in dict.fromkeys([*named, *names, *users])
         ]
         used |= await self._phone_services(targets.services, handhelds)
         for service in targets.services:

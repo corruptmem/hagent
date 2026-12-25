@@ -249,6 +249,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # A sandbox origin gets the cookies of the UI host, so it checks the
     # session too (TASK-267.1).
     machine.login = login.enter
+    # The people that an agent can name in a message (TASK-267.5).
+    machine.people = login.people
     # The background prune of the audit rows and of the chat rows
     # (TASK-66.16).
     record_retention = RecordRetentionComponent(machine_settings.record_retention)

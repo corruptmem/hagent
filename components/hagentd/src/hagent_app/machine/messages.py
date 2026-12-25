@@ -14,6 +14,8 @@ channel. Terms:
   agent, linked to a span of its trace.
 - **Question**: a message with ``choices``. The app pins it. It is open
   until the operator answers it, the agent withdraws it, or it expires.
+- **Named people**: the people for whom a message is (``to``). Only they get
+  its notice. This is no permission: all people read and answer each message.
 - **App card**: a message of the app with the role ``app``: the card of a
   harness request (``requests.py``). The agent can read it, and cannot
   pin, unpin or change it.
@@ -64,6 +66,8 @@ MAX_CHOICES = 6
 MAX_CHOICE_LABEL = 80
 MAX_ATTACHMENTS = 10
 MAX_ANSWER_TEXT = 2000
+MAX_PEOPLE = 50
+MAX_PERSON_ID = 100
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 # The pin owner of an unpin by the app (question expiry).
@@ -78,7 +82,7 @@ _CARD_PIN = (
     "the app owns the card and the pin of a harness request; withdraw the "
     "request with DELETE /requests/<id>"
 )
-QUESTION_FIELDS = ("title", "pin", "choices", "expires_at", "inbox", "notify")
+QUESTION_FIELDS = ("title", "pin", "choices", "expires_at", "inbox", "notify", "to")
 
 
 # ``notice_to`` of a notice whose receivers the app did not record.
@@ -105,9 +109,11 @@ class PinHooks(Protocol):
         message_id: str,
         title: str,
         level: str,
+        to: Sequence[Person] | None,
         done: Callable[[Sequence[Receiver]], Awaitable[None]] | None = None,
     ) -> str:
-        """Send one notice. Return the notice state of section 5.7.1. When the
+        """Send one notice, to the people ``to`` only, or with ``None`` to
+        everyone. Return the notice state of section 5.7.1. When the
         state is ``sent`` or ``downgraded``, the send runs in the background,
         and ``done`` gets its receivers."""
         ...
@@ -203,6 +209,7 @@ def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "title": row["title"],
         "in_reply_to": row["in_reply_to"],
         "started_by": row["started_by"],
+        "to": None if row["addressed_to"] is None else json.loads(row["addressed_to"]),
         "choices": choices,
         "question": question,
         "pin": _pin_of(conn, row["agent_id"], ident),
@@ -214,6 +221,13 @@ def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+
+
+def _people_of(row: sqlite3.Row) -> list[Person] | None:
+    """The people that the message names. ``None``: it is for everyone."""
+    if row["addressed_to"] is None:
+        return None
+    return [Person(p["id"], p["name"]) for p in json.loads(row["addressed_to"])]
 
 
 def _notice_to(stored: str | None) -> Any:
@@ -380,6 +394,10 @@ class Fields:
     # The inbox that gets the answer or the expiry of the question.
     inbox: str = DEFAULT_INBOX
     notify: str | None = None
+    # The IDs of the people who get the notice. ``None``: everyone.
+    to: list[str] | None = None
+    # The people of ``to`` (``Messages._named``).
+    people: list[Person] | None = None
     attachments: list[str] | None = None
 
 
@@ -455,6 +473,22 @@ def _question_fields(body: Mapping[str, Any], fields: Fields, now: datetime) -> 
         raise MessageError(err.code, err.message) from None
 
 
+def _to(value: Any) -> list[str]:
+    """The person IDs of ``to``. An empty list is an error of the agent: it must
+    not send to everyone."""
+    if (
+        not isinstance(value, list)
+        or not 1 <= len(value) <= MAX_PEOPLE
+        or not all(isinstance(p, str) and 1 <= len(p) <= MAX_PERSON_ID for p in value)
+    ):
+        msg = f"to must be a list of 1 to {MAX_PEOPLE} person IDs (GET /people)"
+        raise _bad(msg)
+    if len(set(value)) != len(value):
+        msg = "the person IDs of to must be unique"
+        raise _bad(msg)
+    return list(value)
+
+
 def check_fields(body: Mapping[str, Any], now: datetime) -> Fields:
     """The title, pin, question, notice and attachment fields of a body."""
     fields = Fields()
@@ -474,6 +508,11 @@ def check_fields(body: Mapping[str, Any], now: datetime) -> Fields:
     if (fields.pin or fields.notify is not None) and fields.title is None:
         msg = "pin, choices and notify need a title"
         raise _bad(msg)
+    if body.get("to") is not None:
+        fields.to = _to(body["to"])
+        if not fields.pin and fields.notify is None:
+            msg = "to names who gets the notice: it needs notify, pin or choices"
+            raise _bad(msg)
     attachments = body.get("attachments")
     if attachments is not None:
         if (
@@ -531,6 +570,8 @@ class _Notice:
     pin_id: str | None
     title: str
     level: str
+    # The only people who get it. ``None``: everyone.
+    to: list[Person] | None = None
 
 
 class Messages:
@@ -543,11 +584,14 @@ class Messages:
         *,
         pins: Callable[[], PinHooks | None] = lambda: None,
         publish: Publish | None = None,
+        people: Callable[[], Sequence[Person]] = tuple,
     ) -> None:
         self._db = db
         self._inbox = inbox
         self._pins = pins
         self._publish = publish
+        # The people that an agent can name.
+        self.people = people
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
         # The last change event of each draft: at most one each second.
         self._draft_events: dict[str, float] = {}
@@ -555,6 +599,19 @@ class Messages:
     def _changed(self, agent_id: str, action: str) -> None:
         if self._publish is not None:
             self._publish(agent_id, action)
+
+    def _named(self, ids: Sequence[str] | None) -> list[Person] | None:
+        """The people of ``to``. Raise ``person_not_found`` for an ID that is
+        not in the list of the people. Call it before the app stores a part of
+        the message."""
+        if ids is None:
+            return None
+        known = {p.id: p for p in self.people()}
+        for ident in ids:
+            if ident not in known:
+                msg = f"no person {ident!r}; GET /people lists the people"
+                raise MessageError("person_not_found", msg)
+        return [known[ident] for ident in ids]
 
     def _pins_changed(self, agent_id: str, action: str) -> None:
         hooks = self._pins()
@@ -577,6 +634,7 @@ class Messages:
                         message_id=notice.message_id,
                         title=notice.title,
                         level=notice.level,
+                        to=notice.to,
                         done=partial(self._notice_done, agent_id, ident, stored),
                     )
                 except Exception:
@@ -654,8 +712,9 @@ class Messages:
             msg = f"text has more than {MAX_TEXT} characters"
             raise MessageError("too_large", msg)
         if draft and any(body.get(k) not in (None, False) for k in QUESTION_FIELDS):
-            msg = "a draft takes title, pin, choices and notify in its final PATCH"
+            msg = "a draft takes title, pin, choices, notify and to in its final PATCH"
             raise _bad(msg)
+        fields.people = self._named(fields.to)
         trace = parse_traceparent(traceparent or body.get("traceparent"))
         in_reply_to = body.get("in_reply_to")
         started = body.get("started_by")
@@ -747,8 +806,9 @@ class Messages:
         now = iso(now_dt)
         fields = check_fields(body, now_dt) if final else Fields()
         if not final and any(body.get(k) not in (None, False) for k in QUESTION_FIELDS):
-            msg = "title, pin, choices and notify go with final"
+            msg = "title, pin, choices, notify and to go with final"
             raise _bad(msg)
+        fields.people = self._named(fields.to)
 
         def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], _Notice | None]:
             with transaction(conn):
@@ -876,7 +936,9 @@ class Messages:
         row_id = parse_post(ident)
         now = iso(self.now())
 
-        def run(conn: sqlite3.Connection) -> tuple[str, bool]:
+        def run(
+            conn: sqlite3.Connection,
+        ) -> tuple[str, bool, list[Person] | None]:
             with transaction(conn):
                 row = None if row_id is None else _row(conn, agent_id, row_id)
                 if row is None:
@@ -889,13 +951,15 @@ class Messages:
                 if row["state"] != "final":
                     msg = f"the message {ident} is {row['state']}, not final"
                     raise MessageError("conflict", msg)
-                return pin_store.pin(conn, agent_id, ident, title, now)
+                pin_id, new = pin_store.pin(conn, agent_id, ident, title, now)
+                return pin_id, new, _people_of(row)
 
-        pin_id, new = await self._run(run)
+        pin_id, new, people = await self._run(run)
         if new:
             self._pins_changed(agent_id, "pinned")
             self._changed(agent_id, "pinned")
-            await self._notices(agent_id, [_Notice(ident, pin_id, title, "normal")])
+            notice = _Notice(ident, pin_id, title, "normal", people)
+            await self._notices(agent_id, [notice])
         return await self.get(agent_id, ident)
 
     async def withdraw(self, agent_id: str, ident: str) -> dict[str, Any]:
@@ -1348,9 +1412,14 @@ def _invocation_of(conn: sqlite3.Connection, agent_id: str, started: str) -> str
 
 
 def _finish(
-    conn: sqlite3.Connection, agent_id: str, ident: str, fields: Fields, now: str
+    conn: sqlite3.Connection,
+    agent_id: str,
+    ident: str,
+    fields: Fields,
+    now: str,
 ) -> _Notice | None:
-    """Make a message final: the question, the pin and the attachments.
+    """Make a message final: the question, the people, the pin and the
+    attachments.
     Return the notice to send, or ``None``."""
     chat_reads.message_ended(conn, agent_id, ident, now)
     message_id = post_id(ident)
@@ -1371,6 +1440,12 @@ def _finish(
             "UPDATE machine_messages SET notify = ? WHERE id = ? AND agent_id = ?",
             (fields.notify, ident, agent_id),
         )
+    if fields.people is not None:
+        conn.execute(
+            "UPDATE machine_messages SET addressed_to = ? WHERE id = ?"
+            " AND agent_id = ?",
+            (json_text.dumps([asdict(p) for p in fields.people]), ident, agent_id),
+        )
     if fields.attachments:
         attach(conn, agent_id, fields.attachments, message_id, "agent")
         conn.execute(
@@ -1383,7 +1458,8 @@ def _finish(
         assert fields.title is not None  # noqa: S101 - check_fields needs it
         pin_id, new = pin_store.pin(conn, agent_id, message_id, fields.title, now)
     if (new or fields.notify is not None) and fields.title is not None:
-        return _Notice(message_id, pin_id, fields.title, fields.notify or "normal")
+        level = fields.notify or "normal"
+        return _Notice(message_id, pin_id, fields.title, level, fields.people)
     return None
 
 

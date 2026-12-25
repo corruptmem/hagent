@@ -361,6 +361,7 @@ async def _notify_critical(env: Env) -> Pair:
                 message_id="post-" + uuid.uuid4().hex,
                 title="Leak",
                 level="critical",
+                to=None,
             )
         )
     await pins.stop()

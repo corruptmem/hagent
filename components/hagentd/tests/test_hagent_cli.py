@@ -49,7 +49,7 @@ DOC = Path(__file__).resolve().parents[3] / "docs" / "hagent-cli.md"
 # The nouns whose services run in the channel of ``chat_env``, and the others.
 CHAT = (
     *("self", "inbox", "room", "message", "pin", "file", "request", "model", "agent"),
-    *("port", "repo", "version", "backup", "api"),
+    *("person", "port", "repo", "version", "backup", "api"),
 )
 ELSEWHERE = ("ha", "output", "radio")
 MakeModelEnv = Callable[..., Awaitable[ModelEnv]]
@@ -235,6 +235,41 @@ async def test_the_text_output_names_the_person(chat_env: ChatEnv) -> None:  # n
     header, *rows = [line.split("\t") for line in listed.out.splitlines()]
     at = header.index("user_name")
     assert [(r[at], r[-1]) for r in rows] == [("Ann Example", "Hi"), ("-", "No login")]
+
+
+async def test_a_message_and_a_question_name_a_person(chat_env: ChatEnv) -> None:  # noqa: F811
+    """TASK-267.5: the list of the people, and ``--to``."""
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    chat_env.machine.people = lambda: [Person("a1", "Ann"), Person("b2", "Bob")]
+    listed = await cli(sock, "person", "list")
+    assert listed.out.splitlines() == ["id\tname", "a1\tAnn", "b2\tBob"]
+    line = ("message", "post", "Hi", "--title", "T", "--notify", "normal", "--json")
+    posted = await cli(sock, *line, "--to", "a1", "--to", "b2")
+    assert [p["name"] for p in posted.json["to"]] == ["Ann", "Bob"]
+    ask = (
+        "message",
+        "ask",
+        "Now?",
+        "--title",
+        "Q",
+        "--choice",
+        "Yes",
+        "--choice",
+        "No",
+    )
+    asked = await cli(sock, *ask, "--to", "b2", "--json")
+    ann, bob = {"id": "a1", "name": "Ann"}, {"id": "b2", "name": "Bob"}
+    assert asked.json["to"] == [bob]
+    draft = (await cli(sock, "message", "draft", "Hi", "--json")).json["id"]
+    finish = ("message", "finish", draft, "--title", "T", "--pin", "--json")
+    refused(await cli(sock, *finish, "--to", "c3"), "person_not_found", 5)
+    assert (await cli(sock, *finish, "--to", "a1")).json["to"] == [ann]
+    done = await cli(sock, *line, "--to", "c3")
+    refused(done, "person_not_found", 5)
+    assert "hagent-cli person list" in done.err
+    chat = (await cli(sock, "message", "list", "--json")).json["messages"]
+    assert len(chat) == 3
 
 
 async def test_a_service_reads_its_inbox_and_adds_to_default(

@@ -23,7 +23,7 @@ import functools
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -36,6 +36,7 @@ from hagent_app.agents import AgentReader
 from hagent_app.agents import store as agent_store
 from hagent_app.common.egress_hosts import IPNetwork
 from hagent_app.common.inboxes import DEFAULT_INBOX
+from hagent_app.common.people import Person
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
@@ -267,6 +268,8 @@ class MachineComponent:
         self.origins: SandboxOrigins | None = None
         # The session check of the login (TASK-267.1). ``app.py`` sets it.
         self.login: SessionCheck | None = None
+        # The people that an agent can name (TASK-267.5). ``app.py`` sets it.
+        self.people: Callable[[], Sequence[Person]] = tuple
         # The agent calls over A2A (TASK-210.6), and the submit of the router
         # that the app binds: a SendMessage to an agent of another kind becomes
         # a peer invocation.
@@ -390,7 +393,12 @@ class MachineComponent:
         self.traces = Traces(ctx.db, self._trace_limits, self._publish)
         self.inbox = Inbox(ctx.db, self._publish)
         self.messages = Messages(
-            ctx.db, self.inbox, pins=lambda: self.pins, publish=self._publish
+            ctx.db,
+            self.inbox,
+            pins=lambda: self.pins,
+            publish=self._publish,
+            # The app or a test can set it after the start.
+            people=lambda: self.people(),  # noqa: PLW0108
         )
         await self.messages.forget_sends()
         self.options = Options(ctx.db, self._publish)

@@ -132,6 +132,15 @@ class Sessions:
             return None
         return session.person
 
+    def people(self) -> list[Person]:
+        """Each person with a live session, once, sorted by name. The newest
+        session gives the name."""
+        now = self._clock()
+        live = [s for s in self._by_key.values() if not s.expired(now)]
+        live.sort(key=lambda s: s.created_at)
+        found = {s.person.id: s.person for s in live}
+        return sorted(found.values(), key=lambda p: (p.name.casefold(), p.id))
+
     @contextmanager
     def hold(self, session: Session, request: web.BaseRequest) -> Iterator[None]:
         """Count ``request`` as an open request of the session. Call it with no

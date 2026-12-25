@@ -94,11 +94,13 @@ TEXTS: Mapping[str, str] = {
     "POST /otel/v1/traces": "OTLP/HTTP traces. Inspect shows them.",
     "POST /otel/v1/metrics": "Accepts OTLP metrics and drops them.",
     "POST /otel/v1/logs": "Accepts OTLP logs and drops them.",
+    "GET /people": "The people that a message can name in to: {id, name}.",
     "GET /messages": "The chat. Query: after, limit.",
     "POST /messages": (
-        "Post a message: {text, title, pin, notify, choices, expires_at,"
+        "Post a message: {text, title, pin, notify, to, choices, expires_at,"
         ' inbox, in_reply_to, draft, kind: "step"}.'
-        " The answer of a question comes in its inbox."
+        " The answer of a question comes in its inbox. to: the IDs of the people"
+        " who get the notice; all people can read the message."
     ),
     "GET /messages/<id>": "One message.",
     "PATCH /messages/<id>": "Grow a draft: {append} or {text}, {final: true}.",
