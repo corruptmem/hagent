@@ -343,9 +343,8 @@ class InvocationHandle:
 class RetryingChatModels:
     """A chat model factory with retries.
 
-    It wraps each ``MeteredModel`` in a ``RetryingModel``. The app gives it
-    to the tools (``ModelAccess``). The router sets ``policy`` from its
-    options when it starts.
+    It wraps each ``MeteredModel`` in a ``RetryingModel``. The router sets
+    ``policy`` from its options when it starts.
     """
 
     def __init__(self, factory: Callable[[Any, str], Any]) -> None:

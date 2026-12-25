@@ -16,9 +16,8 @@ request: the app must know the model, and the installation setting
 
 A **guard** (``InvocationGuard``) holds the core of one invocation and its
 call counter. The router starts it for each invocation
-(``start_invocation``). The model tools (``self.ask_model`` and
-``self.decide``) make the same guard current around their calls, so they
-share the counter.
+(``start_invocation``). No code of the app makes it current around a model
+call now: the model tools went with the client library (TASK-261.5).
 ``Meter.call`` (``providers/meter.py``) asks the guard before it reserves
 the cost of a chat or decision call.
 

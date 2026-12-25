@@ -34,8 +34,6 @@ class Feature(StrEnum):
     not for a kind. Each name says what the surface may do for an agent of a
     harness with the feature."""
 
-    # The agent has the ``llm.*`` tools. No kind has this feature now.
-    CLIENT_LIBRARY = "client_library"
     # The agent can pin facts (``pins/``).
     PINS = "pins"
     # A chat message goes into the inbox of the agent as one item, and the

@@ -21,7 +21,8 @@ socket, the environment file, the metadata files and the routes. `GET /self`
 lists the routes. A template repository can have a manifest (section 19). The
 app needs no other program, library or file format of an agent. It uses only
 these names of units, for the logs panel and the template
-drop-in: `hagent-agent.service` and `hagent-template-agent.service`.
+drop-in: `hagent-agent.service` and `hagent-template-agent.service`. An agent
+with a testing mode can use the output format of section 20.6.
 
 **The default agent is still here.** The machine image contains the default
 agent of `machine-agent/` until hagent starts machines from a published image
@@ -2924,8 +2925,9 @@ of section 6 is `rate_limited`. At the close of the channel, its streams
 end at once.
 
 **Programs in the machine.** A reader connects again after a failure and after
-45 s with no data. It sends `Last-Event-ID` with its last seq, so it loses no
-record that the store still has.
+45 s with no data. For the record stream, it sends `Last-Event-ID` with its
+last seq, so it loses no record that the store still has. The event stream has
+no resume: the events of an outage are lost.
 
 ### 5.14 Rooms: `/rooms/...` (TASK-268.2)
 
@@ -4274,7 +4276,7 @@ records them when the operator accepts this spec.
 
 - Knowledge stores. A machine agent keeps its knowledge in its machine.
   TASK-255.5 removed the stores and the search index from the app.
-- Decision models (`llm.decide`). The agent can call a decision model
+- Decision models. The agent can call a decision model
   through the OpenAI path when the provider offers one there.
 - The `manage`, `memory`, `skill`, `workspace` and `sandbox` tool
   groups. The machine replaces them.

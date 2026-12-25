@@ -14,7 +14,6 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +38,6 @@ from hagent_app.providers.api import catalogue_listing
 from hagent_app.providers.prices import TokenUsage
 from hagent_app.settings import SettingsComponent
 from hagent_app.storage import Database
-from hagent_app.tools.model_access import ModelAccess
 from helpers.fake_providers import (
     OPENAI_KEY,
     QUESTIONS,
@@ -591,7 +589,7 @@ async def test_meter_enforces_the_definition_budget(tmp_path: Path) -> None:
 
 async def test_model_labels_reach_the_model_list(env: Env) -> None:
     """TASK-223 AC #1: the setting stores a tier and a note for each model,
-    and the model list (catalogue route and list_models tools) returns
+    and the model list (``catalogue_listing``, which the catalogue route uses) returns
     them. The job model defaults are suggestions, not stored values."""
     _, body = await env.request("GET", "/api/settings")
     assert body["settings"]["model_labels"] is None
@@ -599,11 +597,14 @@ async def test_model_labels_reach_the_model_list(env: Env) -> None:
     suggestions = body["model_label_suggestions"]
     assert suggestions["openai:gpt-6-luna"]["tier"] == "light"
     assert suggestions["openrouter:anthropic/claude-opus-5.5"]["tier"] == "heavy"
-    access = ModelAccess(catalogue=partial(catalogue_listing, env.providers))
 
     async def luna() -> dict[str, Any]:
-        listing = await access.list_models(
-            provider="openai", text="gpt-6-luna", reasoning=None, limit=50
+        listing = await catalogue_listing(
+            env.providers,
+            provider="openai",
+            text="gpt-6-luna",
+            reasoning=None,
+            limit=50,
         )
         found: dict[str, Any] = next(
             m for m in listing["models"] if m["model"] == "gpt-6-luna"

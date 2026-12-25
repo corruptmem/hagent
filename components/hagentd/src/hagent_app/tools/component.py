@@ -17,7 +17,6 @@ from hagent_app.tools.executor import ToolExecutor, tools_with
 from hagent_app.tools.monitor import ScopeMonitor
 from hagent_app.tools.registry import HARegistry, RegistryHandle
 from hagent_app.tools.stores import (
-    ModelCaller,
     OutputAccess,
     PeerAccess,
     PinAccess,
@@ -37,8 +36,7 @@ class ToolsComponent:
     before the app starts.
 
     Task-15 sets ``calls``, which sees each agent
-    service call (own-write detection). Task-51.3 sets ``models``, the
-    model calls of the ``llm`` tools. Task-55 sets ``peers``. TASK-158 sets
+    service call (own-write detection). Task-55 sets ``peers``. TASK-158 sets
     ``pins``. Task-64 sets ``outputs``.
     """
 
@@ -47,8 +45,6 @@ class ToolsComponent:
     def __init__(self, events: ChangeEvents | None = None) -> None:
         self._events = events
         self.calls: ServiceCallObserver | None = None
-        # The model calls of the llm tools (task-51.3).
-        self.models: ModelCaller | None = None
         # The messages to peer agents (task-55).
         self.peers: PeerAccess | None = None
         # The pins of chat messages (TASK-158).
@@ -94,7 +90,6 @@ class ToolsComponent:
             states=ctx.states,
             registry=self.registry,
             calls=self.calls,
-            models=self.models,
             peers=self.peers,
             pins=self.pins,
             outputs=self.outputs,

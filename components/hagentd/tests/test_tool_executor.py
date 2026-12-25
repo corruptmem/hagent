@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,11 +18,9 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.harness.descriptor import Feature
 from hagent_app.tools.radio_tools import RADIO_TOOLS
 from helpers.fake_ha import FakeHA
 from helpers.home import DEV_BEDROOM, DEV_THERMO
-from helpers.other_kind import other_kind
 from helpers.tools import ALL_TOOLS, Harness, harness
 from helpers.wait import wait_until
 
@@ -573,7 +571,8 @@ CASES = [
     *(Case(tool.name, {}, "tool_off") for tool in RADIO_TOOLS),
     # Unknown tool names.
     Case("ha.run_anything", {}, "unknown_tool"),
-    # TASK-261.5 removed the retired tools of the client library.
+    # TASK-261.5 removed the tools that only the client library called.
+    Case("llm.ask", {"question": "Which room?"}, "unknown_tool"),
     Case("knowledge.read", {"path": "MAIN.md"}, "unknown_tool"),
     Case("operator.ask", {"question": "Which room?"}, "unknown_tool"),
     *REVIEW_8_CASES,
@@ -589,16 +588,10 @@ CASES = [
 # but it has a denial case: states_unavailable.
 FILTER_TOOLS = {
     "peer.list": "test_peer_list_uses_the_invocation_agent",
-    "llm.list_models": "test_llm_list_models_reads_the_catalogue_with_no_model_call",
 }
 NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
-# Tools whose scope cases run from the code of a code agent (task-66.5):
-# test_code_calls.py and test_code_llm.py. The model scope of llm.ask and
-# llm.decide is the allowed models, which the providers component checks
-# before each request (TASK-157).
-CODE_ONLY_TOOLS = {
-    "llm.ask",
-    "llm.decide",
+# Tools whose scope cases are in other tests.
+OTHER_TEST_TOOLS = {
     # TASK-158: the pin tools. Their queries filter by the invocation agent;
     # test_pin_tools.py has the scope cases.
     "self.pin",
@@ -612,7 +605,7 @@ GROUP_SCOPE_TOOLS = {tool.name for tool in RADIO_TOOLS}
 def test_every_tool_has_an_out_of_scope_case() -> None:
     names = {tool.name for tool in ALL_TOOLS}
     covered = {case.tool for case in CASES if case.code not in NOT_SCOPE_CODES}
-    assert names - covered == set(FILTER_TOOLS) | GROUP_SCOPE_TOOLS | CODE_ONLY_TOOLS
+    assert names - covered == set(FILTER_TOOLS) | GROUP_SCOPE_TOOLS | OTHER_TEST_TOOLS
     for test in FILTER_TOOLS.values():
         assert test in globals()
     group_off = {case.tool for case in CASES if case.code == "tool_off"}
@@ -1219,50 +1212,6 @@ async def test_peer_list_uses_the_invocation_agent(h: Harness) -> None:
     assert other.data["send_to"] == []
     assert other.data["accept_from"] == []
     assert h.store_calls() == []
-
-
-@pytest.fixture
-def library_kind() -> Iterator[str]:
-    """A harness kind with the ``llm.*`` tools."""
-    with other_kind(Feature.CLIENT_LIBRARY) as kind:
-        yield kind
-
-
-async def test_llm_list_models_reads_the_catalogue_with_no_model_call(
-    h: Harness, library_kind: str
-) -> None:
-    """TASK-157: the model list is read only. It passes the filters to the
-    catalogue and makes no model call."""
-    agent = await h.agent(kind=library_kind)
-    h.reset()
-    result = await h.call(
-        agent,
-        "llm.list_models",
-        {"provider": "openai", "text": "gpt-6", "reasoning": True, "limit": 5},
-    )
-    assert result.ok, result.error
-    assert result.data["models"][0]["model"] == "gpt-6-luna"
-    assert h.models.listed == [("openai", "gpt-6", True, 5)]
-    # TASK-222: the usage window and the purpose filter pass through.
-    assert h.models.listed_usage == [("7d", None)]
-    again = await h.call(
-        agent, "llm.list_models", {"usage": "30d", "purpose": "code_sub_agent"}
-    )
-    assert again.ok, again.error
-    assert h.models.listed_usage[-1] == ("30d", "code_sub_agent")
-    bad = await h.call(agent, "llm.list_models", {"usage": "1d"})
-    assert bad.error_code == "invalid_arguments"
-    # TASK-226: the sort passes through; no sort keeps the catalogue order.
-    assert h.models.listed_sort == [None, None]
-    for sort in ("price", "tier"):
-        sorted_ = await h.call(agent, "llm.list_models", {"sort": sort})
-        assert sorted_.ok, sorted_.error
-        assert h.models.listed_sort[-1] == sort
-    wrong = await h.call(agent, "llm.list_models", {"sort": "name"})
-    assert wrong.error_code == "invalid_arguments"
-    assert h.models.calls == []
-    assert h.store_calls() == []
-    assert h.ha.ha_commands() == []
 
 
 # ------------------------------------------------------------ admin

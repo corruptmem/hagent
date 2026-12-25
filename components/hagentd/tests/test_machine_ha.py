@@ -935,3 +935,9 @@ def test_the_service_list_follows_the_read_path(
     scope = agent_scope(loaded, None)
     domain, service = name.split(".", 1)
     assert HAGateway._may_call(scope, domain, service, info) is shown
+
+
+def test_the_statistics_limit_is_under_the_wait_of_the_clients() -> None:
+    """The runtime copies of the live agents wait 75 s for a statistics read.
+    The channel must give up first, so that they get its error."""
+    assert ha_api.STATISTICS_LIMIT + 10 <= 75

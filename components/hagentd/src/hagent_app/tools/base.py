@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from hagent_app.ha import HAClient, State
     from hagent_app.tools.registry import HARegistry
     from hagent_app.tools.stores import (
-        ModelCaller,
         OutputAccess,
         PeerAccess,
         PinAccess,
@@ -112,8 +111,7 @@ class ToolEnv:
     """The services that tools can use.
 
     Each tool gets the same env. No handle in it changes an agent
-    definition. ``models`` sends the model calls of the ``llm``
-    tools (ADR 2026-11-22). ``peers`` serves the peer tools (task-55):
+    definition. ``peers`` serves the peer tools (task-55):
     only ``tools/peer_tools.py`` uses it (a test checks the source), and it
     sends only the messages that both cores allow. ``outputs`` stores the
     values of ``output.set`` (task-64), always for the invocation agent.
@@ -123,7 +121,6 @@ class ToolEnv:
     states: StateView
     registry: HARegistry
     calls: ServiceCallObserver | None = None
-    models: ModelCaller | None = None
     peers: PeerAccess | None = None
     # The pins of chat messages (TASK-158).
     pins: PinAccess | None = None

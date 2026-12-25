@@ -968,16 +968,14 @@ executor, which makes the scope check, the audit row and the own-write
 record. A machine agent reaches the tools through the channel
 (`design-machine.md` section 5).
 
-**`self`** — `self.list_models`, `self.ask_model` and `self.decide`: the
-known models, one question to a chat model, and one decision request.
-
 **Outputs** — `output.set` sets a managed output (section 11). The scope is
 the agent's own outputs: the agent ID comes from the invocation, and a key
 resolves among the outputs of that agent only.
 
 **Removed groups.** `memory`, `manage`, `workspace`, `sandbox` and `skill`
-went with the harnesses that used them (TASK-255.3, TASK-255.4). `knowledge`
-and `operator` went with the client library `hagent` (TASK-261.5).
+went with the harnesses that used them (TASK-255.3, TASK-255.4). `knowledge`,
+`operator` and `llm` went with the client library `hagent` (TASK-261.5). An agent
+calls a model through the `/llm` paths of the channel.
 
 **`peer`** — messages to peer agents (section 7.7): `peer.list` and
 `peer.send`. It is off by default. The scope is the pair: the core of the
@@ -2201,8 +2199,8 @@ known. An agent can call each known model that the setting
 limits. The providers component checks each chat and decision request
 that the app charges to an agent, before the request. It refuses an
 unknown model with `model_unknown` and a model out of `allowed_models`
-with `model_not_allowed`. The tool `self.list_models` (`hagent.llm.list_models`
-for code) lists the known models, with the `allowed` flag. It also gives
+with `model_not_allowed`. The route `GET api/models/catalogue` lists the known
+models, with the `allowed` flag. It also gives
 the operator tier and note of each model (setting `model_labels`,
 TASK-223) and the measured use of each model for each purpose over 7 or
 30 days (TASK-222). The measured use is an aggregate over all agents. A price that the
