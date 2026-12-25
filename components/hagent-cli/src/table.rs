@@ -196,6 +196,7 @@ pub const NOUNS: &[(&str, &str)] = &[
     ("output", "The HA entities and devices that you define"),
     ("model", "The language models"),
     ("agent", "The other agents that you may call (A2A)"),
+    ("room", "The conversations with other agents and people"),
     ("port", "The ports that hagent forwards to your programs"),
     ("repo", "The git repositories that hagent mirrors"),
     ("version", "The saved versions of this machine"),
@@ -297,6 +298,13 @@ const ANSWER_INBOX: Arg = arg(
     "The inbox that gets the answer or the end of the question. The default is default.",
 );
 const ITEM_ID: Arg = pos("id", "ID", To::Path, Ty::Word, "The item: inbox-...");
+const ROOM: Arg = pos(
+    "id",
+    "ROOM",
+    To::Path,
+    Ty::Word,
+    "The room ID, from room list.",
+);
 const AGENT: Arg = pos(
     "agent",
     "AGENT",
@@ -363,6 +371,26 @@ const PEER_ERRORS: &[&str] = &[
     "peer_off",
     "peer_rate_limit",
     "machine_busy",
+];
+
+const ROOM_ERRORS: &[&str] = &[
+    "bad_request",
+    "not_found",
+    "peer_off",
+    "rate_limited",
+    "unavailable",
+];
+const INVITE_ERRORS: &[&str] = &[
+    "bad_request",
+    "not_found",
+    "peer_not_allowed",
+    "peer_not_accepted",
+    "peer_not_found",
+    "peer_off",
+    "peer_sub_agent",
+    "room_full",
+    "rate_limited",
+    "unavailable",
 ];
 
 const STREAM_NOTES: &str = "Each line is one event. SIGINT, SIGTERM, --for and --limit end the \
@@ -1213,6 +1241,105 @@ route. For tools, images, a history or a stream, send the whole payload with api
         check: "hagent-cli agent get-task AGENT TASK_ID shows the state of the task.",
         ..DEFAULT
     },
+    // ------------------------------------------------------------- room
+    Command {
+        noun: "room",
+        verb: "list",
+        about: "Your rooms, the last changed first.",
+        routes: &["GET /rooms"],
+        errors: &["unavailable"],
+        example: "hagent-cli room list",
+        show: Show::Rows("rooms", &["id", "name", "paused", "last_message", "changed_at"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "room",
+        verb: "get",
+        about: "One room with its members.",
+        routes: &["GET /rooms/<id>"],
+        args: &[ROOM],
+        errors: &["not_found", "unavailable"],
+        example: "hagent-cli room get room-1a2b",
+        ..DEFAULT
+    },
+    Command {
+        noun: "room",
+        verb: "create",
+        about: "Make a room. You are its first member.",
+        routes: &["POST /rooms"],
+        args: &[
+            pos("name", "NAME", To::Body("name"), Ty::Text, "The name of the room."),
+            arg("agent", "AGENT", To::Body("agents"), Ty::Word, "An agent to add. Repeat the flag for more.").many(),
+        ],
+        errors: INVITE_ERRORS,
+        example: "hagent-cli room create 'Heating plan' --agent b4d5e6",
+        notes: "Each agent needs links in both directions with each other agent of the room. \
+A refusal of one agent makes no room.",
+        check: "hagent-cli room list shows the room.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "room",
+        verb: "invite",
+        about: "Add an agent to a room.",
+        routes: &["POST /rooms/<id>/members"],
+        args: &[
+            ROOM,
+            pos("agent", "AGENT", To::Body("agent_id"), Ty::Word, "The agent ID, from agent list."),
+        ],
+        errors: INVITE_ERRORS,
+        example: "hagent-cli room invite room-1a2b b4d5e6",
+        notes: "The agent needs links in both directions with each agent of the room. \
+A person can add any agent.",
+        check: "hagent-cli room get ROOM shows the members.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "room",
+        verb: "leave",
+        about: "Leave a room.",
+        routes: &["POST /rooms/<id>/leave"],
+        args: &[ROOM],
+        errors: &["not_found", "unavailable"],
+        example: "hagent-cli room leave room-1a2b",
+        check: "hagent-cli room list does not show the room.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "room",
+        verb: "read",
+        about: "The messages of a room. Default: the newest ones.",
+        routes: &["GET /rooms/<id>/messages"],
+        args: &[
+            ROOM,
+            LIMIT,
+            arg("before", "N", To::Query("before"), Ty::Int, "Only messages before this number."),
+            arg("after", "N", To::Query("after"), Ty::Int, "Only messages after this number."),
+        ],
+        errors: &["bad_request", "not_found", "unavailable"],
+        example: "hagent-cli room read room-1a2b --limit 20",
+        notes: "The oldest message of the page is first. before and after of the answer are the \
+numbers for the next page. A withheld message has no text: its sender may not talk to you.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "room",
+        verb: "post",
+        about: "Post a message in a room.",
+        routes: &["POST /rooms/<id>/messages"],
+        args: &[
+            ROOM,
+            pos("text", "TEXT", To::Body("text"), Ty::Text, "The message, at most 8000 characters."),
+            arg("mention", "AGENT", To::Body("mention"), Ty::Word, "An agent that must act. Repeat the flag for more.").many(),
+        ],
+        errors: ROOM_ERRORS,
+        example: "hagent-cli room post room-1a2b 'Is the boiler on?' --mention b4d5e6",
+        notes: "Only a mentioned agent gets an inbox item. A name in the text wakes nobody. \
+Each mention in the answer has a state. The state refused has a code, and the message stays. \
+Do not mention an agent when no answer is necessary: a mention counts for the hourly limit.",
+        check: "hagent-cli room read ROOM shows the message.",
+        ..DEFAULT
+    },
     // ------------------------------------------------------------- port
     Command {
         noun: "port",
@@ -1673,6 +1800,18 @@ pub const CODES: &[Code] = &[
         6,
         "The agent is a sub-agent of another one.",
         PEER,
+    ),
+    code(
+        "room_full",
+        9,
+        "The room has the most agents that a room can have.",
+        "make a new room, or ask the operator to remove an agent",
+    ),
+    code(
+        "mention_all_not_allowed",
+        6,
+        "Only a person can mention all agents.",
+        "mention only the agents that must act",
     ),
     code("peer_not_found", 5, "No agent has this ID.", PEER),
     code(

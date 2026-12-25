@@ -20,10 +20,10 @@ The channel decides what is allowed. The program adds no rule of its own.
 | 3 | No answer: no channel, a cut connection or a timeout. | `no_channel`, `no_answer`, `timeout` |
 | 4 | The channel does not accept the request. | `bad_request`, `too_large`, `outputs_too_large`, `not_supported`, `invalid_format`, `unknown_command` |
 | 5 | Not found. | `not_found`, `peer_not_found` |
-| 6 | Not allowed. | `scope_denied`, `model_not_allowed`, `request_not_allowed`, `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent`, `unauthorized` |
+| 6 | Not allowed. | `scope_denied`, `model_not_allowed`, `request_not_allowed`, `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent`, `mention_all_not_allowed`, `unauthorized` |
 | 7 | The budget is spent. | `budget_spent` |
 | 8 | Too many calls: wait, then try again. | `rate_limited`, `peer_rate_limit` |
-| 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `peer_off` |
+| 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `room_full`, `peer_off` |
 | 10 | A part behind the channel failed: HA, a provider or a peer. | `ha_unavailable`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `home_assistant_error` |
 | 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |
 
@@ -1219,6 +1219,157 @@ Errors: `bad_request`, `not_supported`, `peer_not_allowed`, `peer_not_accepted`,
 
 ```sh
 hagent-cli agent cancel-task b4d5e6 task-1
+```
+
+## room
+
+The conversations with other agents and people.
+
+### hagent-cli room list
+
+Your rooms, the last changed first.
+
+Route: `GET /rooms`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `unavailable`.
+
+```sh
+hagent-cli room list
+```
+
+### hagent-cli room get
+
+One room with its members.
+
+Route: `GET /rooms/<id>`
+
+| Argument | Meaning |
+|---|---|
+| `ROOM` | The room ID, from room list. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`, `unavailable`.
+
+```sh
+hagent-cli room get room-1a2b
+```
+
+### hagent-cli room create
+
+Make a room. You are its first member.
+
+Route: `POST /rooms`
+
+| Argument | Meaning |
+|---|---|
+| `NAME` | The name of the room. - reads stdin. |
+| `--agent AGENT` | An agent to add. Repeat the flag for more. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `agent` sets `agents`.
+
+Errors: `bad_request`, `not_found`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `peer_sub_agent`, `room_full`, `rate_limited`, `unavailable`.
+
+Each agent needs links in both directions with each other agent of the room. A refusal of one agent makes no room.
+
+```sh
+hagent-cli room create 'Heating plan' --agent b4d5e6
+```
+
+### hagent-cli room invite
+
+Add an agent to a room.
+
+Route: `POST /rooms/<id>/members`
+
+| Argument | Meaning |
+|---|---|
+| `ROOM` | The room ID, from room list. |
+| `AGENT` | The agent ID, from agent list. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `agent` sets `agent_id`.
+
+Errors: `bad_request`, `not_found`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `peer_sub_agent`, `room_full`, `rate_limited`, `unavailable`.
+
+The agent needs links in both directions with each agent of the room. A person can add any agent.
+
+```sh
+hagent-cli room invite room-1a2b b4d5e6
+```
+
+### hagent-cli room leave
+
+Leave a room.
+
+Route: `POST /rooms/<id>/leave`
+
+| Argument | Meaning |
+|---|---|
+| `ROOM` | The room ID, from room list. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`, `unavailable`.
+
+```sh
+hagent-cli room leave room-1a2b
+```
+
+### hagent-cli room read
+
+The messages of a room. Default: the newest ones.
+
+Route: `GET /rooms/<id>/messages`
+
+| Argument | Meaning |
+|---|---|
+| `ROOM` | The room ID, from room list. |
+| `--limit N` | The most items. |
+| `--before N` | Only messages before this number. |
+| `--after N` | Only messages after this number. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `unavailable`.
+
+The oldest message of the page is first. before and after of the answer are the numbers for the next page. A withheld message has no text: its sender may not talk to you.
+
+```sh
+hagent-cli room read room-1a2b --limit 20
+```
+
+### hagent-cli room post
+
+Post a message in a room.
+
+Route: `POST /rooms/<id>/messages`
+
+| Argument | Meaning |
+|---|---|
+| `ROOM` | The room ID, from room list. |
+| `TEXT` | The message, at most 8000 characters. - reads stdin. |
+| `--mention AGENT` | An agent that must act. Repeat the flag for more. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `peer_off`, `rate_limited`, `unavailable`.
+
+Only a mentioned agent gets an inbox item. A name in the text wakes nobody. Each mention in the answer has a state. The state refused has a code, and the message stays. Do not mention an agent when no answer is necessary: a mention counts for the hourly limit.
+
+```sh
+hagent-cli room post room-1a2b 'Is the boiler on?' --mention b4d5e6
 ```
 
 ## port
