@@ -14,12 +14,15 @@ import { api } from "../api/client";
 import { agentsQuery, costQuery, keys } from "../api/queries";
 import { chatsQuery } from "../api/chats";
 import { openPinsQuery, pinCounts } from "../api/pins";
+import { roomsQuery } from "../api/rooms";
 import { budgetsTodayQuery, type BudgetUse } from "../api/usage";
 import { BudgetBar } from "../components/BudgetBar";
 import { usd, used } from "../components/budget";
 import { UnreadBadge } from "../components/UnreadBadge";
 import { ChatList } from "./ChatList";
 import { PinnedList } from "./PinnedList";
+import { NewRoomDialog } from "./rooms/NewRoomDialog";
+import { RoomRow } from "./rooms/RoomRow";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
 import type { AgentSummary } from "../api/types";
 import { NewAgentButton } from "../harnesses/NewAgentButton";
@@ -45,6 +48,7 @@ import {
   CHATS_TEXT,
   BUDGET_TEXT,
   PIN_TEXT,
+  ROOMS_TEXT,
   SUB_AGENTS,
 } from "../help";
 
@@ -222,8 +226,9 @@ function NoAgents() {
  * shows the sub-agents below the agent as a tree (task-51.5); their parent
  * agent manages them.
  *
- * On a phone, the agents are a list of chats (TASK-267.3), and the table is
- * in a closed section below it.
+ * On a phone, the agents and the rooms are a list of chats (TASK-267.3), and the
+ * table is in a closed section below it. On a wide window, the rooms are an own
+ * list above the table (TASK-268.3).
  */
 export function AgentsList() {
   const client = useQueryClient();
@@ -286,6 +291,10 @@ export function AgentsList() {
   // without them.
   const phone = useMediaQuery(PHONE_QUERY);
   const chats = useQuery(chatsQuery());
+  // The rooms (TASK-268.3). They can exist with no agent.
+  const roomsList = useQuery(roomsQuery());
+  const rooms = roomsList.data ?? [];
+  const [newRoom, setNewRoom] = useState(false);
   const unread = useMemo(
     () => new Map((chats.data ?? []).map((c) => [c.agent_id, c.unread])),
     [chats.data],
@@ -492,10 +501,36 @@ export function AgentsList() {
           ) : null
         }
       >
+        <button
+          type="button"
+          onClick={() => {
+            setNewRoom(true);
+          }}
+        >
+          {ROOMS_TEXT.create}
+        </button>
         <NewAgentButton />
       </PageHeader>
-      <ErrorMessage error={agents.error ?? actionError} />
+      <ErrorMessage error={agents.error ?? actionError ?? roomsList.error} />
       {phone && agents.data?.length ? null : <PinnedList />}
+      {newRoom ? (
+        <NewRoomDialog
+          agents={topLevel}
+          onClose={() => {
+            setNewRoom(false);
+          }}
+        />
+      ) : null}
+      {rooms.length > 0 && !(phone && agents.data?.length) ? (
+        <section className="rooms-home" aria-labelledby="rooms-home-title">
+          <h2 id="rooms-home-title">{ROOMS_TEXT.list}</h2>
+          <ul className="chat-list" aria-label={ROOMS_TEXT.list}>
+            {rooms.map((room) => (
+              <RoomRow key={room.id} room={room} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {deleting ? (
         <Dialog
           label="Delete agent"
@@ -536,7 +571,12 @@ export function AgentsList() {
         <NoAgents />
       ) : phone ? (
         <>
-          <ChatList agents={agents.data} chats={chats.data} pins={pinned} />
+          <ChatList
+            agents={agents.data}
+            chats={chats.data}
+            rooms={rooms}
+            pins={pinned}
+          />
           <ErrorMessage error={chats.error} />
           <PinnedList />
           <LazyDetails className="agents-manage" summary={CHATS_TEXT.manage}>

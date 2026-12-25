@@ -5,6 +5,7 @@ import { githubKey } from "./api/github";
 import { chatsKey } from "./api/chats";
 import { machineChatKeys } from "./api/machineChat";
 import { pinKeys } from "./api/pins";
+import { roomKeys } from "./api/rooms";
 import { readSession } from "./api/session";
 import { budgetsKey } from "./api/usage";
 import { wsUrl } from "./base";
@@ -28,6 +29,8 @@ const WAKE_SILENT_MS = 5_000;
 const WATCH_MS = 5_000;
 /** The `machine_chat` events that change no message of the list of chats. */
 const NO_MESSAGE = new Set(["state", "options", "traced", "leased", "acked"]);
+/** The `machine_chat` events that end an item of an inbox. */
+const ITEM_ENDS = new Set(["acked", "ended", "failed", "removed"]);
 
 /**
  * Keep the query cache current with the change-event WebSocket.
@@ -90,6 +93,8 @@ export function useChangeEvents(): void {
           void client.invalidateQueries({ queryKey: keys.agents });
           // A new agent needs its budget bar in the agent list (TASK-182).
           void client.invalidateQueries({ queryKey: budgetsKey });
+          // The name and the state of a member, and the end of a deleted one.
+          reloader.changed(roomKeys.rooms);
         } else if (event.topic === "skills") {
           void client.invalidateQueries({ queryKey: keys.skills });
         } else if (event.topic === "github") {
@@ -105,6 +110,8 @@ export function useChangeEvents(): void {
           // New and finished invocations change the lists, the traces and
           // the cost.
           void client.invalidateQueries({ queryKey: keys.inspect });
+          // A mention in a room can end with its invocation (TASK-268.3).
+          if (event.action === "finished") reloader.changed(roomKeys.mentions);
           const agent = event.data?.agent_id;
           if (event.action === "finished" && typeof agent === "string") {
             // A confirmation of an output publishes no
@@ -127,6 +134,14 @@ export function useChangeEvents(): void {
           // changed (TASK-210.16).
           reloader.changed(machineChatKeys.agent(event.id));
           if (!NO_MESSAGE.has(event.action)) reloader.changed(chatsKey);
+          // An invocation can end before its item, so the item counts too.
+          if (ITEM_ENDS.has(event.action)) reloader.changed(roomKeys.mentions);
+        } else if (event.topic === "rooms") {
+          // An open room sees in the list that it has a new message.
+          reloader.changed(roomKeys.rooms);
+          // A new grant of a person shows old texts to the agent.
+          if (event.action === "members")
+            reloader.changed(roomKeys.messages(event.id));
         } else if (event.topic === "chats") {
           // A person read a chat, maybe on another device (TASK-267.3).
           reloader.changed(chatsKey);

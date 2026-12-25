@@ -14,6 +14,7 @@ import { MACHINE_NEW, templatePreview } from "./seed/machineNew";
 import type { Agent } from "../src/api/types";
 import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
 import { chatSummaries } from "./seed/chats";
+import { ROOMS, roomPage } from "./seed/rooms";
 import {
   machineAnswer,
   machineOutputs,
@@ -181,6 +182,8 @@ const GET: Route[] = [
   ],
   [/^api\/pins$/, () => ok({ pins: [] })],
   [/^api\/chats$/, () => ok({ chats: chatSummaries() })],
+  [/^api\/rooms$/, () => ok({ items: EMPTY ? [] : ROOMS })],
+  [/^api\/rooms\/(room-\w+)\/messages$/, (m, q) => ok(roomPage(m[1] ?? "", q))],
   [
     /^api\/agents\/(\w+)\/machine\/(.+)$/,
     (m, q) => {
@@ -359,6 +362,8 @@ export function answer(
     checkedAgain = true;
     return ok(harnessList().harnesses.find((h) => h.kind === check[1]));
   }
+  const read = /^api\/rooms\/(room-\w+)\/read$/.exec(path);
+  if (method === "PUT" && read) return ok(ROOMS.find((r) => r.id === read[1]));
   if (method !== "GET") {
     // Writes do nothing. The harness only takes screenshots.
     return ok({});

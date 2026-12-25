@@ -1,0 +1,647 @@
+/** TASK-268.3: the rooms in the UI. */
+import { QueryClient } from "@tanstack/react-query";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import {
+  appended,
+  isOwn,
+  newestId,
+  trimMessages,
+  roomKeys,
+  type Room,
+  type RoomMention,
+  type RoomMessage,
+  type RoomPage,
+} from "../../api/rooms";
+import { MENTION_REASONS, ROOMS_TEXT } from "../../help";
+import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
+import { layout } from "../../test/layout";
+import { renderApp } from "../../test/render";
+import { FakeWebSocket } from "../../test/setup";
+
+const ADA = AGENT_ID;
+const BEN = "b".repeat(32);
+const CID = "c".repeat(32);
+const ROOM = `room-${"1".repeat(32)}`;
+const KIM = { id: "kim", name: "Kim" };
+const AT = "2026-12-10T09:00:00+00:00";
+
+const member = (agent_id: string, name: string, enabled = true) => ({
+  agent_id,
+  name,
+  enabled,
+  added_by: "person" as const,
+  added_at: AT,
+});
+
+function message(id: number, change: Partial<RoomMessage> = {}): RoomMessage {
+  return {
+    id,
+    at: AT,
+    sender: { kind: "agent", id: ADA, name: "Ada" },
+    text: `text ${String(id)}`,
+    mentions: [],
+    withheld_from: [],
+    ...change,
+  };
+}
+
+const mention = (change: Partial<RoomMention> = {}): RoomMention => ({
+  agent_id: BEN,
+  name: "Ben",
+  state: "waiting",
+  code: null,
+  ...change,
+});
+
+function makeRoom(change: Partial<Room> = {}): Room {
+  return {
+    id: ROOM,
+    name: "Heating plan",
+    creator: { kind: "person", id: "kim", name: "Kim" },
+    created_at: AT,
+    changed_at: AT,
+    paused: false,
+    last_message: 0,
+    members: [member(ADA, "Ada"), member(BEN, "Ben")],
+    newest: null,
+    read: 0,
+    unread: 0,
+    ...change,
+  };
+}
+
+/** A fake of the room routes that keeps its messages. */
+function app({
+  login = true,
+  rooms = [makeRoom()],
+  messages = [] as RoomMessage[],
+} = {}) {
+  const state = {
+    rooms,
+    messages,
+    /** Answers a call before the fake does. */
+    fail: null as null | ((path: string) => boolean),
+  };
+  const shown = () =>
+    state.rooms.map((r) =>
+      r.id === ROOM
+        ? {
+            ...r,
+            last_message: state.messages.at(-1)?.id ?? 0,
+            newest: state.messages.at(-1) ?? null,
+          }
+        : r,
+    );
+  const change = (id: string, to: (r: Room) => Room) => {
+    state.rooms = state.rooms.map((r) => (r.id === id ? to(r) : r));
+    return { status: 200, body: shown().find((r) => r.id === id) };
+  };
+  const names: Record<string, string> = {
+    [ADA]: "Ada",
+    [BEN]: "Ben",
+    [CID]: "Cid",
+  };
+  const api = fakeApi((call) => {
+    const url = new URL(call.path, "http://x");
+    const path = url.pathname;
+    const key = `${call.method} ${path}`;
+    if (state.fail?.(key))
+      return { status: 500, body: { error: { code: "x", message: "broken" } } };
+    if (key === "GET /api/session")
+      return {
+        status: 200,
+        body: login ? { login, person: KIM } : { login, person: null },
+      };
+    if (key === "GET /api/agents")
+      return {
+        status: 200,
+        body: {
+          agents: [
+            ...Object.entries(names).map(([id, name]) => ({
+              ...makeAgent(),
+              definition: undefined,
+              id,
+              name,
+            })),
+            {
+              ...makeAgent(),
+              definition: undefined,
+              id: "d".repeat(32),
+              name: "Child",
+              parent_agent_id: ADA,
+            },
+          ],
+        },
+      };
+    if (key === "GET /api/rooms")
+      return { status: 200, body: { items: shown() } };
+    if (key === "POST /api/rooms") {
+      const { name, agents } = call.body as { name: string; agents: string[] };
+      const room = makeRoom({
+        id: `room-${"2".repeat(32)}`,
+        name,
+        members: agents.map((id) => member(id, names[id] ?? "")),
+      });
+      state.rooms = [room, ...state.rooms];
+      return { status: 201, body: room };
+    }
+    const parts = /^\/api\/rooms\/(room-\w+)(?:\/(\w+))?(?:\/(\w+))?$/.exec(
+      path,
+    );
+    if (!parts) return undefined;
+    const [, id = "", part, agent = ""] = parts;
+    if (part === "members")
+      return change(id, (r) => ({
+        ...r,
+        members:
+          call.method === "PUT"
+            ? [...r.members, member(agent, names[agent] ?? "")]
+            : r.members.filter((m) => m.agent_id !== agent),
+      }));
+    if (part === "read") {
+      const to = (call.body as { message_id: number }).message_id;
+      return change(id, (r) => ({ ...r, read: to, unread: 0 }));
+    }
+    if (!part && call.method === "PATCH")
+      return change(id, (r) => ({ ...r, ...(call.body as Partial<Room>) }));
+    if (part !== "messages") return undefined;
+    if (call.method === "POST") {
+      const body = call.body as { text: string; mention: string[] };
+      const inside = state.rooms.find((r) => r.id === id)?.members ?? [];
+      const all = body.mention.map((a) =>
+        inside.some((m) => m.agent_id === a)
+          ? mention({ agent_id: a, name: names[a] ?? null })
+          : mention({
+              agent_id: a,
+              name: null,
+              state: "refused",
+              code: "not_member",
+            }),
+      );
+      const posted = message((state.messages.at(-1)?.id ?? 0) + 1, {
+        sender: login
+          ? { kind: "person", ...KIM }
+          : { kind: "person", id: null, name: null },
+        text: body.text,
+        mentions: all.filter((m) => m.code !== "not_member"),
+      });
+      state.messages = [...state.messages, posted];
+      return { status: 201, body: { ...posted, mentions: all } };
+    }
+    const limit = Number(url.searchParams.get("limit") ?? 50);
+    const before = Number(url.searchParams.get("before") ?? Infinity);
+    const after = url.searchParams.get("after");
+    const found =
+      after === null
+        ? state.messages.filter((m) => m.id < before).slice(-limit)
+        : state.messages.filter((m) => m.id > Number(after)).slice(0, limit);
+    const first = found[0]?.id ?? 0;
+    const end = found.at(-1)?.id ?? 0;
+    return {
+      status: 200,
+      body: {
+        messages: found,
+        before: (state.messages[0]?.id ?? 0) < first ? first : null,
+        after: (state.messages.at(-1)?.id ?? 0) > end ? end : null,
+      },
+    };
+  });
+  const emit = (topic: string, action: string, id = ROOM, data = {}) => {
+    act(() => {
+      FakeWebSocket.instances[0]?.emit({ topic, action, id, data });
+    });
+  };
+  const sent = (method: string, end: string) =>
+    api.calls
+      .filter((c) => c.method === method && c.path.endsWith(end))
+      .map((c) => c.body);
+  return { state, api, emit, sent };
+}
+
+function width(px: number) {
+  vi.stubGlobal("matchMedia", (query: string) => {
+    const most = /max-width: (\d+)px/.exec(query)?.[1];
+    return {
+      matches: most !== undefined && px <= Number(most),
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+  });
+}
+
+const open = () => renderApp(`/rooms/${ROOM}`);
+const history = () => screen.findByRole("list", { name: "Messages" });
+const box = () => screen.findByRole("textbox", { name: "Message" });
+const many = (n: number, from = 1) =>
+  Array.from({ length: n }, (_, i) => message(from + i));
+
+describe("the list of rooms", () => {
+  const busy = () =>
+    makeRoom({
+      unread: 3,
+      paused: true,
+      name: "Heat \u202e plan",
+    });
+  const said = [message(4, { text: "**The** pump runs." })];
+
+  it("shows the agents, the newest message and the count on a phone", async () => {
+    width(390);
+    app({ rooms: [busy()], messages: said });
+    renderApp("/agents");
+    const row = await screen.findByRole("link", { name: /Heat/ });
+    expect(row).toHaveAttribute("href", `/rooms/${ROOM}`);
+    // The rooms are in the list of chats: one tap from the start.
+    expect(await screen.findByRole("list", { name: "Chats" })).toContainElement(
+      row,
+    );
+    expect(row).toHaveTextContent("Ada: The pump runs.");
+    expect(row).toHaveTextContent("3 unread messages");
+    expect(row).toHaveTextContent("Ada, Ben");
+    expect(row).toHaveTextContent("Paused");
+    // A name shows a character that turns the text around.
+    expect(row).toHaveTextContent("⟨U+202E⟩");
+    // The newest message is first: the chats have none.
+    expect(screen.getAllByRole("listitem")[0]).toContainElement(row);
+  });
+
+  it("is an own list on a wide window and follows the events", async () => {
+    width(1440);
+    const { state, emit } = app({ rooms: [busy()], messages: said });
+    renderApp("/agents");
+    const list = await screen.findByRole("list", { name: "Rooms" });
+    expect(within(list).getByRole("link")).toHaveTextContent("Paused");
+    state.messages = [...state.messages, message(5, { text: "It stopped." })];
+    emit("rooms", "message");
+    expect(await within(list).findByText("Ada: It stopped.")).toBeVisible();
+    // A member that goes off sends an event of the agents.
+    state.rooms = [makeRoom({ members: [member(BEN, "Benno")] })];
+    emit("agents", "updated", BEN);
+    expect(await within(list).findByText("Benno")).toBeVisible();
+  });
+
+  it("makes a room with agents and opens it", async () => {
+    width(390);
+    const { sent } = app({ rooms: [] });
+    const { router } = renderApp("/agents");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "New room" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "New room" });
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Hall");
+    // A sub-agent cannot be in a room.
+    expect(within(dialog).queryByLabelText("Child")).toBeNull();
+    await userEvent.click(within(dialog).getByLabelText("Ada"));
+    expect(within(dialog).queryByText(ROOMS_TEXT.grantNew)).toBeNull();
+    await userEvent.click(within(dialog).getByLabelText("Cid"));
+    expect(within(dialog).getByText(ROOMS_TEXT.grantNew)).toBeVisible();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Create room" }),
+    );
+    expect(await screen.findByRole("heading", { name: "Hall" })).toBeVisible();
+    expect(router.state.location.pathname).toBe(
+      `/rooms/room-${"2".repeat(32)}`,
+    );
+    expect(sent("POST", "/api/rooms")).toEqual([
+      { name: "Hall", agents: [ADA, CID] },
+    ]);
+  });
+});
+
+describe("a room", () => {
+  it("shows who wrote each message, as text", async () => {
+    app({
+      messages: [
+        message(1, {
+          sender: { kind: "agent", id: ADA, name: "<b>Ada</b>" },
+          text: "Look at /status and <img src=x>",
+        }),
+        message(2, {
+          sender: { kind: "person", id: "lee", name: "Lee" },
+          text: "**not** Markdown",
+        }),
+        message(3, { sender: { kind: "person", ...KIM }, text: "mine" }),
+        // From the time before the login.
+        message(4, { sender: { kind: "person", id: null, name: null } }),
+      ],
+    });
+    open();
+    const rows = within(await history());
+    expect(await rows.findByText("<b>Ada</b>")).toBeVisible();
+    expect(rows.getByText(/<img src=x>/)).toBeVisible();
+    // A command in the text of another agent is no link.
+    expect(rows.queryByRole("button")).toBeNull();
+    expect(rows.getByText("Lee")).toBeVisible();
+    expect(rows.getByText("**not** Markdown")).toBeVisible();
+    // With the login on, each person has the name, also the reader.
+    await waitFor(() => {
+      expect(rows.getByText("Kim").closest(".is-own")).not.toBeNull();
+    });
+    expect(rows.getByText("Lee").closest(".is-own")).toBeNull();
+    expect(rows.getByText("A person").closest(".is-own")).toBeNull();
+  });
+
+  it("says You with the login off", async () => {
+    app({
+      login: false,
+      messages: [
+        message(1, { sender: { kind: "person", id: null, name: null } }),
+      ],
+    });
+    open();
+    expect(await screen.findByText("You")).toBeVisible();
+  });
+
+  it("names the agents that a message wakes before the send", async () => {
+    const { sent } = app({
+      rooms: [
+        makeRoom({
+          members: [
+            member(ADA, "Ada"),
+            member(BEN, "Ben"),
+            member(CID, "Cid", false),
+          ],
+        }),
+      ],
+    });
+    open();
+    await screen.findByText(ROOMS_TEXT.wakesNone);
+    const picker = within(
+      screen.getByRole("group", { name: ROOMS_TEXT.wakeGroup }),
+    );
+    // An agent that is off cannot wake.
+    expect(picker.getByRole("button", { name: /Cid/ })).toBeDisabled();
+    await userEvent.type(await box(), "/status now{Enter}");
+    await waitFor(() => {
+      expect(sent("POST", "/messages")).toEqual([
+        { text: "/status now", mention: [] },
+      ]);
+    });
+    await userEvent.click(picker.getByRole("button", { name: "Ben" }));
+    expect(screen.getByText("Wakes Ben.")).toBeVisible();
+    await userEvent.click(picker.getByRole("button", { name: "All" }));
+    expect(screen.getByText("Wakes Ada and Ben.")).toBeVisible();
+    await waitFor(async () => {
+      expect(await box()).toHaveValue("");
+    });
+    // One word that looks like a command goes to the room too.
+    await userEvent.type(await box(), "/status{Enter}");
+    await waitFor(() => {
+      expect(sent("POST", "/messages")[1]).toEqual({
+        text: "/status",
+        mention: [ADA, BEN],
+      });
+    });
+    // The next message wakes nobody again.
+    expect(await screen.findByText(ROOMS_TEXT.wakesNone)).toBeVisible();
+    expect(await screen.findByText("/status")).toBeVisible();
+  });
+
+  it("does not wake a picked agent that left, and says so", async () => {
+    const { state, emit, sent } = app();
+    open();
+    await userEvent.click(await screen.findByRole("button", { name: "Ben" }));
+    // Ben leaves, and the page does not know it yet.
+    state.rooms = [makeRoom({ members: [member(ADA, "Ada")] })];
+    await userEvent.type(await box(), "hi{Enter}");
+    expect(await screen.findByText(ROOMS_TEXT.notWoken("Ben"))).toBeVisible();
+    emit("rooms", "members");
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Ben" })).toBeNull();
+    });
+    expect(sent("POST", "/messages")).toHaveLength(1);
+  });
+
+  it("keeps the text when the post fails", async () => {
+    const { state } = app();
+    state.fail = (key) => key.startsWith("POST");
+    open();
+    await userEvent.type(await box(), "hello{Enter}");
+    expect(await screen.findByText(/broken/)).toBeVisible();
+    expect(await box()).toHaveValue("hello");
+  });
+
+  it("shows the pause, and no agent wakes", async () => {
+    const { sent } = app();
+    open();
+    await userEvent.click(await screen.findByRole("button", { name: "Ben" }));
+    await userEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(await screen.findByText(ROOMS_TEXT.pausedLine)).toBeVisible();
+    expect(screen.getByText(ROOMS_TEXT.wakesPaused)).toBeVisible();
+    await userEvent.type(await box(), "hi{Enter}");
+    await waitFor(() => {
+      expect(sent("POST", "/messages")).toEqual([{ text: "hi", mention: [] }]);
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(await screen.findByRole("button", { name: "Pause" })).toBeVisible();
+    expect(sent("PATCH", ROOM)).toEqual([{ paused: true }, { paused: false }]);
+  });
+
+  it("adds an agent with the note on its permission, and removes one", async () => {
+    const { api } = app();
+    open();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Agents in this room/ }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Add Cid" }),
+    );
+    expect(await dialog.findByText(ROOMS_TEXT.granted("Cid"))).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Remove Ben" }));
+    expect(await dialog.findByText(ROOMS_TEXT.removed("Ben"))).toBeVisible();
+    expect(
+      api.calls
+        .filter((c) => c.path.includes("/members/"))
+        .map((c) => `${c.method} ${c.path.slice(-32)}`),
+    ).toEqual([`PUT ${CID}`, `DELETE ${BEN}`]);
+    expect(dialog.queryByRole("button", { name: /Child/ })).toBeNull();
+  });
+
+  it("shows the state of a mention and why an agent did not wake", async () => {
+    const { state, emit } = app({
+      messages: [
+        message(1, {
+          mentions: [
+            mention({ state: "refused", code: "peer_rate_limit" }),
+            mention({
+              agent_id: CID,
+              name: null,
+              state: "failed",
+              code: "new_x",
+            }),
+          ],
+        }),
+        message(2, { mentions: [mention()] }),
+      ],
+    });
+    open();
+    expect(await screen.findByText("Ben: not woken")).toBeVisible();
+    expect(
+      screen.getByText(MENTION_REASONS.peer_rate_limit ?? "-"),
+    ).toBeVisible();
+    expect(screen.getByText("Deleted agent: failed")).toBeVisible();
+    // A code with no words still shows.
+    expect(screen.getByText("new_x")).toBeVisible();
+    expect(screen.getByText("Ben: waiting")).toBeVisible();
+    // The invocation ends, but the item still waits in the inbox.
+    emit("invocations", "finished", "i1", { agent_id: BEN });
+    state.messages = [
+      message(1),
+      message(2, { mentions: [mention({ state: "done" })] }),
+    ];
+    emit("machine_chat", "acked", BEN);
+    expect(await screen.findByText("Ben: done")).toBeVisible();
+  });
+
+  it("says which agent did not get a text", async () => {
+    app({
+      messages: [
+        message(1, { withheld_from: [{ agent_id: BEN, name: "Ben" }] }),
+      ],
+    });
+    open();
+    expect(
+      await screen.findByText(ROOMS_TEXT.withheld("Ben", "Ada")),
+    ).toBeVisible();
+  });
+
+  it("says that a room does not exist", async () => {
+    app({ rooms: [] });
+    open();
+    expect(await screen.findByText(ROOMS_TEXT.missing)).toBeVisible();
+    expect(screen.getByRole("link", { name: ROOMS_TEXT.back })).toHaveAttribute(
+      "href",
+      "/agents",
+    );
+  });
+
+  it("loads only the new messages when one arrives", async () => {
+    const { state, api, emit } = app({ messages: many(250) });
+    open();
+    await screen.findByText("text 250");
+    expect(screen.queryByText("text 150")).toBeNull();
+    state.messages = [...state.messages, ...many(2, 251)];
+    api.calls.length = 0;
+    emit("rooms", "message");
+    expect(await screen.findByText("text 252")).toBeVisible();
+    expect(
+      api.calls.filter((c) => c.path.includes("/messages")).map((c) => c.path),
+    ).toEqual([`/api/rooms/${ROOM}/messages?limit=200&after=250`]);
+    // The person saw them at the end.
+    await waitFor(() => {
+      expect(api.calls.at(-1)?.path).toMatch(/read$/);
+    });
+    expect(
+      api.calls.filter((c) => c.path.endsWith("/read")).at(-1)?.body,
+    ).toEqual({ message_id: 252 });
+  });
+
+  it("counts the messages below, and marks them as read at the end", async () => {
+    layout.machine = 3000;
+    const { state, emit, sent } = app({ messages: many(40) });
+    open();
+    await screen.findByText("text 40");
+    await waitFor(() => {
+      expect(sent("PUT", "/read")).toEqual([{ message_id: 40 }]);
+    });
+    const scroll = document.querySelector<HTMLElement>(".room-scroll");
+    if (!scroll) throw new Error("no list");
+    act(() => {
+      scroll.scrollTo({ top: 500 });
+    });
+    state.messages = [...state.messages, message(41)];
+    emit("rooms", "message");
+    const jump = await screen.findByRole("button", { name: "1 new message" });
+    expect(scroll.scrollTop).not.toBe(2400);
+    expect(sent("PUT", "/read")).toHaveLength(1);
+    await userEvent.click(jump);
+    expect(scroll.scrollTop).toBe(2400);
+    await waitFor(() => {
+      expect(sent("PUT", "/read")).toEqual([
+        { message_id: 40 },
+        { message_id: 41 },
+      ]);
+    });
+  });
+
+  it("keeps the older pages and the new messages after a reconnect", async () => {
+    const { state, emit } = app({ messages: many(350) });
+    open();
+    await screen.findByText("text 350");
+    await userEvent.click(
+      screen.getByRole("button", { name: ROOMS_TEXT.older }),
+    );
+    await screen.findByText("text 151");
+    state.messages = [...state.messages, ...many(30, 351)];
+    emit("rooms", "message");
+    await screen.findByText("text 380");
+    emit("events", "ready");
+    state.messages = [...state.messages, message(381)];
+    act(() => {
+      FakeWebSocket.instances[0]?.onclose?.();
+    });
+    emit("events", "ready");
+    await screen.findByText("text 381");
+    // The oldest message of before is still there.
+    expect(screen.getByText("text 151")).toBeInTheDocument();
+  });
+});
+
+describe("the pages of the messages", () => {
+  const data = (...pages: RoomMessage[][]) => ({
+    pages: pages.map((messages): RoomPage => ({
+      messages,
+      before: messages[0]?.id ?? null,
+      after: null,
+    })),
+    pageParams: pages.map((_, i) =>
+      i === 0 ? 0 : (pages[i - 1]?.[0]?.id ?? 0),
+    ),
+  });
+
+  it("starts a new page when the newest one is full", () => {
+    const after = appended(data(many(100, 101)), many(150, 201));
+    expect(after.pages.map((p) => p.messages.length)).toEqual([50, 100, 100]);
+    expect(after.pageParams).toEqual([0, 301, 201]);
+    expect(newestId(after)).toBe(350);
+  });
+
+  it("takes no message two times, and leaves no gap", () => {
+    const before = data(many(3));
+    expect(
+      appended(before, many(3, 2)).pages[0]?.messages.map((m) => m.id),
+    ).toEqual([1, 2, 3, 4]);
+    // An answer that starts after a message that the page does not have.
+    expect(appended(before, many(2, 5))).toBe(before);
+  });
+
+  it("forgets the old pages when the room closes", () => {
+    const client = new QueryClient();
+    client.setQueryData(
+      roomKeys.messages(ROOM),
+      data(many(100, 201), many(100, 101), many(100)),
+    );
+    trimMessages(client, ROOM);
+    const state = client.getQueryState<ReturnType<typeof data>>(
+      roomKeys.messages(ROOM),
+    );
+    expect(state?.data?.pages).toHaveLength(2);
+    expect(state?.isInvalidated).toBe(true);
+  });
+});
+
+it("knows the messages of the person of the page", () => {
+  const on = { login: true, person: KIM };
+  const off = { login: false, person: null };
+  const person = (id: string | null) =>
+    ({ kind: "person", id, name: null }) as const;
+  expect(isOwn(person("kim"), on)).toBe(true);
+  expect(isOwn(person("lee"), on)).toBe(false);
+  expect(isOwn(person(null), on)).toBe(false);
+  expect(isOwn(person(null), off)).toBe(true);
+  expect(isOwn(person("kim"), off)).toBe(false);
+  expect(isOwn({ kind: "agent", id: "kim", name: null }, on)).toBe(false);
+});

@@ -42,7 +42,7 @@ import {
 export function Shell() {
   useChangeEvents();
   const pathname = useLocation({ select: (l) => l.pathname });
-  const chat = /\/agents\/[^/]+\/chat\/?$/.test(pathname);
+  const chat = /\/(agents\/[^/]+\/chat|rooms\/[^/]+)\/?$/.test(pathname);
   return (
     <div className="shell">
       <div className="shell-top">

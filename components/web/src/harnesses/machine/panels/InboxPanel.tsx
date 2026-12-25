@@ -16,6 +16,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import {
   machineChatApi,
@@ -41,6 +42,7 @@ const KIND: Record<string, string> = {
   answer: "Answer",
   trigger: "Trigger",
   peer: "Peer",
+  room: "Room",
   invocation: "Invocation",
   question_expired: "Question",
   request_decision: "Decision",
@@ -56,13 +58,31 @@ function senderOf(item: MachineInboxItem): string {
   if (item.cause === "operator") return "You";
   // A program in the machine added it (TASK-266).
   if (item.kind === "event") return "The agent";
-  if (item.kind === "peer") {
-    const sender = item.data.sender as { name?: unknown } | undefined;
-    return typeof sender?.name === "string" ? sender.name : "Another agent";
+  if (item.kind === "peer" || item.kind === "room") {
+    const sender = item.data.sender as
+      { name?: unknown; kind?: unknown } | undefined;
+    if (typeof sender?.name === "string") return sender.name;
+    return sender?.kind === "person" ? "A person" : "Another agent";
   }
   if (item.kind === "trigger")
     return item.cause === "schedule" ? "hagent" : "Home Assistant";
   return "hagent";
+}
+
+/** The room of a mention, with a link to it (TASK-268.3). */
+function RoomLink({ item }: { item: MachineInboxItem }) {
+  if (item.kind !== "room") return null;
+  const room = item.data.room as { id?: unknown; name?: unknown } | undefined;
+  if (typeof room?.id !== "string") return null;
+  return (
+    <Link
+      to="/rooms/$roomId"
+      params={{ roomId: room.id }}
+      className="machine-room-link"
+    >
+      {nameText(typeof room.name === "string" ? room.name : "", 80)}
+    </Link>
+  );
 }
 
 function textOf(item: MachineInboxItem): string {
@@ -194,6 +214,7 @@ export default function InboxPanel({ agentId }: PanelProps) {
                   {kindOf(item)}
                 </span>
                 <span className="meta">{nameText(senderOf(item), 80)}</span>
+                <RoomLink item={item} />
                 <span className="meta">
                   {`· ${ago(item.created_at)}${
                     item.state === "leased" ? " · the agent has it" : ""
@@ -265,6 +286,7 @@ export default function InboxPanel({ agentId }: PanelProps) {
                     counts ? ` · in ${inboxOf(item)}` : ""
                   }`}
                 </span>
+                <RoomLink item={item} />
                 <p className="machine-rows-muted">{textOf(item)}</p>
               </li>
             ))}
