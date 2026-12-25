@@ -103,12 +103,14 @@ function step(
   return { type: "step", id: post(n), text, at: ago(at), turn: of };
 }
 
-// The people of the login (TASK-267.2). One name is long, and one has markup.
+// The people of the login (TASK-267.2). One name is long, one has no space,
+// and one has markup.
 const ALEX = { user_id: hexId(0xe001, 1), user_name: "Alex Example" };
 const LONG = {
   user_id: hexId(0xe001, 2),
   user_name: `Maximiliane-Theodora ${"von und zu Beispielhausen ".repeat(3)}`,
 };
+const UNBROKEN = { user_id: hexId(0xe001, 4), user_name: "M".repeat(100) };
 const MARKUP = { user_id: hexId(0xe001, 3), user_name: "<b>Sam</b> **Test**" };
 
 function operator(
@@ -189,7 +191,7 @@ let approved: HarnessRequest = {
   expires_at: ago(-7 * DAY + 4 * HOUR),
   decision: {
     by: "operator",
-    ...LONG,
+    ...UNBROKEN,
     at: ago(4 * HOUR - 6 * MINUTE),
     note: null,
     version: 3,

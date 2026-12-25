@@ -11,6 +11,7 @@ import dataclasses
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -362,6 +363,15 @@ async def test_an_old_decision_and_an_expiry_have_no_person(
     )
     _, read = await env.call(agent, "GET", f"/requests/{first['id']}")
     assert _who(read["decision"]) == NOBODY
+    # The app ends the second request, and no person does.
+    second = await env.ask(agent, control={"entities": ["light.hall"]})
+    env.clock.shift = timedelta(days=8)
+    assert env.machine.requests is not None
+    await env.machine.requests.expire()
+    _, read = await env.call(agent, "GET", f"/requests/{second['id']}")
+    assert (read["state"], read["decision"]["by"]) == ("expired", "app")
+    assert _who(read["decision"]) == NOBODY
+    assert _who((await env.items(agent))[-1]["data"]) == NOBODY
 
 
 async def _versions(env: RequestEnv, agent_id: str) -> list[dict[str, Any]]:

@@ -189,8 +189,8 @@ Only the session sets the person. No request body can set it:
 | Approve, deny and undo of a harness request | The app refuses the request with 400. |
 | The rooms (`api/rooms`) | The app refuses the request with 400. |
 
-A request of the HA integration can name an HA user (`caller.user_id`, see
-`docs/link.md`). HA gives this value, not a session. The app keeps it in the
+A request of the HA integration can name an HA user in its `caller` data (the
+`invoke` message of `docs/link.md`). HA gives this value, not a session. The app keeps it in the
 stored request, and never copies it to the two fields.
 
 ## Agent definition
