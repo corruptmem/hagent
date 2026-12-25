@@ -1,9 +1,11 @@
 ---
 id: TASK-268.1
 title: Record and show the content of A2A traffic
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-25 03:16'
+updated_date: '2026-12-25 03:52'
 labels:
   - peers
   - web

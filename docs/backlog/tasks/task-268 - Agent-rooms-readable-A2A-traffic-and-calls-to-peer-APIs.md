@@ -1,9 +1,11 @@
 ---
 id: TASK-268
 title: 'Agent rooms, readable A2A traffic and calls to peer APIs'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@lead'
 created_date: '2026-12-25 03:16'
+updated_date: '2026-12-25 03:52'
 labels:
   - peers
   - machine
