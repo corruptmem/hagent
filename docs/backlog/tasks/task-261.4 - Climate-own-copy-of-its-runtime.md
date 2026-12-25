@@ -4,7 +4,7 @@ title: 'Climate: own copy of its runtime'
 status: In Progress
 assignee: []
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-25 21:06'
+updated_date: '2026-12-25 21:15'
 labels:
   - machine
 dependencies:
@@ -21,10 +21,10 @@ The same as for Occupancy, for the Climate agent. It controls the heating, so it
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With /usr/local/lib/hagent-agent renamed, all services and timers of the agent run, and a trigger, an output write and a chat reply work
+- [x] #1 With /usr/local/lib/hagent-agent renamed, all services and timers of the agent run, and a trigger, an output write and a chat reply work
 - [ ] #2 The chat history and the runner state are kept
 - [ ] #3 The brief, the documents and the knowledge of the agent do not describe the old model
-- [ ] #4 The agent got a message that says what changed
+- [x] #4 The agent got a message that says what changed
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -39,4 +39,6 @@ The same as for Occupancy, for the Climate agent. It controls the heating, so it
 2026-12-25: the plan of 2026-12-23 is withdrawn. A new plan moves the boiler writer alone and first, then the other appliers, the runner and the rest. Each step has its own check and way back. The rehearsal passed in a container: the good path, a failure of each step, a lost SSH connection, a killed script, the full way back and the rename. The live machine did not change. The next step is a commit of its open work by the agent, then a new build and one more good run. Gate G3 stays closed.
 
 2026-12-25: cutover done, 20:18 to 20:26 UTC. All 10 steps passed; the longest gap between two boiler writes was 12.3 s; the heating gave results from the new runtime. The texts are applied and the agent has the message. The old folder keeps its name. The rename (acceptance criterion 1) and the deletions wait for approval.
+
+2026-12-25 20:51 UTC: the lead renamed the old folder to /usr/local/lib/hagent-agent.before-261. After it: the chat agent and the runner restarted, all services stayed active, triggers ran, the boiler writer kept its process and wrote each 12 s, and the agent answered a chat message (inbox-591). The deletion of the old folder waits for the operator.
 <!-- SECTION:NOTES:END -->
