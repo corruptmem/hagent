@@ -428,6 +428,31 @@ describe("a room", () => {
     expect(sent("POST", "/messages")).toHaveLength(1);
   });
 
+  it("does not wake a picked agent that is off now", async () => {
+    const { state, emit, sent } = app();
+    open();
+    await userEvent.click(await screen.findByRole("button", { name: "Ben" }));
+    state.rooms = [
+      makeRoom({ members: [member(ADA, "Ada"), member(BEN, "Ben", false)] }),
+    ];
+    emit("agents", "updated", BEN);
+    expect(await screen.findByText(ROOMS_TEXT.wakesNone)).toBeVisible();
+    await userEvent.type(await box(), "hi{Enter}");
+    await waitFor(() => {
+      expect(sent("POST", "/messages")).toEqual([{ text: "hi", mention: [] }]);
+    });
+  });
+
+  it("shows a character that hides in the name of a sender", async () => {
+    app({
+      messages: [
+        message(1, { sender: { kind: "agent", id: ADA, name: "A\u202eda" } }),
+      ],
+    });
+    open();
+    expect(await screen.findByText("A⟨U+202E⟩da")).toBeVisible();
+  });
+
   it("keeps the text when the post fails", async () => {
     const { state } = app();
     state.fail = (key) => key.startsWith("POST");
