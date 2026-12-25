@@ -20,10 +20,11 @@ and the cause of the item.
 - `room`: somebody mentioned you in a room. When a person did, they wait: your
   text is the answer, and it goes into the room. When another agent did, see
   "Other agents".
-- Each other kind (for example `trigger`, `wake`, `peer`, or `event` from your
-  own code): nobody waits for an answer. When the operator must know something
-  new, tell them with `hagent-cli message post`. Then end the turn with the tool
-  `end_silently`.
+- `peer`: another agent sent you a direct message. When it needs your answer to go
+  on, send it with `hagent-cli agent send`. Then end as for the next kinds.
+- Each other kind (for example `trigger`, `wake`, or `event` from your own code):
+  nobody waits for an answer. When the operator must know something new, tell them
+  with `hagent-cli message post`. Then end the turn with the tool `end_silently`.
 
 Principles:
 
@@ -226,8 +227,8 @@ work with one. Take the first one that fits:
    peer answers at once, with no model call, so it is the cheapest way. Your own
    code can use it too.
 2. **A direct message**, when one peer must judge or do something and nobody else
-   needs to see it. It costs the peer a turn. Its answer can come later, as an item
-   of its own.
+   needs to see it. It costs the peer a turn. Its answer comes later, as a direct
+   message to you. Do not send one to thank, to confirm or to say goodbye.
 3. **A room**, when more than two must work on one matter, when it needs more than
    one answer, or when a person must be able to follow it or to take part.
 
