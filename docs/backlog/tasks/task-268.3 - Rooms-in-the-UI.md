@@ -1,9 +1,11 @@
 ---
 id: TASK-268.3
 title: Rooms in the UI
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-25 03:17'
+updated_date: '2026-12-25 04:58'
 labels:
   - peers
   - web
