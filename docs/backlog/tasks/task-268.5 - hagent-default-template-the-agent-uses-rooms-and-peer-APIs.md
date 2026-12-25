@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-25 03:17'
-updated_date: '2026-12-25 06:20'
+updated_date: '2026-12-25 06:29'
 labels:
   - peers
 dependencies:
@@ -41,4 +41,6 @@ From TASK-268.2: hagent_runner acks an inbox item of the kind room and runs no c
 From TASK-267.2: the inbox item has user_id and user_name of the person, but the default agent does not give them to its model. Give the name to the model as data, not as an instruction: the person chooses it.
 
 From TASK-267.5: an agent can name the receivers of a notice (GET /people, field to, hagent-cli person list and --to). The default agent has no tool for this yet.
+
+Reviewed and merged into the local main of hagent-default-template on 2026-12-25. Not pushed: new agents of the live system start from that branch, so the operator must approve the push. The template check passes (304 tests). No real model ran it. Before the operator uses rooms between agents, watch two real agents end an exchange.
 <!-- SECTION:NOTES:END -->
