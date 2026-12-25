@@ -1,9 +1,11 @@
 ---
 id: TASK-267.4
 title: Web Push notices
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-25 03:16'
+updated_date: '2026-12-25 05:20'
 labels:
   - people
   - web
