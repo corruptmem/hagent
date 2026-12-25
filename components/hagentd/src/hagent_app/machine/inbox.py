@@ -55,6 +55,7 @@ from typing import Any
 from hagent_app import json_text
 from hagent_app.common.inboxes import ANSWERS, DEFAULT_INBOX, checked_inbox
 from hagent_app.common.traces import touch
+from hagent_app.rooms.store import wake_refusal
 from hagent_app.storage.database import Database, transaction
 
 _LOG = logging.getLogger(__name__)
@@ -112,14 +113,17 @@ ENDED = ("acked", "expired", "failed")
 # The kind and the cause of an item that the machine added.
 EVENT = "event"
 MACHINE_CAUSE = "machine"
+# A mention in a room (TASK-268.2). The app checks the room and the link again
+# before the item goes in and at its first read.
+ROOM = "room"
 KEPT_KINDS = " AND kind != 'event'"
 # The kinds that the limit of waiting items may drop.
-DROPPABLE = frozenset({"trigger", "peer"})
+DROPPABLE = frozenset({"trigger", "peer", ROOM})
 # The kinds that the operator can remove from the inbox (TASK-210.26). Each
 # other kind tells the agent something that it waits for and that the app
 # cannot tell it again: an answer, a decision, the expiry of a question or a
 # change by the app.
-REMOVABLE = frozenset({"message", "trigger", "peer", "invocation", EVENT})
+REMOVABLE = frozenset({"message", "trigger", "peer", ROOM, "invocation", EVENT})
 # The value of ``data.ended_by`` of a removed item.
 REMOVED = "operator"
 # The SQL test of ``Item.seen`` for a row of ``machine_inbox``.
@@ -293,11 +297,19 @@ class Ended:
     result: Any = None
     at: str | None = None
     removed: bool = False
+    # The code and the text when the app ended a mention that the agent did not
+    # see (``_end_refused``).
+    refused: tuple[str, str] | None = None
 
     @classmethod
     def of(cls, item: Item) -> Ended:
+        found = item.data.get("refused") if item.kind == ROOM else None
         return cls(
-            item.state, item.result, item.ended_at or item.updated_at, item.removed
+            item.state,
+            item.result,
+            item.ended_at or item.updated_at,
+            item.removed,
+            None if found is None else (found["code"], found["message"]),
         )
 
 
@@ -679,6 +691,8 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
     app."""
     stamp = iso(now)
     body = dict(data)
+    if kind == ROOM and (refusal := wake_refusal(conn, agent_id, body)) is not None:
+        raise InboxError(*refusal)
     if merge_key is not None:
         merged = _merge(conn, agent_id, inbox, kind, merge_key, body, stamp)
         if merged is not None:
@@ -714,6 +728,26 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
         now,
     )
     return Put(item)
+
+
+def _end_refused(
+    conn: sqlite3.Connection, agent_id: str, row: sqlite3.Row, now: str
+) -> Item | None:
+    """End a mention in a room that must not reach the agent any more, before
+    its first read. ``None``: the mention still holds. The agent never sees the
+    ended item."""
+    if row["kind"] != ROOM or int(row["attempt"]) > 0:
+        return None
+    refusal = wake_refusal(conn, agent_id, json.loads(row["data"]))
+    if refusal is None:
+        return None
+    conn.execute(
+        "UPDATE machine_inbox SET state = 'expired', updated_at = ?, ended_at = ?,"
+        " data = json_set(data, '$.ended_by', 'cancel', '$.refused',"
+        " json_object('code', ?, 'message', ?)) WHERE id = ?",
+        (now, now, *refusal, row["id"]),
+    )
+    return _get(conn, agent_id, int(row["id"]))
 
 
 def _counted(body: Mapping[str, Any], stamp: str) -> dict[str, Any]:
@@ -1189,8 +1223,8 @@ class Inbox:
         until = iso(now_dt + timedelta(seconds=lease))
         with transaction(conn):
             rows = conn.execute(
-                "SELECT id, attempt FROM machine_inbox WHERE agent_id = ?"
-                " AND inbox = ?"
+                "SELECT id, attempt, kind, CASE kind WHEN 'room' THEN data END AS data"
+                " FROM machine_inbox WHERE agent_id = ? AND inbox = ?"
                 " AND (state = 'queued' OR (state = 'leased' AND lease_until <= ?))"
                 " AND (deadline IS NULL OR deadline > ?) ORDER BY id",
                 (agent_id, inbox, now, now),
@@ -1209,6 +1243,10 @@ class Inbox:
                     item = _get(conn, agent_id, int(row["id"]))
                     assert item is not None  # noqa: S101 - updated above
                     failed.append(item)
+                    continue
+                refused = _end_refused(conn, agent_id, row, now)
+                if refused is not None:
+                    failed.append(refused)
                     continue
                 conn.execute(
                     "UPDATE machine_inbox SET state = 'leased', lease_until = ?,"

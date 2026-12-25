@@ -76,6 +76,7 @@ from hagent_app.router.models import (
     EXCEEDS_PARENT,
     FALLBACK_ERROR,
     HARNESS_UNAVAILABLE,
+    MESSAGE_SOURCES,
     NO_LAST_RESULT,
     NOT_RUNNING,
     PARENT_NOT_FOUND,
@@ -84,6 +85,7 @@ from hagent_app.router.models import (
     PEER_SOURCE,
     QUEUE_FULL,
     REMOVED_SOURCES,
+    ROOM_SOURCE,
     FallbackReason,
     InvocationRequest,
     InvocationResult,
@@ -492,14 +494,21 @@ class RouterComponent:
         request: InvocationRequest,
         *,
         parent_guard: InvocationGuard | None = None,
+        invocation_id: str | None = None,
     ) -> InvocationHandle:
         """Accept one invocation and return its handle at once.
 
         ``parent_guard`` is the live guard of the parent invocation that
         sends an invocation to its sub-agent (task-51.5). The model calls of
         the sub-agent handlers then count toward it too.
+
+        ``invocation_id`` is an ID that the caller stored before the call
+        (TASK-268.2), so that it can find the invocation after a crash. It must
+        be new.
         """
-        return await self._submit(request, parent_guard=parent_guard)
+        return await self._submit(
+            request, parent_guard=parent_guard, invocation_id=invocation_id
+        )
 
     def _waiting_trigger_turn(self, request: InvocationRequest) -> _Job | None:
         """The waiting job of the same conversation trigger, or ``None``
@@ -535,13 +544,14 @@ class RouterComponent:
         request: InvocationRequest,
         *,
         parent_guard: InvocationGuard | None = None,
+        invocation_id: str | None = None,
     ) -> InvocationHandle:
         if self._ctx is None:
             msg = "the router is not running"
             raise RouterNotRunningError(msg)
         db = self._ctx.db
         job = _Job(
-            uuid.uuid4().hex,
+            invocation_id or uuid.uuid4().hex,
             request,
             asyncio.get_running_loop().create_future(),
             parent_guard=parent_guard,
@@ -595,11 +605,11 @@ class RouterComponent:
                 self._add_part(lane, target, job)
                 return handle
             if mode == "restart":
-                # A peer message is never cancelled by a restart (task-55
-                # review L2): the sender got "queued" and does not learn of
-                # a loss.
+                # A message of another agent is never cancelled by a restart
+                # (task-55 review L2): the sender got "queued" and does not
+                # learn of a loss.
                 for other in [*lane.running, *lane.waiting]:
-                    if other.request.source != PEER_SOURCE:
+                    if other.request.source not in MESSAGE_SOURCES:
                         self._cancel_job(lane, other, "cancelled")
             lane.waiting.append(job)
             self._pump(lane)
@@ -755,8 +765,8 @@ class RouterComponent:
             # ``_release``).
             return "queued", self._config.assist_queue_size
         concurrency = agent.definition.concurrency
-        if request.source == PEER_SOURCE and concurrency.mode == "restart":
-            # A peer message never cancels the work of another agent
+        if request.source in MESSAGE_SOURCES and concurrency.mode == "restart":
+            # A message never cancels the work of another agent
             # (task-55): it waits as in mode queued.
             return "queued", concurrency.queue_size
         return concurrency.mode, concurrency.queue_size
@@ -1036,12 +1046,12 @@ class RouterComponent:
             # again: it records the fallback with ``app_restart``, as a
             # running invocation does.
             old = row.dry_run or row.request.source in REMOVED_SOURCES
-            # The harness can resume a chat message after a restart: its
-            # item still waits in the inbox of the agent.
+            # The harness can resume a chat message or a mention in a room
+            # after a restart: its item still waits in the inbox of the agent.
             resume = (
                 row.status == "running"
                 and not old
-                and row.request.source == CHAT_SOURCE
+                and row.request.source in {CHAT_SOURCE, ROOM_SOURCE}
                 and await self._resumes(reader, row.request)
             )
             if (row.status == "running" and not resume) or old:

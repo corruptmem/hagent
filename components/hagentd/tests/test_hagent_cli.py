@@ -47,7 +47,7 @@ pytestmark = pytest.mark.skipif(not CLI, reason="HAGENT_CLI names no program")
 DOC = Path(__file__).resolve().parents[3] / "docs" / "hagent-cli.md"
 # The nouns whose services run in the channel of ``chat_env``, and the others.
 CHAT = (
-    *("self", "inbox", "message", "pin", "file", "request", "model", "agent"),
+    *("self", "inbox", "room", "message", "pin", "file", "request", "model", "agent"),
     *("port", "repo", "version", "backup", "api"),
 )
 ELSEWHERE = ("ha", "output", "radio")

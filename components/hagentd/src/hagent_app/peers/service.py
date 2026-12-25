@@ -97,12 +97,19 @@ class Delivery:
 def sent_in_window(
     conn: sqlite3.Connection, sender_id: str, receiver_id: str, since: str
 ) -> int:
-    """The peer invocations of the receiver from the sender since ``since``.
+    """The peer messages of the router and the room mentions from the sender to
+    the receiver since ``since``.
 
     Every row counts, also a message that the receiver refused at once
     (busy, queue full): the limit is on what the sender sends. A row that
     was cancelled before it started does not count (task-55 review L2).
+    The mentions of a room count too (TASK-268.2): each one wakes the receiver.
     """
+    mentions = conn.execute(
+        "SELECT COUNT(*) FROM room_mentions WHERE agent_id = ? AND at >= ?"
+        " AND sender_id = ? AND counted = 1",
+        (receiver_id, since, sender_id),
+    ).fetchone()
     row = conn.execute(
         "SELECT COUNT(*) FROM invocations"
         " WHERE agent_id = ? AND source = ? AND created_at >= ?"
@@ -110,7 +117,30 @@ def sent_in_window(
         " AND json_extract(request, '$.caller.peer.agent_id') = ?",
         (receiver_id, PEER_SOURCE, since, sender_id),
     ).fetchone()
+    return int(row[0]) + int(mentions[0])
+
+
+def forwarded_in_window(
+    conn: sqlite3.Connection, sender_id: str, receiver_id: str, since: str
+) -> int:
+    """The A2A sends from the sender that the channel forwarded to an ``a2a``
+    port of the receiver since ``since``."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM machine_port_calls WHERE kind = 'a2a'"
+        " AND sender_id = ? AND agent_id = ? AND at >= ? AND counted = 1",
+        (sender_id, receiver_id, since),
+    ).fetchone()
     return int(row[0])
+
+
+def pair_count(
+    conn: sqlite3.Connection, sender_id: str, receiver_id: str, since: str
+) -> int:
+    """The messages that count for the hourly limit of the pair, on each path:
+    peer messages, mentions in rooms and forwarded A2A sends."""
+    return sent_in_window(conn, sender_id, receiver_id, since) + forwarded_in_window(
+        conn, sender_id, receiver_id, since
+    )
 
 
 def peer_block(row: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -137,8 +167,9 @@ class PeerService:
         # (task-55 review L5). ``use_router`` sets it at start.
         self._submitter: RouterLike | None = None
         # One lock over the rate count and the submit, so that two turns
-        # that send at the same time cannot both pass the limit.
-        self._lock = asyncio.Lock()
+        # that send at the same time cannot both pass the limit. The app gives
+        # it to A2A and to the rooms too: they share the limit.
+        self.lock = asyncio.Lock()
 
     def bind(self, db: Database, agents: AgentReader) -> None:
         """Bind the database and the agent reader (at start)."""
@@ -274,7 +305,7 @@ class PeerService:
         )
         since = (datetime.now(UTC) - RATE_WINDOW).isoformat()
         sent = await self._database().run(
-            lambda c: sent_in_window(c, current.id, receiver.id, since)
+            lambda c: pair_count(c, current.id, receiver.id, since)
         )
         if sent >= per_hour:
             raise PeerError(
@@ -295,7 +326,7 @@ class PeerService:
         refuses the invocation at once (``busy``, ``queue_full``), raise
         ``PeerError`` with its code.
         """
-        async with self._lock:
+        async with self.lock:
             delivery = await self.check(sender, ref, invocation_id)
             block: dict[str, Any] = {
                 "agent_id": delivery.sender.id,

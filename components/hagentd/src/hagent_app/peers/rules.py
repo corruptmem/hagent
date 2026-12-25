@@ -48,15 +48,25 @@ def link_refusal(sender: Agent, receiver: Agent) -> tuple[str, str] | None:
     """The code and message if the link from sender to receiver does not
     hold now, else ``None``. Both current cores must allow it, and the
     receiver must be a top-level agent that is on."""
+    refusal = list_refusal(sender, receiver)
+    if refusal is not None and refusal[0] == "peer_not_allowed":
+        return refusal
+    if receiver.parent_agent_id is not None:
+        return "peer_not_found", f"{receiver.name!r} is a sub-agent, not a peer"
+    if not receiver.enabled:
+        return "peer_off", f"the agent {receiver.name!r} is turned off"
+    return refusal
+
+
+def list_refusal(sender: Agent, receiver: Agent) -> tuple[str, str] | None:
+    """The code and message if a list of the two agents does not permit the
+    link from sender to receiver, else ``None``. It does not look at the state
+    of the agents."""
     if receiver.id not in sender.definition.peers.send_to:
         return (
             "peer_not_allowed",
             f"{receiver.name!r} is not in peers.send_to of {sender.name!r}",
         )
-    if receiver.parent_agent_id is not None:
-        return "peer_not_found", f"{receiver.name!r} is a sub-agent, not a peer"
-    if not receiver.enabled:
-        return "peer_off", f"the agent {receiver.name!r} is turned off"
     if sender.id not in receiver.definition.peers.accept_from:
         return (
             "peer_not_accepted",

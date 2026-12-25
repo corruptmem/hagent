@@ -55,6 +55,7 @@ from hagent_app.machine.radio_routes import RadioChannel, RadioRoutes
 from hagent_app.machine.radio_stream import RadioStreamRoutes, RadioStreams
 from hagent_app.machine.repo_routes import RepoRoutes
 from hagent_app.machine.request_routes import RequestRoutes
+from hagent_app.machine.room_routes import RoomRoutes
 from hagent_app.machine.sockets import give_socket
 from hagent_app.machine.trace_routes import PREFIX as TRACE_PREFIX
 from hagent_app.machine.trace_routes import TraceRoutes
@@ -84,6 +85,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.ui import MachineUi
     from hagent_app.machine.versions import MachineVersions
     from hagent_app.outputs.component import OutputsComponent
+    from hagent_app.rooms.service import RoomService
 
 _LOG = logging.getLogger(__name__)
 
@@ -191,6 +193,8 @@ class ChannelServices:
     radio: RadioChannel | None = None
     # The live radio streams (TASK-254.4).
     radio_streams: RadioStreams | None = None
+    # The rooms (TASK-268.2).
+    rooms: RoomService | None = None
 
 
 def _no_retry(response: web.StreamResponse, code: str | None) -> None:
@@ -309,7 +313,9 @@ class ChannelServer:
             if agent_id not in self._sites:
                 await self._open(agent_id, path, owner)
 
-    async def _open(self, agent_id: str, path: Path, owner: int | None) -> None:
+    async def _open(  # noqa: PLR0912 - one branch for each service
+        self, agent_id: str, path: Path, owner: int | None
+    ) -> None:
         app = web.Application(
             client_max_size=MAX_BODY_BYTES,
             middlewares=[self._middleware],
@@ -369,6 +375,8 @@ class ChannelServer:
                 agent_id,
                 lambda r: r.get(RECORD),
             ).add(app)
+        if services.rooms is not None:
+            RoomRoutes(services.rooms, channel_error, lambda r: r.app[AGENT]).add(app)
         app.router.add_route("*", "/{tail:.*}", self._other)
         runner = web.AppRunner(
             app,

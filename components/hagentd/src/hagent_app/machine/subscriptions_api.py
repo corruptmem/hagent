@@ -129,10 +129,11 @@ def peer_wakes(
     conn: sqlite3.Connection, agent_id: str, since: str
 ) -> dict[str, tuple[str, int]]:
     """The last message and the number of messages since ``since`` of each
-    peer, by sender ID: the peer invocations and the A2A sends of a machine
-    peer to the ``a2a`` port. The count is the count of the hourly limit of
-    the pair. Two grouped queries, both bound to the window: the index on the
-    agent and the time limits the read to the window (TASK-210.44 review)."""
+    peer, by sender ID: the peer invocations, the A2A sends of a machine
+    peer to the ``a2a`` port and the mentions in rooms. The count is the count of
+    the hourly limit of the pair. Three grouped queries, each bound to the
+    window: the index on the agent and the time limits the read to the window
+    (TASK-210.44 review)."""
     found: dict[str, tuple[str, int]] = {}
 
     def add(sender: Any, last_at: Any, count: Any) -> None:
@@ -153,6 +154,12 @@ def peer_wakes(
         "SELECT sender_id, MAX(at), COUNT(*) FROM machine_port_calls"
         " WHERE agent_id = ? AND at >= ? AND kind = 'a2a' AND counted = 1"
         " GROUP BY sender_id",
+        (agent_id, since),
+    ):
+        add(row[0], row[1], row[2])
+    for row in conn.execute(
+        "SELECT sender_id, MAX(at), COUNT(*) FROM room_mentions"
+        " WHERE agent_id = ? AND at >= ? AND counted = 1 GROUP BY sender_id",
         (agent_id, since),
     ):
         add(row[0], row[1], row[2])

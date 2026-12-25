@@ -35,13 +35,13 @@ CHAT_CONVERSATION = "chat"
 REPLY_TO = "reply_to"
 # An invocation that the router refused at once (agent off, busy, queue
 # full) never reached the history. The timeline leaves it out, except for
-# a chat message and a peer message: the receiver sees each refused peer
-# message with its code (task-55). A fork (task-58) always shows: a router
+# a chat message, a mention in a room and a peer message: the receiver sees
+# each refused message with its code (task-55). A fork (task-58) always shows: a router
 # never records a fork that it refused, and a fork that failed or declined
 # keeps its turn.
 _SHOWN = (
     "agent_id = ? AND dry_run = 0"
-    " AND (source IN ('chat', 'peer', 'fork') OR path IS NOT NULL"
+    " AND (source IN ('chat', 'peer', 'room', 'fork') OR path IS NOT NULL"
     " OR status != 'error')"
     # A coalesced invocation shows through the invocation that answered it.
     " AND status != 'coalesced'"

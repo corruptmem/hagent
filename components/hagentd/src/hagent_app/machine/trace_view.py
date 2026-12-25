@@ -219,7 +219,7 @@ _ERROR = (
     " AND a.trace_id = t.trace_id AND a.status IN ('error', 'denied')))"
 )
 _TYPES = {
-    "message": "i.kind IN ('message', 'answer', 'peer')",
+    "message": "i.kind IN ('message', 'answer', 'peer', 'room')",
     "trigger": (
         "(i.kind IN ('trigger', 'invocation', 'event') AND i.cause != 'schedule')"
     ),
