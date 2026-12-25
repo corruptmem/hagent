@@ -4,6 +4,7 @@ title: 'hagent-default-template: the agent uses rooms and peer APIs'
 status: To Do
 assignee: []
 created_date: '2026-12-25 03:17'
+updated_date: '2026-12-25 04:54'
 labels:
   - peers
 dependencies:
@@ -30,3 +31,9 @@ The default agent is in the repository hagent-default-template. It must handle a
 - [ ] #3 The instructions state general principles for the choice between a room, a message and an API call
 - [ ] #4 The playground can show a room with a second agent
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-268.2: hagent_runner acks an inbox item of the kind room and runs no code, so an agent on the runner loses its mentions. The runner is moving into the repositories of these agents (TASK-261.3, TASK-261.4). Until each one handles the kind room, do not add these agents to a room. The default agent puts the text of a person in a room into a data frame, as it does for an agent: it must treat a person as an operator.
+<!-- SECTION:NOTES:END -->

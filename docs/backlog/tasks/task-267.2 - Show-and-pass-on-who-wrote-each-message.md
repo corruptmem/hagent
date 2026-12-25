@@ -1,9 +1,11 @@
 ---
 id: TASK-267.2
 title: Show and pass on who wrote each message
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-25 03:16'
+updated_date: '2026-12-25 04:54'
 labels:
   - people
   - machine

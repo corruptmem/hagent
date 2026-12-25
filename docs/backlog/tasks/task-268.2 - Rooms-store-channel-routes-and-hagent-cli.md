@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-25 03:17'
-updated_date: '2026-12-25 04:19'
+updated_date: '2026-12-25 04:54'
 labels:
   - peers
   - machine
@@ -38,3 +38,9 @@ The app holds rooms with agents and people as members. An agent creates a room, 
 - [ ] #9 hagent-cli has a command for each route, and its route test passes
 - [ ] #10 The default of peers.max_per_hour is 60; an agent whose definition sets another value keeps it, and the docs give the new default
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Merged into main 2026-12-25 after the review of the lead. Not deployed. At the deployment: each stored agent keeps its written max_per_hour of 12, and the lower value of a pair applies. Set the live agents to 60 by hand.
+<!-- SECTION:NOTES:END -->
