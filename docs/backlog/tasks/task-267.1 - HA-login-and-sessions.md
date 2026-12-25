@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-25 03:16'
-updated_date: '2026-12-25 03:52'
+updated_date: '2026-12-25 03:55'
 labels:
   - people
   - security
@@ -41,4 +41,6 @@ The app signs a person in with the OAuth 2 flow of HA and keeps its own session.
 
 <!-- SECTION:NOTES:BEGIN -->
 Built on branch ha-login, reviewed by the lead and merged into main 2026-12-25. Not deployed. Each security rule has a test that fails without it (31 rules removed one at a time). Open: criterion 9 needs a real phone and a real HA. Before the login goes on at a live install: scripts that call the management API get 401; the HTTPS proxy must serve the sandbox ports too; the HA user of the app must be an administrator.
+
+Full check on main after the merge: green (app 4667, web 781, integration 157 and 21, machine-agent 377, agent programs 58, cli 47 and 14).
 <!-- SECTION:NOTES:END -->
