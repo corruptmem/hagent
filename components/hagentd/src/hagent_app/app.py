@@ -118,6 +118,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.machine.trace_api import (  # noqa: PLC0415 - import cycle
         MachineTraceApi,
     )
+    from hagent_app.machine.traffic_api import (  # noqa: PLC0415 - import cycle
+        TrafficApi,
+    )
     from hagent_app.outputs import OutputsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.peers.component import (  # noqa: PLC0415 - import cycle
         PeersComponent,
@@ -337,6 +340,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         # The link secret, the HA access token and every API key.
         # TASK-66.11.1: the private key of the GitHub App and its tokens.
         return [link.secret, *settings.secret_values(), *github.secret_values()]
+
+    # The messages between two agents (TASK-268.1). No record and no answer
+    # holds a secret that the app knows.
+    machine.secrets = inspect_secrets
+    http.add_routes(TrafficApi(machine.db_parts, inspect_secrets).routes())
 
     # The inspect views of the harnesses (TASK-243): the inbox items of
     # machine agents.

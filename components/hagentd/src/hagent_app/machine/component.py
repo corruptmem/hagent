@@ -23,7 +23,7 @@ import functools
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -123,6 +123,7 @@ from hagent_app.machine.template_files import SETUP_STATUS, FileWrite
 from hagent_app.machine.templates import KNOWN_HOSTS, STAGING_DIR, Templates
 from hagent_app.machine.terminal_api import TerminalApi, TerminalParts
 from hagent_app.machine.traces import Traces
+from hagent_app.machine.traffic import Traffic
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.version_api import VersionApi
 from hagent_app.machine.versions import MachineVersions
@@ -270,6 +271,10 @@ class MachineComponent:
         # a peer invocation.
         self.a2a: A2a | None = None
         self.submit: Submit | None = None
+        # The record of what the agents send to each other (TASK-268.1), and
+        # the secrets that it must not hold. ``app.py`` binds them.
+        self.traffic: Traffic | None = None
+        self.secrets: Callable[[], Iterable[str]] = tuple
         # The webhook route of the main HTTP port (TASK-210.6). It keeps the
         # call counts of the ports, so it lives as long as the component.
         self.hooks = Hooks(self._hook_parts)
@@ -404,6 +409,8 @@ class MachineComponent:
             session=self.login or check_without_login(ctx.config),
             port_of=self._origin_target,
         )
+        self.traffic = Traffic(ctx.db, self.secrets)
+        await self.traffic.start()
         self.a2a = A2a(
             A2aParts(
                 db=ctx.db,
@@ -412,6 +419,7 @@ class MachineComponent:
                 ensure=self.ensure,
                 submit=lambda: self.submit,
                 held=self.held,
+                traffic=self.traffic,
             )
         )
         self.repos = MachineRepos(
@@ -557,6 +565,9 @@ class MachineComponent:
             await self.radio_streams.stop()
         if self.channel is not None:
             await self.channel.close_all()
+        if self.traffic is not None:
+            # After the channel: the end of an open call makes a record.
+            await self.traffic.close()
         if self.egress is not None:
             await self.egress.close_all()
         if self.repos is not None:

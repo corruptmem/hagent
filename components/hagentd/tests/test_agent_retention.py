@@ -290,6 +290,40 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
         assert rows == [live], query
 
 
+def add_body(conn: sqlite3.Connection, agent_id: str, when: str) -> None:
+    n = conn.execute("SELECT COUNT(*) FROM machine_call_bodies").fetchone()[0]
+    conn.execute(
+        "INSERT INTO machine_call_bodies (ref, side, agent_id, sender_id, at, size,"
+        " body) VALUES (?, 'request', ?, 's', ?, 1, 'x')",
+        (f"call:{n}", agent_id, when),
+    )
+    conn.execute(
+        "INSERT INTO machine_call_reads (agent_id, sender_id, method, path, at,"
+        " count, status) VALUES (?, 's', 'GET', ?, ?, 1, 200)",
+        (agent_id, f"/tasks/{n}", when),
+    )
+
+
+async def test_the_content_of_agent_calls_goes(db: Database) -> None:
+    """TASK-268.1: after 30 days, and with its agent."""
+    gone, live = await make_agent(db, "Gone"), await make_agent(db, "Live")
+
+    def seed(conn: sqlite3.Connection) -> None:
+        for days in (32, 29, 1):
+            add_body(conn, live, at(days))
+        # More than one batch.
+        for _ in range(retention.BODY_BATCH + 10):
+            add_body(conn, gone, at(1))
+
+    await db.run(seed)
+    await delete_agent(db, gone)
+    await prune(db, NOW, pause=0)
+    for table in ("machine_call_bodies", "machine_call_reads"):
+        query = f"SELECT agent_id || at FROM {table} ORDER BY at"  # noqa: S608
+        rows = await db.run(partial(_rows, query=query))
+        assert rows == [live + at(29), live + at(1)], table
+
+
 async def test_egress_records_go_after_30_days(db: Database) -> None:
     """TASK-210.39."""
     agent = await make_agent(db, "Box")
