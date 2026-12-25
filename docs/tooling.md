@@ -151,12 +151,15 @@ The app tests alone took 121 s on the base. One test failed in that run,
 because the path of the temporary folder was too long for a socket. On the
 branch they took 98 s, 99 s and 101 s.
 
-The memory of a full check has a peak of 4.2 GB (4.6 GB with the file cache).
+The memory of a full check has a peak of 4.3 GB (4.9 GB with the file cache).
+This is the highest value of three runs.
 The temporary files use at most 45 MB at one time. The app tests write 4.4 GB
 to the disk in a run (base: 7.4 GB).
 
-The largest cost was not the CPU. A small number of tests waited for a time
-that was not their subject: a default debounce of 5 s, a retry wait of 1 s, or
+On the base, the tests used 414 s of worker time and 258 s of CPU time. So the
+workers waited for about 156 s. This was the largest cost that a change of the
+tests could remove. A small number of tests waited for a time that was not
+their subject: a default debounce of 5 s, a retry wait of 1 s, or
 the close limit of a client. Each such test holds one of the 4 workers. A list
 of the tests with the largest difference between wall time and CPU time finds
 them.

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-25 22:09'
+updated_date: '2026-12-25 22:12'
 labels:
   - tests
 dependencies: []
@@ -106,4 +106,6 @@ Proof: 24 faults in the app. 21 made the changed tests fail. Three did not: a ra
 test_a_wait_takes_no_real_time failed once: the difference of two floats was a little below 600. The test now allows for the rounding. No effect: typescript-eslint with project in place of projectService (64 to 66 s of CPU against 61 to 63 s).
 
 Correction of the count of step 4: 24 faults, 22 of them made at least one changed test fail. The 2 others did not touch the changed part of the inbox warning test, and a third fault there made it fail. The radio timer fault failed the stream test at once, and the quiet-period test only after its events spanned 1.5 s.
+
+Corrections of step 4: the highest peak memory of the full runs is 4.3 GB anonymous and 4.9 GB with the file cache. 26 faults, 24 of them made a changed test fail: two more faults cover the conversation triggers. Each changed test has a fault that it finds.
 <!-- SECTION:NOTES:END -->
