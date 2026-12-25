@@ -97,6 +97,8 @@ MACHINE_TABLES = (
     "machine_inbox",
     "machine_inbox_drops",
     "machine_messages",
+    "machine_chat_order",
+    "machine_chat_reads",
     "machine_options",
     "machine_files",
     "machine_requests",
@@ -316,6 +318,13 @@ def prune_machine_ended_batch(
             " (SELECT 1 FROM code_chat_posts p WHERE p.id = m.id) LIMIT ?",
             (limit,),
         )
+        order = _delete_rowids(
+            conn,
+            "machine_chat_order",
+            "SELECT o.seq FROM machine_chat_order o WHERE NOT EXISTS"
+            " (SELECT 1 FROM code_chat_posts p WHERE p.id = o.message_id) LIMIT ?",
+            (limit,),
+        )
         requests = _delete_rowids(
             conn,
             "machine_requests",
@@ -363,6 +372,7 @@ def prune_machine_ended_batch(
         "machine_call_reads": reads,
         "machine_inbox_drops": drops,
         "machine_messages": fields,
+        "machine_chat_order": order,
         "machine_requests": requests,
     }
 

@@ -324,6 +324,39 @@ async def test_the_content_of_agent_calls_goes(db: Database) -> None:
         assert rows == [live + at(29), live + at(1)], table
 
 
+async def test_the_reads_of_a_chat_go_with_its_agent(db: Database) -> None:
+    """TASK-267.3."""
+    gone, live = await make_agent(db, "Gone"), await make_agent(db, "Live")
+
+    def seed(conn: sqlite3.Connection) -> None:
+        for agent in (gone, live):
+            for n in range(2):
+                conn.execute(
+                    "INSERT INTO machine_chat_order (agent_id, message_id, at)"
+                    " VALUES (?, ?, ?)",
+                    (agent, f"{agent}-{n}", at(1)),
+                )
+            conn.execute(
+                "INSERT INTO machine_chat_reads VALUES (?, 'person', 1)", (agent,)
+            )
+        # The chat retention deleted the post of the other message.
+        conn.execute(
+            "INSERT INTO code_chat_posts (id, agent_id, origin, text, created_at)"
+            " VALUES (?, ?, 'code', 'x', ?)",
+            (f"{live}-1", live, at(1)),
+        )
+
+    await db.run(seed)
+    await delete_agent(db, gone)
+    await prune(db, NOW, pause=0)
+    rows = await db.run(partial(_rows, query="SELECT agent_id FROM machine_chat_reads"))
+    assert rows == [live]
+    rows = await db.run(
+        partial(_rows, query="SELECT message_id FROM machine_chat_order")
+    )
+    assert rows == [f"{live}-1"]
+
+
 async def test_egress_records_go_after_30_days(db: Database) -> None:
     """TASK-210.39."""
     agent = await make_agent(db, "Box")

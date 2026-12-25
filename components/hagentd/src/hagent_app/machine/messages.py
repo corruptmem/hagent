@@ -40,6 +40,7 @@ from typing import Any, Protocol
 from hagent_app import json_text
 from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.traces import touch
+from hagent_app.machine import chat_reads
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.inbox import Inbox, insert_item, iso
 from hagent_app.pins import store as pin_store
@@ -1087,6 +1088,7 @@ class Messages:
                 now,
             ),
         )
+        chat_reads.message_ended(conn, agent_id, ident, now)
         if trace is not None:
             touch(conn, agent_id, trace[0], datetime.fromisoformat(now))
         pin_id, _ = pin_store.pin(
@@ -1139,6 +1141,8 @@ class Messages:
                         " WHERE state = 'draft' AND agent_id = ?",
                         (now, agent_id),
                     )
+                for row in rows:
+                    chat_reads.message_ended(conn, row["agent_id"], row["id"], now)
                 return rows
 
         rows = await self._db.run(run)
@@ -1275,6 +1279,7 @@ def _finish(
 ) -> _Notice | None:
     """Make a message final: the question, the pin and the attachments.
     Return the notice to send, or ``None``."""
+    chat_reads.message_ended(conn, agent_id, ident, now)
     message_id = post_id(ident)
     if fields.choices is not None:
         conn.execute(
