@@ -1,9 +1,11 @@
 ---
 id: TASK-267.5
 title: Agents can address one person
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-25 03:16'
+updated_date: '2026-12-25 05:59'
 labels:
   - people
   - machine

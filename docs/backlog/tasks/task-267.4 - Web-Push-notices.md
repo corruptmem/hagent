@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-25 03:16'
-updated_date: '2026-12-25 05:20'
+updated_date: '2026-12-25 05:59'
 labels:
   - people
   - web
@@ -36,3 +36,9 @@ A notice of an agent reaches the installed web app of a person. HA notifications
 - [ ] #6 The message shows whether the notice went out, and to whom
 - [ ] #7 Tests need no push service
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Merged into main 2026-12-25 after the review of the lead. Not deployed. Not tested on a phone or with a real push service. Known: with Web Push only on a tablet that names itself an iPad or Android, the phone gets no normal notice through HA. The notices of a device end after 30 days with no use, because the session ends.
+<!-- SECTION:NOTES:END -->
