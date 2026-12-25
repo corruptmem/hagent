@@ -113,6 +113,7 @@ const SCREENS = [
   ["settings-pricing", "settings/general/pricing"],
   ["settings-notifications", "settings/general/notifications"],
   ["settings-system", "settings/general/system"],
+  ["settings-account", "settings/general/account"],
   ["health", "health"],
   ...["budget", "models", "skills", "retention", "network"].map((page) => [
     `settings-machine-${page}`,

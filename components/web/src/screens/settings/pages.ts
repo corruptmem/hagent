@@ -11,6 +11,7 @@ import { ModelsPage } from "./agentTypes/Models";
 import { NetworkPage } from "./agentTypes/Network";
 import { NewMachinesPage } from "./agentTypes/NewMachines";
 import { SkillsPage } from "./agentTypes/Skills";
+import { Account } from "./general/Account";
 import { Appearance } from "./general/Appearance";
 import { GitHub } from "./general/GitHub";
 import { Notifications } from "./general/Notifications";
@@ -37,6 +38,7 @@ export const GENERAL_PAGES: readonly SettingsPage[] = [
   { id: "pricing", title: "Pricing", Content: Pricing },
   { id: "notifications", title: "Notifications", Content: Notifications },
   { id: "system", title: "System", Content: System },
+  { id: "account", title: "Account", Content: Account },
 ];
 
 interface AgentTypePage extends SettingsPage {

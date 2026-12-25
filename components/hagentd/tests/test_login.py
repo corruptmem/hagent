@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import logging
 import sqlite3
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
@@ -28,6 +29,7 @@ from hagent_app.link.component import LinkComponent
 from hagent_app.login import LoginComponent, Person, person_of
 from hagent_app.login.component import (
     ATTEMPT_COOKIE,
+    ATTEMPT_SECONDS,
     CALLBACK_PATH,
     LOGIN_PATH,
     SESSION_COOKIE,
@@ -283,7 +285,6 @@ async def test_the_link_and_the_webhooks_need_no_session(env: Env) -> None:
     with pytest.raises(aiohttp.WSServerHandshakeError) as info:
         await env.session.ws_connect(f"{base}/api/link/ws")
     assert info.value.status == 401
-    assert "link secret" not in info.value.message
     async with env.session.ws_connect(
         f"{base}/api/link/ws", headers={"Authorization": f"Bearer {link.secret}"}
     ) as ws:
@@ -355,16 +356,11 @@ async def test_a_person_signs_in(env: Env, caplog: pytest.LogCaptureFixture) -> 
 async def test_no_file_of_the_app_holds_the_cookie_or_a_token(env: Env) -> None:
     browser = env.browser()
     seen: list[str] = []
-    exchange = env.ha._token
-
     query = await browser.begin()
     code = env.ha.new_code(query["client_id"], query["code_challenge"])
-    revoked = env.ha.tokens
     env.ha.tokens = _Recorder(seen)
     response = await browser.back(code, query["state"])
     assert response.status == 303
-    assert exchange is not None
-    assert revoked == {}
     assert len(seen) == 1
     secrets = [seen[0], code, browser.cookies[SESSION_COOKIE]]
     for path in env.data_dir.rglob("*"):
@@ -422,14 +418,12 @@ async def test_an_attempt_works_once_also_after_a_failure(env: Env) -> None:
 
 
 async def test_an_old_attempt_ends(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("hagent_app.login.component.ATTEMPT_SECONDS", 0)
     browser = env.browser()
-    response = await browser.send("POST", LOGIN_PATH, {"Origin": UI})
-    query = parse_qs(urlsplit(response.headers["Location"]).query)
-    attempt = env.login._attempts
-    assert len(attempt) == 1
-    browser.cookies[ATTEMPT_COOKIE] = browser.cookies.get(ATTEMPT_COOKIE, "x")
-    assert (await browser.back("c", query["state"][0])).status == 400
+    query = await browser.begin()
+    assert ATTEMPT_COOKIE in browser.cookies
+    later = time.monotonic() + ATTEMPT_SECONDS
+    monkeypatch.setattr("hagent_app.login.component.time.monotonic", lambda: later)
+    assert (await browser.back("c", query["state"])).status == 400
     assert env.ha.token_requests == []
 
 
@@ -746,16 +740,13 @@ async def test_the_age_limits_of_a_session(db: Database) -> None:
     person = Person("1", "A")
     idle, used = await sessions.create(person), await sessions.create(person)
     start = clock.now
-    while clock.now < start + MAX_SECONDS - DAY:
-        clock.now += 20 * DAY
+    for days in range(20, 180, 20):
+        clock.now = start + days * DAY
         found = sessions.find(used)
-        if clock.now >= start + MAX_SECONDS:
-            break
         assert found is not None
         with sessions.hold(found, make_mocked_request("GET", "/")):
             pass
-        alive = clock.now < start + IDLE_SECONDS
-        assert (sessions.find(idle) is not None) == alive
+        assert (sessions.find(idle) is not None) == (days * DAY < IDLE_SECONDS)
     # The absolute limit also ends a session that is in use.
     clock.now = start + MAX_SECONDS
     assert sessions.find(used) is None

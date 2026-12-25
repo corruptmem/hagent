@@ -7423,6 +7423,20 @@ button.settings-reset {
   margin: -1px;
 }
 
+.account-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.account-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
 .setting-card-foot {
   display: flex;
   flex-wrap: wrap;

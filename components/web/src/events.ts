@@ -4,6 +4,7 @@ import { keys } from "./api/queries";
 import { githubKey } from "./api/github";
 import { machineChatKeys } from "./api/machineChat";
 import { pinKeys } from "./api/pins";
+import { readSession } from "./api/session";
 import { budgetsKey } from "./api/usage";
 import { wsUrl } from "./base";
 import { createReloader } from "./reloader";
@@ -101,6 +102,9 @@ export function useChangeEvents(): void {
       socket.onclose = () => {
         pulseConnection("closed");
         if (stopped) return;
+        // A script cannot see why the app refused a WebSocket. So ask with a
+        // request: with no session, it opens the login page (TASK-267.1).
+        readSession().catch(() => undefined);
         timer = setTimeout(connect, delay);
         delay = Math.min(delay * 2, 30_000);
       };

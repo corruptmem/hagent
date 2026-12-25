@@ -458,6 +458,13 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
 };
 
+/** The account page of the settings (TASK-267.1). */
+export const ACCOUNT = {
+  title: "Account",
+  help: "You sign in with your Home Assistant account. Each person who signs in has all rights of the operator. The session of this browser ends when you sign out, after 30 days without use, or when Home Assistant removes or turns off your user.",
+  off: "The login is off.",
+};
+
 /** The section titles and introductions of the settings screen. */
 export const SETTINGS_SECTIONS = {
   github: {

@@ -1,4 +1,5 @@
 import { appUrl } from "../base";
+import { openLogin } from "../login";
 import type {
   ModelCatalogue,
   DiagnosticsPatch,
@@ -126,6 +127,8 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
   }
   if (!response.ok) {
     const error = (data as ErrorBody | null)?.error;
+    if (response.status === 401 && error?.code === "login_required")
+      openLogin();
     throw new ApiError(
       response.status,
       error?.code ?? "http_error",
