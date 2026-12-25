@@ -57,7 +57,6 @@ replace repeated model calls with cheaper code.
 | Harness | The part of the app that runs one kind of agent (section 6.3). The app has one harness: `machine`. |
 | Machine | The Incus system container of one agent. The agent runs its own programs in it (`design-machine.md`). |
 | Channel | The HTTP interface between a machine and the app (`design-machine.md` section 5). |
-| Runner | The program `hagent_runner` in a machine. It runs an agent repository with `agent.toml` and `handle()` (`design-machine.md` section 20). |
 | Agent definition | The configuration of one agent, owned by the user (section 7). The definition is the **core** of the agent: the agent cannot change it. |
 | Guardrails | The limits in the core: the budget, the HA scopes and the limits on outputs. |
 | Invocation | One call to an agent. |
@@ -592,7 +591,7 @@ the user owns.
 | Agent definitions (the core) | The user | The user, in the management UI. Each change creates a new version (section 10.6). |
 | Files, code and processes in the machine | The agent | The agent. The user can read the files and restore a version of the machine (`design-machine.md` section 11). |
 | Shared skills (section 13.7) | The user | The user, in the management UI. Agents only read them. |
-| Triggers | The agent | The agent, in `agent.toml` of its repository. The runner runs them in the machine (`design-machine.md` section 20.3). Section 12 describes the triggers of the app scheduler. |
+| Triggers | The agent | The agent, in the programs of its machine. Section 12 describes the triggers of the app scheduler. |
 | Managed outputs | The agent | The agent, through the channel. A managed output is an HA entity that the agent defines (section 11). Only the agent sets its value. The user can delete it. |
 | Run records | The runtime | The runtime records them. Retention deletes old records (section 13). |
 | Radio records: the radio store (section 6) | The runtime | The radio store records what the radio tap sends. Agents and the user only read it. Retention and the disk cap delete the oldest records. The export leaves the store out. |
@@ -967,8 +966,7 @@ with no agent and no message after 90 days without a change.
 The definition turns on tool groups. A tool of the app runs through the tool
 executor, which makes the scope check, the audit row and the own-write
 record. A machine agent reaches the tools through the channel
-(`design-machine.md` section 5), and a repository in a machine through the
-client library `hagent`.
+(`design-machine.md` section 5).
 
 **`self`** — `self.list_models`, `self.ask_model` and `self.decide`: the
 known models, one question to a chat model, and one decision request.
@@ -978,9 +976,8 @@ the agent's own outputs: the agent ID comes from the invocation, and a key
 resolves among the outputs of that agent only.
 
 **Removed groups.** `memory`, `manage`, `workspace`, `sandbox` and `skill`
-went with the harnesses that used them (TASK-255.3, TASK-255.4). The five
-`knowledge` tools stay as names only: the client library still has their
-functions, and each call fails with `tool_removed` (TASK-255.5).
+went with the harnesses that used them (TASK-255.3, TASK-255.4). `knowledge`
+and `operator` went with the client library `hagent` (TASK-261.5).
 
 **`peer`** — messages to peer agents (section 7.7): `peer.list` and
 `peer.send`. It is off by default. The scope is the pair: the core of the
@@ -1016,8 +1013,7 @@ the group, before the tool reads the store. `authorize` checks the
 arguments and reads nothing. A result holds at most 100,000 characters of
 JSON. A longer result loses items from the end of its longest list and
 gets `truncated: true`. A machine agent reads the same data through the
-`/radio` paths of the channel (`docs/design-machine.md` section 5.12), and
-a repository in a machine through `hagent.radio` of the client library.
+`/radio` paths of the channel (`docs/design-machine.md` section 5.12).
 The radio triggers of section 12 need the group too.
 
 **`ha`** — Home Assistant, per target (TASK-248). `tools.ha` has four
@@ -1518,13 +1514,12 @@ decision paths of the channel send one. Section 16 describes the adapter.
 A **trigger** starts work for an agent at a time or on an HA event
 (TASK-160).
 
-**Two places.** A machine agent declares its triggers in `agent.toml`, and
-the runner runs them in the machine (`design-machine.md` section 20.3). Such
+**Two places.** A machine agent runs its own triggers, for example with a
+timer in the machine or with the event streams of the channel. Such
 a trigger makes no invocation of the app. The **app scheduler** runs the
 triggers that the app database holds. Since TASK-255, no part of the app
 makes a new one. Stored triggers of machine agents still run. The rest of
-this section describes the app scheduler. The runner follows the same data
-forms.
+this section describes the app scheduler.
 
 A trigger has these fields:
 
@@ -2403,8 +2398,6 @@ Removed by TASK-255.4, with the bubblewrap sandbox of the app container.
 ## 20. Example: a heating agent
 
 Removed by TASK-255: the example used rules and knowledge stores.
-`design-machine.md` section 20 describes how an agent repository works in
-a machine.
 
 ## 21. Out of scope for the first version
 

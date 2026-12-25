@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from hagent_app.tools.executor import CODE_TOOL_NAMES
+from hagent_app.tools.executor import SURFACE_TOOLS
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness import ArtifactScanner, Skills
 
@@ -32,8 +32,8 @@ HAGENT_WORDS = {
     "state/",
     "requests/",
 }
-for _name in CODE_TOOL_NAMES:
-    HAGENT_WORDS |= {_name, _name.replace(".", "_")}
+for _tool in SURFACE_TOOLS:
+    HAGENT_WORDS |= {_tool.name, _tool.name.replace(".", "_")}
 
 
 def _skill_dirs() -> set[str]:

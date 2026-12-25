@@ -27,7 +27,7 @@ from hagent_app.storage import Database
 from hagent_app.tools import ToolContext, ToolResult
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditLog
 from hagent_app.tools.base import ToolEnv
-from hagent_app.tools.executor import CODE_TOOL_NAMES, SURFACE_TOOLS, ToolExecutor
+from hagent_app.tools.executor import SURFACE_TOOLS, ToolExecutor
 from hagent_app.tools.radio_tools import (
     MAX_MINUTE_ROWS,
     MAX_RAW_MINUTES,
@@ -227,10 +227,9 @@ async def test_the_radio_group_is_off_by_default() -> None:
     assert AgentDefinition.from_json(json.dumps(data)).tools.radio is False
 
 
-def test_the_code_library_has_each_radio_tool() -> None:
+def test_the_surface_has_each_radio_tool() -> None:
     names = {t.name for t in SURFACE_TOOLS if t.group == "radio"}
     assert names == {t.name for t in RADIO_TOOLS}
-    assert names <= CODE_TOOL_NAMES
 
 
 # ------------------------------------------------------------ limits

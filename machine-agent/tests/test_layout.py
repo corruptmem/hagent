@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from hagent_agent.settings import METADATA, Settings, metadata_dir
-from hagent_runner import channel as runner_channel
 
 # ``hagent_machine.channel`` is also a function of the package.
 machine_channel = importlib.import_module("hagent_machine.channel")
@@ -17,25 +16,18 @@ machine_channel = importlib.import_module("hagent_machine.channel")
 
 def test_the_defaults_are_the_paths_below_hagent() -> None:
     assert machine_channel.SOCKET == "/hagent/ipc/hagent.sock"
-    assert runner_channel.DEFAULT_SOCKET == "/hagent/ipc/hagent.sock"
     assert Path("/hagent/run") == METADATA
     assert Settings().metadata == METADATA
 
 
-@pytest.mark.parametrize("module", ["machine", "runner"])
 def test_the_socket_of_the_old_layout_counts_only_without_the_new_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     new, old = tmp_path / "ipc.sock", tmp_path / "old.sock"
     monkeypatch.delenv("HAGENT_SOCKET", raising=False)
-    if module == "machine":
-        monkeypatch.setattr(machine_channel, "SOCKET", str(new))
-        monkeypatch.setattr(machine_channel, "OLD_SOCKET", str(old))
-        find = machine_channel.default_socket
-    else:
-        monkeypatch.setattr(runner_channel, "DEFAULT_SOCKET", str(new))
-        monkeypatch.setattr(runner_channel, "OLD_SOCKET", str(old))
-        find = runner_channel.socket_path
+    monkeypatch.setattr(machine_channel, "SOCKET", str(new))
+    monkeypatch.setattr(machine_channel, "OLD_SOCKET", str(old))
+    find = machine_channel.default_socket
     # Neither: the new path, so an error names it.
     assert find() == str(new)
     old.touch()

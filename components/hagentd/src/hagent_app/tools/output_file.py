@@ -2,9 +2,8 @@
 
 The analysis workspace of the app went with the old harnesses (TASK-255.4),
 so no tool can write its result to a file. The argument stays in the
-schemas: the client library keeps its function signatures, and old code
-gets the clear error ``output_file_retired``. Each tool refuses it in
-``authorize``, before it reads data.
+schemas: old code gets the clear error ``output_file_retired``. Each tool
+refuses it in ``authorize``, before it reads data.
 """
 
 from __future__ import annotations
@@ -39,8 +38,6 @@ def check_path(value: str) -> str:
 
 
 WorkspacePath = Annotated[str, Field(max_length=255), AfterValidator(check_path)]
-# The text is in the generated client library. A change of it changes the
-# library.
 OUTPUT_FILE_HELP = (
     "Optional workspace path (for example 'data/kitchen.csv'). With it, the "
     "tool writes its full result to that file and returns only a summary. "

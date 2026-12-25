@@ -105,9 +105,9 @@ _UPSTREAM = frozenset({"ha_error", "audit_failed", "tool_error"})
 # the channel refuses them, so that the answer has the form of
 # the tool ``ha.get_statistics``.
 # The total time of one paged statistics read. It stays under the wait of
-# the runner (``STATISTICS_TIMEOUT`` in ``hagent_runner/transport.py``, 75 s):
-# so the machine gets the error of the channel, not a timeout of its own, and
-# the channel does not work on for a caller that went away.
+# known callers (75 s): so the machine gets the error of the channel, not a
+# timeout of its own, and the channel does not work on for a caller that went
+# away.
 STATISTICS_LIMIT = 60.0
 STATISTICS_KEYS = frozenset(
     {"id", "type", "statistic_ids", "start_time", "end_time", "period"}

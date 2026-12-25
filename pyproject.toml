@@ -1,14 +1,12 @@
 # uv workspace root. Shared tool settings live here.
 #
 # - components/hagentd/: the hagent app (agent runtime).
-# - client/: the client library ``hagent`` for the code of an agent
-#   repository. It runs in the machine of the agent, not in the app.
 # - components/integration/custom_components/hagent/: the HA integration. It
 #   runs inside HA Core's interpreter. Everything targets Python 3.14, the
 #   version HA Core requires, so app and integration stay consistent.
 
 [tool.uv.workspace]
-members = ["components/hagentd", "client"]
+members = ["components/hagentd"]
 # components/integration/ (HA Core pins) and machine-agent/ (the Python of the
 # machine image) are uv projects with their own locks.
 exclude = ["components/integration", "machine-agent"]
@@ -57,8 +55,8 @@ warn_unreachable = true
 plugins = ["pydantic.mypy"]
 # It loads the conftest of the app tests: two modules of one name.
 exclude = ["^agent-program-tests/conftest\\.py$"]
-files = ["components/hagentd/src", "components/hagentd/tests", "agent-program-tests", "client/src"]
-mypy_path = ["components/hagentd/src", "components/hagentd/tests", "agent-program-tests", "client/src"]
+files = ["components/hagentd/src", "components/hagentd/tests", "agent-program-tests"]
+mypy_path = ["components/hagentd/src", "components/hagentd/tests", "agent-program-tests"]
 
 # APScheduler 3 ships no type information.
 # googleapis-common-protos ships stubs but no py.typed marker.
@@ -74,7 +72,7 @@ python = ".venv"
 python-version = "3.14"
 
 [tool.ty.src]
-include = ["components/hagentd/src", "client/src"]
+include = ["components/hagentd/src"]
 
 [tool.ty.rules]
 # Off until the follow-up task moves the code from RetryPromptPart

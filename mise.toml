@@ -73,11 +73,11 @@ run = [
   "{{config_root}}/scripts/heavy uv run pytest",
 ]
 
-# The tests that need the app and an agent program of this repository. They go
-# with these programs (TASK-261.5). The first run installs the packages of
-# machine-agent/. No test of the app needs an agent program.
+# The tests that need the app and the default agent. They go with it
+# (TASK-264.2). The first run installs the packages of machine-agent/. No test
+# of the app needs an agent program.
 [tasks.test-agent-programs]
-description = "Test the agent programs against the app"
+description = "Test the default agent against the app"
 # Not beside the app tests: each one starts HAGENT_TEST_WORKERS processes.
 wait_for = ["test"]
 run = "{{config_root}}/scripts/heavy uv run pytest -n ${HAGENT_TEST_WORKERS:-4} --dist worksteal agent-program-tests"

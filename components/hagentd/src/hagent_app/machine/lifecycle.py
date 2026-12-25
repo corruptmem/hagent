@@ -533,7 +533,7 @@ class Machines:
         An older image loads only ``/opt/hagent/env``, so after the move its
         services would have no env file and no socket. Such a machine keeps
         the old layout, gets the env file of that layout, and shows the
-        problem ``image_outdated`` until ``update-agent.sh`` updates it.
+        problem ``image_outdated``.
 
         The version comes from ``/etc/hagent-image`` of the machine, which
         root in the machine can change. A false value harms only this
@@ -545,8 +545,8 @@ class Machines:
         if self.old_image.get(agent_id, -1) != version:
             _LOG.warning(
                 "machine %s keeps the old layout: its image version is %s, the"
-                " new layout needs %d. Run deploy/machine/update-agent.sh on it,"
-                " then restart it",
+                " new layout needs %d. Revert it to a version with a newer image, or"
+                " move the agent to a new machine",
                 paths.machine,
                 "unknown" if version is None else version,
                 LAYOUT_IMAGE_VERSION,

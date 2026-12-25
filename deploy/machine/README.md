@@ -124,8 +124,7 @@ sudo incus image alias create hagent-default <new fingerprint>
 ```
 
 Keep the old image until the new one works. To go back, move the alias to the
-old fingerprint. Machines that exist keep their root file system. Section 9
-updates the default agent in them.
+old fingerprint. Machines that exist keep their root file system (section 9).
 
 ## 4. Make the machine directory
 
@@ -365,91 +364,26 @@ run the quota script of the copy, and give the switch `quota_override` its old
 value back. So after a run with the installed service, the service turns the
 switch on again in 2 seconds.
 
-## 9. Update the default agent of a machine that exists
+## 9. Machines that exist
 
-A machine keeps the root file system of its create. An app update can need a
-newer default agent. The agent of image version 1 does not read the inbox.
-With an app that has no AG-UI, it gives no answer and shows no error. So
-update each machine of image version 1 in the same maintenance step as the
-app.
+A machine keeps the root file system of its create. The app never changes the
+agent in it, and a new image changes only new machines. The agent, or its
+operator, updates the programs of the machine.
 
-`update-agent.sh` puts the default agent of a new image into one machine. It
-runs on the sandbox host and uses only `incus`, `xz` and `tar`. Copy
-`update-agent.sh`, `update-agent-inside.sh` and the `rootfs.tar.xz` of the
-image build to one folder on the host.
+**The /hagent layout (TASK-256).** A machine that an app before TASK-256 made
+has the old layout: `/opt/hagent` with the env file, the channel at
+`/run/hagent` and the metadata at `/hagent`. The app moves the machine to the
+three mounts below `/hagent` at its next start, and after a revert. It moves a
+machine only when `/etc/hagent-image` in it shows version 11 or later, because
+an older image loads only `/opt/hagent/env`. Else the machine keeps the old
+layout and works, and the agent shows the problem `image_outdated`.
 
-1. Back up the app database. A migration of the app update has no way back.
-2. Save a version of each machine in the UI. The script refuses a machine
-   with no saved version.
-3. Update the app. Image version 11 and later also work with an app from
-   before TASK-256, so the script can also run before the app update.
-4. Check each machine with no change:
+A machine can show this problem after a revert to an old version. Revert it to
+a version with a newer image, or move the agent to a new machine. No script
+updates such a machine: TASK-261.5 removed `update-agent.sh`.
 
-   ```sh
-   sudo ./update-agent.sh --dry-run hagent-<agent ID> rootfs.tar.xz
-   ```
+When no machine has the old layout and no agent shows `image_outdated`, delete
+`opt/` in the machine directory: `sudo rm -r /var/lib/hagent-machines/opt`.
 
-5. Update each machine:
-
-   ```sh
-   sudo ./update-agent.sh hagent-<agent ID> rootfs.tar.xz
-   ```
-
-6. Send a chat message to the agent as a check.
-7. Save a new version of the machine. A revert to an older version brings the
-   old agent back. Run the script again after such a revert.
-
-**The /hagent layout (TASK-256).** A machine that an app before TASK-256
-made has the old layout: `/opt/hagent` with the env file, the channel at
-`/run/hagent` and the metadata at `/hagent`. The app moves the machine to
-the three mounts below `/hagent` at its next start, and after a revert. It
-does not restart a machine for the move. The images before version 11 load
-only `/opt/hagent/env`. So the app moves a machine only when its
-`/etc/hagent-image` shows version 11 or later. Until then, the agent shows
-the problem `image_outdated`. Update the machine with this script before
-or after the app update, and then restart it:
-
-1. Run the script on the machine (steps 4 and 5). The new files load
-   `/hagent/run/env`. Two extra files load `/opt/hagent/env` while the
-   machine has the old layout (see the table).
-2. Restart the machine in the UI. Its next start moves it to the new layout.
-3. Run the script again. It removes the two extra files and the empty
-   `/opt/hagent` folder.
-4. Save a new version. A revert to a version from before step 1 keeps the
-   old layout, and the agent shows `image_outdated` again. Run steps 1 to 3
-   again after such a revert.
-5. When each machine has the new layout, each machine restarted after
-   step 1, and no agent shows `image_outdated`, delete `opt/` in the
-   machine directory. Until its restart, a machine still reads `opt/env`:
-   `sudo rm -r /var/lib/hagent-machines/opt`.
-
-Import image 11 before the app update. With an older image, the app
-refuses to create a new machine (error `image_outdated`). The machines that
-exist keep running, and the availability check only logs a warning.
-
-What the script changes in the machine:
-
-| Path | Change |
-|---|---|
-| `/usr/local/lib/hagent-agent` | The tree of the new image replaces it. |
-| `/etc/hagent-agent/instructions.md` | The new file replaces it. |
-| `/etc/default/hagent-agent` | The new file, with the values of the machine (for example `HAGENT_AGENT_MODEL`). `HAGENT_AGENT_PORT` goes. |
-| `/etc/systemd/system/hagent-agent.service`, `/etc/systemd/system/hagent-runner.service`, `/etc/systemd/system/service.d/10-hagent-env.conf`, `/etc/profile.d/hagent.sh` | The new files replace them. They load `/hagent/run/env`. |
-| `/etc/systemd/system/service.d/05-hagent-env-old-layout.conf`, `/etc/profile.d/hagent-old-layout.sh` | Only while the machine has the old layout: they load `/opt/hagent/env`. A run of the script after the move removes them. |
-| `/root/AGENTS.md` | A link to `/hagent/run/AGENTS.md`, when the path is free or holds the old link to `/hagent/AGENTS.md`. |
-| `/usr/bin/hagent` | The old link to `/opt/hagent/hagent` goes. |
-| `/opt/hagent` | The empty folder goes after the move. |
-| `/etc/hagent-image` | `IMAGE_VERSION` gets the new version, as the last step. |
-
-- The old instructions, settings, units and env files stay in
-  `/etc/hagent-agent/before-image-<version>/`. The agent can have changed
-  them. Move a change that you want to keep into the brief of the agent.
-- The new agent starts with an empty chat history. The old history files stay
-  in `/var/lib/hagent-agent/threads/`, but the new agent does not read them.
-  The chat in the UI does not change.
-- The script stops the agent for some seconds. A turn that runs then stops.
-- Before the stop, the script runs the new agent code once in the machine. It
-  stops when the code does not start or the app has no inbox.
-- A second run on an updated machine changes nothing. After a failure, run
-  the script again.
-- `--project <name>` names another Incus project than `default`.
+With an image before version 11, the app refuses to create a new machine (error
+`image_outdated`). The machines that exist keep running.

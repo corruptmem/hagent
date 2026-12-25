@@ -538,7 +538,7 @@ async def test_the_operator_sees_an_outdated_image(env: Env) -> None:
     outdated = [p for p in found if p.code == "image_outdated"]
     assert len(outdated) == 1
     assert "version 10" in outdated[0].message
-    assert "update-agent.sh" in outdated[0].message
+    assert "a new machine" in outdated[0].message
     machines.old_image.clear()
     found = await env.machine.problems(agent, waiting=False)
     assert all(p.code != "image_outdated" for p in found)

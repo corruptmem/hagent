@@ -17,7 +17,7 @@ out="${1:-${root}/build/app}"
 dest="${out}/hagent"
 
 rm -rf "${dest}"
-mkdir -p "${dest}/source/components/hagentd" "${dest}/source/client" \
+mkdir -p "${dest}/source/components/hagentd" \
   "${dest}/source/components/web" "${dest}/source/components/hagent-cli"
 
 # The image files.
@@ -29,10 +29,6 @@ cp "${root}/pyproject.toml" "${root}/uv.lock" "${root}/.python-version" \
   "${dest}/source/"
 cp "${root}/components/hagentd/pyproject.toml" "${dest}/source/components/hagentd/"
 cp -R "${root}/components/hagentd/src" "${dest}/source/components/hagentd/src"
-# The client library is a member of the uv workspace, so uv reads its
-# project file. The app does not import it. The machine image holds it
-# (deploy/machine/image/build.sh).
-cp "${root}/client/pyproject.toml" "${dest}/source/client/"
 
 # The UI sources, without the local install and build output.
 tar -C "${root}/components/web" \

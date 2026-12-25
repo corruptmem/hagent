@@ -300,26 +300,6 @@ PEER_CASES = [
     ),
 ]
 
-# The operator tools (TASK-86): no built-in harness has them.
-OPERATOR_CASES = [
-    Case("operator.ask", {"question": "Which room?"}, "tool_off"),
-    Case(
-        "operator.request_call",
-        {"tool": "ha.get_state", "arguments": {"entity_id": "light.hall"}},
-        "tool_off",
-    ),
-]
-
-# The knowledge tools (TASK-255.5): no built-in harness has them.
-_NOTE = {"store_id": OTHER_STORE, "path": "MAIN.md"}
-KNOWLEDGE_CASES = [
-    Case("knowledge.list", {"store_id": OTHER_STORE}, "tool_off"),
-    Case("knowledge.read", _NOTE, "tool_off"),
-    Case("knowledge.search", {"query": "boiler"}, "tool_off"),
-    Case("knowledge.write", {**_NOTE, "mode": "create", "content": "x"}, "tool_off"),
-    Case("knowledge.delete", _NOTE, "tool_off"),
-]
-
 # Forks (task-58): the fork runs as the invocation agent. A refused start
 # never reaches the router.
 SELF = {"tools__self": True}
@@ -593,11 +573,12 @@ CASES = [
     *(Case(tool.name, {}, "tool_off") for tool in RADIO_TOOLS),
     # Unknown tool names.
     Case("ha.run_anything", {}, "unknown_tool"),
+    # TASK-261.5 removed the retired tools of the client library.
+    Case("knowledge.read", {"path": "MAIN.md"}, "unknown_tool"),
+    Case("operator.ask", {"question": "Which room?"}, "unknown_tool"),
     *REVIEW_8_CASES,
     *WORKSPACE_CASES,
     *PEER_CASES,
-    *OPERATOR_CASES,
-    *KNOWLEDGE_CASES,
 ]
 
 
@@ -610,7 +591,7 @@ FILTER_TOOLS = {
     "peer.list": "test_peer_list_uses_the_invocation_agent",
     "llm.list_models": "test_llm_list_models_reads_the_catalogue_with_no_model_call",
 }
-NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool", "tool_removed"}
+NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 # Tools whose scope cases run from the code of a code agent (task-66.5):
 # test_code_calls.py and test_code_llm.py. The model scope of llm.ask and
 # llm.decide is the allowed models, which the providers component checks
@@ -618,10 +599,6 @@ NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool", "tool_remove
 CODE_ONLY_TOOLS = {
     "llm.ask",
     "llm.decide",
-    "operator.ask",
-    "operator.request_call",
-    # TASK-255.5: retired. test_the_retired_tools_answer_that_they_are_gone.
-    *(case.tool for case in KNOWLEDGE_CASES),
     # TASK-158: the pin tools. Their queries filter by the invocation agent;
     # test_pin_tools.py has the scope cases.
     "self.pin",
@@ -1246,23 +1223,9 @@ async def test_peer_list_uses_the_invocation_agent(h: Harness) -> None:
 
 @pytest.fixture
 def library_kind() -> Iterator[str]:
-    """A harness kind that calls the tools of the client library."""
+    """A harness kind with the ``llm.*`` tools."""
     with other_kind(Feature.CLIENT_LIBRARY) as kind:
         yield kind
-
-
-async def test_the_retired_tools_answer_that_they_are_gone(
-    h: Harness, library_kind: str
-) -> None:
-    """TASK-158, TASK-159, TASK-255.5: a kind with the client library gets
-    ``tool_removed`` from the old operator and knowledge tools."""
-    agent = await h.agent(kind=library_kind)
-    h.reset()
-    for case in OPERATOR_CASES + KNOWLEDGE_CASES:
-        result = await h.call(agent, case.tool, case.args)
-        assert result.error_code == "tool_removed"
-    assert h.ha.ha_commands() == []
-    assert h.store_calls() == []
 
 
 async def test_llm_list_models_reads_the_catalogue_with_no_model_call(

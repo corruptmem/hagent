@@ -132,8 +132,8 @@ def image_problem(version: int | None, needed: int) -> Problem:
         "image_outdated",
         f"The machine has image {shown}. The /hagent layout needs version"
         f" {needed}, so the machine keeps the old layout with /opt/hagent. Next"
-        " step: run deploy/machine/update-agent.sh on the host for this machine,"
-        " then restart the machine",
+        " step: revert the machine to a version with a newer image, or move the"
+        " agent to a new machine",
     )
 
 

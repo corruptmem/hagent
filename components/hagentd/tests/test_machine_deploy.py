@@ -18,6 +18,7 @@ from hagent_app.machine.egress import EgressLimits
 
 REPO = Path(__file__).resolve().parents[3]
 DROP_IN = REPO / "deploy/machine/hagent.container.d-machine.conf"
+IMAGE_FILES = REPO / "deploy/machine/image/rootfs"
 
 
 def _volumes() -> dict[str, tuple[str, set[str]]]:
@@ -147,3 +148,18 @@ def test_the_unit_has_files_for_all_connections_of_the_egress() -> None:
     limits = EgressLimits()
     served = limits.all_connections + 100 * limits.reserved
     assert hard >= soft > 2 * (2 * served + 100 * 2 * limits.connections)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "etc/systemd/system/hagent-agent.service",
+        "etc/systemd/system/service.d/10-hagent-env.conf",
+        "etc/profile.d/hagent.sh",
+    ],
+)
+def test_the_image_files_load_the_env_file_of_the_new_layout(name: str) -> None:
+    """TASK-256: the env file is in /hagent/run, not in /opt/hagent."""
+    text = (IMAGE_FILES / name).read_text()
+    assert "/hagent/run/env" in text
+    assert "/opt/hagent" not in text

@@ -2,7 +2,7 @@
 
 ``self.ask_model`` and ``self.decide`` let the fallback use other models:
 one question to a chat model, or one decision request. ``llm.ask`` and
-``llm.decide`` are the same calls for the client library. The providers
+``llm.decide`` are the same calls for agent code. The providers
 component checks the model before any request (TASK-157): the app must
 know it, and the setting ``allowed_models`` must allow it. These tools
 spend budget, so they count as writes: a dry run stops them.
@@ -199,10 +199,9 @@ class SelfDecide(Tool):
 
 
 class LlmAsk(SelfAskModel):
-    """``llm.ask``: ``self.ask_model`` for the client library.
+    """``llm.ask``: ``self.ask_model`` for agent code.
 
-    The client library calls it as ``hagent.llm.ask`` (design-code-first
-    10.3). The scope check, the guard and the budget are the same as for
+    The scope check, the guard and the budget are the same as for
     ``self.ask_model``.
     """
 
@@ -222,7 +221,7 @@ class LlmAsk(SelfAskModel):
 
 
 class LlmDecide(SelfDecide):
-    """``llm.decide``: ``self.decide`` for the client library.
+    """``llm.decide``: ``self.decide`` for agent code.
 
     The same rules as ``LlmAsk``.
     """
@@ -308,8 +307,7 @@ class SelfListModels(Tool):
 
 
 class LlmListModels(SelfListModels):
-    """``llm.list_models``: ``self.list_models`` for the code of a code
-    agent (``hagent.llm.list_models``)."""
+    """``llm.list_models``: ``self.list_models`` for agent code."""
 
     name = "llm.list_models"
     group = "llm"

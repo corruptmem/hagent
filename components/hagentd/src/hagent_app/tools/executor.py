@@ -61,9 +61,7 @@ from hagent_app.tools.base import (
     call_writes,
 )
 from hagent_app.tools.ha_tools import HA_TOOLS
-from hagent_app.tools.knowledge_tools import KNOWLEDGE_TOOLS
 from hagent_app.tools.model_tools import MODEL_TOOLS
-from hagent_app.tools.operator_tools import OPERATOR_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pin_tools import PIN_TOOLS
@@ -91,55 +89,18 @@ def _json_schema(model: type[BaseModel]) -> dict[str, Any]:
 
 def tools_with(harness_tools: Iterable[Tool] = ()) -> tuple[Tool, ...]:
     """The tools of the surface with the tools of the harnesses
-    (TASK-208.5). The harness tools go after the knowledge tools, so the model
-    tool list keeps its order."""
-    return HA_TOOLS + KNOWLEDGE_TOOLS + tuple(harness_tools) + _AFTER_HARNESS
+    (TASK-208.5). The harness tools go after the HA tools, so the model tool
+    list keeps its order."""
+    return HA_TOOLS + tuple(harness_tools) + _AFTER_HARNESS
 
 
 _AFTER_HARNESS: tuple[Tool, ...] = (
-    MODEL_TOOLS + PEER_TOOLS + OUTPUT_TOOLS + OPERATOR_TOOLS + PIN_TOOLS + RADIO_TOOLS
+    MODEL_TOOLS + PEER_TOOLS + OUTPUT_TOOLS + PIN_TOOLS + RADIO_TOOLS
 )
 # The tools of the surface: each executor has them. The harness tools come
 # from the app (``ToolsComponent.harness_tools``).
 SURFACE_TOOLS: tuple[Tool, ...] = tools_with()
-# The tools of the client library (design-code-first 10.3). The generator of
-# the library (``client_library/generate.py``) makes one function for each.
-CODE_TOOL_NAMES: frozenset[str] = frozenset(
-    {
-        "ha.get_state",
-        "ha.find_entities",
-        "ha.get_history",
-        "ha.get_statistics",
-        "ha.call_service",
-        "ha.admin_read",
-        "ha.admin_change",
-        "knowledge.list",
-        "knowledge.read",
-        "knowledge.search",
-        "knowledge.write",
-        "knowledge.delete",
-        "llm.ask",
-        "llm.decide",
-        "llm.list_models",
-        "output.set",
-        "peer.list",
-        "peer.send",
-        # Retired (TASK-158, TASK-159): each call fails with tool_removed.
-        "operator.ask",
-        "operator.request_call",
-        # TASK-158: the pins of chat messages for the operator.
-        "self.pin",
-        "self.unpin",
-        "self.list_pins",
-        # TASK-254.3: the reads of the radio store.
-        "radio.list_scanners",
-        "radio.list_devices",
-        "radio.get_device",
-        "radio.get_history",
-        "radio.list_present",
-    }
-)
-# The model tools of the client library. Their audit rows from code count as
+# The model tools of agent code. Their audit rows from code count as
 # reads for the retention rule (TASK-214).
 CODE_MODEL_TOOLS: frozenset[str] = frozenset({"llm.ask", "llm.decide"})
 # The origins whose calls each get an audit row, also a read: the channel of

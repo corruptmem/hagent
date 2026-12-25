@@ -27,7 +27,6 @@ SIGINT.
 | `src/hagent_app/push/` | `PushComponent`: the Web Push devices of the people, the VAPID key and the send to a push service (TASK-267.4). `pins/notify.py` chooses between Web Push and HA, and keeps a notice to the people that a message names (TASK-267.5). |
 | `src/hagent_app/repos/`, `github/` | The push of a repository to GitHub, and the GitHub App that gives the token. |
 | `src/hagent_app/backup/` | The export and the restore of the data folder, and the gate that pauses the git writes. |
-| `src/hagent_app/client_library/` | The generator of the client library `hagent` (`client/`). |
 | `src/hagent_app/tools/` | The tool executor, the scope check, the HA registry snapshot, the audit log and the scope monitor (task-8). |
 | `src/hagent_app/settings/` | `SettingsComponent`: the settings store, the API keys and the settings API (task-20). See "Settings" below. |
 | `src/hagent_app/common/` | The helpers that a harness and the surface share, for example the attachments and the conversation key (TASK-208.2). No harness package imports another harness package (`tests/test_harness_imports.py`). |
@@ -283,10 +282,6 @@ invocation to a store.
 `ha.find_entities` builds the candidates in the read scope and ranks them
 with a word match.
 
-The `knowledge` tools stay in the registry without a store
-(`tools/knowledge_tools.py`), because the client library has a function for
-each of them. Each call fails with `tool_removed` (TASK-255.5).
-
 ### How to add a tool
 
 1. Subclass `Tool` (`tools/base.py`). Set `name`, `group`, `description`
@@ -513,9 +508,8 @@ The `scheduler` package runs the triggers of the agents (design sections
 12 and 14, TASK-160). `SchedulerComponent` starts after the router. It
 submits each invocation through `RouterComponent.submit`.
 
-No part of the app creates a trigger for a machine agent now. The code-agent
-runner runs the triggers of `agent.toml` in the machine
-(`docs/design-machine.md` section 20.3). The scheduler still runs the trigger
+No part of the app creates a trigger for a machine agent now. An agent runs
+its own triggers in its machine. The scheduler still runs the trigger
 rows that the table `scheduler_items` holds.
 
 Terms:

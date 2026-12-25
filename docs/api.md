@@ -625,29 +625,6 @@ The app does not check that HA entities, devices, areas or labels exist. HA
 can be offline, and entities change. The tool executor resolves the scope
 at run time.
 
-### Client library
-
-The client library `hagent` (`client/`, design-code-first section 10) gives
-the code of a **code repository** its tools. A code repository holds an
-`agent.toml` and a function `handle()`. The runner of a machine agent
-(`machine-agent/`) runs it in the machine. The app does not run it.
-
-- The modules `hagent.ha`, `hagent.knowledge`, `hagent.llm`,
-  `hagent.output`, `hagent.peer` and `hagent.self` have one function for
-  each tool. The arguments are the arguments of the tool, as keywords. The
-  function returns the `data` of the tool result.
-- The runner answers each call. It uses the routes of the machine channel
-  (`docs/design-machine.md` section 20), so the app does the scope check
-  and writes the audit log.
-- An error raises `hagent.ToolError` with `code` and `message`.
-- The functions of `hagent.knowledge` stay in the library, but the app has
-  no knowledge stores since TASK-255.5. The runner answers them with an
-  error.
-- `hagent.Result` is the result type, and `hagent.files.write_atomic`
-  writes a file atomically.
-- `python -m hagent_app.client_library.generate` writes the modules from
-  the tool list of the app. A test fails when they differ.
-
 ## Agent object
 
 The API returns an agent as this object:
@@ -3094,9 +3071,9 @@ Terms:
   `ha.call_service` or `ha.admin_change` that is not a read. `output.set`
   is not in the list: the outputs list shows the values of the outputs. A
   denied call and a row of status `dry_run` are not in the list.
-- **Record write**: a value of the testing output of the runner
-  (design-machine 20.6). A repository with `testing = true` writes each
-  service call as one value of the output `<prefix><testing_output>`, and
+- **Record write**: a value of the testing output of an agent
+  (design-machine 20.6). A program in testing mode writes each
+  service call as one value of an own output, and
   does not send it to HA. The app finds such an output by the attributes
   of its newest write: `domain`, `service` and `seq`.
 - **Target**: what a call acts on, as one text:
@@ -3181,13 +3158,13 @@ a target can hold `/` (an admin command type):
   that are not a letter or a digit, so `access_token` has the part
   `token`. A nested value shows as `…`. `summary` and `error` pass the
   redaction of the audit view. A record write whose
-  data the runner cut shows `data too long; the runner cut it`, never the
+  data the program cut shows `data too long; the runner cut it`, never the
   cut JSON text.
 - `context_id` is the HA context ID of the call, or `null`. `origin` is
   `machine`, `code` or `null`. `invocation_id` is `null` when the call had
   no invocation.
 - `truncated` is `true` for a record write whose target or data the
-  runner cut. The target then comes from the state of the value.
+  program cut. The target then comes from the state of the value.
 - The order of the audit source is the call time, then the row ID: the
   order of the index `tool_audit_ha_change`. `before` is the row ID of
   the last call of the page before.
