@@ -213,6 +213,50 @@ describe("what the person read", () => {
     });
   });
 
+  it("goes for each agent, also when the next number is lower", async () => {
+    width(1440);
+    const machine = { ...makeAgent().definition, kind: "machine" };
+    // The numbers of all chats grow together.
+    const numbers = new Map([
+      [AGENT_ID, 57],
+      [OTHER, 40],
+    ]);
+    const { calls } = fakeApi((call) => {
+      const path = call.path.split("?")[0] ?? "";
+      for (const [id, to] of numbers) {
+        if (path === `/api/agents/${id}`)
+          return {
+            status: 200,
+            body: { ...makeAgent(), id, name: id, definition: machine },
+          };
+        if (path === `/api/agents/${id}/machine/chat`)
+          return {
+            status: 200,
+            body: { agent_id: id, entries: [], next_cursor: null, read_to: to },
+          };
+        if (path === `/api/agents/${id}/machine/chat/read`)
+          return { status: 200, body: { read: true } };
+      }
+      return undefined;
+    });
+    const reads = () =>
+      calls.filter((c) => c.path.endsWith("/chat/read")).map((c) => c.body);
+    const { router } = renderApp(`/agents/${AGENT_ID}/chat`);
+    await waitFor(() => {
+      expect(reads()).toEqual([{ to: 57 }]);
+    });
+    await act(() =>
+      router.navigate({
+        to: "/agents/$agentId/chat",
+        params: { agentId: OTHER },
+        search: {},
+      }),
+    );
+    await waitFor(() => {
+      expect(reads()).toEqual([{ to: 57 }, { to: 40 }]);
+    });
+  });
+
   it("does not go while the page is hidden", async () => {
     width(390);
     const { reads } = app();
