@@ -15,14 +15,17 @@ gives the reasons.
 | Podman | The container engine of the host. It runs the app container. |
 | Quadlet | The Podman part that makes a systemd service from a `.container` file. |
 | Long-lived token | An HA access token that does not expire. HA makes it for one HA user. |
+| TLS proxy | A web server that receives HTTPS and sends plain HTTP to the app. |
+| Sandbox origin | The address of the pages of one machine agent: the host name of the UI with a port of its own. |
 | Link secret | The shared secret of the integration link (`docs/link.md`). The app makes it at the first start. |
 
 ## What the operator does by hand
 
 - The app connects to HA with the long-lived token of an HA user.
 - You add the integration in HA by hand (step 6).
-- The UI has no login. The app accepts UI and API requests only from the
-  addresses and networks in `ingress.allowed_addresses`.
+- The app accepts UI and API requests only from the addresses and networks in
+  `ingress.allowed_addresses`.
+- The login with HA is off until you set up HTTPS (section 12).
 - You write the options in `/var/lib/hagent/options.json`.
 - You back up the VM on the hypervisor (section 10). An HA backup does not
   hold the data of hagent.
@@ -144,8 +147,8 @@ image, set `BUILD_FROM` before the script:
    ```
 
    - `ingress.allowed_addresses`: the addresses or networks (CIDR, for
-     example `192.0.2.0/24`) that may open the UI and the API. The UI has
-     no login. List a network only if you trust every computer on it. An
+     example `192.0.2.0/24`) that may open the UI and the API. The login
+     is off at first. List a network only if you trust every computer on it. An
      empty list refuses every UI and API request. The integration link does not use this list. It uses the link
      secret.
    - `link.host`: the host name or address of the host, as HA reaches it.
@@ -196,6 +199,7 @@ an error. The app ignores the sections of removed parts, for example
 | `log_level` | The level of the app log. |
 | `ingress.allowed_addresses` | The addresses and networks that may open the UI and the API. The default is the empty list, which refuses each request. |
 | `ingress.ui_origins` | More origins at which you open the UI. |
+| `login.ha_url` | The address of HA in your browser. It turns the login on (section 12). |
 | `link.host` | The host name or address of the host, as HA reaches it. |
 | `providers.openai_api_key` | An OpenAI API key. |
 | `providers.openrouter_api_key` | An OpenRouter API key. |
@@ -390,6 +394,7 @@ The export leaves out:
 |---|---|
 | The provider API keys (in the settings and in `options.json`) | The export can leave the host. You set the keys again on the new host. |
 | `options.json` | It holds the settings of the host (allowed addresses, link host) and the provider API keys. You write it on the new host. |
+| The login sessions | Each person signs in again on the new host. |
 | The HA token | It is in `/etc/hagent/hagent.env`, not in the data folder. |
 | `machine-repos/`, `machine-templates-git/` | Mirrors of repositories in the machines. The app copies them again. |
 | `radio/` | The radio store: a cache. The tap collects the data again. |
@@ -558,3 +563,121 @@ you must keep safe from the app. Do not give other users the group
 removes the root access, but it shows each channel socket file with the
 owner `nobody`. `docs/design-machine.md` (section 17) gives the
 two options.
+
+## 12. HTTPS and the login
+
+With the login on, each person signs in with their own HA account. The login
+needs HTTPS: a browser accepts the cookie of the app only over HTTPS. An install
+with no HTTPS stays as it is, with the login off.
+
+Each person who signs in has all rights of the operator. HA decides who has an
+account. A user with no administrator rights in HA can sign in too.
+
+You need:
+
+- A host name for hagent, for example `hagent.example.lan`.
+- A certificate for this name that each phone and computer trusts. A public
+  certificate authority with a DNS check works for a host that is not on the
+  internet.
+- A TLS proxy on the host. This guide uses nginx.
+
+The proxy must serve two things with the same host name:
+
+- The UI, on port 443.
+- Each port of the sandbox origins, on the same port number. Without this part,
+  the pages of the machine agents do not open. The default range is 18000 to
+  18999. This guide uses 18000 to 18099, one port for each machine agent: 1000
+  ports pass the default connection limit of nginx (`worker_connections`).
+
+### Set up the proxy
+
+1. Set `"origin_port_last": 18099` in the section `machine` of
+   `/var/lib/hagent/options.json`. Then change
+   `/etc/containers/systemd/hagent.container.d/publish.conf`. nginx uses the
+   sandbox ports on the LAN address, so the app publishes them on loopback only:
+
+   ```ini
+   [Container]
+   PublishPort=<LAN address>:8099:8099
+   PublishPort=127.0.0.1:8099:8099
+   PublishPort=127.0.0.1:18000-18099:18000-18099
+   ```
+
+   Port 8099 stays on the LAN address, because the integration link uses it.
+   Remove a line for port 80. Run `sudo systemctl daemon-reload`, and restart
+   the app before you start nginx.
+2. Install nginx, and write `/etc/nginx/conf.d/hagent.conf`. Replace the
+   address, the network, the host name and the paths of the certificate:
+
+   ```nginx
+   map $http_upgrade $connection_upgrade {
+     default upgrade;
+     ''      close;
+   }
+
+   ssl_certificate     /etc/ssl/hagent/fullchain.pem;
+   ssl_certificate_key /etc/ssl/hagent/key.pem;
+
+   # Only these computers reach the UI.
+   allow 192.0.2.0/24;
+   deny  all;
+
+   proxy_http_version 1.1;
+   proxy_set_header Host       $http_host;
+   proxy_set_header Upgrade    $http_upgrade;
+   proxy_set_header Connection $connection_upgrade;
+   proxy_buffering         off;
+   proxy_request_buffering off;
+   proxy_read_timeout      1h;
+   client_max_body_size    0;
+
+   server {
+     listen 192.0.2.20:443 ssl;
+     server_name hagent.example.lan;
+     location / { proxy_pass http://127.0.0.1:8099; }
+   }
+
+   server {
+     listen 192.0.2.20:18000-18099 ssl;
+     server_name hagent.example.lan;
+     location / { proxy_pass http://127.0.0.1:$server_port; }
+   }
+   ```
+
+   `Host` must be `$http_host`, with the port. The app compares it with
+   `ingress.ui_origins`.
+3. The app sees the address of the proxy, not of the browser. So
+   `ingress.allowed_addresses` must have the address from which the proxy
+   connects. The log of the app shows it when it refuses the first request.
+   nginx now checks the address of the browser (`allow` and `deny`). Remove the
+   other addresses from the list, so that nobody goes around the proxy.
+
+### Turn the login on
+
+1. Add these two options to `/var/lib/hagent/options.json`. Keep the other
+   keys of the file:
+
+   ```json
+   {
+     "ingress": {"ui_origins": ["https://hagent.example.lan"]},
+     "login": {"ha_url": "https://ha.example.lan"}
+   }
+   ```
+
+   `login.ha_url` is the address at which a browser opens HA. It can differ from
+   `HAGENT_HA_URL`. The app does not start when `ui_origins` has no `https`
+   origin.
+2. Restart the app. The log shows `the login is on`.
+3. Open `https://hagent.example.lan` and select "Sign in with Home Assistant".
+
+A person signs out on the page Settings > Account. The app also ends the
+sessions of a user in about one minute after you delete the user or turn the
+user off in HA. The HA user of the app must be an administrator for this check.
+
+A script that calls the API without a browser gets 401 when the login is on.
+Webhooks and the integration link need no login.
+
+### Turn the login off
+
+Remove `login.ha_url` and restart the app. Do this when you cannot sign in. The
+app then admits each address in `ingress.allowed_addresses` with no login.

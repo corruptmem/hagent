@@ -283,7 +283,7 @@ once. The app makes the secret at its first start.
 
 ### 6.1 Access rules for the management UI
 
-The UI has no login. The app decides by address and by origin:
+The app decides by address, by origin and by session:
 
 - The app listens on port 8099, or on the port in `HAGENT_PORT`.
 - The app answers only the addresses and networks in the option
@@ -297,9 +297,43 @@ The UI has no login. The app decides by address and by origin:
 - The integration link and the machine channel do not use the address
   list. The link uses its secret. The channel uses the socket of the
   machine.
+- With the login on, each request also needs a session (below).
 - Each person who can open the UI has the rights of the operator. The app
   records a UI change with the actor `person`, with no name.
 - The UI uses relative URLs with the base path `/`.
+
+**The login** (TASK-267.1, ADR
+[Identify people with the HA login](decisions/2026-12-25-identify-people-with-the-ha-login.md)).
+A person signs in with an HA account. The option `login.ha_url` turns the login
+on. It is off by default, because it needs HTTPS. The app logs the state of the
+login at each start.
+
+- A **session** is the proof that a person signed in. The browser holds a
+  random value in a cookie. The app stores only the SHA-256 hash of the value.
+- The app uses the OAuth 2 login of HA with PKCE. **PKCE** ties the login code
+  to the app that asked for it. A `state` value and a second cookie tie the
+  login to one browser. The app exchanges the code at the HA address of the
+  app, reads the ID and the name of the user, and revokes the token at once.
+  It stores no HA token of a person.
+- Each route needs a session, also a new route. Three groups are exempt,
+  because they check their caller themselves: the integration link, the
+  webhooks of machine ports and the login routes. The machine channel is a
+  different listener and has no session.
+- The sandbox origins of machine agents need the same session. A browser sends
+  a cookie to each port of a host.
+- A browser accepts the cookie only over HTTPS and only from an HTTP answer.
+  The forward to a machine drops each cookie.
+- A page on another port of the host is the same site for a browser. It can
+  start a `GET` with the cookie. So the check refuses an API request that a
+  page of another origin started. No `GET` starts or ends a session.
+- The app compares the sessions with the user list of HA each minute. It ends
+  the sessions of a user that HA removed or turned off. A session continues
+  while HA is down.
+- A session ends after 30 days without use, and 180 days after the login. The
+  end of a session also closes its open streams, WebSockets and terminals.
+- Each handler can read the person of the request (`person_of`).
+- The app trusts no header about HTTPS. The `https` origins of
+  `ingress.ui_origins` tell it that a TLS proxy is in front.
 
 ### 6.2 Installation
 
@@ -2193,9 +2227,10 @@ keys to HA and never writes them to logs.
   addresses over HTTPS, with size, time and archive limits (section 13.7).
   Imported skills add a supply-chain risk: the operator chooses each
   import, and each version keeps its source pin.
-- The management UI has no login. Only the addresses of
-  `ingress.allowed_addresses` reach it (section 6.1). It can change any agent
-  definition, so it is as sensitive as HA admin access.
+- Only the addresses of `ingress.allowed_addresses` reach the management UI,
+  and with the login on it also needs a session (section 6.1). The UI can
+  change any agent definition, so it is as sensitive as HA admin access. The
+  login is off until the operator sets `login.ha_url`.
 - API keys stay in the app. The UI shows them only masked.
 - The code of an agent runs in its machine, not in the app container. The
   machine reaches the app only through its channel, and other hosts only

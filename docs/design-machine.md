@@ -3174,8 +3174,12 @@ operator, through the sandbox origin of the agent.
   for each host name, for all ports. So a cookie of one agent would reach the
   UI and the pages of each other agent on the same host. A script of a page can
   still read and write the cookies of the host with `document.cookie`. So a
-  page must not keep a secret in a cookie. The UI has no login, so it has no
-  cookie to lose.
+  page must not keep a secret in a cookie. A script cannot read or replace the
+  session cookie of the UI (`design.md` section 6.1): it is `HttpOnly`, and its
+  name has the prefix `__Host-Http-`. A script can set many cookies, so that
+  the browser drops the session cookie. The person then signs in again.
+- With the login on, each request to a sandbox origin needs a session
+  (TASK-267.1). The end of the session closes the open answers of the port.
 - WebSocket upgrades do not pass in this version. Section 18.16 gives the
   reason and the rules that a later build needs (TASK-210.44).
 
@@ -3272,9 +3276,9 @@ The cost and the limits:
 
 `ui` ports put HTML of the agent in the browser of the operator. MCP
 Apps views did so too until ADR 2026-12-10. Rich views now wait for a
-later decision (below). The UI has no login, and the address guard passes the
-browser of the operator. Without the rules below, a page of the agent
-could call the management API as the operator.
+later decision (below). The address guard passes the browser of the operator,
+and the browser sends the session cookie to each port of the host. Without the
+rules below, a page of the agent could call the management API as the operator.
 
 - **One origin for each agent.** The app serves the content of a
   machine agent only from the sandbox origin of that agent: a listener
@@ -3357,9 +3361,8 @@ add to them:
   input and result, and forwards `tools/call` and `resources/read`. It
   refuses each other request of a view (`ui/open-link`, `ui/message` and
   the others) with the JSON-RPC error `-32601`.
-- **The Origin check** runs on each install (`ingress/origin.py`). The UI
-  has no
-  login, so the check also stops cross-site requests and DNS rebinding
+- **The Origin check** runs on each install (`ingress/origin.py`), with the
+  login on or off. The check also stops cross-site requests and DNS rebinding
   from other pages in the browser of the operator. It compares `Host`
   with a list of UI hosts (loopback, `link.host`, `ingress.ui_origins`),
   not with the request itself. It compares `Origin` with `Host`, port
@@ -3473,7 +3476,7 @@ nothing more. The address must be public and not in a network of the sandbox
 host, as for a name. So the proxy refuses each address of the host on these
 ports: each interface, IPv4 and IPv6, the loopback forms and each IPv6 form of
 an IPv4 address. Without this rule, a machine could reach the management API,
-which has no login, or the ports of each other agent. The port of each
+which can have no login, or the ports of each other agent. The port of each
 `ingress.ui_origins` entry is a protected port too (443 or 80 when the entry
 names no port): a reverse proxy in front of hagent can listen there.
 
