@@ -18,6 +18,7 @@ from typing import Any, cast
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.common.people import Person
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.radio_routes import RadioChannel
@@ -218,6 +219,22 @@ async def test_messages_and_the_inbox(chat_env: ChatEnv) -> None:  # noqa: F811
     facts = await cli(sock, "self", "get")
     assert facts.code == 0, facts.err
     assert "routes" not in facts.out
+
+
+async def test_the_text_output_names_the_person(chat_env: ChatEnv) -> None:  # noqa: F811
+    """TASK-267.2: each message and each item has the name of its person."""
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    person = Person("a" * 32, "Ann Example")
+    await chat_env.chat.send(agent.id, "Hi", person=person)
+    await chat_env.chat.send(agent.id, "No login", person=None)
+    read = await cli(sock, "inbox", "read", "--wait", "25")
+    assert read.out.count("user_name: ") == 1
+    assert "user_name: Ann Example" in read.out
+    listed = await cli(sock, "message", "list")
+    header, *rows = [line.split("\t") for line in listed.out.splitlines()]
+    at = header.index("user_name")
+    assert [(r[at], r[-1]) for r in rows] == [("Ann Example", "Hi"), ("-", "No login")]
 
 
 async def test_a_service_reads_its_inbox_and_adds_to_default(
