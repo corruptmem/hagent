@@ -2405,7 +2405,7 @@ the newest message first. Only messages of the last 30 days count.
 
 `name` is `null` for an agent that the app does not know.
 
-`GET api/agents/{id}/machine/traffic/{peer}?limit=<1 to 100>&before=<cursor>`
+`GET api/agents/{id}/machine/traffic/{peer_id}?limit=<1 to 100>&before=<cursor>`
 returns the messages of the two agents, the newest first. The default of
 `limit` is 30. `before` is the `next_cursor` of the page before.
 
@@ -2449,7 +2449,7 @@ returns the messages of the two agents, the newest first. The default of
 - `reads` has at most 20 read paths of the two agents, with the same fields and
   `direction`. Only the first page has them.
 
-`GET api/agents/{id}/machine/traffic/{peer}/bodies/{body}` returns the raw text
+`GET api/agents/{id}/machine/traffic/{peer_id}/bodies/{body_id}` returns the raw text
 of one side. `{body}` is the `id` of the side.
 
 ```json

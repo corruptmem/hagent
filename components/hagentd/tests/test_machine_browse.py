@@ -1106,6 +1106,9 @@ def test_the_channel_of_the_agent_has_no_file_route() -> None:
         # The management route of the subscriptions (TASK-210.28): it takes
         # only the HEADERS of browse_api, and the channel does not serve it.
         "subscriptions_api.py",
+        # The management routes of the messages between agents (TASK-268.1): the
+        # same, only the HEADERS, and the channel does not serve them.
+        "traffic_api.py",
         # The mirror of a registered git repository (TASK-241.7). It reads
         # only the git files of the folder that the machine registered and
         # gives the machine back only commit IDs and error codes: no content
