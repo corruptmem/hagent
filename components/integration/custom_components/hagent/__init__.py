@@ -3,7 +3,7 @@
 The integration is thin. It holds no agent configuration. It keeps one
 link to the hagent app (``link.py``), shows one device per agent, and
 forwards invocations: the ``hagent.invoke`` action, the AI Task entities,
-the Assist conversation entities and the declared inputs of code agents
+the Assist conversation entities and the managed inputs of agents
 (button, select, number, text and switch entities). See ``docs/link.md`` and design
 sections 6, 9.2, 9.3 and 15. The radio tap (``radio.py``, TASK-254.1) is the
 one stated exception to the thin integration: on request from the app, it

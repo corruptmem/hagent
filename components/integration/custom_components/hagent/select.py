@@ -1,4 +1,4 @@
-"""The declared select inputs of code agents (TASK-83)."""
+"""The managed select inputs of agents (TASK-83, TASK-271)."""
 
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ async def async_setup_entry(
     entry: HagentConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add a select for each declared select input."""
+    """Add a select for each managed select input."""
     setup_input_platform(hass, entry, async_add_entities, "select", HagentInputSelect)
 
 
 class HagentInputSelect(HagentInputEntity, SelectEntity):
-    """A select. Each change starts one invocation of the agent code."""
+    """A select. Each change becomes an inbox item of the agent."""
 
     @property
     def options(self) -> list[str]:

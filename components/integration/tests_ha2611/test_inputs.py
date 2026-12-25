@@ -1,4 +1,4 @@
-"""Tests of the declared input entities against HA Core 2026.11.1 (TASK-83).
+"""Tests of the managed input entities against HA Core 2026.11.1 (TASK-83).
 
 No released pytest-homeassistant-custom-component supports HA Core 2026.11
 yet. These tests therefore call each entity directly, with a fake runtime
@@ -74,6 +74,12 @@ class FakeRuntime:
 
     def index(self, agent: Mapping[str, Any]) -> AgentIndex:
         return index_agent(agent)
+
+    def output_name(
+        self, agent: Mapping[str, Any], item: Mapping[str, Any], unique_id: str
+    ) -> str:
+        assert unique_id == f"{agent['id']}_input_{item['key']}"
+        return str(item["name"])
 
     async def set_input(
         self, agent_id: str, key: str, value: Any, context: Context | None

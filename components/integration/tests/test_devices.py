@@ -166,6 +166,80 @@ async def test_an_output_moves_and_a_dropped_device_goes(
     assert parent is not None and entity_device(hass, "room") == parent.id
 
 
+def target(**changes: Any) -> dict[str, Any]:
+    """A number input (TASK-271)."""
+    return {
+        "key": "target",
+        "name": "Bedroom Climate Target",
+        "platform": "number",
+        "min": 5.0,
+        "max": 25.0,
+        "step": 0.5,
+        "value": 20,
+        "value_at": None,
+        "device": None,
+        **changes,
+    }
+
+
+def input_entry(hass: HomeAssistant) -> er.RegistryEntry | None:
+    entities = er.async_get(hass)
+    eid = entities.async_get_entity_id("number", DOMAIN, f"{AGENT}_input_target")
+    return None if eid is None else entities.async_get(eid)
+
+
+def input_device(hass: HomeAssistant) -> str | None:
+    entry = input_entry(hass)
+    return None if entry is None else entry.device_id
+
+
+async def test_an_input_goes_on_its_device_moves_and_keeps_its_entity_id(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-271: a managed device can have inputs only. A move comes before
+    the removal of a device, so the entity and its ID stay."""
+    ar.async_get(hass).async_create("Bedroom")
+    fake_app.agents = [
+        agent(devices=[BED, HALL], outputs=[], inputs=[target(device="bed")])
+    ]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: input_entry(hass) is not None)
+    first, bed = input_entry(hass), device_of(hass, "bed")
+    assert first is not None and bed is not None
+    assert first.device_id == bed.id
+    # The names of the area and the device do not come two times.
+    state = hass.states.get(first.entity_id)
+    assert state is not None
+    assert state.attributes["friendly_name"] == "Climate Target"
+
+    async def push(devices: list[Any], **changes: Any) -> None:
+        snapshot = agent(devices=devices, outputs=[], inputs=[target(**changes)])
+        await fake_app.push({"type": "agent", "agent": snapshot})
+
+    await push([HALL], device="hall")
+    await wait_for(hass, lambda: device_of(hass, "bed") is None)
+    hall = device_of(hass, "hall")
+    assert hall is not None and input_device(hass) == hall.id
+    await push([])
+    await wait_for(hass, lambda: device_of(hass, "hall") is None)
+    parent, last = device_of(hass, None), input_entry(hass)
+    assert parent is not None and last is not None
+    assert (last.device_id, last.entity_id) == (parent.id, first.entity_id)
+
+
+async def test_an_app_before_revision_20_keeps_inputs_on_the_agent_device(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    old = target()
+    del old["device"]
+    fake_app.revision = 19
+    fake_app.agents = [agent(devices=[BED], outputs=[], inputs=[old])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: input_entry(hass) is not None)
+    parent = device_of(hass, None)
+    assert parent is not None and input_device(hass) == parent.id
+
+
 async def test_a_renamed_entity_stays_on_its_new_device(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:

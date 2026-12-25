@@ -1,4 +1,4 @@
-"""The declared text inputs of code agents (TASK-83)."""
+"""The managed text inputs of agents (TASK-83, TASK-271)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ async def async_setup_entry(
     entry: HagentConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add a text for each declared text input."""
+    """Add a text for each managed text input."""
     setup_input_platform(hass, entry, async_add_entities, "text", HagentInputText)
 
 
@@ -26,7 +26,7 @@ def _length(value: object, default: int) -> int:
 
 
 class HagentInputText(HagentInputEntity, TextEntity):
-    """A text. Each change starts one invocation of the agent code."""
+    """A text. Each change becomes an inbox item of the agent."""
 
     @property
     def native_value(self) -> str | None:

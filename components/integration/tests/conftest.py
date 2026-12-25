@@ -52,7 +52,16 @@ COMMAND_FIELDS = {
     "cancel": {"type", "id", "invocation_id"},
     "set_enabled": {"type", "id", "agent_id", "enabled"},
     "ping": {"type", "id"},
-    "input": {"type", "id", "agent_id", "key", "value", "user_id", "context_id"},
+    "input": {
+        "type",
+        "id",
+        "agent_id",
+        "key",
+        "value",
+        "user_id",
+        "user_name",
+        "context_id",
+    },
     "radio_records": {"type", "id", "source", "scanners"},
 }
 
@@ -87,7 +96,7 @@ class FakeApp:
         self._tasks: set[asyncio.Task[None]] = set()
         self.port = 0
         # The link revision in the hello (2 adds managed outputs, 4 the
-        # declared inputs).
+        # inputs, 20 an input on a managed device).
         self.revision = 2
         # Fields that the hello gets on top of the fixture (TASK-138). The
         # value None leaves the field out.

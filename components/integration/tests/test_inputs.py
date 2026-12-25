@@ -1,4 +1,4 @@
-"""Tests of the declared input entities (link revision 4, TASK-83).
+"""Tests of the managed input entities (link revision 4, TASK-83, TASK-271).
 
 A fake app sends agent snapshots with the field ``inputs``. The tests
 check that each kind appears under the agent device with a fixed unique
@@ -171,8 +171,22 @@ async def test_each_change_sends_one_input_command_with_the_user(  # noqa: PLR09
     assert command["key"] == key
     assert command["value"] == sent
     assert type(command["value"]) is type(sent)
-    assert command["user_id"] == user.id
+    assert (command["user_id"], command["user_name"]) == (user.id, "Person")
     assert command["context_id"] == context.id
+
+
+async def test_an_automation_sends_no_user(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    await _ready(hass, fake_app, ALL)
+    await hass.services.async_call(
+        "button",
+        "press",
+        {"entity_id": input_entity(hass, "button", "too_cold")},
+        blocking=True,
+    )
+    [command] = [c for c in fake_app.commands if c["type"] == "input"]
+    assert (command["user_id"], command["user_name"]) == (None, None)
 
 
 async def test_a_refused_change_raises_an_ha_error(
