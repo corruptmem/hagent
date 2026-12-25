@@ -43,3 +43,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Keep agent programs out of this repository](2026-12-23-keep-agent-programs-out-of-this-repository.md) (2026-12-23)
 - [Identify people with the HA login and reach them through a web app](2026-12-25-identify-people-with-the-ha-login.md) (2026-12-25)
 - [Let agents talk in rooms and call the APIs of their peers](2026-12-25-let-agents-talk-in-rooms.md) (2026-12-25)
+- [Show agent panels in the chat with A2UI](2026-12-25-show-agent-panels-in-the-chat-with-a2ui.md) (2026-12-25)
