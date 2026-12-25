@@ -201,7 +201,14 @@ def chat_entries(
             found = request_rows.of_card(conn, agent_id, request)
             if found is not None:
                 entries.append(
-                    {"type": "request", "cursor": cursor, **found, "turn": turn}
+                    {
+                        "type": "request",
+                        "cursor": cursor,
+                        **found,
+                        "notice": row["notice"],
+                        "notice_to": row["notice_to"],
+                        "turn": turn,
+                    }
                 )
         elif row["kind"] == "step":
             entries.append(

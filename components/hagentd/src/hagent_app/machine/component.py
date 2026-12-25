@@ -395,6 +395,7 @@ class MachineComponent:
         self.messages = Messages(
             ctx.db, self.inbox, pins=lambda: self.pins, publish=self._publish
         )
+        await self.messages.forget_sends()
         self.options = Options(ctx.db, self._publish)
         self.files = Files(
             ctx.db,

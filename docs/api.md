@@ -193,6 +193,64 @@ A request of the HA integration can name an HA user in its `caller` data (the
 `invoke` message of `docs/link.md`). HA gives this value, not a session. The app keeps it in the
 stored request, and never copies it to the two fields.
 
+## Web Push
+
+A **device** is one browser that gets the notices of the agents through its push
+service (TASK-267.4). It belongs to the login session of the browser, and the
+end of the session ends it. A person sees and changes only the own devices.
+
+### GET api/push
+
+```json
+{"available": true, "public_key": "<base64url>",
+ "devices": [
+   {"id": "<32 hex>", "name": "Chrome on Android", "created_at": "...",
+    "this_browser": true, "endpoint_sha256": "<64 hex>"}
+ ]}
+```
+
+- `available` is false when the login is off. `public_key` is then null, and
+  `devices` is empty.
+- `public_key` is the VAPID key for `PushManager.subscribe`.
+- The app makes `name` from the header `User-Agent`.
+- `endpoint_sha256` is the SHA-256 of the endpoint. The page compares it with the
+  subscription of the browser. It is null for another device. No response holds an
+  endpoint.
+
+### PUT api/push/device
+
+Turn the notices on for this browser. The body is the subscription:
+
+```json
+{"endpoint": "https://<push service>/...", "keys": {"p256dh": "<base64url>", "auth": "<base64url>"}}
+```
+
+A session has one device. A second request replaces it. The response is the
+object of `GET api/push`.
+
+Errors: 400 `invalid_body`; 400 `invalid_subscription` (the endpoint is not a
+public `https` address on port 443, or a key is not valid); 401 `login_required`
+(the session ended); 409 `login_off`.
+
+### DELETE api/push/devices/{device_id}
+
+Turn the notices off for one device of the person. The response is the object of
+`GET api/push`. 404 `device_not_found`; 409 `login_off`.
+
+### POST api/push/devices/{device_id}/test
+
+Send a test notice to one device of the person, and wait for the push service.
+The response is `{"result": "<result>"}`:
+
+| Result | Meaning |
+|---|---|
+| `sent` | The push service took the notice. |
+| `gone` | The subscription ended. The app removed the device. |
+| `refused` | The push service refused the notice. |
+| `unreachable` | The push service gave no answer, or it has a fault. |
+
+Errors: 404 `device_not_found`; 409 `login_off`.
+
 ## Agent definition
 
 The definition holds the fields of design section 7.1. The definition is
@@ -1094,7 +1152,7 @@ messages").
     "role": "agent", "kind": "text", "text": "The hall is at 19.5 °C.",
     "state": "final", "title": null, "in_reply_to": "inbox-1234",
     "started_by": "inbox-1234", "choices": null, "question": null,
-    "pin": null, "notify": null, "notice": "none", "expires_at": null,
+    "pin": null, "notify": null, "notice": "none", "notice_to": null, "expires_at": null,
     "trace": {"trace_id": "<32 hex>", "span_id": "<16 hex>"},
     "attachments": [], "created_at": "...", "updated_at": "...",
     "turn": {"trace_id": "<32 hex>", "item_id": "inbox-1234",
@@ -1121,12 +1179,21 @@ messages").
 - A question has `choices` (`[{"id", "label"}]`) and `question`:
   `{"state", "answer"}`. `state` is `open`, `answered`, `expired` or
   `withdrawn`.
-- `notice` is `none`, `sent` (the notice goes to the targets of
-  `pin_notify`; a later send problem is only in the log), `no_target`
-  (`pin_notify` names no user and no service, so nothing went out),
+- `notice` is `none`, `sent` (the notice goes to the Web Push devices and
+  the targets of `pin_notify`; `notice_to` has the result), `no_target`
+  (nobody has a Web Push device and `pin_notify` is empty, so nothing went out),
   `limited` (the runaway limit of the pin notices held it back) or
   `downgraded` (`notify: "critical"` went out as a normal notice: the
   definition has no `machine.notify_critical`).
+- `notice_to` says who got the notice (TASK-267.4): a list of
+  `{"kind", "id", "name", "via", "ok"}`. `kind` is `person` or `service`. `via` is
+  a list of paths: `push` (Web Push) and `ha`. It holds each path that took the
+  notice, or with `ok` false each path that the app tried. A person with a
+  computer and a phone can have both. `ok` is true when the push service or HA took the
+  notice. This does not prove that the device showed it. `notice_to` is null when
+  no notice went out and while the send runs. It is `"unknown"` for a message
+  from before this function, and after a restart during the send. The entry of a
+  harness request has `notice` and `notice_to` too.
 - An operator message has `role` `operator` and `kind` `message` or
   `answer`. `failed` is true when its item failed (the agent did not
   take it).
@@ -1804,7 +1871,8 @@ deletes a file that no message uses after 24 hours.
 ##### Notices of machine messages
 
 An agent message with `pin: true`, `choices` or `notify` sends a notice
-through the pin notices (setting `pin_notify`). The tag is
+through Web Push and through HA (setting `pin_notify`; `design.md`, "Web Push
+notices", gives the rule). The tag is
 `hagent_pin_<pin ID>` for a pinned message and `hagent_msg_<message
 ID>` for a message with no pin. `notify: "critical"` goes to the phones
 of the users with the critical keys of the HA Companion app (iOS
@@ -3912,7 +3980,8 @@ Errors: 400 `invalid_body`, 404 `history_not_found`.
 ```
 
 The app sends one HA notification for each new pin of an agent (see
-"Pins"). `users` holds HA user IDs (32 hexadecimal characters), each at
+"Pins"). A user whose phone or tablet took the notice through Web Push gets no
+normal one. A computer does not replace it (`design.md`, "Web Push notices"). `users` holds HA user IDs (32 hexadecimal characters), each at
 most once. The app sends to the mobile app phones of the person of each
 user (see "Phones of a user"). `services` holds
 notify services, each at most once. The app stores them without

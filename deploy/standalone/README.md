@@ -395,6 +395,7 @@ The export leaves out:
 | The provider API keys (in the settings and in `options.json`) | The export can leave the host. You set the keys again on the new host. |
 | `options.json` | It holds the settings of the host (allowed addresses, link host) and the provider API keys. You write it on the new host. |
 | The login sessions | Each person signs in again on the new host. |
+| `web-push-key`, and the devices with Web Push | The key is private, and a device belongs to a login session. Each person turns the notices on again on the new host. |
 | The HA token | It is in `/etc/hagent/hagent.env`, not in the data folder. |
 | `machine-repos/`, `machine-templates-git/` | Mirrors of repositories in the machines. The app copies them again. |
 | `radio/` | The radio store: a cache. The tap collects the data again. |
@@ -491,6 +492,8 @@ install each agent that runs on the other.
   that service, because it cannot see which phone gets the notice. Remove the
   Mobile App entry of the old phone, or give one phone a new device name in
   the Companion app. The app log names each such problem.
+- **Web Push.** A person can also get the notices from hagent itself, with no HA
+  app. See "Turn on the notices of a device" in section 12.
 - **Low credit.** With an OpenRouter key, the app reads the credit balance
   every 15 minutes. Below the threshold, HA shows a repair issue. Set the
   threshold on the Settings page. The default is 5 USD, and 0 turns the
@@ -714,3 +717,31 @@ through your VPN.
 Open hagent from the new icon and sign in there. On an iPhone, the installed app
 does not share the login of Safari. After an upgrade of hagent, the app loads the
 new version by itself.
+
+### Turn on the notices of a device
+
+A **Web Push** notice goes from hagent through the push service of the browser
+vendor (Apple, Google, Mozilla or Microsoft) to your phone or computer. It needs
+the login and HTTPS.
+
+1. On an iPhone or iPad, install the app first (above) and open it from its icon.
+2. Open Settings > Notifications. Tap "Turn on" in the card "This device", and
+   permit the notices.
+3. Tap "Send a test".
+
+Do this on each device. The notices of a device end when you sign out there.
+
+These rules prevent a second notice on your phone:
+
+- When a phone or tablet took the notice, HA sends you no normal notice. HA still
+  sends you the critical notices.
+- A computer is another device. Your phone also gets the notice through HA, when
+  you are in the HA list of Settings > Notifications.
+- With Web Push on a tablet only, your phone gets no normal notice. Turn the
+  notices on on the phone too.
+- An iPad can name itself a Mac. hagent then takes it for a computer, and you can
+  get a second notice through HA.
+
+The host must reach the push services with HTTPS, for example
+`*.push.apple.com`, `fcm.googleapis.com` and `*.push.services.mozilla.com`. The
+notice is encrypted: the vendor sees the time and the device, but not the text.

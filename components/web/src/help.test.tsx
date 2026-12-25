@@ -232,6 +232,16 @@ describe("help text of the settings screen", () => {
             ).not.toBeNull();
           });
         }
+        if (page === "notifications") {
+          // The card of this device shows before the lists of HA.
+          await waitFor(() => {
+            expect(
+              container.querySelector(
+                '[aria-describedby~="pin_notify.users-help"]',
+              ),
+            ).not.toBeNull();
+          });
+        }
         for (const key of keys) {
           const text = SETTINGS_FIELDS[key];
           if (!text || shown.has(key)) continue;

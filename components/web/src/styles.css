@@ -4563,6 +4563,26 @@ td.col-name > .unread-badge {
   line-height: 1.6;
 }
 
+/* Who got the notice of a message (TASK-267.4). */
+.machine-notice {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+}
+
+.machine-notice .icon {
+  flex: none;
+  align-self: center;
+}
+
+.machine-notice.problem {
+  color: var(--hg-color-warning-text);
+}
+
 .machine-message-title {
   display: flex;
   flex-wrap: wrap;
@@ -7811,6 +7831,12 @@ button.settings-reset {
   min-width: 0;
   overflow-wrap: anywhere;
   font-weight: 600;
+}
+
+.push-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-2);
 }
 
 .setting-card-foot {
