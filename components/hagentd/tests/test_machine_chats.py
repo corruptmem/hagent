@@ -14,9 +14,9 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 from hagent_app.agents import Agent
+from hagent_app.common.people import PERSON
 from hagent_app.http.server import _error_middleware
 from hagent_app.login import Person
-from hagent_app.login.sessions import PERSON
 from hagent_app.machine import chat_reads
 from hagent_app.machine.chats_api import MAX_PREVIEW, ChatsApi, preview
 from hagent_app.storage import connect, migrate

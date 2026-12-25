@@ -37,6 +37,7 @@ from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
 from hagent_app.login import LoginComponent
+from hagent_app.push import PushComponent
 from hagent_app.radio.store import RadioStore
 from hagent_app.storage import Database, transaction
 from hagent_app.storage.modes import secure_data_folder
@@ -171,6 +172,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     login = LoginComponent(open_routes={*LinkComponent.exempt_paths, *HOOK_ROUTES})
     http.add_middleware(login.middleware)
     http.add_routes(login.routes())
+    # The Web Push notices (TASK-267.4). A device belongs to a login session.
+    push = PushComponent(lambda: login.sessions)
+    http.add_routes(push.routes())
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
     providers = ProvidersComponent(settings=settings)
@@ -352,7 +356,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     def inspect_secrets() -> list[str]:
         # The link secret, the HA access token and every API key.
         # TASK-66.11.1: the private key of the GitHub App and its tokens.
-        return [link.secret, *settings.secret_values(), *github.secret_values()]
+        # TASK-267.4: the private key of Web Push.
+        return [
+            link.secret,
+            *settings.secret_values(),
+            *github.secret_values(),
+            *push.secret_values(),
+        ]
 
     # The messages between two agents (TASK-268.1). No record and no answer
     # holds a secret that the app knows.
@@ -384,6 +394,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     tools.pins = pins
     link.pins = pins.link_pins
     pins.targets = settings.pin_targets
+    pins.push = push
     http.add_routes(pins.routes())
     # The machine chat (TASK-210.16): the messages and the inbox. A message
     # of a machine agent uses the pin notices; a chat message becomes an
@@ -451,6 +462,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         guard,
         origin,
         login,
+        push,
         agents,
         pins,
         outputs,

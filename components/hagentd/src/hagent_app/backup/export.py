@@ -21,8 +21,8 @@ The export is consistent while the app runs
    When no app runs, no pause is necessary.
 2. It copies each database file with the SQLite online backup API. The
    copy of ``hagent.db`` loses the provider API keys (``api_key.*`` rows of
-   ``app_settings``) and the login sessions. ``secure_delete`` and
-   ``VACUUM`` remove their bytes.
+   ``app_settings``), the login sessions and the Web Push devices.
+   ``secure_delete`` and ``VACUUM`` remove their bytes.
 3. It adds the copies and the other entries of the data folder to the
    export file. The git directories do not change during the pause.
 4. It ends the pause.
@@ -87,6 +87,8 @@ KEY_PREFIX = "api_key."
 TEMPLATE_KEYS = "machine_template_keys"
 # The sessions of the people who signed in (TASK-267.1).
 SESSIONS = "login_sessions"
+# The devices that get Web Push notices (TASK-267.4). Each belongs to a session.
+PUSH_DEVICES = "push_devices"
 # The export ends with an error when the pause of the git writes is this
 # close to its end (``PAUSE_MAX_SECONDS``): the app could then commit
 # during the copy of the repositories.
@@ -120,6 +122,9 @@ LEFT_OUT: Mapping[str, str] = {
     # The name is text here, as TEMPLATE_KEYS: github/store.py GITHUB_FILE.
     "github-app.json": "the private key of the GitHub App (TASK-66.11.1); "
     "connect GitHub again after a restore on another host",
+    # The name is text here: push/keys.py KEY_FILE.
+    "web-push-key": "the private key of Web Push (TASK-267.4); the app makes a "
+    "new one, and each person turns the notices on again",
 }
 
 
@@ -286,8 +291,8 @@ def _write_tar(
 
 def _drop_keys(database: Path) -> None:
     """Remove the provider API keys, the deploy keys of the machine templates
-    (TASK-210.30) and the login sessions (TASK-267.1) from the copy, and their
-    bytes."""
+    (TASK-210.30), the login sessions (TASK-267.1) and the devices of Web Push
+    (TASK-267.4) from the copy, and their bytes."""
     conn = sqlite3.connect(database, autocommit=True)
     try:
         conn.execute("PRAGMA secure_delete = ON")
@@ -295,7 +300,7 @@ def _drop_keys(database: Path) -> None:
             "DELETE FROM app_settings WHERE substr(key, 1, ?) = ?",
             (len(KEY_PREFIX), KEY_PREFIX),
         )
-        for table in (TEMPLATE_KEYS, SESSIONS):
+        for table in (TEMPLATE_KEYS, PUSH_DEVICES, SESSIONS):
             found = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
                 (table,),

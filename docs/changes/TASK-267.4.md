@@ -1,0 +1,4 @@
+- Web Push: a person can turn on notices for each phone and browser in Settings > Notifications, and send a test notice. A tap on a notice opens the message in the app. This needs the login with HA and HTTPS. On an iPhone or iPad, add the app to the Home Screen first (TASK-267.4).
+- A person who gets a notice through Web Push gets no second one through HA. A critical notice still goes through HA. The rule is for each person: with Web Push on a computer only, your phone gets no normal notice through HA (TASK-267.4).
+- The chat shows who got the notice of a message, and who did not (TASK-267.4).
+- The export leaves out the Web Push key and the devices. After a restore, each person turns the notices on again (TASK-267.4).

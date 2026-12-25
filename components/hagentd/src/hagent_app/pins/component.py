@@ -30,8 +30,9 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -42,8 +43,15 @@ from hagent_app.common.people import Person
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
 from hagent_app.pins import store
-from hagent_app.pins.notify import HaPinNotifier, PinNotice, PinNotifier, PinTargets
-from hagent_app.pins.phones import MobileAppPhones, Phones
+from hagent_app.pins.notify import (
+    DevicePush,
+    NoticeSender,
+    PinNotice,
+    PinNotifier,
+    PinTargets,
+    Receiver,
+)
+from hagent_app.pins.phones import MobileAppPhones, Phones, person_name
 from hagent_app.storage.database import transaction
 from hagent_app.tools.base import ToolContext, ToolUnavailableError
 from hagent_app.tools.stores import StoreError
@@ -70,7 +78,13 @@ ALREADY = "The message was already pinned. The open pin stays, with its title."
 # only stops a loop of pins.
 MAX_NOTICES = 10
 NOTICE_WINDOW = 3600.0
+# A stop waits this long for the notices that run. It is shorter than the stop
+# limit of a component (``COMPONENT_STOP_SECONDS`` in ``app.py``).
+STOP_WAIT_SECONDS = 3.0
 REDACTED = "[redacted]"
+
+
+type Done = Callable[[Sequence[Receiver]], Awaitable[None]]
 
 
 def _now() -> str:
@@ -89,12 +103,14 @@ class PinsComponent:
     ) -> None:
         self._chat = chat
         self._events = events
-        # The notice of a new pin. ``start`` builds ``HaPinNotifier`` from
+        # The notice of a new pin. ``start`` builds ``NoticeSender`` from
         # ``targets`` (the setting ``pin_notify``) and ``phones`` (the phone
-        # path, by default ``MobileAppPhones``) when no test set a notifier.
+        # path, by default ``MobileAppPhones``) and ``push`` (Web Push) when no
+        # test set a notifier.
         self.notifier: PinNotifier | None = None
         self.targets: Callable[[], PinTargets] | None = None
         self.phones: Phones | None = None
+        self.push: DevicePush | None = None
         self._db: Database | None = None
         self._reader: AgentReader | None = None
         self._tasks: set[asyncio.Task[None]] = set()
@@ -116,7 +132,13 @@ class PinsComponent:
         self.bind(ctx.db)
         if self.notifier is None and self.targets is not None:
             phones = self.phones or MobileAppPhones(ctx.ha, ctx.states)
-            self.notifier = HaPinNotifier(ctx.ha, self.targets, lambda: phones)
+            self.notifier = NoticeSender(
+                ctx.ha,
+                self.targets,
+                lambda: phones,
+                push=self.push,
+                name_of=partial(person_name, ctx.states),
+            )
 
     def bind(self, db: Database) -> None:
         """Bind the database (``start``, and tests without an app)."""
@@ -124,9 +146,13 @@ class PinsComponent:
         self._reader = AgentReader(db)
 
     async def stop(self) -> None:
-        """Wait for the notices that run, then release the database."""
+        """Wait a short time for the notices that run, then release the
+        database."""
         if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+            _done, late = await asyncio.wait(self._tasks, timeout=STOP_WAIT_SECONDS)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
         self._db = None
         self._reader = None
 
@@ -166,7 +192,7 @@ class PinsComponent:
         sent.append(now)
         return True
 
-    def _notify(self, agent: Agent, pin_id: str, title: str) -> None:
+    def _notify(self, agent: Agent, pin_id: str, title: str, message_id: str) -> None:
         notifier = self.notifier
         if notifier is None:
             return
@@ -179,8 +205,35 @@ class PinsComponent:
                 MAX_NOTICES,
             )
             return
-        notice = PinNotice(agent.id, agent.name, pin_id, self.redact(title))
-        task = asyncio.create_task(notifier.pin_added(notice))
+        self._send(
+            notifier,
+            PinNotice(
+                agent.id,
+                agent.name,
+                pin_id,
+                self.redact(title),
+                message_id=_post_id(message_id),
+            ),
+        )
+
+    def _send(
+        self, notifier: PinNotifier, notice: PinNotice, done: Done | None = None
+    ) -> None:
+        """Send the notice in the background. ``done`` gets the receivers."""
+
+        async def run() -> None:
+            receivers: Sequence[Receiver] = ()
+            try:
+                receivers = await notifier.pin_added(notice) or ()
+            except Exception:
+                _LOG.exception("the notice of agent %s failed", notice.agent_id)
+            if done is not None:
+                try:
+                    await done(receivers)
+                except Exception:
+                    _LOG.exception("no record of the receivers of a notice")
+
+        task = asyncio.create_task(run())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -190,7 +243,7 @@ class PinsComponent:
         """A pin of a machine message changed (``Messages``)."""
         self._publish(agent_id, action)
 
-    async def machine_notice(
+    async def machine_notice(  # noqa: PLR0913 - one value for each part
         self,
         agent_id: str,
         *,
@@ -198,14 +251,16 @@ class PinsComponent:
         message_id: str,
         title: str,
         level: str,
+        done: Done | None = None,
     ) -> str:
         """The notice of a machine message (design-machine section 5.7.5).
         Return the notice state: ``none`` (no notifier), ``no_target`` (the
-        setting ``pin_notify`` names nobody, so nothing goes out),
+        setting ``pin_notify`` names nobody and nobody has a Web Push device,
+        so nothing goes out),
         ``limited`` (the runaway guard held it back), ``downgraded``
         (``critical`` went out as ``normal``: the agent has no
-        ``machine.notify_critical``) or ``sent`` (it goes to the targets; a
-        later send problem is only in the log). Critical notices count
+        ``machine.notify_critical``) or ``sent`` (the send runs in the
+        background, and ``done`` gets the receivers). Critical notices count
         against the same guard. A notice with no target does not count."""
         if self.notifier is None or self._reader is None:
             return "none"
@@ -214,7 +269,11 @@ class PinsComponent:
             return "none"
         if self.targets is not None:
             targets = self.targets()
-            if not targets.users and not targets.services:
+            if (
+                not targets.users
+                and not targets.services
+                and (self.push is None or not await self.push.people())
+            ):
                 return "no_target"
         if not self._may_notify(agent_id):
             _LOG.warning(
@@ -232,12 +291,10 @@ class PinsComponent:
             agent.name,
             pin_id or "",
             self.redact(title),
-            message_id=message_id.removeprefix(store.POST_PREFIX),
+            message_id=_post_id(message_id),
             critical=critical,
         )
-        task = asyncio.create_task(self.notifier.pin_added(notice))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._send(self.notifier, notice, done)
         if level == "critical" and not allowed:
             return "downgraded"
         return "sent"
@@ -294,7 +351,7 @@ class PinsComponent:
             raise StoreError(err.code, err.message) from None
         if new:
             self._publish(agent.id, "pinned")
-            self._notify(agent, pin_id, clean)
+            self._notify(agent, pin_id, clean, target)
         return {
             "pin_id": pin_id,
             "message_id": target,
@@ -435,6 +492,13 @@ class PinsComponent:
         if changed:
             self._publish(agent_id, "unpinned")
         return await self._pin_of(agent_id, pin_id)
+
+
+def _post_id(message_id: str) -> str | None:
+    """The ID of a chat message with no prefix. ``None`` for another entry."""
+    if not message_id.startswith(store.POST_PREFIX):
+        return None
+    return message_id.removeprefix(store.POST_PREFIX)
 
 
 def _limit_text() -> str:

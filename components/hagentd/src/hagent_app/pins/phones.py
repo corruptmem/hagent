@@ -34,11 +34,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from slugify import slugify
 
+from hagent_app.common.people import clean_name
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.ha.client import HAError
 
@@ -66,6 +67,15 @@ class Delivery:
 
     targets: tuple[str, ...]
     problems: tuple[str, ...]
+    # The users with at least one target of ``targets``.
+    users: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class Resolved(Delivery):
+    """The targets before a send, also for each user."""
+
+    services_of: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 class Phones(Protocol):
@@ -74,6 +84,21 @@ class Phones(Protocol):
     async def send(self, message: PhoneMessage, users: Sequence[str]) -> Delivery:
         """Send ``message`` to the phones of ``users``."""
         ...
+
+    async def resolve(self, users: Sequence[str]) -> Delivery:
+        """The notify targets of ``users``. Send nothing."""
+        ...
+
+
+def person_name(states: StateCache, user_id: str) -> str:
+    """The name of the ``person`` entity of an HA user, else the ID."""
+    for state in states:
+        if (
+            state.entity_id.startswith("person.")
+            and state.attributes.get("user_id") == user_id
+        ):
+            return clean_name(state.attributes.get("friendly_name"), user_id)
+    return user_id
 
 
 def ha_slug(name: str) -> str:
@@ -89,7 +114,7 @@ class MobileAppPhones:
         self._ha = ha
         self._states = states
 
-    async def resolve(self, users: Sequence[str]) -> Delivery:
+    async def resolve(self, users: Sequence[str]) -> Resolved:
         """The notify targets of the users, with the reasons for gaps."""
         entities = await self._ha.command({"type": "config/entity_registry/list"})
         devices = await self._ha.command({"type": "config/device_registry/list"})
@@ -116,6 +141,7 @@ class MobileAppPhones:
 
         targets: list[str] = []
         problems: list[str] = []
+        services_of: dict[str, tuple[str, ...]] = {}
 
         def check(user_id: str, service: str) -> bool:
             slug = service.removeprefix(SERVICE_PREFIX)
@@ -154,8 +180,14 @@ class MobileAppPhones:
                     found.append(service)
             if not found:
                 problems.append(f"user {user_id}: no notify target")
+            services_of[user_id] = tuple(found)
             targets.extend(s for s in found if s not in targets)
-        return Delivery(tuple(targets), tuple(problems))
+        return Resolved(
+            tuple(targets),
+            tuple(problems),
+            frozenset(u for u, found in services_of.items() if found),
+            services_of,
+        )
 
     def _person_devices(
         self,
@@ -206,7 +238,10 @@ class MobileAppPhones:
                 problems.append(f"notify.{service} failed: {err}")
                 continue
             sent.append(service)
-        return Delivery(tuple(sent), tuple(problems))
+        reached = frozenset(
+            u for u, found in resolved.services_of.items() if set(found) & set(sent)
+        )
+        return Delivery(tuple(sent), tuple(problems), reached)
 
 
 def _devices(devices: Sequence[Mapping[str, Any]]) -> str:
