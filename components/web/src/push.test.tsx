@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   MachineChatPage,
   MachineMessageEntry,
+  MessagePerson,
   NoticeReceiver,
 } from "./api/machineChat";
 import type { PushDevice } from "./api/push";
-import { signOut } from "./api/session";
+import { signOut, type SessionState } from "./api/session";
 import { noticeText } from "./harnesses/machine/noticeText";
 import { navigation } from "./login";
 import { openNotices } from "./push";
@@ -270,7 +271,10 @@ const ANN: NoticeReceiver = {
   ok: true,
 };
 
-function chatApi(pages: (call: number) => MachineMessageEntry[]) {
+function chatApi(
+  pages: (call: number) => MachineMessageEntry[],
+  session: SessionState = { login: false, person: null },
+) {
   const agent = makeAgent();
   let reads = 0;
   return fakeApi((call) => {
@@ -291,6 +295,7 @@ function chatApi(pages: (call: number) => MachineMessageEntry[]) {
       };
       return { status: 200, body };
     }
+    if (path === "/api/session") return { status: 200, body: session };
     return undefined;
   });
 }
@@ -426,5 +431,63 @@ describe("the line about the notice", () => {
     chatApi(() => [message({ notice: "sent", notice_to: [ANN] })]);
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText("Notice sent to Ann")).toBeVisible();
+  });
+
+  it("names the people who have notices off", () => {
+    const ann = { id: "a", name: "Ann" };
+    expect(noticeText("no_target", null, [ann])).toEqual({
+      text: "No notice: Ann has notices off",
+      problem: true,
+    });
+    const two = [ann, { id: "b", name: "Bob" }];
+    expect(noticeText("no_target", null, two)?.text).toBe(
+      "No notice: Ann, Bob have notices off",
+    );
+  });
+});
+
+describe("for whom a message is", () => {
+  const session = (id: string | null) => ({
+    login: id !== null,
+    person: id === null ? null : { id, name: "Ann" },
+  });
+
+  async function lineOf(reader: string | null, to: MessagePerson[] | null) {
+    chatApi(
+      () => [message({ title: "Leak", text: "Water.", to })],
+      session(reader),
+    );
+    const { container } = renderApp(`/agents/${AGENT_ID}/chat`);
+    await screen.findByText("Water.");
+    return () => container.querySelector(".machine-for");
+  }
+
+  it("marks a message for the reader", async () => {
+    const line = await lineOf("a", [
+      { id: "b", name: "Bob" },
+      { id: "a", name: "Ann" },
+    ]);
+    await waitFor(() => {
+      expect(line()).toHaveTextContent("For you and Bob");
+    });
+    expect(line()).toHaveClass("mine");
+  });
+
+  it("names another person", async () => {
+    // Two people can have the same name: only the ID counts.
+    const line = await lineOf("a", [{ id: "b", name: "Ann" }]);
+    await waitFor(() => {
+      expect(line()).toHaveTextContent("For Ann");
+    });
+    expect(line()).not.toHaveClass("mine");
+  });
+
+  it("shows an old name with the login off", async () => {
+    const line = await lineOf(null, [{ id: "b", name: "Bob" }]);
+    expect(line()).toHaveTextContent("For Bob");
+  });
+
+  it("has no line for a message to everyone", async () => {
+    expect((await lineOf("a", null))()).toBeNull();
   });
 });
