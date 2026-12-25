@@ -1,9 +1,11 @@
 ---
 id: TASK-267.3
 title: Installable web app for phones
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-25 03:16'
+updated_date: '2026-12-25 04:23'
 labels:
   - people
   - web
