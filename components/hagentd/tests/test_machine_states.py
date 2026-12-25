@@ -621,7 +621,10 @@ async def test_a_machine_that_does_not_stop_does_not_block_the_app(env: Env) -> 
     assert env.fake.instances[_name(env, agent)]["status"] == "Stopped"
 
 
-async def test_a_failed_start_shows_and_gives_the_status_error(env: Env) -> None:
+async def test_a_failed_start_shows_and_gives_the_status_error(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
     assert env.fake is not None
     agent = await _agent(env)
     await _step(env, agent, "stop")
@@ -681,9 +684,12 @@ async def test_a_failed_stop_says_that_the_machine_runs(
     assert await env.machine.sensor_status(agent) == "idle"
 
 
-async def test_a_failed_start_of_the_app_reaches_the_sensor(env: Env) -> None:
+async def test_a_failed_start_of_the_app_reaches_the_sensor(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A start that fails gives no state record. The event must come after the
     failure, or the sensor keeps the old value."""
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
     assert env.fake is not None
     agent = await _agent(env)
     await _outside(env, agent, start=False)
@@ -702,9 +708,10 @@ async def test_a_failed_start_of_the_app_reaches_the_sensor(env: Env) -> None:
 
 @pytest.mark.parametrize("action", ["start", "restart"])
 async def test_a_failed_start_ends_when_another_program_starts_the_machine(
-    env: Env, action: str
+    env: Env, action: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Review minor 3."""
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
     assert env.fake is not None
     agent = await _agent(env)
     if action == "start":

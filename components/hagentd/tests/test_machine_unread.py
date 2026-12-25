@@ -139,7 +139,10 @@ async def test_an_item_that_nobody_reads_warns_until_the_next_read(
     assert not await _warns(env, agent.id)
 
 
-async def test_an_open_long_poll_is_a_read(chat_env: Env) -> None:
+async def test_an_open_long_poll_is_a_read(
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("hagent_app.machine.inbox.ALIVE_SECONDS", 0.05)
     env = chat_env
     agent = await _agent(env)
     inbox = env.machine.inbox

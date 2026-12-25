@@ -209,6 +209,9 @@ class Slow:
     status: int = 200
     body: bytes = b'{"task": {"id": "t1", "status": {"state": "TASK_STATE_WORKING"}}}'
     delay: float = 0.0
+    # The send with this text waits for ``go``.
+    held: str | None = None
+    go: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
     # (text, time of the request, time of the answer) of each send.
     sends: list[tuple[str, float, float]] = dataclasses.field(default_factory=list)
 
@@ -223,8 +226,10 @@ async def slow_port() -> AsyncIterator[Slow]:
             return web.json_response({"name": "Receiver"})
         start = loop.time()
         body = await request.json()
-        await asyncio.sleep(found.delay)
         text = body["message"]["parts"][0]["text"]
+        await asyncio.sleep(found.delay)
+        if text == found.held:
+            await found.go.wait()
         found.sends.append((text, start, loop.time()))
         return web.Response(
             status=found.status, body=found.body, content_type="application/json"
@@ -238,6 +243,7 @@ async def slow_port() -> AsyncIterator[Slow]:
     try:
         yield found
     finally:
+        found.go.set()
         await runner.cleanup()
 
 
@@ -278,20 +284,21 @@ async def test_a_slow_port_does_not_hold_the_lane(env: Env, slow_port: Slow) -> 
         name="Other", tools={"peer": True}, peers={"send_to": [receiver.id]}
     )
     receiver = await _peers(env, receiver, accept_from=[sender.id, other.id])
-    slow_port.delay = 1.5
+    slow_port.held = "first"
     first = await service.send(sender, receiver.id, "first", None)
     second = await service.send(other, receiver.id, "second", None)
-    await _ended(env, first["invocation_id"])
-    await _ended(env, second["invocation_id"])
-    sends = {text: (start, end) for text, start, end in slow_port.sends}
-    assert sends["second"][0] < sends["first"][1]
+    # The first send has no answer until the second one ended.
+    assert (await _ended(env, second["invocation_id"]))["status"] == "ok"
+    slow_port.go.set()
+    assert (await _ended(env, first["invocation_id"]))["status"] == "ok"
+    assert [text for text, _, _ in slow_port.sends] == ["second", "first"]
 
 
 async def test_the_messages_of_one_sender_keep_their_order(
     env: Env, slow_port: Slow
 ) -> None:
     sender, receiver, service = await _code_pair(env, port=slow_port.port)
-    slow_port.delay = 0.5
+    slow_port.delay = 0.2
     sent = [await service.send(sender, receiver.id, t, None) for t in "abc"]
     for one in sent:
         assert (await _ended(env, one["invocation_id"]))["status"] == "ok"

@@ -1099,9 +1099,12 @@ async def test_a_new_layout_start_adds_no_removed_device(shell: Shell) -> None:
     assert BIN_DEVICE not in shell.fake.instances[machine.name]["devices"]
 
 
-async def test_the_start_fallback_keeps_hagent_run_when_it_can(shell: Shell) -> None:
+async def test_the_start_fallback_keeps_hagent_run_when_it_can(
+    shell: Shell, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Review of TASK-256: /hagent/run holds the env file. When only
     /hagent/bin stops the start, the machine starts with /hagent/run."""
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
     machine = await shell.machines.provision("a1")
     shell.fake.blocked_devices.add(BIN_DEVICE)
     result = await shell.machines.start("a1")
