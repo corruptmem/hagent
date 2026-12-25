@@ -227,6 +227,31 @@ async def test_an_input_goes_on_its_device_moves_and_keeps_its_entity_id(
     assert (last.device_id, last.entity_id) == (parent.id, first.entity_id)
 
 
+async def test_an_input_keeps_its_entity_id_across_a_restart(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-271: HA loads the integration again, and the app sends a hello."""
+    fake_app.agents = [agent(devices=[BED], outputs=[], inputs=[target(device="bed")])]
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: input_entry(hass) is not None)
+    first = input_entry(hass)
+    assert first is not None
+    renamed = er.async_get(hass).async_update_entity(
+        first.entity_id, new_entity_id="number.my_target"
+    )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    def shown() -> bool:
+        state = hass.states.get("number.my_target")
+        return state is not None and state.state == "20.0"
+
+    await wait_for(hass, shown)
+    last = input_entry(hass)
+    assert last is not None
+    assert (last.id, last.device_id) == (renamed.id, first.device_id)
+
+
 async def test_an_app_before_revision_20_keeps_inputs_on_the_agent_device(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:

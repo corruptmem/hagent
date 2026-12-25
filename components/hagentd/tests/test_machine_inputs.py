@@ -320,6 +320,10 @@ async def test_the_own_value_of_the_agent_makes_no_item(env: Env) -> None:
         agent.id, "POST", "/inputs/target/value", {"value": 22}
     )
     assert (status, body["changed"]) == (200, False)
+    # A restart of the app: a new component reads the same input and value.
+    restarted = InputsComponent()
+    restarted.bind(env.inputs._db())
+    assert await restarted.link_inputs(agent.id) == [row.link()]
     # The same value from HA is no change too.
     assert await _change(env, agent.id, "target", 22) == {"status": "unchanged"}
     rows = await env.db("SELECT COUNT(*) FROM machine_inbox")
