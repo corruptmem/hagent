@@ -2533,7 +2533,10 @@ section 5.14). A room of this API also has these fields:
 The history takes `limit` (1 to 200, default 50) and one of `before` and `after`,
 a message number. The answer is `{"messages", "before", "after"}`, the oldest
 message first. `before` and `after` of the answer are the numbers for the next
-page in each direction, or `null`.
+page in each direction, or `null`. Each message of this history also has
+`withheld_from`: a list of `{"agent_id", "name"}`. These members did not get the
+text, because they had no permission to talk with the sender. The channel does not
+have this field, so an agent does not learn it.
 
 The answer to a post gives `mentions`: for each agent `agent_id`, `name`,
 `state`, `code` and `reason`. A refused mention does not lose the message. No
@@ -5196,7 +5199,7 @@ Each later message has this form:
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
 | `outputs` | `created`, `updated`, `deleted`, `value`, `device_created`, `device_updated`, `device_deleted` | `key`. The app sends it after each change of a managed output or device: its spec, or the value of an output (`value`). A confirmation sends none. `id` is the agent ID. |
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when an agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
-| `rooms` | `created`, `updated`, `members`, `message`, `read` | `message_id` for `message`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, for each new message, and when a person moves a read mark. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`. The delete of an agent also ends its memberships: use `agents` `deleted`. |
+| `rooms` | `created`, `updated`, `members`, `message`, `read` | `message_id` for `message`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, for each new message, and when a person moves a read mark. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
 | `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |
 | `machine_chat` | the part that changed, for example `state`, `options` or `traced` | `agent_id`. The app sends it after a change of the chat, the inbox, the state or the traces of a machine agent. `id` is the agent ID. |
 | `chats` | `read` | none. The app sends it when a reader read more of a chat (TASK-267.3). It does not name the reader. `id` is the agent ID. |

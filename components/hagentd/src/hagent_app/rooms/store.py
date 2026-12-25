@@ -703,6 +703,25 @@ def _message_rows(
     ]
 
 
+def _withheld_from(
+    conn: sqlite3.Connection, room_id: str, ids: Iterable[int]
+) -> dict[int, list[dict[str, Any]]]:
+    """The members that did not get the text of each message. Only a person may
+    see this: it tells which agents have no link."""
+    found: dict[int, list[dict[str, Any]]] = {}
+    for row in conn.execute(
+        "SELECT w.message_id, w.agent_id, a.name FROM room_withheld w"
+        " LEFT JOIN agents a ON a.id = w.agent_id"
+        " WHERE w.room_id = ? AND w.message_id IN (SELECT value FROM json_each(?))"
+        " ORDER BY w.rowid",
+        (room_id, json.dumps(list(ids))),
+    ):
+        found.setdefault(int(row["message_id"]), []).append(
+            {"agent_id": row["agent_id"], "name": row["name"]}
+        )
+    return found
+
+
 def message(conn: sqlite3.Connection, room_id: str, message_id: int) -> dict[str, Any]:
     return _message_rows(conn, room_id, None, "AND m.id = ?", message_id)[0]
 
@@ -712,7 +731,8 @@ def history(
 ) -> dict[str, Any]:
     """One page, the oldest message first. ``before`` and ``after`` of the
     answer are the numbers for the next page in each direction, or ``None``
-    with nothing there. ``reader`` is the agent, or ``None`` for a person."""
+    with nothing there. ``reader`` is the agent, or ``None`` for a person. Only a
+    person gets ``withheld_from`` in each message."""
     _room_of(conn, room_id, reader)
     if page.after is not None:
         found = _message_rows(
@@ -732,6 +752,10 @@ def history(
             page.before if page.before is not None else 2**62,
             page.limit,
         )[::-1]
+    if reader is None:
+        withheld = _withheld_from(conn, room_id, [m["id"] for m in found])
+        for item in found:
+            item["withheld_from"] = withheld.get(item["id"], [])
     out: dict[str, Any] = {"messages": found, "before": None, "after": None}
     if found:
         first, last = found[0]["id"], found[-1]["id"]

@@ -865,7 +865,8 @@ The last two checks do not apply to a message of a person.
 **Withheld messages.** A member without the permission to talk with the sender
 does not get the text. The history shows only the sender and the time to this
 member, with `withheld`. When an agent adds a peer, the old messages of an agent that left the
-room are also withheld, unless the links with that agent exist.
+room are also withheld, unless the links with that agent exist. A person sees which
+members did not get a text (`withheld_from`). An agent does not see this.
 
 **Rate.** A mention counts for `peers.max_per_hour` of the pair, together with
 peer messages and A2A sends (`pair_count` in `peers/service.py`). One lock covers

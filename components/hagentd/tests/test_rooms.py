@@ -322,6 +322,28 @@ async def test_a_removed_link_stops_the_next_mention(rooms: Rooms) -> None:
     assert _codes(await rooms.post(b, room["id"], a)) == {a.id: "peer_not_accepted"}
 
 
+async def test_only_a_person_sees_from_whom_a_message_is_withheld(
+    rooms: Rooms,
+) -> None:
+    a, b, c = await _linked(rooms.env, "Ada", "Ben", "Cid")
+    made = {"name": "Work", "agents": [b.id, c.id]}
+    room = (await rooms.agent(a, "POST", "", made, 201))["id"]
+    await _peers(rooms.env, b, accept_from=[c.id])
+    posted = await rooms.post(a, room, c)
+    path = f"/{room}/messages"
+    (seen,) = (await rooms.person("GET", path))["messages"]
+    assert seen["text"] == "hello"
+    assert seen["withheld_from"] == [{"agent_id": b.id, "name": "Ben"}]
+    # An agent must not learn which links another agent has.
+    answers = [posted, *[await rooms.agent(x, "GET", path) for x in (a, b, c)]]
+    assert "withheld_from" not in json.dumps(answers)
+    assert "withheld_from" not in json.dumps(await rooms.agent(a, "GET", f"/{room}"))
+    # The new grant of a person shows the text to the agent.
+    await rooms.person("PUT", f"/{room}/members/{b.id}")
+    (seen,) = (await rooms.person("GET", path))["messages"]
+    assert seen["withheld_from"] == []
+
+
 async def test_a_person_adds_any_agent_and_the_grant_holds_for_the_members_of_then(
     rooms: Rooms,
 ) -> None:
@@ -882,7 +904,11 @@ async def test_the_history_has_pages_in_both_directions(rooms: Rooms) -> None:
 
     async def page(query: str) -> tuple[str, Any, Any]:
         found = await rooms.agent(a, "GET", f"/{room}/messages?{query}")
-        assert found == await rooms.person("GET", f"/{room}/messages?{query}")
+        person = await rooms.person("GET", f"/{room}/messages?{query}")
+        assert [m.pop("withheld_from") for m in person["messages"]] == [
+            [] for _ in found["messages"]
+        ]
+        assert found == person
         text = "".join(m["text"] for m in found["messages"])
         return text, found["before"], found["after"]
 
