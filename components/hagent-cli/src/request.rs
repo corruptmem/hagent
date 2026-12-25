@@ -332,6 +332,10 @@ mod tests {
                 {"id": "yes", "label": "Yes"}, {"id": "choice-2", "label": "Not = now"}]})
         );
         assert_eq!(
+            built(&["message", "post", "x", "--to", "a", "--to", "b"]).1,
+            json!({"text": "x", "to": ["a", "b"]})
+        );
+        assert_eq!(
             built(&["message", "finish", "post-1"]).1,
             json!({"append": "", "final": true})
         );
