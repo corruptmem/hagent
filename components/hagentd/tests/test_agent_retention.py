@@ -302,6 +302,11 @@ def add_body(conn: sqlite3.Connection, agent_id: str, when: str) -> None:
         " count, status) VALUES (?, 's', 'GET', ?, ?, 1, 200)",
         (agent_id, f"/tasks/{n}", when),
     )
+    conn.execute(
+        "INSERT INTO machine_api_calls (id, agent_id, sender_id, port, at, method,"
+        " path, status) VALUES (?, ?, 's', 'data', ?, 'GET', '/', 200)",
+        (f"{n}", agent_id, when),
+    )
 
 
 async def test_the_content_of_agent_calls_goes(db: Database) -> None:
@@ -318,7 +323,7 @@ async def test_the_content_of_agent_calls_goes(db: Database) -> None:
     await db.run(seed)
     await delete_agent(db, gone)
     await prune(db, NOW, pause=0)
-    for table in ("machine_call_bodies", "machine_call_reads"):
+    for table in ("machine_call_bodies", "machine_call_reads", "machine_api_calls"):
         query = f"SELECT agent_id || at FROM {table} ORDER BY at"  # noqa: S608
         rows = await db.run(partial(_rows, query=query))
         assert rows == [live + at(29), live + at(1)], table

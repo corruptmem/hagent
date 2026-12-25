@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.agents import Agent, retention
+from hagent_app.agents import Agent
 from hagent_app.machine import apis, port_proxy, traffic
 from hagent_app.machine.apis import PeerApis
 from hagent_app.machine.ports import PortError, parse
@@ -920,25 +920,6 @@ async def test_a_call_that_the_app_left_open_ends_at_the_next_start(env: Env) ->
     await Traffic(env.h.db).start()
     (row,) = await env.db("SELECT status, code FROM machine_api_calls")
     assert tuple(row) == (502, "app_restart")
-
-
-async def test_a_call_goes_after_30_days_and_with_its_receiver(env: Env) -> None:
-    receiver = await env.machine_agent()
-    found = Traffic(env.h.db)
-    for n, agent_id in ((-31 * 86400, receiver.id), (0, receiver.id), (1, "other")):
-        _end(found, _call(n, agent_id), b"x")
-    await found.close()
-    before = (datetime.now(UTC) - timedelta(days=30)).isoformat()
-    gone = await env.h.db.run(
-        lambda c: retention.prune_machine_ended_batch(
-            c, before=before, drops_before=before, limit=100
-        )
-    )
-    assert gone["machine_api_calls"] == 1
-    await env.h.agents.delete(receiver.id)
-    for table in ("machine_api_calls", "machine_call_bodies"):
-        rows = await env.db(f"SELECT agent_id FROM {table}")  # noqa: S608
-        assert [r[0] for r in rows] == ["other"], table
 
 
 async def test_the_sum_of_the_bodies_reads_no_body(env: Env) -> None:
