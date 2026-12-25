@@ -13,6 +13,7 @@ import harnessFixture from "../src/test/fixtures/harnesses.json";
 import { MACHINE_NEW, templatePreview } from "./seed/machineNew";
 import type { Agent } from "../src/api/types";
 import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
+import { pushState } from "./push";
 import { chatSummaries } from "./seed/chats";
 import { ROOMS, roomPage } from "./seed/rooms";
 import {
@@ -132,6 +133,7 @@ const GET: Route[] = [
     /^api\/session$/,
     () => ok({ login: true, person: { id: "p1", name: "Person A" } }),
   ],
+  [/^api\/push$/, () => ok(pushState())],
   [/^api\/agents$/, () => ok({ agents: EMPTY ? [] : AGENT_SUMMARIES })],
   [/^api\/agents\/defaults$/, () => ok(defaults)],
   [

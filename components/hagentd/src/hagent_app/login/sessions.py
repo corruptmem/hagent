@@ -125,6 +125,13 @@ class Sessions:
             return None
         return session
 
+    def person(self, key: str) -> Person | None:
+        """The person of a stored session, or ``None`` when it ended."""
+        session = self._by_key.get(key)
+        if session is None or session.expired(self._clock()):
+            return None
+        return session.person
+
     @contextmanager
     def hold(self, session: Session, request: web.BaseRequest) -> Iterator[None]:
         """Count ``request`` as an open request of the session. Call it with no

@@ -53,7 +53,7 @@ from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.files import FileError, Files
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
-from hagent_app.pins.notify import CRITICAL_DATA, HaPinNotifier, PinNotice, PinTargets
+from hagent_app.pins.notify import CRITICAL_DATA, NoticeSender, PinNotice, PinTargets
 from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.rooms.component import RoomsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
@@ -1389,8 +1389,11 @@ async def test_a_critical_notice_carries_the_critical_keys_to_phones() -> None:
             sent.append(message)
             return Delivery(tuple(users), ())
 
+        async def resolve(self, users: Sequence[str]) -> Delivery:
+            return Delivery(tuple(users), ())
+
     phones = Phones()
-    notifier = HaPinNotifier(
+    notifier = NoticeSender(
         cast("Any", None), lambda: PinTargets(users=("u1",)), lambda: phones
     )
     notice = PinNotice("a", "Agent", "", "Leak", message_id="m1", critical=True)

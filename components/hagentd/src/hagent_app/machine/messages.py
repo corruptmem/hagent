@@ -27,12 +27,13 @@ is ``not_found``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Protocol
@@ -45,6 +46,7 @@ from hagent_app.machine import chat_reads
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.inbox import Inbox, insert_item, iso
 from hagent_app.pins import store as pin_store
+from hagent_app.pins.notify import Receiver
 from hagent_app.storage.database import Database, transaction
 
 _LOG = logging.getLogger(__name__)
@@ -79,6 +81,10 @@ _CARD_PIN = (
 QUESTION_FIELDS = ("title", "pin", "choices", "expires_at", "inbox", "notify")
 
 
+# ``notice_to`` of a notice whose receivers the app did not record.
+UNKNOWN = "unknown"
+
+
 class MessageError(Exception):
     """A refused message call, with a code of section 4.2."""
 
@@ -91,7 +97,7 @@ class MessageError(Exception):
 class PinHooks(Protocol):
     """The pin parts that the messages use (``PinsComponent``)."""
 
-    async def machine_notice(
+    async def machine_notice(  # noqa: PLR0913 - one value for each part
         self,
         agent_id: str,
         *,
@@ -99,8 +105,11 @@ class PinHooks(Protocol):
         message_id: str,
         title: str,
         level: str,
+        done: Callable[[Sequence[Receiver]], Awaitable[None]] | None = None,
     ) -> str:
-        """Send one notice. Return the notice state of section 5.7.1."""
+        """Send one notice. Return the notice state of section 5.7.1. When the
+        state is ``sent`` or ``downgraded``, the send runs in the background,
+        and ``done`` gets its receivers."""
         ...
 
     def pins_changed(self, agent_id: str, action: str) -> None:
@@ -205,6 +214,12 @@ def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+
+
+def _notice_to(stored: str | None) -> Any:
+    """The receivers of the notice, ``UNKNOWN``, or ``None``: no notice, or
+    its send still runs."""
+    return None if stored is None else json.loads(stored)
 
 
 def files_of(
@@ -321,6 +336,9 @@ def chat_rows(  # noqa: PLR0913 - the bounds of a page
             row = _row(conn, agent_id, r["ref"])
             if row is not None:
                 entry = message_json(conn, row)
+                if not for_agent:
+                    # The people and the services of HA: not for the agent.
+                    entry["notice_to"] = _notice_to(row["notice_to"])
                 entry["cursor"] = f"{r['at']}~{r['ident']}"
                 found.append(entry)
         else:
@@ -549,6 +567,8 @@ class Messages:
         hooks = self._pins()
         for notice in notices:
             state = "none"
+            ident = parse_post(notice.message_id)
+            stored = asyncio.Event()
             if hooks is not None:
                 try:
                     state = await hooks.machine_notice(
@@ -557,13 +577,49 @@ class Messages:
                         message_id=notice.message_id,
                         title=notice.title,
                         level=notice.level,
+                        done=partial(self._notice_done, agent_id, ident, stored),
                     )
                 except Exception:
                     _LOG.exception("notice of message %s failed", notice.message_id)
-            ident = parse_post(notice.message_id)
-            await self._db.run(
-                partial(_set_notice, agent_id=agent_id, ident=ident, state=state)
+            try:
+                await self._db.run(
+                    partial(_set_notice, agent_id=agent_id, ident=ident, state=state)
+                )
+            finally:
+                stored.set()
+            if state != "none":
+                self._changed(agent_id, "notice")
+
+    async def _notice_done(
+        self,
+        agent_id: str,
+        ident: str | None,
+        stored: asyncio.Event,
+        receivers: Sequence[Receiver],
+    ) -> None:
+        """Store who got the notice of a message (section 5.7.5)."""
+        # The chat must not show the receivers before the state.
+        await stored.wait()
+        value = json_text.dumps([asdict(r) for r in receivers])
+        await self._db.run(
+            lambda c: c.execute(
+                "UPDATE machine_messages SET notice_to = ? WHERE id = ?"
+                " AND agent_id = ?",
+                (value, ident, agent_id),
             )
+        )
+        self._changed(agent_id, "notice")
+
+    async def forget_sends(self) -> None:
+        """Call it at the start: no send runs yet. A message whose notice has
+        no result is older than the results, or the app stopped in its send."""
+        await self._db.run(
+            lambda c: c.execute(
+                "UPDATE machine_messages SET notice_to = ? WHERE notice_to IS NULL"
+                " AND notice IN ('sent', 'downgraded')",
+                (json_text.dumps(UNKNOWN),),
+            )
+        )
 
     # ------------------------------------------------------------ post
 

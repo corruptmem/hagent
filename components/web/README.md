@@ -666,6 +666,7 @@ data of that agent and has no agent filter.
 | `public/icons/`               | The icons. `harness/icons.mjs` draws them from `public/favicon.svg`.                 |
 | `public/sw.js`                | The service worker: the script that the browser runs between a page and the network. |
 | `src/worker.ts`               | Registers the service worker. Only a production build does this.                     |
+| `src/push.ts`                 | The Web Push subscription of the browser, and the tap on a notice (TASK-267.4).      |
 | `src/version.ts`              | Reloads an open page after an upgrade.                                               |
 | `src/connection.ts`           | Whether the page has contact with the app.                                           |
 | `src/screens/ShellBars.tsx`   | The bars: no connection, and a new version.                                          |
@@ -675,6 +676,10 @@ Rules:
 - The service worker has no cache. Do not add one: the app must not show old
   data or an old login page. It handles page loads only, and no path below
   `api/`.
+- The worker shows a notice for each push, also for one that it cannot read.
+  Safari takes the permission away after a push with no notice.
+- Ask for the permission only in a tap, and call `subscribe` directly in it.
+  Safari refuses a call that comes after another request.
 - The worker sends the request of a page as it is. A changed request loses the
   way to the login page.
 - To remove the worker, ship a `sw.js` that unregisters itself, and remove the

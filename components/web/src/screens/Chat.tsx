@@ -19,11 +19,16 @@ export function Chat({
   agentId,
   view = null,
   onView = () => undefined,
+  message = null,
+  onMessageShown = () => undefined,
 }: {
   agentId: string;
   /** The panel of the address. */
   view?: string | null;
   onView?: (view: string | null) => void;
+  /** The message of the address: a tap on a notice opens it (TASK-267.4). */
+  message?: string | null;
+  onMessageShown?: () => void;
 }) {
   const agent = useQuery(agentQuery(agentId));
   const off = agent.data ? !agent.data.enabled : false;
@@ -51,6 +56,8 @@ export function Chat({
         onCommand,
         view,
         onView,
+        message,
+        onMessageShown,
         notices: (
           <>
             {off ? (

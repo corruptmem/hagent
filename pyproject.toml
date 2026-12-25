@@ -62,8 +62,9 @@ mypy_path = ["components/hagentd/src", "components/hagentd/tests", "agent-progra
 
 # APScheduler 3 ships no type information.
 # googleapis-common-protos ships stubs but no py.typed marker.
+# http-ece (the encryption of Web Push) ships no type information.
 [[tool.mypy.overrides]]
-module = ["apscheduler.*", "google.rpc.*"]
+module = ["apscheduler.*", "google.rpc.*", "http_ece"]
 ignore_missing_imports = true
 
 # ty runs in the pre-commit hook (TASK-212); strict mypy stays in

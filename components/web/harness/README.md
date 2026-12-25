@@ -57,6 +57,10 @@ The skills of the machine agent change on the page until a reload
 The System health page shows the Machine disks card with no problem. Add
 `?fault=pool` for one problem of the machine pool (TASK-231.9).
 
+Add `?fault=push-on`, `push-off`, `push-blocked`, `push-install` or
+`push-login-off` for the states of the card "This device" on Settings >
+Notifications (TASK-267.4). `push.ts` fakes the browser.
+
 Add `?fault=offline` for a page that lost the app (TASK-267.3).
 
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).

@@ -88,6 +88,8 @@ USERS_COMMAND: Final = "config/auth/list"
 _MAX_NEXT = 2000
 _CODE = re.compile(r"[\x21-\x7e]{1,512}")
 _CONTROL = re.compile(r"[\x00-\x20\x7f\\]")
+# The stored form of the session value (``key_of``).
+_SESSION: Final = web.RequestKey("session", str)
 _OWN_SITE = frozenset({"same-origin", "none"})
 
 # The check of a request on another listener: a block that raises
@@ -134,6 +136,12 @@ def safe_next(value: object) -> str:
     ):
         return "/"
     return value
+
+
+def session_of(request: web.Request) -> str | None:
+    """The key of the session of the request (``Session.key``). ``None`` when
+    the login is off."""
+    return request.get(_SESSION)
 
 
 def cookie_values(request: web.BaseRequest, name: str) -> list[str]:
@@ -287,6 +295,7 @@ class LoginComponent:
             msg = "the request has no session"
             raise LoginRequiredError(msg)
         request[PERSON] = session.person
+        request[_SESSION] = session.key
         with self.sessions.hold(session, request):
             yield
 

@@ -1104,12 +1104,15 @@ describe("notification targets", () => {
       .map((li) => li.textContent);
   const search = () =>
     screen.getByRole("combobox", { name: "Add a person or notify service" });
-  const save = () => screen.getByRole("button", { name: "Save: Pin notices" });
+  const save = () =>
+    screen.getByRole("button", { name: "Save: Through Home Assistant" });
 
   it("adds a person and a notify service", async () => {
     const api = targetsApi();
     await openSettings("general", "notifications");
-    expect(await screen.findByText(/^Nobody gets pin notices/)).toBeVisible();
+    expect(
+      await screen.findByText(/^Nobody gets notices this way/),
+    ).toBeVisible();
     expect(save()).toBeDisabled();
     // The account of a service has no person: the search leaves it out.
     await userEvent.type(search(), "resident");

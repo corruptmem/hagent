@@ -33,6 +33,10 @@ export interface ChatViewProps {
   /** The open view of the address (`?view=`), or null. */
   view: string | null;
   onView: (view: string | null) => void;
+  /** The message that the chat must show (`?message=`), or null. */
+  message: string | null;
+  /** Call it when the chat took `message`. */
+  onMessageShown: () => void;
   disabled: boolean;
   /** True while the agent state loads: Send waits. */
   agentLoading: boolean;

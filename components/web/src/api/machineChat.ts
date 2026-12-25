@@ -130,9 +130,30 @@ export interface MachineChoice {
   label: string;
 }
 
+/** What the app did with the notice of a message (design-machine 5.7.5). */
+export type NoticeState =
+  "none" | "sent" | "no_target" | "limited" | "downgraded";
+
+/** One receiver of a notice (TASK-267.4). `via`: the paths that took it (Web
+ * Push, HA), or with `ok` false the paths that the app tried. */
+export interface NoticeReceiver {
+  kind: "person" | "service";
+  id: string;
+  name: string;
+  via: ("push" | "ha")[];
+  ok: boolean;
+}
+
+/** The notice of a chat entry. `notice_to`: null while the send runs, and
+ * `unknown` when the app has no record. */
+interface EntryNotice {
+  notice?: NoticeState;
+  notice_to?: NoticeReceiver[] | "unknown" | null;
+}
+
 /** A message of the agent or of the operator. The agent text is model
  * text. */
-export interface MachineMessageEntry {
+export interface MachineMessageEntry extends EntryNotice {
   type: "message";
   cursor: string;
   id: string;
@@ -308,7 +329,7 @@ export interface RequestUndo {
   kept: { part: string; reason: string }[];
 }
 
-export interface MachineRequestEntry extends HarnessRequest {
+export interface MachineRequestEntry extends HarnessRequest, EntryNotice {
   type: "request";
   cursor: string;
   turn: MachineTurn;
