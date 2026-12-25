@@ -620,6 +620,10 @@ async def test_the_runaway_limits(
     room = (await rooms.agent(a, "POST", "", {"name": "W"}, 201))["id"]
     again = await rooms.agent(a, "POST", "", {"name": "W"}, 429)
     assert again["error"]["code"] == "rate_limited"
+    # The limit is for 24 hours, not for the life of the agent.
+    old = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+    await rooms.env.db("UPDATE rooms SET created_at = ?", old)
+    await rooms.agent(a, "POST", "", {"name": "W"}, 201)
     full = await rooms.agent(a, "POST", f"/{room}/members", {"agent_id": b.id}, 409)
     assert full["error"]["code"] == "room_full"
     await rooms.person("PUT", f"/{room}/members/{b.id}", status=409)
@@ -740,8 +744,37 @@ async def test_a_machine_that_the_operator_stopped_gets_the_item_later(
     room = await rooms.room(b)
     await rooms.env.machine.step(b.id, "stop")
     await _until(lambda: rooms.env.machine.held(b.id))
+    await _waits_and_then_is_done(rooms, room, b)
+
+
+async def test_a_mention_waits_when_the_machine_does_not_start(
+    rooms: Rooms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = await rooms.env.machine_agent(name="Ben")
+    room = await rooms.room(b)
+
+    async def broken(_agent_id: str) -> None:
+        raise OSError
+
+    monkeypatch.setattr(rooms.env.machine, "ensure", broken)
+    await _waits_and_then_is_done(rooms, room, b)
+
+
+async def _waits_and_then_is_done(rooms: Rooms, room: str, b: Agent) -> None:
+    """A mention waits while its machine is off. The agent handles it later."""
+
+    async def state() -> tuple[str, str | None]:
+        page = await rooms.person("GET", f"/{room}/messages")
+        (mention,) = page["messages"][0]["mentions"]
+        return mention["state"], mention["code"]
+
     assert _codes(await rooms.say(room, b)) == {b.id: None}
     await rooms.queued(b)
+    await asyncio.sleep(0.3)
+    assert await state() == ("waiting", None)
+    (item,) = await rooms.items(b, wait=5)
+    await rooms.env.ack(b.id, item["id"])
+    assert await state() == ("done", None)
 
 
 async def test_a_sub_agent_uses_no_room(rooms: Rooms) -> None:

@@ -848,8 +848,8 @@ mention.
 The last two checks do not apply to a message of a person.
 
 **Withheld messages.** A member without the permission to talk with the sender
-does not get the text. The history shows it the sender and the time, with
-`withheld`. When an agent adds a peer, the old messages of an agent that left the
+does not get the text. The history shows only the sender and the time to this
+member, with `withheld`. When an agent adds a peer, the old messages of an agent that left the
 room are also withheld, unless the links with that agent exist.
 
 **Rate.** A mention counts for `peers.max_per_hour` of the pair, together with
@@ -1184,10 +1184,11 @@ An invocation comes from one of six sources:
    with the source `review`.
 6. A person, through Assist. The machine harness refuses it (section 15).
 
-A peer agent adds the source `peer` (section 7.7). The app adds the source
+A peer agent adds the source `peer` (section 7.7). A mention in a room adds the
+source `room` (section 7.8). The app adds the source
 `system` for an invocation that it makes on its own. The management UI adds
 the source `chat` for a chat message of a person. Only the app makes these
-three sources; the integration link refuses them. The sources `parent`,
+four sources; the integration link refuses them. The sources `parent`,
 `fork` and `test` of removed features stay in old records.
 
 Each agent has one chat. A chat message becomes an item of the inbox of the

@@ -39,8 +39,10 @@ MAX_NAME: Final = 120
 MAX_TEXT: Final = 8000
 MAX_MEMBERS: Final = 20
 MAX_ID: Final = 64
-# Runaway limits, far above normal use.
+# Runaway limits of one agent, far above normal use: the rooms that it makes in
+# 24 hours, and its posts in one hour.
 MAX_ROOMS: Final = 50
+ROOM_WINDOW: Final = timedelta(hours=24)
 MAX_POSTS: Final = 600
 # The messages that a room keeps. The hourly limit counts mentions, so no
 # message goes before its hour ends.
@@ -202,11 +204,15 @@ def checked_fields(body: Any, *names: str) -> dict[str, Any]:
 # ---------------------------------------------------------------- rules
 
 
-def _members(conn: sqlite3.Connection, room_id: str) -> dict[str, Member]:
-    """The members in the order of their joins."""
+def _members(
+    conn: sqlite3.Connection, room_id: str, only: Sequence[str] | None = None
+) -> dict[str, Member]:
+    """The members in the order of their joins: all, or the ones of ``only``."""
     found = {}
     for row in conn.execute(
-        "SELECT * FROM room_members WHERE room_id = ? ORDER BY joined", (room_id,)
+        "SELECT * FROM room_members WHERE room_id = ? AND (? IS NULL"
+        " OR agent_id IN (SELECT value FROM json_each(?))) ORDER BY joined",
+        (room_id, *[None if only is None else json.dumps(only)] * 2),
     ).fetchall():
         agent = agent_store.find_agent(conn, row["agent_id"])
         if agent is not None:
@@ -279,7 +285,7 @@ def wake_refusal(
     row = conn.execute(
         "SELECT paused_at FROM rooms WHERE id = ?", (room_id,)
     ).fetchone()
-    members = _members(conn, room_id)
+    members = _members(conn, room_id, [agent_id, str(sender.get("id"))])
     me = members.get(agent_id)
     if row is None or me is None:
         return "not_member", "the agent is not in the room"
@@ -309,11 +315,11 @@ def create(
             creator = _acting(conn, str(by.id))
             made = conn.execute(
                 "SELECT COUNT(*) FROM rooms WHERE creator_kind = 'agent'"
-                " AND creator_id = ?",
-                (creator.id,),
+                " AND creator_id = ? AND created_at >= ?",
+                (creator.id, (datetime.now(UTC) - ROOM_WINDOW).isoformat()),
             ).fetchone()[0]
             if made >= MAX_ROOMS:
-                msg = f"you made {made} rooms; the limit is {MAX_ROOMS}"
+                msg = f"you made {made} rooms in the last 24 hours, the limit"
                 raise RoomError("rate_limited", msg)
             by = Sender("agent", creator.id, creator.name)
         conn.execute(
@@ -631,12 +637,16 @@ def settle(conn: sqlite3.Connection, mention: Pending, code: str | None) -> None
 
 def _mention_json(row: sqlite3.Row) -> dict[str, Any]:
     """``waiting``: the agent did not finish. ``done``: the agent handled it.
-    ``refused``: the agent never got it. ``failed``: the work failed."""
+    ``refused``: the agent never got it. ``failed``: the work failed. The item
+    decides while it waits: the invocation ends when the machine does not start,
+    and the agent reads the item later."""
     state, code = "waiting", row["code"]
     status = row["status"]
     if row["state"] == "refused":
         state = "refused"
-    elif status == "ok":
+    elif row["item"] in {"queued", "leased"}:
+        pass
+    elif row["item"] == "acked" or status == "ok":
         state = "done"
     elif status is not None and status not in {"queued", "running"}:
         unseen = status == "cancelled" or row["path"] is None
@@ -656,9 +666,10 @@ def _mentions(
     found: dict[int, list[dict[str, Any]]] = {}
     for row in conn.execute(
         "SELECT n.message_id, n.agent_id, n.state, n.code, a.name, i.status, i.path,"
-        " i.error_code, i.fallback_reason FROM room_mentions n"
+        " i.error_code, i.fallback_reason, x.state AS item FROM room_mentions n"
         " LEFT JOIN agents a ON a.id = n.agent_id"
         " LEFT JOIN invocations i ON i.id = n.invocation_id"
+        " LEFT JOIN machine_inbox x ON x.invocation_id = n.invocation_id"
         " WHERE n.room_id = ? AND n.message_id IN (SELECT value FROM json_each(?))"
         " ORDER BY n.rowid",
         (room_id, json.dumps(list(ids))),

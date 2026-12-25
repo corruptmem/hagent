@@ -1160,7 +1160,7 @@ page before. An operator cancel of an invocation ends its queued item as
 
 The channel of the agent does not send these three fields.
 
-`kind` is `message`, `answer`, `trigger`, `peer`, `invocation`,
+`kind` is `message`, `answer`, `trigger`, `peer`, `room`, `invocation`,
 `question_expired`, `request_decision`, `wake` or `event`. An `event` has the
 cause `machine`: a program in the machine added it. Its `data` has `name`,
 `text`, `data`, `count`, `first_at` and `last_at`. The Inspect trace of an invocation of a
@@ -1174,14 +1174,14 @@ body. The agent never gets the item. The answer is the item, with the state
 `expired`. `data` then has `"ended_by": "operator"` and `ended_by_user` (the HA
 user, or null). The row stays as the record.
 
-- Only a `queued` item of the kind `message`, `trigger`, `peer`, `event` or
+- Only a `queued` item of the kind `message`, `trigger`, `peer`, `room`, `event` or
   `invocation` can go. `design-machine.md` section 18.9 gives the reason.
 - Before its first lease, the agent cannot read the item on any route of the
   channel. After it, the item cannot go.
 - A `message` that closed a question cannot go. Its `data` has
   `answers_question`, the ID of the question. A pin reply with `"unpin": true`
   on an open question makes such a message.
-- The invocation of a `message`, `trigger` or `peer` ends as `cancelled` with
+- The invocation of a `message`, `trigger`, `peer` or `room` ends as `cancelled` with
   the error code `inbox_removed`. An `invocation` ends with the fallback result
   of its definition.
 - The message stays in the chat of the operator with `"removed": true`.

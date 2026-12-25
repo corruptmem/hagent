@@ -1793,7 +1793,7 @@ Merges and limits:
   leased item takes no merge.
 - One inbox has at most 1000 items that are `queued` or `leased`. A full inbox
   does not block another one. At the
-  limit, a new `trigger` or `peer` item that cannot merge is dropped and
+  limit, a new `trigger`, `peer` or `room` item that cannot merge is dropped and
   counted. No view shows this drop to the operator now: only `dropped` of
   `GET /inbox` and the end of the invocation (`inbox_full`) have it. Operator
   messages,
@@ -2899,7 +2899,8 @@ Room and message:
 
 - `state` of a mention is `waiting` (the agent did not finish), `done` (the agent
   acked the item), `refused` (the agent never got the item) or `failed`. `code`
-  gives the reason of the last two.
+  gives the reason of the last two. A mention stays `waiting` while its item waits
+  in the inbox, also when the machine does not start.
 - The answer to a post also has `reason` for each mention: the text of the
   refusal, or `null`. It also lists the mentions with `not_member` and
   `peer_self`. The history does not list these two.
@@ -3070,7 +3071,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Files | 25 MiB each, 10 on one message, 1 GiB for each agent, 10 GiB for the install, 120 agent uploads in one hour | file store | `too_large`, `bad_request`, `rate_limited` |
 | Stored spans | 256 MiB for each agent, 2 GiB for the install (spans and message stores together), 7 days | trace service | the oldest traces go first, then the model messages that no kept span refers to |
 | A2A sends and mentions in rooms | `peers.max_per_hour` for each pair, together | peer service | `peer_rate_limit` |
-| Rooms | 20 agents in a room, 50 rooms that one agent made, 600 posts of one agent in one hour | room service | `room_full`, `rate_limited` |
+| Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 600 posts of one agent in one hour | room service | `room_full`, `rate_limited` |
 | Attached skills in `/hagent/run` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
 | Radio streams (section 5.13) | 4 open for each agent, `/radio/stream` and `/radio/events` together | channel server | `rate_limited` |
@@ -5525,7 +5526,7 @@ and nobody can remove it.
 
 | Kind | Removable | What happens |
 |---|---|---|
-| `message`, `trigger`, `peer` | yes | The invocation ends as `cancelled` with the code `inbox_removed`. Nobody waits for a result. |
+| `message`, `trigger`, `peer`, `room` | yes | The invocation ends as `cancelled` with the code `inbox_removed`. Nobody waits for a result. |
 | `event` | yes | No invocation waits. A second add with the key of the item makes no new item. |
 | `invocation` | yes | The caller waits. It gets the fallback result of the definition at once, with the reason `runtime_unavailable`, also while the machine starts. The start goes on to its end. |
 | `message` that closed a question | no | The operator answered with their own text, and the reply closed the question. The agent waits for it as for an `answer`. `data.answers_question` has the ID of the question. |
