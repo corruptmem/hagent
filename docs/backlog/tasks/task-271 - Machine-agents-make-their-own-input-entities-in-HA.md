@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-25 21:59'
-updated_date: '2026-12-25 22:37'
+updated_date: '2026-12-25 22:58'
 labels:
   - machine
   - integration
@@ -106,6 +106,8 @@ Operator request of 2026-12-25. A machine agent makes its own controls in HA: bu
 2026-12-25 lead: CORRECTION. The note above is wrong. The full mise run check on c3b7faa3 ended with exit 1: 1 app test failed, 5063 passed. The merge was pushed before this was seen. The task is open again until the check passes.
 
 2026-12-25 lead: the failed test was test_default_components_serve_the_api: its list of the app components had no inputs component. The list has it now. Full mise run check with the fix: exit 0 in 118 s (app 5064 passed, 86 skipped; web 878; integration 161 and 21).
+
+2026-12-25 22:57 UTC lead: deployed to the live app (7026562b). Both machines kept their base image and their processes. No agent was created from a published image yet, and no input was made with a live HA yet.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

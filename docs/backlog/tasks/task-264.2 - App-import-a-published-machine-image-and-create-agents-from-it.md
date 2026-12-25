@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-23 03:55'
-updated_date: '2026-12-25 22:01'
+updated_date: '2026-12-25 22:59'
 labels:
   - machine
   - app
@@ -62,6 +62,8 @@ Not proved: the import, the unpack and the first boot in a real Incus, and the m
 The rest of TASK-261.5 is done here: machine-agent/, agent-program-tests/ and deploy/machine/image are gone, with their mentions.
 
 2026-12-25 lead: reviewed and merged (39544ada). Full check on main: exit 0 in 149 s (app 5012 passed, web 877, integration 157 and 21). Not deployed. The proof with a real Incus and the memory of an import belong to TASK-264 criterion 1. PyPI stays in the default egress of a new agent: the operator allowed it in general on 2026-12-23.
+
+2026-12-25 22:57 UTC lead: deployed to the live app (7026562b). Both machines kept their base image and their processes. No agent was created from a published image yet, and no input was made with a live HA yet.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
