@@ -327,12 +327,21 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
     {
       title: "Boiler pressure is 0.6 bar, below the 1.0 bar minimum.",
       notify: "critical",
+      notice: "sent",
+      notice_to: [
+        { kind: "person", id: "1", name: "User A", via: "ha", ok: true },
+        { kind: "person", id: "2", name: "User B", via: "push", ok: false },
+      ],
       pin: { id: hexId(0xd301, 3), open: true },
     },
   ),
   message(42, HOUR - 2 * MINUTE, BOILER, "I read it again each 10 minutes.", {
     title: "Pressure watch is on",
     notify: "normal",
+    notice: "sent",
+    notice_to: [
+      { kind: "person", id: "1", name: "User A", via: "push", ok: true },
+    ],
     pin: { id: hexId(0xd301, 4), open: true },
   }),
   operator(6, 20 * MINUTE, "Also send me the weekly graph.", {

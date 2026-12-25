@@ -15,9 +15,17 @@ function worker(scope: string, fetched: () => Promise<Response>) {
     match: vi.fn(),
   };
   const fetchMock = vi.fn(fetched);
+  const showNotification = vi.fn<ServiceWorkerRegistration["showNotification"]>(
+    () => Promise.resolve(),
+  );
+  const subscribe = vi.fn();
+  const matchAll = vi.fn((): Promise<unknown[]> => Promise.resolve([]));
+  const openWindow = vi.fn<(url: string) => Promise<void>>(() =>
+    Promise.resolve(),
+  );
   const self = {
-    registration: { scope },
-    clients: { claim: vi.fn(() => Promise.resolve()) },
+    registration: { scope, showNotification, pushManager: { subscribe } },
+    clients: { claim: vi.fn(() => Promise.resolve()), matchAll, openWindow },
     skipWaiting: vi.fn(() => Promise.resolve()),
     addEventListener: (name: string, fn: (event: unknown) => void) =>
       listeners.set(name, fn),
@@ -36,7 +44,30 @@ function worker(scope: string, fetched: () => Promise<Response>) {
     });
     return { request, answer: answer as Promise<Response> | null };
   };
-  return { listeners, caches, fetchMock, self, ask };
+  /** Send an event and wait for the work of the worker. */
+  const emit = async (name: string, event: object) => {
+    let work: unknown;
+    listeners.get(name)?.({
+      ...event,
+      waitUntil: (value: unknown) => {
+        work = value;
+      },
+    });
+    expect(work).toBeInstanceOf(Promise);
+    await work;
+  };
+  return {
+    listeners,
+    caches,
+    fetchMock,
+    self,
+    ask,
+    emit,
+    showNotification,
+    subscribe,
+    matchAll,
+    openWindow,
+  };
 }
 
 const ROOT = "https://hagent.test/";
@@ -124,6 +155,135 @@ describe("the service worker", () => {
     );
     // Over plain HTTP a browser has no worker.
     registerWorker({} as Navigator);
+  });
+});
+
+describe("the notices (TASK-267.4)", () => {
+  const AGENT = "a".repeat(32);
+  const MESSAGE = "c".repeat(32);
+  const make = (scope = ROOT) =>
+    worker(scope, () => Promise.resolve(new Response("{}")));
+  const tap = (data: unknown) => {
+    const close = vi.fn();
+    return { event: { notification: { close, data } }, close };
+  };
+
+  it("shows the title and the short text of the notice", async () => {
+    const { emit, showNotification } = make(`${ROOT}base/`);
+    const notice = {
+      title: "Leak",
+      body: "Agent sent a message",
+      tag: "hagent_msg_1",
+      agent: AGENT,
+      message: MESSAGE,
+    };
+    await emit("push", { data: { json: () => notice } });
+    expect(showNotification.mock.calls).toEqual([
+      [
+        "Leak",
+        {
+          body: "Agent sent a message",
+          tag: "hagent_msg_1",
+          icon: `${ROOT}base/icons/icon-192.png`,
+          data: { agent: AGENT, message: MESSAGE },
+        },
+      ],
+    ]);
+  });
+
+  it("shows a notice for each push, also for one with no content", async () => {
+    const broken = () => {
+      throw new SyntaxError("not JSON");
+    };
+    for (const data of [
+      null,
+      { json: broken },
+      { json: () => null },
+      { json: () => ({ title: 7 }) },
+    ]) {
+      const { emit, showNotification } = make();
+      await emit("push", { data });
+      expect(showNotification).toHaveBeenCalledTimes(1);
+      expect(showNotification.mock.calls[0]?.[0]).toBe("hagent");
+    }
+  });
+
+  it("opens the message in a new window", async () => {
+    const { emit, openWindow } = make(`${ROOT}base/`);
+    const { event, close } = tap({ agent: AGENT, message: MESSAGE });
+    await emit("notificationclick", event);
+    expect(close).toHaveBeenCalled();
+    expect(openWindow.mock.calls).toEqual([
+      [`${ROOT}base/agents/${AGENT}/chat?message=post-${MESSAGE}`],
+    ]);
+  });
+
+  it("opens only a page of the app", async () => {
+    for (const [data, url] of [
+      [{ agent: "//evil.example", message: MESSAGE }, "agents"],
+      [{ agent: AGENT, message: "../../x" }, `agents/${AGENT}/chat`],
+      [null, "agents"],
+    ] as const) {
+      const { emit, openWindow } = make();
+      await emit("notificationclick", tap(data).event);
+      expect(openWindow.mock.calls).toEqual([[ROOT + url]]);
+    }
+  });
+
+  it("lets the open page show the message, and does not load it again", async () => {
+    const { emit, matchAll, openWindow } = make();
+    const page = (url: string, answers: boolean, focused = false) => ({
+      url,
+      focused,
+      visibilityState: "hidden",
+      focus: vi.fn(() => Promise.resolve()),
+      navigate: vi.fn(() => Promise.resolve()),
+      postMessage: vi.fn((_message: unknown, [port]: MessagePort[]) => {
+        if (answers) port?.postMessage(true);
+      }),
+    });
+    const other = page("https://other.test/", true, true);
+    const own = page(`${ROOT}settings`, true);
+    matchAll.mockResolvedValue([other, own]);
+    const { event } = tap({ agent: AGENT, message: MESSAGE });
+    await emit("notificationclick", event);
+    expect(own.focus).toHaveBeenCalled();
+    expect(own.postMessage.mock.calls[0]?.[0]).toEqual({
+      type: "hagent-open",
+      agent: AGENT,
+      message: MESSAGE,
+    });
+    expect(own.navigate).not.toHaveBeenCalled();
+    expect(other.postMessage).not.toHaveBeenCalled();
+    // The login page gives no answer.
+    const login = page(`${ROOT}api/login`, false);
+    matchAll.mockResolvedValue([login]);
+    await emit("notificationclick", event);
+    expect(login.navigate).toHaveBeenCalledWith(
+      `${ROOT}agents/${AGENT}/chat?message=post-${MESSAGE}`,
+    );
+    expect(openWindow).not.toHaveBeenCalled();
+  });
+
+  it("tells the app about a new subscription of the browser", async () => {
+    const { emit, subscribe, fetchMock } = make();
+    const keys = { p256dh: "x", auth: "y" };
+    const made = { toJSON: () => ({ endpoint: "https://p.test/2", keys }) };
+    subscribe.mockResolvedValue(made);
+    const options = { userVisibleOnly: true };
+    await emit("pushsubscriptionchange", { oldSubscription: { options } });
+    expect(subscribe).toHaveBeenCalledWith(options);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      URL,
+      RequestInit,
+    ];
+    expect(url.href).toBe(`${ROOT}api/push/device`);
+    expect(init.method).toBe("PUT");
+    expect(init.body).toBe(
+      JSON.stringify({ endpoint: "https://p.test/2", keys }),
+    );
+    await emit("pushsubscriptionchange", {});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

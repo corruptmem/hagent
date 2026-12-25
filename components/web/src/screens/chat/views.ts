@@ -36,16 +36,20 @@ export const ACTIONS: readonly SlashCommand[] = [
 export const SIDE_PANEL_QUERY = "(min-width: 1000px)";
 
 /**
- * The search of the chat route: the open panel, and the selected output of
- * the outputs panel. The route does not know the harness of the agent, so
+ * The search of the chat route: the open panel, the selected output of the
+ * outputs panel, and the message that a notice opens (TASK-267.4). The route does not know the harness of the agent, so
  * it keeps each name (TASK-210.22). The chat ignores a name that it does
  * not know.
  */
 export function chatSearch(search: Record<string, unknown>): {
   view?: string;
   output?: string;
+  message?: string;
 } {
-  const out: { view?: string; output?: string } = {};
+  const out: { view?: string; output?: string; message?: string } = {};
+  const message = search.message;
+  if (typeof message === "string" && /^post-[0-9a-f]{32}$/.test(message))
+    out.message = message;
   const view = search.view;
   if (typeof view === "string" && /^[a-z][a-z-]{0,30}$/.test(view))
     out.view = view;

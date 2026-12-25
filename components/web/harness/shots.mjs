@@ -139,6 +139,10 @@ const SCREENS = [
   ["settings-providers", "settings/general/providers"],
   ["settings-pricing", "settings/general/pricing"],
   ["settings-notifications", "settings/general/notifications"],
+  ...["on", "off", "blocked", "install", "login-off"].map((state) => [
+    `settings-notifications-${state}`,
+    `settings/general/notifications?fault=push-${state}`,
+  ]),
   ["settings-system", "settings/general/system"],
   ["settings-account", "settings/general/account"],
   ["health", "health"],

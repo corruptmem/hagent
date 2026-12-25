@@ -17,6 +17,7 @@ import { CommandText, Markdown } from "../../components/Markdown";
 import { Icon, StatusChip } from "../../components/ui";
 import { chatTime, formatUsd } from "../../screens/inspect/format";
 import { AgentCard, PinnedLabel } from "./AgentCard";
+import { NoticeLine } from "./NoticeLine";
 import { QuestionCard } from "./QuestionCard";
 import { RequestCard } from "./RequestCard";
 import { partsOf, type Block, type TurnEntry } from "./entries";
@@ -65,6 +66,7 @@ export function ChatBlock({
             ) : (
               <AgentMessage agentId={agentId} entry={part.entry} />
             )}
+            <NoticeLine notice={part.entry.notice} to={part.entry.notice_to} />
           </div>
         ),
       )}

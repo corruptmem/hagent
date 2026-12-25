@@ -61,7 +61,10 @@ export default function MachineChat({
   notices,
   view,
   onView,
+  message,
+  onMessageShown,
 }: ChatViewProps) {
+  const client = useQueryClient();
   const docked = useMediaQuery(SIDE_PANEL_QUERY);
   const panel = panelOf(view);
   const [trace, setTrace] = useState<string | null>(null);
@@ -70,6 +73,26 @@ export default function MachineChat({
   useEffect(() => {
     show.current = onView;
   });
+  const shown = useRef(onMessageShown);
+  useEffect(() => {
+    shown.current = onMessageShown;
+  });
+  useEffect(() => {
+    if (message === null) return;
+    // The loaded chat can be older than the notice. So read it again before
+    // the search.
+    let left = false;
+    void client
+      .invalidateQueries({ queryKey: machineChatKeys.agent(agentId) })
+      .then(() => {
+        if (left) return;
+        setTarget(message);
+        shown.current();
+      });
+    return () => {
+      left = true;
+    };
+  }, [agentId, message, client]);
   const agent = useQuery(agentQuery(agentId));
   const criticalAllowed =
     agent.data?.definition.machine.notify_critical ?? false;

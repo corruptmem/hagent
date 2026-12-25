@@ -465,6 +465,27 @@ export const ACCOUNT = {
   off: "The login is off.",
 };
 
+/** The notices on a device (TASK-267.4). */
+export const PUSH = {
+  title: "This device",
+  help: "A notice of an agent shows on this device, and a tap opens the message. It holds the title of the message and the name of the agent. The notices end when you sign out. While they are on, Home Assistant sends you critical notices only.",
+  on: "Notices are on",
+  off: "Notices are off",
+  others: "Your other devices",
+  loginOff: "Notices on a device need the login with Home Assistant.",
+  unsupported: "This browser cannot show notices.",
+  install:
+    "Add hagent to the Home Screen first: tap Share, then Add to Home Screen.",
+  blocked:
+    "The browser blocks the notices of hagent. Allow them in its settings.",
+  results: {
+    sent: "The test notice is on its way.",
+    gone: "The browser ended the notices. Turn them on again.",
+    refused: "The push service refused the notice.",
+    unreachable: "The push service does not answer. Try again.",
+  },
+};
+
 /** The section titles and introductions of the settings screen. */
 export const SETTINGS_SECTIONS = {
   github: {
@@ -483,9 +504,9 @@ export const SETTINGS_SECTIONS = {
       "Daily cost limits in USD. They start again at local midnight. Each harness has its own budget.",
   },
   pinNotify: {
-    title: "Pin notices",
+    title: "Through Home Assistant",
     intro:
-      "An agent pins a chat message when it needs a response from you. These people and services get a notification for each new pin.",
+      "These people and services get the notices of the agents through Home Assistant. A person with a device above gets only critical notices this way.",
   },
   creditWarning: {
     title: "Credit warning",
@@ -881,7 +902,7 @@ export const NOTES = {
   notifyTargets: "Notification targets",
   notifySearch: "Add a person or notify service",
   notifyEmpty:
-    "Nobody gets pin notices. Add a person or a notify service below.",
+    "Nobody gets notices this way. Add a person or a notify service below.",
   notifyNoMatch: "No person or notify service matches.",
   notifyNoLists: "HA does not give its people or notify services now.",
   notifyNoPeople: "HA does not give its people now.",

@@ -3,6 +3,9 @@
 import interUrl from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 import monoUrl from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
 import { answer } from "./fakeApi";
+import { fakePush } from "./push";
+
+fakePush();
 
 const realFetch = window.fetch.bind(window);
 

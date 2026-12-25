@@ -127,13 +127,24 @@ const agentChatRoute = createRoute({
   validateSearch: chatSearch,
   component: function AgentChatPage() {
     const { agentId } = agentChatRoute.useParams();
-    const { view } = agentChatRoute.useSearch();
+    const { view, message } = agentChatRoute.useSearch();
     const navigate = agentChatRoute.useNavigate();
     return (
       <Chat
         key={agentId}
         agentId={agentId}
         view={view ?? null}
+        message={message ?? null}
+        onMessageShown={() => {
+          void navigate({
+            search: (now) => {
+              const next = { ...now };
+              delete next.message;
+              return next;
+            },
+            replace: true,
+          });
+        }}
         onView={(next) => {
           void navigate({
             search: next ? { view: next } : {},

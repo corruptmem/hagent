@@ -252,6 +252,11 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
       // The login is off (TASK-267.1).
       case "GET /api/session":
         return { status: 200, body: { login: false, person: null } };
+      case "GET /api/push":
+        return {
+          status: 200,
+          body: { available: false, public_key: null, devices: [] },
+        };
       // No GitHub connection (TASK-66.11.1).
       case "GET /api/github":
         return { status: 200, body: GITHUB_OFF };

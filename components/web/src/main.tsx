@@ -14,6 +14,7 @@ import "./theme/motion.css";
 import { startTheme } from "./theme/scheme";
 import { screenFadeListener } from "./theme/motion";
 import { screenChanged, watchTyping } from "./version";
+import { openNotices } from "./push";
 import { registerWorker } from "./worker";
 
 // Select the light or dark scheme before the first render, to prevent a
@@ -33,6 +34,16 @@ router.subscribe("onResolved", ({ pathChanged }) => {
 });
 // Not in the development server: its page must not depend on a worker.
 if (import.meta.env.PROD) registerWorker();
+// TASK-267.4: a tap on a notice opens the message in the open page.
+openNotices((agentId, messageId) => {
+  void (agentId === null
+    ? router.navigate({ to: "/agents" })
+    : router.navigate({
+        to: "/agents/$agentId/chat",
+        params: { agentId },
+        search: messageId === null ? {} : { message: `post-${messageId}` },
+      }));
+});
 
 const root = document.getElementById("root");
 if (root) {

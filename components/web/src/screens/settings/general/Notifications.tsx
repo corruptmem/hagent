@@ -13,6 +13,7 @@ import { Icon, Loading } from "../../../components/ui";
 import { NOTES, SETTINGS_SECTIONS as SECTION } from "../../../help";
 import { HiddenHelp, SettingCard } from "../parts";
 import { usePatch } from "../usePatch";
+import { DeviceNotices } from "./DeviceNotices";
 
 const PREFIX = "notify.";
 const SIDEBAR_SERVICE = "persistent_notification";
@@ -68,8 +69,18 @@ function listsProblem(
   return undefined;
 }
 
-/** General > Notifications: who gets a notice of a new pin (TASK-158). */
+/** General > Notifications: this device (TASK-267.4), and who gets a notice
+ * through HA (TASK-158). */
 export function Notifications({ data }: { data: ScopedSettings }) {
+  return (
+    <>
+      <DeviceNotices />
+      <HaNotices data={data} />
+    </>
+  );
+}
+
+function HaNotices({ data }: { data: ScopedSettings }) {
   const users = useQuery(haUsersQuery());
   const services = useQuery(notifyServicesQuery());
   if (users.isPending || services.isPending) return <Loading />;
