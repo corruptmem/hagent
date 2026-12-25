@@ -4,8 +4,9 @@ It serves three things, with only the standard library:
 
 - the channel of the agent at /hagent/ipc/hagent.sock, in the form of hagent, so
   that the agent runs with no change. It has only the routes that the agent
-  and the four inbox commands of hagent-cli use, and it keeps everything in
-  memory;
+  and the inbox and room commands of the hagent-cli here use, and it keeps
+  everything in memory. It has one room. The developer writes there as a person
+  or as the second agent;
 - the model addresses at 127.0.0.1:3180. It adds the key, sends the call to the
   provider and records it;
 - the page and its API at port 8000. The chat on the page comes only from the
@@ -43,13 +44,14 @@ HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 HOSTS |= {os.environ["PLAY_HOST"]} if os.environ.get("PLAY_HOST") else set()
 BRIEF = (
     "A developer tries you out on a workstation. There is no Home Assistant and no"
-    " hagent here. Of hagent-cli, only `inbox read`, `inbox add`, `inbox ack` and"
-    " `inbox renew` work. You cannot send a message, a question or a request with"
-    " it. In a turn that nobody waits for, first write what you would send with"
-    " `message post` as your text: the developer sees it on the page. Then call"
-    " `end_silently`. Your shell and tmux work. The container has no systemd: run a"
-    " service in its own tmux session. It stops when the developer selects Stop or"
-    " New chat, and when your program starts again."
+    " hagent here. Of hagent-cli, only `inbox read`, `inbox add`, `inbox ack`,"
+    " `inbox renew`, `room list`, `room get`, `room read` and `room post` work. There"
+    " is one room, with a second agent in it. You cannot send a message, a question"
+    " or a request with hagent-cli. In a turn that nobody waits for, first write what"
+    " you would send with `message post` as your text: the developer sees it on the"
+    " page. Then call `end_silently`. Your shell and tmux work. The container has no"
+    " systemd: run a service in its own tmux session. It stops when the developer"
+    " selects Stop or New chat, and when your program starts again."
 )
 # The path of the agent, the host, the path of the provider and its key.
 OPENAI = ("api.openai.com", "/v1", "OPENAI_API_KEY")
@@ -64,6 +66,13 @@ INBOX = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MAX_WAITING = 1000  # In one inbox.
 MAX_ATTEMPTS = 5
 MAX_DATA = 64 * 1024
+MAX_ROOM_TEXT = 8000
+# The members of the room, and the person who uses the page.
+AGENT = {"kind": "agent", "id": "playground", "name": "Playground"}
+SECOND = {"kind": "agent", "id": "second", "name": "Second agent"}
+PERSON = {"kind": "person", "id": "developer", "name": "Developer"}
+WRITER = {"user_id": PERSON["id"], "user_name": PERSON["name"]}
+ROOM = {"id": f"room-{1:032x}", "name": "Playground room"}
 
 
 class RefusedError(Exception):
@@ -132,6 +141,25 @@ def event_of(body: Any) -> tuple[str, str | None, bool, dict[str, Any]]:
     return inbox, key, merge, {"name": name, "text": text, "data": data}
 
 
+def mentions_of(
+    sender: dict[str, str], named: list[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The mentions of a room message, and the ones that hagent refuses."""
+    members = {agent["id"]: agent["name"] for agent in (AGENT, SECOND)}
+    found, refused = [], []
+    for ident in dict.fromkeys(named):
+        mention = {"agent_id": ident, "name": members.get(ident), "code": None}
+        if ident == sender["id"]:
+            why = {"code": "peer_self", "reason": "an agent cannot mention itself"}
+        elif ident not in members:
+            why = {"code": "not_member", "reason": "no such agent in the room"}
+        else:
+            found.append(mention | {"state": "waiting"})
+            continue
+        refused.append(mention | {"state": "refused", **why})
+    return found, refused
+
+
 class Hub:
     def __init__(self) -> None:
         self.changed = threading.Condition(threading.RLock())
@@ -165,12 +193,15 @@ class Hub:
             {
                 "started": now(),
                 "messages": {},
+                "room": [],
                 "calls": [],
                 "conversation": Conversation(),
             }
         )
         self.items = {}
         self.keys = {}
+        # The item of each message that mentions the agent.
+        self.mentions: dict[int, str] = {}
 
     def ident(self, kind: str) -> str:
         self.number += 1
@@ -199,7 +230,7 @@ class Hub:
             "id": ident,
             "inbox": inbox,
             "kind": kind,
-            "cause": "machine" if kind == "event" else "operator",
+            "cause": {"event": "machine", "room": "room"}.get(kind, "operator"),
             "cause_text": text,
             "created_at": now(),
             "state": "queued",
@@ -329,13 +360,140 @@ class Hub:
             item["lease_until"] = now(seconds)
         return item
 
+    # --------------------------------------------------------------- the room
+
+    @staticmethod
+    def of_room(ident: str) -> None:
+        if ident != ROOM["id"]:
+            refuse(f"no room {ident!r}", "not_found", 404)
+
+    def room(self) -> dict[str, Any]:
+        written = self.run["room"]
+        members = [
+            {
+                "agent_id": agent["id"],
+                "name": agent["name"],
+                "enabled": True,
+                "added_by": "person",
+                "added_at": self.run["started"],
+            }
+            for agent in (AGENT, SECOND)
+        ]
+        return {
+            **ROOM,
+            "creator": PERSON,
+            "created_at": self.run["started"],
+            "changed_at": written[-1]["at"] if written else self.run["started"],
+            "paused": False,
+            "last_message": len(written),
+            "members": members,
+        }
+
+    def room_page(self, query: Any) -> dict[str, Any]:
+        """One page, oldest first: the newest messages, or the ones before or after
+        a number."""
+        limit = whole("limit", query.get("limit", ["50"])[0], 1, 200)
+        ends = {
+            k: whole(k, query[k][0], 0, 10**9)
+            for k in ("before", "after")
+            if k in query
+        }
+        if len(ends) == 2:  # noqa: PLR2004
+            refuse("send before or after, not both")
+        written = self.run["room"]
+        if "after" in ends:
+            found = [m for m in written if m["id"] > ends["after"]][:limit]
+        else:
+            before = ends.get("before", len(written) + 1)
+            found = [m for m in written if m["id"] < before][-limit:]
+        page: dict[str, Any] = {"messages": found, "before": None, "after": None}
+        if found:
+            first, last = found[0]["id"], found[-1]["id"]
+            page["before"] = first if first > 1 else None
+            page["after"] = last if last < len(written) else None
+        return page
+
+    def settle_mentions(self) -> None:
+        """A mention of the agent has the state of its item. The second agent is
+        done when the developer writes as this agent."""
+        states = {"acked": "done", "failed": "failed"}
+        for message in self.run["room"]:
+            for mention in message["mentions"]:
+                item = self.items.get(self.mentions.get(message["id"], ""))
+                if item and mention["agent_id"] == AGENT["id"]:
+                    mention["state"] = states.get(item["state"], "waiting")
+
+    def write_room(self, sender: dict[str, str], body: Any) -> dict[str, Any]:
+        """A message in the room. Only a mention gives the agent a turn."""
+        if not isinstance(body, dict):
+            refuse("the body must be an object")
+        if unknown := sorted(set(body) - {"text", "mention"}):
+            refuse(f"unknown field {unknown[0]!r}")
+        text, named = body.get("text"), body.get("mention") or []
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_ROOM_TEXT:
+            refuse(f"text must be a text of 1 to {MAX_ROOM_TEXT} characters")
+        if not isinstance(named, list) or not all(isinstance(n, str) for n in named):
+            refuse("mention must be a list of agent IDs")
+        mentions, refused = mentions_of(sender, named)
+        written = self.run["room"]
+        number = len(written) + 1
+        message = {
+            "id": number,
+            "at": now(),
+            "text": text,
+            "withheld": False,
+            "sender": sender,
+            "mentions": mentions,
+        }
+        if sender is SECOND:
+            for older in written:
+                for mention in older["mentions"]:
+                    if mention["agent_id"] == SECOND["id"]:
+                        mention["state"] = "done"
+        written.append(message)
+        if any(m["agent_id"] == AGENT["id"] for m in mentions):
+            data = {
+                "room": ROOM,
+                "message_id": number,
+                "sender": sender,
+                "text": text,
+            }
+            cause = f"{sender['name']} in {ROOM['name']}"
+            self.mentions[number] = self.put("room", data, cause)
+        self.changed.notify_all()
+        answer = [m | {"reason": None} for m in mentions] + refused
+        return Created(message | {"mentions": answer})
+
+    def rooms(self, method: str, parts: list[str], query: Any, body: Any) -> Any:
+        """The routes below ``/rooms``. The room and its members are fixed."""
+        self.settle_mentions()
+        match method, parts:
+            case "GET", []:
+                return {"rooms": [self.room()]}
+            case "GET", [ident]:
+                self.of_room(ident)
+                return self.room()
+            case "GET", [ident, "messages"]:
+                self.of_room(ident)
+                return self.room_page(query)
+            case "POST", [ident, "messages"]:
+                self.of_room(ident)
+                if self.held():
+                    # A program of the time before "Stop" or "New chat".
+                    refuse("the agent starts again", "unavailable", 503)
+                return self.write_room(AGENT, body)
+        raise RefusedError(404, "not_supported", "the playground has no such route")
+
     def channel(  # noqa: PLR0911 - one step for each route
         self, method: str, path: str, query: Any, body: Any, there: Callable[[], bool]
     ) -> Any:
         match method, path.strip("/").split("/"):
+            case _, ["rooms", *rest]:
+                return self.rooms(method, rest, query, body)
             case "GET", ["self"]:
                 return {
-                    "name": "Playground",
+                    "agent_id": AGENT["id"],
+                    "name": AGENT["name"],
                     "chat_model": {
                         "key": self.model,
                         "problem": None,
@@ -383,6 +541,7 @@ class Hub:
         """The state of the page. ``chat`` is absent when the page already has
         the version ``seen``."""
         run = self.runs[number] if number is not None else self.run
+        self.settle_mentions()
         forks = run["conversation"].forks
         shown = forks[fork] if fork is not None else run["conversation"].current
         size = sum(len(c["raw"]) for c in run["calls"])
@@ -398,7 +557,8 @@ class Hub:
                 {
                     "models": sorted({c["model"] for c in r["calls"]}),
                     "text": next(
-                        (m["text"] for m in r["messages"].values()), "(empty)"
+                        (m["text"] for m in (*r["messages"].values(), *r["room"])),
+                        "(empty)",
                     )[:60],
                 }
                 for r in self.runs
@@ -412,6 +572,7 @@ class Hub:
             "connected": time.monotonic() - self.last_read < AWAY and not self.held(),
             "beside": self.beside(run) if run is self.run else [],
             "inboxes": self.waiting() if run is self.run else [],
+            "room": run["room"],
             "version": version,
         }
         if version != seen:
@@ -554,19 +715,24 @@ class Hub:
                     cause = "A trigger of the playground"
                     message["item"] = self.put("trigger", data, cause)
                 else:
-                    data = {"text": text}
+                    data = {"text": text, **WRITER}
                     message["item"] = self.put("message", data, "Operator message")
+            case "room":
+                sender = SECOND if body.get("as") == "agent" else PERSON
+                mention = [AGENT["id"]] if body.get("mention") else []
+                self.write_room(sender, {"text": body["text"], "mention": mention})
             case "answer":
                 message = self.messages[body["id"]]
                 choice = message["choices"][int(body["choice"])]
                 message["answered"] = choice.get("label")
-                data = {"message_id": body["id"], "choice": choice}
+                data = {"message_id": body["id"], "choice": choice, **WRITER}
                 self.put("answer", data, "Answer of the operator")
             case "decide":
                 message = self.messages[body["id"]]
                 message["answered"] = "Approved" if body["approve"] else "Refused"
                 version = 1 if body["approve"] else None
                 decision = {"request_id": message["request"], "version": version}
+                decision |= WRITER
                 self.put("request_decision", decision, "Decision of the operator")
             case "stop":
                 self.end_turns()

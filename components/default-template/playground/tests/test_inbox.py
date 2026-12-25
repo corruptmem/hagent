@@ -1,4 +1,4 @@
-"""The named inboxes of the playground, through its hagent-cli."""
+"""The named inboxes and the room of the playground, through its hagent-cli."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from hub import ChannelHandler, Hub, RefusedError, Unix
 CLI = Path(__file__).parents[1] / "agent" / "hagent-cli"
 
 type Json = dict[str, Any]
+ROOM = playground.ROOM["id"]
 
 
 def always() -> bool:
@@ -244,7 +245,13 @@ def test_the_text_output_and_the_forms_of_an_argument(machine: Machine) -> None:
 
 
 def test_each_other_command_says_that_it_does_nothing(machine: Machine) -> None:
-    for words in (["message", "post", "Hi"], ["inbox", "get", "x"], ["help", "ha"]):
+    for words in (
+        ["message", "post", "Hi"],
+        ["inbox", "get", "x"],
+        ["room", "create", "x"],
+        ["agent", "list-ports"],
+        ["help", "ha"],
+    ):
         done = machine.cli(*words)
         assert (done.returncode, done.stdout) == (1, "")
         assert "Nothing was sent" in done.stderr.replace("\n", " ")
@@ -253,10 +260,11 @@ def test_each_other_command_says_that_it_does_nothing(machine: Machine) -> None:
         done = machine.cli(*words)
         assert (done.returncode, done.stdout) == (2, "")
         assert "hagent-cli inbox read" in done.stderr
-    for words in ([], ["help"], ["inbox", "add", "--help"], ["help", "inbox", "add"]):
+    for words in ([], ["help"], ["inbox", "add", "--help"], ["help", "room", "post"]):
         done = machine.cli(*words)
         assert done.returncode == 0
         assert "inbox add NAME" in done.stdout
+        assert "room post ROOM TEXT" in done.stdout
 
 
 def test_no_channel_is_exit_3(tmp_path: Path) -> None:
@@ -273,3 +281,118 @@ def test_no_channel_is_exit_3(tmp_path: Path) -> None:
 def test_a_body_that_is_no_object_is_refused(machine: Machine) -> None:
     with pytest.raises(RefusedError):
         machine.hub.channel("POST", "/inbox/items", {}, ["a"], always)
+
+
+# The room: the developer writes as a person or as the second agent.
+
+
+def room(machine: Machine, *words: str, stdin: str = "") -> dict[str, Any]:
+    done = machine.cli("room", *words, "--json", stdin=stdin)
+    assert done.returncode == 0, done.stderr
+    found: dict[str, Any] = json.loads(done.stdout)
+    return found
+
+
+def shown(machine: Machine) -> list[tuple[str, str, list[str]]]:
+    """The room on the page."""
+    return [
+        (m["sender"]["name"], m["text"], [x["state"] for x in m["mentions"]])
+        for m in machine.hub.state(None, None, "")["room"]
+    ]
+
+
+def test_the_agent_and_a_second_agent_talk_in_a_room(machine: Machine) -> None:
+    machine.act("room", {"text": "I read this later.", "as": "agent"})
+    assert machine.ids() == []
+    machine.act("room", {"text": "Is it warm?", "as": "agent", "mention": True})
+    (item,) = machine.json("read")["items"]
+    assert (item["kind"], item["cause"]) == ("room", "room")
+    assert item["data"] == {
+        "room": playground.ROOM,
+        "message_id": 2,
+        "sender": {"kind": "agent", "id": "second", "name": "Second agent"},
+        "text": "Is it warm?",
+    }
+    posted = room(machine, "post", ROOM, "-", "--mention", "second", stdin="Yes.")
+    assert [(m["state"], m["reason"]) for m in posted["mentions"]] == [
+        ("waiting", None)
+    ]
+    machine.json("ack", item["id"])
+    assert shown(machine) == [
+        ("Second agent", "I read this later.", []),
+        ("Second agent", "Is it warm?", ["done"]),
+        ("Playground", "Yes.", ["waiting"]),
+    ]
+    # The second agent answers with no mention, so the talk ends.
+    machine.act("room", {"text": "Good.", "as": "agent"})
+    assert shown(machine)[2][2] == ["done"]
+    assert machine.ids() == []
+
+
+def test_a_person_writes_in_the_room(machine: Machine) -> None:
+    machine.act("room", {"text": "Is it warm?", "as": "person", "mention": True})
+    assert machine.hub.state(None, None, "")["busy"]
+    (item,) = machine.json("read")["items"]
+    assert item["data"]["sender"]["kind"] == "person"
+
+
+def test_the_history_has_pages(machine: Machine) -> None:
+    for number in range(5):
+        machine.act("room", {"text": str(number)})
+    page = room(machine, "read", ROOM, "--limit", "2")
+    assert [m["text"] for m in page["messages"]] == ["3", "4"]
+    assert (page["before"], page["after"]) == (4, None)
+    page = room(machine, "read", ROOM, "--limit", "2", "--before", "4")
+    assert ([m["id"] for m in page["messages"]], page["after"]) == ([2, 3], 3)
+    page = room(machine, "read", ROOM, "--after", "4")
+    assert ([m["id"] for m in page["messages"]], page["before"]) == ([5], 5)
+    (found,) = room(machine, "list")["rooms"]
+    assert found == room(machine, "get", ROOM)
+    assert [m["agent_id"] for m in found["members"]] == ["playground", "second"]
+
+
+def test_a_refused_mention_keeps_the_message(machine: Machine) -> None:
+    words = ("--mention", "playground", "--mention=none", "--mention", "second")
+    posted = room(machine, "post", ROOM, "Hi", *words)
+    assert {m["agent_id"]: m["code"] for m in posted["mentions"]} == {
+        "second": None,
+        "playground": "peer_self",
+        "none": "not_member",
+    }
+    assert shown(machine) == [("Playground", "Hi", ["waiting"])]
+    assert machine.ids() == []
+
+
+def test_the_errors_of_a_room_have_the_exit_codes_of_hagent(machine: Machine) -> None:
+    cases = {
+        ("get",): 2,
+        ("get", ".."): 2,
+        ("get", "room-2"): 5,
+        ("read", "room-2"): 5,
+        ("read", ROOM, "--limit", "0"): 4,
+        ("read", ROOM, "--before", "1", "--after", "1"): 4,
+        ("post", ROOM): 2,
+        ("post", "room-2", "Hi"): 5,
+        ("post", ROOM, " "): 4,
+        ("post", ROOM, "x" * 8001): 4,
+        ("post", ROOM, "Hi", "--key", "k"): 2,
+    }
+    for words, code in cases.items():
+        done = machine.cli("room", *words)
+        assert (done.returncode, done.stdout) == (code, ""), words
+    assert shown(machine) == []
+
+
+def test_a_stop_keeps_the_room_and_a_new_chat_empties_it(machine: Machine) -> None:
+    machine.act("room", {"text": "Hi", "mention": True})
+    machine.act("stop", {})
+    assert machine.cli("room", "post", ROOM, "late").returncode == 10
+    machine.started()
+    assert shown(machine) == [("Developer", "Hi", ["done"])]
+    assert machine.ids() == []
+    machine.act("reset", {})
+    machine.started()
+    assert shown(machine) == []
+    assert room(machine, "read", ROOM)["messages"] == []
+    # The earlier chat keeps its room.
+    assert len(machine.hub.state(0, None, "")["room"]) == 1

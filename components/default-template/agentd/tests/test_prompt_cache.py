@@ -26,6 +26,8 @@ from agentd.turns import Turns
 
 MINUTE = 60
 KINDS = ("message", "message", "trigger", "peer", "wake", "message", "trigger")
+# A mention of an agent and of a person.
+ROOM_KINDS = ("agent", "person")
 
 
 @pytest.fixture
@@ -54,7 +56,10 @@ class Chat:
         before = len(self.provider.used)
         channel = self.fake.channel()
         later = (datetime.now(UTC) + timedelta(seconds=600)).isoformat()
-        self.fake.put(kind, {"text": "How warm is it?"}, deadline=later)
+        if kind in ROOM_KINDS:
+            self.fake.mention({"kind": kind, "id": "b4d5e6"}, "How warm is it?")
+        else:
+            self.fake.put(kind, {"text": "How warm is it?"}, deadline=later)
         (item,) = channel.read()
         async with _models(self.settings, self.provider) as make:
             turns = Turns(self.settings, channel, make)
@@ -62,7 +67,7 @@ class Chat:
                 if kind == "invocation":
                     await turns.invocation(item)
                 else:
-                    await turns.chat(item, reply=kind == "message")
+                    await turns.chat(item, reply=kind in ("message", "person"))
         return self.provider.used[before:]
 
 
@@ -121,10 +126,11 @@ async def test_each_kind_of_turn_continues_the_same_prompt(
     """AC 2: each request starts with the whole request before it, also from one
     turn to the next and between a chat turn and a background turn."""
     chat = Chat(settings, key)
-    for kind in KINDS:
+    kinds = (*KINDS, *ROOM_KINDS, "message")
+    for kind in kinds:
         await chat.turn(kind)
     bodies = chat.provider.bodies(path)
-    assert len(bodies) == 2 * len(KINDS)
+    assert len(bodies) == 2 * len(kinds)
     quiet = [NOBODY_WAITS in json.dumps(b, ensure_ascii=False) for b in bodies]
     assert quiet.index(True) == 4  # the first background turn
     prompts = [_prompt(body) for body in bodies]

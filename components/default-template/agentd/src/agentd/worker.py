@@ -7,8 +7,8 @@
   them.
 - The agent renews the leases of the items that it holds. After a stop or a
   crash, the items come back soon.
-- An operator message, an answer and a decision on a request always get an
-  answer, also after a failure. Another
+- An operator message, an answer, a decision on a request and the message of a
+  person in a room always get an answer, also after a failure. Another
   item that fails goes back to the inbox. After 5 attempts the app marks it
   as failed, and Report shows it. So a failure that repeats never fills the
   chat.
@@ -95,6 +95,11 @@ def _trigger_of(item: Item) -> tuple[str, str, str] | None:
         if trigger.get(key) is not None:
             return item.cause, key, repr(trigger[key])
     return None
+
+
+def _waits(item: Item) -> bool:
+    """True when a person waits for the answer to ``item``."""
+    return item.kind in REPLY_KINDS or item.from_person
 
 
 def _count(item: Item) -> int:
@@ -198,7 +203,7 @@ class Worker:
     async def _chat_loop(self) -> None:
         while True:
             item = await self._chat.get()
-            if self._blocked is not None and item.kind not in REPLY_KINDS:
+            if self._blocked is not None and not _waits(item):
                 await self._park(item, self._blocked)
             else:
                 await self._handle(item)
@@ -362,7 +367,7 @@ class Worker:
             await self._turns.invocation(item)
             return
         if item.id not in self._ended:
-            await self._turns.chat(item, reply=item.kind in REPLY_KINDS)
+            await self._turns.chat(item, reply=_waits(item))
             await asyncio.to_thread(self._ended.add, item.id)
         # After the mark of the end: a second attempt must show the same change.
         await self._turns.settle(item)

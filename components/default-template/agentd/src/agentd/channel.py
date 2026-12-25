@@ -73,6 +73,23 @@ class Item:
     data: Mapping[str, Any]
     channel: Channel = field(repr=False, compare=False)
 
+    @property
+    def room(self) -> str:
+        """The room of a ``room`` item, else an empty text."""
+        room = self.data.get("room") if self.kind == "room" else None
+        return str(room.get("id") or "") if isinstance(room, Mapping) else ""
+
+    @property
+    def from_person(self) -> bool:
+        """True when a person wrote a ``room`` item. The app sets the kind of the
+        sender. Each other value is not a person."""
+        sender = self.data.get("sender")
+        return (
+            self.kind == "room"
+            and isinstance(sender, Mapping)
+            and sender.get("kind") == "person"
+        )
+
     def ack(self) -> None:
         """End the item. Raise ``ChannelError`` when the channel refuses."""
         self.channel.ack(self.id)
@@ -251,6 +268,36 @@ class Channel:
                 ):
                     return message
         return None
+
+    # ------------------------------------------------------------- rooms
+
+    def room_messages(
+        self, room_id: str, *, after: int | None = None, limit: int = 200
+    ) -> dict[str, Any]:
+        """One page of a room, oldest first: the newest one, or the one after the
+        message ``after``."""
+        params = _without_none({"after": after, "limit": limit})
+        data = self.call("GET", f"/rooms/{room_id}/messages", params=params)
+        return dict(data)
+
+    def room_post(self, room_id: str, text: str) -> None:
+        """Post a message that mentions nobody, so it wakes no agent."""
+        self.call("POST", f"/rooms/{room_id}/messages", {"text": text})
+
+    def in_room(self, room_id: str, after: int, text: str) -> bool:
+        """True when this agent posted ``text`` after the message ``after``."""
+        own = self.facts().get("agent_id")
+        start: int | None = after
+        while start is not None:
+            page = self.room_messages(room_id, after=start)
+            for message in page["messages"]:
+                sender = message["sender"]
+                if (sender["kind"], sender["id"]) == ("agent", own) and (
+                    message["text"] == text
+                ):
+                    return True
+            start = page.get("after")
+        return False
 
     # ------------------------------------------------------------- inbox
 

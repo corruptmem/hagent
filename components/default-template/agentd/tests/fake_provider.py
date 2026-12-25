@@ -115,7 +115,8 @@ class PromptCache:
 
 def _nobody_waits(body: dict[str, Any]) -> bool:
     """True when the newest prompt of an inbox item says so."""
-    return "[Nobody waits" in json.dumps(body).rpartition("[inbox item ")[2]
+    newest = json.dumps(body).rpartition("[inbox item ")[2]
+    return "[Nobody waits" in newest or "[Another agent mentioned you" in newest
 
 
 @dataclass
