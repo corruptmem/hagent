@@ -156,6 +156,7 @@ pub fn nearest(noun: &str, verb: &str) -> Vec<&'static Command> {
             .collect()
     };
     let given = stems(&format!("{noun} {verb}"));
+    let known = NOUNS.iter().any(|(n, _)| *n == noun);
     let mut scored: Vec<(usize, usize, &Command)> = COMMANDS
         .iter()
         .enumerate()
@@ -170,6 +171,8 @@ pub fn nearest(noun: &str, verb: &str) -> Vec<&'static Command> {
                     near.min().unwrap_or(6)
                 })
                 .sum();
+            // A right noun is no typing error: `inbox list` is not `input list`.
+            let far = far + if known && cmd.noun != noun { 3 } else { 0 };
             // A word of the command that the user did not write counts a little.
             let extra = have.iter().filter(|h| !given.contains(h)).count();
             let other = usize::from(cmd.noun != noun);
@@ -412,6 +415,10 @@ fn convert(arg: &Arg, raw: &str, stdin: &mut Stdin) -> Result<Value> {
         Ty::Word | Ty::Text | Ty::Raw => Value::from(raw),
         Ty::Int => Value::from(raw.parse::<i64>().map_err(|_| bad("a whole number"))?),
         Ty::Num => {
+            // A whole number stays whole: the app refuses 40.0 for a count.
+            if let Ok(whole) = raw.parse::<i64>() {
+                return Ok(Value::from(whole));
+            }
             let number = raw.parse::<f64>().ok().filter(|n| n.is_finite());
             Value::from(number.ok_or_else(|| bad("a number"))?)
         }
@@ -505,6 +512,7 @@ mod tests {
         assert_eq!(names("ha", "call_service")[0], "ha call-service");
         assert_eq!(names("inbox", "list")[0].split(' ').next(), Some("inbox"));
         assert_eq!(names("mesage", "post")[0], "message post");
+        assert_eq!(names("inputs", "list")[0], "input list");
         let failure = parse_line(&["message", "pots"]).err().unwrap();
         assert_eq!(failure.exit, 2);
         assert!(failure.next.contains("hagent-cli message post"));
