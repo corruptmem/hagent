@@ -570,8 +570,9 @@ class _Notice:
     pin_id: str | None
     title: str
     level: str
-    # The only people who get it. ``None``: everyone.
-    to: list[Person] | None = None
+    # The only people who get it. ``None``: everyone. No default, so that no
+    # caller forgets the people of a message.
+    to: list[Person] | None
 
 
 class Messages:
@@ -1238,7 +1239,8 @@ class Messages:
     ) -> None:
         """Publish a new app card and send its one notice."""
         self.card_changed(agent_id, "request_posted")
-        await self._notices(agent_id, [_Notice(message_id, pin_id, title, "normal")])
+        notice = _Notice(message_id, pin_id, title, "normal", None)
+        await self._notices(agent_id, [notice])
 
     def card_changed(self, agent_id: str, action: str) -> None:
         """The request of a card changed: the chat and the pins read again."""
@@ -1419,8 +1421,7 @@ def _finish(
     now: str,
 ) -> _Notice | None:
     """Make a message final: the question, the people, the pin and the
-    attachments.
-    Return the notice to send, or ``None``."""
+    attachments. Return the notice to send, or ``None``."""
     chat_reads.message_ended(conn, agent_id, ident, now)
     message_id = post_id(ident)
     if fields.choices is not None:
