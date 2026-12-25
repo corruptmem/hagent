@@ -74,6 +74,20 @@ class PushNotice:
         return name if _TOPIC.fullmatch(name) else None
 
 
+@dataclass(frozen=True, slots=True)
+class Reached:
+    """The users with a phone or tablet that took the notice, and the users with
+    a computer that took it. The push service took it: this does not prove that
+    the device showed it."""
+
+    handhelds: frozenset[str] = frozenset()
+    computers: frozenset[str] = frozenset()
+
+    @property
+    def users(self) -> frozenset[str]:
+        return self.handhelds | self.computers
+
+
 class PushService:
     """``live`` gives the person of a session that did not end."""
 
@@ -99,15 +113,25 @@ class PushService:
         """The name of each person with a device, by ID."""
         return {p.id: p.name for _device, p in await self.devices()}
 
-    async def send(self, notice: PushNotice, users: Collection[str]) -> frozenset[str]:
-        """Send to each device of ``users``. Return the users with at least one
-        device whose push service took the notice."""
-        targets = [(d, p) for d, p in await self.devices() if p.id in users]
+    async def send(
+        self,
+        notice: PushNotice,
+        *,
+        handhelds: Collection[str],
+        computers: Collection[str],
+    ) -> Reached:
+        """Send to the phones and tablets of the users in ``handhelds``, and to
+        the computers of the users in ``computers``."""
+        targets = [
+            (d, p)
+            for d, p in await self.devices()
+            if p.id in (handhelds if d.handheld else computers)
+        ]
         results = await asyncio.gather(*(self.send_to(d, notice) for d, _ in targets))
-        return frozenset(
-            p.id
-            for (_d, p), result in zip(targets, results, strict=True)
-            if result == "sent"
+        took = [t for t, r in zip(targets, results, strict=True) if r == "sent"]
+        return Reached(
+            frozenset(p.id for d, p in took if d.handheld),
+            frozenset(p.id for d, p in took if not d.handheld),
         )
 
     async def send_to(self, device: Device, notice: PushNotice) -> Result:

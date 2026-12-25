@@ -1545,8 +1545,8 @@ the targets of the setting `pin_notify` (`pins/notify.py`, `pins/phones.py`,
   device, the message posts and `notice` is `no_target` (TASK-210.34). Such a notice does not count
   against the runaway limit.
 - `notify: "critical"` asks for a notice that passes Do Not Disturb. Web Push
-  has no such level. So the critical notice goes only to the phone targets (`users` of `pin_notify`), with the
-  critical keys of the HA Companion app in `data` (checked on
+  has no such level. So the notice is critical only on the phone targets (`users` of
+  `pin_notify`), with the critical keys of the HA Companion app in `data` (checked on
   companion.home-assistant.io, page of 2026-05-28):
   - iOS: `push: {interruption-level: critical}`.
   - Android: `ttl: 0`, `priority: high` and `channel: alarm_stream`.

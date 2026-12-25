@@ -329,8 +329,8 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
       notify: "critical",
       notice: "sent",
       notice_to: [
-        { kind: "person", id: "1", name: "User A", via: "ha", ok: true },
-        { kind: "person", id: "2", name: "User B", via: "push", ok: false },
+        { kind: "person", id: "1", name: "User A", via: ["ha"], ok: true },
+        { kind: "person", id: "2", name: "User B", via: ["push"], ok: false },
       ],
       pin: { id: hexId(0xd301, 3), open: true },
     },
@@ -340,7 +340,7 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
     notify: "normal",
     notice: "sent",
     notice_to: [
-      { kind: "person", id: "1", name: "User A", via: "push", ok: true },
+      { kind: "person", id: "1", name: "User A", via: ["push"], ok: true },
     ],
     pin: { id: hexId(0xd301, 4), open: true },
   }),

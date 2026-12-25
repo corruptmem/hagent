@@ -33,6 +33,7 @@ _SYSTEMS: Final = (
     (r"Macintosh|Mac OS X", "Mac"),
     (r"Linux", "Linux"),
 )
+_HANDHELD: Final = re.compile(r"iPhone|iPad|Android")
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +46,8 @@ class Device:
     p256dh: str = field(repr=False)
     auth: str = field(repr=False)
     name: str
+    # A phone or tablet: see ``is_handheld``.
+    handheld: bool
     created_at: str
 
 
@@ -58,13 +61,21 @@ def device_name(user_agent: str) -> str:
     return f"{first(_BROWSERS, 'Browser')} on {first(_SYSTEMS, 'another device')}"
 
 
+def is_handheld(user_agent: str) -> bool:
+    """True for a phone or tablet. Such a device can be the phone that HA knows,
+    so ``pins/notify.py`` sends it no second notice. An unknown system counts as
+    a computer. An iPad in its default mode names itself a Mac, so it also counts
+    as a computer: a second notice is better than none."""
+    return _HANDHELD.search(user_agent) is not None
+
+
 def read(conn: sqlite3.Connection) -> list[Device]:
     """Each device, oldest first."""
     rows = conn.execute(
-        "SELECT session, id, endpoint, p256dh, auth, name, created_at"
+        "SELECT session, id, endpoint, p256dh, auth, name, handheld, created_at"
         " FROM push_devices ORDER BY created_at, id"
     ).fetchall()
-    return [Device(*row) for row in rows]
+    return [Device(*row[:6], bool(row[6]), row[7]) for row in rows]
 
 
 def save(  # noqa: PLR0913 - one value for each column
@@ -76,6 +87,7 @@ def save(  # noqa: PLR0913 - one value for each column
     auth: str,
     vapid_key: str,
     name: str,
+    handheld: bool,
     now: str,
 ) -> None:
     """Store the device of a session in place of an older one. The endpoint
@@ -88,7 +100,8 @@ def save(  # noqa: PLR0913 - one value for each column
         )
         conn.execute(
             "INSERT INTO push_devices (session, id, endpoint, p256dh, auth,"
-            " vapid_key, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            " vapid_key, name, handheld, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session,
                 secrets.token_hex(16),
@@ -97,6 +110,7 @@ def save(  # noqa: PLR0913 - one value for each column
                 auth,
                 vapid_key,
                 name,
+                int(handheld),
                 now,
             ),
         )

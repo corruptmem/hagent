@@ -492,9 +492,8 @@ install each agent that runs on the other.
   that service, because it cannot see which phone gets the notice. Remove the
   Mobile App entry of the old phone, or give one phone a new device name in
   the Companion app. The app log names each such problem.
-- **Web Push.** A person with a device in Settings > Notifications gets the
-  notices there. HA then sends this person only the critical notices. See "Turn
-  on the notices of a device" in section 12.
+- **Web Push.** A person can also get the notices from hagent itself, with no HA
+  app. See "Turn on the notices of a device" in section 12.
 - **Low credit.** With an OpenRouter key, the app reads the credit balance
   every 15 minutes. Below the threshold, HA shows a repair issue. Set the
   threshold on the Settings page. The default is 5 USD, and 0 turns the
@@ -731,6 +730,17 @@ the login and HTTPS.
 3. Tap "Send a test".
 
 Do this on each device. The notices of a device end when you sign out there.
+
+These rules prevent a second notice on your phone:
+
+- When a phone or tablet took the notice, HA sends you no normal notice. HA still
+  sends you the critical notices.
+- A computer is another device. Your phone also gets the notice through HA, when
+  you are in the HA list of Settings > Notifications.
+- With Web Push on a tablet only, your phone gets no normal notice. Turn the
+  notices on on the phone too.
+- An iPad can name itself a Mac. hagent then takes it for a computer, and you can
+  get a second notice through HA.
 
 The host must reach the push services with HTTPS, for example
 `*.push.apple.com`, `fcm.googleapis.com` and `*.push.services.mozilla.com`. The

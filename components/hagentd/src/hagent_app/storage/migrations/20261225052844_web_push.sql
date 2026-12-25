@@ -6,7 +6,8 @@
 -- service of the browser. p256dh and auth are the keys of the browser, in
 -- base64url. vapid_key is the public key of the app at the time of the
 -- subscription: the push service refuses each other key. The export leaves the
--- rows out.
+-- rows out. handheld is 1 for a phone or tablet: only such a device can replace
+-- the notice that HA sends to the phone of the person.
 --
 -- notice_to is JSON: the list of the receivers, or "unknown" when the app has
 -- no record of them. NULL: no notice, or the send still runs.
@@ -20,6 +21,7 @@ CREATE TABLE push_devices (
     auth TEXT NOT NULL,
     vapid_key TEXT NOT NULL,
     name TEXT NOT NULL,
+    handheld INTEGER NOT NULL CHECK (handheld IN (0, 1)),
     created_at TEXT NOT NULL
 ) STRICT;
 

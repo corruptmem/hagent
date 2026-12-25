@@ -134,12 +134,13 @@ export interface MachineChoice {
 export type NoticeState =
   "none" | "sent" | "no_target" | "limited" | "downgraded";
 
-/** One receiver of a notice (TASK-267.4). `via`: Web Push or HA. */
+/** One receiver of a notice (TASK-267.4). `via`: the paths that took it (Web
+ * Push, HA), or with `ok` false the paths that the app tried. */
 export interface NoticeReceiver {
   kind: "person" | "service";
   id: string;
   name: string;
-  via: "push" | "ha";
+  via: ("push" | "ha")[];
   ok: boolean;
 }
 

@@ -15,16 +15,21 @@ A notice has two paths:
 
 **The rule.** One message gives one notice on a device:
 
-1. A normal notice goes to each Web Push device. A user of ``users`` gets it
-   through HA only when no device of the user took it.
+1. A normal notice goes to each Web Push device. A user of ``users`` also gets
+   it on the phone through HA, but not when a phone or tablet of the user took
+   the Web Push notice (``Device.handheld``). A computer is another device, so it
+   does not replace the phone.
 2. A critical notice goes through HA for the people of ``users``, because Web
-   Push cannot pass the silent mode of a phone. It goes through Web Push to the
-   other people, and to a user whose phones HA could not reach.
-3. ``services`` get the normal notice. A service that is a phone of a person who
-   got the notice already is left out.
+   Push cannot pass the silent mode of a phone. At the same time it goes through
+   Web Push to their computers and to each device of the other people. A phone or
+   tablet of a user gets it through Web Push only when HA reached no phone of
+   the user.
+3. ``services`` get the normal notice. A service that is a phone in HA is left
+   out when the person got the notice on a phone by rule 1 or 2.
 
-The app cannot see that a phone in HA and a browser are one device, so rule 1
-is for each person and not for each device.
+The app cannot see that a phone in HA and a browser are one device, so it takes
+each phone or tablet of a person as the phone in HA. An iPad can name itself a
+Mac. It then counts as a computer, and it can get a second notice through HA.
 
 A send never raises: a failure goes to the log and into the result.
 
@@ -35,6 +40,7 @@ notices for each agent in one hour (``pins/component.py``).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
@@ -42,7 +48,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from hagent_app.ha.client import HAError
 from hagent_app.pins.phones import SERVICE_PREFIX, PhoneMessage
-from hagent_app.push.service import PushNotice
+from hagent_app.push.service import PushNotice, Reached
 
 if TYPE_CHECKING:
     from hagent_app.ha import HAClient
@@ -99,12 +105,13 @@ class PinTargets:
 @dataclass(frozen=True, slots=True)
 class Receiver:
     """One person or notify service of a notice. ``ok`` is false when no path
-    took the notice. ``via`` is the last path that the app used."""
+    took the notice. ``via`` holds each path that took it, or with ``ok`` false
+    each path that the app tried."""
 
     kind: Literal["person", "service"]
     id: str
     name: str
-    via: Literal["push", "ha"]
+    via: tuple[Literal["push", "ha"], ...]
     ok: bool
 
 
@@ -123,9 +130,15 @@ class DevicePush(Protocol):
         """The name of each person with a device, by ID."""
         ...
 
-    async def send(self, notice: PushNotice, users: set[str]) -> frozenset[str]:
-        """Send to the devices of ``users``. Return the users with a device
-        that took the notice."""
+    async def send(
+        self,
+        notice: PushNotice,
+        *,
+        handhelds: Collection[str],
+        computers: Collection[str],
+    ) -> Reached:
+        """Send to the phones and tablets of the users in ``handhelds``, and to
+        the computers of the users in ``computers``."""
         ...
 
 
@@ -135,6 +148,17 @@ def notice_text(notice: PinNotice) -> tuple[str, str]:
     if not notice.pin_id:
         return f"{notice.agent_name} sent a message", title
     return f"{notice.agent_name} pinned a message", title
+
+
+type Path = Literal["push", "ha"]
+
+
+def _person(
+    user: str, name: str, *, tried: dict[Path, bool], took: dict[Path, bool]
+) -> Receiver:
+    ok = any(took.values())
+    via = tuple(path for path, used in (took if ok else tried).items() if used)
+    return Receiver("person", user, name, via, ok)
 
 
 class NoticeSender:
@@ -159,30 +183,38 @@ class NoticeSender:
         """Send the notice by the rule of the module text."""
         targets = self._targets()
         names = await self._people()
-        listed = set(targets.users)
-        # The people whose phone HA must ring first.
-        ha_first = listed if notice.critical else set[str]()
-        pushed = await self._to_devices(notice, names.keys() - ha_first)
-        rest = [u for u in dict.fromkeys(targets.users) if u not in pushed]
-        phoned, used = await self._to_users(notice, rest)
-        late = await self._to_devices(notice, (names.keys() & ha_first) - phoned)
-        pushed |= late
+        listed, users = set(targets.users), list(dict.fromkeys(targets.users))
+        if notice.critical:
+            # HA does not wait for a push service.
+            pushed, (phoned, used) = await asyncio.gather(
+                self._to_devices(notice, names.keys() - listed, names.keys()),
+                self._to_users(notice, users),
+            )
+            late = await self._to_devices(notice, (names.keys() & listed) - phoned, ())
+            handhelds = pushed.handhelds | late.handhelds
+        else:
+            pushed = await self._to_devices(notice, names.keys(), names.keys())
+            handhelds = pushed.handhelds
+            rest = [u for u in users if u not in handhelds]
+            phoned, used = await self._to_users(notice, rest)
         found = [
-            Receiver(
-                "person",
+            _person(
                 user,
                 names.get(user) or self._name_of(user),
-                "push" if user in pushed or user not in listed else "ha",
-                user in pushed or user in phoned,
+                tried={"push": user in names, "ha": user in listed},
+                took={
+                    "push": user in handhelds or user in pushed.computers,
+                    "ha": user in phoned,
+                },
             )
-            for user in dict.fromkeys([*names, *targets.users])
+            for user in dict.fromkeys([*names, *users])
         ]
-        used |= await self._phone_services(targets.services, pushed)
+        used |= await self._phone_services(targets.services, handhelds)
         for service in targets.services:
             if service not in used:
                 sent = await self._to_service(notice, service)
                 name = f"notify.{service}"
-                found.append(Receiver("service", service, name, "ha", sent))
+                found.append(Receiver("service", service, name, ("ha",), sent))
         return tuple(found)
 
     async def _people(self) -> dict[str, str]:
@@ -194,10 +226,12 @@ class NoticeSender:
             _LOG.exception("the notice cannot read the Web Push devices")
             return {}
 
-    async def _to_devices(self, notice: PinNotice, users: Collection[str]) -> set[str]:
-        """Web Push. Return the users that it reached."""
-        if self._push is None or not users:
-            return set()
+    async def _to_devices(
+        self, notice: PinNotice, handhelds: Collection[str], computers: Collection[str]
+    ) -> Reached:
+        """Web Push. See ``DevicePush.send``."""
+        if self._push is None or not (handhelds or computers):
+            return Reached()
         heading, text = notice_text(notice)
         message = PushNotice(
             title=text,
@@ -207,10 +241,12 @@ class NoticeSender:
             message_id=notice.message_id,
         )
         try:
-            return set(await self._push.send(message, set(users)))
+            return await self._push.send(
+                message, handhelds=handhelds, computers=computers
+            )
         except Exception:
             _LOG.exception("the notice to the Web Push devices failed")
-            return set()
+            return Reached()
 
     async def _to_service(self, notice: PinNotice, service: str) -> bool:
         heading, text = notice_text(notice)
@@ -250,7 +286,7 @@ class NoticeSender:
         return set(delivery.users), set(delivery.targets)
 
     async def _phone_services(
-        self, services: Sequence[str], users: set[str]
+        self, services: Sequence[str], users: Collection[str]
     ) -> set[str]:
         """The phones of ``users`` among ``services``."""
         phones = self._phones()

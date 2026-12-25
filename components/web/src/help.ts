@@ -468,7 +468,7 @@ export const ACCOUNT = {
 /** The notices on a device (TASK-267.4). */
 export const PUSH = {
   title: "This device",
-  help: "A notice of an agent shows on this device, and a tap opens the message. It holds the title of the message and the name of the agent. The notices end when you sign out. While they are on, Home Assistant sends you critical notices only.",
+  help: "A notice of an agent shows on this device, and a tap opens the message. It holds the title of the message and the name of the agent. The notices end when you sign out. On a phone or tablet, they replace the normal notices that Home Assistant sends to your phone. A computer does not replace them.",
   on: "Notices are on",
   off: "Notices are off",
   others: "Your other devices",
@@ -506,7 +506,7 @@ export const SETTINGS_SECTIONS = {
   pinNotify: {
     title: "Through Home Assistant",
     intro:
-      "These people and services get the notices of the agents through Home Assistant. A person with a device above gets only critical notices this way.",
+      "These people and services get the notices of the agents through Home Assistant. A person who turned the notices on in hagent on a phone or tablet gets only critical notices this way.",
   },
   creditWarning: {
     title: "Credit warning",

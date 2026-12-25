@@ -1187,7 +1187,9 @@ messages").
   definition has no `machine.notify_critical`).
 - `notice_to` says who got the notice (TASK-267.4): a list of
   `{"kind", "id", "name", "via", "ok"}`. `kind` is `person` or `service`. `via` is
-  `push` (Web Push) or `ha`. `ok` is true when the push service or HA took the
+  a list of paths: `push` (Web Push) and `ha`. It holds each path that took the
+  notice, or with `ok` false each path that the app tried. A person with a
+  computer and a phone can have both. `ok` is true when the push service or HA took the
   notice. This does not prove that the device showed it. `notice_to` is null when
   no notice went out and while the send runs. It is `"unknown"` for a message
   from before this function, and after a restart during the send. The entry of a
@@ -3963,8 +3965,8 @@ Errors: 400 `invalid_body`, 404 `history_not_found`.
 ```
 
 The app sends one HA notification for each new pin of an agent (see
-"Pins"). A user with a Web Push device that took the notice gets none (see "Web
-Push"). `users` holds HA user IDs (32 hexadecimal characters), each at
+"Pins"). A user whose phone or tablet took the notice through Web Push gets no
+normal one. A computer does not replace it (`design.md`, "Web Push notices"). `users` holds HA user IDs (32 hexadecimal characters), each at
 most once. The app sends to the mobile app phones of the person of each
 user (see "Phones of a user"). `services` holds
 notify services, each at most once. The app stores them without

@@ -671,17 +671,27 @@ delivers it. A **device** is one browser whose person turned the notices on.
   end it, and the browser needs HTTPS for Web Push too. The notices then go
   through HA only.
 - **The path of a notice.** One message gives one notice on a device:
-  1. A normal notice goes to each device. A user of `pin_notify` gets it through
-     HA only when no device of the user took it.
+  1. A normal notice goes to each device. A user of `pin_notify` also gets it on
+     the phone through HA, but not when a phone or tablet of the user took it
+     through Web Push. A computer is another device, so it does not replace the
+     phone.
   2. A critical notice goes through HA for the users of `pin_notify`, because Web
-     Push cannot pass the silent mode of a phone. Web Push goes to the other
-     people, and to a user whose phones HA could not reach.
+     Push cannot pass the silent mode of a phone. At the same time, Web Push goes
+     to their computers and to each device of the other people. A phone or tablet
+     of a user gets it through Web Push only when HA reached no phone of the user.
   3. The services of `pin_notify` get the normal notice. The app leaves out
-     `notify.mobile_app_*` when it is the phone of a person who got the notice.
-- The app cannot see that a phone in HA and a browser are the same device. So the
-  rule is for each person. A person with Web Push on a computer only gets no
-  normal notice on the phone. A service that HA cannot tie to a person can give a
-  second notice.
+     `notify.mobile_app_*` when HA or a phone or tablet with Web Push already gave
+     the notice to the phone of this person.
+- **Phone, tablet or computer.** The app reads the header `User-Agent` when the
+  person turns the notices on, and stores the kind of the device (`handheld`). An
+  iPhone, an iPad and Android are phones and tablets. Each other system, also an
+  unknown one, is a computer: a second notice is better than none.
+- The app cannot see that a phone in HA and a browser are the same device. This
+  has three limits:
+  - An iPad in its default mode names itself a Mac. It counts as a computer, so
+    the person can get a second notice through HA.
+  - With Web Push on a tablet only, the phone gets no normal notice through HA.
+  - A service that HA cannot tie to a person can give a second notice.
 - When the push service gives no answer, the app tries one more time and then
   uses HA. The push service can have the notice already. So a second notice is
   possible, but no lost one.

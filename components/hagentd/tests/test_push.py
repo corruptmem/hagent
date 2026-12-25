@@ -9,7 +9,7 @@ import sqlite3
 import stat
 import tarfile
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ from hagent_app.pins.notify import NoticeSender, PinNotice, PinTargets, Receiver
 from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.push import PushComponent
 from hagent_app.push import devices as device_rows
-from hagent_app.push.devices import device_name
+from hagent_app.push.devices import device_name, is_handheld
 from hagent_app.push.keys import (
     KEY_FILE,
     TOKEN_REFRESH_SECONDS,
@@ -35,7 +35,7 @@ from hagent_app.push.keys import (
     load_or_create_key,
     unb64,
 )
-from hagent_app.push.service import PushNotice, PushService
+from hagent_app.push.service import PushNotice, PushService, Reached
 from hagent_app.push.transport import (
     EndpointError,
     HttpTransport,
@@ -117,6 +117,12 @@ async def _turn_on(browser: Browser, push: FakePushService, name: str) -> Any:
     return own
 
 
+async def _send(env: Env, users: set[str]) -> frozenset[str]:
+    """Send to each device of ``users``. Return the users that it reached."""
+    service = _service(env)
+    return (await service.send(NOTICE, handhelds=users, computers=users)).users
+
+
 async def _rows(env: Env) -> int:
     assert env.app.ctx is not None
     return len(await env.app.ctx.db.run(device_rows.read))
@@ -148,8 +154,27 @@ async def test_a_person_turns_each_device_on_and_off(
     left = await _ok(laptop, "DELETE", path)
     assert [d["this_browser"] for d in left["devices"]] == [True]
     assert (await _ok(phone, "GET", "/api/push"))["devices"][0]["name"]
-    await _service(env).send(NOTICE, {ANN.id})
+    await _send(env, {ANN.id})
     assert push.names() == ["laptop", "phone"]
+
+
+async def test_the_send_knows_a_phone_from_a_computer(
+    env: Env, push: FakePushService
+) -> None:
+    """The header of the browser gives the kind of the device."""
+    phone, laptop = await _browser(env, ANN), await _browser(env, ANN)
+    await _turn_on(phone, push, "phone")
+    windows = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/143.0"}
+    body = push.browser("laptop").subscription()
+    await _ok(laptop, "PUT", "/api/push/device", body, **windows)
+    service, ann = _service(env), {ANN.id}
+    took = await service.send(NOTICE, handhelds=ann, computers=())
+    assert (push.names(), took) == (["phone"], Reached(handhelds=frozenset(ann)))
+    push.sent.clear()
+    took = await service.send(NOTICE, handhelds=(), computers=ann)
+    assert (push.names(), took) == (["laptop"], Reached(computers=frozenset(ann)))
+    took = await service.send(NOTICE, handhelds=ann, computers=ann)
+    assert took == Reached(frozenset(ann), frozenset(ann))
 
 
 def check_public(key: str) -> bool:
@@ -229,7 +254,7 @@ async def test_a_sign_out_ends_the_notices(env: Env, push: FakePushService) -> N
     await _turn_on(other, push, "two")
     assert (await browser.send("POST", "/api/logout", CHANGE)).status == 200
     assert await _rows(env) == 1
-    assert await _service(env).send(NOTICE, {ANN.id}) == {ANN.id}
+    assert await _send(env, {ANN.id}) == {ANN.id}
     assert push.names() == ["two"]
 
 
@@ -244,7 +269,7 @@ async def test_a_removed_user_gets_no_notice(env: Env, push: FakePushService) ->
     await env.login.check_users()
     assert await _rows(env) == 1
     assert await _service(env).people() == {BOB.id: BOB.name}
-    await _service(env).send(NOTICE, {ANN.id, BOB.id})
+    await _send(env, {ANN.id, BOB.id})
     assert push.names() == ["bob"]
 
 
@@ -257,7 +282,7 @@ async def test_an_expired_session_gets_no_notice_before_the_sweep(
     session = env.login.sessions._by_key[key_of(browser.cookies[SESSION_COOKIE])]
     session.seen_at = time.time() - IDLE_SECONDS - 1
     assert await _rows(env) == 1
-    assert await _service(env).send(NOTICE, {ANN.id}) == frozenset()
+    assert await _send(env, {ANN.id}) == frozenset()
     assert push.sent == []
 
 
@@ -270,7 +295,7 @@ async def test_a_sign_out_between_two_tries_stops_the_send(
     assert sessions is not None
     push.answers["phone"] = [503, 201]
     push.before = sessions._by_key.clear
-    assert await _service(env).send(NOTICE, {ANN.id}) == frozenset()
+    assert await _send(env, {ANN.id}) == frozenset()
     assert len(push.sent) == 1
 
 
@@ -303,7 +328,7 @@ async def test_the_app_removes_a_device_that_is_gone(
     await _turn_on(await _browser(env, ANN), push, "old")
     await _turn_on(await _browser(env, ANN), push, "new")
     push.answers["old"] = [status]
-    assert await _service(env).send(NOTICE, {ANN.id}) == {ANN.id}
+    assert await _send(env, {ANN.id}) == {ANN.id}
     assert [d.endpoint for d, _p in await _service(env).devices()] == [
         push.browser("new").endpoint
     ]
@@ -315,7 +340,7 @@ async def test_a_late_gone_keeps_a_newer_subscription(
     browser = await _browser(env, ANN)
     await _turn_on(browser, push, "old")
     push.answers["old"], push.hold = [410], asyncio.Event()
-    sending = asyncio.create_task(_service(env).send(NOTICE, {ANN.id}))
+    sending = asyncio.create_task(_send(env, {ANN.id}))
     await wait_until(lambda: len(push.sent) == 1)
     await _turn_on(browser, push, "new")
     push.hold.set()
@@ -463,6 +488,25 @@ def test_the_name_of_a_device() -> None:
     assert device_name("<b>x</b>") == "Browser on another device"
 
 
+@pytest.mark.parametrize(
+    ("system", "handheld"),
+    [
+        ("iPhone; CPU iPhone OS 19_1 like Mac OS X", True),
+        ("iPad; CPU OS 19_1 like Mac OS X", True),
+        ("Linux; Android 16; Pixel 10", True),
+        # An iPad in its default mode sends this text too.
+        ("Macintosh; Intel Mac OS X 10_15_7", False),
+        ("Windows NT 10.0; Win64; x64", False),
+        ("X11; Linux x86_64", False),
+        ("X11; CrOS x86_64 14541.0.0", False),
+        ("New system", False),
+    ],
+)
+def test_only_a_phone_or_tablet_is_handheld(system: str, handheld: bool) -> None:
+    assert is_handheld(f"Mozilla/5.0 ({system}) AppleWebKit/605") is handheld
+    assert not is_handheld("")
+
+
 # --------------------------------------------------- the address of the request
 
 
@@ -580,19 +624,38 @@ PHONES: dict[str, tuple[str, ...]] = {
 
 
 class Devices:
-    """The Web Push path. ``taken`` holds the users whose device works."""
+    """The Web Push path. Each of ``people`` has a phone, and each of
+    ``computers`` has a computer. ``taken`` holds the users whose devices work."""
 
-    def __init__(self, *people: str, taken: Sequence[str] | None = None) -> None:
-        self.names = {p: p.title() for p in people}
-        self.taken = set(people if taken is None else taken)
-        self.sent: list[tuple[PushNotice, set[str]]] = []
+    def __init__(
+        self,
+        *people: str,
+        computers: Sequence[str] = (),
+        taken: Sequence[str] | None = None,
+    ) -> None:
+        self.phones, self.computers = set(people), set(computers)
+        self.names = {p: p.title() for p in [*people, *computers]}
+        self.taken = set(self.names if taken is None else taken)
+        self.notices: list[PushNotice] = []
+        # The devices that got a request: ("phone", "ann").
+        self.sent: list[tuple[str, str]] = []
 
     async def people(self) -> dict[str, str]:
         return self.names
 
-    async def send(self, notice: PushNotice, users: set[str]) -> frozenset[str]:
-        self.sent.append((notice, users))
-        return frozenset(users & self.taken)
+    async def send(
+        self,
+        notice: PushNotice,
+        *,
+        handhelds: Collection[str],
+        computers: Collection[str],
+    ) -> Reached:
+        phones = self.phones & set(handhelds)
+        others = self.computers & set(computers)
+        self.notices.append(notice)
+        self.sent += [("phone", u) for u in sorted(phones)]
+        self.sent += [("computer", u) for u in sorted(others)]
+        return Reached(frozenset(phones & self.taken), frozenset(others & self.taken))
 
 
 class Services:
@@ -630,14 +693,14 @@ async def test_a_person_with_a_device_gets_no_notice_through_ha() -> None:
     devices = Devices("ann", "carl")
     phones, _services, found = await _route(devices)
     assert phones == [("mobile_app_bob", False)]
-    ((notice, users),) = devices.sent
+    (notice,) = devices.notices
     # Carl is not in the setting: the device is enough.
-    assert users == {"ann", "carl"}
+    assert devices.sent == [("phone", "ann"), ("phone", "carl")]
     assert (notice.title, notice.body) == ("Leak", "Agent sent a message")
     assert {(r.name, r.via, r.ok) for r in found} == {
-        ("Ann", "push", True),
-        ("Carl", "push", True),
-        ("Bob", "ha", True),
+        ("Ann", ("push",), True),
+        ("Carl", ("push",), True),
+        ("Bob", ("ha",), True),
     }
 
 
@@ -645,9 +708,9 @@ async def test_ha_takes_over_when_no_device_took_the_notice() -> None:
     phones, _services, found = await _route(Devices("ann", "carl", taken=()))
     assert phones == [("mobile_app_ann", False), ("mobile_app_bob", False)]
     assert {(r.name, r.via, r.ok) for r in found} == {
-        ("Ann", "ha", True),
-        ("Carl", "push", False),
-        ("Bob", "ha", True),
+        ("Ann", ("ha",), True),
+        ("Carl", ("push",), False),
+        ("Bob", ("ha",), True),
     }
 
 
@@ -656,8 +719,94 @@ async def test_a_critical_notice_goes_through_ha() -> None:
     devices = Devices("ann", "carl")
     phones, _services, found = await _route(devices, critical=True)
     assert phones == [("mobile_app_ann", True), ("mobile_app_bob", True)]
-    assert [users for _notice, users in devices.sent] == [{"carl"}]
+    assert devices.sent == [("phone", "carl")]
     assert all(r.ok for r in found)
+
+
+async def test_a_computer_does_not_replace_the_phone() -> None:
+    """The computer and the phone are two devices: each gets the notice."""
+    devices = Devices(computers=("ann", "carl"))
+    phones, called, found = await _route(
+        devices, services=("mobile_app_carl", "mobile_app_ann")
+    )
+    assert devices.sent == [("computer", "ann"), ("computer", "carl")]
+    assert phones == [("mobile_app_ann", False), ("mobile_app_bob", False)]
+    # The phone of Ann got it already. Carl got it on the computer only.
+    assert called == ["mobile_app_carl"]
+    assert {(r.name, r.via, r.ok) for r in found if r.kind == "person"} == {
+        ("Ann", ("push", "ha"), True),
+        ("Carl", ("push",), True),
+        ("Bob", ("ha",), True),
+    }
+
+
+async def test_a_phone_replaces_ha_also_for_a_person_with_a_computer() -> None:
+    devices = Devices("ann", computers=("ann",))
+    phones, called, found = await _route(
+        devices, users=("ann",), services=("mobile_app_ann",)
+    )
+    assert devices.sent == [("phone", "ann"), ("computer", "ann")]
+    assert (phones, called) == ([], [])
+    assert [(r.name, r.via) for r in found] == [("Ann", ("push",))]
+
+
+async def test_a_computer_does_not_leave_out_a_phone_service() -> None:
+    """Ann is not in ``users``: her phone is a service of the setting."""
+    services = ("mobile_app_ann",)
+    _phones, called, _found = await _route(
+        Devices(computers=("ann",)), users=(), services=services
+    )
+    assert called == ["mobile_app_ann"]
+    _phones, called, _found = await _route(Devices("ann"), users=(), services=services)
+    assert called == []
+
+
+async def test_a_computer_takes_the_notice_when_ha_reaches_no_phone() -> None:
+    _phones, _called, found = await _route(
+        Devices(computers=("ann",)), users=("ann",), phones={}
+    )
+    assert [(r.via, r.ok) for r in found] == [(("push",), True)]
+    _phones, _called, found = await _route(
+        Devices(computers=("ann",), taken=()), users=("ann",), phones={}
+    )
+    assert [(r.via, r.ok) for r in found] == [(("push", "ha"), False)]
+
+
+async def test_a_critical_notice_also_goes_to_a_computer() -> None:
+    devices = Devices("ann", computers=("ann",))
+    phones, _called, found = await _route(devices, users=("ann",), critical=True)
+    # HA reached the phone, so the phone gets no second notice.
+    assert phones == [("mobile_app_ann", True)]
+    assert devices.sent == [("computer", "ann")]
+    assert [(r.via, r.ok) for r in found] == [(("push", "ha"), True)]
+    # HA reaches no phone: the phone gets it through Web Push.
+    devices = Devices("ann", computers=("ann",))
+    await _route(devices, users=("ann",), critical=True, phones={})
+    assert devices.sent == [("computer", "ann"), ("phone", "ann")]
+
+
+async def test_a_critical_notice_does_not_wait_for_a_push_service() -> None:
+    chain = Phones(PHONES)
+
+    class Slow(Devices):
+        async def send(
+            self,
+            notice: PushNotice,
+            *,
+            handhelds: Collection[str],
+            computers: Collection[str],
+        ) -> Reached:
+            await wait_until(lambda: chain.sent == [("mobile_app_ann", True)])
+            return await super().send(notice, handhelds=handhelds, computers=computers)
+
+    sender = NoticeSender(
+        Services(),  # type: ignore[arg-type]
+        lambda: PinTargets(("ann",)),
+        lambda: chain,
+        push=Slow("carl"),
+    )
+    notice = PinNotice("a" * 32, "Agent", "", "Leak", "c" * 32, critical=True)
+    assert all(r.ok for r in await sender.pin_added(notice))
 
 
 async def test_a_critical_notice_with_no_phone_in_ha_uses_the_device() -> None:
@@ -666,10 +815,10 @@ async def test_a_critical_notice_with_no_phone_in_ha_uses_the_device() -> None:
         devices, critical=True, phones={"bob": ("mobile_app_bob",)}
     )
     assert phones == [("mobile_app_bob", True)]
-    assert [users for _notice, users in devices.sent] == [{"ann"}]
+    assert devices.sent == [("phone", "ann")]
     assert {(r.name, r.via, r.ok) for r in found} == {
-        ("Ann", "push", True),
-        ("Bob", "ha", True),
+        ("Ann", ("push",), True),
+        ("Bob", ("ha",), True),
     }
 
 
@@ -686,7 +835,13 @@ async def test_a_service_that_is_a_phone_of_a_person_is_left_out(
 
 async def test_the_paths_do_not_stop_each_other() -> None:
     class Broken(Devices):
-        async def send(self, notice: PushNotice, users: set[str]) -> frozenset[str]:
+        async def send(
+            self,
+            notice: PushNotice,
+            *,
+            handhelds: Collection[str],
+            computers: Collection[str],
+        ) -> Reached:
             raise RuntimeError
 
     phones, called, _found = await _route(Broken("ann"), services=("mail",))
@@ -736,11 +891,11 @@ async def test_the_message_says_who_got_the_notice(chat_env: ChatEnv) -> None:  
     entry = await _chat(env, agent.id)
     assert entry["notice"] == "sent"
     assert entry["notice_to"] == [
-        {"kind": "person", "id": "ann", "name": "Ann", "via": "push", "ok": True},
-        {"kind": "person", "id": "carl", "name": "Carl", "via": "push", "ok": False},
+        {"kind": "person", "id": "ann", "name": "Ann", "via": ["push"], "ok": True},
+        {"kind": "person", "id": "carl", "name": "Carl", "via": ["push"], "ok": False},
     ]
     # The notice names the message that a tap opens.
-    notice, _users = devices.sent[0]
+    notice = devices.notices[0]
     assert f"post-{notice.message_id}" == posted["id"]
     assert notice.agent_id == agent.id
 
@@ -759,9 +914,15 @@ async def test_a_push_service_that_hangs_does_not_hold_the_post(
     env, hold = chat_env, asyncio.Event()
 
     class Hanging(Devices):
-        async def send(self, notice: PushNotice, users: set[str]) -> frozenset[str]:
+        async def send(
+            self,
+            notice: PushNotice,
+            *,
+            handhelds: Collection[str],
+            computers: Collection[str],
+        ) -> Reached:
             await hold.wait()
-            return await super().send(notice, users)
+            return await super().send(notice, handhelds=handhelds, computers=computers)
 
     _wire(env, Hanging("ann"), PinTargets())
     agent = await env.machine_agent()
@@ -785,7 +946,13 @@ async def test_a_stop_does_not_wait_for_a_notice(
     env = chat_env
 
     class Hanging(Devices):
-        async def send(self, notice: PushNotice, users: set[str]) -> frozenset[str]:
+        async def send(
+            self,
+            notice: PushNotice,
+            *,
+            handhelds: Collection[str],
+            computers: Collection[str],
+        ) -> Reached:
             await asyncio.Event().wait()
             raise AssertionError
 

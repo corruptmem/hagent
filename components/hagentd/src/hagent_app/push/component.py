@@ -10,7 +10,7 @@ import asyncio
 import hashlib
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -20,9 +20,9 @@ from hagent_app.common.people import Person, person_of
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.login.component import session_of
 from hagent_app.push import devices
-from hagent_app.push.devices import Device, device_name
+from hagent_app.push.devices import Device, device_name, is_handheld
 from hagent_app.push.keys import KeyFormatError, check_device_keys, load_or_create_key
-from hagent_app.push.service import PushNotice, PushService
+from hagent_app.push.service import PushNotice, PushService, Reached
 from hagent_app.push.transport import (
     EndpointError,
     HttpTransport,
@@ -90,11 +90,17 @@ class PushComponent:
         """The name of each person with a device, by ID (``DevicePush``)."""
         return {} if self.service is None else await self.service.people()
 
-    async def send(self, notice: PushNotice, users: set[str]) -> frozenset[str]:
+    async def send(
+        self,
+        notice: PushNotice,
+        *,
+        handhelds: Collection[str],
+        computers: Collection[str],
+    ) -> Reached:
         """See ``PushService.send`` (``DevicePush``)."""
         if self.service is None:
-            return frozenset()
-        return await self.service.send(notice, users)
+            return Reached()
+        return await self.service.send(notice, handhelds=handhelds, computers=computers)
 
     # ------------------------------------------------------------ routes
 
@@ -141,7 +147,8 @@ class PushComponent:
         """``PUT api/push/device``: the subscription of this browser."""
         ctx, service, person, session = self._on(request)
         endpoint, p256dh, auth = _subscription(await read_json(request))
-        name = device_name(request.headers.get("User-Agent", ""))
+        agent = request.headers.get("User-Agent", "")
+        name = device_name(agent)
         now = datetime.now(UTC).isoformat()
         try:
             await ctx.db.run(
@@ -153,6 +160,7 @@ class PushComponent:
                     auth=auth,
                     vapid_key=service.key.public,
                     name=name,
+                    handheld=is_handheld(agent),
                     now=now,
                 )
             )

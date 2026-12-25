@@ -266,7 +266,7 @@ const ANN: NoticeReceiver = {
   kind: "person",
   id: "a",
   name: "Ann",
-  via: "push",
+  via: ["push"],
   ok: true,
 };
 
