@@ -220,6 +220,7 @@ async def test_default_components_serve_the_api(
         "agents",
         "pins",
         "outputs",
+        "inputs",
         "record_retention",
         "agent_retention",
         "tools",
