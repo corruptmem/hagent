@@ -3,11 +3,11 @@ id: TASK-210.15
 title: >-
   Machine protocol spec: messages, harness requests and OTel traces replace
   AG-UI
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 02:18'
+updated_date: '2026-12-25 21:54'
 labels:
   - machine
   - docs
@@ -27,7 +27,7 @@ Rewrite docs/design-machine.md for ADR docs/decisions/2026-12-10-split-the-machi
 <!-- AC:BEGIN -->
 - [x] #1 docs/design-machine.md specifies the message routes, the inbox, harness requests and the OTLP endpoint, with request and response shapes and errors
 - [x] #2 No section of docs/design-machine.md describes AG-UI as the chat protocol; the agui and mcp port modes are removed or marked as removed
-- [ ] #3 The operator accepts the spec
+- [x] #3 The operator accepts the spec
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -65,4 +65,12 @@ Spec written in docs/design-machine.md (TASK-210.15):
 2026-12-10: AC 2 is met for agui. The mcp port mode stays on purpose (operator decision D5): it serves views only until TASK-210.20. Spec merged to main at 466639c2; waiting for the operator's acceptance (AC 3).
 
 2026-12-10 operator direction (not yet in the spec): hagent mounts one read-only metadata directory into the machine, e.g. /hagent: brief.md, skills/, permissions.json, subscriptions.json, budget.json and the like. The agent decides what to do with it. The default AGENTS.md only points at that directory. Fold this into design-machine.md before TASK-210.16 to 210.19 start. Design canvas: 8 side-panel boards (/status /trace /skills /permissions /subscriptions /outputs /brief /budget) use these paths.
+
+2026-12-25: the operator accepted the spec.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+docs/design-machine.md is the spec of the machine channel: messages and the inbox, harness requests and traces. AG-UI is gone from it. The operator accepted it on 2026-12-25. Later changes, for example the A2UI panels of TASK-270, change the document in their own tasks.
+<!-- SECTION:FINAL_SUMMARY:END -->
