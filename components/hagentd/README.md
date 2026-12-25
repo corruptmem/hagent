@@ -880,6 +880,16 @@ accepted async request that the app did not deliver yet. Then it puts the
 old unique key of the open requests back, removes the column and removes
 the row of the migration. Run it with the same steps.
 
+Migration `20261225212012_machine_images` (TASK-264.2) has one too. The
+release before it does not start without the tables of the machine templates.
+The revert file
+`src/hagent_app/storage/revert/20261225212012_machine_images.sql` builds them
+again, empty, and drops the tables of the images. The machines stay. The
+images that the app imported stay in Incus, and no hagent removes them after
+that. The release before it makes a new machine from the alias
+`hagent-default`, so this alias must still exist. Run the file with the same
+steps.
+
 Migration `20261205011418_code_pins` (TASK-158) has no revert file. An
 older release can read the database: it ignores the new tables and logs a
 warning for the setting `pin_notify`. But the migrated operator questions

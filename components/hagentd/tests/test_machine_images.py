@@ -34,6 +34,7 @@ from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.settings.model import Actor, SettingsPatchError, parse_patch
 from hagent_app.settings.service import SettingsPersonOnlyError
+from hagent_app.storage import connect
 from hagent_app.storage.migrate import default_source, migrate
 from helpers.fake_incus import FakeIncus
 from helpers.images import (
@@ -46,6 +47,7 @@ from helpers.images import (
     root_files,
     symlink,
 )
+from helpers.migrations import before
 from helpers.wait import wait_until
 from test_egress_refused_networks import PERSON, _settings
 from test_machine_harness import Env, _status
@@ -600,6 +602,14 @@ async def test_a_copy_takes_the_pinned_image(api: Api) -> None:
     assert _base(api, copy.id) == _base(api, agent_id)
 
 
+async def _removed(api: Api, agent_id: str) -> None:
+    """Wait until the app removed the machine and ended its own clean-up. A
+    clean-up beside it does nothing."""
+    await wait_until(lambda: _status(api.env, agent_id) is None)
+    async with api.env.machine._agent_locks[agent_id]:
+        pass
+
+
 async def test_hagent_removes_only_its_unused_images(api: Api) -> None:
     """The clean-up keeps the image of each agent, the newest image, and each
     image that hagent did not import."""
@@ -641,7 +651,7 @@ async def test_an_image_in_use_by_another_machine_stays(api: Api) -> None:
         "status": "Stopped",
     }
     await api.agents.service().delete(agent_id)
-    await wait_until(lambda: _status(api.env, agent_id) is None)
+    await _removed(api, agent_id)
     await machines.clean_up()
     assert image in fake.images
     del fake.instances["other"]
@@ -837,6 +847,28 @@ def test_the_migration_keeps_the_agents_and_drops_the_templates(
     assert not any("machine_template" in name for name in after)
     assert set(NEW_TABLES) < set(after)
     assert conn.execute("SELECT count(*) FROM app_settings").fetchone()[0] == 0
+
+
+def test_the_revert_gives_the_old_schema_back(tmp_path: Path) -> None:
+    def schema() -> set[tuple[str, str]]:
+        rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE sql NOT NULL")
+        return {(str(r[0]), str(r[1])) for r in rows}
+
+    conn = connect(tmp_path / "x.db")
+    migrate(conn, before(tmp_path, 20261225212012))
+    old = schema()
+    only = before(tmp_path / "only", 20261225212013)
+    assert migrate(conn, only) == [20261225212012]
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, '')",
+        ("machine.default_image", '"https://x.example/machine.tar.xz"'),
+    )
+    storage = Path(str(default_source())).parent
+    revert = storage / "revert/20261225212012_machine_images.sql"
+    conn.executescript(revert.read_text())
+    assert schema() == old
+    assert conn.execute("SELECT count(*) FROM app_settings").fetchone()[0] == 0
+    assert migrate(conn, only) == [20261225212012]
 
 
 async def test_the_delete_of_an_agent_deletes_its_image_row(api: Api) -> None:
