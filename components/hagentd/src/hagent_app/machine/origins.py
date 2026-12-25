@@ -35,8 +35,9 @@ passes these checks first (TASK-210.6, design-machine section 8):
   UI to each port of the host, so the session cookie arrives here too. The
   forward to the machine drops it (``port_proxy.py``).
 
-Only the operator reaches a ``ui`` or ``api`` port: other agents use A2A, and
-the channel has no route to a sandbox origin.
+Only the operator reaches a sandbox origin: the channel has no route to it. A
+linked peer calls an ``api`` port through its own channel (``apis.py``), when
+the declaration permits peers.
 """
 
 from __future__ import annotations

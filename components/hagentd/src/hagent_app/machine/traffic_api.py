@@ -34,7 +34,7 @@ _ID = "[A-Za-z0-9_-]{1,64}"
 BASE = f"/api/agents/{{agent_id:{_ID}}}/machine/traffic"
 DEFAULT_LIMIT = 30
 MAX_LIMIT = 100
-_CURSOR = re.compile(r"([0-9T:.+-]{10,40})~((?:call|inv):[A-Za-z0-9_-]{1,64})")
+_CURSOR = re.compile(r"([0-9T:.+-]{10,40})~((?:call|inv|api):[A-Za-z0-9_-]{1,64})")
 
 
 class TrafficApi:

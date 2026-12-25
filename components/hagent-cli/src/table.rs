@@ -123,6 +123,8 @@ pub enum Run {
     /// Server-sent events. The names are the events that `--limit` counts.
     Events(&'static str),
     Api,
+    /// One request to the `api` port of another agent.
+    PeerCall,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -174,8 +176,13 @@ impl Command {
         format!("{} {}", self.noun, self.verb).trim_end().to_owned()
     }
 
+    /// True when `--body` is raw bytes, and not the JSON of a route.
+    pub fn raw_body(&self) -> bool {
+        matches!(self.run, Run::Api | Run::PeerCall)
+    }
+
     pub fn takes_body(&self) -> bool {
-        self.run == Run::Api
+        self.raw_body()
             || !self.fixed.is_empty()
             || self
                 .args
@@ -1243,6 +1250,60 @@ route. For tools, images, a history or a stream, send the whole payload with api
         check: "hagent-cli agent get-task AGENT TASK_ID shows the state of the task.",
         ..DEFAULT
     },
+    Command {
+        noun: "agent",
+        verb: "list-ports",
+        about: "The api ports of other agents that you may call.",
+        routes: &["GET /apis"],
+        example: "hagent-cli agent list-ports",
+        show: Show::Rows("apis", &["agent_id", "agent_name", "port", "path", "title"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "agent",
+        verb: "call",
+        about: "Send one request to the api port of an agent and print the answer as it is.",
+        routes: &[
+            "GET /apis/<agent>/<port>/<tail>",
+            "POST /apis/<agent>/<port>/<tail>",
+            "PUT /apis/<agent>/<port>/<tail>",
+            "PATCH /apis/<agent>/<port>/<tail>",
+            "DELETE /apis/<agent>/<port>/<tail>",
+        ],
+        args: &[
+            AGENT,
+            pos("port", "PORT", To::Path, Ty::Word, "The name of the port, from agent list-ports."),
+            pos("method", "METHOD", To::Local, Ty::Word, "GET, POST, PUT, PATCH or DELETE."),
+            pos("path", "PATH", To::Local, Ty::Word, "The path on the port with its query. It starts with the path of agent list-ports."),
+            arg("header", "'NAME: VALUE'", To::Local, Ty::Word, "A header. Repeat the flag for more.").many(),
+            arg("body-file", "PATH", To::Local, Ty::Word, "Read the body from a file."),
+            SAVE_TO,
+        ],
+        errors: &[
+            "bad_request",
+            "not_supported",
+            "too_large",
+            "peer_not_allowed",
+            "peer_sub_agent",
+            "peer_off",
+            "port_not_found",
+            "port_closed",
+            "rate_limited",
+            "machine_busy",
+            "port_down",
+            "port_timeout",
+            "peer_error",
+        ],
+        example: "hagent-cli agent call b4d5e6 data GET '/rooms?floor=1'",
+        notes: "An HTTP error of the agent has exit status 11: its body is on stdout, and no file \
+changes. A refusal of hagent has another exit status and no output. The body goes as \
+application/json when no --header names a content-type. A stream prints as it comes. The agent \
+gets your agent ID in the header Hagent-Sender.",
+        check: "The agent can have done the call.",
+        run: Run::PeerCall,
+        wait: 600,
+        ..DEFAULT
+    },
     // ------------------------------------------------------------- room
     Command {
         noun: "room",
@@ -1364,6 +1425,7 @@ Do not mention an agent when no answer is necessary: a mention counts for the ho
             arg("title", "TEXT", To::Body("title"), Ty::Word, "The title in the hagent UI."),
             arg("path", "PATH", To::Body("path"), Ty::Word, "The path of the program."),
             arg("method", "METHOD", To::Body("methods"), Ty::Word, "A method of a webhook. Repeat the flag for more. The default is POST.").many(),
+            arg("peers", "BOOL", To::Body("peers"), Ty::Bool, "true: linked agents can call the port. Only for an api port. The default is false."),
         ],
         errors: &["bad_request", "rate_limited"],
         example: "hagent-cli port set views --port 8080 --mode mcp --path /mcp",
@@ -1648,6 +1710,7 @@ pub const EXITS: &[(u8, &str)] = &[
         10,
         "A part behind the channel failed: HA, a provider or a peer.",
     ),
+    (11, "The other agent answered with an HTTP error."),
 ];
 
 /// An error code: its exit status, its meaning and what to do next.
@@ -1671,6 +1734,9 @@ const FIX: &str = "correct the request, then send it again";
 const SCOPE: &str = "hagent-cli self get-scope shows your scope; hagent-cli request create asks \
 the operator for more";
 const PEER: &str = "only the operator changes the peers; hagent-cli agent list shows them";
+const PORTS: &str = "hagent-cli agent list-ports shows the ports that you can call";
+const MAYBE: &str = "the agent can have done the call: do not send a call with an effect again \
+before you know the result";
 const LATER: &str = "try again later; do not send it again in a loop";
 
 pub const CODES: &[Code] = &[
@@ -1827,6 +1893,37 @@ pub const CODES: &[Code] = &[
         8,
         "Too many messages to this agent in one hour.",
         "wait, then try again; a loop in your code can be the cause",
+    ),
+    code(
+        "peer_error",
+        11,
+        "The other agent answered with an HTTP error.",
+        "stdout has its answer: hagent passed your call",
+    ),
+    code(
+        "port_not_found",
+        5,
+        "The agent has no such api port.",
+        PORTS,
+    ),
+    code(
+        "port_closed",
+        6,
+        "The port does not permit calls of other agents.",
+        "the other agent opens its port with peers: true; hagent-cli agent list-ports shows the \
+ports that you can call",
+    ),
+    code(
+        "port_down",
+        10,
+        "The port ended the connection with no answer.",
+        MAYBE,
+    ),
+    code(
+        "port_timeout",
+        10,
+        "The answer of the port did not start in time.",
+        MAYBE,
     ),
     // Codes of the HA WebSocket.
     code(

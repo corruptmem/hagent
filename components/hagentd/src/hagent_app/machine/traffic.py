@@ -21,6 +21,10 @@ message of its own.
 reads of one path (``machine_call_reads``), and the content is the last one.
 The answer to a message often comes with a read of its task, so the thread
 shows that read with the message.
+
+**An API call** (TASK-268.4) is a row of ``machine_api_calls`` and one item of the
+thread. It has no low hourly limit. So the bodies that the app keeps of the calls
+to one agent have a total limit (``MAX_AGENT_BYTES``), and its call rows too.
 """
 
 from __future__ import annotations
@@ -42,6 +46,8 @@ from hagent_app.machine.traffic_text import (
     MAX_STORED,
     Raw,
     Stored,
+    forms,
+    plain_url_text,
     read,
 )
 from hagent_app.storage.database import transaction
@@ -66,6 +72,18 @@ FLUSH_SECONDS: Final = 3.0
 # (``agents/retention.py``). The invocations have no end date.
 WINDOW: Final = timedelta(days=30)
 READS_SHOWN: Final = 20
+# What a record costs in ``MAX_WAITING`` apart from its bytes: a call with no body
+# must count too.
+ITEM_BYTES: Final = 1024
+# The bytes that the app keeps of the calls to one agent, and the rows of its API
+# calls. The rows are above 30 days of a call each 11 s.
+MAX_AGENT_BYTES: Final = 64 * 1024 * 1024
+MAX_AGENT_CALLS: Final = 250_000
+# A removal goes on to this part of the limit, so that not each call removes.
+KEEP_PART: Final = 0.95
+DROP_BATCH: Final = 200
+MAX_PATH: Final = 512
+MAX_QUERY: Final = 4096
 APP_RESTART: Final = "app_restart"
 
 
@@ -121,6 +139,51 @@ class _Body:
     at: str
     replace: bool = True
 
+    @property
+    def size(self) -> int:
+        return ITEM_BYTES + len(self.raw.data)
+
+
+@dataclass(frozen=True, slots=True)
+class ApiCall:
+    """One call to an ``api`` port. ``path`` is decoded, and ``query`` is as the
+    caller sent it."""
+
+    id: str
+    agent_id: str
+    sender_id: str
+    port: str
+    at: str
+    method: str
+    path: str
+    query: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Api:
+    """The start or the end of a call. ``status`` 0 is the start."""
+
+    call: ApiCall
+    status: int = 0
+    code: str | None = None
+    duration_ms: int | None = None
+    request: Raw | None = None
+    answer: Raw | None = None
+
+    @property
+    def size(self) -> int:
+        bodies = (self.request, self.answer)
+        return ITEM_BYTES + sum(len(b.data) for b in bodies if b is not None)
+
+
+@dataclass(slots=True)
+class _Kept:
+    """What the app keeps of the calls to one agent. Each delete outside this
+    module makes the numbers too high, so a count comes before a removal."""
+
+    size: int
+    calls: int
+
 
 @dataclass(slots=True)
 class _Read:
@@ -152,7 +215,8 @@ class Traffic:
     ) -> None:
         self._db = db
         self._secrets = secrets
-        self._bodies: deque[_Body] = deque()
+        self._bodies: deque[_Body | _Api] = deque()
+        self._kept: dict[str, _Kept] = {}
         self._reads: dict[tuple[str, str, str, str], _Read] = {}
         self._waiting = 0
         self._task: asyncio.Task[None] | None = None
@@ -166,6 +230,11 @@ class Traffic:
                 conn.execute(
                     "UPDATE machine_port_calls SET status = 502, code = ?"
                     " WHERE kind = 'a2a' AND status = 0",
+                    (APP_RESTART,),
+                )
+                conn.execute(
+                    "UPDATE machine_api_calls SET status = 502, code = ?"
+                    " WHERE status = 0",
                     (APP_RESTART,),
                 )
 
@@ -200,13 +269,38 @@ class Traffic:
     ) -> None:
         """Record one side of an exchange. With ``replace`` off, a record that
         exists stays."""
-        if raw is None or not self._fits(len(raw.data)):
-            return
-        self._waiting += len(raw.data)
-        self._bodies.append(
-            _Body(ref, side, agent_id, sender_id, raw, _now(), replace=replace)
-        )
+        if raw is not None:
+            self._add(
+                _Body(ref, side, agent_id, sender_id, raw, _now(), replace=replace)
+            )
+
+    def api_open(self, call: ApiCall) -> None:
+        """Record the start of an API call."""
+        self._add(_Api(call))
+
+    def api_end(  # noqa: PLR0913 - one record
+        self,
+        call: ApiCall,
+        *,
+        status: int,
+        code: str | None,
+        duration_ms: int,
+        request: Raw | None,
+        answer: Raw | None,
+    ) -> None:
+        """Record the end of an API call with its two bodies. When too much
+        waits, the call keeps its status and no body."""
+        end = _Api(call, status, code, duration_ms, request, answer)
+        if not self._add(end):
+            self._add(_Api(call, status, code, duration_ms))
+
+    def _add(self, item: _Body | _Api) -> bool:
+        if not self._fits(item.size):
+            return False
+        self._waiting += item.size
+        self._bodies.append(item)
         self._wake()
+        return True
 
     def read(  # noqa: PLR0913 - one record
         self,
@@ -247,32 +341,35 @@ class Traffic:
     async def _run(self) -> None:
         while self._bodies or self._reads:
             if self._bodies:
-                body = self._bodies.popleft()
+                item = self._bodies.popleft()
                 try:
-                    await self._write(body)
+                    if isinstance(item, _Api):
+                        await self._write_api(item)
+                    else:
+                        await self._write(item)
                 except Exception:
                     _LOG.exception("a call between two agents has no record")
                 finally:
-                    self._waiting -= len(body.raw.data)
+                    self._waiting -= item.size
                 continue
             if not self._closing.is_set():
                 # An agent can ask for a task many times in a second.
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._closing.wait(), self.read_pause)
             reads, self._reads = list(self._reads.values()), {}
-            for item in reads:
+            for one in reads:
                 try:
-                    await self._write_read(item)
+                    await self._write_read(one)
                 except Exception:
                     _LOG.exception("a read between two agents has no record")
                 finally:
-                    self._waiting -= item.size
+                    self._waiting -= one.size
 
-    async def _stored(self, raw: Raw) -> Stored:
+    async def _stored(self, raw: Raw, *, a2a: bool = True) -> Stored:
         """The record of a body. A fault gives a record with no text: the text
         could hold a secret."""
         try:
-            return await asyncio.to_thread(read, raw, list(self._secrets()))
+            return await asyncio.to_thread(read, raw, list(self._secrets()), a2a=a2a)
         except Exception:
             _LOG.exception("cannot read a body between two agents")
             return Stored(cut=raw.cut)
@@ -285,6 +382,102 @@ class Traffic:
                 _insert(conn, body, stored)
 
         await self._db.run(run)
+        await self._limit(body.agent_id, _size(stored), 0)
+
+    async def _write_api(self, item: _Api) -> None:
+        call = item.call
+        path, query = await self._address(call)
+        address = len((query or "").encode("utf-8", "replace"))
+        sides: list[tuple[_Body, Stored]] = []
+        for side, raw in (("request", item.request), ("answer", item.answer)):
+            if raw is not None:
+                body = _Body(
+                    f"api:{call.id}",
+                    "request" if side == "request" else "answer",
+                    call.agent_id,
+                    call.sender_id,
+                    raw,
+                    call.at,
+                )
+                sides.append((body, await self._stored(raw, a2a=False)))
+
+        def run(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                conn.execute(
+                    "INSERT INTO machine_api_calls (id, agent_id, sender_id, port,"
+                    " at, method, path, query, status, code, duration_ms, stored)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT (id) DO UPDATE SET status = excluded.status,"
+                    " code = excluded.code, duration_ms = excluded.duration_ms",
+                    (
+                        call.id,
+                        call.agent_id,
+                        call.sender_id,
+                        call.port,
+                        call.at,
+                        call.method,
+                        path,
+                        query,
+                        item.status,
+                        item.code,
+                        item.duration_ms,
+                        address,
+                    ),
+                )
+                for body, stored in sides:
+                    _insert(conn, body, stored)
+
+        await self._db.run(run)
+        if item.status:
+            size = address + sum(_size(stored) for _, stored in sides)
+            await self._limit(call.agent_id, size, 1)
+
+    async def _address(self, call: ApiCall) -> tuple[str, str | None]:
+        """The path and the query with no known secret. The caller chose both."""
+
+        def clean() -> tuple[str, str | None]:
+            found = forms(self._secrets())
+            query = plain_url_text(call.query, found)[:MAX_QUERY] or None
+            return plain_url_text(call.path, found)[:MAX_PATH], query
+
+        try:
+            return await asyncio.to_thread(clean)
+        except Exception:
+            _LOG.exception("cannot read the address of an api call")
+            return "", None
+
+    async def _limit(self, agent_id: str, size: int, calls: int) -> None:
+        """Count a new record, and remove the oldest ones above the limits of the
+        agent."""
+        kept = self._kept.get(agent_id)
+        if kept is None:
+            kept = self._kept[agent_id] = await self._db.run(
+                lambda c: _count(c, agent_id)
+            )
+        else:
+            kept.size += size
+            kept.calls += calls
+        if kept.size <= MAX_AGENT_BYTES and kept.calls <= MAX_AGENT_CALLS:
+            return
+        kept = self._kept[agent_id] = await self._db.run(lambda c: _count(c, agent_id))
+        if kept.size > MAX_AGENT_BYTES:
+            goal = int(MAX_AGENT_BYTES * KEEP_PART)
+            while kept.size > goal:
+                freed = await self._db.run(
+                    lambda c, n=kept.size - goal: _drop_bodies(c, agent_id, n)  # type: ignore[misc]
+                )
+                if not freed:
+                    break
+                kept.size -= freed
+        if kept.calls > MAX_AGENT_CALLS:
+            goal = int(MAX_AGENT_CALLS * KEEP_PART)
+            while kept.calls > goal:
+                gone = await self._db.run(
+                    lambda c, n=kept.calls - goal: _drop_calls(c, agent_id, n)  # type: ignore[misc]
+                )
+                if not gone:
+                    break
+                kept.calls -= gone
 
     async def _write_read(self, item: _Read) -> None:
         stored = None if item.raw is None else await self._stored(item.raw)
@@ -321,6 +514,82 @@ class Traffic:
                 _drop_old_reads(conn, item.agent_id, item.sender_id)
 
         await self._db.run(run)
+        if stored is not None:
+            await self._limit(item.agent_id, _size(stored), 0)
+
+
+def _size(stored: Stored) -> int:
+    """The bytes that the record of a body keeps."""
+    texts = (stored.body, stored.summary)
+    return sum(len(t.encode("utf-8", "replace")) for t in texts if t is not None)
+
+
+def _count(conn: sqlite3.Connection, agent_id: str) -> _Kept:
+    size = conn.execute(
+        "SELECT (SELECT COALESCE(SUM(stored), 0) FROM machine_call_bodies"
+        " WHERE agent_id = ?1) + (SELECT COALESCE(SUM(stored), 0)"
+        " FROM machine_api_calls WHERE agent_id = ?1)",
+        (agent_id,),
+    ).fetchone()[0]
+    calls = conn.execute(
+        "SELECT COUNT(*) FROM machine_api_calls WHERE agent_id = ?", (agent_id,)
+    ).fetchone()[0]
+    return _Kept(int(size), int(calls))
+
+
+# The stored texts of an agent, in the order in which they go: what to read and
+# how to remove one. The bodies and the queries of API calls go before the
+# messages: a caller that polls must not push out the messages.
+_DROPS: Final = (
+    (
+        "SELECT id, stored FROM machine_call_bodies WHERE agent_id = ?"
+        " AND stored > 0 AND ref GLOB 'api:*' ORDER BY id LIMIT ?",
+        "DELETE FROM machine_call_bodies WHERE id = ?",
+    ),
+    (
+        "SELECT id, stored FROM machine_api_calls WHERE agent_id = ?"
+        " AND stored > 0 ORDER BY at, id LIMIT ?",
+        "UPDATE machine_api_calls SET query = NULL, stored = 0 WHERE id = ?",
+    ),
+    (
+        "SELECT id, stored FROM machine_call_bodies WHERE agent_id = ?"
+        " AND stored > 0 AND ref NOT GLOB 'api:*' ORDER BY id LIMIT ?",
+        "DELETE FROM machine_call_bodies WHERE id = ?",
+    ),
+)
+
+
+def _drop_bodies(conn: sqlite3.Connection, agent_id: str, size: int) -> int:
+    """Remove the oldest texts of one kind of ``_DROPS``, about ``size`` bytes and
+    at most one batch. Return the bytes."""
+    freed = 0
+    with transaction(conn):
+        for read_sql, drop_sql in _DROPS:
+            rows = conn.execute(read_sql, (agent_id, DROP_BATCH)).fetchall()
+            for row in rows:
+                if freed >= size:
+                    break
+                conn.execute(drop_sql, (row["id"],))
+                freed += int(row["stored"])
+            if rows:
+                break
+    return freed
+
+
+def _drop_calls(conn: sqlite3.Connection, agent_id: str, count: int) -> int:
+    """Remove the oldest API calls of the agent with their bodies, at most one
+    batch. Return the number."""
+    with transaction(conn):
+        rows = conn.execute(
+            "SELECT id FROM machine_api_calls WHERE agent_id = ? ORDER BY at LIMIT ?",
+            (agent_id, min(count, DROP_BATCH)),
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "DELETE FROM machine_call_bodies WHERE ref = ?", (f"api:{row['id']}",)
+            )
+            conn.execute("DELETE FROM machine_api_calls WHERE id = ?", (row["id"],))
+    return len(rows)
 
 
 def _insert(conn: sqlite3.Connection, body: _Body, stored: Stored) -> None:
@@ -328,8 +597,8 @@ def _insert(conn: sqlite3.Connection, body: _Body, stored: Stored) -> None:
     verb = "REPLACE" if body.replace else "IGNORE"
     conn.execute(
         f"INSERT OR {verb} INTO machine_call_bodies (ref, side, agent_id,"  # noqa: S608 - fixed words
-        " sender_id, at, content_type, size, cut, ended, summary, body)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " sender_id, at, content_type, size, cut, ended, summary, body, stored)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             body.ref,
             body.side,
@@ -342,6 +611,7 @@ def _insert(conn: sqlite3.Connection, body: _Body, stored: Stored) -> None:
             "early" if raw.early else "whole",
             stored.summary,
             stored.body,
+            _size(stored),
         ),
     )
 
@@ -377,7 +647,8 @@ def threads(
 ) -> list[dict[str, Any]]:
     """The agents that sent to the agent or got a message of it since
     ``since``, the newest first."""
-    found: dict[str, tuple[str, int]] = {}
+    found: dict[str, tuple[str, int, int]] = {}
+    api = "FROM machine_api_calls WHERE"
     for sql in (
         f"SELECT {_SENDER}, MAX(created_at), COUNT(*) FROM invocations"  # noqa: S608 - fixed text
         f" WHERE agent_id = ? AND created_at >= ? AND {_PEER} GROUP BY 1",
@@ -389,14 +660,22 @@ def threads(
         "SELECT agent_id, MAX(at), COUNT(*) FROM machine_port_calls"
         " WHERE sender_id = ? AND at >= ? AND kind = 'a2a' AND counted = 1"
         " GROUP BY 1",
+        f"SELECT sender_id, MAX(at), COUNT(*) {api} agent_id = ? AND at >= ?"
+        " GROUP BY 1",
+        f"SELECT agent_id, MAX(at), COUNT(*) {api} sender_id = ? AND at >= ?"
+        " GROUP BY 1",
     ):
         for peer, at, count in conn.execute(sql, (agent_id, since)):
             if isinstance(peer, str):
-                old_at, old_count = found.get(peer, (at, 0))
-                found[peer] = (max(old_at, at), old_count + int(count))
+                old_at, messages, calls = found.get(peer, (at, 0, 0))
+                if api in sql:
+                    calls += int(count)
+                else:
+                    messages += int(count)
+                found[peer] = (max(old_at, at), messages, calls)
     return [
-        {**name_of(conn, peer), "last_at": at, "count": count}
-        for peer, (at, count) in sorted(
+        {**name_of(conn, peer), "last_at": at, "count": count, "api_count": calls}
+        for peer, (at, count, calls) in sorted(
             found.items(), key=lambda item: item[1][0], reverse=True
         )
     ]
@@ -495,6 +774,41 @@ def _calls(
     ]
 
 
+def _api_calls(
+    conn: sqlite3.Connection, receiver: str, sender: str, end: Cursor, args: _Page
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM machine_api_calls"
+        " WHERE sender_id = ? AND agent_id = ? AND at >= ? AND at <= ?"
+        " AND (at < ? OR 'api:' || id < ?)"
+        " ORDER BY at DESC, id DESC LIMIT ?",
+        (sender, receiver, args.since, end.at, end.at, end.ref, args.limit + 1),
+    )
+    return [
+        {
+            "ref": f"api:{r['id']}",
+            "at": r["at"],
+            "sender": sender,
+            "delivery": "port",
+            "state": "pending"
+            if r["status"] == 0
+            else "ok"
+            if r["code"] is None and r["status"] < 400  # noqa: PLR2004
+            else "failed",
+            "code": r["code"],
+            "status": r["status"] or None,
+            "api": {
+                "port": r["port"],
+                "method": r["method"],
+                "path": r["path"],
+                "query": r["query"],
+                "duration_ms": r["duration_ms"],
+            },
+        }
+        for r in rows
+    ]
+
+
 def _state(status: int) -> str:
     if status == 0:
         return "pending"
@@ -557,7 +871,7 @@ def thread(  # noqa: PLR0913 - one page and its bounds
     items = [
         item
         for receiver, sender in ((agent_id, peer_id), (peer_id, agent_id))
-        for source in (_calls, _messages)
+        for source in (_calls, _messages, _api_calls)
         for item in source(conn, receiver, sender, end, page)
     ]
     items.sort(key=lambda item: (item["at"], item["ref"]), reverse=True)
@@ -566,6 +880,7 @@ def thread(  # noqa: PLR0913 - one page and its bounds
     bodies = _bodies(conn, [item["ref"] for item in items])
     for item in items:
         text = item.pop("text", None)
+        item.setdefault("api", None)
         item["request"] = bodies.get((item["ref"], "request"))
         if item["request"] is None and text is not None:
             item["request"] = _said(text)

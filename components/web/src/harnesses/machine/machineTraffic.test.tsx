@@ -43,6 +43,7 @@ const item = (change: Partial<TrafficItem> = {}): TrafficItem => ({
   request: body(),
   answer: null,
   read: null,
+  api: null,
   ...change,
 });
 
@@ -72,7 +73,7 @@ function app(pages: Record<string, Partial<TrafficPage>>, name = "Heating") {
     [`${BASE}/machine/problems`]: { problems: [], waiting: 0 },
     [`${BASE}/machine/options`]: { options: [], version: 0 },
     [`${BASE}/pins`]: { agent_id: AGENT_ID, pins: [] },
-    [TRAFFIC]: { items: [{ ...peer, last_at: AT, count: 3 }] },
+    [TRAFFIC]: { items: [{ ...peer, last_at: AT, count: 3, api_count: 12 }] },
     [`${TRAFFIC}/${PEER}/bodies/1`]: { body: '{"raw": "\u202e"}', cut: false },
   };
   for (const [query, page] of Object.entries(pages))
@@ -131,7 +132,9 @@ describe("the /peers panel", () => {
       within(panel).getByRole("button", { name: "All agents" }),
     );
     expect(
-      await within(panel).findByRole("button", { name: /Heating.*3 messages/ }),
+      await within(panel).findByRole("button", {
+        name: /Heating.*3 messages · 12 calls/,
+      }),
     ).toHaveFocus();
   });
 
@@ -296,6 +299,71 @@ describe("the /peers panel", () => {
     expect(within(panel).getAllByText("Half")).toHaveLength(1);
     expect(within(panel).getByText("Good")).toBeVisible();
     expect(within(panel).queryByText("gone")).toBeNull();
+  });
+
+  it("shows an API call in one row, and its bodies after a click", async () => {
+    const call = {
+      port: "data",
+      method: "POST",
+      path: `/rooms/${HOSTILE}`,
+      query: "floor=1",
+      duration_ms: 1234,
+    };
+    const none = { parts: [], parsed: false };
+    const api = app({
+      "": {
+        items: [
+          item({
+            ref: "api:3",
+            state: "pending",
+            status: null,
+            request: null,
+            api: { ...call, path: "/a", query: null, duration_ms: null },
+          }),
+          item({
+            ref: "api:2",
+            direction: "in",
+            state: "failed",
+            status: 504,
+            code: "port_timeout",
+            request: null,
+            api: { ...call, path: "/b" },
+          }),
+          item({
+            ref: "api:1",
+            state: "failed",
+            status: 404,
+            request: body(none),
+            answer: body({ ...none, id: 2, raw: false, size: 2000 }),
+            api: call,
+          }),
+        ],
+      },
+    });
+    const panel = await openThread();
+    const list = await within(panel).findByRole("list", { name: "Messages" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent(
+      /This agent.*data.*1\.2 s.*POST \/rooms\/<img src=x.*404/,
+    );
+    expect(rows[0]).toHaveTextContent("⟨U+202E⟩");
+    expect(rows[1]).toHaveTextContent(
+      /Heating.*POST \/b.*The answer did not start in time/,
+    );
+    expect(rows[2]).toHaveTextContent(/POST \/a.*open/);
+    expect(panel.querySelector("img")).toBeNull();
+    const raw = () => api.calls.filter((c) => c.path.includes("/bodies/"));
+    expect(raw()).toHaveLength(0);
+    await userEvent.click(within(panel).getByText(/POST \/rooms/));
+    expect(await within(panel).findByLabelText("Request")).toHaveTextContent(
+      '{"raw": "⟨U+202E⟩"}',
+    );
+    expect(within(panel).getByLabelText("Query")).toHaveTextContent("floor=1");
+    expect(
+      within(panel).getByText("The app keeps no text of this body."),
+    ).toBeVisible();
+    expect(raw()).toHaveLength(1);
   });
 
   it("loads older messages above the others", async () => {

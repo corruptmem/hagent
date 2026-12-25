@@ -33,6 +33,7 @@ import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/harnesses/machine/MachineVersions";
 import { LIGHTING, MACHINE } from "./agents";
+import { trafficAnswer } from "./traffic";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
 /** The fields of a seed port that most ports share (TASK-210.6). */
@@ -41,6 +42,7 @@ const SEED_PORT = {
   path: "/",
   state: "active" as const,
   methods: null,
+  peers: null,
   url: null,
 };
 
@@ -998,6 +1000,16 @@ function machineState(): MachineState {
         state: "waiting_opt_in" as const,
         listening: true,
       },
+      {
+        ...SEED_PORT,
+        name: "data",
+        mode: "api",
+        port: 8100,
+        title: "Heat data",
+        url: "http://127.0.0.1:18000/data/",
+        peers: true,
+        listening: true,
+      },
     ],
     sub_agents: [
       {
@@ -1146,6 +1158,8 @@ export function machineAnswer(
   route: string,
   query: URLSearchParams = new URLSearchParams(),
 ): unknown {
+  const traffic = /^traffic(?:\/(.+))?$/.exec(route);
+  if (traffic) return trafficAnswer(traffic[1]);
   switch (route) {
     case "chat":
       return chat();

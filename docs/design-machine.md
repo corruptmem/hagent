@@ -747,6 +747,11 @@ of its own error shape that best fits it.
 | `radio_unavailable` | The radio store does not run: a broken store file at the start, or the app stops (section 5.12). | 503 | n/a | n/a | n/a | n/a |
 | `upstream_error` | The provider or HA failed. | 502 | `api_error` | `api_error` | 500 | `home_assistant_error` |
 | `machine_busy` | The agent endpoint did not answer. Inbound only: A2A and port calls (section 7). | 503 | n/a | n/a | n/a | n/a |
+| `peer_not_allowed`, `peer_off` on `/apis` | No link permits the call, or the receiver is off (section 5.15). | 403, 409 | n/a | n/a | n/a | n/a |
+| `port_not_found` | The receiver has no `api` port with this name (section 5.15). | 404 | n/a | n/a | n/a | n/a |
+| `port_closed` | The `api` port does not permit peers (section 5.15). | 403 | n/a | n/a | n/a | n/a |
+| `port_down` | The port ended the connection with no answer (section 5.15). | 502 | n/a | n/a | n/a | n/a |
+| `port_timeout` | The answer of the port did not start in 300 s (section 5.15). | 504 | n/a | n/a | n/a | n/a |
 | `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request (sections 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
 | `inbox_full` | An inbox has too many waiting items (sections 5.7.6, 6). | 409 | n/a | n/a | n/a | n/a |
 | `expired` | The target expired: a question past `expires_at`, an invocation past its deadline (sections 5.7, 7.1). | 409 | n/a | n/a | n/a | n/a |
@@ -800,6 +805,7 @@ which check applies. "Budget" says whether the call pays.
 | `/self` | hagent | the agent itself | no |
 | `/agents/...` | hagent | the `peers.send_to` list | no |
 | `/a2a/<agent>/...` | native (A2A) | peer allowlists of both agents | the receiver pays its own turns |
+| `/apis/...` | native (HTTP of the port) | peer allowlists of both agents, and the declaration of the port | no |
 | `/ports/...` | hagent | the agent's own ports | no |
 | `/messages/...`, `/pins/...` | hagent | the agent's own chat | no |
 | `/rooms/...` | hagent | the rooms of the agent | the receiver of a mention pays its own turns |
@@ -1342,7 +1348,7 @@ Rules:
 | Request | Body | Response |
 |---|---|---|
 | `GET /ports` | none | `{"ports": [<port>]}` |
-| `PUT /ports/<name>` | `{"port": 8080, "mode": "ui", "title": "Heating graph", "path": "/"}` | `201` or `200` with `<port>` |
+| `PUT /ports/<name>` | `{"port": 8080, "mode": "ui", "title": "Heating graph", "path": "/"}`, and `peers` for an `api` port | `201` or `200` with `<port>` |
 | `DELETE /ports/<name>` | none | `204` |
 
 `<port>` adds `state` (`active`, `waiting_opt_in` or `refused`) and
@@ -1355,6 +1361,10 @@ As built in TASK-210.6:
 - A `webhook` declaration takes `methods`: a list of `GET`, `POST`, `PUT`,
   `PATCH` and `DELETE`, default `["POST"]`. `path` is then the path prefix.
   Another mode with `methods` gets `bad_request`.
+- An `api` declaration takes `peers`: `true` permits the calls of linked agents
+  (section 5.15). The default is `false`. A new declaration without the field
+  closes the port again. Another mode with `peers` gets `bad_request`
+  (TASK-268.4).
 - `path` is an absolute path of clean segments: no `.` or `..` segment, no
   empty segment except a trailing `/`, no `%`, no query.
 - A machine has one port of the modes `mcp` and `a2a`. It can have more ports
@@ -2934,6 +2944,99 @@ Room and message:
 The runner of a code agent (section 20) does not know the kind `room` yet. It
 acks such an item and runs no code. TASK-268.5 changes this.
 
+### 5.15 Calls to the port of a peer: `/apis/...` (TASK-268.4)
+
+A **peer** is another agent that a link connects to this agent. An agent can
+call an `api` port of a peer as a normal HTTP service. A2A (section 5.5) sends a
+message to the model of the peer. An API call goes to a program of the peer. It
+starts no turn.
+
+| Request | Function |
+|---|---|
+| `GET /apis` | `{"apis": [{"agent_id", "agent_name", "port", "title", "path", "url"}]}`: each port that the agent can call. |
+| `GET`, `POST`, `PUT`, `PATCH`, `DELETE` `/apis/<agent>/<port>/<path>` | One request to the port. `<path>` is the path on the port, with the declared path at its start. |
+
+**Two locks.** A call needs a link and an open port. The link is in both
+allowlists: `send_to` of the caller and `accept_from` of the receiver. The port
+is open when its declaration has `peers: true`. One lock alone gives no access.
+The operator holds the first lock. The code of the receiver holds the second one.
+
+**Who calls whom.** The caller is the agent of the channel socket. The path names
+the receiver and the port. No body and no header of the caller changes them.
+
+**The checks**, in this order, at each call:
+
+1. The caller is a top-level machine agent that is on.
+2. The link permits the call. Each fault of the link gives `peer_not_allowed`
+   with the same text, also for an agent that does not exist. So a caller with no
+   link does not learn that an agent or a port exists.
+3. The receiver is on (`peer_off`), and the operator did not stop its machine
+   (`machine_busy`).
+4. The port has the mode `api` (`port_not_found`) and permits peers
+   (`port_closed`).
+5. The path is clean and below the declared path (`bad_request`). A `.` or `..`
+   segment, an empty segment, an encoded `/` or `\` and a `\` are not clean. The
+   check reads the path before and after the decode.
+6. The limits permit the call (`rate_limited`).
+
+The app reads the body after these checks. Then it runs checks 1 to 5 again,
+because a read can take long.
+
+**An open answer.** The checks 1 to 4 run again each 15 s while a call is open.
+When one fails, the app ends the call. If the answer did not start, the caller
+gets the code. If a part of the answer is out, the app closes the connection with
+no end mark, so that the caller sees that the answer is not whole. So a link that
+the operator removes stops an endless stream after at most 15 s. The same check
+ends the call of a caller that is gone, so that it does not hold a place. A check
+that fails by itself ends the call too.
+
+**Headers of the request.**
+
+- The port gets `Hagent-Sender: <agent ID>` from the app. The app drops each
+  `Hagent-*` header of the caller, so the receiver can trust the value.
+- The app drops the cookies. It also drops the **hop-by-hop** headers: the
+  headers for one connection only, and each header that `Connection` names.
+- `Authorization` passes. The caller wrote it for this port, and hagent has no
+  credential there. The record keeps no header.
+- The app drops `Content-Encoding` and `Expect`, because it read and unpacked the
+  body. It asks for a plain answer when the caller named no `Accept-Encoding`.
+
+**Headers of the answer.**
+
+- `Hagent-Peer: <agent ID>` is on each answer of the port. A refusal of the app
+  never has it. The port cannot set a `Hagent-*` header. So a caller can tell a
+  404 of the peer from a 404 of hagent.
+- The app drops `Set-Cookie` and the hop-by-hop headers.
+- `Location` stays only when it is below the declared path of the port. The app
+  changes it to the channel path. Else it drops the header. Reason: a client that
+  follows a redirect would send its request to its own channel. A peer could then
+  aim it at `/ha/api/...`, with the scope of the caller.
+
+**The machine sleeps or starts again.** A call starts no machine. The receiver
+sees nothing of a call that did not reach it.
+
+| The receiver | The caller gets |
+|---|---|
+| The machine does not run | `machine_busy`, 503. The call did not reach the port. |
+| Nothing listens, or the program ends in the call | `port_down`, 502. The port can have done the call. |
+| The program does not answer in 300 s | `port_timeout`, 504. The port can have done the call. |
+| The program ends in the answer | The connection closes with no end mark. |
+
+**Limits.** They stop only a runaway (section 6). An API call does not count in
+the hourly limit of the pair. The open calls have an own count, apart from the
+one of the sandbox origin. So peers cannot stop the operator from opening the
+port.
+
+**A loop.** The code of A calls B, and B calls A before it answers. Each level
+holds one open call, at most 8 for each caller and port. With one port on each
+side, the 17th call gets `rate_limited`, and all levels end. A loop that does not wait stops at 600 calls
+in 60 s for each direction. No level costs model money by itself.
+
+**Streams.** The app passes each part of an answer as it comes, for example
+server-sent events. A WebSocket upgrade gets `not_supported`.
+
+**The record.** The operator sees each call in the /peers panel (section 18.20).
+
 ## 6. Limits
 
 The budget is the guardrail. The limits below only stop a runaway, so
@@ -3089,6 +3192,8 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Files | 25 MiB each, 10 on one message, 1 GiB for each agent, 10 GiB for the install, 120 agent uploads in one hour | file store | `too_large`, `bad_request`, `rate_limited` |
 | Stored spans | 256 MiB for each agent, 2 GiB for the install (spans and message stores together), 7 days | trace service | the oldest traces go first, then the model messages that no kept span refers to |
 | A2A sends and mentions in rooms | `peers.max_per_hour` for each pair, together | peer service | `peer_rate_limit` |
+| API calls (section 5.15) | 600 in 60 s for each caller and receiver; 8 open for each caller and port; 4 MiB for one request body; 300 s to the start of the answer and between two parts of it | channel server | `rate_limited`, `too_large`, `port_timeout` |
+| Stored bodies of the calls to one agent (section 18.20) | 64 MiB for the A2A and API calls together, queries included; 250,000 API calls | traffic record | the app removes the oldest API bodies, then the oldest queries, then the oldest message bodies |
 | Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 600 posts of one agent in one hour | room service | `room_full`, `rate_limited` |
 | Attached skills in `/hagent/run` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
@@ -3165,6 +3270,7 @@ Rules:
 |---|---|---|
 | A2A call of another agent | `a2a` | The machine is stopped: the app starts it, then waits at most 60 s for the port. Else the call fails with `machine_busy` after 60 s. |
 | Operator traffic | `ui`, `api` | The UI shows that the port does not answer. |
+| API call of a linked agent | `api` with `peers: true` | The app does not start the machine. The caller gets `machine_busy`, `port_down` or `port_timeout` (section 5.15). |
 | Outside service | `webhook` | `502`, and the call is a record in Report. |
 
 ### 7.3 Port forwarding
@@ -3191,6 +3297,8 @@ As built in TASK-210.6:
   that no declaration has: a revert brings back the devices of the version.
 - The machine sees the socket at `/hagent/ipc/port-<key>.sock`, read-only. It
   cannot connect to it (section 18.16).
+- An API call of a peer uses the same socket as the operator (section 5.15). It
+  needs no other device.
 
 ## 8. Port modes
 
@@ -3214,7 +3322,7 @@ only.
 | Mode | Who calls it | Path in the app | Opt-in | Rules |
 |---|---|---|---|---|
 | `ui` | The operator, in a tab of the browser | the sandbox origin of the agent, `/<name>/...` | none | Section 9 rules for agent content. The /status panel shows the port as a link. |
-| `api` | The operator | the sandbox origin of the agent, `/<name>/...` | none | Section 9. Other agents cannot call an `api` port in the first version. They use A2A. TASK-165 can add agent calls with the peer checks. |
+| `api` | The operator. Linked agents too, when the declaration has `peers: true`. | the sandbox origin of the agent, `/<name>/...`; for an agent, the channel path `/apis/<agent>/<name>/...` of the caller | none | Section 9 for the operator. Section 5.15 for agents: the default is closed, and the link must be in both allowlists. |
 | `a2a` | Other agents | channel `/a2a/<agent>/...` of the caller | none | Section 5.5. |
 | `webhook` | Outside services | main HTTP port, `/hooks/<agent>/<name>/...` | the operator, for each port | Off until the operator turns it on. The app forwards only the methods and the path prefix that the declaration names. Body limit 1 MiB. 60 calls in 60 s. Each call is a record in Report. Each response gets the section 9 webhook headers. |
 
@@ -3230,13 +3338,13 @@ Rules:
 - A port name has 1 to 32 characters `[a-z0-9-]`. A port number is 1024
   to 65535, and not 3128 or 3180.
 
-**Who can reach a `ui` or `api` port** (decision of TASK-210.6): only the
-operator, through the sandbox origin of the agent.
+**Who can reach a `ui` or `api` port** (decisions of TASK-210.6 and
+TASK-268.4): the operator, through the sandbox origin of the agent. A linked
+agent can also call an `api` port with `peers: true`, through its own channel.
 
-- Another agent cannot. The channel has no route to a sandbox origin or to a
-  port socket. A2A is the only way between agents (section 5.5), and only the
-  `a2a` port gets those calls. TASK-165 can add agent calls to `api` ports
-  later, with the peer checks.
+- Another agent cannot reach a `ui` port or the sandbox origin. The channel
+  forwards only to the `a2a` port (section 5.5) and to an open `api` port
+  (section 5.15) of a linked agent.
 - A machine cannot reach the port of another machine. Each port socket is in
   the host directory of its own machine, and a machine sees only its own
   directory.
@@ -3289,8 +3397,8 @@ because a browser sends one with each such request of a page.
 An `api` port must still check `Origin` itself before a change: a program
 other than a browser can set any value.
 
-**Limits of a forward.** A `ui` or `api` port has at most 16 open forwards
-(429 above). The count starts before the app reads the request body. A
+**Limits of a forward.** A `ui` or `api` port has at most 16 open forwards of
+the operator (429 above). The calls of peers have their own count (section 5.15). The count starts before the app reads the request body. A
 request body that sends no new part for 30 s gets 408. A request body that
 does not end in 60 s gets 408 too, and the app closes the connection. Without
 this total time, a body of 1 byte each 29 s holds a place for hours, and 16
@@ -6507,6 +6615,7 @@ An exchange is one message with its answer. `ref` names it:
 | `call:<id>` | A row of `machine_port_calls` with `counted = 1`: a send that the channel forwarded to a port. |
 | `inv:<id>` | A peer invocation: a message through the inbox, or a peer message on a port. |
 | `read:<id>` | A row of `machine_call_reads`. |
+| `api:<id>` | A row of `machine_api_calls`: a call to an `api` port (section 18.20). |
 
 The content is not in `machine_port_calls`, because the hourly limit reads that
 table on each send. The columns of `machine_call_bodies` have nothing special to
@@ -6595,6 +6704,65 @@ messages") gives the routes.
 - The retention removes the number with its message. A deleted agent takes its
   numbers and its reads with it. The reads of a person who left HA stay: a row
   holds the ID of the person and a number.
+
+### 18.20 Build notes of TASK-268.4: API calls between agents
+
+Section 5.15 has the rules of a call. This section has the record.
+
+**Modules.** `apis.py` holds the checks, the limits and the routes.
+`port_proxy.py` forwards. `traffic.py` keeps the record.
+
+**An own table.** `machine_api_calls` has one row for each call: caller,
+receiver, port, method, path, query, status, code and duration. It is not in
+`machine_port_calls` for three reasons:
+
+- The hourly limit reads `machine_port_calls` on each send, and API calls can be
+  many.
+- An API call has fields that the other rows do not have.
+- The `CHECK` of `kind` in the old table can stay, so no migration rebuilds it.
+
+The two bodies are rows of `machine_call_bodies`, with the same rules as an A2A
+body: at most 64 KiB of text, no known secret, 30 days, and gone with the
+receiver.
+
+**The query and the path.** Both can hold a secret. The query has its own field,
+and the panel shows it only after a click, as a body. The app decodes both and
+then replaces the known secrets. So another percent encoding does not hide one. A
+form body gets the same check.
+
+**The record and the call.** The writer in the background makes one row at the
+start and completes it at the end. The call does not wait. A fault of the record
+changes nothing for the call. When too much waits, a call keeps its status and
+loses its bodies. A call with no end at the next start of the app gets 502 and
+`app_restart`. A refused call has no row: the caller could fill the record of an
+agent that did not permit it.
+
+**The total size.** The field `stored` of the two tables holds the bytes that a
+row keeps: a body, or the query of a call. The bodies and the queries of the calls
+to one agent have at most 64 MiB together. Above that, the app removes the oldest
+bodies of API calls first, then the oldest queries, and then the oldest bodies of
+messages. Reason: a program that polls would push out the messages of a
+month. The rows of the calls stay, up to 250,000 for each receiver. The writer
+counts in memory, and counts in the database again before it removes.
+
+**The panel.** A call is one closed line in the thread of the two agents. The
+/status panel shows "open to agents" at a port with `peers: true`.
+
+**Known gaps.**
+
+- `PUT /ports/<name>` changes the device before the row. For this short time, an
+  open port can lead to the new port number of the same agent.
+- A call that waits for its answer uses a place of the 256 open channel requests
+  of the caller.
+- When the app cannot write the end of a call, the call shows "open" until the
+  next start of the app.
+- A caller that polls makes many lines in the thread. The panel does not group
+  them.
+
+**Tests.** `test_machine_apis.py`, `test_hagent_cli.py`, `tests/cli.rs` and
+`machineTraffic.test.tsx`. A raw TCP server stands in for the machine. It proves
+for each check of the link, the field, the path and the limits that no connection
+reaches the machine.
 
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 

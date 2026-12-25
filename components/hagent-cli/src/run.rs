@@ -38,6 +38,7 @@ pub fn run(args: &Args) -> Result<()> {
         Run::Statistics => socket::statistics(args),
         Run::Commands => socket::commands(args),
         Run::Api => api(args),
+        Run::PeerCall => peer_call(args),
     }
 }
 
@@ -49,12 +50,15 @@ fn header(name: &str, value: &str) -> (String, String) {
     (name.to_owned(), value.to_owned())
 }
 
-/// Send one request. A status of 400 or above is a failure. The program
-/// never sends a request a second time.
-fn exchange(args: &Args, request: &Request) -> Result<Response> {
+/// Send one request. The program never sends a request a second time.
+fn send(args: &Args, request: &Request) -> Result<Response> {
     let conn = http::connect()?;
-    let response =
-        http::send(conn, request).map_err(|e| stopped_or(lost(args.cmd, request.method, e)))?;
+    http::send(conn, request).map_err(|e| stopped_or(lost(args.cmd, request.method, e)))
+}
+
+/// As `send`. A status of 400 or above is a failure.
+fn exchange(args: &Args, request: &Request) -> Result<Response> {
+    let response = send(args, request)?;
     if response.status >= 400 {
         return Err(missing(args, response.refusal()));
     }
@@ -183,6 +187,11 @@ fn download(args: &Args) -> Result<()> {
     let Some(path) = args.text("output") else {
         return copy(&mut response.body, output::write).map(|_| ());
     };
+    save(&mut response.body, path)
+}
+
+/// Write the body to the file `path`.
+fn save(body: &mut Body, path: &str) -> Result<()> {
     // A cut answer must not leave a half file with the name.
     let part = format!("{path}.part-{}", std::process::id());
     let fault = |e: io::Error| Failure::local(format!("{path}: {e}"));
@@ -191,10 +200,8 @@ fn download(args: &Args) -> Result<()> {
         .create_new(true)
         .open(&part)
         .map_err(fault)?;
-    let done = copy(&mut response.body, |data| {
-        file.write_all(data).map_err(fault)
-    })
-    .and_then(|size| fs::rename(&part, path).map_err(fault).map(|()| size));
+    let done = copy(body, |data| file.write_all(data).map_err(fault))
+        .and_then(|size| fs::rename(&part, path).map_err(fault).map(|()| size));
     match done {
         Ok(size) => output::write(format!("{size} bytes in {path}\n").as_bytes()),
         Err(err) => {
@@ -297,13 +304,13 @@ fn model(args: &Args) -> Result<()> {
 
 // ---------------------------------------------------------------------- api
 
-fn api(args: &Args) -> Result<()> {
+/// The method and the path of the arguments.
+fn target<'a>(args: &'a Args, more: &[&str]) -> Result<(String, &'a str)> {
     let method = args.text("method").unwrap_or_default().to_uppercase();
     let path = args.text("path").unwrap_or_default();
-    if !matches!(
-        method.as_str(),
-        "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD"
-    ) {
+    if !["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str())
+        && !more.contains(&method.as_str())
+    {
         return Err(Failure::usage(format!("{method:?} is not a method")));
     }
     if !path.starts_with('/') || path.chars().any(|c| c.is_control() || c == ' ') {
@@ -311,10 +318,29 @@ fn api(args: &Args) -> Result<()> {
             "{path:?} is not a path: start with / and write a space as %20"
         )));
     }
+    Ok((method, path))
+}
+
+fn api(args: &Args) -> Result<()> {
+    let (method, path) = target(args, &["HEAD"])?;
     if path.split('?').next() == Some("/ha/api/websocket") {
         return Err(Failure::usage("the HA WebSocket has commands of its own")
             .next(format!("see: {}", args.cmd.notes)));
     }
+    let request = Request {
+        method: &method,
+        target: path,
+        headers: &own_headers(args, args.body.is_some())?,
+        body: args.body.as_deref(),
+        wait: wait(args),
+        watch: Watch::No,
+    };
+    let mut response = exchange(args, &request)?;
+    print_raw(args, &method, &mut response.body)
+}
+
+/// The headers of `--header`. A body with no type is JSON.
+fn own_headers(args: &Args, has_body: bool) -> Result<Vec<(String, String)>> {
     let mut headers = Vec::new();
     for raw in args.texts("header") {
         let (name, value) = raw
@@ -331,28 +357,73 @@ fn api(args: &Args) -> Result<()> {
     let typed = headers
         .iter()
         .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
-    if args.body.is_some() && !typed {
+    if has_body && !typed {
         headers.push(header("Content-Type", JSON));
     }
-    let request = Request {
-        method: &method,
-        target: path,
-        headers: &headers,
-        body: args.body.as_deref(),
-        wait: wait(args),
-        watch: Watch::No,
-    };
-    let mut response = exchange(args, &request)?;
+    Ok(headers)
+}
+
+/// Print the body as it comes. A last line with no end gets one.
+fn print_raw(args: &Args, method: &str, body: &mut Body) -> Result<()> {
     let mut last = b'\n';
-    copy(&mut response.body, |data| {
+    copy(body, |data| {
         last = data.last().copied().unwrap_or(last);
         output::write(data)
     })
-    .map_err(|e| lost(args.cmd, &method, e))?;
+    .map_err(|e| lost(args.cmd, method, e))?;
     if last == b'\n' {
         return Ok(());
     }
     output::write(b"\n")
+}
+
+/// One request to the `api` port of another agent. The header `Hagent-Peer`
+/// tells an answer of the agent from a refusal of the channel.
+fn peer_call(args: &Args) -> Result<()> {
+    let (method, path) = target(args, &[])?;
+    let file = args
+        .text("body-file")
+        .map(|p| fs::read(p).map_err(|e| Failure::local(format!("{p}: {e}"))))
+        .transpose()?;
+    if file.is_some() && args.body.is_some() {
+        return Err(Failure::usage("--body and --body-file exclude each other"));
+    }
+    let body = file.as_deref().or(args.body.as_deref());
+    let name = |key| http::quote(args.text(key).unwrap_or_default());
+    let request = Request {
+        method: &method,
+        target: &format!("/apis/{}/{}{path}", name("agent"), name("port")),
+        headers: &own_headers(args, body.is_some())?,
+        body,
+        wait: wait(args),
+        watch: Watch::No,
+    };
+    let mut response = send(args, &request)?;
+    let status = response.status;
+    if response.header("hagent-peer").is_none() {
+        return Err(missing(args, response.refusal()));
+    }
+    if status >= 400 {
+        print_raw(args, &method, &mut response.body)?;
+        return Err(Failure::new("peer_error", format!("HTTP {status}")));
+    }
+    if (300..400).contains(&status) {
+        let place = response.header("location").unwrap_or("no location");
+        eprintln!("note: HTTP {status}: {}", crate::error::printable(place));
+    }
+    match args.text("output") {
+        Some(path) => save(&mut response.body, path).map_err(|e| cut(args, &method, e)),
+        None => print_raw(args, &method, &mut response.body),
+    }
+}
+
+/// `lost` for a cut answer, and not for a fault of a local file.
+fn cut(args: &Args, method: &str, failure: Failure) -> Failure {
+    if failure.exit == 3 {
+        lost(args.cmd, method, failure)
+    } else {
+        failure
+    }
 }
 
 // ------------------------------------------------------------------- events

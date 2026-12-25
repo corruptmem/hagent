@@ -463,7 +463,7 @@ async def test_a_slow_record_does_not_delay_a_chunk(
 
 
 async def test_what_waits_has_a_bound(env: Env, monkeypatch: Any) -> None:
-    monkeypatch.setattr(traffic, "MAX_WAITING", 10)
+    monkeypatch.setattr(traffic, "MAX_WAITING", traffic.ITEM_BYTES + 10)
     found = Traffic(env.h.db)
     for n in range(3):
         found.put(f"call:{n}", "request", "r", "s", Raw(b"123456", 6))
