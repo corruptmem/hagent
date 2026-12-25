@@ -18,10 +18,14 @@
 #   scripts/heavy mise run check` holds one lock for the whole check, and
 #   its tasks run in parallel inside it.
 # - HAGENT_HEAVY_OFF=1 runs the command with no lock and no priority change.
+# - PYTEST_DEBUG_TEMPROOT is the folder for the files of the tests (default
+#   /var/tmp). /tmp is often in memory with a limit for each user, and a full
+#   /tmp fails the tests with "disk I/O error".
 set -u
 # The body is one function, so bash reads the whole file before it runs.
 # An edit of this file then cannot change a run that is in progress.
 main() {
+  export PYTEST_DEBUG_TEMPROOT=${PYTEST_DEBUG_TEMPROOT:-/var/tmp}
   if [ "${HAGENT_HEAVY_OFF:-}" = 1 ] || [ "${HAGENT_HEAVY_HELD:-}" = "${HAGENT_HEAVY_CLASS:-test}" ] || [ "${HAGENT_HEAVY_HELD:-}" = all ]; then
     exec "$@"
   fi
