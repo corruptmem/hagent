@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-25 21:09'
+updated_date: '2026-12-25 22:01'
 labels:
   - machine
   - cleanup
@@ -26,7 +26,7 @@ Remove machine-agent/, client/, the generator of the client library, update-agen
 <!-- AC:BEGIN -->
 - [ ] #1 The image holds no agent program and a new machine from the default template works
 - [x] #2 docs/design-machine.md describes the channel API as the only contract with an agent
-- [ ] #3 mise run check passes
+- [x] #3 mise run check passes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -52,4 +52,6 @@ Remove machine-agent/, client/, the generator of the client library, update-agen
 Waits for TASK-264.2: hagent_agent, hagent_machine, their tests and deploy/machine/image. The app reads the default template at ece11d7 as no manifest, no setup script and no agent entry. So a new machine runs the default agent of the image. Without it, a new machine has no agent. Criterion 1 is not met before TASK-264.2.
 
 2026-12-25: 478abfe8 also removes the llm.* tools, which only the client library called. The machine image builds without the runner and the client library. Not tested: a real Incus server and the full check. IMAGE_VERSION stays 11.
+
+2026-12-25: TASK-264.2 removed the rest (default agent, hagent_machine, image build). The full check passes on 39544ada. Criterion 1 waits for a real create on the live system with a new release of the template.
 <!-- SECTION:NOTES:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-264.2
 title: 'App: import a published machine image and create agents from it'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-23 03:55'
-updated_date: '2026-12-25 21:56'
+updated_date: '2026-12-25 22:01'
 labels:
   - machine
   - app
@@ -60,10 +60,12 @@ The published v1.0.0 passed the import code by hand against the fake Incus: 6.5 
 Not proved: the import, the unpack and the first boot in a real Incus, and the memory that Incus needs for them on the live host. The 60 tests of test_machine_incus.py need a real Incus and did not run.
 
 The rest of TASK-261.5 is done here: machine-agent/, agent-program-tests/ and deploy/machine/image are gone, with their mentions.
+
+2026-12-25 lead: reviewed and merged (39544ada). Full check on main: exit 0 in 149 s (app 5012 passed, web 877, integration 157 and 21). Not deployed. The proof with a real Incus and the memory of an import belong to TASK-264 criterion 1. PyPI stays in the default egress of a new agent: the operator allowed it in general on 2026-12-23.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-A new machine agent starts from a published image: hagent finds the release, downloads and checks the file, writes the metadata itself and imports it into Incus. The agent record pins the release and the hash. The git templates, the setup status, the default agent and the image build are gone. Verified with the fake Incus and a local file server; the live import is still open.
+A new machine agent starts from a published image: hagent finds the release, checks size, SHA-256 and content, writes the Incus metadata itself and pins the image in the agent record. The git templates, the default agent and the image build are gone. Verified with the fake Incus of the tests, a local file server and the full check.
 <!-- SECTION:FINAL_SUMMARY:END -->
