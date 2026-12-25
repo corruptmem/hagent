@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-25 03:16'
-updated_date: '2026-12-25 05:59'
+updated_date: '2026-12-25 06:20'
 labels:
   - people
   - machine
@@ -33,3 +33,9 @@ An agent lists the people and names the receiver of a notice or a question. All 
 - [ ] #3 An unknown person gives a stable error and sends nothing
 - [ ] #4 hagent-cli has a command and an option for both, and its route test passes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Merged into main 2026-12-25 after the review of the lead. Not deployed. Decision of the lead: a service of pin_notify gets no notice of a message with named people, also when it is the phone of a named person. The agent gets no_target and the chat says it. To fix it, add the person to the users of pin_notify, or let the person turn on Web Push. Check this setting at the deployment.
+<!-- SECTION:NOTES:END -->
