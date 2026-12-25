@@ -75,7 +75,10 @@ def read(conn: sqlite3.Connection) -> list[Device]:
         "SELECT session, id, endpoint, p256dh, auth, name, handheld, created_at"
         " FROM push_devices ORDER BY created_at, id"
     ).fetchall()
-    return [Device(*row[:6], bool(row[6]), row[7]) for row in rows]
+    return [
+        Device(session, id_, endpoint, p256dh, auth, name, bool(handheld), created_at)
+        for session, id_, endpoint, p256dh, auth, name, handheld, created_at in rows
+    ]
 
 
 def save(  # noqa: PLR0913 - one value for each column
