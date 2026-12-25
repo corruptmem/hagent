@@ -2254,7 +2254,8 @@ good for 1.5 seconds.
   (design-machine section 5.6): `name`, `mode`, `port`, `title` and `path` are
   text of the machine. `state` is `active`, `waiting_opt_in` or `refused`: a
   `webhook` port is `active` only after the opt-in of the operator. `methods`
-  holds the methods of a `webhook` port, else `null`. `url` is the address of a
+  holds the methods of a `webhook` port, else `null`. `peers` is `true` when
+  linked agents can call an `api` port, and `null` for another mode. `url` is the address of a
   `ui` or `api` port on the sandbox origin of the agent, from the host of the
   request, else `null`.
 - `held` is true when the operator stopped the machine. It stays true when the
@@ -2473,13 +2474,19 @@ nobody checked it. The app replaces each secret that it knows with
 `[redacted]`, in the record and again in each answer. The answers have
 `Cache-Control: no-store`.
 
+The routes also show each call to an `api` port of the other agent (TASK-268.4,
+section 18.20 of design-machine).
+
 `GET api/agents/{id}/machine/traffic` returns the other agents, the one with
-the newest message first. Only messages of the last 30 days count.
+the newest message or call first. Only the last 30 days count.
 
 ```json
 {"items": [{"agent_id": "<agent ID>", "name": "Heating", "deleted": false,
-            "last_at": "2026-12-25T08:00:00.000000+00:00", "count": 12}]}
+            "last_at": "2026-12-25T08:00:00.000000+00:00", "count": 12,
+            "api_count": 40}]}
 ```
+
+`count` is the number of messages. `api_count` is the number of API calls.
 
 `name` is `null` for an agent that the app does not know.
 
@@ -2499,7 +2506,7 @@ returns the messages of the two agents, the newest first. The default of
                                   {"kind": "file", "name": "plan.pdf",
                                    "type": "application/pdf", "size": 2048}],
                         "task_id": null, "state": null, "error": null},
-            "answer": null, "read": null}],
+            "answer": null, "read": null, "api": null}],
  "next_cursor": null,
  "reads": []}
 ```
@@ -2524,6 +2531,11 @@ returns the messages of the two agents, the newest first. The default of
 - `read` is the last `GetTask` of the task that the answer named, or `null`. It
   has `id`, `at`, `count`, `method`, `path`, `status`, `code` and `answer` (a
   side).
+- `api` is `null` for a message. For an API call it has `port`, `method`, `path`,
+  `query` (or `null`) and `duration_ms` (`null` while the call is open). `state`
+  is then `failed` for each status of 400 or above. `code` is the code of the app
+  when the port gave no whole answer. The two sides have no `parts`: the third
+  route gives their text.
 - `reads` has at most 20 read paths of the two agents, with the same fields and
   `direction`. Only the first page has them.
 
