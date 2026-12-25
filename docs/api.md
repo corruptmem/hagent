@@ -1140,8 +1140,8 @@ is `{"read": true}` when the position moved, else `{"read": false}`. The positio
 never goes back. A number above the newest message counts as the newest message.
 A move sends the change event `chats` `read`.
 
-Errors: 400 `bad_request`; 404 `agent_not_found`; 503 `not_ready` (the machine
-harness does not run).
+Errors: 400 `bad_request`; 404 `agent_not_found`; 503
+`harness_unavailable` (the machine harness does not run).
 
 ##### Answer a question
 
