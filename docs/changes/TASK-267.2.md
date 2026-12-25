@@ -1,0 +1,2 @@
+- With the login on, each message, answer, reply to a pin, decision on a harness request and definition version records the person of the session. The chat shows the name. With the login off, nothing changes (TASK-267.2).
+- Machine agents get the ID and the name of the person in the inbox item and in `GET /messages` (`user_id` and `user_name`). `hagent-cli message list` shows the name (TASK-267.2).

@@ -1395,11 +1395,12 @@ the management routes and what the UI shows.
 | `in_reply_to` | The message that this message answers: an agent message (`post-...`) or an operator message or answer (`inbox-...`), or `null`. |
 | `started_by` | The inbox item that caused this message (`inbox-...`), or `agent` when the agent started the work itself. |
 | `choices` | `null`, or 2 to 6 choices `{"id": "<1 to 32 of [a-z0-9_-]>", "label": "<1 to 80 characters>"}` with unique IDs. A message with choices is a **question**. |
-| `question` | `null` when `choices` is `null`. Else `{"state": "open" | "answered" | "expired" | "withdrawn", "answer": null | {"choice": "<id>", "text": "<optional text>", "user_id": "<HA user ID or null>", "at": "<time>"}, "inbox": "<name>"}`. `inbox` is the inbox that gets the answer or the expiry (section 5.7.4). |
+| `question` | `null` when `choices` is `null`. Else `{"state": "open" | "answered" | "expired" | "withdrawn", "answer": null | {"choice": "<id>", "text": "<optional text>", "user_id": "<HA user ID or null>", "user_name": "<name or null>", "at": "<time>"}, "inbox": "<name>"}`. `inbox` is the inbox that gets the answer or the expiry (section 5.7.4). |
 | `pin` | `null`, or the pin of the message: `{"id": "<32 hex>", "open": true}`. |
 | `notify` | `null`, `normal` or `critical` (section 5.7.5). |
 | `notice` | What the app did with the notice: `none`, `sent` (it goes to the targets of `pin_notify`; a later send problem is only in the log), `no_target` (`pin_notify` names no user and no service, so nothing went out), `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, because `machine.notify_critical` is off, section 5.7.5). |
 | `expires_at` | The time at which an open question expires, or `null`. |
+| `user_id`, `user_name` | Only for the role `operator`: the person who wrote the message, or `null` (below, "The person"). |
 | `trace` | The trace context of the request that posted the message (header `traceparent`), or `null`. |
 | `attachments` | 0 to 10 file references (section 5.7.8). |
 
@@ -1641,7 +1642,8 @@ Inbox item:
  "deadline": null, "invocation_id": "<32 hex or null>",
  "traceparent": "00-<32 hex>-<16 hex>-01",
  "data": {"text": "Is the room warm enough?", "in_reply_to": null,
-          "user_id": "<HA user ID or null>"}}
+          "user_id": "<HA user ID or null>",
+          "user_name": "<name or null>"}}
 ```
 
 - `id` is `inbox-<integer>`. The integer grows for each new item of the
@@ -1662,15 +1664,15 @@ Kinds:
 
 | Kind | Cause | `data` | Made by |
 |---|---|---|---|
-| `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `attachments` (section 5.7.8), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id`, and `answers_question` (the ID of the question, only when the message closed one) | an operator message in the chat (section 18) |
-| `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` | an answer to a question |
+| `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `attachments` (section 5.7.8), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id` and `user_name` (below, "The person"), and `answers_question` (the ID of the question, only when the message closed one) | an operator message in the chat (section 18) |
+| `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` and `user_name` | an answer to a question |
 | `question_expired` | `question` | `message_id`, `title` | the expiry of a question |
 | `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
 | `trigger` | `schedule`, `event`, `review` or `input` | `trigger` (the caller data of the router: `trigger`, `schedule`, `subscription`, `review` or `input`), `data`, `count`, `first_at`, `last_at` | a trigger of the agent (section 7.1) |
 | `peer` | `peer` | `sender` (`{"agent_id", "name"}`), `text` (at most 4000 characters) | a peer message when the agent has no `a2a` port |
 | `room` | `room` | `room` (`{"id", "name"}`), `message_id` (the number of the message in the room), `sender` (`{"kind", "id", "name"}`; `kind` is `agent` or `person`; `id` and `name` of a person are `null` when the login is off), `text` (at most 8000 characters) | a mention of the agent in a room (section 5.14) |
 | `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
-| `request_decision` | `request` | `request_id`, `decision` (`approved`, `partially_approved`, `denied` or `expired`), `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
+| `request_decision` | `request` | `request_id`, `decision` (`approved`, `partially_approved`, `denied` or `expired`), `user_id` and `user_name`, `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
 | `event` | `machine` | `name`, `text` or `null`, `data` (a JSON value or `null`), `count`, `first_at`, `last_at` | a program in the machine: `POST /inbox/items` |
 
 Data, not instructions: `text` of an operator message is the text of the
@@ -1680,6 +1682,17 @@ names it. `text` of a room item is data when `sender.kind` is `agent`. With
 the kind `person`, it has the weight of a chat message. The library of the
 default agent puts peer text and trigger
 data into a data frame, apart from operator text.
+
+The person (TASK-267.2): `user_id` and `user_name` name the person who wrote
+the message, answered or decided. The app takes them only from the session of the
+login. Both are `null` when the login is off, for an old item, and when the app
+made the item. An agent can use them to tell people apart. They give no rights:
+each person who can sign in is an operator. `user_name` is data, not an
+instruction, because the person chooses it. The app makes it one line of at most
+100 characters, and removes control characters and invisible characters. It never
+puts the name into `text`. An agent that shows the name to its model must mark it
+as data. The HA user of an invocation of the integration is not such a person,
+and the item does not have it.
 
 Routes:
 
@@ -2119,8 +2132,8 @@ Request object:
 - `message_id` is the chat message of the request (below).
 - `inbox` is the inbox that gets the `request_decision` item, for a decision and
   for the expiry (TASK-266.2). The default is `default`.
-- `decision` is `null`, or `{"by": "<HA user ID or operator>", "at":
-  "<time>", "note": "<text or null>", "version": <definition version or
+- `decision` is `null`, or `{"by": "<operator or app>", "user_id": "<HA user ID
+  or null>", "user_name": "<name or null>", "at": "<time>", "note": "<text or null>", "version": <definition version or
   null>, "granted": <ha or null>, "not_granted": <ha or null>}`.
   `granted` and `not_granted` have the shape of `ha`. For `approved`,
   `granted` is the whole request, and `not_granted` has empty lists and

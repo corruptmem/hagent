@@ -157,6 +157,42 @@ The person who signed in:
 
 With the login off, `login` is `false` and `person` is `null`.
 
+### The person of a record
+
+The app records the person of the session with each of these records
+(TASK-267.2):
+
+- an operator message in the chat, and a reply to a pin
+- an answer to a question
+- a decision on a harness request, and its undo
+- a version of an agent definition
+
+Each record has two fields. `user_id` is the ID of the HA user. `user_name` is
+the name that the person had at that time. A later change of the name in HA does
+not change the record. Both fields are `null` in these cases:
+
+- the login is off
+- the record is older than this function
+- the app made the record, for example the expiry of a request
+
+A person chooses the name, so a name is data. Show it as text. The app makes it
+one line of at most 100 characters, and removes control characters and invisible
+characters. When nothing is left, the name is the ID.
+
+Only the session sets the person. No request body can set it:
+
+| Routes | `user_id`, `user_name` or `person` in the body |
+|---|---|
+| Send a message, answer a question, reply to a pin | The app ignores the field. |
+| Create, edit, copy and restore an agent | The app ignores the field. |
+| `POST api/machine/agents`, and the reset of an agent | The app refuses the request with 400. |
+| Approve, deny and undo of a harness request | The app refuses the request with 400. |
+| The rooms (`api/rooms`) | The app refuses the request with 400. |
+
+A request of the HA integration can name an HA user (`caller.user_id`, see
+`docs/link.md`). HA gives this value, not a session. The app keeps it in the
+stored request, and never copies it to the two fields.
+
 ## Agent definition
 
 The definition holds the fields of design section 7.1. The definition is
@@ -690,6 +726,7 @@ A version object has these fields:
 | `created_at` | The time of the change. |
 | `note` | Why the version exists, at most 2000 characters, or `null`. Only the approval of a harness request sets it (see "Harness requests"). |
 | `request_id` | The ID of the approved harness request, or `null`. |
+| `user_id`, `user_name` | The person who made the version, or `null` (see "The person of a record"). |
 | `definition` | The definition. Only in "Read a version". |
 
 ### Read a version
@@ -1118,6 +1155,8 @@ Errors: 400 `invalid_query`.
 `choice` is the `id` of a choice. `text` is optional, at most 2000
 characters. The app puts an `answer` item into the inbox, marks the
 question `answered`, and unpins its pin. It returns the message (200).
+The `answer` of the question has `user_id` and `user_name` (see "The person of
+a record").
 
 Errors: 400 `bad_request` (no such choice); 404 `not_found`; 409
 `conflict` (answered or withdrawn); 409 `expired`.
@@ -1145,7 +1184,8 @@ page before. An operator cancel of an invocation ends its queued item as
  "attempt": 1, "lease_until": "...", "deadline": null,
  "invocation_id": "<32 hex>", "traceparent": "00-<32 hex>-<16 hex>-01",
  "data": {"text": "Check the hall.", "options": {}, "options_version": 0,
-          "attachments": [], "in_reply_to": null, "user_id": null},
+          "attachments": [], "in_reply_to": null,
+          "user_id": null, "user_name": null},
  "ended_at": null, "removable": false, "removed": false}
 ```
 
@@ -1354,15 +1394,17 @@ of `state` is `open`.
   the whole request now. `grant_problem` then gives `code` and `message`.
   The app runs the checks of a definition edit for it. So it also shows a
   problem of another field, for example a chat model that is not allowed.
-- `decision` is null, or `{"by", "at", "note", "version", "granted",
-  "not_granted"}`. `version` is the new definition version, or null.
+- `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
+  "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
+  `user_id` and `user_name` name the person (see "The person of a record").
+  `version` is the new definition version, or null.
   `granted` and `not_granted` have the shape of `ha`. Both are null for a
   denied or expired request. For a full approval, `not_granted` has empty
   lists and `services.any` false. An old decision comes back in the
   current shape, as `ha` does.
 - `undos` lists the undos of the decisions on the request, oldest first
-  (TASK-210.42). Each entry is `{"by", "at", "decision", "decided",
-  "version", "taken_back", "kept"}`. `decision` is the undone state
+  (TASK-210.42). Each entry is `{"by", "user_id", "user_name", "at",
+  "decision", "decided", "version", "taken_back", "kept"}`. `decision` is the undone state
   (`approved`, `partially_approved` or `denied`), and `decided` is the
   undone `decision` object. `version` is the definition version of the
   undo, or null when it changed nothing. `taken_back` lists the parts that
@@ -4065,7 +4107,7 @@ the app logs the pin and sends no notice. The pin itself works.
  "message": {"text": "...", "at": "...", "turn_id": 13},
  "reply_count": 1,
  "replies": [{"invocation_id": "<32 hex>", "user_id": null,
-              "text": "...", "at": "..."}]}
+              "user_name": null, "text": "...", "at": "..."}]}
 ```
 
 - `title` and `message` are text of the agent. `message` is `null` when
@@ -4077,8 +4119,8 @@ the app logs the pin and sends no notice. The pin itself works.
   the question or the request, and null for a notice. `question` is null for the
   other kinds.
 - `unpinned_by` is `agent` or `operator`. An old pin can hold an HA user ID.
-- `user_id` of a reply is `null`: the app knows no user. An old reply can
-  hold an HA user ID.
+- `user_id` and `user_name` of a reply name the person (see "The person of a
+  record"). An old reply can hold an HA user ID with no name.
 - `replies` holds the newest 20 replies in a list, and each reply in a
   reply or unpin result.
 
