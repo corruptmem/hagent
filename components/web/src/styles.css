@@ -160,7 +160,7 @@ ol {
 .topbar {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--hg-space-3);
   height: var(--hg-topbar-height);
@@ -707,11 +707,6 @@ main.main-chat {
   .topbar-end {
     grid-column: 2;
     grid-row: 1;
-  }
-
-  /* The place of the tabs on a page with no tabs: no second row. */
-  .topbar > span:empty {
-    display: none;
   }
 
   main {

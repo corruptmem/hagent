@@ -9,3 +9,4 @@
   contact. The page connects again at once when the phone wakes up.
 - After an upgrade, an open page loads the new version by itself. If you typed a
   text, it waits until you open another screen.
+- Settings and the status pill are at the right edge of the top bar again.
