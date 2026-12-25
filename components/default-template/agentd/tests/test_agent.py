@@ -2488,6 +2488,20 @@ async def test_a_room_gets_an_answer_one_time(settings: Settings, lost: str) -> 
     assert _own(fake) == ["Yes.", "Yes."]
 
 
+def test_the_same_text_of_another_member_is_not_the_answer() -> None:
+    """A second attempt must still post the answer then."""
+    fake = FakeChannel(page=1)
+    channel = fake.channel()
+    me = {"kind": "agent", "id": ME, "name": "Me"}
+    fake.write("room-1", me, "Yes.")  # Before the item.
+    fake.write("room-1", ANN, "Is it warm?")
+    fake.write("room-1", ANN, "Yes.")
+    fake.write("room-1", BOILER, "Yes.")
+    assert not channel.in_room("room-1", 2, "Yes.")
+    fake.write("room-1", me, "Yes.")
+    assert channel.in_room("room-1", 2, "Yes.")
+
+
 async def test_a_room_that_the_agent_left_gets_no_answer(settings: Settings) -> None:
     """The history and the post get ``not_found``. This is no failure."""
     fake = FakeChannel()
