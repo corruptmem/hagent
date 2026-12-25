@@ -59,6 +59,26 @@ export interface ManagedDevice {
   identifier: string;
 }
 
+/** A managed input (TASK-271): an HA entity of the agent that a person
+ * changes. Each change goes into an inbox of the agent. */
+export interface InputState {
+  key: string;
+  name: string;
+  platform: "button" | "select" | "number" | "text" | "switch";
+  /** The key of its managed device, or null for the agent device. */
+  device: string | null;
+  unit: string | null;
+  inbox: string;
+  /** null: a button, or an input with no value yet. */
+  value: string | number | boolean | null;
+  /** The time of the last change or press, or null. */
+  value_at: string | null;
+  /** The HA user of the last change, or null when no user is known. */
+  user_name: string | null;
+  /** The HA entity ID, or null when the HA entity registry has none. */
+  entity_id: string | null;
+}
+
 export interface OutputHistoryPage {
   items: OutputWrite[];
   next_before: number | null;
@@ -72,10 +92,11 @@ function outputsPath(agentId: string): string {
 
 export const outputsApi = {
   list: (agentId: string) =>
-    request<{ items: OutputState[]; devices?: ManagedDevice[] }>(
-      "GET",
-      outputsPath(agentId),
-    ),
+    request<{
+      items: OutputState[];
+      devices?: ManagedDevice[];
+      inputs?: InputState[];
+    }>("GET", outputsPath(agentId)),
   history: (agentId: string, key: string, before: number | null) => {
     const search = new URLSearchParams({ limit: String(HISTORY_PAGE) });
     if (before !== null) search.set("before", String(before));

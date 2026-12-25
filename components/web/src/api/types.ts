@@ -228,7 +228,7 @@ export interface AgentDefinition {
     max_output_changes: number;
     /** The outputs allowlist (task-66.6): key patterns and platforms. */
     output_keys: string[];
-    /** Output platforms, and the platforms of declared inputs (TASK-83). */
+    /** Output platforms, and the platforms of managed inputs (TASK-271). */
     output_platforms: (
       | "sensor"
       | "binary_sensor"

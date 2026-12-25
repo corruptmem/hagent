@@ -1,4 +1,5 @@
 import type {
+  InputState,
   ManagedDevice,
   OutputState,
   OutputWrite,
@@ -32,6 +33,31 @@ export function valueText(
   if (typeof value === "boolean") return value ? "on" : "off";
   const unit = unitOf(output);
   return unit ? `${String(value)} ${unit}` : String(value);
+}
+
+/** The value of an input as short text, with the unit. A button has no
+ * value: it shows if a person pressed it. */
+export function inputText(input: InputState): string {
+  if (input.platform === "button")
+    return input.value_at === null ? "not pressed" : "pressed";
+  if (input.value === null) return "unknown";
+  if (typeof input.value === "boolean") return input.value ? "on" : "off";
+  const value = String(input.value);
+  return input.unit ? `${value} ${input.unit}` : value;
+}
+
+/** The inputs on one device; null is the agent device. An input that names a
+ * device the list lacks stays on the agent device, as an output does. */
+export function inputsOn(
+  device: string | null,
+  inputs: InputState[],
+  devices: ManagedDevice[],
+): InputState[] {
+  const known = new Set(devices.map((d) => d.key));
+  return inputs.filter((i) => {
+    const own = i.device !== null && known.has(i.device) ? i.device : null;
+    return own === device;
+  });
 }
 
 /** The outputs on one device: a managed device, or the agent device. */

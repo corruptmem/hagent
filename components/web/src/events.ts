@@ -120,8 +120,8 @@ export function useChangeEvents(): void {
               queryKey: keys.agentOutputs(agent),
             });
           }
-        } else if (event.topic === "outputs") {
-          // A managed output of the agent changed (task-64).
+        } else if (event.topic === "outputs" || event.topic === "inputs") {
+          // A managed output or input of the agent changed (task-64, TASK-271).
           void client.invalidateQueries({
             queryKey: keys.agentOutputs(event.id),
           });

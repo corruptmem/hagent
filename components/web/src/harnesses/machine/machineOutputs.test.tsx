@@ -19,7 +19,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangedCall, ChangedTarget } from "../../api/changedEntities";
-import type { OutputState, OutputWrite } from "../../api/outputs";
+import type { InputState, OutputState, OutputWrite } from "../../api/outputs";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 
@@ -289,6 +289,80 @@ async function expand(name: string) {
   );
   return section;
 }
+
+describe("/outputs inputs (TASK-271)", () => {
+  const input = (key: string, change: Partial<InputState>): InputState => ({
+    key,
+    name: `Name ${key}`,
+    platform: "number",
+    device: null,
+    unit: null,
+    inbox: "default",
+    value: null,
+    value_at: null,
+    user_name: null,
+    entity_id: null,
+    ...change,
+  });
+
+  it("shows the inputs with their device, value and person, read only", async () => {
+    app((path) =>
+      path === `${BASE}/outputs`
+        ? {
+            status: 200,
+            body: {
+              items: [],
+              devices: [
+                {
+                  id: "d",
+                  key: "bed",
+                  name: "Bedroom",
+                  spec: { key: "bed", name: "Bedroom" },
+                  identifier: "x",
+                },
+              ],
+              inputs: [
+                input("target", {
+                  device: "bed",
+                  value: 20.5,
+                  unit: "°C",
+                  value_at: new Date().toISOString(),
+                  user_name: "Ann",
+                  entity_id: "number.watch_target",
+                }),
+                input("cold", { device: "bed", platform: "button" }),
+                // A device that the list lacks: the agent device.
+                input("quiet", {
+                  device: "gone",
+                  platform: "switch",
+                  value: false,
+                }),
+              ],
+            },
+          }
+        : undefined,
+    );
+    const panel = await openPanel();
+    const bed = await expand("Bedroom");
+    expect(bed.getByText("Device · 2 entities")).toBeVisible();
+    const rows = within(
+      bed.getByRole("list", { name: "Inputs of Bedroom" }),
+    ).getAllByRole("listitem");
+    const target = within(rows[0] as HTMLElement);
+    expect(target.getByText("20.5 °C")).toBeVisible();
+    expect(target.getByText(/ · Ann$/)).toBeVisible();
+    expect(target.getByText("number.watch_target")).toBeVisible();
+    expect(
+      within(rows[1] as HTMLElement).getByText("not pressed"),
+    ).toBeVisible();
+    expect(bed.queryByRole("button")).toBeNull();
+    await expand("Entities without a device");
+    const loose = within(
+      panel.getByRole("list", { name: "Inputs of the agent" }),
+    );
+    expect(loose.getByText("off")).toBeVisible();
+  });
+});
 
 describe("/outputs sections (TASK-245)", () => {
   it("collapses each section at first", async () => {

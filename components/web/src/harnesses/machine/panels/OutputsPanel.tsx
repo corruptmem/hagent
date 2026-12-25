@@ -13,21 +13,34 @@
  * - An entity of the definition field `outputs`: the calls of the agent to
  *   it.
  *
- * The managed outputs come from `GET api/agents/{id}/outputs`. The HA
+ * The managed inputs (TASK-271) are below the outputs of their device, with
+ * the value, the time and the person of the last change. They have no
+ * history and no control: a person changes them in HA.
+ *
+ * The managed outputs and inputs come from `GET api/agents/{id}/outputs`. The HA
  * entities of the definition field `outputs` are entities that the agent
  * may write but does not own. Their state comes from the HA catalogue.
  */
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { haCatalogQuery } from "../../../api/machinePermissions";
-import { outputStatesQuery, type OutputState } from "../../../api/outputs";
+import {
+  outputStatesQuery,
+  type InputState,
+  type OutputState,
+} from "../../../api/outputs";
 import { agentQuery } from "../../../api/queries";
 import { formatDate } from "../../../components/dateTime";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
 import { ChangedEntities } from "../../../screens/outputs/ChangedEntities";
-import { groupByDevice, valueText } from "../../../screens/outputs/format";
+import {
+  groupByDevice,
+  inputsOn,
+  inputText,
+  valueText,
+} from "../../../screens/outputs/format";
 import {
   ChangedHistory,
   InlineOutputHistory,
@@ -50,6 +63,9 @@ export default function OutputsPanel({ agentId }: PanelProps) {
     return outputs.error ? <ErrorMessage error={outputs.error} /> : <Loading />;
   const items = outputs.data.items;
   const devices = outputs.data.devices ?? [];
+  // An older app sends no inputs.
+  const inputs = outputs.data.inputs ?? [];
+  const looseInputs = inputsOn(null, inputs, devices);
   const groups = groupByDevice(items, devices);
   const loose = groups.find((g) => g.device === null)?.items ?? [];
   const states = new Map(catalog.data?.entities.map((e) => [e.entity_id, e]));
@@ -71,26 +87,32 @@ export default function OutputsPanel({ agentId }: PanelProps) {
       <InlineOutputHistory agentId={agentId} output={o} onClose={close} />
     </OutputRow>
   );
-  const looseCount = loose.length + entities.length;
+  const looseCount = loose.length + entities.length + looseInputs.length;
   return (
     <div className="machine-outputs">
-      {!items.length && !entities.length && !devices.length ? (
+      {!looseCount && !devices.length ? (
         <EmptyState>The agent has no entities in Home Assistant.</EmptyState>
       ) : null}
-      {groups.map((g) =>
-        g.device === null ? null : (
+      {groups.map((g) => {
+        if (g.device === null) return null;
+        const own = inputsOn(g.device.key, inputs, devices);
+        return (
           <Section
             key={g.device.key}
             name={g.device.name}
-            sub={deviceLine(g.device.spec.suggested_area, g.items.length)}
+            sub={deviceLine(
+              g.device.spec.suggested_area,
+              g.items.length + own.length,
+            )}
             icon
           >
             <ul aria-label={`Entities of ${g.device.name}`}>
               {g.items.map(outputRow)}
             </ul>
+            <Inputs name={g.device.name} inputs={own} />
           </Section>
-        ),
-      )}
+        );
+      })}
       {looseCount ? (
         <Section name="Entities without a device" sub={countLine(looseCount)}>
           <ul
@@ -141,6 +163,7 @@ export default function OutputsPanel({ agentId }: PanelProps) {
               );
             })}
           </ul>
+          <Inputs name="the agent" inputs={looseInputs} />
         </Section>
       ) : null}
       <ChangedEntities
@@ -202,6 +225,43 @@ function timeText(at: string, now = Date.now()): string {
   return now - date.getTime() < 86_400_000
     ? formatDate(date, "clock")
     : formatDate(date, "dayMonth");
+}
+
+/** The inputs of one device: a status, with no control. */
+function Inputs({ name, inputs }: { name: string; inputs: InputState[] }) {
+  if (!inputs.length) return null;
+  return (
+    <>
+      <h4 className="machine-input-title">Inputs</h4>
+      <ul aria-label={`Inputs of ${name}`}>
+        {inputs.map((i) => (
+          <li key={i.key} className="machine-output-row">
+            <span className="machine-output-text">
+              <span className="machine-output-name">
+                {nameText(i.name, 120)}
+              </span>
+              <code>{i.entity_id ?? `${i.platform} ${i.key}`}</code>
+            </span>
+            <span className="machine-output-state">
+              <span className="machine-output-value">
+                {nameText(inputText(i), 60)}
+              </span>
+              {i.value_at ? (
+                <span className="machine-output-time">
+                  {[
+                    timeText(i.value_at),
+                    i.user_name ? nameText(i.user_name, 40) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              ) : null}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
 }
 
 function OutputRow({

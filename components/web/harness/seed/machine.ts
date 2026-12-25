@@ -28,7 +28,11 @@ import type {
   MachineSubscription,
   MachineSubscriptions,
 } from "../../src/api/machinePermissions";
-import type { ManagedDevice, OutputState } from "../../src/api/outputs";
+import type {
+  InputState,
+  ManagedDevice,
+  OutputState,
+} from "../../src/api/outputs";
 import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/harnesses/machine/MachineVersions";
@@ -1438,11 +1442,36 @@ function device(key: string, name: string, area: string): ManagedDevice {
   };
 }
 
+/** A managed input (TASK-271). An age of null: nobody changed it yet. */
+function input(
+  key: string,
+  name: string,
+  platform: InputState["platform"],
+  value: InputState["value"],
+  device: string | null,
+  age: number | null,
+  unit: string | null = null,
+): InputState {
+  return {
+    key,
+    name,
+    platform,
+    device,
+    unit,
+    inbox: "default",
+    value,
+    value_at: age === null ? null : ago(age),
+    user_name: age === null ? null : "Sam",
+    entity_id: `${platform}.house_watch_${key}`,
+  };
+}
+
 /** The outputs of the /outputs panel (TASK-210.28): two devices and one
  * output without a device. */
 export function machineOutputs(): {
   items: OutputState[];
   devices: ManagedDevice[];
+  inputs: InputState[];
 } {
   return {
     items: [
@@ -1491,6 +1520,12 @@ export function machineOutputs(): {
     devices: [
       device("presence", "Presence", "Home"),
       device("boiler", "Boiler watch", "Utility room"),
+    ],
+    inputs: [
+      input("too_cold", "Too cold", "button", null, "presence", 25 * MINUTE),
+      input("mode", "Mode", "select", "comfort", "presence", 3 * HOUR),
+      input("target", "Target", "number", 20.5, null, 2 * DAY, "°C"),
+      input("quiet", "Quiet", "switch", false, null, null),
     ],
   };
 }
