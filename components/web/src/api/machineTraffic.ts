@@ -40,6 +40,8 @@ export interface TrafficBody {
   ended_early: boolean;
   /** The raw text can be read. */
   raw: boolean;
+  /** False: the app found no A2A message in the body, so `parts` is empty. */
+  parsed: boolean;
   parts: (TextPart | OtherPart)[];
   task_id: string | null;
   /** The state of the A2A task, for example "TASK_STATE_COMPLETED". */

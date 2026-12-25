@@ -2416,7 +2416,7 @@ returns the messages of the two agents, the newest first. The default of
             "status": 200, "code": null,
             "request": {"id": 11, "content_type": "application/json",
                         "size": 180, "cut": false, "ended_early": false,
-                        "raw": true,
+                        "raw": true, "parsed": true,
                         "parts": [{"text": "Is it cold?"},
                                   {"kind": "file", "name": "plan.pdf",
                                    "type": "application/pdf", "size": 2048}],
@@ -2434,6 +2434,8 @@ returns the messages of the two agents, the newest first. The default of
   port. `code` is the code of the app for a message that failed.
 - `request` and `answer` are the two sides. A side is `null` when the app has
   no content for it, for example for a call from before this record.
+- `parsed` is `false` when the app found no A2A message in the body: another
+  format, or an answer above 1 MiB. `parts` is then empty.
 - `parts` holds each text part as `text`. Another part has its `kind` (`file`,
   `link`, `data` or `other`), name, type and size.
 - `size` is the size of the whole body in bytes. `cut` is `true` when the app

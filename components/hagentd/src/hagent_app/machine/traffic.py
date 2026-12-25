@@ -434,6 +434,8 @@ def _bodies(
             "cut": bool(r["cut"]) or bool(summary.get("cut")),
             "ended_early": r["ended"] == "early",
             "raw": bool(r["raw"]),
+            # False: the body is no A2A message, or the app cannot read it.
+            "parsed": r["summary"] is not None,
             "parts": summary.get("parts", []),
             "task_id": summary.get("task_id"),
             "state": summary.get("state"),
@@ -452,6 +454,7 @@ def _said(text: str) -> dict[str, Any]:
         "cut": len(text) > MAX_STORED,
         "ended_early": False,
         "raw": False,
+        "parsed": True,
         "parts": [{"text": text[:MAX_STORED]}] if text else [],
         "task_id": None,
         "state": None,

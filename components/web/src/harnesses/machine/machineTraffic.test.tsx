@@ -24,6 +24,7 @@ const body = (change: Partial<TrafficBody> = {}): TrafficBody => ({
   cut: false,
   ended_early: false,
   raw: true,
+  parsed: true,
   parts: [{ text: "Is it cold?" }],
   task_id: null,
   state: null,
@@ -191,6 +192,7 @@ describe("the /peers panel", () => {
             answer: body({
               id: 5,
               raw: false,
+              parsed: false,
               parts: [],
               content_type: "image/png",
             }),
@@ -206,7 +208,7 @@ describe("the /peers panel", () => {
       "The app has no content for this message.",
       "Cut: the message has 90.0 kB",
       "Broke off before the end",
-      "The app cannot show this answer (image/png, 100 B).",
+      "The app cannot read this answer (image/png, 100 B).",
     ])
       expect(within(panel).getByText(text)).toBeVisible();
   });
@@ -258,6 +260,42 @@ describe("the /peers panel", () => {
       within(panel).getByRole("button", { name: "Show all" }),
     );
     expect(panel.querySelector(".is-folded")).toBeNull();
+  });
+
+  it("shows the newest state of a task, and ignores a read that failed", async () => {
+    const working = body({ parts: [], state: "TASK_STATE_WORKING" });
+    const same = [{ text: "Half" }];
+    app({
+      "": {
+        items: [
+          item({
+            ref: "call:3",
+            answer: body({ parts: [{ text: "Good" }] }),
+            read: read({
+              status: 404,
+              answer: body({ parts: [], error: "gone" }),
+            }),
+          }),
+          item({
+            ref: "call:2",
+            answer: body({ parts: same, state: "TASK_STATE_WORKING" }),
+            read: read({
+              answer: body({ parts: same, state: "TASK_STATE_COMPLETED" }),
+            }),
+          }),
+          item({
+            answer: working,
+            read: read({ answer: { ...working, state: "TASK_STATE_FAILED" } }),
+          }),
+        ],
+      },
+    });
+    const panel = await openThread();
+    expect(await within(panel).findByText("Task failed")).toBeVisible();
+    expect(within(panel).queryByText("Working")).toBeNull();
+    expect(within(panel).getAllByText("Half")).toHaveLength(1);
+    expect(within(panel).getByText("Good")).toBeVisible();
+    expect(within(panel).queryByText("gone")).toBeNull();
   });
 
   it("loads older messages above the others", async () => {

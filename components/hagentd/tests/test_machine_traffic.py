@@ -314,6 +314,44 @@ async def test_a_call_that_fails_shows_its_request_and_code(box: Box) -> None:
     assert item["answer"] is None
 
 
+async def test_a_message_of_2_mib_shows_its_text(box: Box, port: Port) -> None:
+    sender, receiver = await _pair(box.env, port=port.port)
+    body = _send("Before")
+    size = 2 * 1024 * 1024
+    body["message"]["parts"] += [
+        {"raw": "A" * size, "filename": "big.bin"},
+        {"text": "After"},
+    ]
+    status, _ = await box.env.call(
+        sender.id, "POST", f"/a2a/{receiver.id}/message:send", body
+    )
+    assert status == 200
+    (item,) = (await box.thread(sender, receiver))["items"]
+    assert _texts(item["request"]) == ["Before", "After"]
+    assert item["request"]["cut"]
+    assert item["request"]["size"] > size
+
+
+async def test_an_answer_that_is_no_message_says_so(box: Box, port: Port) -> None:
+    async def huge(_: web.Request) -> web.StreamResponse:
+        return web.json_response({"task": _task("x" * (CAPTURE + 1))})
+
+    async def plain(_: web.Request) -> web.StreamResponse:
+        return web.Response(text="the server is full", status=503)
+
+    sender, receiver = await _pair(box.env, port=port.port)
+    for answer in (huge, plain):
+        port.answers["/message:send"] = answer
+        await box.env.call(
+            sender.id, "POST", f"/a2a/{receiver.id}/message:send", _send()
+        )
+    items = (await box.thread(sender, receiver))["items"]
+    assert [i["answer"]["parsed"] for i in items] == [False, False]
+    assert all(i["answer"]["raw"] and i["request"]["parsed"] for i in items)
+    raw = await box.raw(sender, receiver, items[0]["answer"])
+    assert raw["body"] == "the server is full"
+
+
 async def test_an_error_of_the_port_shows_its_text(box: Box, port: Port) -> None:
     async def fail(_: web.Request) -> web.StreamResponse:
         return web.json_response({"error": {"message": "no such skill"}}, status=400)

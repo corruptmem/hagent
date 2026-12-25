@@ -212,19 +212,33 @@ function readText(read: TrafficRead): string {
     : `Checked task ${task}`;
 }
 
-/** The answer of the call, then the answer of the last read of its task. An
- * answer with no part gives way to the read. The same parts show once. */
-function answersOf(item: TrafficItem) {
-  const found: { body: TrafficBody; at: string | null }[] = [];
-  const later = item.read?.answer;
-  const news =
-    later &&
+interface Shown {
+  body: TrafficBody;
+  at: string | null;
+}
+
+/** The answer of the call, then the answer of the last read of its task. The
+ * same parts show once, and only the newest state of the task shows. A read
+ * that failed says nothing about the task. */
+function answersOf({ answer: first, read }: TrafficItem): Shown[] {
+  const found: Shown[] = first ? [{ body: first, at: null }] : [];
+  const later = read && read.status < 400 ? read.answer : null;
+  if (!read || !later?.parsed) return found;
+  const state = later.state ?? first?.state ?? null;
+  const error = later.error ?? first?.error ?? null;
+  const parts =
     later.parts.length > 0 &&
-    JSON.stringify(later.parts) !== JSON.stringify(item.answer?.parts);
-  if (item.answer && (item.answer.parts.length > 0 || !news))
-    found.push({ body: item.answer, at: null });
-  if (item.read && later && news) found.push({ body: later, at: item.read.at });
-  return found;
+    JSON.stringify(later.parts) !== JSON.stringify(first?.parts);
+  if (first && !parts && state === first.state && error === first.error)
+    return found;
+  const last = {
+    body: parts ? later : { ...later, state, error },
+    at: read.at,
+  };
+  if (!first || first.parts.length === 0) return [last];
+  // The same message in a new state.
+  if (!parts) return [{ body: { ...first, state, error }, at: null }];
+  return [{ body: { ...first, state: null }, at: null }, last];
 }
 
 /** A longer message starts folded, so that it does not hide the others. */
@@ -265,7 +279,9 @@ function Exchange({
       >
         {item.request === null ? (
           <p className="meta">The app has no content for this message.</p>
-        ) : null}
+        ) : (
+          <NoText body={item.request} what="message" />
+        )}
         {failed ? (
           <StatusChip tone="error">
             {FAILURES[item.code ?? ""] ??
@@ -285,16 +301,23 @@ function Exchange({
           note={at ? null : "answer"}
           body={body}
         >
-          {body.parts.length === 0 && !body.error ? (
-            <p className="meta">
-              {body.raw || body.state
-                ? "The answer has no text."
-                : `The app cannot show this answer (${body.content_type ? nameText(body.content_type, 60) : "no type"}, ${formatBytes(body.size)}).`}
-            </p>
-          ) : null}
+          <NoText body={body} what="answer" />
         </Bubble>
       ))}
     </li>
+  );
+}
+
+/** Why a bubble has no text. */
+function NoText({ body, what }: { body: TrafficBody; what: string }) {
+  if (body.parts.length > 0 || body.error) return null;
+  const type = body.content_type ? nameText(body.content_type, 60) : "no type";
+  return (
+    <p className="meta">
+      {body.parsed
+        ? `The ${what} has no text.`
+        : `The app cannot read this ${what} (${type}, ${formatBytes(body.size)}).`}
+    </p>
   );
 }
 
