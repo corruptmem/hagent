@@ -124,3 +124,5 @@ of its own.
 - Revisit when agents need structured data in a message, a blocking
   answer, or when indirect chains (through schedules or HA states) cause
   cost that the hourly limit does not stop.
+- Extended by ADR 2026-12-25
+  ["Let agents talk in rooms and call the APIs of their peers"](2026-12-25-let-agents-talk-in-rooms.md).

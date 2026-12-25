@@ -41,3 +41,5 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Let code agents select installed skills](2026-12-11-let-code-agents-select-installed-skills.md) (2026-12-11)
 - [Run machine agents only](2026-12-18-run-machine-agents-only.md) (2026-12-18)
 - [Keep agent programs out of this repository](2026-12-23-keep-agent-programs-out-of-this-repository.md) (2026-12-23)
+- [Identify people with the HA login and reach them through a web app](2026-12-25-identify-people-with-the-ha-login.md) (2026-12-25)
+- [Let agents talk in rooms and call the APIs of their peers](2026-12-25-let-agents-talk-in-rooms.md) (2026-12-25)
