@@ -1,9 +1,11 @@
 ---
 id: TASK-267.1
 title: HA login and sessions
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-25 03:16'
+updated_date: '2026-12-25 03:19'
 labels:
   - people
   - security

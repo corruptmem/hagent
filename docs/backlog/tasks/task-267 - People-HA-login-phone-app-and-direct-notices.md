@@ -1,9 +1,11 @@
 ---
 id: TASK-267
 title: 'People: HA login, phone app and direct notices'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@lead'
 created_date: '2026-12-25 03:16'
+updated_date: '2026-12-25 03:19'
 labels:
   - people
   - web
