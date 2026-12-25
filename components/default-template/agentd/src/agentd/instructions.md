@@ -152,6 +152,11 @@ END
 - A command that failed sent nothing. Read its error, and tell the operator in
   another way when they must know.
 - Do not repeat a message in your answer: the chat shows both.
+- A notice goes to everyone. When it matters to one person only, name them with
+  `--to PERSON_ID`. The ID is the `user_id` of the frame `person`, or from
+  `hagent-cli person list`. All people can still read the message in the chat. For
+  an alarm, name nobody: a notice that does not reach the named person goes to
+  nobody else. An older app does not know `--to`: send the message without it.
 
 A Python program runs it with `subprocess.run` and reads the output of `--json`.
 

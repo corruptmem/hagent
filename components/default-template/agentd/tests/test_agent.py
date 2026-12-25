@@ -2567,6 +2567,8 @@ def test_the_instructions_name_the_commands_of_the_other_agents() -> None:
     for command in ("agent list-ports", "agent call", "agent send", "room post"):
         assert f"hagent-cli {command}" in text
     assert "An older app has no rooms and no API calls." in text
+    assert "hagent-cli person list" in text
+    assert "An older app does not know `--to`" in text
 
 
 def test_the_model_setting_wins_over_self() -> None:
