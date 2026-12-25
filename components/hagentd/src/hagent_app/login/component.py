@@ -1,0 +1,540 @@
+"""The login routes and the session check (design section 6.1, TASK-267.1).
+
+The option ``login.ha_url`` turns the login on (``config.py``). A person then
+signs in with HA (OAuth 2 with PKCE), and the app keeps its own session in a
+cookie. All people have the rights of the operator.
+
+**The check.** ``middleware`` runs after the Ingress guard and the Origin
+guard. It decides by the route that the router found, not by the text of the
+path. Only the routes in ``open_routes`` and the login routes need no session.
+Each other route needs one, also a new route and an unknown path. The sandbox
+origins of the machine agents use the same check through ``enter``: a browser
+sends a cookie to each port of a host.
+
+**The cookies.** The names start with ``__Host-``: a browser accepts such a
+cookie only over HTTPS, for one host and with no other path. A newer browser
+also knows the prefix ``__Host-Http-``: only an HTTP answer can set that
+cookie. Without it, a script of a page on another port of the host could set
+the session cookie while the browser has none.
+
+**A page on another port** is the same site for a browser, so ``SameSite`` does
+not stop it. It can start a GET with the cookie and with no ``Origin`` header.
+So the check refuses an API request whose ``Sec-Fetch-Site`` names another
+origin. A browser sets this header, and a page cannot change it.
+
+**The attempt.** ``POST /api/login`` makes a ``state`` and a PKCE verifier and
+keeps them in memory. The attempt cookie ties them to the browser. The callback
+uses an attempt up before it calls HA. It calls HA only when the cookie and the
+``state`` match: HA counts a refused code as a failed login of the address of
+the app.
+
+**HTTPS.** The app cannot see that a TLS proxy is in front of it, and it trusts
+no header for that. The ``https`` origins of ``ingress.ui_origins`` tell it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import logging
+import re
+import secrets
+import time
+from collections.abc import Callable, Collection, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final
+from urllib.parse import quote, unquote, urlsplit
+
+from aiohttp import web
+from aiohttp.typedefs import Handler
+
+from hagent_app.ha.client import HAError
+from hagent_app.http.errors import ApiError, json_response
+from hagent_app.login import pages
+from hagent_app.login.config import LoginOptions, login_options
+from hagent_app.login.ha_auth import (
+    HaAuth,
+    HaLoginError,
+    HaRefusedError,
+    authorize_url,
+)
+from hagent_app.login.sessions import (
+    MAX_SECONDS,
+    PERSON,
+    Session,
+    Sessions,
+    key_of,
+    person_of,
+)
+
+if TYPE_CHECKING:
+    from hagent_app.app import AppContext
+    from hagent_app.config import Config
+
+_LOG = logging.getLogger(__name__)
+
+LOGIN_PATH: Final = "/api/login"
+CALLBACK_PATH: Final = "/api/login/callback"
+LOGOUT_PATH: Final = "/api/logout"
+SESSION_PATH: Final = "/api/session"
+SESSION_COOKIE: Final = "__Host-Http-hagent_session"
+ATTEMPT_COOKIE: Final = "__Host-Http-hagent_login"
+ATTEMPT_SECONDS: Final = 1800
+MAX_ATTEMPTS: Final = 100
+# The time between two comparisons with the users of HA.
+WATCH_SECONDS: Final = 60.0
+USERS_COMMAND: Final = "config/auth/list"
+_MAX_NEXT = 2000
+_CODE = re.compile(r"[\x21-\x7e]{1,512}")
+_CONTROL = re.compile(r"[\x00-\x20\x7f\\]")
+_OWN_SITE = frozenset({"same-origin", "none"})
+
+# The check of a request on another listener: a block that raises
+# ``LoginRequiredError``. The request belongs to the session during the block.
+type SessionCheck = Callable[[web.Request], AbstractContextManager[None]]
+
+
+class LoginRequiredError(Exception):
+    """The request has no session."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Attempt:
+    state: str
+    verifier: str
+    next_path: str
+    ui_origin: str
+    expires: float
+
+
+def safe_next(value: object) -> str:
+    """The path of the UI to open after the login. ``/`` for each value that
+    is not a plain path of the UI."""
+    if not isinstance(value, str) or not value or len(value) > _MAX_NEXT:
+        return "/"
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return "/"
+    path = unquote(parts.path)
+    segments = path.split("/")
+    if (
+        parts.scheme
+        or parts.netloc
+        or not value.isascii()
+        or not value.startswith("/")
+        or value.startswith("//")
+        or _CONTROL.search(value)
+        or _CONTROL.search(path)
+        or "%" in path
+        or "" in segments[1:-1]
+        or any(s in {".", ".."} for s in segments)
+        or segments[1].lower() in {"api", "hooks"}
+    ):
+        return "/"
+    return value
+
+
+def cookie_values(request: web.BaseRequest, name: str) -> list[str]:
+    """Each value of a cookie. A page on another port of the host can set
+    other cookies, also ones that a strict parser refuses. So this reads only
+    the exact name."""
+    found = []
+    for header in request.headers.getall("Cookie", []):
+        for part in header.split(";"):
+            key, separator, value = part.strip(" \t").partition("=")
+            if separator and key == name:
+                found.append(value)
+    return found
+
+
+def _cookie(request: web.BaseRequest, name: str) -> str | None:
+    """The value of a cookie. Two cookies with the name: neither counts."""
+    found = cookie_values(request, name)
+    return found[0] if len(found) == 1 and found[0] else None
+
+
+def active_users(raw: Any) -> dict[str, str] | None:
+    """The name of each active user of ``config/auth/list`` by ID. ``None``
+    when the answer is not a list of users: an empty list too, because the
+    user of the app is always in it."""
+    if not isinstance(raw, list) or not raw:
+        return None
+    names = {}
+    for user in raw:
+        if not isinstance(user, dict) or not isinstance(user.get("id"), str):
+            return None
+        if user.get("is_active") is not False:
+            names[user["id"]] = str(user.get("name") or user["id"])
+    return names
+
+
+def check_without_login(config: Config) -> SessionCheck:
+    """The check of a listener that has no ``LoginComponent``: it admits
+    requests only when the login is off."""
+    if login_options(config) is None:
+        return lambda _request: nullcontext()
+
+    def refuse(_request: web.Request) -> AbstractContextManager[None]:
+        msg = "the login does not run"
+        raise LoginRequiredError(msg)
+
+    return refuse
+
+
+class LoginComponent:
+    """A component with the login routes and the session middleware.
+
+    Add ``middleware`` after the Origin guard. ``open_routes`` lists the
+    routes (``resource.canonical``) that check their caller themselves.
+    """
+
+    name = "login"
+
+    def __init__(self, *, open_routes: Collection[str] = ()) -> None:
+        self._open = frozenset({*open_routes, LOGIN_PATH, CALLBACK_PATH})
+        self._ctx: AppContext | None = None
+        self._options: LoginOptions | None = None
+        self._auth: HaAuth | None = None
+        self.sessions: Sessions | None = None
+        self._attempts: dict[str, _Attempt] = {}
+        self._watcher: asyncio.Task[None] | None = None
+        self._users_fault = False
+
+    # -------------------------------------------------------- lifecycle
+
+    async def start(self, ctx: AppContext) -> None:
+        """Read the options and the sessions."""
+        options = login_options(ctx.config)
+        if options is None:
+            _LOG.info(
+                "the login is off (login.ha_url is empty): each browser at an "
+                "allowed address has the rights of the operator"
+            )
+        else:
+            self._auth = HaAuth(ctx.config.ha_url)
+            self.sessions = Sessions(ctx.db)
+            await self.sessions.load()
+            self._watcher = asyncio.create_task(self._watch(), name="login-watch")
+            _LOG.info(
+                "the login is on: people sign in with HA at %s and open the UI at %s",
+                options.ha_origin,
+                ", ".join(options.ui_origins.values()),
+            )
+        self._options = options
+        self._ctx = ctx
+
+    async def stop(self) -> None:
+        """Refuse each request again. Store the last use of the sessions."""
+        self._ctx = None
+        task, self._watcher = self._watcher, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        sessions, self.sessions = self.sessions, None
+        self._attempts.clear()
+        if sessions is not None:
+            await sessions.store_seen()
+
+    def routes(self) -> list[web.RouteDef]:
+        """The routes for ``HttpServer.add_routes``."""
+        return [
+            web.get(LOGIN_PATH, self._page),
+            web.post(LOGIN_PATH, self._begin),
+            web.get(CALLBACK_PATH, self._callback),
+            web.post(LOGOUT_PATH, self._logout),
+            web.get(SESSION_PATH, self._show),
+        ]
+
+    # ------------------------------------------------------------ the check
+
+    @web.middleware
+    async def middleware(
+        self, request: web.Request, handler: Handler
+    ) -> web.StreamResponse:
+        """Refuse a request with no session, if its route needs one."""
+        resource = request.match_info.route.resource
+        if resource is not None and resource.canonical in self._open:
+            return await handler(request)
+        if self._ctx is None:
+            raise ApiError(503, "not_ready", "the app is starting or stopping")
+        if self._options is not None and _from_other_origin(request):
+            raise ApiError(403, "foreign_origin", "the request comes from another page")
+        try:
+            with self.enter(request):
+                return await handler(request)
+        except LoginRequiredError:
+            if _is_page_load(request):
+                target = safe_next(str(request.rel_url))
+                return _redirect(f"{LOGIN_PATH}?next={quote(target, safe='/')}")
+            raise ApiError(401, "login_required", "sign in to hagent") from None
+
+    @contextmanager
+    def enter(self, request: web.Request) -> Iterator[None]:
+        """Check the session of the request, and hold the request during the
+        block. Raise ``LoginRequiredError``. The person is then in
+        ``person_of(request)``. Do nothing when the login is off."""
+        if self._ctx is None:
+            msg = "the login does not run"
+            raise LoginRequiredError(msg)
+        if self._options is None:
+            yield
+            return
+        session = self._session(request)
+        if session is None or self.sessions is None:
+            msg = "the request has no session"
+            raise LoginRequiredError(msg)
+        request[PERSON] = session.person
+        with self.sessions.hold(session, request):
+            yield
+
+    def _session(self, request: web.BaseRequest) -> Session | None:
+        value = _cookie(request, SESSION_COOKIE)
+        if value is None or self.sessions is None:
+            return None
+        return self.sessions.find(value)
+
+    # ------------------------------------------------------------ the routes
+
+    def _on(self) -> LoginOptions | None:
+        """The options, or ``None`` when the login is off."""
+        if self._ctx is None:
+            raise ApiError(503, "not_ready", "the app is starting or stopping")
+        return self._options
+
+    async def _page(self, request: web.Request) -> web.Response:
+        """``GET api/login``: the page with the button."""
+        options = self._on()
+        next_path = safe_next(request.query.get("next"))
+        if options is None or self._session(request) is not None:
+            return _redirect(next_path)
+        if _ui_origin(request, options) is None:
+            return _other_address(options)
+        return pages.login_page(next_path, options.ha_origin)
+
+    async def _begin(self, request: web.Request) -> web.Response:
+        """``POST api/login``: go to the login page of HA."""
+        options = self._on()
+        if options is None:
+            raise ApiError(409, "login_off", "the login is off")
+        ui_origin = _ui_origin(request, options)
+        # The Origin guard compared the host of Origin only. The scheme shows a
+        # browser on plain HTTP, which would drop the cookies.
+        if ui_origin is None or (
+            urlsplit(request.headers.get("Origin", ui_origin)).scheme != "https"
+        ):
+            return _other_address(options)
+        next_path = safe_next((await request.post()).get("next"))
+        attempt = _Attempt(
+            state=secrets.token_urlsafe(32),
+            verifier=secrets.token_urlsafe(48),
+            next_path=next_path,
+            ui_origin=ui_origin,
+            expires=time.monotonic() + ATTEMPT_SECONDS,
+        )
+        value = secrets.token_urlsafe(32)
+        self._keep(key_of(value), attempt)
+        response = _redirect(
+            authorize_url(options.ha_origin, ui_origin, attempt.state, attempt.verifier)
+        )
+        _set_cookie(response, ATTEMPT_COOKIE, value, ATTEMPT_SECONDS)
+        return response
+
+    def _keep(self, key: str, attempt: _Attempt) -> None:
+        now = time.monotonic()
+        for old, kept in list(self._attempts.items()):
+            if kept.expires <= now:
+                del self._attempts[old]
+        while len(self._attempts) >= MAX_ATTEMPTS:
+            del self._attempts[next(iter(self._attempts))]
+        self._attempts[key] = attempt
+
+    async def _callback(self, request: web.Request) -> web.Response:
+        """``GET api/login/callback``: HA sends the browser here with a code."""
+        options = self._on()
+        if options is None:
+            return _redirect("/")
+        cookie = _cookie(request, ATTEMPT_COOKIE)
+        attempt = None if cookie is None else self._attempts.get(key_of(cookie))
+        code = request.query.get("code", "")
+        state = request.query.get("state", "")
+        if (
+            cookie is None
+            or attempt is None
+            or attempt.expires <= time.monotonic()
+            or attempt.ui_origin != _ui_origin(request, options)
+            or not hmac.compare_digest(attempt.state.encode(), state.encode())
+            or not _CODE.fullmatch(code)
+        ):
+            return pages.login_page(
+                "/",
+                options.ha_origin,
+                error="This login is not open any more. Sign in again.",
+                status=400,
+            )
+        # One use, also when the next steps fail.
+        del self._attempts[key_of(cookie)]
+        auth, sessions = self._auth, self.sessions
+        assert auth is not None  # noqa: S101 - set with the options
+        assert sessions is not None  # noqa: S101 - set with the options
+        try:
+            person = await auth.person(code, attempt.ui_origin, attempt.verifier)
+        except HaLoginError as err:
+            _LOG.warning("a login failed: %s", err)
+            refused = isinstance(err, HaRefusedError)
+            response = pages.login_page(
+                attempt.next_path,
+                options.ha_origin,
+                error=(
+                    "Home Assistant refused the login."
+                    if refused
+                    else "Home Assistant does not answer. Try again."
+                ),
+                status=403 if refused else 502,
+            )
+            _drop_cookie(response, ATTEMPT_COOKIE)
+            return response
+        old = self._session(request)
+        value = await sessions.create(person)
+        if old is not None:
+            await sessions.end([old], keep=request)
+        _LOG.info("the HA user %s signed in", person.id)
+        response = _redirect(attempt.next_path)
+        _set_cookie(response, SESSION_COOKIE, value, int(MAX_SECONDS))
+        _drop_cookie(response, ATTEMPT_COOKIE)
+        return response
+
+    async def _logout(self, request: web.Request) -> web.Response:
+        """``POST api/logout``: end the session of this browser."""
+        session = self._session(request)
+        if session is not None and self.sessions is not None:
+            await self.sessions.end([session], keep=request)
+            _LOG.info("the HA user %s signed out", session.person.id)
+        response = json_response({})
+        _drop_cookie(response, SESSION_COOKIE)
+        return response
+
+    async def _show(self, request: web.Request) -> web.Response:
+        """``GET api/session``: the person of the session."""
+        person = person_of(request)
+        return json_response(
+            {
+                "login": self._options is not None,
+                "person": (
+                    None if person is None else {"id": person.id, "name": person.name}
+                ),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # ------------------------------------------------------------ the users
+
+    async def _watch(self) -> None:
+        """End old sessions, and the sessions of users that HA removed or
+        turned off."""
+        while True:
+            await asyncio.sleep(WATCH_SECONDS)
+            try:
+                if self.sessions is not None:
+                    await self.sessions.sweep()
+                await self.check_users()
+            except Exception:
+                _LOG.exception("the check of the sessions failed")
+
+    async def check_users(self) -> None:
+        """Compare the sessions with the user list of HA. A session stays when
+        HA is down or gives no list."""
+        ctx, sessions = self._ctx, self.sessions
+        if ctx is None or sessions is None or not len(sessions):
+            return
+        if not ctx.ha.connected:
+            return
+        asked_at = sessions.now()
+        try:
+            names = active_users(await ctx.ha.command({"type": USERS_COMMAND}))
+            fault = "the answer is not a list of users"
+        except (HAError, TimeoutError) as err:
+            names, fault = None, str(err)
+        if names is None:
+            if not self._users_fault:
+                _LOG.warning(
+                    "cannot read the users of HA (%s): a session of a removed "
+                    "user stays open until this works. The HA user of the app "
+                    "must be an administrator",
+                    fault,
+                )
+            self._users_fault = True
+            return
+        self._users_fault = False
+        ended = await sessions.match_users(names, asked_at)
+        if ended:
+            _LOG.info("ended %d sessions of users that HA removed or turned off", ended)
+
+
+def _from_other_origin(request: web.Request) -> bool:
+    """True for an API request that a page of another origin started. The
+    Origin guard checked a request with an ``Origin`` header."""
+    if "Origin" in request.headers:
+        return False
+    site = request.headers.get("Sec-Fetch-Site")
+    return (
+        site is not None
+        and site.strip().lower() not in _OWN_SITE
+        and (
+            request.path.startswith("/api/")
+            or request.rel_url.raw_path.startswith("/api/")
+        )
+    )
+
+
+def _is_page_load(request: web.Request) -> bool:
+    """True when the browser opens a page of the UI."""
+    if request.method != "GET" or request.path.startswith("/api/"):
+        return False
+    mode = request.headers.get("Sec-Fetch-Mode")
+    if mode is not None:
+        return mode.strip().lower() == "navigate"
+    return "text/html" in request.headers.get("Accept", "")
+
+
+def _ui_origin(request: web.Request, options: LoginOptions) -> str | None:
+    """The ``https`` origin of the UI that the browser uses."""
+    return options.ui_origins.get(request.headers.get("Host", "").lower())
+
+
+def _other_address(options: LoginOptions) -> web.Response:
+    return pages.other_address_page(
+        list(options.ui_origins.values()), options.ha_origin
+    )
+
+
+def _redirect(location: str) -> web.Response:
+    return web.Response(
+        status=303,
+        headers={
+            "Location": location,
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
+def _set_cookie(response: web.Response, name: str, value: str, seconds: int) -> None:
+    # SameSite=Lax: the return from HA is a page load that another site starts.
+    response.set_cookie(
+        name,
+        value,
+        max_age=seconds,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="Lax",
+    )
+
+
+def _drop_cookie(response: web.Response, name: str) -> None:
+    # A browser refuses a "__Host-" cookie with no Secure, also a deletion.
+    response.del_cookie(name, path="/", secure=True, httponly=True, samesite="Lax")

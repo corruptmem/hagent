@@ -25,12 +25,15 @@ from the UI origin of the token (``frame-ancestors`` and a check of
 ``event.origin``).
 
 The listener serves nothing else: no API, no file of the app. Each request
-passes two checks first (TASK-210.6, design-machine section 8):
+passes these checks first (TASK-210.6, design-machine section 8):
 
 - the address check of the Ingress guard (``ingress.allowed_addresses``);
 - a ``Host`` check: the host name must be a host of the UI or a loopback
   name, so that DNS rebinding cannot give a foreign page the origin of an
-  agent.
+  agent;
+- the session check of the login (TASK-267.1). A browser sends a cookie of the
+  UI to each port of the host, so the session cookie arrives here too. The
+  forward to the machine drops it (``port_proxy.py``).
 
 Only the operator reaches a ``ui`` or ``api`` port: other agents use A2A, and
 the channel has no route to a sandbox origin.
@@ -56,6 +59,7 @@ from aiohttp import web
 
 from hagent_app.ingress.guard import Network, address_allowed
 from hagent_app.ingress.origin import LOOPBACK_NAMES, UiHosts, host_name
+from hagent_app.login import LoginRequiredError, SessionCheck
 from hagent_app.machine import port_proxy
 from hagent_app.machine.ports import NAME, Port
 
@@ -273,13 +277,14 @@ _NOT_FOUND = {
 class SandboxOrigins:
     """The listeners of the sandbox origins, one for each machine agent."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the checks and the parts
         self,
         db: Database,
         config: MachineConfig,
         tokens: Tokens | None = None,
         *,
         admit: Admit | None = None,
+        session: SessionCheck,
         port_of: PortOf = _no_port,
     ) -> None:
         self._db = db
@@ -289,6 +294,7 @@ class SandboxOrigins:
         # No check given: refuse each request, so that a listener never
         # serves without the checks.
         self.admit: Admit = admit or (lambda _r: "the checks are not ready")
+        self.session = session
         self.port_of = port_of
         self._runners: dict[str, web.AppRunner] = {}
         self._lock = asyncio.Lock()
@@ -357,6 +363,15 @@ class SandboxOrigins:
             refusal = self.admit(request)
             if refusal is not None:
                 return web.Response(status=403, text=refusal, headers=_NOT_FOUND)
+            try:
+                with self.session(request):
+                    return await serve(request)
+            except LoginRequiredError:
+                return web.Response(
+                    status=401, text="sign in to hagent first", headers=_NOT_FOUND
+                )
+
+        async def serve(request: web.Request) -> web.StreamResponse:
             if request.path != PROXY_PATH:
                 return await self._port(request, agent_id)
             if request.method != "GET":

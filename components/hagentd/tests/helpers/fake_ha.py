@@ -26,7 +26,12 @@ WebSocket API that the app uses:
   ``recorder/statistics_during_period`` and ``logbook/get_events``, also
   from a handler, as HA selects the rows (``_in_window``). The app reads
   these in pages (``ha.paging``);
-- other commands, through ``FakeHA.handlers``.
+- other commands, through ``FakeHA.handlers``;
+- the login of a person (OAuth 2, as HA Core 2026.11 does it):
+  ``GET /auth/authorize``, ``POST /auth/token`` and ``POST /auth/revoke``. The
+  fake checks the client ID, the redirect URI and the PKCE verifier. The page
+  signs in ``FakeHA.person`` at once. ``FakeHA.tokens`` holds the live refresh
+  tokens. An access token opens a WebSocket connection of its user.
 
 ``FakeHA.commands`` records every command that a client sends after
 authentication. A scope test can assert that an out-of-scope call never
@@ -44,13 +49,16 @@ Use the ``fake_ha`` fixture from ``conftest.py``, or start one yourself::
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import hashlib
 import itertools
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, Self
+from urllib.parse import urlencode, urlsplit
 
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer
@@ -73,8 +81,9 @@ def make_context() -> dict[str, Any]:
 
 
 class _Conn:
-    def __init__(self, ws: web.WebSocketResponse) -> None:
+    def __init__(self, ws: web.WebSocketResponse, user: Message) -> None:
         self.ws = ws
+        self.user = user
         self.subs: dict[int, str | None] = {}
 
 
@@ -95,12 +104,22 @@ class FakeHA:
         self.services: dict[str, dict[str, Message]] = {}
         # The HA user of the client token, for ``auth/current_user``.
         self.user: Message = {"id": APP_USER_ID, "name": "hagent", "is_admin": True}
+        # The person who signs in at ``/auth/authorize``.
+        self.person: Message = {"id": "a" * 32, "name": "Person A", "is_admin": False}
+        # The code entries: (client ID, PKCE challenge, user) by code.
+        self.codes: dict[str, tuple[str, str | None, Message]] = {}
+        # The user of each live refresh token, and of its access token.
+        self.tokens: dict[str, Message] = {}
+        self.token_requests: list[Message] = []
         self.connections_accepted = 0
         self._conns: list[_Conn] = []
         self._down = False
         self._event_ids = itertools.count(1)
         app = web.Application()
         app.router.add_get("/api/websocket", self._handle)
+        app.router.add_get("/auth/authorize", self._authorize)
+        app.router.add_post("/auth/token", self._token)
+        app.router.add_post("/auth/revoke", self._revoke)
         self._server = TestServer(app)
 
     @property
@@ -259,13 +278,18 @@ class FakeHA:
         await ws.prepare(request)
         await ws.send_json({"type": "auth_required", "ha_version": self.ha_version})
         auth = await ws.receive_json()
-        if auth.get("type") != "auth" or auth.get("access_token") != self.token:
+        token = auth.get("access_token")
+        user = self.user
+        if isinstance(token, str) and token.removeprefix("access-") in self.tokens:
+            user = self.tokens[token.removeprefix("access-")]
+            token = self.token
+        if auth.get("type") != "auth" or token != self.token:
             await ws.send_json({"type": "auth_invalid", "message": "Invalid access"})
             await ws.close()
             return ws
         await ws.send_json({"type": "auth_ok", "ha_version": self.ha_version})
         self.connections_accepted += 1
-        conn = _Conn(ws)
+        conn = _Conn(ws, user)
         self._conns.append(conn)
         try:
             async for frame in ws:
@@ -276,6 +300,62 @@ class FakeHA:
                 self._conns.remove(conn)
         return ws
 
+    # The login of a person
+
+    def new_code(self, client_id: str, code_challenge: str | None) -> str:
+        """A login code for ``FakeHA.person``."""
+        code = uuid.uuid4().hex
+        self.codes[code] = (client_id, code_challenge, self.person)
+        return code
+
+    async def _authorize(self, request: web.Request) -> web.StreamResponse:
+        if self._down:
+            raise web.HTTPServiceUnavailable
+        query = request.query
+        client, back = urlsplit(query["client_id"]), urlsplit(query["redirect_uri"])
+        if (client.scheme, client.netloc) != (back.scheme, back.netloc):
+            raise web.HTTPForbidden(text="invalid redirect URI")
+        if query.get("code_challenge_method", "S256") != "S256":
+            raise web.HTTPBadRequest(text="only S256 is supported")
+        code = self.new_code(query["client_id"], query.get("code_challenge"))
+        answer = urlencode({"code": code, "state": query.get("state", "")})
+        raise web.HTTPFound(f"{query['redirect_uri']}?{answer}")
+
+    async def _token(self, request: web.Request) -> web.StreamResponse:
+        if self._down:
+            raise web.HTTPServiceUnavailable
+        form = {k: str(v) for k, v in (await request.post()).items()}
+        self.token_requests.append(form)
+        client_id, wanted, user = self.codes.pop(
+            form.get("code", ""), ("", None, self.person)
+        )
+        digest = hashlib.sha256(form.get("code_verifier", "").encode()).digest()
+        proof = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+        if (
+            form.get("grant_type") != "authorization_code"
+            or not client_id
+            or form.get("client_id") != client_id
+            or (wanted is None) != ("code_verifier" not in form)
+            or (wanted is not None and proof != wanted)
+        ):
+            return web.json_response({"error": "invalid_request"}, status=400)
+        if user.get("is_active") is False:
+            return web.json_response({"error": "access_denied"}, status=403)
+        token = uuid.uuid4().hex
+        self.tokens[token] = user
+        return web.json_response(
+            {
+                "access_token": f"access-{token}",
+                "refresh_token": token,
+                "token_type": "Bearer",
+                "expires_in": 1800,
+            }
+        )
+
+    async def _revoke(self, request: web.Request) -> web.StreamResponse:
+        self.tokens.pop(str((await request.post()).get("token")), None)
+        return web.Response()
+
     async def _command(self, conn: _Conn, msg: Message) -> None:
         self.commands.append(msg)
         msg_id = msg.get("id")
@@ -285,6 +365,8 @@ class FakeHA:
                 result = self.handlers[kind](self, msg)
                 if asyncio.iscoroutine(result):
                     result = await result
+            elif kind == "auth/current_user":
+                result = conn.user
             elif kind == "get_states":
                 result = list(self.states.values())
             elif isinstance(kind, str) and kind in self._data_commands():
@@ -320,7 +402,6 @@ class FakeHA:
             )
         commands["config/entity_registry/get"] = self._entity_entry
         commands["get_services"] = lambda _m: self.services
-        commands["auth/current_user"] = lambda _m: self.user
         commands["get_config"] = lambda _m: {
             "time_zone": self.time_zone,
             "version": self.ha_version,

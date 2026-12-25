@@ -1,9 +1,9 @@
 """The Origin and Host check of the management API (design-machine
 section 9.1, TASK-210.5).
 
-The UI has no login. The Ingress guard admits each request
-from an allowed address, so a hostile web page in a browser on the LAN can
-send requests to the API. Two attacks follow:
+The Ingress guard admits each request from an allowed address, and a browser
+adds the session cookie by itself (``hagent_app.login``). So a hostile web page
+in a browser on the LAN can send requests to the API. Two attacks follow:
 
 - **Cross-site requests.** The page sends a request with a simple content
   type. The browser sends it without a CORS preflight.
@@ -38,7 +38,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -105,6 +105,33 @@ def origin_ports(values: Iterable[str]) -> frozenset[int]:
     return frozenset(found)
 
 
+def https_origins(values: Iterable[str]) -> dict[str, str]:
+    """The ``https`` origins of the UI by the ``Host`` value that a browser
+    sends for them, in the order of the option. Raise ``ConfigError``."""
+    parse_origins(values)
+    found = {}
+    for value in values:
+        parts = urlsplit(str(value).strip())
+        if parts.scheme == "https":
+            # A browser leaves the default port out of Host.
+            host = parts.netloc.lower().removesuffix(":443")
+            found[host] = f"https://{host}"
+    return found
+
+
+# The scheme that the browser uses. ``OriginGuard`` sets it.
+UI_SCHEME: Final = web.RequestKey("ui_scheme", str)
+
+
+def ui_scheme(request: web.Request) -> str:
+    """``https`` when the ``Host`` of the request is the host of an ``https``
+    origin in ``ingress.ui_origins``, else the scheme of the connection. A TLS
+    proxy in front of the app sends plain HTTP, and the app trusts no header
+    that says otherwise (TASK-267.1)."""
+    scheme: str = request.get(UI_SCHEME, request.scheme)
+    return scheme
+
+
 @dataclass(frozen=True, slots=True)
 class UiHosts:
     """The hosts of the UI: ``host[:port]`` as a browser sends them in
@@ -141,9 +168,12 @@ class OriginGuard:
     def __init__(self, *, exempt_paths: Sequence[str] = ()) -> None:
         self._exempt = frozenset(exempt_paths)
         self._hosts: UiHosts | None = None
+        self._https: frozenset[str] = frozenset()
 
     async def start(self, ctx: AppContext) -> None:
         self._hosts = ui_hosts(ctx)
+        config = ctx.config.section("ingress", IngressConfig)
+        self._https = frozenset(https_origins(config.ui_origins))
         _LOG.info(
             "the API accepts the UI hosts %s and loopback",
             ", ".join(sorted(self._hosts.hosts)) or "(none)",
@@ -166,6 +196,8 @@ class OriginGuard:
         if hosts is None:
             raise ApiError(503, "not_ready", "the app is starting or stopping")
         check_request(request, hosts)
+        if request.headers.get("Host", "").lower() in self._https:
+            request[UI_SCHEME] = "https"
         return await handler(request)
 
 

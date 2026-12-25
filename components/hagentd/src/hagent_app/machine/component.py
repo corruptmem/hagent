@@ -42,6 +42,7 @@ from hagent_app.http.errors import ApiError, json_response
 from hagent_app.ingress.config import IngressConfig
 from hagent_app.ingress.guard import parse_networks
 from hagent_app.ingress.origin import origin_ports, ui_hosts
+from hagent_app.login import SessionCheck, check_without_login
 from hagent_app.machine import egress_log, ports, states
 from hagent_app.machine.a2a import A2a, A2aParts, Submit
 from hagent_app.machine.bodies import Total
@@ -262,6 +263,8 @@ class MachineComponent:
         self.traces: Traces | None = None
         self.ui: MachineUi | None = None
         self.origins: SandboxOrigins | None = None
+        # The session check of the login (TASK-267.1). ``app.py`` sets it.
+        self.login: SessionCheck | None = None
         # The agent calls over A2A (TASK-210.6), and the submit of the router
         # that the app binds: a SendMessage to an agent of another kind becomes
         # a peer invocation.
@@ -398,6 +401,7 @@ class MachineComponent:
             ctx.db,
             config,
             admit=admission(parse_networks(ingress.allowed_addresses), ui_hosts(ctx)),
+            session=self.login or check_without_login(ctx.config),
             port_of=self._origin_target,
         )
         self.a2a = A2a(

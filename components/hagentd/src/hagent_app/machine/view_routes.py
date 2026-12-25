@@ -7,9 +7,9 @@
   (``tools/call`` or ``resources/read``) to the ``mcp`` port of the agent.
   The audit log records each request.
 
-The UI origin is the scheme and the host of the request: the address that
-the browser uses for the UI. A reverse proxy must keep the ``Host``
-header.
+The UI origin is the address that the browser uses for the UI: the ``Host`` of
+the request, and ``https`` when ``ingress.ui_origins`` says so (``ui_scheme``).
+A reverse proxy must keep the ``Host`` header.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from aiohttp import web
 
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
+from hagent_app.ingress.origin import ui_scheme
 from hagent_app.machine.endpoint import EndpointBusyError, EndpointError
 from hagent_app.machine.origins import PROXY_PATH, OriginError, valid_ui_origin
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
@@ -71,7 +72,8 @@ class ViewRoutes:
 
     async def _view(self, request: web.Request) -> web.Response:
         agent, origins, _ = await self._agent(request)
-        ui_origin = f"{request.scheme}://{request.host}"
+        scheme = ui_scheme(request)
+        ui_origin = f"{scheme}://{request.host}"
         if not valid_ui_origin(ui_origin):
             raise ApiError(400, "bad_request", "the Host header is not valid")
         try:
@@ -79,7 +81,7 @@ class ViewRoutes:
         except OriginError as err:
             raise ApiError(503, "origin_unavailable", str(err)) from err
         token = origins.tokens.make(agent.id, ui_origin)
-        origin = f"{request.scheme}://{hostname(request.host)}:{port}"
+        origin = f"{scheme}://{hostname(request.host)}:{port}"
         return json_response(
             {
                 "agent_id": agent.id,

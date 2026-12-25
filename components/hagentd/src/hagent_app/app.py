@@ -36,6 +36,7 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
+from hagent_app.login import LoginComponent
 from hagent_app.radio.store import RadioStore
 from hagent_app.storage import Database, transaction
 from hagent_app.storage.modes import secure_data_folder
@@ -105,6 +106,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.machine.decisions import (  # noqa: PLC0415 - import cycle
         RequestDecisions,
     )
+    from hagent_app.machine.hooks import (  # noqa: PLC0415 - import cycle
+        ROUTES as HOOK_ROUTES,
+    )
     from hagent_app.machine.inspect_view import (  # noqa: PLC0415 - import cycle
         MachineTraceView,
     )
@@ -151,6 +155,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # request and no DNS rebinding.
     origin = OriginGuard(exempt_paths=LinkComponent.exempt_paths)
     http.add_middleware(origin.middleware)
+    # The login (TASK-267.1). Each route needs a session, but not these: they
+    # check their caller themselves.
+    login = LoginComponent(open_routes={*LinkComponent.exempt_paths, *HOOK_ROUTES})
+    http.add_middleware(login.middleware)
+    http.add_routes(login.routes())
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
     providers = ProvidersComponent(settings=settings)
@@ -222,6 +231,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         events=http.events,
         skills=skills.running,
     )
+    # A sandbox origin gets the cookies of the UI host, so it checks the
+    # session too (TASK-267.1).
+    machine.login = login.enter
     # The background prune of the audit rows and of the chat rows
     # (TASK-66.16).
     record_retention = RecordRetentionComponent(machine_settings.record_retention)
@@ -408,6 +420,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         providers,
         guard,
         origin,
+        login,
         agents,
         pins,
         outputs,
