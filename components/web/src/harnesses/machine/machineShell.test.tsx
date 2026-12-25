@@ -154,6 +154,7 @@ const NAMES = [
   "logs",
   "terminal",
   "inbox",
+  "peers",
   "pins",
 ];
 

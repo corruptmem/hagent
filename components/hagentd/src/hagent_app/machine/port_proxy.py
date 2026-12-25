@@ -37,7 +37,7 @@ import asyncio
 import logging
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
-from typing import Final
+from typing import Final, Protocol
 
 import aiohttp
 from aiohttp import web
@@ -194,6 +194,16 @@ def response_headers(
     return out
 
 
+class Tap(Protocol):
+    """Sees an answer while it passes. The methods must not raise or block."""
+
+    def start(self, status: int, headers: Mapping[str, str]) -> None: ...
+
+    def add(self, chunk: bytes) -> None: ...
+
+    def end(self) -> None: ...
+
+
 async def read_body(
     request: web.Request, limit: int, *, deadline: float | None = None
 ) -> bytes:
@@ -236,13 +246,15 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     keep: Collection[str] | None = None,
     total: float | None = None,
     drop: Collection[str] = (),
+    tap: Tap | None = None,
 ) -> web.StreamResponse:
     """Send the request to the port behind ``socket`` and stream the answer.
     ``path_qs`` is the encoded path and query for the port. ``extra`` adds or
     replaces headers of the answer. ``headers`` replaces the request headers.
     ``keep`` is the list of answer headers that pass (``response_headers``).
     ``total`` limits the whole call, in seconds. ``drop`` is a list of answer
-    headers (lower case) that do not pass.
+    headers (lower case) that do not pass. ``tap`` sees each part of the
+    answer after the caller got it, and the end only of a whole answer.
     Raise ``PortDownError`` when the port does not answer before the answer
     starts."""
     sent = request_headers(request, port) if headers is None else headers
@@ -266,6 +278,8 @@ async def forward(  # noqa: PLR0913 - one request and its parts
             msg = f"the port does not answer: {err}"
             raise PortDownError(msg) from err
         async with upstream:
+            if tap is not None:
+                tap.start(upstream.status, upstream.headers)
             response = web.StreamResponse(
                 status=upstream.status,
                 headers=response_headers(upstream.headers, keep, drop),
@@ -278,6 +292,8 @@ async def forward(  # noqa: PLR0913 - one request and its parts
             try:
                 async for chunk in upstream.content.iter_any():
                     await response.write(chunk)
+                    if tap is not None:
+                        tap.add(chunk)
             except (aiohttp.ClientError, OSError, TimeoutError) as err:
                 # The answer started: the caller cannot get an error any more.
                 # Close the connection, so that the client does not wait for
@@ -288,6 +304,8 @@ async def forward(  # noqa: PLR0913 - one request and its parts
                     request.protocol.force_close()
                 return response
             await response.write_eof()
+            if tap is not None:
+                tap.end()
             return response
     finally:
         await session.close()

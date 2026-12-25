@@ -36,6 +36,8 @@ A2A is the Agent2Agent protocol, version 1.0, with the HTTP+JSON binding
   ``a2a`` port gets ``SendMessage`` with ``Hagent-Sender`` and
   ``hagent.sender`` from the peer block that the app wrote. A receiver with
   no ``a2a`` port gets an inbox item.
+- **Record.** Each call puts its request and its answer into ``Traffic``
+  (TASK-268.1), which never delays or fails it.
 - **Errors** use the error shape of the HTTP+JSON binding: ``code``,
   ``status``, ``message`` and ``details`` with one ``google.rpc.ErrorInfo``.
   The stock client of a2a-sdk 1.4.1 reads the first ``ErrorInfo``, maps its
@@ -64,6 +66,8 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine import bodies, port_proxy
 from hagent_app.machine import ports as port_rows
+from hagent_app.machine.traffic import Tap
+from hagent_app.machine.traffic_text import Raw
 from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.peers.service import sent_in_window
 from hagent_app.router.models import PEER_KEY, PEER_SOURCE, InvocationRequest
@@ -74,6 +78,7 @@ if TYPE_CHECKING:
 
     from hagent_app.agents.models import Agent
     from hagent_app.agents.service import AgentReader
+    from hagent_app.machine.traffic import Traffic
     from hagent_app.peers.service import Handle
     from hagent_app.storage import Database
 
@@ -383,6 +388,8 @@ class A2aParts:
     submit: Callable[[], Submit | None]
     # True when the operator stopped the machine (``MachineComponent.held``).
     held: Callable[[str], Awaitable[bool]] = _never_held
+    # The record of the content (TASK-268.1), or ``None`` for no record.
+    traffic: Traffic | None = None
 
 
 class A2a:
@@ -480,6 +487,52 @@ class A2a:
             "a2a": sender.id in peer.definition.peers.accept_from,
         }
 
+    # ------------------------------------------------------------ record
+
+    def _request(
+        self, ref: str, receiver: Agent, sender: Agent, body: bytes, **kw: Any
+    ) -> None:
+        """Record the request of a message."""
+        if self._parts.traffic is not None:
+            raw = Raw(body, len(body), "application/json")
+            self._parts.traffic.put(ref, "request", receiver.id, sender.id, raw, **kw)
+
+    def _answer(self, ref: str, receiver: Agent, sender: Agent, tap: Tap) -> None:
+        """Record the answer of the port to a message."""
+        if self._parts.traffic is not None:
+            self._parts.traffic.put(ref, "answer", receiver.id, sender.id, tap.raw())
+
+    async def _ended(self, call_id: int | None, status: int, code: str | None) -> None:
+        """Set the end of a call record. The answer passed, so a fault of the
+        database must not fail the call."""
+        if call_id is None:
+            return
+        try:
+            await self._parts.db.run(lambda c: set_status(c, call_id, status, code))
+        except Exception:
+            _LOG.exception("the record of A2A call %d has no end", call_id)
+
+    async def _uncounted(
+        self, receiver: Agent, sender: Agent, status: int
+    ) -> int | None:
+        """The record of a peer message. Its invocation counts for the hourly
+        limit, so a fault of the database does not stop the message."""
+        try:
+            return await self._parts.db.run(
+                lambda c: record_call(
+                    c,
+                    agent_id=receiver.id,
+                    kind="a2a",
+                    method="POST",
+                    path="/message:send",
+                    status=status,
+                    sender_id=sender.id,
+                )
+            )
+        except Exception:
+            _LOG.exception("a peer message has no call record")
+            return None
+
     # ------------------------------------------------------------ calls
 
     async def a2a_port(self, agent: Agent) -> port_rows.Port | None:
@@ -521,7 +574,8 @@ class A2a:
                 " a2a port"
             )
             raise A2aError("not_supported", msg)
-        text = message_text(await _read_json(request))
+        sent = await _read_json(request)
+        text = message_text(sent)
         submit = self._parts.submit()
         if submit is None:
             raise A2aError("unavailable", "the router does not run")
@@ -549,17 +603,14 @@ class A2a:
             "status": {"state": "TASK_STATE_SUBMITTED", "timestamp": now},
             "metadata": {"hagent.invocation_id": handle.invocation_id},
         }
-        await self._parts.db.run(
-            lambda c: record_call(
-                c,
-                agent_id=receiver.id,
-                kind="a2a",
-                method=request.method,
-                path="/message:send",
-                status=200,
-                sender_id=sender.id,
-            )
+        # The whole message of the sender: the invocation has only its text.
+        self._request(
+            f"inv:{handle.invocation_id}",
+            receiver,
+            sender,
+            await asyncio.to_thread(_dumps, sent),
         )
+        await self._uncounted(receiver, sender, 200)
         return _json({"task": task})
 
     async def _machine_receiver(
@@ -594,15 +645,19 @@ class A2a:
                         counted=True,
                     )
                 )
+            self._request(f"call:{call_id}", receiver, sender, body)
         code: str | None = None
         status = 502
+        tap = Tap()
         try:
             if call_id is not None:
                 # Only a send may start the machine, after the rate check. A
                 # read finds the port down and gets ``machine_busy`` at once.
                 await self._ready(receiver.id, socket, port.port, sender)
             if operation == "card":
-                return await self._card(receiver, socket, port.port, sender)
+                card = await self._card(receiver, socket, port.port, sender, tap)
+                status = card.status
+                return card
             # The checked operation, quoted again: the path holds no other
             # segment.
             path = "/" + quote(request.match_info["tail"], safe="/:.")
@@ -619,6 +674,7 @@ class A2a:
                     f"{path}?{query}" if query else path,
                     body,
                     headers=headers,
+                    tap=tap,
                 )
             except port_proxy.PortDownError as err:
                 raise A2aError("machine_busy", str(err)) from err
@@ -630,8 +686,19 @@ class A2a:
             return response
         finally:
             if call_id is not None:
-                found = call_id
-                await self._parts.db.run(lambda c: set_status(c, found, status, code))
+                self._answer(f"call:{call_id}", receiver, sender, tap)
+            elif self._parts.traffic is not None:
+                tail = request.match_info["tail"]
+                self._parts.traffic.read(
+                    receiver.id,
+                    sender.id,
+                    request.method,
+                    ("/" + quote(tail, safe="/:."))[:512],
+                    raw=tap.raw(),
+                    status=status,
+                    code=code,
+                )
+            await self._ended(call_id, status, code)
 
     # ------------------------------------------------- app senders
 
@@ -713,38 +780,32 @@ class A2a:
             "configuration": {"returnImmediately": True},
         }
         socket = self._parts.socket_of(receiver.id, port.key)
-        call_id = await self._parts.db.run(
-            lambda c: record_call(
-                c,
-                agent_id=receiver.id,
-                kind="a2a",
-                method="POST",
-                path="/message:send",
-                status=0,
-                sender_id=sender.id,
-            )
-        )
+        ref = f"inv:{peer.invocation_id}"
+        call_id = await self._uncounted(receiver, sender, 0)
+        # The request of the sender itself, when there is one, says more.
+        self._request(ref, receiver, sender, _dumps(body), replace=False)
+        tap = Tap()
         status, code = 502, None
         try:
             await self._ready(receiver.id, socket, port.port, sender)
             # The start can take 60 s: the link must still hold now.
             sender, _ = await self.link(peer.sender_id, receiver.id)
-            status, data = await self._post_send(socket, port.port, sender, body)
+            status, data = await self._post_send(socket, port.port, sender, body, tap)
             _check_status(status)
             return Delivered(status, _task_of(data))
         except A2aError as err:
             code = err.code
             raise
         finally:
-            found = call_id
-            await self._parts.db.run(lambda c: set_status(c, found, status, code))
+            self._answer(ref, receiver, sender, tap)
+            await self._ended(call_id, status, code)
 
     async def _post_send(
-        self, socket: str, port: int, sender: Agent, body: dict[str, Any]
+        self, socket: str, port: int, sender: Agent, body: dict[str, Any], tap: Tap
     ) -> tuple[int, bytes]:
         """``POST /message:send`` to the port. Raise ``A2aError``."""
         try:
-            status, _, data = await port_proxy.fetch(
+            status, headers, data = await port_proxy.fetch(
                 socket,
                 port,
                 "POST",
@@ -758,6 +819,7 @@ class A2a:
             raise A2aError("upstream_error", str(err)) from err
         except port_proxy.PortDownError as err:
             raise A2aError("machine_busy", str(err)) from err
+        _tapped(tap, status, headers, data)
         return status, data
 
     async def _ready(
@@ -796,10 +858,10 @@ class A2a:
             await asyncio.sleep(min(1.0, self.port_seconds / 10))
 
     async def _card(
-        self, receiver: Agent, socket: str, port: int, sender: Agent
+        self, receiver: Agent, socket: str, port: int, sender: Agent, tap: Tap
     ) -> web.Response:
         try:
-            status, _, data = await port_proxy.fetch(
+            status, headers, data = await port_proxy.fetch(
                 socket,
                 port,
                 "GET",
@@ -809,6 +871,7 @@ class A2a:
             )
         except (port_proxy.PortDownError, port_proxy.BodyTooLargeError) as err:
             raise A2aError("machine_busy", str(err)) from err
+        _tapped(tap, status, headers, data)
         if status != 200:  # noqa: PLR2004
             msg = f"the a2a port answered the card with HTTP {status}"
             raise A2aError("upstream_error", msg)
@@ -848,6 +911,14 @@ async def _read_json(request: web.Request) -> Any:
         return await bodies.read_json(request)
     except bodies.BodyError as err:
         raise A2aError(err.code, err.message) from err
+
+
+def _tapped(tap: Tap, status: int, headers: Mapping[str, str], data: bytes) -> None:
+    """Record an answer that the app read in full and unpacked."""
+    kept = {k: v for k, v in headers.items() if k.lower() == "content-type"}
+    tap.start(status, {k.title(): v for k, v in kept.items()})
+    tap.add(data)
+    tap.end()
 
 
 def _dumps(value: Any) -> bytes:

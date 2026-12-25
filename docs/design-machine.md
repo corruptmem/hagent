@@ -1332,6 +1332,9 @@ Rules:
   sender first, so the receiver can trust the value. A receiver uses it to
   keep the tasks of its peers apart: a peer must not read or cancel a task
   of another peer (TASK-210.6).
+- **The record of the content.** The app records the request and the answer of
+  each message between two agents. The operator reads them in the /peers panel
+  (section 18.18). An agent has no route to this record.
 
 ### 5.6 Ports: `/ports/...`
 
@@ -6412,6 +6415,83 @@ device that makes a program act as if a person types at a real terminal.
   screen, a row of keys under the terminal gives them.
 - **The emulator.** The panel uses xterm.js (`@xterm/xterm`) with its fit
   add-on (`@xterm/addon-fit`).
+
+### 18.18 The content of the messages between agents (TASK-268.1)
+
+The /peers panel shows the messages of two agents as one thread. The operator
+only reads. The list shows the other agents. A click opens the thread, with the
+newest message at the end.
+
+**Modules.** `traffic_text.py` (from a raw body to what the app keeps),
+`traffic.py` (the writer and the queries) and `traffic_api.py` (the routes,
+`docs/api.md`, "Messages between agents").
+
+**Tables.** `machine_call_bodies` has one row for each side of an **exchange**.
+An exchange is one message with its answer. `ref` names it:
+
+| `ref` | Exchange |
+|---|---|
+| `call:<id>` | A row of `machine_port_calls` with `counted = 1`: a send that the channel forwarded to a port. |
+| `inv:<id>` | A peer invocation: a message through the inbox, or a peer message on a port. |
+| `read:<id>` | A row of `machine_call_reads`. |
+
+The content is not in `machine_port_calls`, because the hourly limit reads that
+table on each send. The columns of `machine_call_bodies` have nothing special to
+A2A except `summary`, so other calls can use the table later.
+
+**Each message once.** The thread has the peer invocations of the pair and the
+A2A rows with `counted = 1`. The hourly limit counts the same two sets. A row
+with `counted = 0` always has an invocation, so the thread does not list it.
+
+**The record and the call.**
+
+- `port_proxy.forward` gives each chunk to a **tap** after it wrote the chunk to
+  the sender. A tap is a copy in memory. It keeps at most 1 MiB and counts the
+  rest.
+- A task in the background makes the text and writes it. The call never waits
+  for it. At most 32 MiB can wait. Above that the app drops the content and
+  writes a log line.
+- A fault of the record does not fail the call. The message then shows with no
+  content.
+- The row with `counted = 1` is not part of this record. It holds the hourly
+  limit, so the send still fails when the app cannot write it.
+- An answer that breaks off has `ended = 'early'`. A call that was open when
+  the app stopped gets the status 502 and the code `app_restart` at the next
+  start.
+
+**What the app keeps.** The task unpacks `gzip`, `deflate` and `zstd`. It
+replaces the known secrets, reads the parts, and cuts the raw text to 64 KiB. It
+keeps the text of the parts apart (`summary`), so a large file part does not
+hide the text behind it. The text has a limit of 64 KiB too. Another
+encoding, or a body that is not UTF-8, gives only its type and size.
+
+**Secrets.** The app replaces a secret before the cut. A body that is cut or
+broke off can end in the first part of a secret. The app removes that part. A
+secret can also be behind JSON escapes or in two events of a stream. The app
+then keeps the text of the parts with the secret replaced, and no raw text. When
+the redaction fails, the app keeps no text. Each answer of the routes goes
+through the redaction again.
+
+**Reads.** The card, `GetTask` and `CancelTask` have no hourly limit. So one row
+of `machine_call_reads` counts the reads of one path, with the last answer. A
+pair keeps at most 200 paths. The real answer of a task often comes with
+`GetTask`. So the last read shows with the message whose answer named the task.
+The panel shows the other reads in one closed line, "Status checks".
+
+**Old messages.** A forwarded call from before TASK-268.1 shows its time,
+direction and status only. A message through the inbox shows its text, because
+its invocation has it.
+
+**Retention.** The content and the reads go after 30 days, and with the agent
+that received them. The name of a deleted agent stays in the thread.
+
+**Agent text.** The panel shows the text as the chat does. A `/word` in it is
+no link to a panel, because another agent wrote it. A text of more than 3000
+characters starts folded.
+
+**Tests.** `test_machine_traffic.py`, `test_agent_retention.py` and
+`machineTraffic.test.tsx`. Each rule for a secret fails a test when a mutation
+removes it. So does the rule that a raw body belongs to its two agents.
 
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 

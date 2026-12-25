@@ -2316,13 +2316,16 @@ newest first. A2A is the Agent2Agent protocol (design-machine section 5.5).
 
 - `direction` is `in` for a call that the agent received, `out` for an A2A
   call that it sent. `peer` is the other agent of an A2A call.
-- `path` has no query. The record has no header and no body.
+- `path` has no query. The record has no header and no body. "Messages between
+  agents" below gives the content of the A2A messages.
 - `code` is a code of the app for a call that it refused or that failed:
   `too_large`, `port_down`, `agent_off`, `machine_busy` or a `peer_*` code.
+  `app_restart` marks an A2A call that was open when the app stopped.
 - A webhook call that the opt-in, the method, the path or the rate refuses has
   no record. So a caller on the network cannot fill the table.
-- An A2A read (the card, a task) has no record. A refused A2A call has none
-  either: it reached no agent.
+- An A2A read (the card, a task, a cancel) has no record here. The thread of
+  the two agents counts it. A refused A2A call has no record at all: it reached
+  no agent.
 - A machine receiver gets each forwarded A2A call with the header
   `Hagent-Sender: <agent ID>` of the sender. The app sets it after it drops each
   `Hagent-*` header of the sender (design-machine section 5.5).
@@ -2382,6 +2385,86 @@ applies: the caller needs an address of `ingress.allowed_addresses`.
   `Cache-Control: no-store`. An error of the app is plain text.
 - Each call that passes the opt-in, the method, the path and the rate is a
   record (`GET api/agents/{id}/machine/calls`).
+
+### Messages between agents
+
+TASK-268.1. The /peers panel shows the messages that a machine agent sent to
+other agents and got from them. Section 18.18 of design-machine gives the
+rules of the record. The three routes only read. Each text is text of an agent:
+nobody checked it. The app replaces each secret that it knows with
+`[redacted]`, in the record and again in each answer. The answers have
+`Cache-Control: no-store`.
+
+`GET api/agents/{id}/machine/traffic` returns the other agents, the one with
+the newest message first. Only messages of the last 30 days count.
+
+```json
+{"items": [{"agent_id": "<agent ID>", "name": "Heating", "deleted": false,
+            "last_at": "2026-12-25T08:00:00.000000+00:00", "count": 12}]}
+```
+
+`name` is `null` for an agent that the app does not know.
+
+`GET api/agents/{id}/machine/traffic/{peer}?limit=<1 to 100>&before=<cursor>`
+returns the messages of the two agents, the newest first. The default of
+`limit` is 30. `before` is the `next_cursor` of the page before.
+
+```json
+{"peer": {"agent_id": "<agent ID>", "name": "Heating", "deleted": false},
+ "items": [{"ref": "call:7", "at": "2026-12-25T08:00:00.000000+00:00",
+            "direction": "out", "delivery": "port", "state": "ok",
+            "status": 200, "code": null,
+            "request": {"id": 11, "content_type": "application/json",
+                        "size": 180, "cut": false, "ended_early": false,
+                        "raw": true, "parsed": true,
+                        "parts": [{"text": "Is it cold?"},
+                                  {"kind": "file", "name": "plan.pdf",
+                                   "type": "application/pdf", "size": 2048}],
+                        "task_id": null, "state": null, "error": null},
+            "answer": null, "read": null}],
+ "next_cursor": null,
+ "reads": []}
+```
+
+- `direction` is `out` for a message that the agent of the path sent.
+- `delivery` is `port` (the app forwarded the message to the `a2a` port) or
+  `inbox` (the message became an inbox item). It is `null` when the app does
+  not know it yet.
+- `state` is `ok`, `pending` or `failed`. `status` is the HTTP status of the
+  port. `code` is the code of the app for a message that failed.
+- `request` and `answer` are the two sides. A side is `null` when the app has
+  no content for it, for example for a call from before this record.
+- `parsed` is `false` when the app found no A2A message in the body: another
+  format, or an answer above 1 MiB. `parts` is then empty.
+- `parts` holds each text part as `text`. Another part has its `kind` (`file`,
+  `link`, `data` or `other`), name, type and size.
+- `size` is the size of the whole body in bytes. `cut` is `true` when the app
+  did not keep all of it. `ended_early` is `true` when the answer broke off.
+  `raw` is `true` when the app has a raw text for the third route.
+- `task_id`, `state` and `error` come from the answer: the A2A task, its state
+  and the text of an error.
+- `read` is the last `GetTask` of the task that the answer named, or `null`. It
+  has `id`, `at`, `count`, `method`, `path`, `status`, `code` and `answer` (a
+  side).
+- `reads` has at most 20 read paths of the two agents, with the same fields and
+  `direction`. Only the first page has them.
+
+`GET api/agents/{id}/machine/traffic/{peer}/bodies/{body}` returns the raw text
+of one side. `{body}` is the `id` of the side.
+
+```json
+{"content_type": "application/json", "size": 180, "cut": false,
+ "ended_early": false, "body": "{\"message\": ...}"}
+```
+
+`body` is `null` when the app kept no raw text.
+
+| Status | `code` | Meaning |
+|---|---|---|
+| 400 | `invalid_query` | `limit` or `before` has a value that is not permitted. |
+| 404 | `agent_not_found` | No machine agent has this ID. |
+| 404 | `not_found` | The two agents have no body with this ID. |
+| 503 | `harness_unavailable` | The machine harness does not run. |
 
 ### Subscriptions of a machine agent
 

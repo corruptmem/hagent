@@ -45,7 +45,8 @@ These rows of a deleted agent stay:
 ``expired`` or ``failed``) goes ``INBOX_DAYS`` after its end. An operator
 ``message`` or ``answer`` item is the operator side of the chat: it follows
 the rule of the agent posts in ``record_retention.py``, not this rule. A
-drop count goes after 24 hours. The machine fields of a message whose post
+drop count goes after 24 hours. The calls between two agents and their content
+(TASK-268.1) go after ``INBOX_DAYS`` too. The machine fields of a message whose post
 ``record_retention.py`` deleted go too. A harness request
 goes with the post of its card (TASK-210.17). The pin of an open request
 keeps the post, and a request expires after 7 days.
@@ -108,7 +109,14 @@ MACHINE_TABLES = (
     "machine_egress_days",
     "machine_port_calls",
     "machine_port_optins",
+    "machine_call_reads",
 )
+# The content of the calls between two agents (TASK-268.1). A row can hold
+# 128 KB, so it has its own small batches.
+BODY_TABLE = "machine_call_bodies"
+BODY_BATCH = 50
+MIN_BODY_BATCH = 5
+MAX_BODY_BATCH = 500
 # The trace tables of an agent (TASK-210.18), deleted with the agent. The
 # references of a span go with it.
 TRACE_TABLES = (
@@ -262,6 +270,22 @@ def prune_machine_batch(
     return found
 
 
+def prune_bodies_batch(
+    conn: sqlite3.Connection, *, limit: int, agent_id: str = "", before: str = ""
+) -> dict[str, int]:
+    """Delete the next ``limit`` records of content of the receiver
+    ``agent_id``, or from before ``before``."""
+    column, value = ("agent_id =", agent_id) if agent_id else ("at <", before)
+    with transaction(conn):
+        count = _delete_rowids(
+            conn,
+            BODY_TABLE,
+            f"SELECT rowid FROM {BODY_TABLE} WHERE {column} ? LIMIT ?",  # noqa: S608 - fixed names
+            (value, limit),
+        )
+    return {BODY_TABLE: count}
+
+
 def prune_machine_ended_batch(
     conn: sqlite3.Connection, *, before: str, drops_before: str, limit: int
 ) -> dict[str, int]:
@@ -324,12 +348,19 @@ def prune_machine_ended_batch(
             "SELECT rowid FROM machine_port_calls WHERE at < ? LIMIT ?",
             (before, limit),
         )
+        reads = _delete_rowids(
+            conn,
+            "machine_call_reads",
+            "SELECT rowid FROM machine_call_reads WHERE at < ? LIMIT ?",
+            (before, limit),
+        )
     return {
         "machine_inbox": items,
         "machine_states": states,
         "machine_egress": egress,
         "machine_egress_days": days,
         "machine_port_calls": calls,
+        "machine_call_reads": reads,
         "machine_inbox_drops": drops,
         "machine_messages": fields,
         "machine_requests": requests,
@@ -357,6 +388,7 @@ class _Run:
         self.row_pace = Pace(ROW_BATCH, MIN_ROW_BATCH, MAX_ROW_BATCH)
         # The window counts the rows that it reads, not the rows that it
         # deletes: its own pace.
+        self.body_pace = Pace(BODY_BATCH, MIN_BODY_BATCH, MAX_BODY_BATCH)
         self.window_pace = Pace(WINDOW_ROWS, MIN_WINDOW_ROWS, MAX_WINDOW_ROWS)
 
     async def batch(
@@ -403,6 +435,9 @@ class _Run:
         await self.until_empty(
             partial(prune_machine_batch, agent_id=agent_id), self.row_pace
         )
+        await self.until_empty(
+            partial(prune_bodies_batch, agent_id=agent_id), self.body_pace
+        )
         await self.db.run(partial(mark_done, agent_id=agent_id, now=now.isoformat()))
         self.report.done_agents.append(agent_id)
 
@@ -421,13 +456,17 @@ async def prune(
     await run.records(doomed)
     for agent_id in doomed:
         await run.deleted_agent(agent_id, now)
+    # The inbox writes fixed-width times (``inbox.iso``).
+    before = (
+        (now - timedelta(days=INBOX_DAYS))
+        .astimezone(UTC)
+        .isoformat(timespec="microseconds")
+    )
+    await run.until_empty(partial(prune_bodies_batch, before=before), run.body_pace)
     await run.until_empty(
         partial(
             prune_machine_ended_batch,
-            # The inbox writes fixed-width times (``inbox.iso``).
-            before=(now - timedelta(days=INBOX_DAYS))
-            .astimezone(UTC)
-            .isoformat(timespec="microseconds"),
+            before=before,
             drops_before=(now - timedelta(hours=24))
             .astimezone(UTC)
             .isoformat(timespec="microseconds"),
