@@ -22,6 +22,7 @@ screenshots before and after a UI change.
 | `fakeApi.ts`     | The routes of the fake API.                                                                        |
 | `seed/`          | Seven machine agents, a machine chat, invocations, cost, etc.                                      |
 | `vite.config.ts` | The Vite server of the harness (port 5199).                                                        |
+| `icons.mjs`      | Draws the icons of the installed web app from `public/favicon.svg`.                                |
 | `shots.mjs`      | Takes a full-page screenshot of each screen with Playwright.                                       |
 
 The seed data uses the types of `src/api/types.ts`, so `npm run typecheck`
@@ -55,6 +56,8 @@ The skills of the machine agent change on the page until a reload
 
 The System health page shows the Machine disks card with no problem. Add
 `?fault=pool` for one problem of the machine pool (TASK-231.9).
+
+Add `?fault=offline` for a page that lost the app (TASK-267.3).
 
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).
 

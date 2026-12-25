@@ -98,6 +98,13 @@ export function applyTheme(root: HTMLElement, theme: ThemeState): void {
   root.dataset.scheme = theme.scheme;
   root.dataset.themeSource = theme.source;
   root.style.colorScheme = theme.scheme;
+  // The bar of the phone above an installed app (TASK-267.3).
+  const colour = getComputedStyle(root).getPropertyValue("--hg-color-bg");
+  if (colour)
+    for (const meta of root.ownerDocument.querySelectorAll<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    ))
+      meta.content = colour.trim();
 }
 
 /**

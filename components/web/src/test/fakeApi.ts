@@ -264,6 +264,9 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
       // The loop figures of the Diagnostics section (TASK-180).
       case "GET /api/diagnostics":
         return { status: 200, body: DIAGNOSTICS };
+      // No messages (TASK-267.3).
+      case "GET /api/chats":
+        return { status: 200, body: { chats: [] } };
       // No open pins (TASK-158).
       case "GET /api/pins":
         return { status: 200, body: { pins: [] } };

@@ -110,7 +110,13 @@ ol {
 :root {
   /* No bottom bar any more (TASK-106 removed in TASK-161). */
   --hg-bottom-bar: 0px;
-  --hg-topbar-height: 56px;
+  /* TASK-267.3: the parts of the screen that the phone uses (the camera, the
+   * round corners, the home line). They are 0 on other devices. */
+  --hg-safe-top: env(safe-area-inset-top, 0px);
+  --hg-safe-right: env(safe-area-inset-right, 0px);
+  --hg-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --hg-safe-left: env(safe-area-inset-left, 0px);
+  --hg-topbar-height: calc(56px + var(--hg-safe-top));
 }
 
 .shell {
@@ -120,16 +126,46 @@ ol {
   min-height: 100dvh;
 }
 
-.topbar {
+/* The top bar and the bars below it stay in view. */
+.shell-top {
   position: sticky;
   z-index: 9;
   top: 0;
+}
+
+/* TASK-267.3: no connection, and a new version. */
+.shell-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hg-space-1) var(--hg-space-3);
+  margin: 0;
+  padding: var(--hg-space-2) max(var(--hg-space-4), var(--hg-safe-right))
+    var(--hg-space-2) max(var(--hg-space-4), var(--hg-safe-left));
+  border-bottom: 1px solid var(--hg-color-divider);
+  background:
+    linear-gradient(var(--hg-color-info-tint), var(--hg-color-info-tint)),
+    var(--hg-color-bg);
+  color: var(--hg-color-text);
+  font-size: var(--hg-font-size-s);
+}
+
+.shell-bar.offline {
+  background:
+    linear-gradient(var(--hg-color-warning-tint), var(--hg-color-warning-tint)),
+    var(--hg-color-bg);
+}
+
+.topbar {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: var(--hg-space-3);
   height: var(--hg-topbar-height);
-  padding: 0 var(--hg-space-4);
+  padding: var(--hg-safe-top) max(var(--hg-space-4), var(--hg-safe-right)) 0
+    max(var(--hg-space-4), var(--hg-safe-left));
   border-bottom: 1px solid var(--hg-color-divider);
   background: var(--hg-color-bg);
 }
@@ -637,12 +673,14 @@ dl.pulse-tiles.small dd {
 main {
   flex: 1;
   min-width: 0;
-  padding: var(--hg-space-5) var(--hg-space-6) var(--hg-space-6);
+  padding: var(--hg-space-5) max(var(--hg-space-6), var(--hg-safe-right))
+    calc(var(--hg-space-6) + var(--hg-safe-bottom))
+    max(var(--hg-space-6), var(--hg-safe-left));
 }
 
 /* The chat fills the window below the bar, with no page padding. */
 main.main-chat {
-  padding: 0;
+  padding: 0 var(--hg-safe-right) 0 var(--hg-safe-left);
 }
 
 .content {
@@ -655,7 +693,9 @@ main.main-chat {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: auto auto;
     height: auto;
-    padding: var(--hg-space-1) var(--hg-space-3) var(--hg-space-2);
+    padding: calc(var(--hg-space-1) + var(--hg-safe-top))
+      max(var(--hg-space-3), var(--hg-safe-right)) var(--hg-space-2)
+      max(var(--hg-space-3), var(--hg-safe-left));
     row-gap: var(--hg-space-1);
   }
 
@@ -675,11 +715,13 @@ main.main-chat {
   }
 
   main {
-    padding: var(--hg-space-4) var(--hg-space-3) var(--hg-space-5);
+    padding: var(--hg-space-4) max(var(--hg-space-3), var(--hg-safe-right))
+      calc(var(--hg-space-5) + var(--hg-safe-bottom))
+      max(var(--hg-space-3), var(--hg-safe-left));
   }
 
   main.main-chat {
-    padding: 0;
+    padding: 0 var(--hg-safe-right) 0 var(--hg-safe-left);
   }
 }
 
@@ -3688,10 +3730,17 @@ main.main-chat .chat-thread {
   position: sticky;
   z-index: 5;
   bottom: 0;
-  padding: 8px 0 calc(16px + env(safe-area-inset-bottom));
+  padding: 8px 0 calc(16px + var(--hg-composer-safe, var(--hg-safe-bottom)));
   /* No fill: the chat scrolls in .chat-scroll above the composer, so no
    * text passes behind it, and a fill shows as a strip around the box. */
   background: none;
+}
+
+/* The keyboard of a phone covers the home line (TASK-267.3). */
+@media (hover: none) and (pointer: coarse) {
+  .composer:has(textarea:focus) {
+    --hg-composer-safe: 0px;
+  }
 }
 
 .composer-box {
@@ -4200,6 +4249,112 @@ main.main-chat .chat-thread {
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
   font-weight: var(--hg-font-weight-medium);
+}
+
+/* ------------------------------------------- Chats of a phone (TASK-267.3) */
+
+.unread-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-primary-fill);
+  color: var(--hg-color-on-primary);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+td.col-name > .unread-badge {
+  margin-left: var(--hg-space-2);
+}
+
+.chat-list {
+  margin: 0 0 var(--hg-space-4);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-card-fill);
+  box-shadow: var(--hg-elevation-card);
+  list-style: none;
+}
+
+.chat-list li + li {
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+.chat-link {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--hg-space-3);
+  min-height: 64px;
+  padding: var(--hg-space-3);
+  color: var(--hg-color-text);
+  text-decoration: none;
+}
+
+.chat-link:hover {
+  background: var(--hg-color-hover);
+}
+
+/* The list cuts what is outside it, also a focus ring. */
+.chat-link:focus-visible {
+  outline-offset: -2px;
+}
+
+.chat-link-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-link-head,
+.chat-link-line {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+.chat-link-name,
+.chat-link-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-link-name {
+  font-weight: var(--hg-font-weight-medium);
+}
+
+.chat-link time,
+.chat-link-text {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.chat-link time {
+  flex: none;
+}
+
+.chat-link-line {
+  min-height: 22px;
+}
+
+.chat-link.unread :is(.chat-link-name, .chat-link-text) {
+  color: var(--hg-color-text);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.chat-link-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-1);
+  margin-top: var(--hg-space-1);
 }
 
 /* The empty agents list (TASK-231.2). */
@@ -5097,7 +5252,11 @@ button.machine-budget .meter-bar {
 }
 
 .machine-panel.view-modal {
-  padding-inline: 0;
+  padding-inline: var(--hg-safe-left) var(--hg-safe-right);
+}
+
+.machine-panel.view-modal > .machine-panel-head {
+  padding-top: calc(14px + var(--hg-safe-top));
 }
 
 .machine-panel-head {

@@ -12,10 +12,13 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import { agentsQuery, costQuery, keys } from "../api/queries";
+import { chatsQuery } from "../api/chats";
 import { openPinsQuery, pinCounts } from "../api/pins";
 import { budgetsTodayQuery, type BudgetUse } from "../api/usage";
 import { BudgetBar } from "../components/BudgetBar";
 import { usd, used } from "../components/budget";
+import { UnreadBadge } from "../components/UnreadBadge";
+import { ChatList } from "./ChatList";
 import { PinnedList } from "./PinnedList";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
 import type { AgentSummary } from "../api/types";
@@ -29,12 +32,21 @@ import { ErrorMessage } from "../components/ErrorMessage";
 import {
   Dialog,
   Icon,
+  LazyDetails,
   Loading,
+  PHONE_QUERY,
   PageHeader,
   StatusChip,
   TableWrap,
+  useMediaQuery,
 } from "../components/ui";
-import { AGENTS_TEXT, BUDGET_TEXT, PIN_TEXT, SUB_AGENTS } from "../help";
+import {
+  AGENTS_TEXT,
+  CHATS_TEXT,
+  BUDGET_TEXT,
+  PIN_TEXT,
+  SUB_AGENTS,
+} from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -209,6 +221,9 @@ function NoAgents() {
  * The table lists the agents that the user or the app created. Each row
  * shows the sub-agents below the agent as a tree (task-51.5); their parent
  * agent manages them.
+ *
+ * On a phone, the agents are a list of chats (TASK-267.3), and the table is
+ * in a closed section below it.
  */
 export function AgentsList() {
   const client = useQueryClient();
@@ -267,6 +282,14 @@ export function AgentsList() {
   // The open pins per agent (TASK-158). The list works without them.
   const openPins = useQuery(openPinsQuery());
   const pinned = useMemo(() => pinCounts(openPins.data?.pins), [openPins.data]);
+  // The newest messages and the unread counts (TASK-267.3). The list works
+  // without them.
+  const phone = useMediaQuery(PHONE_QUERY);
+  const chats = useQuery(chatsQuery());
+  const unread = useMemo(
+    () => new Map((chats.data ?? []).map((c) => [c.agent_id, c.unread])),
+    [chats.data],
+  );
   const topLevel = useMemo(() => {
     const ids = new Set((agents.data ?? []).map((a) => a.id));
     return (agents.data ?? []).filter(
@@ -307,6 +330,7 @@ export function AgentsList() {
               >
                 {info.getValue()}
               </Link>
+              <UnreadBadge count={unread.get(info.row.original.id) ?? 0} />
               {info.row.original.parent_agent_id ? (
                 <>
                   {" "}
@@ -395,7 +419,7 @@ export function AgentsList() {
           ),
         }),
       ]),
-    [toggle, copy, children, today, budgets, pinned],
+    [toggle, copy, children, today, budgets, pinned, unread],
   );
 
   const table = useTable({
@@ -404,6 +428,54 @@ export function AgentsList() {
     data: topLevel,
     initialState: { sorting: [{ id: "name", desc: false }] },
   });
+
+  const agentTable = (
+    <TableWrap>
+      <table className="data cards" aria-label="Agents">
+        <thead>
+          {table.getHeaderGroups().map((group) => (
+            <tr key={group.id}>
+              {group.headers.map((header) => (
+                <th key={header.id}>
+                  {header.column.getCanSort() ? (
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={header.column.getToggleSortingHandler()}
+                    >
+                      <table.FlexRender header={header} />
+                      {sortMark(header.column.getIsSorted())}
+                    </button>
+                  ) : (
+                    <table.FlexRender header={header} />
+                  )}
+                </th>
+              ))}
+            </tr>
+          ))}
+        </thead>
+        <tbody>
+          {table.getRowModel().rows.map((row) => (
+            <tr key={row.id}>
+              {row.getAllCells().map((cell) => (
+                <td
+                  key={cell.id}
+                  className={`col-${cell.column.id}`}
+                  data-label={
+                    typeof cell.column.columnDef.header === "string"
+                      ? cell.column.columnDef.header
+                      : undefined
+                  }
+                >
+                  <table.FlexRender cell={cell} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </TableWrap>
+  );
 
   return (
     <section className="agents-home">
@@ -423,7 +495,7 @@ export function AgentsList() {
         <NewAgentButton />
       </PageHeader>
       <ErrorMessage error={agents.error ?? actionError} />
-      <PinnedList />
+      {phone && agents.data?.length ? null : <PinnedList />}
       {deleting ? (
         <Dialog
           label="Delete agent"
@@ -462,52 +534,17 @@ export function AgentsList() {
         <Loading />
       ) : agents.isError ? null : agents.data.length === 0 ? (
         <NoAgents />
+      ) : phone ? (
+        <>
+          <ChatList agents={agents.data} chats={chats.data} pins={pinned} />
+          <ErrorMessage error={chats.error} />
+          <PinnedList />
+          <LazyDetails className="agents-manage" summary={CHATS_TEXT.manage}>
+            {() => agentTable}
+          </LazyDetails>
+        </>
       ) : (
-        <TableWrap>
-          <table className="data cards" aria-label="Agents">
-            <thead>
-              {table.getHeaderGroups().map((group) => (
-                <tr key={group.id}>
-                  {group.headers.map((header) => (
-                    <th key={header.id}>
-                      {header.column.getCanSort() ? (
-                        <button
-                          type="button"
-                          className="link"
-                          onClick={header.column.getToggleSortingHandler()}
-                        >
-                          <table.FlexRender header={header} />
-                          {sortMark(header.column.getIsSorted())}
-                        </button>
-                      ) : (
-                        <table.FlexRender header={header} />
-                      )}
-                    </th>
-                  ))}
-                </tr>
-              ))}
-            </thead>
-            <tbody>
-              {table.getRowModel().rows.map((row) => (
-                <tr key={row.id}>
-                  {row.getAllCells().map((cell) => (
-                    <td
-                      key={cell.id}
-                      className={`col-${cell.column.id}`}
-                      data-label={
-                        typeof cell.column.columnDef.header === "string"
-                          ? cell.column.columnDef.header
-                          : undefined
-                      }
-                    >
-                      <table.FlexRender cell={cell} />
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableWrap>
+        agentTable
       )}
     </section>
   );

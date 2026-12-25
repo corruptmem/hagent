@@ -2,12 +2,15 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { keys } from "./api/queries";
 import { githubKey } from "./api/github";
+import { chatsKey } from "./api/chats";
 import { machineChatKeys } from "./api/machineChat";
 import { pinKeys } from "./api/pins";
 import { readSession } from "./api/session";
 import { budgetsKey } from "./api/usage";
 import { wsUrl } from "./base";
+import { contactBack, contactLost, lostContact } from "./connection";
 import { createReloader } from "./reloader";
+import { checkVersion } from "./version";
 import { pulseConnection, pulseReady, pulseResume, pulseTick } from "./pulse";
 
 interface ChangeEvent {
@@ -16,6 +19,15 @@ interface ChangeEvent {
   id: string;
   data?: Record<string, unknown>;
 }
+
+/** After this time with no message, a socket with a pulse is dead. A phone can
+ * lose its network and get no close event (TASK-267.3). */
+export const SILENT_MS = 15_000;
+/** The same for a page that shows again: a phone stops a page that it hides. */
+const WAKE_SILENT_MS = 5_000;
+const WATCH_MS = 5_000;
+/** The `machine_chat` events that change no message of the list of chats. */
+const NO_MESSAGE = new Set(["state", "options", "traced", "leased", "acked"]);
 
 /**
  * Keep the query cache current with the change-event WebSocket.
@@ -35,11 +47,22 @@ export function useChangeEvents(): void {
     let stopped = false;
     let first = true;
     const reloader = createReloader(client);
+    // The last message of the app, and the start of the last attempt.
+    let heardAt = Date.now();
+    let triedAt = 0;
+    // The socket opened, and it has a pulse each second.
+    let open = false;
+    let pulses = false;
 
     const connect = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      triedAt = Date.now();
+      open = pulses = false;
       pulseConnection("connecting");
       socket = new WebSocket(wsUrl("api/events"));
       socket.onmessage = (message: MessageEvent<string>) => {
+        heardAt = Date.now();
         let event: ChangeEvent;
         try {
           event = JSON.parse(message.data) as ChangeEvent;
@@ -49,12 +72,20 @@ export function useChangeEvents(): void {
         if (event.topic === "pulse") {
           // The responsiveness of the app, each second (TASK-231.1). It
           // changes no data: it goes to the pulse store only.
+          pulses = true;
           pulseTick(event.data);
         } else if (event.topic === "events" && event.action === "ready") {
           pulseReady(event.data);
           delay = 1000;
-          if (!first) void client.invalidateQueries();
+          open = true;
+          // The first socket can fail too, and the first requests with it.
+          const again = !first || lostContact() !== null;
           first = false;
+          contactBack();
+          if (again) {
+            void client.invalidateQueries();
+            void checkVersion();
+          }
         } else if (event.topic === "agents") {
           void client.invalidateQueries({ queryKey: keys.agents });
           // A new agent needs its budget bar in the agent list (TASK-182).
@@ -95,13 +126,19 @@ export function useChangeEvents(): void {
           // A machine agent posted or changed a message, or its inbox
           // changed (TASK-210.16).
           reloader.changed(machineChatKeys.agent(event.id));
+          if (!NO_MESSAGE.has(event.action)) reloader.changed(chatsKey);
+        } else if (event.topic === "chats") {
+          // A person read a chat, maybe on another device (TASK-267.3).
+          reloader.changed(chatsKey);
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
         }
       };
       socket.onclose = () => {
+        open = false;
         pulseConnection("closed");
         if (stopped) return;
+        contactLost(heardAt);
         // A script cannot see why the app refused a WebSocket. So ask with a
         // request: with no session, it opens the login page (TASK-267.1).
         readSession().catch(() => undefined);
@@ -109,14 +146,48 @@ export function useChangeEvents(): void {
         delay = Math.min(delay * 2, 30_000);
       };
     };
+    /** Connect now, when the socket is gone or silent for `limit`. */
+    const revive = (limit: number) => {
+      const silent = Date.now() - Math.max(heardAt, triedAt) > limit;
+      if (timer === undefined && !(silent && (pulses || !open))) return;
+      if (socket) {
+        // A dead socket can close much later.
+        socket.onmessage = null;
+        socket.onclose = null;
+        socket.close();
+      }
+      contactLost(heardAt);
+      delay = 1000;
+      connect();
+    };
     connect();
     // TASK-231.1: a sleep of the page is no stall of the app.
     const onVisible = () => {
-      if (document.visibilityState === "visible") pulseResume();
+      if (document.visibilityState !== "visible") return;
+      pulseResume();
+      revive(WAKE_SILENT_MS);
     };
+    const onOnline = () => {
+      revive(WAKE_SILENT_MS);
+    };
+    // The app can still answer, for example on the same computer. So try it.
+    const onOffline = () => {
+      revive(-1);
+    };
+    // An app with a fault that closes each socket keeps its delay: the watch
+    // looks only at a socket that is there.
+    const watch = setInterval(() => {
+      if (document.visibilityState === "visible" && timer === undefined)
+        revive(SILENT_MS);
+    }, WATCH_MS);
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      clearInterval(watch);
       stopped = true;
       clearTimeout(timer);
       reloader.stop();
