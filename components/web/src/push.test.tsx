@@ -329,6 +329,45 @@ describe("a tap on a notice", () => {
     });
   });
 
+  it("shows the message when the tap starts the app", async () => {
+    // On a phone, no page is open: the app starts with this address.
+    Element.prototype.scrollIntoView = vi.fn();
+    chatApi(() => [message({})]);
+    const answer = window.fetch.bind(window);
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes("/machine/chat"))
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        return answer(input, init);
+      },
+    );
+    let older = false;
+    const watch = new MutationObserver(() => {
+      older ||= document.body.textContent.includes(
+        "older than the loaded chat",
+      );
+    });
+    watch.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    const { router } = renderApp(`/agents/${AGENT_ID}/chat?message=post-${ID}`);
+    await waitFor(() => {
+      expect(document.activeElement).toHaveAttribute(
+        "data-message",
+        `post-${ID}`,
+      );
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    watch.disconnect();
+    expect(older).toBe(false);
+  });
+
   it("opens from the address, and says when the message is not there", async () => {
     Element.prototype.scrollIntoView = vi.fn();
     chatApi(() => [message({})]);
