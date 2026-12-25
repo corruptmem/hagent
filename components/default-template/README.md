@@ -52,8 +52,13 @@ program of the agent wrote.
   The default is `openai/gpt-6-luna`. `ANTHROPIC_API_KEY` and
   `OPENROUTER_API_KEY` make their models work too (`anthropic/...`,
   `openrouter/...`).
-- **Events:** "As an event" sends a trigger. Nobody waits for an answer then, and
+- **Events:** "Event" next to "Send" sends a trigger. Nobody waits for an answer then, and
   the agent decides if it tells you something.
+- **Room:** a room is a conversation of agents and people. The room here has the
+  agent and a second agent. You play the second agent: select "Room, as the second
+  agent" next to "Send". With "Room, as you", you write as a person. Only a mention
+  gives the agent a turn. The room is above the input field, and it shows if a
+  mention waits.
 - **Inboxes:** an inbox is a queue of items with a name. The agent reads the inbox
   `default`. An item that a program in the container adds there gives the agent a
   turn, and you see the item as the model sees it. A service of the agent can
@@ -67,13 +72,14 @@ program of the agent wrote.
 "Stop" and "New chat" end each program in the container, also the services that the
 agent started. A change of the Python code of the agent does this too. "Stop" ends
 the items of `default`. The items of the other inboxes stay, and they wait for the
-next reader. "New chat" deletes the items of all inboxes. The files that the agent
+next reader. "New chat" deletes the items of all inboxes and starts an empty room. The files that the agent
 made stay in both cases.
 
 These things differ from a real machine: there is no systemd and no Home
 Assistant. A service is a background process or a `tmux` session. `hagent-cli`
-has only the commands `inbox read`, `inbox add`, `inbox ack` and `inbox renew`.
-So the agent cannot send a message, a question or a request here. In a turn that
+has only the commands `inbox read`, `inbox add`, `inbox ack`, `inbox renew`, `room
+list`, `room get`, `room read` and `room post`. So the agent cannot send a message, a
+question or a request here, and it cannot call the API of another agent. In a turn that
 nobody waits for, it writes its text in the chat. The hub has no limit for the
 number of adds in a minute: a loop that adds to `default` costs money. The agent
 can reach the whole internet and your local network. It cannot read your keys:

@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """The hagent-cli of the playground: only the commands `inbox read`, `inbox add`,
-`inbox ack` and `inbox renew`. Their arguments, their output and their exit codes
-are the ones of the real program. Each other command says that it does nothing.
+`inbox ack`, `inbox renew`, `room list`, `room get`, `room read` and `room post`.
+Their arguments, their output and their exit codes are the ones of the real program.
+Each other command says that it does nothing.
 """
 
 from __future__ import annotations
@@ -21,17 +22,27 @@ from urllib.parse import quote, urlencode
 SOCKET = "/hagent/ipc/hagent.sock"
 NOTHING = (
     "This is the playground of the agent. It has no hagent and no Home Assistant, so"
-    " hagent-cli does nothing here, except inbox read, add, ack and renew. Nothing"
-    " was sent."
+    " hagent-cli does nothing here, except inbox read, add, ack and renew, and room"
+    " list, get, read and post. Nothing was sent."
 )
 # The other commands of the real program.
 NOUNS = frozenset(
     {
         *("self", "message", "pin", "file", "request", "ha", "output", "model"),
-        *("agent", "port", "repo", "version", "backup", "radio", "api"),
+        *(
+            "agent",
+            "room",
+            "person",
+            "port",
+            "repo",
+            "version",
+            "backup",
+            "radio",
+            "api",
+        ),
     }
 )
-VERBS = frozenset({"get", "result", "get-file"})
+VERBS = {"inbox": {"get", "result", "get-file"}, "room": {"create", "invite", "leave"}}
 HELP = """\
 hagent-cli in the playground of the agent. Only these commands work here:
 
@@ -52,10 +63,23 @@ hagent-cli in the playground of the agent. Only these commands work here:
       End items: they do not come back.
   inbox renew ID --seconds SECONDS
       Hold an item longer: its lease starts again, for 30 to 3600 seconds.
+  room list
+      Your rooms.
+  room get ROOM
+      One room with its members and their IDs.
+  room read ROOM [--limit N] [--before N] [--after N]
+      The messages of a room, the oldest of the page first. Default: the newest
+      ones. --limit is 1 to 200, the default is 50. before and after of the
+      answer are the numbers for the next page.
+  room post ROOM TEXT [--mention AGENT]...
+      Post a message of at most 8000 characters. Only a mentioned agent gets an
+      inbox item. A name in the text wakes nobody. Each mention in the answer has a
+      state. Do not mention an agent when no answer is necessary.
 
 An inbox name has 1 to 64 characters of a-z, 0-9, _ and -.
 Each command: --json prints the exact answer, --timeout SECONDS is the longest wait.
-A dash (-) as a text or as JSON reads stdin. add, ack and renew also take --body JSON.
+A dash (-) as a text or as JSON reads stdin. add, ack, renew and post also take
+--body JSON.
 Exit: 0 done, 2 usage, 3 no answer, 4 bad request, 5 not found, 8 too many calls,
 9 wrong state, 10 failed behind hagent.
 
@@ -65,13 +89,13 @@ Example:
 # The exit status and the next step of each error code.
 CODES = {
     "local": (1, ""),
-    "usage": (2, "hagent-cli help inbox shows the arguments"),
+    "usage": (2, "hagent-cli help shows the arguments"),
     "no_channel": (3, "the app can be down: try again later"),
     "no_answer": (3, ""),
     "timeout": (3, ""),
-    "bad_request": (4, "correct the request: hagent-cli help inbox shows the form"),
+    "bad_request": (4, "correct the request: hagent-cli help shows the form"),
     "too_large": (4, "send less"),
-    "not_supported": (4, "the playground has only the inbox commands"),
+    "not_supported": (4, "hagent-cli help lists the commands of the playground"),
     "not_found": (5, "make sure that the ID or the name is right"),
     "rate_limited": (8, "wait, then try again; a loop in your code can be the cause"),
     "conflict": (9, "read the target again before the next call"),
@@ -87,15 +111,22 @@ FIRST = ("id", "key", "entity_id", "agent_id", "name", "kind", "state", "text")
 
 @dataclass(frozen=True)
 class Command:
-    """``flags`` has the flags with a value, and how to read each value. ``check``
-    says what to do when an answer got lost."""
+    """``path`` can name a field, which then is no field of the body. ``flags`` has
+    the flags with a value, and how to read each value. A flag of ``repeat`` can come
+    more than once. ``check`` says what to do when an answer got lost."""
 
+    method: str
+    path: str
     positional: tuple[str, ...]
     required: tuple[str, ...]
     flags: dict[str, Callable[[str], Any]]
     check: str
     many: bool = False
-    body: bool = True
+    repeat: frozenset[str] = frozenset()
+
+    @property
+    def body(self) -> bool:
+        return self.method != "GET"
 
 
 def json_or_text(text: str) -> Any:
@@ -109,24 +140,57 @@ def json_or_text(text: str) -> Any:
 
 
 COMMANDS = {
-    "read": Command(
+    ("inbox", "read"): Command(
+        "GET",
+        "/inbox",
         (),
         (),
         {"inbox": str, "wait": int, "limit": int, "lease": int},
         "An item that the channel gave to a lost answer comes back after its lease.",
-        body=False,
     ),
-    "add": Command(
+    ("inbox", "add"): Command(
+        "POST",
+        "/inbox/items",
         ("name", "text"),
         ("name",),
         {"inbox": str, "data": json_or_text, "key": str},
         "With --key, a second add is safe: it makes no second item.",
     ),
-    "ack": Command(
-        ("ids",), ("ids",), {}, "A second ack of the same item is safe.", many=True
+    ("inbox", "ack"): Command(
+        "POST",
+        "/inbox/ack",
+        ("ids",),
+        ("ids",),
+        {},
+        "A second ack of the same item is safe.",
+        many=True,
     ),
-    "renew": Command(
-        ("id",), ("id", "seconds"), {"seconds": int}, "A second renew is safe."
+    ("inbox", "renew"): Command(
+        "POST",
+        "/inbox/{id}/lease",
+        ("id",),
+        ("id", "seconds"),
+        {"seconds": int},
+        "A second renew is safe.",
+    ),
+    ("room", "list"): Command("GET", "/rooms", (), (), {}, ""),
+    ("room", "get"): Command("GET", "/rooms/{room}", ("room",), ("room",), {}, ""),
+    ("room", "read"): Command(
+        "GET",
+        "/rooms/{room}/messages",
+        ("room",),
+        ("room",),
+        {"limit": int, "before": int, "after": int},
+        "",
+    ),
+    ("room", "post"): Command(
+        "POST",
+        "/rooms/{room}/messages",
+        ("room", "text"),
+        ("room", "text"),
+        {"mention": str},
+        "Look for the message with room read.",
+        repeat=frozenset({"mention"}),
     ),
 }
 
@@ -179,13 +243,15 @@ def seconds_of(text: str) -> float:
     return found
 
 
-def split(verb: str, words: list[str]) -> tuple[list[str], dict[str, str]]:
-    """The positional words, and the text of each flag."""
-    command = COMMANDS[verb]
-    switches = {"json", "merge"} if verb == "add" else {"json"}
+def split(
+    which: tuple[str, str], words: list[str]
+) -> tuple[list[str], dict[str, list[str]]]:
+    """The positional words, and the texts of each flag."""
+    command, shown = COMMANDS[which], " ".join(which)
+    switches = {"json", "merge"} if which == ("inbox", "add") else {"json"}
     known = {*command.flags, "timeout", *(("body",) if command.body else ())}
     places: list[str] = []
-    found: dict[str, str] = {}
+    found: dict[str, list[str]] = {}
     rest = iter(words)
     for word in rest:
         if word == "--":
@@ -200,14 +266,15 @@ def split(verb: str, words: list[str]) -> tuple[list[str], dict[str, str]]:
             if equals and name != "json":
                 fail("usage", f"{flag} takes no value")
         elif name not in known or name == flag:
-            fail("usage", f"inbox {verb} has no flag {flag}")
+            fail("usage", f"{shown} has no flag {flag}")
         elif not equals:
             value = next(rest, None)
             if value is None or not is_value(value):
                 fail("usage", f"{flag} needs a value")
-        if name in found and name in {*command.flags, "merge"}:
+        once = {*command.flags, "merge"} - command.repeat
+        if name in found and name in once:
             fail("usage", f"{flag} can come once only")
-        found[name] = value or ""
+        found.setdefault(name, []).append(value or "")
     return places, found
 
 
@@ -221,19 +288,24 @@ def body_of(text: str) -> dict[str, Any]:
     return body
 
 
-def parse(verb: str, words: list[str]) -> tuple[dict[str, Any], bool, float | None]:
+def parse(
+    name: tuple[str, str], words: list[str]
+) -> tuple[dict[str, Any], bool, float | None]:
     """The fields of the request, ``--json`` and ``--timeout``."""
-    command, stdin = COMMANDS[verb], Stdin()
-    places, texts = split(verb, words)
+    command, stdin = COMMANDS[name], Stdin()
+    places, given = split(name, words)
+    texts = {flag: values[-1] for flag, values in given.items()}
     found: dict[str, Any] = {"merge": True} if "merge" in texts else {}
-    for name, convert in command.flags.items():
-        if name in texts:
-            text = texts[name]
-            text = stdin.read() if (name, text) == ("data", "-") else text
+    for flag, convert in command.flags.items():
+        if flag in command.repeat & texts.keys():
+            found[flag] = given[flag]
+        elif flag in texts:
+            text = texts[flag]
+            text = stdin.read() if (flag, text) == ("data", "-") else text
             try:
-                found[name] = convert(text)
+                found[flag] = convert(text)
             except ValueError:
-                fail("usage", f"{name} is not a whole number: {text!r}")
+                fail("usage", f"{flag} is not a whole number: {text!r}")
     body = texts.get("body", "{}")
     fields = body_of(stdin.read() if body == "-" else body)
     if command.many:
@@ -243,13 +315,14 @@ def parse(verb: str, words: list[str]) -> tuple[dict[str, Any], bool, float | No
         reason = f"{extra!r} is one argument too many; put a text with spaces in quotes"
         fail("usage", reason)
     else:
-        for name, text in zip(command.positional, places, strict=False):
-            found[name] = stdin.read() if (name, text) == ("text", "-") else text
-    for name in command.required:
+        for field, text in zip(command.positional, places, strict=False):
+            found[field] = stdin.read() if (field, text) == ("text", "-") else text
+    for field in command.required:
         # The ID of a path is no field of the body.
-        if name not in found and (name == "id" or name not in fields):
-            shown = f"--{name}" if name in command.flags else name.upper().rstrip("S")
-            fail("usage", f"inbox {verb} needs {shown}")
+        in_path = f"{{{field}}}" in command.path
+        if field not in found and (in_path or field not in fields):
+            flag = f"--{field}" if field in command.flags else field.upper().rstrip("S")
+            fail("usage", f"{' '.join(name)} needs {flag}")
     wait = seconds_of(texts["timeout"]) if "timeout" in texts else None
     return fields | found, "json" in texts, wait
 
@@ -268,19 +341,17 @@ class Channel(http.client.HTTPConnection):
             fail("no_channel", f"{path}: {err.strerror}")
 
 
-def request(verb: str, fields: dict[str, Any], wait: float) -> bytes:
-    method, path, body = "POST", f"/inbox/{verb}", None
-    if verb == "read":
-        method, path = "GET", "/inbox"
+def request(command: Command, fields: dict[str, Any], wait: float) -> bytes:
+    method, path, body = command.method, command.path, None
+    for name in ("id", "room"):
+        if f"{{{name}}}" in path:
+            ident = fields.pop(name)
+            if ident in {"", ".", ".."}:
+                fail("usage", f"{name.upper()} is not valid: {ident!r}")
+            path = path.replace(f"{{{name}}}", quote(ident, safe=""))
+    if method == "GET":
         path += f"?{urlencode(fields)}" if fields else ""
     else:
-        if verb == "add":
-            path = "/inbox/items"
-        elif verb == "renew":
-            ident = fields.pop("id")
-            if ident in {"", ".", ".."}:
-                fail("usage", f"ID is not valid: {ident!r}")
-            path = f"/inbox/{quote(ident, safe='')}/lease"
         body = json.dumps(fields).encode()
     channel = Channel("hagent", timeout=wait)
     try:
@@ -298,7 +369,7 @@ def request(verb: str, fields: dict[str, Any], wait: float) -> bytes:
         if method == "POST":
             reason += ". The result is unknown: the channel can have done the call"
             again = "do not send it again before you know the result"
-        fail(code, reason, f"{again}. {COMMANDS[verb].check}")
+        fail(code, reason, f"{again}. {command.check}".strip())
     if answer.status >= 400:  # noqa: PLR2004
         try:
             error = json.loads(data)["error"]
@@ -398,19 +469,24 @@ def main() -> None:
     plain = [w for w in words if not w.startswith("-")]
     before = words[: words.index("--")] if "--" in words else words
     asks = not words or words[0] == "help" or {"--help", "-h"} & set(before)
-    if asks and (plain[1:] if plain[:1] == ["help"] else plain)[:1] in ([], ["inbox"]):
+    if asks and (plain[1:] if plain[:1] == ["help"] else plain)[:1] in (
+        [],
+        ["inbox"],
+        ["room"],
+    ):
         print(HELP, end="")
         return
     noun, verb = (plain or words)[0], next(iter(words[1:]), "")
-    if asks or noun in NOUNS or (noun == "inbox" and verb in VERBS):
+    name = (words[0], verb)
+    if asks or verb in VERBS.get(noun, ()) or noun in NOUNS - {"room"}:
         print(NOTHING, file=sys.stderr)
         sys.exit(1)
-    if words[0] != "inbox" or verb not in COMMANDS:
+    if name not in COMMANDS:
         shown = " ".join([words[0], "" if verb.startswith("-") else verb]).strip()
-        near = ", ".join(f"hagent-cli inbox {name}" for name in COMMANDS)
+        near = ", ".join(f"hagent-cli {' '.join(each)}" for each in COMMANDS)
         fail("usage", f"no command {shown}", f"the commands here: {near}")
-    fields, as_json, wait = parse(verb, words[2:])
-    if verb == "read":
+    fields, as_json, wait = parse(name, words[2:])
+    if name == ("inbox", "read"):
         signal.signal(signal.SIGINT, stopped)
         signal.signal(signal.SIGTERM, stopped)
         if (seconds := fields.get("wait", 0)) < 0:
@@ -419,7 +495,7 @@ def main() -> None:
     else:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         default = 30.0
-    data = request(verb, fields, wait or default)
+    data = request(COMMANDS[name], fields, wait or default)
     show(data, as_json=as_json)
     if verb == "ack":
         refused(data)
