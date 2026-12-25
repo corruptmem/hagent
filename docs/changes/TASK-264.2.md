@@ -1,0 +1,7 @@
+- A new machine agent starts from a published machine image. The New machine agent page shows the address, the release and the SHA-256 of the image before Create. You can give the address of another image. hagent downloads the file, checks it and imports it into Incus. The first create of a release can last some minutes. A second agent of the same release needs no download.
+- A bad image makes no agent, and the page shows the reason: a wrong hash, a file that is too large, no root file system, or another version of the image contract.
+- The setting Settings, Machine, Image holds the default address. Only a person can change it.
+- `/status` of an agent shows the release and the hash of its image. An agent from before this release shows none. Its machine stays as it is.
+- hagent removes an image that it imported when no agent uses it. It never removes another image. The key `image` of the `machine` section in `options.json` has no effect now.
+- Database: the migration `20261225212012_machine_images` adds the tables of the images. It drops the tables `machine_templates` and `machine_template_keys` and the setting `machine.default_template`. Before a downgrade, run the revert file `storage/revert/20261225212012_machine_images.sql` (`components/hagentd/README.md`, "How to revert a migration").
+- This repository no longer holds the default agent, its library, its tests or the build of the machine image. They are in `hagent-default-template`.

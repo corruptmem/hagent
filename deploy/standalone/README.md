@@ -397,7 +397,8 @@ The export leaves out:
 | The login sessions | Each person signs in again on the new host. |
 | `web-push-key`, and the devices with Web Push | The key is private, and a device belongs to a login session. Each person turns the notices on again on the new host. |
 | The HA token | It is in `/etc/hagent/hagent.env`, not in the data folder. |
-| `machine-repos/`, `machine-templates-git/` | Mirrors of repositories in the machines. The app copies them again. |
+| `machine-repos/` | Mirrors of repositories in the machines. The app copies them again. |
+| `machine-images/` | The file of an image during its download. The app deletes it after the import. |
 | `radio/` | The radio store: a cache. The tap collects the data again. |
 | `github-app.json` | The private key of the GitHub App. Connect GitHub again on the new host. |
 | `exports/`, `skill-imports/` | Work files. The app makes them again. |

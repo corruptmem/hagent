@@ -30,13 +30,10 @@ the reason code, and code and pipeline agents work as before.
 | The app is trusted on the socket, and the project exists. | `incus_access` |
 | The pool exists. | `pool_missing` |
 | The pool uses btrfs. | `pool_driver` |
-| The image alias exists on the server. | `image_missing` |
 | The machine directory exists and the app can write to it. | `client_missing` |
 
 A pool in a file on the root disk gives the log warning
-`pool_on_root_disk`. An image with no `hagent.image_version` of 11 or later
-gives the log warning `image_outdated`. The harness stays available in both
-cases.
+`pool_on_root_disk`. The harness stays available.
 
 ## The memory of the host
 
@@ -82,49 +79,30 @@ sudo incus storage create machines btrfs source=/dev/disk/by-id/<second disk>
 The app does not use the default profile: each machine has its own root
 device on the pool of the settings.
 
-## 3. Build and import the default image
+## 3. The machine image
 
-The machine harness makes each machine from an image alias (default
-`hagent-default`). The default image is Debian 13 with systemd, Python
-3.13, uv and the default agent (`docs/design-machine.md`, section 3.5).
+You do not build or import an image. The app downloads the image of a new agent
+from a published release, checks it and imports it into Incus
+(`docs/design-machine.md`, section 19). The host needs `https` access to the
+server of the image. For the default image this is `github.com` and the download
+host that GitHub redirects to.
 
-Build it on a computer with Docker or Podman and network access, from a
-copy of the repository:
+To use another image, change Settings, Machine, Image, or give an address on the
+New machine agent page. The code of an image runs as root in the machine. Use
+only an image from a publisher that you trust: the hash protects only against a
+damaged file.
 
-```sh
-deploy/machine/image/build.sh build/machine-image
-```
+The data folder of the app needs 2 GiB of free space on top of the image file.
+Incus unpacks the image on its own disk.
 
-The build takes its inputs from `deploy/machine/image/pins.env` and
-`machine-agent/uv.lock`. Two builds with the same pins give the same
-fingerprint. Copy `meta.tar.xz` and `rootfs.tar.xz` to the sandbox host.
-Then:
-
-```sh
-sudo incus image import meta.tar.xz rootfs.tar.xz --alias hagent-default
-```
-
-The fingerprint that Incus shows must be the content of the file
-`fingerprint` of the build.
-
-The btrfs quota counts the shared data of the image. Set
-`machine.image_size_mib` to at least the unpacked size of the image (363
-MiB for version 1; the default is 512).
-
-A new image version gets the same alias. Import it with no alias, compare
-the fingerprint, and then move the alias. So a failed import never leaves the
-app without an image:
+The app removes an image that it imported when no agent uses it. It never
+removes an image that you imported. To keep an image of the app, give it an
+alias:
 
 ```sh
-sudo incus image list hagent-default          # write down the old fingerprint
-sudo incus image import meta.tar.xz rootfs.tar.xz
-cat fingerprint                               # must be the new fingerprint
-sudo incus image alias delete hagent-default
-sudo incus image alias create hagent-default <new fingerprint>
+sudo incus image list
+sudo incus image alias create keep-this <fingerprint>
 ```
-
-Keep the old image until the new one works. To go back, move the alias to the
-old fingerprint. Machines that exist keep their root file system (section 9).
 
 ## 4. Make the machine directory
 
@@ -292,8 +270,7 @@ guardrail.
 | `incus_socket` | `/var/lib/incus/unix.socket` | The admin socket. |
 | `project` | `default` | The Incus project of the machines. |
 | `pool` | `machines` | The pool. |
-| `image` | `hagent-default` | The image alias of a new machine. |
-| `image_size_mib` | 512 | The unpacked image size. The root disk gets it on top of the disk limit. |
+| `image_size_mib` | 512 | The smallest image size that the app adds to the disk limit of a root disk. The app adds the real size of a larger image. |
 | `root_dir` | `/var/lib/hagent-machines` | The machine directory. |
 | `name_prefix` | `hagent-` | The prefix of each machine name. |
 | `idmap_base_first` | 500000000 | The first host user ID of the pinned idmap ranges. It must be in the `root` range of `/etc/subuid`, far above the ranges that Incus gives itself. |
@@ -356,8 +333,12 @@ container:
 
 ```sh
 uv sync --all-packages
-sudo HAGENT_INCUS_TEST=1 .venv/bin/python -m pytest components/hagentd/tests/test_machine_incus.py
+sudo HAGENT_INCUS_TEST=1 HAGENT_INCUS_IMAGE_FILE=<path of machine.tar.xz> \
+  .venv/bin/python -m pytest components/hagentd/tests/test_machine_incus.py
 ```
+
+Download the image file of a release first. The tests import it and remove it at
+the end, unless Incus had it before.
 
 They use the name prefix `h210t-` and remove their machines at the end. They
 run the quota script of the copy, and give the switch `quota_override` its old
@@ -385,5 +366,7 @@ updates such a machine: TASK-261.5 removed `update-agent.sh`.
 When no machine has the old layout and no agent shows `image_outdated`, delete
 `opt/` in the machine directory: `sudo rm -r /var/lib/hagent-machines/opt`.
 
-With an image before version 11, the app refuses to create a new machine (error
-`image_outdated`). The machines that exist keep running.
+**The image of an old machine.** An app before TASK-264.2 made machines from the
+alias `hagent-default`. The app no longer uses this alias. It never changes or
+removes these images. The machines that exist keep running. The key `image` of
+the `machine` section has no effect now.

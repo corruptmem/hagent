@@ -77,5 +77,8 @@ The operator decided this on 2026-12-23 (TASK-261).
 - Replaces the part of ADR 2026-12-18 "Run machine agents only" that keeps the
   default agent, the runner, the client library and the repository format. The
   other parts of that ADR stay.
+- 2026-12-25: [ADR "Start machine agents from published images"](2026-12-25-start-machine-agents-from-published-images.md)
+  replaces the parts about the template. A new machine starts from a published
+  image that holds the agent and its packages.
 - Backlog: TASK-261 and its subtasks.
 - Revisit if installs with no access to a git host or to PyPI become a goal.
