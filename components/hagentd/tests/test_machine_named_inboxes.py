@@ -175,6 +175,7 @@ async def test_two_readers_of_two_inboxes_wait_at_the_same_time(
 async def test_open_polls_of_other_inboxes_leave_room_for_default(
     chat_env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("hagent_app.machine.inbox.ALIVE_SECONDS", 0.05)
     env = chat_env
     agent, other = await env.machine_agent(), await env.machine_agent()
     monkeypatch.setattr(inbox_rows, "MAX_NAMED_POLLS", 6)
@@ -549,8 +550,9 @@ async def _default_warns(env: Env, agent_id: str) -> bool:
 
 
 async def test_another_inbox_does_not_change_the_warning_of_default(
-    chat_env: Env,
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("hagent_app.machine.inbox.ALIVE_SECONDS", 0.05)
     env = chat_env
     agent = await _agent(env)
     # An item that waits in another inbox gives no warning of ``default``.

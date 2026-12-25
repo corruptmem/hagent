@@ -1003,7 +1003,10 @@ async def test_a_reader_that_is_gone_takes_no_item(env: Env) -> None:
     await wait_until(lambda: (agent.id, "default") not in polls)
 
 
-async def test_a_stop_of_the_channel_ends_the_long_polls(env: Env) -> None:
+async def test_a_stop_of_the_channel_ends_the_long_polls(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("hagent_app.machine.inbox.ALIVE_SECONDS", 0.05)
     agent = await env.machine_agent()
     assert env.machine.inbox is not None
     polls = env.machine.inbox._polls

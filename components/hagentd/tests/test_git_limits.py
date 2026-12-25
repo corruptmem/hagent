@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -136,12 +137,17 @@ async def test_many_spawns_while_threads_run(tmp_path: Path) -> None:
     """Spawns while worker threads allocate, as in the app (the database
     thread, DNS lookups)."""
     stop = threading.Event()
+    # The busy threads hold the interpreter for 5 ms at a time, so each step of
+    # the event loop waits for 20 ms. A shorter turn also gives more switches
+    # between a spawn and an allocation.
+    interval = sys.getswitchinterval()
 
     def busy() -> None:
         while not stop.is_set():
             _ = [bytearray(4096) for _ in range(64)]
 
     threads = [threading.Thread(target=busy) for _ in range(4)]
+    sys.setswitchinterval(0.0002)
     for thread in threads:
         thread.start()
     try:
@@ -156,4 +162,5 @@ async def test_many_spawns_while_threads_run(tmp_path: Path) -> None:
         stop.set()
         for thread in threads:
             thread.join()
+        sys.setswitchinterval(interval)
     assert {int(f) * 1024 for f in found} == {GIT_MEMORY_BYTES}

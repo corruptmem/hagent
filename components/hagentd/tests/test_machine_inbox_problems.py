@@ -67,7 +67,10 @@ async def _found(env: Env, agent_id: str) -> list[tuple[str, str | None]]:
 # --------------------------------------------------------------- no reader
 
 
-async def test_an_inbox_that_nobody_reads_warns_with_its_name(chat_env: Env) -> None:
+async def test_an_inbox_that_nobody_reads_warns_with_its_name(
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("hagent_app.machine.inbox.ALIVE_SECONDS", 0.05)
     env = chat_env
     agent, other = await _agent(env), await _agent(env)
     await _fill(env, agent.id, 1, "sensor")

@@ -358,7 +358,10 @@ def _first_chunk(provider: str) -> str:
 @pytest.mark.parametrize("opened", [False, True])
 @pytest.mark.parametrize("case", [OPENAI, OPENROUTER])
 async def test_stalled_stream_fails_with_a_timeout(
-    providers_env: StartEnv, case: tuple[str, str, str], opened: bool
+    providers_env: StartEnv,
+    case: tuple[str, str, str],
+    opened: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The stream stalls before or after its first chunk. The read timeout
     comes after the send, so the meter records an estimate either way
@@ -373,7 +376,10 @@ async def test_stalled_stream_fails_with_a_timeout(
             chat_read_timeout_seconds=1.0,
         )
         metered = env.component.chat_model(provider, model, agent_id="a1")  # type: ignore[arg-type]
-        with pytest.raises(ModelAPIError, match=r"(?i)timed out|timeout") as info:
+        with (
+            jump_clock(monkeypatch),
+            pytest.raises(ModelAPIError, match=r"(?i)timed out|timeout") as info,
+        ):
             await Agent(metered).run("Colour?")
         assert not isinstance(info.value, ModelRequestTimeout)
         [row] = await env.calls()

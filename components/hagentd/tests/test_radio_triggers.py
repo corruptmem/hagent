@@ -36,6 +36,7 @@ from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
+from helpers.jump_clock import jump_clock
 from helpers.scheduling import keep_limits, set_limits
 from helpers.wait import wait_until
 from test_scheduler import FakeRouter
@@ -149,7 +150,9 @@ def _new(n: int) -> RadioEvent:
 
 
 @pytest.mark.usefixtures("no_floor")
-async def test_a_burst_of_adverts_gives_one_fire(home: FakeHA, tmp_path: Path) -> None:
+async def test_a_burst_of_adverts_gives_one_fire(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async with radio_env(home, tmp_path) as env:
         agent = await env.agent(scheduling__debounce_seconds=0, **RADIO)
         created = await env.trigger(
@@ -158,11 +161,12 @@ async def test_a_burst_of_adverts_gives_one_fire(home: FakeHA, tmp_path: Path) -
         assert created.ok, created.error
         # 40 writes of the store in quick succession, each with new devices:
         # a burst of adverts from 80 addresses.
-        for n in range(40):
-            env.radio.emit(_new(2 * n), _new(2 * n + 1))
-            await asyncio.sleep(0.005)
-        await wait_until(lambda: len(env.router.requests) >= 1)
-        await asyncio.sleep(0.8)
+        with jump_clock(monkeypatch):
+            for n in range(40):
+                env.radio.emit(_new(2 * n), _new(2 * n + 1))
+                await asyncio.sleep(0.005)
+            await wait_until(lambda: len(env.router.requests) >= 1)
+            await asyncio.sleep(0.8)
         [request] = env.router.requests
         assert request.source == "event"
         assert request.data["count"] == 80
@@ -279,26 +283,27 @@ async def test_a_stream_longer_than_the_window(
             agent, radio_events=["device_new"], debounce_seconds=0.2
         )
         assert created.ok, created.error
-        # 2 s of events, one each 50 ms: ten debounce windows. The maximum
-        # wait is 0.6 s.
-        loop = asyncio.get_running_loop()
-        sent = 0
-        # The gaps longer than the debounce: each can end a quiet period
-        # (a slow host under scripts/heavy).
-        long_gaps = 0
-        started = last = loop.time()
-        for n in range(40):
-            now = loop.time()
-            if now - last > 0.2:
-                long_gaps += 1
-            last = now
-            env.radio.emit(_new(n))
-            sent += 1
-            await asyncio.sleep(0.05)
-        elapsed = loop.time() - started
-        await wait_until(
-            lambda: sum(r.data["count"] for r in env.router.requests) >= sent
-        )
+        with jump_clock(monkeypatch):
+            # 2 s of events, one each 50 ms: ten debounce windows. The maximum
+            # wait is 0.6 s.
+            loop = asyncio.get_running_loop()
+            sent = 0
+            # The gaps longer than the debounce: each can end a quiet period
+            # (a slow host under scripts/heavy).
+            long_gaps = 0
+            started = last = loop.time()
+            for n in range(40):
+                now = loop.time()
+                if now - last > 0.2:
+                    long_gaps += 1
+                last = now
+                env.radio.emit(_new(n))
+                sent += 1
+                await asyncio.sleep(0.05)
+            elapsed = loop.time() - started
+            await wait_until(
+                lambda: sum(r.data["count"] for r in env.router.requests) >= sent
+            )
         counts = [r.data["count"] for r in env.router.requests]
         # One delivery at most each maximum wait while the stream goes on,
         # one after its end, and one more for each long gap: not one for
@@ -311,13 +316,14 @@ async def test_a_stream_longer_than_the_window(
         assert sum(counts) == sent
 
 
-async def test_a_quiet_period_gives_one_fire(home: FakeHA, tmp_path: Path) -> None:
+async def test_a_quiet_period_gives_one_fire(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Events closer than the debounce join one delivery, also when they
     span more than one debounce in all."""
     async with radio_env(home, tmp_path) as env:
         agent = await env.agent(scheduling__debounce_seconds=0, **RADIO)
-        # A debounce of 1 s against gaps of 0.15 s: a slow host under
-        # scripts/heavy keeps each gap inside the debounce.
+        # A debounce of 1 s against gaps of 0.3 s: the events span 1.5 s.
         created = await env.trigger(
             agent,
             radio_events=["device_new"],
@@ -325,17 +331,20 @@ async def test_a_quiet_period_gives_one_fire(home: FakeHA, tmp_path: Path) -> No
             debounce_seconds=1.0,
         )
         assert created.ok, created.error
-        loop = asyncio.get_running_loop()
-        longest = 0.0
-        last = loop.time()
-        for n in range(6):
-            now = loop.time()
-            if n:
-                longest = max(longest, now - last)
-            last = now
-            env.radio.emit(_new(1))
-            await asyncio.sleep(0.15)
-        await wait_until(lambda: sum(r.data["count"] for r in env.router.requests) >= 6)
+        with jump_clock(monkeypatch):
+            loop = asyncio.get_running_loop()
+            longest = 0.0
+            last = loop.time()
+            for n in range(6):
+                now = loop.time()
+                if n:
+                    longest = max(longest, now - last)
+                last = now
+                env.radio.emit(_new(1))
+                await asyncio.sleep(0.3)
+            await wait_until(
+                lambda: sum(r.data["count"] for r in env.router.requests) >= 6
+            )
         counts = [r.data["count"] for r in env.router.requests]
         assert sum(counts) == 6
         if longest < 1.0:

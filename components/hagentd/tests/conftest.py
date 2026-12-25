@@ -87,7 +87,12 @@ def _migrate_from_template(conn: sqlite3.Connection) -> list[int]:
         template = database.connect(":memory:")
         _TEMPLATE.append((template, migrate(template)))
     template, applied = _TEMPLATE[0]
+    # With the WAL, the copy goes to the disk two times: into the WAL file, and
+    # into the database at the checkpoint of the close.
+    [mode] = conn.execute("PRAGMA journal_mode").fetchone()
+    conn.execute("PRAGMA journal_mode = OFF")
     template.backup(conn)
+    conn.execute(f"PRAGMA journal_mode = {mode}")
     return list(applied)
 
 

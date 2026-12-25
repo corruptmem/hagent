@@ -905,10 +905,11 @@ async def test_a_blocked_hot_add_is_logged_once_and_the_machine_runs(
 
 
 async def test_a_machine_with_a_blocked_mount_starts_without_it(
-    env: Env, caplog: pytest.LogCaptureFixture
+    env: Env, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Review S2: root unmounts ``/hagent`` and puts a file there. The next
     start fails with the device, so the app starts without it."""
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
     agent = await _machine(env)
     await _idle(env)
     assert env.fake is not None

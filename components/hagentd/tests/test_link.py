@@ -1496,7 +1496,9 @@ async def test_the_duration_query_reads_only_the_newest_rows(
     await env.ctx.db.run(check)
 
 
-async def test_run_marks_send_at_most_one_snapshot_per_interval(env: Env) -> None:
+async def test_run_marks_send_at_most_one_snapshot_per_interval(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """AC4: the app reads the duration fields at most once in each
     ``agent_update_seconds``. A status change inside the interval still
     sends the snapshot at once, with the cached durations. One deferred
@@ -1528,11 +1530,12 @@ async def test_run_marks_send_at_most_one_snapshot_per_interval(env: Env) -> Non
     # The end of the run can send one more snapshot at once (activity and
     # result). The deferred snapshot at the end of the interval holds the
     # fresh durations.
-    while (snap := (await receive_type(ws, "agent"))["agent"])[
-        "last_invocation"
-    ] is None:
-        assert loop.time() - read < interval
-    assert loop.time() - read >= interval * 0.9
+    with jump_clock(monkeypatch):
+        while (snap := (await receive_type(ws, "agent"))["agent"])[
+            "last_invocation"
+        ] is None:
+            assert loop.time() - read < interval
+        assert loop.time() - read >= interval * 0.9
     assert snap["last_invocation"]["invocation_id"] == result["invocation_id"]
     assert agent.id not in env.link._deferred
 
