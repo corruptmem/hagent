@@ -28,6 +28,7 @@ const MACHINE = hexId(0xa001, 7);
 const HOUSE = hexId(0xb001, 1);
 const COPY = hexId(0xb001, 3);
 const SKILL = hexId(0x5c01, 1);
+const room = (n) => `rooms/room-${hexId(0xf001, n)}`;
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 
 /** Search in the finder of skills, and wait for the list. */
@@ -73,6 +74,43 @@ const SCREENS = [
         .waitFor(),
   ],
   ["agents-empty", "agents?empty=1"],
+  [
+    "room-new",
+    "agents",
+    async (page) => {
+      await page.getByRole("button", { name: "New room" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Name").fill("Heat and hot water");
+      await dialog.getByRole("checkbox").nth(0).check();
+      await dialog.getByRole("checkbox").nth(1).check();
+    },
+  ],
+  ["room", room(1)],
+  [
+    "room-wake",
+    room(1),
+    async (page) => {
+      await page
+        .getByRole("button", { name: "Hot water", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "Tariff watcher", exact: true })
+        .click();
+      await page.getByRole("textbox", { name: "Message" }).fill("Go on.");
+    },
+  ],
+  [
+    "room-members",
+    room(1),
+    (page) =>
+      page.getByRole("button", { name: /^Agents in this room/ }).click(),
+  ],
+  ["room-paused", room(2)],
+  [
+    "room-many",
+    room(3),
+    (page) => page.getByRole("button", { name: "All", exact: true }).click(),
+  ],
   ["agent-new", "agents/new"],
   ["agent-new-machine", "agents/new/machine"],
   [

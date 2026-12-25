@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import type { ChatSummary, NewestMessage } from "../api/chats";
+import type { Room } from "../api/rooms";
 import type { AgentSummary } from "../api/types";
 import { nameText } from "../components/plainText";
 import { StatusChip } from "../components/ui";
@@ -7,15 +8,9 @@ import { UnreadBadge } from "../components/UnreadBadge";
 import { findHarness, useHarnesses } from "../harnesses/descriptors";
 import { CHATS_TEXT, PIN_TEXT, SUB_AGENTS } from "../help";
 import { agentMode, initials } from "./agentMode";
+import { plain } from "./chat/preview";
 import { ago, when } from "./inspect/format";
-
-/** The text without the marks of Markdown that a line of text shows most. */
-function plain(text: string): string {
-  return text
-    .replace(/^#{1,6} /, "")
-    .replace(/\*\*|`/g, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
-}
+import { RoomRow } from "./rooms/RoomRow";
 
 function Preview({ newest }: { newest: NewestMessage | null }) {
   if (!newest) return CHATS_TEXT.none;
@@ -28,31 +23,48 @@ function Preview({ newest }: { newest: NewestMessage | null }) {
 }
 
 /**
- * The agents as a list of chats: the home screen of a phone (TASK-267.3). Each
- * row is one link to the chat, with the newest message and the unread count.
- * The chat with the newest message is first.
+ * The agents and the rooms as a list of chats: the home screen of a phone
+ * (TASK-267.3, TASK-268.3). Each row is one link to the chat, with the newest
+ * message and the unread count. The chat with the newest message is first.
  */
 export function ChatList({
   agents,
   chats,
+  rooms,
   pins,
 }: {
   agents: AgentSummary[];
   /** Undefined while the list loads or when it failed. */
   chats: ChatSummary[] | undefined;
+  rooms: Room[];
   /** The open pins of each agent. */
   pins: Map<string, number>;
 }) {
   const harnesses = useHarnesses();
   const byAgent = new Map((chats ?? []).map((c) => [c.agent_id, c]));
-  const time = (a: AgentSummary) =>
-    Date.parse(byAgent.get(a.id)?.newest?.at ?? "") || 0;
-  const rows = [...agents].sort(
-    (a, b) => time(b) - time(a) || a.name.localeCompare(b.name),
+  const rows = [
+    ...agents.map((agent) => ({
+      agent,
+      room: null,
+      name: agent.name,
+      at: byAgent.get(agent.id)?.newest?.at ?? "",
+    })),
+    // A new room has no message: its place comes from its start.
+    ...rooms.map((room) => ({
+      agent: null,
+      room,
+      name: room.name,
+      at: room.newest?.at ?? room.created_at,
+    })),
+  ].sort(
+    (a, b) =>
+      (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0) ||
+      a.name.localeCompare(b.name),
   );
   return (
     <ul className="chat-list" aria-label={CHATS_TEXT.list}>
-      {rows.map((agent) => {
+      {rows.map(({ agent, room }) => {
+        if (!agent) return <RoomRow key={room.id} room={room} />;
         const chat = byAgent.get(agent.id);
         const newest = chat?.newest ?? null;
         const unread = chat?.unread ?? 0;

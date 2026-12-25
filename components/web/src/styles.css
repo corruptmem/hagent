@@ -8690,3 +8690,219 @@ i.theme-window-card {
     font-family: var(--hg-font-family-code);
   }
 }
+
+/* --------------------------------------------------- Rooms (TASK-268.3) */
+
+.rooms-home h2 {
+  margin: 0 0 var(--hg-space-2);
+  font-size: var(--hg-font-size-l);
+}
+
+.agent-avatar.room-avatar {
+  background: var(--hg-color-neutral-tint);
+  color: var(--hg-color-text-muted);
+}
+
+.room-link-members {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+  min-width: 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+}
+
+.room-link-members > :last-child,
+.room-members-names {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-head {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-3);
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border-bottom: 1px solid var(--hg-color-divider);
+}
+
+.dialog .room-agents + h3 {
+  margin: var(--hg-space-4) 0 var(--hg-space-1);
+}
+
+.room-head-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.room-head h1 {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--hg-font-size-l);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.ghost.room-members {
+  display: flex;
+  justify-content: flex-start;
+  max-width: 100%;
+  padding: 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-normal);
+}
+
+.room-members .icon {
+  flex: none;
+}
+
+.room-paused {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2);
+  margin: var(--hg-space-2) var(--hg-space-3) 0;
+  font-size: var(--hg-font-size-s);
+}
+
+/* The script keeps the place (`usePlace`). Two ways at once would move the
+ * text two times. */
+.room-scroll {
+  position: relative;
+  overflow-anchor: none;
+}
+
+.room-mentions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.is-own > .room-mentions {
+  justify-content: flex-end;
+}
+
+.room-mentions li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-rows .meta + .machine-room-link {
+  margin-left: 6px;
+  font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
+}
+
+.room-withheld {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
+}
+
+.room-withheld svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.room-wake {
+  padding: 10px 14px 0;
+}
+
+/* Many agents scroll in their own box: the messages keep their room. */
+.room-wake-agents {
+  max-height: 104px;
+  overflow-y: auto;
+}
+
+.room-wake-agents .filter-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-wake-line {
+  margin: 6px 0 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
+}
+
+.room-agents {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.room-agents li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-3);
+  min-height: 44px;
+}
+
+.room-agents li + li {
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+.room-agents label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--hg-space-2);
+  min-width: 0;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+
+.room-agent-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--hg-space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.room-said:focus {
+  outline: none;
+}
+
+.room-said:empty,
+.room-note:empty {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .room-wake {
+    padding: 8px 10px 0;
+  }
+
+  .room-head {
+    padding-inline: var(--hg-space-2);
+  }
+
+  .room-paused {
+    margin-inline: var(--hg-space-2);
+  }
+
+  .room-wake-agents .filter-chip,
+  button.ghost.room-members {
+    min-height: 44px;
+  }
+}

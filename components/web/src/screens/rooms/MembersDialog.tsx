@@ -1,0 +1,112 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import { agentsQuery } from "../../api/queries";
+import { roomsApi, storeRoom, type Room } from "../../api/rooms";
+import { ErrorMessage } from "../../components/ErrorMessage";
+import { Dialog, StatusChip } from "../../components/ui";
+import { ROOMS_TEXT } from "../../help";
+import { agentName } from "./names";
+
+/** The agents of a room: add one, remove one. */
+export function MembersDialog({
+  room,
+  onClose,
+}: {
+  room: Room;
+  onClose: () => void;
+}) {
+  const client = useQueryClient();
+  const agents = useQuery(agentsQuery());
+  const [said, setSaid] = useState("");
+  const status = useRef<HTMLParagraphElement>(null);
+  const change = useMutation({
+    mutationFn: ({ id, add }: { id: string; name: string; add: boolean }) =>
+      add ? roomsApi.add(room.id, id) : roomsApi.remove(room.id, id),
+    onMutate: () => {
+      setSaid("");
+    },
+    onSuccess: (after, { name, add }) => {
+      storeRoom(client, after);
+      setSaid(add ? ROOMS_TEXT.granted(name) : ROOMS_TEXT.removed(name));
+      // The button of the row is gone: keep the focus in the dialog.
+      status.current?.focus();
+    },
+  });
+  const inside = new Set(room.members.map((m) => m.agent_id));
+  const others = (agents.data ?? [])
+    .filter((a) => !a.parent_agent_id && !inside.has(a.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return (
+    <Dialog
+      label={ROOMS_TEXT.members}
+      onClose={onClose}
+      actions={
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
+      }
+    >
+      <ErrorMessage error={change.error ?? agents.error} />
+      <p ref={status} className="room-said" role="status" tabIndex={-1}>
+        {said}
+      </p>
+      {room.members.length === 0 ? (
+        <p className="meta">{ROOMS_TEXT.empty}</p>
+      ) : (
+        <ul className="room-agents" aria-label={ROOMS_TEXT.members}>
+          {room.members.map((m) => {
+            const name = agentName(m.name);
+            return (
+              <li key={m.agent_id}>
+                <span className="room-agent-name">
+                  {name}
+                  {m.enabled ? null : <StatusChip>{ROOMS_TEXT.off}</StatusChip>}
+                  {m.added_by === "agent" ? (
+                    <span className="meta">{ROOMS_TEXT.byAgent}</span>
+                  ) : null}
+                </span>
+                <button
+                  type="button"
+                  className="small"
+                  aria-label={ROOMS_TEXT.removeOne(name)}
+                  disabled={change.isPending}
+                  onClick={() => {
+                    change.mutate({ id: m.agent_id, name, add: false });
+                  }}
+                >
+                  Remove
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {others.length > 0 ? (
+        <>
+          <h3>{ROOMS_TEXT.add}</h3>
+          <ul className="room-agents" aria-label={ROOMS_TEXT.add}>
+            {others.map((a) => {
+              const name = agentName(a.name);
+              return (
+                <li key={a.id}>
+                  <span className="room-agent-name">{name}</span>
+                  <button
+                    type="button"
+                    className="small"
+                    aria-label={ROOMS_TEXT.addOne(name)}
+                    disabled={change.isPending}
+                    onClick={() => {
+                      change.mutate({ id: a.id, name, add: true });
+                    }}
+                  >
+                    Add
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ) : null}
+    </Dialog>
+  );
+}
