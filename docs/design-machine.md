@@ -3175,9 +3175,12 @@ operator, through the sandbox origin of the agent.
   UI and the pages of each other agent on the same host. A script of a page can
   still read and write the cookies of the host with `document.cookie`. So a
   page must not keep a secret in a cookie. A script cannot read or replace the
-  session cookie of the UI (`design.md` section 6.1): it is `HttpOnly`, and its
-  name has the prefix `__Host-Http-`. A script can set many cookies, so that
-  the browser drops the session cookie. The person then signs in again.
+  session cookie of the UI (`design.md` section 6.1), because it is `HttpOnly`.
+  While the browser has no session cookie, the prefix `__Host-Http-` of the name
+  stops a script that sets one. A browser that does not know this prefix lets the
+  script set it, but the value opens a session only if the script has a valid
+  one. A script can set many cookies, so that the browser drops the session
+  cookie. The person then signs in again.
 - With the login on, each request to a sandbox origin needs a session
   (TASK-267.1). The end of the session closes the open answers of the port.
 - WebSocket upgrades do not pass in this version. Section 18.16 gives the

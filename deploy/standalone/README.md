@@ -586,8 +586,14 @@ The proxy must serve two things with the same host name:
 - The UI, on port 443.
 - Each port of the sandbox origins, on the same port number. Without this part,
   the pages of the machine agents do not open. The default range is 18000 to
-  18999. This guide uses 18000 to 18099, one port for each machine agent: 1000
-  ports pass the default connection limit of nginx (`worker_connections`).
+  18999. This guide uses 18000 to 18099, because 1000 ports pass the default
+  connection limit of nginx (`worker_connections`).
+
+The app gives a new agent a port that no agent had before. So the numbers grow
+with each agent that you make, also after you delete one. The range must
+include the highest port in use: the links to the pages of a machine show the
+port. A page above the range does not open. Select a larger range if you need
+it, and raise `worker_connections` with it.
 
 ### Set up the proxy
 
@@ -634,23 +640,30 @@ The proxy must serve two things with the same host name:
    server {
      listen 192.0.2.20:443 ssl;
      server_name hagent.example.lan;
+     access_log off;
      location / { proxy_pass http://127.0.0.1:8099; }
    }
 
    server {
      listen 192.0.2.20:18000-18099 ssl;
      server_name hagent.example.lan;
+     access_log off;
      location / { proxy_pass http://127.0.0.1:$server_port; }
    }
    ```
 
    `Host` must be `$http_host`, with the port. The app compares it with
-   `ingress.ui_origins`.
+   `ingress.ui_origins`. Keep `access_log off` in both servers: the access log
+   of nginx holds each address with its query, and so the login code of HA.
 3. The app sees the address of the proxy, not of the browser. So
    `ingress.allowed_addresses` must have the address from which the proxy
    connects. The log of the app shows it when it refuses the first request.
    nginx now checks the address of the browser (`allow` and `deny`). Remove the
    other addresses from the list, so that nobody goes around the proxy.
+
+   **Do this step together with the next part, in one restart.** With the login
+   off and the address of the proxy in the list, each computer that nginx allows
+   has all rights of the operator.
 
 ### Turn the login on
 
@@ -679,5 +692,9 @@ Webhooks and the integration link need no login.
 
 ### Turn the login off
 
-Remove `login.ha_url` and restart the app. Do this when you cannot sign in. The
-app then admits each address in `ingress.allowed_addresses` with no login.
+Do this when you cannot sign in.
+
+1. Limit `allow` in the nginx file to your own computer, and reload nginx. The
+   app sees only the address of the proxy. So with the login off, each computer
+   that nginx allows has all rights of the operator.
+2. Remove `login.ha_url` and restart the app.
