@@ -1,10 +1,11 @@
 ---
 id: TASK-268.2
 title: 'Rooms: store, channel routes and hagent-cli'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-25 03:17'
-updated_date: '2026-12-25 03:18'
+updated_date: '2026-12-25 04:19'
 labels:
   - peers
   - machine

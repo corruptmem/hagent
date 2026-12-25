@@ -4,6 +4,7 @@ title: Agents call the api port of a peer
 status: To Do
 assignee: []
 created_date: '2026-12-25 03:17'
+updated_date: '2026-12-25 04:19'
 labels:
   - peers
   - machine
@@ -33,4 +34,11 @@ An agent gets an answer from the code of a peer with no model turn. Only the ope
 - [ ] #5 An agent can list the ports of its peers that it can call
 - [ ] #6 The view of the traffic shows each call in one row, with its bodies on a click, under the same size, secret and retention rules
 - [ ] #7 hagent-cli has a command for each route, and its route test passes
+- [ ] #8 The stored bodies of one agent have a total size limit, because API calls have no low hourly limit
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-268.1: machine_call_bodies fits API calls. The CHECK of machine_port_calls.kind permits only webhook and a2a, so a new kind needs a migration.
+<!-- SECTION:NOTES:END -->
