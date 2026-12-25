@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-25 03:17'
-updated_date: '2026-12-25 05:34'
+updated_date: '2026-12-25 06:09'
 labels:
   - peers
   - machine
@@ -42,4 +42,6 @@ An agent gets an answer from the code of a peer with no model turn. Only the ope
 
 <!-- SECTION:NOTES:BEGIN -->
 From TASK-268.1: machine_call_bodies fits API calls. The CHECK of machine_port_calls.kind permits only webhook and a2a, so a new kind needs a migration.
+
+Merged into main 2026-12-25 after the review of the lead. Not deployed. Test on the VM with a real Incus proxy device: a program that does not listen must give port_down, and a machine that does not run must give machine_busy. Open: a refused call has no record, and a program that polls fills the thread of the traffic view.
 <!-- SECTION:NOTES:END -->

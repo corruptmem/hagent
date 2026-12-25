@@ -1,10 +1,11 @@
 ---
 id: TASK-268.5
 title: 'hagent-default-template: the agent uses rooms and peer APIs'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-25 03:17'
-updated_date: '2026-12-25 05:20'
+updated_date: '2026-12-25 06:09'
 labels:
   - peers
 dependencies:
