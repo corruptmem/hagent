@@ -19,7 +19,8 @@ async def test_a_wait_takes_no_real_time(monkeypatch: pytest.MonkeyPatch) -> Non
     with jump_clock(monkeypatch):
         start = asyncio.get_running_loop().time()
         await asyncio.sleep(600)
-        assert asyncio.get_running_loop().time() - start >= 600
+        # The difference of two floats can be a little below 600.
+        assert asyncio.get_running_loop().time() - start > 599.999
     assert _REAL() - real < 60
     assert time.monotonic is _REAL
 
@@ -65,7 +66,7 @@ async def test_a_limit_still_ends_a_wait(monkeypatch: pytest.MonkeyPatch) -> Non
     with jump_clock(monkeypatch) as jumped, pytest.raises(TimeoutError):
         async with asyncio.timeout(600):
             await asyncio.Event().wait()
-    assert jumped() >= 600
+    assert jumped() > 599.999
 
 
 async def test_a_limit_ends_a_wait_for_a_thread(
