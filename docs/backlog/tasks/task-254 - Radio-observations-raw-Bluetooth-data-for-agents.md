@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-25 21:10'
+updated_date: '2026-12-25 21:15'
 labels:
   - radio
   - integration
@@ -43,4 +43,6 @@ Decisions (operator, 2026-12-18):
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25 backlog review at 6339f742. Criterion 2: design.md section 6 and section 8, and docs/link.md. Criterion 3 needs 24 h of live data. The tap sends records to the live app since its start on 2026-12-25 at 20:58 UTC.
+
+2026-12-25 correction of the backlog review: the tap sends records to the live app since 2026-12-18, not since 2026-12-25. Criterion 3 still needs evidence from HA Core: 24 h with no event-loop stall from the tap.
 <!-- SECTION:NOTES:END -->
