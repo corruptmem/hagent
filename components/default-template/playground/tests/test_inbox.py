@@ -14,12 +14,13 @@ from typing import Any
 
 import hub as playground
 import pytest
-from hub import ChannelHandler, Hub, RefusedError, Unix
+from hub import ChannelHandler, Hub, Unix
+from room import RefusedError, now
 
 CLI = Path(__file__).parents[1] / "agent" / "hagent-cli"
 
 type Json = dict[str, Any]
-ROOM = playground.ROOM["id"]
+ROOM = f"room-{1:032x}"
 
 
 def always() -> bool:
@@ -64,7 +65,7 @@ class Machine:
             self.hub.act(action, body)
 
     def end_lease(self, ident: str) -> None:
-        self.hub.items[ident]["lease_until"] = playground.now(-1)
+        self.hub.items[ident]["lease_until"] = now(-1)
 
 
 @pytest.fixture
@@ -308,7 +309,7 @@ def test_the_agent_and_a_second_agent_talk_in_a_room(machine: Machine) -> None:
     (item,) = machine.json("read")["items"]
     assert (item["kind"], item["cause"]) == ("room", "room")
     assert item["data"] == {
-        "room": playground.ROOM,
+        "room": {"id": ROOM, "name": "Playground room"},
         "message_id": 2,
         "sender": {"kind": "agent", "id": "second", "name": "Second agent"},
         "text": "Is it warm?",

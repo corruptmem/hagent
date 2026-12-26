@@ -5,8 +5,8 @@ It serves three things, with only the standard library:
 - the channel of the agent at /hagent/ipc/hagent.sock, in the form of hagent, so
   that the agent runs with no change. It has only the routes that the agent
   and the inbox and room commands of the hagent-cli here use, and it keeps
-  everything in memory. It has one room. The developer writes there as a person
-  or as the second agent;
+  everything in memory. It has one room (room.py). The developer writes there as a
+  person or as the second agent;
 - the model addresses at 127.0.0.1:3180. It adds the key, sends the call to the
   provider and records it;
 - the page and its API at port 8000. The chat on the page comes only from the
@@ -28,13 +28,13 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from conversation import Answer, Conversation, Fork, read_answer
+from room import Created, Member, RefusedError, Room, now, refuse, whole
 
 IPC = Path("/hagent/ipc")
 PAGE = Path(__file__).with_name("index.html")
@@ -45,11 +45,12 @@ HOSTS |= {os.environ["PLAY_HOST"]} if os.environ.get("PLAY_HOST") else set()
 BRIEF = (
     "A developer tries you out on a workstation. There is no Home Assistant and no"
     " hagent here. Of hagent-cli, only `inbox read`, `inbox add`, `inbox ack`,"
-    " `inbox renew`, `room list`, `room get`, `room read` and `room post` work. There"
-    " is one room, with a second agent in it. You cannot send a message, a question"
-    " or a request with hagent-cli. In a turn that nobody waits for, first write what"
-    " you would send with `message post` as your text: the developer sees it on the"
-    " page. Then call `end_silently`. Your shell and tmux work. The container has no"
+    " `inbox renew`, `room list`, `room get`, `room read`, `room post`, `room react`"
+    " and `room unreact` work. There is one room, with a second agent in it. You"
+    " cannot send a message, a question or a request with hagent-cli. In a turn of the"
+    " chat that nobody waits for, first write what you would send with `message post`"
+    " as your text: the developer sees it on the page. Then call `end_silently`. Do"
+    " not do this in a turn of a room. Your shell and tmux work. The container has no"
     " systemd: run a service in its own tmux session. It stops when the developer"
     " selects Stop or New chat, and when your program starts again."
 )
@@ -66,42 +67,18 @@ INBOX = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MAX_WAITING = 1000  # In one inbox.
 MAX_ATTEMPTS = 5
 MAX_DATA = 64 * 1024
-MAX_ROOM_TEXT = 8000
+# The small models that `GET /self` offers. The agent takes the one with the provider
+# of its chat model for the quick check of a room.
+SMALL = (
+    "openai/gpt-6-luna",
+    "anthropic/claude-haiku-5-5",
+    "openrouter/openai/gpt-6-luna",
+)
 # The members of the room, and the person who uses the page.
 AGENT = {"kind": "agent", "id": "playground", "name": "Playground"}
 SECOND = {"kind": "agent", "id": "second", "name": "Second agent"}
 PERSON = {"kind": "person", "id": "developer", "name": "Developer"}
 WRITER = {"user_id": PERSON["id"], "user_name": PERSON["name"]}
-ROOM = {"id": f"room-{1:032x}", "name": "Playground room"}
-
-
-class RefusedError(Exception):
-    def __init__(self, status: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status, self.code = status, code
-
-
-class Created(dict[str, Any]):
-    """An answer with the status 201."""
-
-
-def now(later: float = 0) -> str:
-    """The time in ``later`` seconds. The order of the texts is the time order."""
-    at = datetime.now(UTC) + timedelta(seconds=later)
-    return at.isoformat(timespec="milliseconds")
-
-
-def refuse(message: str, code: str = "bad_request", status: int = 400) -> NoReturn:
-    raise RefusedError(status, code, message)
-
-
-def whole(name: str, value: Any, low: int, high: int) -> int:
-    """A whole number of a query or a body, in its limits."""
-    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value):
-        value = int(value)
-    if type(value) is not int or not low <= value <= high:
-        refuse(f"{name} must be {low} to {high}")
-    return value
 
 
 def inbox_name(value: Any) -> str:
@@ -141,28 +118,25 @@ def event_of(body: Any) -> tuple[str, str | None, bool, dict[str, Any]]:
     return inbox, key, merge, {"name": name, "text": text, "data": data}
 
 
-def mentions_of(
-    sender: dict[str, str], named: list[str]
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The mentions of a room message, and the ones that hagent refuses."""
-    members = {agent["id"]: agent["name"] for agent in (AGENT, SECOND)}
-    found, refused = [], []
-    for ident in dict.fromkeys(named):
-        mention = {"agent_id": ident, "name": members.get(ident), "code": None}
-        if ident == sender["id"]:
-            why = {"code": "peer_self", "reason": "an agent cannot mention itself"}
-        elif ident not in members:
-            why = {"code": "not_member", "reason": "no such agent in the room"}
-        else:
-            found.append(mention | {"state": "waiting"})
-            continue
-        refused.append(mention | {"state": "refused", **why})
-    return found, refused
-
-
 class Hub:
-    def __init__(self) -> None:
-        self.changed = threading.Condition(threading.RLock())
+    """The channel of one agent. More than one agent can share a ``room``: then they
+    also share ``changed``, its lock."""
+
+    def __init__(
+        self,
+        agent: dict[str, str] = AGENT,
+        *,
+        room: Room | None = None,
+        changed: threading.Condition | None = None,
+        controlled: bool = True,
+    ) -> None:
+        self.changed = changed or threading.Condition(threading.RLock())
+        self.agent = agent
+        # False: no run.py starts the agent, so no "Stop" can hold it.
+        self.controlled = controlled
+        # The developer hears each message as the second agent.
+        self.room = room or Room([Member(agent), Member(SECOND, can_hear=True)], PERSON)
+        self.room.members[agent["id"]].put = self.put_room
         self.model = os.environ.get("PLAY_MODEL", "openai/gpt-6-luna")
         self.effort = "low"
         self.brief = BRIEF
@@ -174,7 +148,8 @@ class Hub:
         self.number = 0
         self.orders = 0
         self.last_read = 0.0
-        IPC.joinpath("control.json").unlink(missing_ok=True)
+        if controlled:
+            IPC.joinpath("control.json").unlink(missing_ok=True)
         self.new_run()
 
     # --------------------------------------------------------------- the chat
@@ -189,19 +164,18 @@ class Hub:
         return found
 
     def new_run(self) -> None:
+        self.room.clear()
         self.runs.append(
             {
                 "started": now(),
                 "messages": {},
-                "room": [],
+                "room": self.room.messages,
                 "calls": [],
                 "conversation": Conversation(),
             }
         )
         self.items = {}
         self.keys = {}
-        # The item of each message that mentions the agent.
-        self.mentions: dict[int, str] = {}
 
     def ident(self, kind: str) -> str:
         self.number += 1
@@ -230,7 +204,9 @@ class Hub:
             "id": ident,
             "inbox": inbox,
             "kind": kind,
-            "cause": {"event": "machine", "room": "room"}.get(kind, "operator"),
+            "cause": {"event": "machine", "room": "room", "room_news": "room"}.get(
+                kind, "operator"
+            ),
             "cause_text": text,
             "created_at": now(),
             "state": "queued",
@@ -244,10 +220,16 @@ class Hub:
         self.changed.notify_all()
         return ident
 
+    def put_room(self, kind: str, data: dict[str, Any], text: str) -> dict[str, Any]:
+        """An item of the room. A mention and the news tell the agent about it."""
+        return self.items[self.put(kind, data, text)]
+
     # ------------------------------------------------- the channel of the agent
 
     def held(self) -> bool:
         """True until the agent started again after "Stop" or "New chat"."""
+        if not self.controlled:
+            return False
         try:
             return IPC.joinpath("control.done").read_text() != str(self.orders)
         except OSError:
@@ -280,6 +262,7 @@ class Hub:
                 return {"items": [], "queued": 0, "dropped": 0}
             if inbox == "default":
                 self.last_read = time.monotonic()
+                self.room.tick()
             found = [] if self.held() else self.queued(inbox)
             if found or (left := end - time.monotonic()) <= 0:
                 break
@@ -362,126 +345,35 @@ class Hub:
 
     # --------------------------------------------------------------- the room
 
-    @staticmethod
-    def of_room(ident: str) -> None:
-        if ident != ROOM["id"]:
-            refuse(f"no room {ident!r}", "not_found", 404)
-
-    def room(self) -> dict[str, Any]:
-        written = self.run["room"]
-        members = [
-            {
-                "agent_id": agent["id"],
-                "name": agent["name"],
-                "enabled": True,
-                "added_by": "person",
-                "added_at": self.run["started"],
-            }
-            for agent in (AGENT, SECOND)
-        ]
-        return {
-            **ROOM,
-            "creator": PERSON,
-            "created_at": self.run["started"],
-            "changed_at": written[-1]["at"] if written else self.run["started"],
-            "paused": False,
-            "last_message": len(written),
-            "members": members,
-        }
-
-    def room_page(self, query: Any) -> dict[str, Any]:
-        """One page, oldest first: the newest messages, or the ones before or after
-        a number."""
-        limit = whole("limit", query.get("limit", ["50"])[0], 1, 200)
-        ends = {
-            k: whole(k, query[k][0], 0, 10**9)
-            for k in ("before", "after")
-            if k in query
-        }
-        if len(ends) == 2:  # noqa: PLR2004
-            refuse("send before or after, not both")
-        written = self.run["room"]
-        if "after" in ends:
-            found = [m for m in written if m["id"] > ends["after"]][:limit]
-        else:
-            before = ends.get("before", len(written) + 1)
-            found = [m for m in written if m["id"] < before][-limit:]
-        page: dict[str, Any] = {"messages": found, "before": None, "after": None}
-        if found:
-            first, last = found[0]["id"], found[-1]["id"]
-            page["before"] = first if first > 1 else None
-            page["after"] = last if last < len(written) else None
-        return page
-
-    def settle_mentions(self) -> None:
-        """A mention of the agent has the state of its item. The second agent is
-        done when the developer writes as this agent."""
-        states = {"acked": "done", "failed": "failed"}
-        for message in self.run["room"]:
-            for mention in message["mentions"]:
-                item = self.items.get(self.mentions.get(message["id"], ""))
-                if item and mention["agent_id"] == AGENT["id"]:
-                    mention["state"] = states.get(item["state"], "waiting")
-
-    def write_room(self, sender: dict[str, str], body: Any) -> dict[str, Any]:
-        """A message in the room. Only a mention gives the agent a turn."""
-        if not isinstance(body, dict):
-            refuse("the body must be an object")
-        if unknown := sorted(set(body) - {"text", "mention"}):
-            refuse(f"unknown field {unknown[0]!r}")
-        text, named = body.get("text"), body.get("mention") or []
-        if not isinstance(text, str) or not text.strip() or len(text) > MAX_ROOM_TEXT:
-            refuse(f"text must be a text of 1 to {MAX_ROOM_TEXT} characters")
-        if not isinstance(named, list) or not all(isinstance(n, str) for n in named):
-            refuse("mention must be a list of agent IDs")
-        mentions, refused = mentions_of(sender, named)
-        written = self.run["room"]
-        number = len(written) + 1
-        message = {
-            "id": number,
-            "at": now(),
-            "text": text,
-            "withheld": False,
-            "sender": sender,
-            "mentions": mentions,
-        }
-        if sender is SECOND:
-            for older in written:
-                for mention in older["mentions"]:
-                    if mention["agent_id"] == SECOND["id"]:
-                        mention["state"] = "done"
-        written.append(message)
-        if any(m["agent_id"] == AGENT["id"] for m in mentions):
-            data = {
-                "room": ROOM,
-                "message_id": number,
-                "sender": sender,
-                "text": text,
-            }
-            cause = f"{sender['name']} in {ROOM['name']}"
-            self.mentions[number] = self.put("room", data, cause)
-        self.changed.notify_all()
-        answer = [m | {"reason": None} for m in mentions] + refused
-        return Created(message | {"mentions": answer})
-
-    def rooms(self, method: str, parts: list[str], query: Any, body: Any) -> Any:
+    def rooms(  # noqa: PLR0911 - one step for each route
+        self, method: str, parts: list[str], query: Any, body: Any
+    ) -> Any:
         """The routes below ``/rooms``. The room and its members are fixed."""
-        self.settle_mentions()
+        room = self.room
+        room.settle_mentions()
+        if method != "GET" and self.held():
+            # A program of the time before "Stop" or "New chat".
+            refuse("the agent starts again", "unavailable", 503)
+        if parts == ["hearing"] and method == "PUT":
+            return room.hearing(self.agent["id"], body)
+        if parts and parts != ["hearing"]:
+            room.of_room(parts[0])
         match method, parts:
             case "GET", []:
-                return {"rooms": [self.room()]}
-            case "GET", [ident]:
-                self.of_room(ident)
-                return self.room()
-            case "GET", [ident, "messages"]:
-                self.of_room(ident)
-                return self.room_page(query)
-            case "POST", [ident, "messages"]:
-                self.of_room(ident)
-                if self.held():
-                    # A program of the time before "Stop" or "New chat".
-                    refuse("the agent starts again", "unavailable", 503)
-                return self.write_room(AGENT, body)
+                return {"rooms": [room.shown()]}
+            case "GET", [_]:
+                return room.shown()
+            case "GET", [_, "messages"]:
+                return room.page(query)
+            case "POST", [_, "messages"]:
+                answer = room.write(self.agent, body)
+                self.changed.notify_all()
+                return answer
+            case "PUT", [_, "messages", number, "reactions"]:
+                return room.react(self.agent, number, body.get("emoji"))
+            case "DELETE", [_, "messages", number, "reactions"]:
+                emoji = query.get("emoji", [None])[0]
+                return room.unreact(self.agent, number, emoji)
         raise RefusedError(404, "not_supported", "the playground has no such route")
 
     def channel(  # noqa: PLR0911 - one step for each route
@@ -492,13 +384,14 @@ class Hub:
                 return self.rooms(method, rest, query, body)
             case "GET", ["self"]:
                 return {
-                    "agent_id": AGENT["id"],
-                    "name": AGENT["name"],
+                    "agent_id": self.agent["id"],
+                    "name": self.agent["name"],
                     "chat_model": {
                         "key": self.model,
                         "problem": None,
                         "reasoning_effort": self.effort or None,
                     },
+                    "models": list(dict.fromkeys((self.model, *SMALL))),
                     "operator_instructions": self.brief,
                 }
             case "GET", ["inbox"]:
@@ -541,7 +434,7 @@ class Hub:
         """The state of the page. ``chat`` is absent when the page already has
         the version ``seen``."""
         run = self.runs[number] if number is not None else self.run
-        self.settle_mentions()
+        self.room.settle_mentions()
         forks = run["conversation"].forks
         shown = forks[fork] if fork is not None else run["conversation"].current
         size = sum(len(c["raw"]) for c in run["calls"])
@@ -573,6 +466,9 @@ class Hub:
             "beside": self.beside(run) if run is self.run else [],
             "inboxes": self.waiting() if run is self.run else [],
             "room": run["room"],
+            "quiet": self.room.quiet,
+            "hears": self.room.members[self.agent["id"]].can_hear,
+            "collects": self.room.waits(self.room.members[self.agent["id"]]),
             "version": version,
         }
         if version != seen:
@@ -694,6 +590,8 @@ class Hub:
 
     def order(self, *, reset: bool) -> None:
         self.orders += 1
+        # The agent says it again when it starts.
+        self.room.members[self.agent["id"]].can_hear = False
         new = IPC / "control.new"
         new.write_text(json.dumps({"number": self.orders, "reset": reset}))
         new.replace(IPC / "control.json")
@@ -719,8 +617,15 @@ class Hub:
                     message["item"] = self.put("message", data, "Operator message")
             case "room":
                 sender = SECOND if body.get("as") == "agent" else PERSON
-                mention = [AGENT["id"]] if body.get("mention") else []
-                self.write_room(sender, {"text": body["text"], "mention": mention})
+                mention = [self.agent["id"]] if body.get("mention") else []
+                self.room.write(sender, {"text": body["text"], "mention": mention})
+            case "react":
+                # A second click takes the reaction back.
+                number, emoji = str(body["id"]), body["emoji"]
+                found = self.room.messages[int(number) - 1]["reactions"]
+                mine = any(r["emoji"] == emoji and PERSON in r["by"] for r in found)
+                act = self.room.unreact if mine else self.room.react
+                act(PERSON, number, emoji)
             case "answer":
                 message = self.messages[body["id"]]
                 choice = message["choices"][int(body["choice"])]
@@ -789,9 +694,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def hub(self) -> Hub:
+        return hub
+
     def reply(self, work: Callable[[], Any]) -> None:
         try:
-            with hub.changed:
+            with self.hub().changed:
                 answer = work()
                 status = 201 if isinstance(answer, Created) else 200
                 data = json.dumps(answer).encode()
@@ -816,6 +724,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class ChannelHandler(Handler):
+    def hub(self) -> Hub:
+        """The hub of the agent of this socket."""
+        found: Hub = getattr(self.server, "hub", hub)
+        return found
+
     def there(self) -> bool:
         """True while the agent keeps its connection open."""
         flags = socket.MSG_PEEK | socket.MSG_DONTWAIT
@@ -829,7 +742,7 @@ class ChannelHandler(Handler):
     def serve(self) -> None:
         raw, url = self.body(), urlsplit(self.path)
         self.reply(
-            lambda: hub.channel(
+            lambda: self.hub().channel(
                 self.command,
                 url.path,
                 parse_qs(url.query),
@@ -838,15 +751,34 @@ class ChannelHandler(Handler):
             )
         )
 
-    do_GET = do_POST = do_PATCH = serve  # noqa: N815
+    do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = serve  # noqa: N815
 
 
 class ModelHandler(Handler):
-    """Sends a model call to its provider and records it."""
+    """Sends a model call to its provider and records it. The scenes change the
+    methods before ``do_POST``."""
+
+    def target(self) -> tuple[Hub, str]:
+        """The hub of the agent that calls, and the path of the call."""
+        return hub, self.path
+
+    def key(self, variable: str) -> str | None:
+        return os.environ.get(variable)
+
+    def stops(self) -> str | None:
+        """Why no more call can go out now."""
+        return None
+
+    def record(self, call: dict[str, Any]) -> None:
+        """Get a new call. Its usage is there when ``do_POST`` ends."""
+
+    def connect(self, host: str) -> http.client.HTTPConnection:
+        return http.client.HTTPSConnection(host, timeout=600)
 
     def do_POST(self) -> None:  # noqa: PLR0915 - one call from start to end
         raw = self.body()
-        name, _, rest = self.path.removeprefix("/llm/").partition("/v1")
+        hub, path = self.target()
+        name, _, rest = path.removeprefix("/llm/").partition("/v1")
         if name not in {"openai", "anthropic"} or rest not in MODEL_PATHS:
             self.fail(404, "the playground has no such model address")
             return
@@ -858,7 +790,7 @@ class ModelHandler(Handler):
             raw = json.dumps(
                 body | {"model": model.removeprefix("openrouter/")}
             ).encode()
-        key = os.environ.get(variable)
+        key = self.key(variable)
         call: dict[str, Any] = {
             "model": model,
             "created_at": now(),
@@ -875,7 +807,14 @@ class ModelHandler(Handler):
             call["number"] = len(run["calls"])
             run["calls"].append(call)
             run["conversation"].start(call["number"], body)
+        self.record(call)
         started = time.monotonic()
+        if why := self.stops():
+            # The agent takes it as a spent budget: it waits and tries no more.
+            call |= {"status": 402, "seconds": 0}
+            run["conversation"].end(call["number"], Answer(error=why))
+            self.fail(402, why)
+            return
         if not key:
             message = f"{variable} is not set where you started the playground"
             call |= {"status": 401, "seconds": 0}
@@ -890,7 +829,7 @@ class ModelHandler(Handler):
             headers["x-api-key"] = key
         else:
             headers["authorization"] = f"Bearer {key}"
-        connection = http.client.HTTPSConnection(host, timeout=600)
+        connection = self.connect(host)
         try:
             connection.request("POST", f"{base}{rest}", raw, headers)
             answer = connection.getresponse()

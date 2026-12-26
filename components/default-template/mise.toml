@@ -13,6 +13,10 @@ docker compose up --build || true
 docker compose down --volumes --timeout 2
 """
 
+[tasks.scenes]
+description = "Play scenes in a room with real agents: mise run scenes -- --help"
+run = "playground/scenes/run.sh"
+
 [tasks.check]
 description = "Lint, types and tests of the agent"
 run = "agentd/check.sh"

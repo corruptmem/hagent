@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """The hagent-cli of the playground: only the commands `inbox read`, `inbox add`,
-`inbox ack`, `inbox renew`, `room list`, `room get`, `room read` and `room post`.
-Their arguments, their output and their exit codes are the ones of the real program.
-Each other command says that it does nothing.
+`inbox ack`, `inbox renew`, and `room` with `list`, `get`, `read`, `post`, `react`,
+`unreact` and `hearing`. Their arguments, their output and their exit codes are the
+ones of the real program. Each other command says that it does nothing.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ SOCKET = "/hagent/ipc/hagent.sock"
 NOTHING = (
     "This is the playground of the agent. It has no hagent and no Home Assistant, so"
     " hagent-cli does nothing here, except inbox read, add, ack and renew, and room"
-    " list, get, read and post. Nothing was sent."
+    " list, get, read, post, react, unreact and hearing. Nothing was sent."
 )
 # The other commands of the real program.
 NOUNS = frozenset(
@@ -72,9 +72,17 @@ hagent-cli in the playground of the agent. Only these commands work here:
       ones. --limit is 1 to 200, the default is 50. before and after of the
       answer are the numbers for the next page.
   room post ROOM TEXT [--mention AGENT]...
-      Post a message of at most 8000 characters. Only a mentioned agent gets an
-      inbox item. A name in the text wakes nobody. Each mention in the answer has a
-      state. Do not mention an agent when no answer is necessary.
+      Post a message of at most 8000 characters. An agent that hears the room gets
+      it after some seconds. A mentioned agent gets it at once. A name in the text is
+      no mention. Each mention in the answer has a state. Do not mention an agent when
+      no answer is necessary.
+  room react ROOM N EMOJI
+      React to the message N with one emoji. It wakes nobody. A second one is safe.
+  room unreact ROOM N EMOJI
+      Take your reaction back.
+  room hearing on|off
+      Say if your program knows the inbox item room_news. The program of the agent
+      does this at its start: do not change it.
 
 An inbox name has 1 to 64 characters of a-z, 0-9, _ and -.
 Each command: --json prints the exact answer, --timeout SECONDS is the longest wait.
@@ -126,7 +134,7 @@ class Command:
 
     @property
     def body(self) -> bool:
-        return self.method != "GET"
+        return self.method not in {"GET", "DELETE"}
 
 
 def json_or_text(text: str) -> Any:
@@ -191,6 +199,30 @@ COMMANDS = {
         {"mention": str},
         "Look for the message with room read.",
         repeat=frozenset({"mention"}),
+    ),
+    ("room", "react"): Command(
+        "PUT",
+        "/rooms/{room}/messages/{message}/reactions",
+        ("room", "message", "emoji"),
+        ("room", "message", "emoji"),
+        {},
+        "A second reaction is safe.",
+    ),
+    ("room", "unreact"): Command(
+        "DELETE",
+        "/rooms/{room}/messages/{message}/reactions",
+        ("room", "message", "emoji"),
+        ("room", "message", "emoji"),
+        {},
+        "A second unreact is safe.",
+    ),
+    ("room", "hearing"): Command(
+        "PUT",
+        "/rooms/hearing",
+        ("hears",),
+        ("hears",),
+        {},
+        "A second call is safe.",
     ),
 }
 
@@ -343,13 +375,13 @@ class Channel(http.client.HTTPConnection):
 
 def request(command: Command, fields: dict[str, Any], wait: float) -> bytes:
     method, path, body = command.method, command.path, None
-    for name in ("id", "room"):
+    for name in ("id", "room", "message"):
         if f"{{{name}}}" in path:
             ident = fields.pop(name)
             if ident in {"", ".", ".."}:
                 fail("usage", f"{name.upper()} is not valid: {ident!r}")
             path = path.replace(f"{{{name}}}", quote(ident, safe=""))
-    if method == "GET":
+    if not command.body:
         path += f"?{urlencode(fields)}" if fields else ""
     else:
         body = json.dumps(fields).encode()
@@ -366,7 +398,7 @@ def request(command: Command, fields: dict[str, Any], wait: float) -> bytes:
             else f"the connection ended early: {err}"
         )
         again = "you can send it again"
-        if method == "POST":
+        if method != "GET":
             reason += ". The result is unknown: the channel can have done the call"
             again = "do not send it again before you know the result"
         fail(code, reason, f"{again}. {command.check}".strip())
@@ -495,6 +527,10 @@ def main() -> None:
     else:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         default = 30.0
+    if name == ("room", "hearing"):
+        if fields["hears"] not in {"on", "off"}:
+            fail("usage", "HEARS is on or off")
+        fields["hears"] = fields["hears"] == "on"
     data = request(COMMANDS[name], fields, wait or default)
     show(data, as_json=as_json)
     if verb == "ack":

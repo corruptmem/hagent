@@ -20,6 +20,7 @@ services:
     volumes:
       - ./hub.py:/playground/hub.py:ro
       - ./conversation.py:/playground/conversation.py:ro
+      - ./room.py:/playground/room.py:ro
       - ./index.html:/playground/index.html:ro
       - channel:/hagent/ipc
 

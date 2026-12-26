@@ -48,6 +48,8 @@ a { color: var(--accent); }
 #room summary { font-size: 13px; }
 #talk { max-height: 34dvh; overflow-y: auto; color: var(--text); font-size: 14px; }
 #talk > div { margin: 8px 0; }
+#talk .marks { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+#talk .marks button { padding: 0 7px; font-size: 13px; border-radius: 10px; }
 #talk .who { color: var(--dim); font-size: 13px; }
 details { font-size: 13px; margin: 5px 0; color: var(--dim); }
 img { max-width: 100%; max-height: 320px; display: block; }
@@ -80,8 +82,8 @@ dialog label > :is(input, select, textarea) { display: block; width: 100%; margi
   <select id="as" aria-label="Send as">
     <option value="chat">Chat message<option value="event">Event
     <option value="person">Room, as you<option value="agent">Room, as the second agent</select>
-  <label class="check" id="mentions" title="Only a mention gives the agent a turn." hidden>
-    <input type="checkbox" id="mention" checked> Mention the agent</label>
+  <label class="check" id="mentions" title="A mention gives the agent a turn at once. It hears each other message after 5 seconds, and it decides if it says something." hidden>
+    <input type="checkbox" id="mention"> Mention the agent</label>
   <button type="button" id="stop" hidden>Stop</button>
   <button class="main">Send</button>
 </div></form>
@@ -367,7 +369,9 @@ function drawRoom() {
   const inRoom = ["person", "agent"].includes($("as").value);
   $("mentions").hidden = !inRoom;
   $("room").hidden = !inRoom && !state.room.length;
-  $("roomname").textContent = `Room with a second agent · ${count(state.room.length)} messages`;
+  $("roomname").textContent = `Room with a second agent · ${count(state.room.length)} messages`
+    + (state.quiet ? " · quiet: only agents talked, so a person must write next" : "")
+    + (!state.hears ? " · the agent hears only its mentions" : state.collects ? " · the agent hears this in some seconds" : "");
   const text = JSON.stringify([place().run, state.room]);
   if ($("talk").dataset.text === text) return;
   $("talk").dataset.text = text;
@@ -375,6 +379,17 @@ function drawRoom() {
     const box = make("div");
     const names = m.mentions.map((x) => `mentions ${x.name} (${{ waiting: "waits", done: "done", failed: "failed" }[x.state]})`);
     box.append(make("div", "who", [m.sender.name, ...names].join(" · ")), make("div", "text", m.text));
+    // The reactions, and a way to react as a person. A second click takes it back.
+    const marks = make("div", "marks");
+    const seen = new Map(m.reactions.map((r) => [r.emoji, r.by.map((b) => b.name).join(", ")]));
+    for (const emoji of new Set([...seen.keys(), "👍"])) {
+      const b = make("button", "", seen.has(emoji) ? `${emoji} ${seen.get(emoji)}` : `+ ${emoji}`);
+      b.type = "button"; b.ariaLabel = `React with ${emoji}`;
+      b.disabled = place().run !== null;
+      b.onclick = () => post("react", { id: m.id, emoji });
+      marks.append(b);
+    }
+    box.append(marks);
     return box;
   }));
   $("talk").scrollTop = $("talk").scrollHeight;

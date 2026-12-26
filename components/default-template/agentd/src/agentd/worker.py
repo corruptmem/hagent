@@ -199,15 +199,16 @@ class Worker:
                 self._take(item, group)
 
     async def _hear(self) -> None:
-        """Ask the app for the new messages of the rooms."""
+        """Ask the app for the new messages of the rooms. A refusal never stops the
+        inbox. After a failure of the app, try again before the next read."""
         try:
             await asyncio.to_thread(self._channel.hear_rooms)
-        except ChannelUnavailableError:
-            raise
         except ChannelError as err:
-            if err.code == "rate_limited":
+            if isinstance(err, ChannelUnavailableError) and err.status is None:
                 raise
             log.info("this app sends only the mentions of a room: %s", err)
+            if isinstance(err, ChannelUnavailableError) or err.code == "rate_limited":
+                return
         self._hears = True
 
     def _take(self, item: Item, group: asyncio.TaskGroup) -> None:

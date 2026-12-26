@@ -43,7 +43,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    do_GET = do_POST = do_PATCH = _serve  # noqa: N815 - the names of the base class
+    do_GET = do_POST = do_PATCH = do_PUT = _serve  # noqa: N815 - the names of the base class
 
     def log_message(self, *_: object) -> None: ...
 

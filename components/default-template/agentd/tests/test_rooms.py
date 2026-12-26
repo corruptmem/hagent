@@ -106,6 +106,18 @@ async def test_the_agent_says_that_it_hears(settings: Settings) -> None:  # noqa
     assert fake.hears == [True, True]
 
 
+async def test_a_failure_of_the_new_route_never_stops_the_inbox(
+    settings: Settings,  # noqa: F811
+) -> None:
+    fake = _fake()
+    fake.refuse["PUT /rooms/hearing"] = (503, "unavailable")
+    item = fake.put("trigger", {"text": "Hi"})
+    async with _running(settings, fake, FakeModel(lambda *_: SILENT)):
+        await _until(lambda: fake.state(item) == "acked")
+        fake.refuse.clear()
+        await _until(lambda: fake.hears == [True])
+
+
 # --------------------------------------------------------------- quick check
 
 
