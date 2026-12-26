@@ -314,9 +314,10 @@ login at each start.
   login to one browser. The app exchanges the code at the HA address of the
   app, reads the ID and the name of the user, and revokes the token at once.
   It stores no HA token of a person.
-- Each route needs a session, also a new route. Three groups are exempt,
+- Each route needs a session, also a new route. Four groups are exempt,
   because they check their caller themselves: the integration link, the
-  webhooks of machine ports and the login routes. The machine channel is a
+  webhooks of machine ports, the login routes and the routes of connected
+  programs (below). The machine channel is a
   different listener and has no session.
 - The sandbox origins of machine agents need the same session. A browser sends
   a cookie to each port of a host.
@@ -333,6 +334,54 @@ login at each start.
 - Each handler can read the person of the request (`person_of`).
 - The app trusts no header about HTTPS. The `https` origins of
   `ingress.ui_origins` tell it that a TLS proxy is in front.
+
+**Connected programs** (TASK-274, ADR
+[Let outside programs reach agents](decisions/2026-12-26-let-outside-programs-reach-agents.md)).
+A **connected program** is a program outside hagent that a person gave access to
+agents. Claude Code on a laptop is an example. An **access** is the record of this
+decision. It holds the person, the agents and the permissions:
+
+| Permission | The program can |
+|---|---|
+| `message` | send a message to the agent and read the answer |
+| `read` | read the files in the last commit of the repositories of the agent |
+| `propose` | propose a change to a repository; the agent decides |
+
+- An access is not a session. It opens no route of the management API, and it is
+  never the operator. A message of a program answers no question and approves
+  nothing.
+- The app is the **authorisation server**: it asks the person and gives out the
+  secrets. HA only tells the app who the person is. The app accepts no HA token
+  and gives none to a program.
+- A program connects in one of two ways. With OAuth, the person allows the
+  program on a consent page. For a program that runs with no person, the person
+  makes an **access token** in the settings.
+- The consent page shows the host that published the program, because a program
+  can choose any name. A person must select each agent, unless there is only one.
+- An OAuth program proves its request with PKCE. Its access token ends after an hour.
+  Its **refresh token** gets a new one and works one time. When somebody uses an
+  old refresh token again after 60 s, the app ends the access, because one of
+  the two users stole it.
+- The app stores only the SHA-256 hash of each secret. The log and the export
+  hold no secret, and the export also leaves out each access.
+- An access of OAuth ends after 30 days without use, and 180 days after the
+  consent. Each person of the UI can end any access at once. When HA removes or turns
+  off the user, the app ends each access of this user. A sign-out ends none.
+- Connected programs need the login. With the login off, the app refuses them.
+- The address list and the Origin check also apply. A program sends no `Origin`,
+  or the one of the app.
+
+`POST /mcp` is the way in. **MCP** (Model Context Protocol) is a standard with which
+a program finds and calls tools. `api.md` ("Connected programs") lists the tools.
+
+- A message is an invocation with the source `outside`. The normal budget of the agent
+  applies. The text starts with a line of the app that names the program and the
+  person, so an agent with an old runtime sees it too.
+- The program reads only the final answers to its own messages.
+- A file comes from the mirror of the repository, not from the machine. So a
+  program sees only the committed files, and a symbolic link leads to nothing. The
+  app replaces each secret that it knows in a text with `[redacted]`.
+- No program writes a file of an agent directly.
 
 ### 6.2 Installation
 
@@ -1255,10 +1304,11 @@ An invocation comes from one of seven sources:
    with the source `input`.
 
 A peer agent adds the source `peer` (section 7.7). A mention in a room adds the
-source `room` (section 7.8). The app adds the source
+source `room` (section 7.8). A message of a connected program has the source
+`outside` (section 6.1). The app adds the source
 `system` for an invocation that it makes on its own. The management UI adds
 the source `chat` for a chat message of a person. Only the app makes these
-four sources; the integration link refuses them. The sources `parent`,
+five sources; the integration link refuses them. The sources `parent`,
 `fork` and `test` of removed features stay in old records.
 
 Each agent has one chat. A chat message becomes an item of the inbox of the
@@ -2404,6 +2454,9 @@ keys to HA and never writes them to logs.
   and with the login on it also needs a session (section 6.1). The UI can
   change any agent definition, so it is as sensitive as HA admin access. The
   login is off until the operator sets `login.ha_url`.
+- A connected program reaches only the agents and the permissions of its access
+  (section 6.1). Its text can hold instructions of an attacker, so an agent treats it
+  as a request and not as an approval.
 - API keys stay in the app. The UI shows them only masked.
 - The code of an agent runs in its machine, not in the app container. The
   machine reaches the app only through its channel, and other hosts only
