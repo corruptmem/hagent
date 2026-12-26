@@ -47,7 +47,8 @@ SSH session, and on Linux with no display. `--code` forces it.
 `hagent-remote logout` ends the access in hagent and removes the login. If hagent does not
 answer, the login stays. `--force` then removes it from this computer only.
 
-A second `login` for the same hagent ends the old access. You can sign in to more than one
+A second `login` for the same hagent ends the old access. `reply` then cannot read the
+replies to messages of the old access. You can sign in to more than one
 hagent. A command uses the last login. Set `HAGENT_URL` to use another one.
 
 ### A script with no person
@@ -60,7 +61,8 @@ Set two variables:
 | `HAGENT_TOKEN` | The token |
 
 The program does not store the token. `login` and `logout` refuse to run while
-`HAGENT_TOKEN` is set. End a token in the settings of hagent.
+`HAGENT_TOKEN` is set. End a token in the settings of hagent. A clone also needs the two
+variables for each later `fetch` and `push`.
 
 ## Commands
 

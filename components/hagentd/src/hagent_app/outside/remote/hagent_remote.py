@@ -75,6 +75,9 @@ NOT_FINISHED = 5
 AGENT_FAILED = 6
 STOPPED = 130
 
+# docs/api.md also names "expired".
+ENDS = frozenset({"done", "failed", "expired"})
+
 HTTP_SECONDS = 20.0
 # get_reply holds the answer for at most this time.
 WAIT_SECONDS = 50
@@ -911,7 +914,7 @@ def wait_reply(hagent: Hagent, ident: str, seconds: float) -> dict[str, Any]:
                 raise
             time.sleep(RETRY_SECONDS)
             continue
-        if found.get("status") in {"done", "failed"} or time.monotonic() >= end:
+        if found.get("status") in ENDS or time.monotonic() >= end:
             return found
         if left == 0:
             time.sleep(0.2)
@@ -930,7 +933,7 @@ def show_reply(hagent: Hagent, ident: str, args: argparse.Namespace) -> int:
         if not replies and not args.json:
             note("The agent finished with no reply.")
         return 0
-    if status == "failed":
+    if status in ENDS:
         note("The work of the agent failed.")
         return AGENT_FAILED
     note(f"The agent did not finish yet. Later: hagent-remote reply {ident} --wait")
@@ -1182,7 +1185,9 @@ def main() -> int:
     args = parser().parse_args()
     signal.signal(signal.SIGTERM, _stop)
     try:
-        return int(args.run(args))
+        code = int(args.run(args))
+        # Here, so that a full disk or a closed pipe gives an exit code of the list.
+        sys.stdout.flush()
     except RemoteError as err:
         if getattr(args, "json", False):
             error = {"code": err.code, "message": err.message}
@@ -1190,15 +1195,15 @@ def main() -> int:
         else:
             note(f"hagent-remote: {line(err.message)} ({line(err.code)})")
         return err.exit_code
-    except BrokenPipeError:
-        # The reader of the output went away. Python must not write again at exit.
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return REFUSED
     except OSError as err:
-        note(f"hagent-remote: {line(err)}")
+        # Python must not write the rest of the output again at its exit.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        if not isinstance(err, BrokenPipeError):
+            note(f"hagent-remote: {line(err)}")
         return REFUSED
     except KeyboardInterrupt:
         return STOPPED
+    return code
 
 
 if __name__ == "__main__":

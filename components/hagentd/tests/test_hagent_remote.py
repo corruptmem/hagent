@@ -512,8 +512,9 @@ async def test_the_exit_code_tells_the_state(fake: Fake, laptop: Computer) -> No
     assert (await laptop.run("reply", "inbox-7")).code == 5
     done = await laptop.run("reply", "inbox-7", "--wait", "--timeout", "1")
     assert done.code == 5
-    fake.tools = {"get_reply": _reply("failed")}
-    assert (await laptop.run("reply", "inbox-7")).code == 6
+    for state in ("failed", "expired"):
+        fake.tools = {"get_reply": _reply(state)}
+        assert (await laptop.run("reply", "inbox-7", "--wait")).code == 6
     fake.tools = {"get_reply": "not_found: no message"}
     done = await laptop.run("reply", "inbox-7")
     assert (done.code, done.err) == (1, "hagent-remote: no message (not_found)\n")
@@ -735,6 +736,22 @@ async def test_git_drops_a_refused_access_token(real: Real, laptop: Computer) ->
     done = await laptop.run("git-credential", "get", text=f"{asked}\n\n")
     assert token() != first
     assert token() in done.out
+
+
+async def test_an_output_that_fails(fake: Fake, laptop: Computer) -> None:
+    fake.tools = {"list_agents": {"agents": [{"id": AGENT, "name": "Garden"}]}}
+    with open("/dev/full", "w", encoding="utf-8") as full:  # noqa: ASYNC230, PTH123
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(PROGRAM),
+            "agents",
+            env=laptop.environment(),
+            stdout=full,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    _, err = await asyncio.wait_for(process.communicate(), 30)
+    assert process.returncode == 1, err
+    assert err.startswith(b"hagent-remote: ")
 
 
 async def test_the_proposals(fake: Fake, laptop: Computer) -> None:
