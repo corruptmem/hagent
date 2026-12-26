@@ -11,7 +11,9 @@ from typing import Any
 
 import pytest
 from custom_components.hagent.image import MAX_IMAGE_BYTES, image_type
+from homeassistant.components.image import async_get_image
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.exceptions import HomeAssistantError
 
 from .world import GARBAGE, Json, World, item, problems, survives_garbage
 
@@ -77,6 +79,20 @@ async def test_an_image_shows_its_time_and_its_bytes(world: World) -> None:
     assert command["type"] == "output_image"
     assert (command["agent_id"], command["key"]) == ("agent-1", "plot")
     assert command["sha256"] == PLOT["value"]["sha256"]
+
+
+async def test_ha_reads_the_bytes_and_their_type(world: World) -> None:
+    """HA reads the type after the bytes, and it checks the type."""
+    gif = value(GIF, "image/gif")
+    await world.push(outputs=[PLOT | {"value": gif}])
+    world.reply = reply(GIF, "image/gif")
+    entity_id = world.state("output", "image", "plot").entity_id
+    found = await async_get_image(world.hass, entity_id)
+    assert (found.content, found.content_type) == (GIF, "image/gif")
+    world.reply = None
+    await world.push(outputs=[PLOT])
+    with pytest.raises(HomeAssistantError):
+        await async_get_image(world.hass, entity_id)
 
 
 async def test_a_new_image_replaces_the_bytes(world: World) -> None:

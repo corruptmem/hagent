@@ -45,7 +45,6 @@ class HagentOutputTracker(HagentOutputEntity, TrackerEntity):
     item_platform = "device_tracker"
     platform_attributes = frozenset(
         {
-            "battery_level",
             "gps_accuracy",
             "in_zones",
             "latitude",
@@ -66,20 +65,23 @@ class HagentOutputTracker(HagentOutputEntity, TrackerEntity):
 
     @property
     def in_zones(self) -> list[str] | None:
-        """The zones that the agent gives, in place of a position. HA reads
-        the radius of each one, so an entity that is no zone does not count."""
+        """The zones that the agent gives, in place of a position.
+
+        HA reads the radius of each one, so an entity that is no zone does not
+        count. An empty list of the agent means away. When HA has none of the
+        zones of the agent, the place is not known.
+        """
         found = self._field("in_zones")
         if not isinstance(found, list):
             return None
-        names = [name for name in texts(found) if name.startswith("zone.")]
-        if found and not names:
-            return None
-        states = ((name, self.hass.states.get(name)) for name in names)
-        return [
+        zones = [
             name
-            for name, state in states
-            if state is not None and number(state.attributes.get("radius")) is not None
+            for name in texts(found)
+            if name.startswith("zone.")
+            and (state := self.hass.states.get(name)) is not None
+            and number(state.attributes.get("radius")) is not None
         ]
+        return zones if zones or not found else None
 
     @property
     def _position(self) -> tuple[float, float] | None:

@@ -24,6 +24,8 @@ MAX_PATTERN_CHARS = 100
 # The most quantifiers of a pattern with more than one possible count. Each
 # one multiplies the time of a failed match by the length of the text.
 MAX_VARIABLE_QUANTIFIERS = 2
+# The highest count of a quantifier: the longest text of HA.
+MAX_REPEAT = 255
 # An integer above it goes to HA as a float, so that its text stays short.
 MAX_INT = 2**63
 
@@ -138,10 +140,9 @@ def web_url(value: Any) -> str | None:
 
 
 # One item of a pattern: an escape, a character class, a dot or a literal.
-_CLASS_CHAR = r"(?:\\[dws]|\\[^\w\s]|[^\[\]\\])"
-_ITEM = re.compile(
-    rf"\\[dws]|\\[^\w\s]|\[\^?{_CLASS_CHAR}+\]|\.|[^\\\[\](){{}}|?*+^$.]"
-)
+_ESCAPE = r"\\[dws!-/:-@\[-`{-~]"
+_CLASS_CHAR = rf"(?:{_ESCAPE}|[^\[\]\\])"
+_ITEM = re.compile(rf"{_ESCAPE}|\[\^?{_CLASS_CHAR}+\]|\.|[^\\\[\](){{}}|?*+^$.]")
 _QUANTIFIER = re.compile(r"[?*+]|\{(\d{1,3})(?:,(\d{1,3}))?\}")
 # Python warns about these in a character class: they can get a new meaning.
 _SET_OPERATION = re.compile(r"--|&&|\|\||~~")
@@ -156,18 +157,20 @@ def safe_pattern(value: Any) -> str | None:
     more than one possible count, which bounds the time.
     """
     pattern = text(value, MAX_PATTERN_CHARS)
-    if pattern is None or _SET_OPERATION.search(pattern):
+    if pattern is None:
         return None
     position = variable = 0
     while position < len(pattern):
         item = _ITEM.match(pattern, position)
-        if item is None:
+        if item is None or (item[0][0] == "[" and _SET_OPERATION.search(item[0])):
             return None
         position = item.end()
         count = _QUANTIFIER.match(pattern, position)
         if count is not None:
             position = count.end()
             low, high = count.groups()
+            if low is not None and not 1 <= int(high or low) <= MAX_REPEAT:
+                return None
             variable += low is None or (high is not None and high != low)
     if variable > MAX_VARIABLE_QUANTIFIERS:
         return None

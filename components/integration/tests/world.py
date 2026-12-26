@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from custom_components.hagent.const import DOMAIN
+from custom_components.hagent.runtime import HagentRuntime
 from homeassistant.core import Context, HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 
@@ -84,6 +85,23 @@ class World:
     async def settle(self, key: str, value: str) -> None:
         """Wait until the output sensor ``key`` shows ``value``."""
         raise NotImplementedError
+
+    @property
+    def runtime(self) -> HagentRuntime:
+        """The runtime of the config entry."""
+        raise NotImplementedError
+
+    async def hello(
+        self,
+        *,
+        inputs: list[Json] | None = None,
+        outputs: list[Json] | None = None,
+    ) -> None:
+        """Send the full agent list, as after a connect."""
+        found = {"id": self.agent_id, "name": "Heating", "version": 1}
+        items = {"inputs": inputs or [], "outputs": outputs or [], "devices": []}
+        self.runtime.on_hello({"revision": 21, "agents": [found | items]})
+        await self.hass.async_block_till_done()
 
     async def until(self, ready: Callable[[], bool]) -> None:
         """Wait until ``ready()`` is true."""
