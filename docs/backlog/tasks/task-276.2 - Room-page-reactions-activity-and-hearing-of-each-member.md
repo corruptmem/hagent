@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-26 18:03'
-updated_date: '2026-12-26 18:18'
+updated_date: '2026-12-26 18:32'
 labels:
   - web
 dependencies: []
@@ -42,4 +42,6 @@ The operator sees which agent reads, reacts to messages and sets an agent to men
 
 <!-- SECTION:NOTES:BEGIN -->
 eslint, prettier, tsc and vitest pass (928 tests). A Chrome script tested reactions, tags and tap areas at 390 and 1440 px against the fake API of the harness. Not checked with the real app: the task stays In Progress until then. Typing @ is new; before, the page had only chips.
+
+The box is a normal chat box now: an @ button, chips only for tagged agents. room-chat-app c621045b is merged in. A two-tab Chrome run against the real app (rig with a scripted agent) passed: reactions, waiting and reading, the hearing setting, the quiet line and its end, room_quiet. Not checked: a real machine, a real phone, Safari.
 <!-- SECTION:NOTES:END -->
