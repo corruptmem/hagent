@@ -108,6 +108,16 @@ export function entityText(platform: string, value: unknown): string {
       const speed = numberText(fields.percentage);
       return fields.on ? (speed ? `on · ${speed} %` : "on") : "off";
     }
+    case "light": {
+      if (typeof fields.on !== "boolean") return UNKNOWN;
+      const level = bounded(fields.brightness, 255);
+      // A light that is on never shows 0 %.
+      return fields.on
+        ? level
+          ? `on · ${String(Math.max(1, Math.round((level / 255) * 100)))} %`
+          : "on"
+        : "off";
+    }
     case "todo": {
       if (!Array.isArray(value)) return UNKNOWN;
       const open = todoItems(value).filter((i) => !i.done).length;
@@ -124,7 +134,7 @@ export function entityText(platform: string, value: unknown): string {
   }
 }
 
-/** The second line of a climate or fan entity: a few facts, or none. */
+/** The second line of a climate, fan or light entity: a few facts, or none. */
 export function detailText(
   platform: string,
   value: unknown,
@@ -164,9 +174,101 @@ export function detailText(
       v.oscillating === true ? "oscillating" : null,
       v.direction === "reverse" ? "reverse" : null,
     ];
+  } else if (platform === "light" && v.on === true) {
+    const kelvin = numberText(v.color_temp_kelvin);
+    facts = [
+      v.color_mode === "color_temp" && kelvin !== null ? `${kelvin} K` : null,
+      v.color_mode === "white" ? "white" : null,
+      // HA uses the effect "off" for no effect.
+      v.effect === "off" ? null : named("effect", text(v.effect)),
+    ];
   }
   const line = facts.filter((f) => f !== null).join(" · ");
   return line ? line.charAt(0).toUpperCase() + line.slice(1) : null;
+}
+
+/** A finite number from 0 to `highest`, or null. */
+function bounded(value: unknown, highest: number): number | null {
+  return typeof value === "number" && value >= 0 && value <= highest
+    ? value
+    : null;
+}
+
+/** The parts of a colour, or null when one is missing or out of its range. */
+function parts(value: unknown, highest: number[]): number[] | null {
+  if (!Array.isArray(value) || value.length !== highest.length) return null;
+  const found = highest.map((top, n) => bounded(value[n], top));
+  return found.every((p) => p !== null) ? found : null;
+}
+
+/** The colour of a light that is on as `#rrggbb`, or null for a light with no
+ * colour. The text has only numbers that passed a check, so it is safe in a
+ * style. The brightness is not a part of it. */
+export function lightColor(value: unknown): string | null {
+  const v = record(value);
+  if (v.on !== true) return null;
+  let rgb: number[] | null = null;
+  switch (v.color_mode) {
+    case "hs": {
+      const hs = parts(v.hs_color, [360, 100]);
+      if (hs) {
+        const [hue = 0, saturation = 0] = hs;
+        // The hue and the saturation of HA are HSV with the full value.
+        rgb = [5, 3, 1].map((n) => {
+          const k = (n + hue / 60) % 6;
+          const fall = Math.max(0, Math.min(k, 4 - k, 1));
+          return 255 * (1 - (saturation / 100) * fall);
+        });
+      }
+      break;
+    }
+    case "xy": {
+      const xy = parts(v.xy_color, [1, 1]);
+      if (xy) rgb = fromXy(xy[0] ?? 0, xy[1] ?? 0);
+      break;
+    }
+    case "rgb":
+      rgb = parts(v.rgb_color, [255, 255, 255]);
+      break;
+    case "rgbw":
+    case "rgbww": {
+      const size = v.color_mode.length;
+      const all = parts(
+        v[`${v.color_mode}_color`],
+        Array.from({ length: size }, () => 255),
+      );
+      if (all) {
+        // White light makes the colour paler. The strongest part stays.
+        const white = all.slice(3).reduce((sum, w) => sum + w, 0);
+        const mixed = all.slice(0, 3).map((c) => c + white);
+        const scale = Math.max(...all) / Math.max(1, ...mixed);
+        rgb = mixed.map((c) => c * scale);
+      }
+      break;
+    }
+  }
+  return rgb
+    ? `#${rgb.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("")}`
+    : null;
+}
+
+/** A CIE colour as sRGB, with its strongest part at 255. */
+function fromXy(x: number, y: number): number[] {
+  const high = y || 1e-6;
+  const [cx, cz] = [x / high, (1 - x - high) / high];
+  const linear = [
+    3.2406 * cx - 1.5372 - 0.4986 * cz,
+    -0.9689 * cx + 1.8758 + 0.0415 * cz,
+    0.0557 * cx - 0.204 + 1.057 * cz,
+  ].map((c) => Math.max(0, c));
+  const top = Math.max(...linear) || 1;
+  return linear.map((c) => {
+    const part = c / top;
+    return (
+      255 *
+      (part <= 0.0031308 ? 12.92 * part : 1.055 * part ** (1 / 2.4) - 0.055)
+    );
+  });
 }
 
 function trackerText(fields: Record<string, unknown>): string {

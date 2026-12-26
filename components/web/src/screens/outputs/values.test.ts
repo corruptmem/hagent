@@ -14,6 +14,7 @@ import {
   dayText,
   detailText,
   entityText,
+  lightColor,
   momentText,
   momentTitle,
   positionText,
@@ -228,5 +229,81 @@ describe("the values of the entity kinds (TASK-272)", () => {
     );
     for (const bad of ["", "../../x", `${hash}&a=1`, hash.toUpperCase()])
       expect(outputImageUrl("x", "bed", bad)).toBeNull();
+  });
+});
+
+describe("a light (TASK-275)", () => {
+  const on = (more: Record<string, unknown>) => ({ on: true, ...more });
+
+  it("shows on or off and the brightness", () => {
+    const show = (value: unknown) =>
+      inputText(
+        inp({ platform: "light", value: value as InputState["value"] }),
+      );
+    expect(show(on({}))).toBe("on");
+    expect(show(on({ brightness: 128 }))).toBe("on · 50 %");
+    expect(show(on({ brightness: 1 }))).toBe("on · 1 %");
+    expect(show({ on: false, brightness: 128 })).toBe("off");
+    for (const bad of [null, [], "on", { on: null }, { on: "<b>" }, 5])
+      expect(show(bad)).toBe("unknown");
+    for (const bad of ["9", -1, 256, Number.NaN, {}])
+      expect(show(on({ brightness: bad }))).toBe("on");
+  });
+
+  it("shows the colour temperature and the effect of a light that is on", () => {
+    const show = (value: unknown) => detailText("light", value, null);
+    const warm = {
+      color_mode: "color_temp",
+      color_temp_kelvin: 2700,
+      effect: "candle",
+    };
+    expect(show(on(warm))).toBe("2700 K · effect candle");
+    expect(show(on({ ...warm, effect: "off" }))).toBe("2700 K");
+    expect(show(on({ color_mode: "white" }))).toBe("White");
+    expect(show({ ...warm, on: false })).toBeNull();
+    expect(show(on({ color_mode: "hs", color_temp_kelvin: 2700 }))).toBeNull();
+  });
+
+  it("makes the swatch from the colour of the mode in use", () => {
+    for (const [mode, color, want] of [
+      ["hs", [0, 100], "#ff0000"],
+      ["hs", [360, 100], "#ff0000"],
+      ["hs", [120, 100], "#00ff00"],
+      ["hs", [240, 50], "#8080ff"],
+      ["hs", [30, 80], "#ff9933"],
+      ["hs", [77, 0], "#ffffff"],
+      ["rgb", [1, 2, 255], "#0102ff"],
+      ["rgbw", [255, 0, 0, 0], "#ff0000"],
+      ["rgbw", [0, 0, 0, 255], "#ffffff"],
+      ["rgbw", [255, 0, 0, 255], "#ff8080"],
+      ["rgbww", [0, 0, 0, 0, 0], "#000000"],
+    ] as const)
+      expect(
+        lightColor(on({ color_mode: mode, [`${mode}_color`]: color })),
+      ).toBe(want);
+    // The white point of sRGB, and a deep red.
+    const xy = (color: number[]) =>
+      lightColor(on({ color_mode: "xy", xy_color: color }));
+    expect(xy([0.3127, 0.329])).toMatch(/^#f[c-f]f[c-f]f[c-f]$/);
+    expect(xy([0.7, 0.299])).toBe("#ff0000");
+    expect(xy([0, 0])).toMatch(/^#[0-9a-f]{6}$/);
+    expect(xy([1, 1])).toMatch(/^#[0-9a-f]{6}$/);
+  });
+
+  it("gives no swatch for a value of a wrong form", () => {
+    const evil = "red;background:url(//x.example)";
+    for (const bad of [
+      evil,
+      [evil, 1],
+      [1],
+      [1, 2, 3],
+      [-1, 0],
+      [361, 0],
+      null,
+    ])
+      expect(lightColor(on({ color_mode: "hs", hs_color: bad }))).toBeNull();
+    expect(lightColor(on({ color_mode: evil, hs_color: [1, 1] }))).toBeNull();
+    expect(lightColor({ color_mode: "hs", hs_color: [1, 1] })).toBeNull();
+    expect(lightColor("hs")).toBeNull();
   });
 });

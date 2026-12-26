@@ -479,6 +479,43 @@ describe("/outputs entity kinds (TASK-272)", () => {
     expect(section.getByText("no event yet")).toBeVisible();
   });
 
+  it("shows a light with its brightness, colour and effect (TASK-275)", async () => {
+    const light = (key: string, value: InputState["value"]) => ({
+      key,
+      name: key,
+      platform: "light" as const,
+      device: null,
+      unit: null,
+      inbox: "default",
+      value,
+      value_at: new Date().toISOString(),
+      user_name: null,
+      entity_id: null,
+    });
+    const color = { color_mode: "hs", hs_color: [30, 80] };
+    const evil = '<img src=x onerror="boom()">';
+    const section = await show(
+      [],
+      [
+        light("tree", { on: true, brightness: 255, ...color, effect: evil }),
+        light("dark", { on: false, brightness: 255, ...color }),
+        light("odd", {
+          on: true,
+          color_mode: "hs",
+          hs_color: "red;background:url(x)",
+        }),
+      ],
+    );
+    expect(section.getByText("on · 100 %")).toBeVisible();
+    expect(section.getByText("off")).toBeVisible();
+    expect(section.getByText(`Effect ${evil}`)).toBeVisible();
+    // Only the light that is on and has a good colour shows a swatch.
+    const swatches = section.getAllByRole("img");
+    expect(swatches).toHaveLength(1);
+    expect(swatches[0]).toHaveAccessibleName("Colour #ff9933");
+    expect(swatches[0]).toHaveStyle({ backgroundColor: "#ff9933" });
+  });
+
   it("shows a climate input, and never a password", async () => {
     const base = {
       device: null,

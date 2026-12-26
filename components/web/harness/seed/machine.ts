@@ -1634,6 +1634,7 @@ export function machineOutputs(): {
         "garden",
         5 * HOUR,
       ),
+      ...lights(),
       input(
         "garden_jobs",
         "Garden jobs",
@@ -1661,4 +1662,40 @@ export function machineOutputs(): {
       }),
     ],
   };
+}
+
+/** A light of each look (TASK-275). */
+function lights() {
+  const light = (key: string, name: string, value: InputState["value"]) =>
+    input(key, name, "light", value, "garden", 20 * MINUTE);
+  return [
+    light("path_lights", "Path lights", {
+      on: true,
+      brightness: 128,
+      color_mode: "color_temp",
+      color_temp_kelvin: 2700,
+      hs_color: null,
+      effect: null,
+    }),
+    light("tree_lights", "Tree lights", {
+      on: true,
+      brightness: 255,
+      color_mode: "hs",
+      hs_color: [28, 85],
+      effect: "candle",
+    }),
+    light("pond_light", "Pond light", {
+      on: true,
+      brightness: 40,
+      color_mode: "rgbw",
+      rgbw_color: [0, 90, 255, 30],
+    }),
+    light("shed_light", "Shed light", { on: true }),
+    light("gate_light", "Gate light", {
+      on: false,
+      brightness: 200,
+      color_mode: "hs",
+      hs_color: [120, 100],
+    }),
+  ];
 }

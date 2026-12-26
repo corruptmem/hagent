@@ -88,7 +88,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.output_platforms": {
     label: "Allowed output platforms (JSON)",
-    help: 'The platforms that a new managed output or input may have, as a JSON list: "sensor", "binary_sensor", "event", "image" and "device_tracker" for outputs, "button", "select", "number", "text", "switch", "date", "time", "datetime" and "climate" for inputs, "fan" and "todo" for both. An empty list (the default) permits each platform. hagent refuses a new output on another platform, and refuses such an input.',
+    help: 'The platforms that a new managed output or input may have, as a JSON list: "sensor", "binary_sensor", "event", "image" and "device_tracker" for outputs, "button", "select", "number", "text", "switch", "date", "time", "datetime", "climate" and "light" for inputs, "fan" and "todo" for both. An empty list (the default) permits each platform. hagent refuses a new output on another platform, and refuses such an input.',
     example: '["sensor"]',
   },
   "guardrails.sub_agent_depth": {

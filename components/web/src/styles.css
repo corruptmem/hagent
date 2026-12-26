@@ -6243,6 +6243,25 @@ button.machine-output-open {
   font-size: 12px;
 }
 
+.entity-light {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.entity-light > span {
+  min-width: 0;
+}
+
+/* The border shows a white swatch on a light page and a dark one at night. */
+.entity-light > .entity-swatch {
+  flex: none;
+  width: 28px;
+  height: 14px;
+  border: 1px solid var(--hg-color-text-muted);
+  border-radius: var(--hg-radius-m);
+}
+
 .machine-output-section .entity-todo {
   display: grid;
   gap: 4px;

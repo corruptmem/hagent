@@ -232,6 +232,16 @@ const SCREENS = [
       await page.getByRole("img", { name: "Vegetable bed" }).waitFor();
     },
   ],
+  [
+    "machine-panel-outputs-lights",
+    `agents/${MACHINE}/chat?view=outputs`,
+    async (page) => {
+      await page.locator("summary", { hasText: "Garden" }).click();
+      await page
+        .getByText("Path lights")
+        .evaluate((node) => node.scrollIntoView({ block: "start" }));
+    },
+  ],
   ...[
     ["file", /^main\.py/],
     ["binary", /^data/, /^history\.db/],
