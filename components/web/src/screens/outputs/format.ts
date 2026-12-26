@@ -1,3 +1,4 @@
+import { dayText, entityText, momentText, plainText, record } from "./values";
 import type {
   InputState,
   ManagedDevice,
@@ -11,6 +12,9 @@ export function unitOf(output: OutputState): string | null {
   return typeof unit === "string" && unit ? unit : null;
 }
 
+/** The device classes of a sensor whose value is a time or a date. */
+const MOMENT_CLASSES = ["timestamp", "uptime"];
+
 /**
  * True for an output with numeric values (a chart in the history). The spec
  * decides: a sensor with a unit or a measurement state class, and no
@@ -20,30 +24,65 @@ export function isNumeric(output: OutputState): boolean {
   if (output.platform !== "sensor") return false;
   if (Array.isArray(output.spec.options)) return false;
   const deviceClass = output.spec.device_class;
-  if (deviceClass === "enum" || deviceClass === "timestamp") return false;
+  if (typeof deviceClass === "string")
+    if (["enum", "date", ...MOMENT_CLASSES].includes(deviceClass)) return false;
   return unitOf(output) !== null || typeof output.spec.state_class === "string";
 }
 
-/** A value of an output as short text, with the unit. */
+/** The current value of an output as short text. Read it from the output and
+ * not from its last write: a write can hold a reduced form (TASK-272). */
+export function outputText(output: OutputState): string {
+  if (output.available === false) return "unavailable";
+  if (output.platform === "sensor" || output.platform === "binary_sensor")
+    return valueText(output.last ? output.last.value : output.value, output);
+  return entityText(output.platform, output.value);
+}
+
+/** The value of a write as short text, with the unit. */
 export function valueText(
   value: OutputWrite["value"],
   output: OutputState,
 ): string {
-  if (value === null) return "unknown";
-  if (typeof value === "boolean") return value ? "on" : "off";
-  const unit = unitOf(output);
-  return unit ? `${String(value)} ${unit}` : String(value);
+  switch (output.platform) {
+    case "sensor": {
+      const deviceClass = output.spec.device_class;
+      if (deviceClass === "date") return dayText(value);
+      if (MOMENT_CLASSES.includes(String(deviceClass)))
+        return momentText(value);
+      return plainText(value, unitOf(output));
+    }
+    case "binary_sensor":
+      return plainText(value, null);
+    // The history keeps no position.
+    case "device_tracker":
+      return "changed";
+    case "todo": {
+      const { items, open } = record(value);
+      return typeof items === "number" && typeof open === "number"
+        ? `${String(open)} of ${String(items)} open`
+        : "unknown";
+    }
+    default:
+      return value === null ? "unknown" : entityText(output.platform, value);
+  }
 }
 
 /** The value of an input as short text, with the unit. A button has no
- * value: it shows if a person pressed it. */
+ * value: it shows if a person pressed it. A password never shows. */
 export function inputText(input: InputState): string {
   if (input.platform === "button")
     return input.value_at === null ? "not pressed" : "pressed";
-  if (input.value === null) return "unknown";
-  if (typeof input.value === "boolean") return input.value ? "on" : "off";
-  const value = String(input.value);
-  return input.unit ? `${value} ${input.unit}` : value;
+  if (
+    input.value_set !== undefined ||
+    (input.platform === "text" && input.mode === "password")
+  )
+    return (input.value_set ??
+      (input.value !== null || input.value_at !== null))
+      ? "hidden"
+      : "not set";
+  return ["select", "number", "text", "switch"].includes(input.platform)
+    ? plainText(input.value, input.unit)
+    : entityText(input.platform, input.value);
 }
 
 /** The inputs on one device; null is the agent device. An input that names a

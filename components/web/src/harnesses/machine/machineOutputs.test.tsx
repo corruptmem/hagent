@@ -15,7 +15,7 @@
  *   shows as "unknown time". A history page that stops at the scan bound
  *   with no call still offers the older calls.
  */
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangedCall, ChangedTarget } from "../../api/changedEntities";
@@ -361,6 +361,169 @@ describe("/outputs inputs (TASK-271)", () => {
       panel.getByRole("list", { name: "Inputs of the agent" }),
     );
     expect(loose.getByText("off")).toBeVisible();
+  });
+});
+
+describe("/outputs entity kinds (TASK-272)", () => {
+  const kind = (
+    key: string,
+    platform: OutputState["platform"],
+    value: OutputState["value"],
+    change: Partial<OutputState> = {},
+  ): OutputState => ({ ...output(key, ""), platform, value, ...change });
+
+  const show = async (items: OutputState[], inputs: unknown[] = []) => {
+    app((path) =>
+      path === `${BASE}/outputs`
+        ? { status: 200, body: { items, devices: [], inputs } }
+        : undefined,
+    );
+    await openPanel();
+    return expand("Entities without a device");
+  };
+
+  it("shows the open to-do items, and the rest after a press", async () => {
+    const item = (n: number, change = {}) => ({
+      uid: String(n),
+      summary: `Job ${String(n)}`,
+      status: "needs_action",
+      ...change,
+    });
+    const items = [
+      item(0, { status: "completed" }),
+      item(1, { summary: '<img src=x onerror="boom()">' }),
+      ...[2, 3, 4, 5, 6].map((n) =>
+        item(n, { description: `Note ${String(n)}` }),
+      ),
+    ];
+    const section = await show([
+      kind("jobs", "todo", items, {
+        last: write(1, { items: 7, open: 6 }),
+      }),
+    ]);
+    expect(section.getByText("6 open")).toBeVisible();
+    const list = within(
+      section.getByRole("list", { name: "Items of Name jobs" }),
+    );
+    expect(list.getAllByRole("listitem")).toHaveLength(5);
+    expect(list.getByText('<img src=x onerror="boom()">')).toBeVisible();
+    expect(document.querySelector("img[src=x]")).toBeNull();
+    expect(list.queryByText("Job 0")).toBeNull();
+    expect(list.queryByText("Note 2")).toBeNull();
+    await userEvent.click(section.getByRole("button", { name: "Show 2 more" }));
+    expect(list.getAllByRole("listitem")).toHaveLength(7);
+    expect(list.getByText("Job 0").closest("li")).toHaveTextContent(
+      "Completed: Job 0",
+    );
+    expect(list.getByText("Note 2")).toBeVisible();
+    await userEvent.click(section.getByRole("button", { name: "Show less" }));
+    expect(list.getAllByRole("listitem")).toHaveLength(5);
+  });
+
+  it("puts the coordinates in the page only after a press", async () => {
+    const section = await show([
+      kind(
+        "mower",
+        "device_tracker",
+        { latitude: 10.125, longitude: -20.5, accuracy: 8 },
+        { last: write(1, null) },
+      ),
+    ]);
+    expect(section.getByText("has a position")).toBeVisible();
+    expect(document.body.innerHTML).not.toContain("10.125");
+    await userEvent.click(
+      section.getByRole("button", { name: "Show the position" }),
+    );
+    expect(section.getByText("10.125, -20.5 (± 8 m)")).toBeVisible();
+    await userEvent.click(
+      section.getByRole("button", { name: "Hide the position" }),
+    );
+    expect(document.body.innerHTML).not.toContain("10.125");
+  });
+
+  it("shows the picture from the route of the output", async () => {
+    const sha256 = "ab".repeat(32);
+    const image = { sha256, content_type: "image/png", size: 5 };
+    const section = await show([
+      kind("bed", "image", image),
+      kind("odd", "image", { ...image, sha256: "../x" }),
+      kind("gone", "image", image, { available: false }),
+    ]);
+    const pictures = section.getAllByRole("img");
+    expect(pictures).toHaveLength(1);
+    const picture = pictures[0] as HTMLImageElement;
+    expect(picture).toHaveAccessibleName("Name bed");
+    expect(picture.src).toMatch(
+      new RegExp(`${BASE}/outputs/bed/image\\?sha256=${sha256}$`),
+    );
+    expect(section.getByText("unavailable")).toBeVisible();
+    fireEvent.error(picture);
+    expect(section.getByText("The picture did not load.")).toBeVisible();
+    expect(section.queryByRole("img")).toBeNull();
+  });
+
+  it("shows the time of the newest of two equal events", async () => {
+    const section = await show([
+      kind("bell", "event", "ring", {
+        value_at: new Date(Date.now() - 60_000).toISOString(),
+        changed_at: "2020-01-05T10:00:00+00:00",
+      }),
+      kind("new", "event", null, {
+        value_at: null,
+        last: null,
+        changed_at: null,
+      }),
+    ]);
+    const row = section.getByText("ring").closest("li") as HTMLElement;
+    expect(within(row).getByText(/^\d\d:\d\d$/)).toBeVisible();
+    expect(section.getByText("no event yet")).toBeVisible();
+  });
+
+  it("shows a climate input, and never a password", async () => {
+    const base = {
+      device: null,
+      unit: null,
+      inbox: "default",
+      value_at: new Date().toISOString(),
+      user_name: "Ann",
+      entity_id: null,
+    };
+    const section = await show(
+      [],
+      [
+        {
+          ...base,
+          key: "room",
+          name: "Room",
+          platform: "climate",
+          unit: "°C",
+          value: {
+            hvac_mode: "heat",
+            target_temperature: 21,
+            current_temperature: 19.5,
+            hvac_action: "heating",
+          },
+        },
+        {
+          ...base,
+          key: "code",
+          name: "Code",
+          platform: "text",
+          mode: "password",
+          value: "s3cret",
+        },
+        { ...base, key: "bad", name: "Bad", platform: "date", value_at: "x" },
+      ],
+    );
+    expect(section.getByText("heat")).toBeVisible();
+    expect(
+      section.getByText("Heating · target 21 °C · now 19.5 °C"),
+    ).toBeVisible();
+    expect(section.getByText("hidden")).toBeVisible();
+    expect(document.documentElement.innerHTML).not.toContain("s3cret");
+    expect(section.getByText("unknown time · Ann")).toBeVisible();
+    const inputs = section.getByRole("list", { name: "Inputs of the agent" });
+    expect(within(inputs).queryByRole("button")).toBeNull();
   });
 });
 

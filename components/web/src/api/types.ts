@@ -229,15 +229,7 @@ export interface AgentDefinition {
     /** The outputs allowlist (task-66.6): key patterns and platforms. */
     output_keys: string[];
     /** Output platforms, and the platforms of managed inputs (TASK-271). */
-    output_platforms: (
-      | "sensor"
-      | "binary_sensor"
-      | "button"
-      | "select"
-      | "number"
-      | "text"
-      | "switch"
-    )[];
+    output_platforms: (OutputPlatform | InputPlatform)[];
   };
   inputs: { entities: string[]; devices: string[] };
   result: { type: ResultType; schema: Record<string, unknown> | null };
@@ -1123,15 +1115,43 @@ export interface Trace {
   cost: TraceCost;
 }
 
+/** The kinds of managed outputs (TASK-272). */
+export type OutputPlatform =
+  | "sensor"
+  | "binary_sensor"
+  | "event"
+  | "image"
+  | "device_tracker"
+  | "fan"
+  | "todo";
+
+/** The kinds of managed inputs (TASK-272). */
+export type InputPlatform =
+  | "button"
+  | "select"
+  | "number"
+  | "text"
+  | "switch"
+  | "date"
+  | "time"
+  | "datetime"
+  | "climate"
+  | "fan"
+  | "todo";
+
 /** A managed output: an HA entity that the agent defines (task-64). */
 export interface ManagedOutput {
   id: string;
   agent_id: string;
   key: string;
   name: string;
-  platform: "sensor" | "binary_sensor";
+  platform: OutputPlatform;
   spec: Record<string, unknown>;
-  value: string | number | boolean | null;
+  /** The current value. A fan has an object, a to-do list has a list of
+   * items, an image has its hash, type and size (TASK-272). */
+  value: JsonValue;
+  /** false: the agent made the entity unavailable. Absent: available. */
+  available?: boolean;
   /** The state attributes of the value (TASK-152); empty for none. Each
    * value is a JSON value (TASK-253). */
   attributes?: Record<string, JsonValue>;

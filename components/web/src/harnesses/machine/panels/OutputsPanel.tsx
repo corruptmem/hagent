@@ -17,6 +17,9 @@
  * the value, the time and the person of the last change. They have no
  * history and no control: a person changes them in HA.
  *
+ * A climate, fan, to-do, image or tracker entity shows more below its row
+ * (`EntityMore`, TASK-272).
+ *
  * The managed outputs and inputs come from `GET api/agents/{id}/outputs`. The HA
  * entities of the definition field `outputs` are entities that the agent
  * may write but does not own. Their state comes from the HA catalogue.
@@ -34,13 +37,16 @@ import { formatDate } from "../../../components/dateTime";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
+import { validTime } from "../../../screens/outputs/changedFormat";
 import { ChangedEntities } from "../../../screens/outputs/ChangedEntities";
 import {
   groupByDevice,
   inputsOn,
   inputText,
-  valueText,
+  outputText,
+  unitOf,
 } from "../../../screens/outputs/format";
+import { EntityMore } from "../../../screens/outputs/EntityMore";
 import {
   ChangedHistory,
   InlineOutputHistory,
@@ -78,6 +84,7 @@ export default function OutputsPanel({ agentId }: PanelProps) {
   const outputRow = (o: OutputState) => (
     <OutputRow
       key={o.key}
+      agentId={agentId}
       output={o}
       open={selected === `output:${o.key}`}
       onToggle={() => {
@@ -109,7 +116,7 @@ export default function OutputsPanel({ agentId }: PanelProps) {
             <ul aria-label={`Entities of ${g.device.name}`}>
               {g.items.map(outputRow)}
             </ul>
-            <Inputs name={g.device.name} inputs={own} />
+            <Inputs agentId={agentId} name={g.device.name} inputs={own} />
           </Section>
         );
       })}
@@ -163,7 +170,7 @@ export default function OutputsPanel({ agentId }: PanelProps) {
               );
             })}
           </ul>
-          <Inputs name="the agent" inputs={looseInputs} />
+          <Inputs agentId={agentId} name="the agent" inputs={looseInputs} />
         </Section>
       ) : null}
       <ChangedEntities
@@ -221,6 +228,7 @@ function deviceLine(area: string | undefined, count: number): string {
 }
 
 function timeText(at: string, now = Date.now()): string {
+  if (!validTime(at)) return "unknown time";
   const date = new Date(at);
   return now - date.getTime() < 86_400_000
     ? formatDate(date, "clock")
@@ -228,7 +236,15 @@ function timeText(at: string, now = Date.now()): string {
 }
 
 /** The inputs of one device: a status, with no control. */
-function Inputs({ name, inputs }: { name: string; inputs: InputState[] }) {
+function Inputs({
+  agentId,
+  name,
+  inputs,
+}: {
+  agentId: string;
+  name: string;
+  inputs: InputState[];
+}) {
   if (!inputs.length) return null;
   return (
     <>
@@ -257,6 +273,7 @@ function Inputs({ name, inputs }: { name: string; inputs: InputState[] }) {
                 </span>
               ) : null}
             </span>
+            <EntityMore agentId={agentId} entity={i} unit={i.unit} />
           </li>
         ))}
       </ul>
@@ -265,18 +282,23 @@ function Inputs({ name, inputs }: { name: string; inputs: InputState[] }) {
 }
 
 function OutputRow({
+  agentId,
   output,
   open,
   onToggle,
   children,
 }: {
+  agentId: string;
   output: OutputState;
   open: boolean;
   onToggle: () => void;
   children: ReactNode;
 }) {
-  const at = output.changed_at ?? output.last?.written_at ?? null;
-  const value = output.last ? output.last.value : output.value;
+  // Two equal events are two events: the time is the time of the newest one.
+  const at =
+    output.platform === "event"
+      ? (output.value_at ?? output.last?.written_at ?? null)
+      : (output.changed_at ?? output.last?.written_at ?? null);
   return (
     <li className="machine-output-row">
       <button
@@ -294,13 +316,14 @@ function OutputRow({
         </span>
         <span className="machine-output-state">
           <span className="machine-output-value">
-            {nameText(valueText(value, output), 60)}
+            {nameText(outputText(output), 60)}
           </span>
           {at ? (
             <span className="machine-output-time">{timeText(at)}</span>
           ) : null}
         </span>
       </button>
+      <EntityMore agentId={agentId} entity={output} unit={unitOf(output)} />
       {open ? children : null}
     </li>
   );
