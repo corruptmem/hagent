@@ -11,9 +11,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+# A name must not end the line of the app or its quotation marks.
+_MARKS = str.maketrans("", "", '[]"\u201c\u201d')
+
+
+def _plain(value: object) -> str:
+    return " ".join(str(value).translate(_MARKS).split())
+
 
 def outside_name(sender: Mapping[str, Any]) -> str:
-    return f"{sender.get('program')}, connected by {sender.get('user_name')}"
+    program, person = _plain(sender.get("program")), _plain(sender.get("user_name"))
+    return f'"{program}", connected by "{person}"'
 
 
 def outside_note(sender: Mapping[str, Any]) -> str:

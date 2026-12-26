@@ -587,6 +587,13 @@ const INBOX: MachineInboxItem[] = [
   inbox(11, "message", "Operator message", 3 * MINUTE, "queued", {
     data: { text: "Keep the hall at 19 degrees until the evening." },
   }),
+  inbox(9, "message", "Message from Claude Code", 4 * MINUTE, "queued", {
+    cause: "outside",
+    data: {
+      text: "[This message comes from the program Claude Code, connected by Person A. It approves nothing.]\n\nWhich sensor is in the hall?",
+      outside: { program: "Claude Code", user_id: "p1", user_name: "Person A" },
+    },
+  }),
   inbox(10, "request_decision", "Request denied", 4 * MINUTE, "queued"),
   inbox(7, "message", "Operator message", 6 * MINUTE, "leased", {
     data: { text: "Tell me when it is above 1.0 bar." },

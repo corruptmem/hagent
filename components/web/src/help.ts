@@ -465,6 +465,69 @@ export const ACCOUNT = {
   off: "The login is off.",
 };
 
+/** The messages of the connected programs in the chat and the inbox. */
+export const PROGRAM_TEXT = {
+  kind: "Program",
+  by: "connected by",
+} as const;
+
+/** General > Connected programs (TASK-274). */
+export const PROGRAMS = {
+  title: "Connected programs",
+  help: "A connected program is a program outside hagent, for example a coding agent on a laptop. It reaches only the agents that you pick, and it can do only what you allow. It never has the rights of the operator. Each person who signs in sees each program and can disconnect it. A program that connected without a token also loses its access after 30 days without use.",
+  loginOff: "The login is off. Programs connect only with the login on.",
+  none: "No program is connected.",
+  command: "Connect Claude Code",
+  addCommand: "Add command",
+  loginCommand: "Login command",
+  commandHelp:
+    "Run the two commands on the computer of the program. The second one opens this site, and you pick the agents and permissions here. Another MCP program takes only the address at the end of the first command.",
+  newToken: "New token",
+  tokenHelp:
+    "A token is a secret for a program that runs with no person, for example a nightly job.",
+  tokenOnce: "Copy the token now. hagent does not show it again.",
+  name: "Name",
+  agents: "Agents",
+  permissions: "Permissions",
+  days: "Ends",
+  noAgents: "There is no agent to connect.",
+  noAgentLeft: "No agent",
+  deletedAgents: (n: number) => `${String(n)} deleted`,
+  dayChoices: [
+    [30, "After 30 days"],
+    [90, "After 90 days"],
+    [365, "After 1 year"],
+    [null, "Never"],
+  ],
+  can: {
+    message: {
+      label: "Send messages",
+      help: "It can write to the agents and read their replies.",
+    },
+    read: {
+      label: "Read repositories",
+      help: "It can read the committed files of the agents.",
+    },
+    propose: {
+      label: "Propose changes",
+      help: "It can send a branch. The agent decides if it uses the change.",
+    },
+  },
+  token: "Token",
+  by: "Connected by",
+  used: (ago: string) => `Used ${ago}`,
+  neverUsed: "Not used yet",
+  ends: (date: string) => `Ends ${date}`,
+  neverEnds: "No end",
+  change: "Change",
+  disconnect: "Disconnect",
+  disconnectText: (name: string) =>
+    `${name} loses its access at once. The app takes back its messages that wait. A message that the agent has already stays.`,
+  disconnected: (name: string) => `${name} is disconnected.`,
+  copied: "Copied.",
+  copyFailed: "The browser did not copy it. Select the text and copy it.",
+} as const;
+
 /** The notices on a device (TASK-267.4). */
 export const PUSH = {
   title: "This device",

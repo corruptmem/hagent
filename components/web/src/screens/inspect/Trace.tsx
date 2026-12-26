@@ -100,6 +100,7 @@ function HandlerChain({
 /** The words of each source and path in the trace header (task-56). */
 const SOURCE_WORDS: Record<string, string> = {
   chat: "chat message",
+  outside: "connected program",
   schedule: "schedule",
   event: "event",
   review: "wake-up",

@@ -6966,6 +6966,10 @@ proposal closes. The app deletes a closed proposal after 180 days.
 `outside`. It holds the commands to use. A command holds only the ID of the proposal and
 the path that the agent registered, and no text of the program.
 
+When a person ends the access, the app takes back a message that the agent did not read
+yet. The proposal stays `open`, and no message follows. The agent finds it with
+`hagent-cli proposal list`.
+
 **Restarts.** git moves the ref first, and the row follows. One step, `_settle`, makes the
 rows and the refs of a store equal. It runs after a push, before git shows the refs, and
 at start. The row holds the ID of the invocation before the app sends the message, and a
@@ -6995,8 +6999,8 @@ gives `conflict`.
 | All stores of one agent | 4 GiB |
 | Open proposals of one access | 20 |
 | Open proposals of one agent | 100 |
-| Open git requests of one access | 4 |
-| Pushes and fetches of all programs at a time | 6 |
+| Open git requests of one access | 3 |
+| Pushes and fetches of all programs at a time | 4 |
 | Messages and pushes of one access | 120 in an hour |
 
 **Known gaps.**

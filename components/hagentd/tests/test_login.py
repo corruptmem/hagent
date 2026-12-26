@@ -232,6 +232,8 @@ OPEN = {
     "/git/{agent}/{repository}/info/refs",
     "/git/{agent}/{repository}/git-upload-pack",
     "/git/{agent}/{repository}/git-receive-pack",
+    # The command-line program, a file with no secret: test_hagent_remote.py.
+    "/hagent-remote",
 }
 
 

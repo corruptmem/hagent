@@ -6,6 +6,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from html import escape
 from typing import Final
+from urllib.parse import urlsplit
 
 from aiohttp import web
 
@@ -35,7 +36,9 @@ border:1px solid var(--line);border-radius:10px;background:var(--bg);
 color:var(--text);font:inherit;letter-spacing:.12em;text-transform:uppercase}
 dl{margin:0 0 20px;padding:12px 14px;border:1px solid var(--line);
 border-radius:10px}dt{color:var(--muted);font-size:14px}
-dd{margin:0 0 8px;overflow-wrap:anywhere}dd:last-child{margin:0}
+dd small{display:block;color:var(--muted);font-size:14px}
+.code{font:600 26px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.12em}
+a{color:inherit}dd{margin:0 0 8px;overflow-wrap:anywhere}dd:last-child{margin:0}
 button+button{margin-top:10px}button.plain{background:none;color:var(--text);
 border:1px solid var(--line)}
 """
@@ -43,37 +46,58 @@ border:1px solid var(--line)}
 
 @dataclass(frozen=True, slots=True)
 class Ask:
-    """What the consent page shows. ``proof`` is the host of the client ID,
-    ``place`` the address that gets the answer, ``code`` the short code."""
+    """What the consent page shows. ``client`` is the client ID and ``proof`` its
+    host, ``place`` the address that gets the answer, ``local`` is true when this is
+    the computer of the person, ``code`` the short code. ``chosen`` are the agents
+    that the person selected before."""
 
     id: str
     program: str
+    client: str
     proof: str | None
     place: str | None
+    local: bool
     code: str | None
     person: str
     wanted: Collection[str]
     agents: Sequence[tuple[str, str]]
+    chosen: Collection[str] = ()
 
 
-def consent_page(
-    ask: Ask, form_target: str, *, error: str | None = None
-) -> web.Response:
-    """The question to the person. It always comes, also for a known program."""
-    facts = []
+def consent_page(ask: Ask, *, error: str | None = None) -> web.Response:
+    """The question to the person. It always comes, also for a known program.
+
+    The page selects no agent: with one agent, a double click on another page could
+    hit "Allow" on this one. It sets no ``form-action``, because a browser applies it
+    to each redirect after the form, also to one of the program. The page has no
+    script and escapes each value."""
+    facts = [("Program", f"<strong>{escape(ask.program)}</strong>")]
     if ask.proof is not None:
-        facts.append(("Published by", ask.proof))
+        # Anybody can publish on some hosts, so the full address must show.
+        facts.append(
+            (
+                "Published by",
+                f"<strong>{escape(ask.proof)}</strong><small>{escape(ask.client)}"
+                "</small>",
+            )
+        )
     if ask.code is not None:
-        facts.append(("Code", ask.code))
+        facts.append(("Code", f'<span class="code">{escape(ask.code)}</span>'))
     if ask.place is not None:
-        facts.append(("Goes to", ask.place))
-    facts.append(("Signed in as", ask.person))
+        place = escape(ask.place)
+        if ask.local:
+            place = (
+                f"a program on this computer<small>{place}. hagent cannot check "
+                "which program it is.</small>"
+            )
+        facts.append(("Goes to", place))
+    facts.append(("Signed in as", escape(ask.person)))
     if ask.code is not None:
         note = "Only allow this if you see the same code on your own computer."
     else:
         note = "Only allow this if you started it a moment ago."
     agents = "".join(
-        _box("agent", ident, name, "", len(ask.agents) == 1)
+        _box("agent", ident, name, "", ident in ask.chosen)
         for ident, name in ask.agents
     )
     permissions = "".join(
@@ -82,22 +106,25 @@ def consent_page(
     alert = f'<p role="alert">{escape(error)}</p>' if error else ""
     if not ask.agents:
         alert = '<p role="alert">There is no agent to connect.</p>'
-    listed = "".join(f"<dt>{escape(k)}</dt><dd>{escape(v)}</dd>" for k, v in facts)
+    listed = "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in facts)
     allow = (
         '<button type="submit" name="decision" value="allow">Allow</button>'
         if ask.agents
         else ""
     )
     return page(
-        f"<p>{escape(ask.program)} wants to reach your agents. {note}</p>"
+        f"<p>A program wants to reach your agents. {note}</p>"
         f"<dl>{listed}</dl>{alert}"
         '<form method="post" action="/api/oauth/consent">'
         f'<input type="hidden" name="request" value="{escape(ask.id)}">'
         f"<fieldset><legend>Agents</legend>{agents}</fieldset>"
-        f"<fieldset><legend>Permissions</legend>{permissions}</fieldset>{allow}"
+        f"<fieldset><legend>Permissions</legend>{permissions}</fieldset>"
+        "<p>The access ends after 30 days without use, and after 180 days at the "
+        "latest. You can end it in Settings, Connected programs.</p>"
+        f"{allow}"
         '<button type="submit" name="decision" value="deny" class="plain">'
         "Cancel</button></form>",
-        form_target,
+        None,
         title="Connect a program to hagent",
         heading="Connect a program",
         style=_STYLE,
@@ -122,6 +149,8 @@ def code_page(code: str = "", *, error: str | None = None) -> web.Response:
         '<form method="get" action="/oauth/device">'
         '<input type="text" name="user_code" aria-label="Code" autocomplete="off"'
         ' autocapitalize="characters" spellcheck="false" maxlength="20" required'
+        " autofocus"
+        ' placeholder="XXXX-XXXX"'
         f' value="{escape(code)}"><button type="submit">Next</button></form>',
         "",
         title="Connect a program to hagent",
@@ -131,11 +160,19 @@ def code_page(code: str = "", *, error: str | None = None) -> web.Response:
     )
 
 
-def message_page(text: str, *, error: bool = False) -> web.Response:
-    """A page with one message."""
+def message_page(
+    text: str, *, error: bool = False, link: str | None = None
+) -> web.Response:
+    """A page with one message. ``link`` leads back to the program."""
+    back = (
+        ""
+        if link is None
+        else f'<p><a href="{escape(link)}" rel="noreferrer">Back to '
+        f"{escape(urlsplit(link).hostname or 'the program')}</a></p>"
+    )
     role = ' role="alert"' if error else ""
     return page(
-        f"<p{role}>{escape(text)}</p>",
+        f"<p{role}>{escape(text)}</p>{back}",
         "",
         title="Connect a program to hagent",
         heading="Connect a program",

@@ -1,6 +1,6 @@
 /**
- * One row of the machine chat (TASK-210.22): an operator message, a turn of
- * the agent with its steps, messages and cards, or the time after a long gap.
+ * One row of the machine chat (TASK-210.22): an operator message, a message of
+ * a connected program (TASK-274), a turn of the agent with its steps, messages and cards, or the time after a long gap.
  * The time and the cost of a turn come from the records of the app. The
  * details of a row (class `row-detail`) show only on hover, on keyboard
  * focus, and on a touch screen after a tap on the row (TASK-263).
@@ -14,7 +14,9 @@ import {
   type MachineTurn,
 } from "../../api/machineChat";
 import { CommandText, Markdown } from "../../components/Markdown";
+import { visible } from "../../components/plainText";
 import { Icon, StatusChip } from "../../components/ui";
+import { PROGRAM_TEXT } from "../../help";
 import { chatTime, formatUsd } from "../../screens/inspect/format";
 import { Addressees } from "./Addressees";
 import { AgentCard, PinnedLabel } from "./AgentCard";
@@ -24,6 +26,7 @@ import { RequestCard } from "./RequestCard";
 import { partsOf, type Block, type TurnEntry } from "./entries";
 import { useMachineNav } from "./nav";
 import { Actor } from "./PersonName";
+import { ProgramName } from "./ProgramName";
 
 /** A longer group of steps shows only its newest steps. */
 const STEPS_SHOWN = 3;
@@ -43,6 +46,8 @@ export function ChatBlock({
     );
   if (block.type === "operator")
     return <OperatorMessage agentId={agentId} entry={block.entry} />;
+  if (block.type === "program")
+    return <ProgramMessage agentId={agentId} entry={block.entry} />;
   const first = block.entries[0];
   return (
     <div className="machine-turn">
@@ -94,8 +99,12 @@ function TurnMeta({ turn, at }: { turn: MachineTurn | null; at: string }) {
   const nav = useMachineNav();
   const cost = turn?.cost_usd ?? null;
   const trace = turn?.trace_id ?? null;
-  // An answer follows the message of the operator: it needs no cause.
-  const cause = turn && turn.cause !== "operator" ? turn.cause_text : "";
+  // An answer follows the message of the operator or of the program: it needs no
+  // cause.
+  const cause =
+    turn && turn.cause !== "operator" && turn.cause !== "outside"
+      ? turn.cause_text
+      : "";
   const text = (
     <>
       <time dateTime={at}>{chatTime(at)}</time>
@@ -272,6 +281,48 @@ function OperatorMessage({
         )}
         <span className="chat-user-text">{entry.text}</span>
       </div>
+      <SentFacts agentId={agentId} entry={entry} />
+    </div>
+  );
+}
+
+/** The message of a connected program (TASK-274). The operator did not write
+ * it, so it stands on the side of the agent with its own look. All of it is text
+ * that nobody checked: it shows as plain text. */
+function ProgramMessage({
+  agentId,
+  entry,
+}: {
+  agentId: string;
+  entry: MachineMessageEntry;
+}) {
+  return (
+    <div className="machine-program">
+      <span className="machine-program-head">
+        <Icon name="nodes" size={14} />
+        <span className="visually-hidden">{PROGRAM_TEXT.kind} </span>
+        <ProgramName of={entry.program} />
+        <span className="visually-hidden">: </span>
+      </span>
+      <div className="machine-program-text">
+        <span className="chat-user-text">{visible(entry.text)}</span>
+      </div>
+      <SentFacts agentId={agentId} entry={entry} />
+    </div>
+  );
+}
+
+/** What the app knows of a sent message: its files, its options, its state and
+ * its time. */
+function SentFacts({
+  agentId,
+  entry,
+}: {
+  agentId: string;
+  entry: MachineMessageEntry;
+}) {
+  return (
+    <>
       <Files agentId={agentId} files={entry.attachments ?? []} />
       {entry.chips && entry.chips.length > 0 ? (
         <div className="machine-chips">
@@ -293,7 +344,7 @@ function OperatorMessage({
       <time className="machine-meta row-detail" dateTime={entry.created_at}>
         {chatTime(entry.created_at)}
       </time>
-    </div>
+    </>
   );
 }
 

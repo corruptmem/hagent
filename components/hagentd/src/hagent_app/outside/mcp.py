@@ -432,6 +432,15 @@ def _unsupported(version: Any) -> _RpcError:
     )
 
 
+def _is_text(value: str) -> bool:
+    """False for a text with half of a character pair: no file can hold it."""
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _arguments(tool: Tool, args: Any) -> Mapping[str, Any]:
     """The checked arguments. The schemas use only text and whole numbers."""
     fields: Mapping[str, Any] = tool.schema["properties"]
@@ -442,7 +451,7 @@ def _arguments(tool: Tool, args: Any) -> Mapping[str, Any]:
         raise OutsideError("bad_request", f"missing: {', '.join(missing)}")
     for name, value in args.items():
         if fields[name]["type"] == "string":
-            if not isinstance(value, str):
+            if not isinstance(value, str) or not _is_text(value):
                 raise OutsideError("bad_request", f"{name} must be a text")
         elif (
             not isinstance(value, int)

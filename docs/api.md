@@ -227,7 +227,7 @@ their handshake. It holds no state between requests.
   `branch`, `commit`, `title`, `state` (`open`, `merged`, `declined` or `withdrawn`),
   `note`, `created_at`, `updated_at` and `ended_at`.
 - `send_message` and `get_reply` give `{"message_id", "agent_id", "status", "replies"}`.
-  `status` is `waiting`, `working`, `done`, `expired` or `failed`.
+  `status` is `waiting`, `working`, `done` or `failed`.
 - A program can send 120 messages in an hour. A git push counts as one.
 - A file can have at most 512 KiB, and it must be UTF-8 text.
 - A tool that fails gives `isError: true` with the text `<code>: <message>`. The codes
@@ -247,6 +247,11 @@ their handshake. It holds no state between requests.
 A clone gives `main` only. A push takes one branch that is not `main`, and it makes or
 updates a **proposal**: a change that the agent can merge or decline.
 `design-machine.md` section 21.10 gives the rules, the limits and the errors.
+
+**The command-line program.** `GET /hagent-remote` gives `hagent-remote` as plain text
+(TASK-274.3, `docs/hagent-remote.md`). The route needs no session, because the file holds
+no secret. The program uses the routes above. With the login off, the answer is 409
+`login_off`.
 
 ### The person of a record
 

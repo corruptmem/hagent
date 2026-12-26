@@ -6,7 +6,7 @@ import { nameText } from "../components/plainText";
 import { StatusChip } from "../components/ui";
 import { UnreadBadge } from "../components/UnreadBadge";
 import { findHarness, useHarnesses } from "../harnesses/descriptors";
-import { CHATS_TEXT, PIN_TEXT, SUB_AGENTS } from "../help";
+import { CHATS_TEXT, PIN_TEXT, PROGRAM_TEXT, SUB_AGENTS } from "../help";
 import { agentMode, initials } from "./agentMode";
 import { plain } from "./chat/preview";
 import { ago, when } from "./inspect/format";
@@ -17,6 +17,7 @@ function Preview({ newest }: { newest: NewestMessage | null }) {
   return (
     <>
       {newest.role === "operator" ? `${CHATS_TEXT.sent} ` : null}
+      {newest.role === "program" ? `${PROGRAM_TEXT.kind}: ` : null}
       {nameText(plain(newest.text))}
     </>
   );

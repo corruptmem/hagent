@@ -9,12 +9,13 @@ program. The parts:
 - ``mcp.py``: the way to the service for a coding agent.
 - ``git_http.py``, ``push.py``, ``proposals.py``, ``stores.py``: clone a repository
   and propose a change with git.
+- ``remote/``: the command-line program for a person or a script.
 - ``api.py``: the page "Connected programs" of the settings.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Final
 
 from aiohttp import web
@@ -31,6 +32,7 @@ from hagent_app.outside.git_http import GitEndpoint
 from hagent_app.outside.mcp import McpEndpoint
 from hagent_app.outside.oauth import MCP_PATH, OPEN_ROUTES, OAuthServer
 from hagent_app.outside.proposals import Proposals
+from hagent_app.outside.remote import REMOTE_PATH, remote_routes
 from hagent_app.outside.service import Machine, OutsideService, Submit
 
 if TYPE_CHECKING:
@@ -41,23 +43,26 @@ TOPIC: Final = "programs"
 
 
 class OutsideComponent:
-    """Build it after the login. ``submit`` is ``RouterComponent.submit``."""
+    """Build it after the login. ``submit`` and ``cancel`` are the ones of
+    ``RouterComponent``."""
 
     name = "outside"
     # The routes that check their caller themselves.
-    open_routes: Final = (*OPEN_ROUTES, MCP_PATH, *GIT_ROUTES)
+    open_routes: Final = (*OPEN_ROUTES, MCP_PATH, REMOTE_PATH, *GIT_ROUTES)
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only parts
         self,
         events: ChangeEvents,
         *,
         submit: Submit,
+        cancel: Callable[[str], Awaitable[object]],
         machine: Machine,
         secrets: Callable[[], Sequence[str]],
         clients: Clients | None = None,
     ) -> None:
         self._events = events
         self._submit = submit
+        self._cancel = cancel
         self._machine = machine
         self._secrets = secrets
         self._options: LoginOptions | None = None
@@ -75,7 +80,8 @@ class OutsideComponent:
 
     def routes(self) -> list[web.RouteDef]:
         parts = (self.oauth, self._mcp, self._git, self._api)
-        return [route for part in parts for route in part.routes()]
+        found = [route for part in parts for route in part.routes()]
+        return [*found, *remote_routes(self._live)]
 
     async def start(self, ctx: AppContext) -> None:
         self._reader = AgentReader(ctx.db)
@@ -87,10 +93,12 @@ class OutsideComponent:
                 ctx.db,
                 accesses,
                 submit=self._submit,
+                cancel=self._cancel,
                 machine=self._machine,
                 secrets=self._secrets,
                 proposals=self.proposals.of_program,
             )
+            accesses.on_end = self.service.drop_waiting
             self.accesses = accesses
         await self.proposals.start(
             ctx.db, ctx.config.data_dir, self.accesses, self.service

@@ -58,9 +58,11 @@ OPEN_ROUTES: Final = tuple(
 )
 UPLOAD: Final = "git-upload-pack"
 RECEIVE: Final = "git-receive-pack"
-# The open requests of one access, and the open transfers of all programs.
-MAX_OF_ACCESS: Final = 4
-MAX_TRANSFERS: Final = 6
+# The open requests of one access, and the open transfers of all programs. One
+# program cannot take each place. ``service.MAX_GIT`` is another limit: a slow clone
+# must not stop the tool ``read_file``.
+MAX_OF_ACCESS: Final = 3
+MAX_TRANSFERS: Final = 4
 WAIT_SECONDS: Final = 30.0
 # A client that sends no byte for this time is gone.
 STALL_SECONDS: Final = 60.0

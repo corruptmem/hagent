@@ -291,10 +291,12 @@ async def out(env: Env, tmp_path: Path) -> AsyncIterator[Git]:
         env.h.db,
         accesses,
         submit=env.router.submit,
+        cancel=env.router.cancel,
         machine=env.machine,
         secrets=lambda: ["sk-secret-of-the-app"],
         proposals=proposals.of_program,
     )
+    accesses.on_end = service.drop_waiting
     app = web.Application(middlewares=[_error_middleware])
     app.add_routes(GitEndpoint(lambda: accesses, lambda _r: ORIGIN, proposals).routes())
     app.add_routes(
@@ -349,7 +351,7 @@ async def test_a_proposal_goes_from_the_program_to_main(out: Git) -> None:
 
     (message,) = await out.messages(agent, 1)
     assert message["outside"]["program"] == "Coder"
-    assert "connected by Kim" in message["text"]
+    assert 'connected by "Kim"' in message["text"]
     assert f"hagent-cli proposal bundle {row.id}" in message["text"]
     # No command holds a text of the program.
     commands = [x for x in message["text"].splitlines() if x.startswith("  ")]
@@ -705,6 +707,27 @@ async def test_an_ended_access(out: Git) -> None:
     await out.proposals.tidy()
     assert not out.store(agent, program.access).exists()
     assert (await out.rows(agent))[0].state == "declined"
+
+
+async def test_the_end_takes_back_the_message(out: Git) -> None:
+    """The agent did not read the message yet. The proposal stays, with no new one."""
+    agent = await out.agent()
+    program, _clone, row = await _proposed(out, agent)
+    await out.messages(agent, 1)
+    await out.accesses.end([program.access.id])
+    sql = "SELECT status FROM invocations WHERE id = ?"
+    for _ in range(200):
+        (found,) = await out.env.db(sql, row.notice_id)
+        if found["status"] == "cancelled":
+            break
+        await asyncio.sleep(0.02)
+    assert found["status"] == "cancelled"
+    await out.restart()
+    await out.proposals.tidy()
+    await out.proposals.tell_agents()
+    count = "SELECT COUNT(*) FROM invocations WHERE agent_id = ? AND source = 'outside'"
+    assert (await out.env.db(count, agent.id))[0][0] == 1
+    assert (await out.rows(agent))[0].state == "open"
 
 
 async def test_an_access_that_ends_during_the_push(

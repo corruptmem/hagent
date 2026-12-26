@@ -293,6 +293,12 @@ The pages of an agent type (TASK-231.5):
   `SkillReview` before Install. The text of a
   skill is hostile: show it with `visible` or `nameText`, never as Markdown.
 
+`Programs.tsx` (General > Connected programs, TASK-274) shows the programs outside
+hagent that a person gave access: a status list, not a form. The app gives the
+value of a token one time. `TokenDialog` keeps it only while the dialog is open,
+and only "Done" closes that step. The name of a program is text that nobody
+checked: show it with `nameText` in a `bdi` element.
+
 An API key shows in masked form with its source. Replace opens an empty
 input. Remove shows only for a key that the settings hold, and it asks for
 a confirmation.
@@ -533,7 +539,7 @@ Classes for the other patterns:
 | `rooms/<id>`                      | `Room`                    | A room: a conversation of agents and people (see "Rooms").                                                                                                                                                                           |
 | `skills`, `skills/<id>`           | `SkillsList`, `SkillView` | The skills.                                                                                                                                                                                                                          |
 | `health`                          | `Health`                  | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the card of each harness (`health` in `src/harnesses/registry.ts`, for example the machine disks) and the stalls. |
-| `settings/<scope>/<page>`         | `Settings`                | The settings: General (Appearance, Providers, Pricing, Notifications, System) and the pages of each agent type. See "Settings pages".                                                                                                |
+| `settings/<scope>/<page>`         | `Settings`                | The settings: General (Appearance, Providers, GitHub, Connected programs, Pricing, Notifications, System) and the pages of each agent type. See "Settings pages".                                                                    |
 
 The routes of the removed tabs (TASK-161) redirect:
 
@@ -611,6 +617,11 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   region announces the count. A send always goes to the bottom (TASK-249).
 - In tests, `layout.machine` (`src/test/layout.ts`) gives the machine chat
   list a content height, because the list is not virtual.
+- A message of a connected program (role `program`, TASK-274) is a row of its own,
+  on the side of the agent. It names the program and the person who connected it
+  (`ProgramName`), and never says "You". Its text shows as plain text. The inbox
+  panel shows the same names, and leaves out the line that the app writes before
+  the text for the agent.
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
   come from the app records (`turn`), never from the agent.
 - The screen has no tab strip (TASK-231.10). `/versions` shows the chat

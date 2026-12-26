@@ -356,17 +356,20 @@ decision. It holds the person, the agents and the permissions:
 - A program connects in one of two ways. With OAuth, the person allows the
   program on a consent page. For a program that runs with no person, the person
   makes an **access token** in the settings.
-- The consent page shows the host that published the program, because a program
-  can choose any name. A person must select each agent, unless there is only one.
+- The consent page shows the address that published the program, because a program
+  can choose any name. A person must select each agent, also when there is only one.
+  So a double click on another page gives no access.
 - An OAuth program proves its request with PKCE. Its access token ends after an hour.
   Its **refresh token** gets a new one and works one time. When somebody uses an
   old refresh token again after 60 s, the app ends the access, because one of
-  the two users stole it.
+  the two users stole it. A second use inside the 60 s works: two processes of one
+  program can use it at the same time. So a thief inside this time does not show.
 - The app stores only the SHA-256 hash of each secret. The log and the export
   hold no secret, and the export also leaves out each access.
 - An access of OAuth ends after 30 days without use, and 180 days after the
   consent. Each person of the UI can end any access at once. When HA removes or turns
   off the user, the app ends each access of this user. A sign-out ends none.
+  The app takes back each message of an ended access that no agent read yet.
 - Connected programs need the login. With the login off, the app refuses them.
 - The address list and the Origin check also apply. A program sends no `Origin`,
   or the one of the app.

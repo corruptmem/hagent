@@ -886,13 +886,15 @@ class Proposals:
                 )
                 return False
             return sent == "sent"
+        agent = await self._reader.get(row.agent_id)
+        found = await db.run(lambda c: get_repo(c, row.agent_id, row.repository))
+        # The last step before the message: the reads took time.
         access = self._may(row.access_id, row.agent_id)
         if access is None:
             # The person ended the access: its programs say nothing any more. The
-            # agent still finds the proposal in its list.
+            # agent still finds the proposal in its list. ``drop_waiting`` of the
+            # service takes back a message that no agent read, and none follows.
             return True
-        agent = await self._reader.get(row.agent_id)
-        found = await db.run(lambda c: get_repo(c, row.agent_id, row.repository))
         if agent is None or not agent.enabled or found is None:
             return False
         try:
