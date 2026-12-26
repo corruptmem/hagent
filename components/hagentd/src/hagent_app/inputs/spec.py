@@ -39,7 +39,8 @@ from pydantic import (
 )
 
 from hagent_app.common.inboxes import DEFAULT_INBOX, checked_inbox
-from hagent_app.entities import times, units
+from hagent_app.entities import climate, fan, times, units
+from hagent_app.entities.climate import TEMP_LIMIT
 from hagent_app.entities.pattern import check_pattern, matches
 from hagent_app.outputs.spec import (
     MAX_OPTIONS,
@@ -48,8 +49,10 @@ from hagent_app.outputs.spec import (
     TEXT_MAX_CHARS,
     TIME_DEVICE_CLASSES,
     Attribution,
+    FanFields,
     Icon,
     Key,
+    Modes,
     Option,
     OutputName,
     SafeText,
@@ -58,7 +61,16 @@ from hagent_app.outputs.spec import (
 )
 
 type InputPlatform = Literal[
-    "button", "select", "number", "text", "switch", "date", "time", "datetime"
+    "button",
+    "select",
+    "number",
+    "text",
+    "switch",
+    "date",
+    "time",
+    "datetime",
+    "climate",
+    "fan",
 ]
 INPUT_PLATFORMS: tuple[InputPlatform, ...] = (
     "button",
@@ -69,10 +81,16 @@ INPUT_PLATFORMS: tuple[InputPlatform, ...] = (
     "date",
     "time",
     "datetime",
+    "climate",
+    "fan",
 )
 # The largest absolute bound of a number input. HA shows the state as text,
 # so a bound keeps each value short.
 NUMBER_LIMIT = 1e15
+Temperature = Annotated[
+    float, Field(ge=-TEMP_LIMIT, le=TEMP_LIMIT, allow_inf_nan=False)
+]
+HvacMode = Literal["off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"]
 # HA has the same classes for a number as for a sensor with a number.
 NUMBER_DEVICE_CLASSES = SENSOR_DEVICE_CLASSES - TIME_DEVICE_CLASSES - {"enum"}
 
@@ -260,6 +278,69 @@ class DateTimeSpec(_Spec):
     ) = None
 
 
+class FanSpec(_Spec, FanFields):
+    """A fan (``hagent_app.entities.fan``)."""
+
+    platform: Literal["fan"]
+
+
+# The limits of HA for a thermostat with none, in each unit.
+_TEMP_LIMITS = {"°C": (7.0, 35.0), "°F": (45.0, 95.0)}
+
+
+def _precision(value: float) -> float:
+    if value not in {0.1, 0.5, 1.0}:
+        msg = "precision is 0.1, 0.5 or 1"
+        raise ValueError(msg)
+    return value
+
+
+class ClimateSpec(_Spec):
+    """A thermostat (``hagent_app.entities.climate``). ``target`` says which target
+    temperatures a person can set: one, a range, both or none."""
+
+    platform: Literal["climate"]
+    hvac_modes: Annotated[list[HvacMode], Field(min_length=1, max_length=7)]
+    unit: Literal["°C", "°F"] = "°C"
+    target: Literal["single", "range", "both", "none"] = "single"
+    min_temp: Temperature = 0
+    max_temp: Temperature = 0
+    target_temp_step: Annotated[float, Field(gt=0, le=100)] | None = None
+    precision: Annotated[float, AfterValidator(_precision)] | None = None
+    target_humidity: bool | None = None
+    min_humidity: Annotated[int, Field(ge=0, le=100)] = 30
+    max_humidity: Annotated[int, Field(ge=0, le=100)] = 99
+    target_humidity_step: Annotated[int, Field(ge=1, le=100)] | None = None
+    preset_modes: Modes | None = None
+    fan_modes: Modes | None = None
+    swing_modes: Modes | None = None
+    swing_horizontal_modes: Modes | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _limits(cls, data: Any) -> Any:
+        """The stored spec always has its limits, so the integration and the app
+        use the same ones."""
+        if not isinstance(data, dict):
+            return data
+        unit = data.get("unit", "°C")
+        low, high = _TEMP_LIMITS.get(unit if isinstance(unit, str) else "", (0.0, 0.0))
+        return {"min_temp": low, "max_temp": high, **data}
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if len(set(self.hvac_modes)) != len(self.hvac_modes):
+            msg = "hvac_modes must be unique"
+            raise ValueError(msg)
+        if self.min_temp >= self.max_temp:
+            msg = "min_temp must be less than max_temp"
+            raise ValueError(msg)
+        if self.min_humidity >= self.max_humidity:
+            msg = "min_humidity must be less than max_humidity"
+            raise ValueError(msg)
+        return self
+
+
 type InputSpec = Annotated[
     ButtonSpec
     | SelectSpec
@@ -268,7 +349,9 @@ type InputSpec = Annotated[
     | SwitchSpec
     | DateSpec
     | TimeSpec
-    | DateTimeSpec,
+    | DateTimeSpec
+    | ClimateSpec
+    | FanSpec,
     Field(discriminator="platform"),
 ]
 _ADAPTER: TypeAdapter[InputSpec] = TypeAdapter(InputSpec)
@@ -339,6 +422,9 @@ def check_value(  # noqa: PLR0911, PLR0912 - one case for each kind
             return _time_value(spec.key, times.parse_time(value), times.TIME_FORM)
         case DateTimeSpec():
             return _time_value(spec.key, times.parse_moment(value), times.MOMENT_FORM)
+        case ClimateSpec() | FanSpec():
+            msg = f"{spec.key}: this input takes a patch"  # ``changes.apply``
+            raise InputValueError(msg)
 
 
 def _time_value(key: str, parsed: str | None, form: str) -> str:
@@ -350,7 +436,11 @@ def _time_value(key: str, parsed: str | None, form: str) -> str:
 
 def initial_value(spec: InputSpec) -> Any:
     """The value of an input before the first change: ``initial``, else
-    ``None`` (HA shows ``unknown``)."""
+    ``None`` (HA shows ``unknown``). An object has each field with ``None``."""
+    if isinstance(spec, ClimateSpec):
+        return climate.fit(spec, {})
+    if isinstance(spec, FanSpec):
+        return fan.fit(spec, {})
     initial = getattr(spec, "initial", None)
     return None if initial is None else check_value(spec, initial)
 
@@ -358,8 +448,10 @@ def initial_value(spec: InputSpec) -> Any:
 __all__ = [
     "INPUT_PLATFORMS",
     "ButtonSpec",
+    "ClimateSpec",
     "DateSpec",
     "DateTimeSpec",
+    "FanSpec",
     "InputPlatform",
     "InputSpec",
     "InputValueError",

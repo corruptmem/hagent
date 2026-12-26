@@ -72,11 +72,15 @@ TEXTS: Mapping[str, str] = {
         " device_class, options, min, max, step, unit, mode, pattern, initial,"
         " entity_category, enabled_default, visible_default, attribution,"
         " assumed_state}. platform:"
-        " button, select, number, text, switch, date, time or datetime."
+        " button, select, number, text, switch, date, time, datetime, climate or"
+        " fan. The last two have more fields: see hagent-cli input set --help."
         " Each change in HA is an item of the inbox. The same body changes nothing."
     ),
     "DELETE /inputs/<key>": "Delete an input and its HA entity.",
-    "POST /inputs/<key>/value": "Set the value yourself: {value}. No inbox item.",
+    "POST /inputs/<key>/value": (
+        "Set the value yourself: {value}. No inbox item. A climate or a fan takes"
+        " an object with the fields to change."
+    ),
     "GET /ports": "Your declared ports.",
     "PUT /ports/<name>": (
         "Declare a port: {port, mode, title, path, methods, peers}. Mode: ui,"

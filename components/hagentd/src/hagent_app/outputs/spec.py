@@ -211,6 +211,33 @@ class OutputBase(BaseModel):
         return self.model_dump(mode="json", exclude_none=True)
 
 
+def _modes(options: list[str]) -> list[str]:
+    if len(set(options)) != len(options):
+        msg = "the modes must be unique"
+        raise ValueError(msg)
+    if sum(len(o.encode()) for o in options) > MAX_OPTIONS_BYTES:
+        msg = f"the modes have at most {MAX_OPTIONS_BYTES} bytes in total"
+        raise ValueError(msg)
+    return options
+
+
+Modes = Annotated[
+    list[Option],
+    Field(min_length=1, max_length=MAX_OPTIONS),
+    AfterValidator(_modes),
+]
+
+
+class FanFields(BaseModel):
+    """The spec fields of a fan (``hagent_app.entities.fan``)."""
+
+    # How many speeds the fan has. ``None``: it has no speed.
+    speed_count: Annotated[StrictInt, Field(ge=1, le=100)] | None = None
+    preset_modes: Modes | None = None
+    oscillate: StrictBool | None = None
+    direction: StrictBool | None = None
+
+
 class SensorSpec(OutputBase):
     """A ``sensor`` or a ``binary_sensor``."""
 
@@ -617,6 +644,8 @@ __all__ = [
     "MAX_OPTIONS_BYTES",
     "RESERVED_ATTRIBUTES",
     "DeviceSpec",
+    "FanFields",
+    "Modes",
     "OutputBase",
     "OutputSpec",
     "OutputValueError",

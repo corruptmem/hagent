@@ -543,6 +543,69 @@ each kind.
 
 The command `input` takes the same forms.
 
+### Climate and fan inputs
+
+The value of a `climate` and of a `fan` is an object. It has each field that the
+spec permits, with `null` for a field that nobody set yet.
+
+**The patch**: the command `input` holds a patch in `value`: an object with only
+the settable fields that change. The app applies it to the current value, so two
+changes of different fields both stay. The app refuses an unknown field and a
+reported field with `invalid_value`. A patch that changes nothing gives
+`{"status": "unchanged"}`.
+
+The spec of a `climate`:
+
+| Field | Value |
+|---|---|
+| `hvac_modes` | 1 to 7 of `off`, `heat`, `cool`, `heat_cool`, `auto`, `dry`, `fan_only`. |
+| `unit` | `°C` or `°F`: the unit of each temperature. |
+| `target` | `single`, `range`, `both` or `none`: the target temperatures. |
+| `min_temp`, `max_temp` | Numbers. Always in the snapshot. |
+| `target_temp_step`, `precision` | Numbers. `precision` is 0.1, 0.5 or 1. Optional. |
+| `target_humidity` | `true`: a person can set a target humidity. Optional. |
+| `min_humidity`, `max_humidity` | Whole numbers from 0 to 100. Always in the snapshot. |
+| `target_humidity_step` | A whole number. Optional. |
+| `preset_modes`, `fan_modes`, `swing_modes`, `swing_horizontal_modes` | Lists of 1 to 50 texts. Optional. |
+
+The value of a `climate`:
+
+| Field | In the value when | Settable |
+|---|---|---|
+| `hvac_mode` | always | yes |
+| `target_temperature` | `target` is `single` or `both` | yes |
+| `target_temperature_low`, `target_temperature_high` | `target` is `range` or `both` | yes |
+| `target_humidity` | the spec has `target_humidity` | yes |
+| `preset_mode`, `fan_mode`, `swing_mode`, `swing_horizontal_mode` | the spec has the list | yes |
+| `current_temperature`, `current_humidity`, `hvac_action` | always | no: only the agent reports them |
+
+- `null` in a patch clears a target.
+- The app checks a temperature against `min_temp` and `max_temp`, not against the
+  step.
+- `{"on": true}` sets the last mode that was not `off`, or the first such mode of
+  the spec. `{"on": false}` sets `off`. `on` stands alone in its patch and is not a
+  field of the value.
+
+The spec of a `fan` has the optional fields `speed_count` (1 to 100),
+`preset_modes`, `oscillate` and `direction` (`true`: the fan can do it). The value of
+a `fan`:
+
+| Field | In the value when | Value |
+|---|---|---|
+| `on` | always | A boolean. |
+| `percentage` | the spec has `speed_count` | A whole number from 0 to 100. |
+| `preset_mode` | the spec has `preset_modes` | One of them. |
+| `oscillating` | the spec has `oscillate` | A boolean. |
+| `direction` | the spec has `direction` | `forward` or `reverse`. |
+
+- The percentage 0 means off. A percentage above 0 or a preset means on.
+- A preset sets the percentage to `null`, and a percentage sets the preset to
+  `null`.
+- `{"on": true}` goes back to the last percentage or preset. When there is none, the
+  speed is `null`.
+- The app refuses a patch with a contradiction, for example
+  `{"on": false, "percentage": 50}`.
+
 ### New options of the existing kinds
 
 Each output and each input can have these fields:

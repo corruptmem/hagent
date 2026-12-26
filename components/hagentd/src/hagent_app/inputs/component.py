@@ -121,7 +121,7 @@ def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
 
 def _applied(row: InputRow, change: Any, writer: Writer) -> Change:
     try:
-        return apply(row.parsed(), row.value, change, writer)
+        return apply(row.parsed(), row.value, row.memory, change, writer)
     except InputValueError as err:
         raise StoreError("invalid_value", str(err)) from None
 
@@ -255,15 +255,24 @@ class InputsComponent:
         the new spec refuses the value."""
         if isinstance(spec, ButtonSpec):
             return
-        value, kept = fit(spec, old.value)
+        new = fit(spec, old.value, old.memory)
+        value, kept = new.value, new.kept
         if old.secret and not store.is_secret(spec.to_data()):
             # The management API would show the old password.
             value, kept = initial_value(spec), False
-        if old.value_at is not None and kept:
-            return
         if old.value_at is None:
-            value = initial_value(spec)
-        store.set_value(conn, old.agent_id, old.key, value, value_at=None)
+            value, kept = initial_value(spec), False
+        store.set_value(
+            conn,
+            old.agent_id,
+            old.key,
+            value,
+            value_at=old.value_at if kept else None,
+            user_id=old.user_id if kept else None,
+            user_name=old.user_name if kept else None,
+            context_id=old.context_id if kept else None,
+            memory=new.memory if kept else None,
+        )
 
     async def delete(self, agent_id: str, key: str) -> None:
         """Delete an input. The integration then removes its entity. An item
@@ -337,6 +346,7 @@ class InputsComponent:
                     change.value,
                     value_at=now,
                     context_id=context_id,
+                    memory=change.memory,
                 )
                 got = _need(conn, agent_id, key)
             self._count(agent_id, "agent", at)
@@ -402,6 +412,7 @@ class InputsComponent:
                     user_id=user_id,
                     user_name=user_name,
                     context_id=context_id,
+                    memory=change.memory,
                 )
 
         def put_back(conn: sqlite3.Connection) -> None:
@@ -415,6 +426,7 @@ class InputsComponent:
                     user_id=row.user_id,
                     user_name=row.user_name,
                     context_id=row.context_id,
+                    memory=row.memory,
                 )
 
         async def undo() -> None:

@@ -5,15 +5,25 @@ write of the agent both use it, under the lock of the agent. So two changes of
 different fields cannot overwrite each other.
 
 - A **simple input** (each kind but the ones below) takes its full value.
+- A **climate** or **fan** input takes a **patch**: an object with the fields to
+  change. The inbox item gets ``changes`` with the fields that changed.
+
+The **memory** of an input is what the app must remember but HA does not show: the
+last mode that was not off, or the last speed.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from hagent_app.entities import climate, fan
+from hagent_app.entities.fields import FieldError
 from hagent_app.inputs.spec import (
+    ClimateSpec,
+    FanSpec,
     InputSpec,
     InputValueError,
     check_value,
@@ -27,35 +37,74 @@ type Writer = Literal["ha", "agent"]
 
 @dataclass(frozen=True, slots=True)
 class Change:
-    """The result of ``apply``: the full new value, whether it is new, and the
-    fields that the inbox item gets next to ``value``."""
+    """The result of ``apply``: the full new value, whether it is new, the fields
+    that the inbox item gets next to ``value``, and the new memory."""
 
     value: Any
     changed: bool
     item: Mapping[str, Any] = field(default_factory=dict)
+    memory: Mapping[str, Any] = field(default_factory=dict)
 
 
-def apply(spec: InputSpec, current: Any, change: Any, writer: Writer) -> Change:
+def apply(
+    spec: InputSpec,
+    current: Any,
+    memory: Mapping[str, Any],
+    change: Any,
+    writer: Writer,
+) -> Change:
     """Apply ``change`` to the value ``current``. Raise ``InputValueError``."""
+    if isinstance(spec, ClimateSpec | FanSpec):
+        old = current or {}
+        try:
+            if isinstance(spec, FanSpec):
+                new, kept = fan.apply(spec, old, memory, change)
+            else:
+                by_agent = writer == "agent"
+                new, kept = climate.apply(spec, old, memory, change, by_agent=by_agent)
+        except FieldError as err:
+            msg = f"{spec.key}: {err}"
+            raise InputValueError(msg) from None
+        changes = {k: v for k, v in new.items() if v != old.get(k)}
+        return Change(new, bool(changes), {"changes": changes}, kept)
     value = check_value(spec, change)
     # A press of a button has no value and is always a change.
     return Change(value, value is None or bool(value != current))
 
 
-def fit(spec: InputSpec, current: Any) -> tuple[Any, bool]:
-    """The value for a changed spec, and true when the old value stays."""
+@dataclass(frozen=True, slots=True)
+class Fitted:
+    """The value of an input after a change of its spec. ``kept``: it is still the
+    value that somebody set."""
+
+    value: Any
+    kept: bool
+    memory: Mapping[str, Any] = field(default_factory=dict)
+
+
+def fit(spec: InputSpec, current: Any, memory: Mapping[str, Any]) -> Fitted:
+    """The value for a changed spec."""
+    if isinstance(spec, FanSpec):
+        value = fan.fit(spec, current or {})
+        return Fitted(value, True, fan.fit_memory(spec, memory))
+    if isinstance(spec, ClimateSpec):
+        value = climate.fit(spec, current or {})
+        return Fitted(value, True, climate.fit_memory(spec, memory))
     try:
         check_value(spec, current)
     except InputValueError:
-        return initial_value(spec), False
-    return current, True
+        return Fitted(initial_value(spec), False)
+    return Fitted(current, True)
 
 
 def value_room(spec: InputSpec) -> int:
     """The most bytes of the value of the input as JSON in the link. A text of
     255 characters is at most 1530 bytes (``\\u`` escapes)."""
-    del spec
+    if isinstance(spec, FanSpec):
+        return len(json.dumps(fan.widest(spec)))
+    if isinstance(spec, ClimateSpec):
+        return len(json.dumps(climate.widest(spec)))
     return SIMPLE_ROOM_BYTES
 
 
-__all__ = ["Change", "Writer", "apply", "fit", "value_room"]
+__all__ = ["Change", "Fitted", "Writer", "apply", "fit", "value_room"]

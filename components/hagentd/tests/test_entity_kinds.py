@@ -7,15 +7,18 @@ socket, with the real router, harness and inbox.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Any
 
 import pytest
 from hagent_app.entities import pattern, times, units
+from hagent_app.inputs import changes
 from hagent_app.inputs.spec import InputValueError, check_value, parse_spec
 from hagent_app.link.protocol import for_revision, integration_revision, parse_input
 from hagent_app.outputs import OutputsComponent
+from hagent_app.tools.stores import StoreError
 from pydantic import ValidationError
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -387,6 +390,357 @@ async def test_only_the_agent_sees_a_password(env: Env) -> None:
     assert made["value"] is None
     body = {**TEXT, "mode": "password", "initial": "x"}
     assert (await env.call(agent.id, "PUT", "/inputs/pin", body))[0] == 400
+
+
+# ------------------------------------------------------ climate and fan
+
+CLIMATE = {
+    "name": "Heat",
+    "platform": "climate",
+    "hvac_modes": ["off", "heat", "auto"],
+    "min_temp": 5,
+    "max_temp": 25,
+    "preset_modes": ["eco", "none"],
+}
+FAN = {
+    "name": "Fan",
+    "platform": "fan",
+    "speed_count": 4,
+    "preset_modes": ["sleep"],
+    "oscillate": True,
+    "direction": True,
+}
+
+
+async def _value(env: Env, agent_id: str, key: str) -> Any:
+    [row] = [i for i in await env.inputs.link_inputs(agent_id) if i["key"] == key]
+    return row["value"]
+
+
+async def _set(env: Env, agent_id: str, key: str, value: Any) -> tuple[int, Any]:
+    body = {"value": value}
+    return await env.call(agent_id, "POST", f"/inputs/{key}/value", body)
+
+
+async def test_a_patch_keeps_the_other_fields(env: Env) -> None:
+    agent = await env.machine_agent()
+    made = await _put(env, agent.id, "c", CLIMATE)
+    assert made["value"] == {
+        "hvac_mode": None,
+        "target_temperature": None,
+        "preset_mode": None,
+        "current_temperature": None,
+        "current_humidity": None,
+        "hvac_action": None,
+    }
+    report = {"current_temperature": 18.5, "hvac_action": "idle", "hvac_mode": "heat"}
+    assert (await _set(env, agent.id, "c", report))[0] == 200
+    await _change(env, agent.id, "c", {"target_temperature": 21})
+    # A report of the agent does not touch the target of the person.
+    assert (await _set(env, agent.id, "c", {"current_temperature": 19}))[0] == 200
+    await _change(env, agent.id, "c", {"preset_mode": "eco"})
+    await _change(env, agent.id, "c", {"target_temperature": 21.5})
+    same = {"target_temperature": 21.5, "preset_mode": "eco"}
+    assert await _change(env, agent.id, "c", same) == {"status": "unchanged"}
+    full = {
+        "hvac_mode": "heat",
+        "target_temperature": 21.5,
+        "preset_mode": "eco",
+        "current_temperature": 19,
+        "current_humidity": None,
+        "hvac_action": "idle",
+    }
+    assert await _value(env, agent.id, "c") == full
+    [item] = await _waiting(env, agent.id, 3)
+    assert item["data"]["data"]["value"] == full
+    assert item["data"]["data"]["changes"] == same
+
+
+async def test_a_person_and_the_agent_at_the_same_time(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "c", CLIMATE)
+    await asyncio.gather(
+        *(
+            write
+            for n in range(6, 16)
+            for write in (
+                _change(env, agent.id, "c", {"target_temperature": n}),
+                _set(env, agent.id, "c", {"current_temperature": n}),
+            )
+        ),
+        _change(env, agent.id, "c", {"hvac_mode": "heat"}),
+        _set(env, agent.id, "c", {"preset_mode": "eco"}),
+    )
+    value = await _value(env, agent.id, "c")
+    assert (value["hvac_mode"], value["preset_mode"]) == ("heat", "eco")
+    assert None not in {value["target_temperature"], value["current_temperature"]}
+    items = await _waiting(env, agent.id, 11)
+    merged: dict[str, Any] = {}
+    for item in items:
+        merged |= item["data"]["data"]["changes"]
+    target = value["target_temperature"]
+    assert merged == {"hvac_mode": "heat", "target_temperature": target}
+
+
+async def test_a_climate_turns_on_with_its_last_mode(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "c", CLIMATE)
+    await _change(env, agent.id, "c", {"on": True})
+    assert (await _value(env, agent.id, "c"))["hvac_mode"] == "heat"
+    await _change(env, agent.id, "c", {"hvac_mode": "auto"})
+    await _change(env, agent.id, "c", {"on": False})
+    assert (await _value(env, agent.id, "c"))["hvac_mode"] == "off"
+    await _change(env, agent.id, "c", {"on": True})
+    assert (await _value(env, agent.id, "c"))["hvac_mode"] == "auto"
+    assert await _change(env, agent.id, "c", {"on": True}) == {"status": "unchanged"}
+    [item] = await _waiting(env, agent.id, 4)
+    assert item["data"]["data"]["changes"] == {"hvac_mode": "auto"}
+    bad = {"on": True, "hvac_mode": "heat"}
+    assert await _refused(env, agent.id, "c", bad) == "invalid_value"
+    await _put(env, agent.id, "h", {**CLIMATE, "hvac_modes": ["heat"]})
+    assert await _refused(env, agent.id, "h", {"on": True}) == "invalid_value"
+
+
+async def test_a_climate_refuses_a_bad_patch(env: Env) -> None:
+    agent = await env.machine_agent()
+    spec = {**CLIMATE, "target": "both", "target_humidity": True}
+    await _put(env, agent.id, "c", spec)
+    both: list[Any] = [
+        None,
+        21,
+        {},
+        {"colour": "red"},
+        {"hvac_mode": None},
+        {"hvac_mode": "cool"},
+        {"target_temperature": 4.9},
+        {"target_temperature": "20"},
+        {"target_temperature": True},
+        {"target_temperature": 10**400},
+        {"target_temperature_low": 20, "target_temperature_high": 19},
+        {"target_humidity": 45.5},
+        {"target_humidity": 20},
+        {"preset_mode": "boost"},
+        {"fan_mode": "low"},
+    ]
+    before = await _value(env, agent.id, "c")
+    for bad in both:
+        assert await _refused(env, agent.id, "c", bad) == "invalid_value", bad
+        if bad is not None:
+            assert (await _set(env, agent.id, "c", bad))[0] == 400, bad
+    # Only the agent reports. HA must not.
+    for bad in ({"current_temperature": 20}, {"hvac_action": "idle"}):
+        assert await _refused(env, agent.id, "c", bad) == "invalid_value"
+        assert (await _set(env, agent.id, "c", bad))[0] == 200
+    for bad in ({"hvac_action": "melting"}, {"current_humidity": 101}):
+        assert (await _set(env, agent.id, "c", bad))[0] == 400
+    assert await _value(env, agent.id, "c") == {
+        **before,
+        "current_temperature": 20,
+        "hvac_action": "idle",
+    }
+    # One bound at a time must still make a valid range.
+    await _change(env, agent.id, "c", {"target_temperature_high": 20})
+    low = {"target_temperature_low": 21}
+    assert await _refused(env, agent.id, "c", low) == "invalid_value"
+    # Null clears a target.
+    await _change(env, agent.id, "c", {"target_temperature_high": None})
+    await _change(env, agent.id, "c", low)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"hvac_modes": []},
+        {"hvac_modes": ["heat", "heat"]},
+        {"hvac_modes": ["hot"]},
+        {"unit": "K"},
+        {"min_temp": 30},
+        {"max_temp": float("inf")},
+        {"target_temp_step": 0},
+        {"precision": 0.2},
+        {"target": "all"},
+        {"min_humidity": 100},
+        {"preset_modes": ["a", "a"]},
+        {"preset_modes": []},
+        {"swing_modes": ["x" * 90 + str(n) for n in range(50)]},
+        {"initial": {"hvac_mode": "heat"}},
+    ],
+)
+def test_a_bad_climate_spec_fails(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        parse_spec({**CLIMATE, "key": "x", **bad})
+
+
+async def test_all_climate_options_reach_the_link(env: Env) -> None:
+    agent = await env.machine_agent()
+    spec = {
+        **CLIMATE,
+        "unit": "°F",
+        "min_temp": 45.0,
+        "max_temp": 90.0,
+        "target": "range",
+        "target_temp_step": 0.5,
+        "precision": 0.1,
+        "target_humidity": True,
+        "min_humidity": 20,
+        "max_humidity": 80,
+        "target_humidity_step": 5,
+        "fan_modes": ["low"],
+        "swing_modes": ["on"],
+        "swing_horizontal_modes": ["left"],
+    }
+    await _put(env, agent.id, "c", spec)
+    patch = {
+        "hvac_mode": "heat",
+        "target_temperature_low": 60,
+        "target_temperature_high": 70.5,
+        "target_humidity": 40,
+        "preset_mode": "eco",
+        "fan_mode": "low",
+        "swing_mode": "on",
+        "swing_horizontal_mode": "left",
+    }
+    await _change(env, agent.id, "c", patch)
+    [row] = await env.inputs.link_inputs(agent.id)
+    assert {k: row[k] for k in spec} == spec
+    assert {k: row["value"][k] for k in patch} == patch
+    made = await _put(
+        env, agent.id, "d", {"name": "D", "platform": "climate", "hvac_modes": ["heat"]}
+    )
+    assert (made["min_temp"], made["max_temp"], made["unit"]) == (7, 35, "°C")
+
+
+async def test_a_new_climate_spec_keeps_the_fields_that_fit(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "c", CLIMATE)
+    await _change(env, agent.id, "c", {"hvac_mode": "auto", "target_temperature": 24})
+    await _change(env, agent.id, "c", {"hvac_mode": "off"})
+    spec = {**CLIMATE, "max_temp": 22, "hvac_modes": ["off", "heat"]}
+    made = await _put(env, agent.id, "c", {**spec, "fan_modes": ["low"]})
+    assert (made["value"]["hvac_mode"], made["user_name"]) == ("off", "Ann")
+    assert made["value"]["target_temperature"] is None
+    assert made["value"]["fan_mode"] is None
+    # The last mode is gone, so ``on`` takes the first one.
+    await _change(env, agent.id, "c", {"on": True})
+    assert (await _value(env, agent.id, "c"))["hvac_mode"] == "heat"
+
+
+def _fan(value: Any, *patches: dict[str, Any], spec: Any = FAN) -> dict[str, Any]:
+    parsed = parse_spec({**spec, "key": "f"})
+    memory: Any = {}
+    for patch in patches:
+        change = changes.apply(parsed, value, memory, patch, "ha")
+        value, memory = change.value, change.memory
+    return {k: v for k, v in value.items() if v is not None}
+
+
+@pytest.mark.parametrize(
+    ("patches", "value"),
+    [
+        ([{"on": True}], {"on": True}),
+        ([{"percentage": 40}], {"on": True, "percentage": 40}),
+        ([{"percentage": 0}], {"on": False, "percentage": 0}),
+        ([{"preset_mode": "sleep"}], {"on": True, "preset_mode": "sleep"}),
+        (
+            [{"percentage": 40}, {"on": True, "preset_mode": "sleep"}],
+            {"on": True, "preset_mode": "sleep"},
+        ),
+        (
+            [{"preset_mode": "sleep"}, {"percentage": 60}],
+            {"on": True, "percentage": 60},
+        ),
+        ([{"percentage": 40}, {"on": False}], {"on": False, "percentage": 0}),
+        (
+            [{"percentage": 40}, {"on": False}, {"on": True}],
+            {"on": True, "percentage": 40},
+        ),
+        (
+            [{"preset_mode": "sleep"}, {"percentage": 0}, {"on": True}],
+            {"on": True, "preset_mode": "sleep"},
+        ),
+        ([{"percentage": 40}, {"on": True}], {"on": True, "percentage": 40}),
+        (
+            [{"on": False, "percentage": 0}, {"oscillating": True}],
+            {"on": False, "percentage": 0, "oscillating": True},
+        ),
+        (
+            [{"percentage": 40}, {"direction": "reverse"}],
+            {"on": True, "percentage": 40, "direction": "reverse"},
+        ),
+    ],
+)
+def test_the_rules_of_a_fan(patches: list[Any], value: dict[str, Any]) -> None:
+    assert _fan(None, *patches) == value
+
+
+async def test_a_fan_refuses_a_contradiction(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "f", FAN)
+    for bad in (
+        {"on": True, "percentage": 0},
+        {"on": False, "percentage": 10},
+        {"on": False, "preset_mode": "sleep"},
+        {"percentage": 10, "preset_mode": "sleep"},
+        {"percentage": 0, "preset_mode": "sleep"},
+        {"percentage": 101},
+        {"percentage": 10.5},
+        {"percentage": None},
+        {"direction": "left"},
+        {"oscillating": 1},
+        {"speed": 1},
+    ):
+        assert await _refused(env, agent.id, "f", bad) == "invalid_value", bad
+        assert (await _set(env, agent.id, "f", bad))[0] == 400, bad
+    simple = {"name": "S", "platform": "fan"}
+    made = await _put(env, agent.id, "s", simple)
+    assert made["value"] == {"on": None}
+    assert await _refused(env, agent.id, "s", {"percentage": 10}) == "invalid_value"
+    await _change(env, agent.id, "f", {"percentage": 50})
+    await _change(env, agent.id, "f", {"oscillating": True})
+    [item] = await _waiting(env, agent.id, 2)
+    changed = {"on": True, "percentage": 50, "oscillating": True}
+    assert item["data"]["data"]["changes"] == changed
+
+
+@pytest.mark.parametrize("ends", ["error", "refused"])
+async def test_a_refused_change_puts_back_the_exact_value(env: Env, ends: str) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "f", FAN)
+    await _change(env, agent.id, "f", {"percentage": 40})
+    await _change(env, agent.id, "f", {"on": False})
+    read = "SELECT * FROM managed_inputs WHERE agent_id = ?"
+    [before] = await env.db(read, agent.id)
+    submit = env.inputs.submit
+
+    async def broken(request: Any) -> Any:
+        [now] = await env.db(read, agent.id)
+        assert tuple(now) != tuple(before)
+        raise StoreError("queue_full", "no") if ends == "refused" else RuntimeError
+
+    env.inputs.submit = broken
+    with pytest.raises((StoreError, RuntimeError)):
+        await _change(env, agent.id, "f", {"preset_mode": "sleep"})
+    [after] = await env.db(read, agent.id)
+    assert tuple(after) == tuple(before)
+    env.inputs.submit = submit
+    await _change(env, agent.id, "f", {"on": True})
+    assert (await _value(env, agent.id, "f"))["percentage"] == 40
+
+
+def test_the_room_of_an_object_value_is_its_worst_case() -> None:
+    wild = "\U0001f600" * 24
+    spec = parse_spec(
+        {**CLIMATE, "key": "x", "target": "both", "target_humidity": True}
+        | {k: ["a", wild] for k in ("preset_modes", "fan_modes", "swing_modes")}
+    )
+    patch = dict.fromkeys(("preset_mode", "fan_mode", "swing_mode"), wild)
+    low = {"target_temperature": 5.123456789012345, "current_humidity": 1 / 3}
+    more = {"hvac_action": "preheating", "current_temperature": -1234.123456789012}
+    value = changes.apply(spec, None, {}, patch | low | more, "agent").value
+    assert len(json.dumps(value)) <= changes.value_room(spec)
+    small = parse_spec({**FAN, "key": "x", "preset_modes": [wild]})
+    value = changes.apply(small, None, {}, {"preset_mode": wild}, "agent").value
+    assert len(json.dumps(value)) <= changes.value_room(small)
 
 
 # --------------------------------------------------- an older integration
