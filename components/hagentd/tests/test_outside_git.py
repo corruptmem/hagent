@@ -253,7 +253,9 @@ class Git:
         )
 
     @asynccontextmanager
-    async def channel(self, agent: Agent) -> AsyncIterator[Channel]:
+    async def socket(self, agent: Agent) -> AsyncIterator[Path]:
+        """The socket of a channel that has only the proposals."""
+
         async def facts(_agent_id: str) -> dict[str, Any]:
             return {}
 
@@ -261,12 +263,17 @@ class Git:
         async with short_dir() as folder:
             sock = folder / "a.sock"
             await server.open(agent.id, sock, None)
-            connector = aiohttp.UnixConnector(path=str(sock))
             try:
-                async with aiohttp.ClientSession(connector=connector) as session:
-                    yield Channel(session)
+                yield sock
             finally:
                 await server.close_all()
+
+    @asynccontextmanager
+    async def channel(self, agent: Agent) -> AsyncIterator[Channel]:
+        async with self.socket(agent) as sock:
+            connector = aiohttp.UnixConnector(path=str(sock))
+            async with aiohttp.ClientSession(connector=connector) as session:
+                yield Channel(session)
 
 
 @dataclass
