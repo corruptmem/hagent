@@ -37,7 +37,7 @@ from .runtime import (
     output_device,
     output_unique_id,
 )
-from .values import text
+from .values import number, text
 
 type HagentConfigEntry = ConfigEntry[HagentRuntime]
 
@@ -501,6 +501,22 @@ class HagentInputEntity(HagentItemEntity):
             raise HomeAssistantError(msg) from err
         if isinstance(data, dict):
             result_data(data)
+
+
+class HagentObjectInput(HagentInputEntity):
+    """An input whose value is an object: climate and fan."""
+
+    def field(self, name: str) -> Any:
+        """The raw field ``name`` of the value. The reader checks it."""
+        value = self.input_value
+        return value.get(name) if isinstance(value, dict) else None
+
+    def _number(self, name: str) -> float | None:
+        found = number(self.field(name))
+        return None if found is None else float(found)
+
+    def _text(self, name: str) -> str | None:
+        return text(self.field(name))
 
 
 def setup_input_platform(
