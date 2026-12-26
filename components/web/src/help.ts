@@ -478,8 +478,10 @@ export const PROGRAMS = {
   loginOff: "The login is off. Programs connect only with the login on.",
   none: "No program is connected.",
   command: "Connect Claude Code",
+  addCommand: "Add command",
+  loginCommand: "Login command",
   commandHelp:
-    "Run this command on the computer of the program, then claude mcp login hagent. The program opens this site, and you pick its agents and permissions here. Another MCP program takes only the address at the end of the command.",
+    "Run the two commands on the computer of the program. The second one opens this site, and you pick the agents and permissions here. Another MCP program takes only the address at the end of the first command.",
   newToken: "New token",
   tokenHelp:
     "A token is a secret for a program that runs with no person, for example a nightly job.",
@@ -520,7 +522,7 @@ export const PROGRAMS = {
   change: "Change",
   disconnect: "Disconnect",
   disconnectText: (name: string) =>
-    `${name} loses its access at once. To use it again, connect it again.`,
+    `${name} loses its access at once. The app takes back its messages that wait. A message that the agent has already stays.`,
   disconnected: (name: string) => `${name} is disconnected.`,
   copied: "Copied.",
   copyFailed: "The browser did not copy it. Select the text and copy it.",

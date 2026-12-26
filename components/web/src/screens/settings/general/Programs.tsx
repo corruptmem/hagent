@@ -90,7 +90,11 @@ export function Programs() {
         <SettingCard title={PROGRAMS.command} help={PROGRAMS.commandHelp}>
           <CopyText
             text={`claude mcp add --transport http hagent ${window.location.origin}/mcp`}
-            name={PROGRAMS.command}
+            name={PROGRAMS.addCommand}
+          />
+          <CopyText
+            text="claude mcp login hagent"
+            name={PROGRAMS.loginCommand}
           />
         </SettingCard>
       ) : null}
