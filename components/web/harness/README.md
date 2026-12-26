@@ -61,6 +61,9 @@ Add `?fault=push-on`, `push-off`, `push-blocked`, `push-install` or
 `push-login-off` for the states of the card "This device" on Settings >
 Notifications (TASK-267.4). `push.ts` fakes the browser.
 
+Add `?fault=programs-off` for Settings > Connected programs with the login off
+(TASK-274).
+
 Add `?fault=offline` for a page that lost the app (TASK-267.3).
 
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).

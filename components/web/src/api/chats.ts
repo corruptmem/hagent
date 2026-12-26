@@ -6,8 +6,8 @@ import { request } from "./client";
 // signed in, so two devices show the same count.
 
 export interface NewestMessage {
-  /** `app`: the card of a harness request. */
-  role: "agent" | "operator" | "app";
+  /** `app`: the card of a harness request. `program`: a connected program. */
+  role: "agent" | "operator" | "app" | "program";
   /** The start of the text, in one line. Text of a model or of a person. */
   text: string;
   at: string;

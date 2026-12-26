@@ -137,6 +137,25 @@ const SCREENS = [
   ["skill", `skills/${SKILL}`],
   ["settings-appearance", "settings/general/appearance"],
   ["settings-providers", "settings/general/providers"],
+  ["settings-programs", "settings/general/programs"],
+  ["settings-programs-off", "settings/general/programs?fault=programs-off"],
+  [
+    "settings-programs-token",
+    "settings/general/programs",
+    (page) => page.getByRole("button", { name: "New token" }).click(),
+  ],
+  [
+    "settings-programs-value",
+    "settings/general/programs",
+    async (page) => {
+      await page.getByRole("button", { name: "New token" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Name").fill("Night job");
+      await dialog.getByRole("checkbox").first().check();
+      await dialog.getByRole("button", { name: "Create token" }).click();
+      await page.getByText(/does not show it again/).waitFor();
+    },
+  ],
   ["settings-pricing", "settings/general/pricing"],
   ["settings-notifications", "settings/general/notifications"],
   ...["on", "off", "blocked", "install", "login-off"].map((state) => [

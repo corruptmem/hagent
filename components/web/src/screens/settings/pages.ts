@@ -15,6 +15,7 @@ import { Account } from "./general/Account";
 import { Appearance } from "./general/Appearance";
 import { GitHub } from "./general/GitHub";
 import { Notifications } from "./general/Notifications";
+import { Programs } from "./general/Programs";
 import { Pricing } from "./general/Pricing";
 import { Providers } from "./general/Providers";
 import { System } from "./general/System";
@@ -35,6 +36,7 @@ export const GENERAL_PAGES: readonly SettingsPage[] = [
   { id: FIRST_PAGE, title: "Appearance", Content: Appearance },
   { id: "providers", title: "Providers", Content: Providers },
   { id: "github", title: "GitHub", Content: GitHub },
+  { id: "programs", title: "Connected programs", Content: Programs },
   { id: "pricing", title: "Pricing", Content: Pricing },
   { id: "notifications", title: "Notifications", Content: Notifications },
   { id: "system", title: "System", Content: System },

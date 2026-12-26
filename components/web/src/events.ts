@@ -5,6 +5,7 @@ import { githubKey } from "./api/github";
 import { chatsKey } from "./api/chats";
 import { machineChatKeys } from "./api/machineChat";
 import { pinKeys } from "./api/pins";
+import { programsKey } from "./api/programs";
 import { roomKeys } from "./api/rooms";
 import { readSession } from "./api/session";
 import { budgetsKey } from "./api/usage";
@@ -100,6 +101,9 @@ export function useChangeEvents(): void {
         } else if (event.topic === "github") {
           // The GitHub connection changed (TASK-66.11.1).
           void client.invalidateQueries({ queryKey: githubKey });
+        } else if (event.topic === "programs") {
+          // A program connected, or its access changed (TASK-274).
+          void client.invalidateQueries({ queryKey: programsKey });
         } else if (event.topic === "settings") {
           void client.invalidateQueries({ queryKey: keys.settings });
           // The default budget of an agent follow

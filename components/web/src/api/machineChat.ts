@@ -140,6 +140,14 @@ export interface MessagePerson {
   name: string;
 }
 
+/** The connected program that sent a message, and the person who connected it
+ * (TASK-274). Each name is text that nobody checked. */
+export interface ProgramSender {
+  program: string;
+  user_id: string | null;
+  user_name: string | null;
+}
+
 /** One receiver of a notice (TASK-267.4). `via`: the paths that took it (Web
  * Push, HA), or with `ok` false the paths that the app tried: none for a named
  * person with no path. */
@@ -158,13 +166,15 @@ interface EntryNotice {
   notice_to?: NoticeReceiver[] | "unknown" | null;
 }
 
-/** A message of the agent or of the operator. The agent text is model
- * text. */
+/** A message of the agent, of the operator or of a connected program. The agent
+ * text is model text. */
 export interface MachineMessageEntry extends EntryNotice {
   type: "message";
   cursor: string;
   id: string;
-  role: "agent" | "operator";
+  role: "agent" | "operator" | "program";
+  /** Only with the role `program`. */
+  program?: ProgramSender;
   kind: string;
   text: string;
   created_at: string;

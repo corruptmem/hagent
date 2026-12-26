@@ -17,6 +17,8 @@ export type TurnEntry =
 /** One row of the chat. */
 export type Block =
   | { type: "operator"; key: string; entry: MachineMessageEntry }
+  /** A message of a connected program (TASK-274). */
+  | { type: "program"; key: string; entry: MachineMessageEntry }
   /** A line with the time, after a long time with no message. */
   | { type: "gap"; key: string; at: string }
   | {
@@ -86,8 +88,8 @@ export function blocksOf(entries: MachineEntry[]): Block[] {
         out.push({ type: "gap", key: `gap:${entry.id}`, at });
       before = time;
     }
-    if (entry.type === "message" && entry.role === "operator") {
-      out.push({ type: "operator", key: entry.id, entry });
+    if (entry.type === "message" && entry.role !== "agent") {
+      out.push({ type: entry.role, key: entry.id, entry });
       continue;
     }
     const turn = entry.turn ?? null;
@@ -145,9 +147,9 @@ export function activityOf(
     const entry = entries[i];
     if (!entry || entry.type === "divider") continue;
     // The answer of a question that a service asked goes to its own inbox.
-    if (entry.type === "message" && entry.role === "operator" && isNamed(entry))
+    if (entry.type === "message" && entry.role !== "agent" && isNamed(entry))
       continue;
-    if (entry.type === "message" && entry.role === "operator")
+    if (entry.type === "message" && entry.role !== "agent")
       return entry.item_state === "leased"
         ? "working"
         : entry.item_state === "queued"

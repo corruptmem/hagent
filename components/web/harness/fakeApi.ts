@@ -15,6 +15,7 @@ import type { Agent } from "../src/api/types";
 import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
 import { pushState } from "./push";
 import { chatSummaries } from "./seed/chats";
+import { programList } from "./seed/programs";
 import { ROOMS, roomPage } from "./seed/rooms";
 import {
   machineAnswer,
@@ -134,6 +135,7 @@ const GET: Route[] = [
     () => ok({ login: true, person: { id: "p1", name: "Person A" } }),
   ],
   [/^api\/push$/, () => ok(pushState())],
+  [/^api\/programs$/, () => ok(programList())],
   [/^api\/agents$/, () => ok({ agents: EMPTY ? [] : AGENT_SUMMARIES })],
   [/^api\/agents\/defaults$/, () => ok(defaults)],
   [
@@ -338,6 +340,9 @@ export function answer(
     AGENTS[MACHINE] = { ...agent, definition, version: agent.version + 1 };
     return ok(AGENTS[MACHINE]);
   }
+  // The value of a new token (TASK-274).
+  if (method === "POST" && path === "api/programs/tokens")
+    return ok({ token: `hagent_pat_${"Synthetic".repeat(5)}` });
   if (method === "POST" && path === "api/skills/import")
     return ok(SKILL_PREVIEW);
   // The New machine agent page (TASK-264.2): any URL is an image.
