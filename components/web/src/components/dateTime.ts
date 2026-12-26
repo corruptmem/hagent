@@ -5,8 +5,9 @@
  * browser locale selects the order of the parts and the clock: a locale
  * with a 24-hour clock (for example en-GB or de-DE) shows "14:05:09", a
  * locale with a 12-hour clock shows "2:05:09 PM". Clock times show seconds
- * (TASK-112). The one exception is the style `clock`: a 24-hour "HH:MM"
- * with no seconds, for the chat (TASK-162).
+ * (TASK-112). The exceptions are the style `clock`, a 24-hour "HH:MM" with
+ * no seconds for the chat (TASK-162), and the styles `moment` and
+ * `momentYear` for the time values of entities (TASK-272).
  */
 
 const STYLES = {
@@ -28,6 +29,21 @@ const STYLES = {
   /** "14:05" and "09:30" in every locale: the clock times of the chat
    * (TASK-162). */
   clock: { hour: "2-digit", minute: "2-digit", hourCycle: "h23" },
+  /** "30 Nov, 14:05": a time of this year. */
+  moment: {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  },
+  /** "30 Nov 2027, 14:05": a time of another year. */
+  momentYear: {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  },
   /** "30 Nov". */
   dayMonth: { day: "numeric", month: "short" },
   /** "Mon, 30 Nov 2026". */

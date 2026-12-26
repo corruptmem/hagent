@@ -42,6 +42,15 @@ export function outputHistoryOf(key: string): OutputWrite[] {
       outputWrite(key, 2, 190, 1),
       outputWrite(key, 1, 600, 3),
     ];
+  if (key === "doorbell")
+    return [12, 15, 900].map((minutes, i) =>
+      outputWrite(key, 3 - i, minutes, "ring"),
+    );
+  if (key === "jobs")
+    return [
+      outputWrite(key, 2, 240, { items: 1, open: 1 }),
+      outputWrite(key, 1, 700, { items: 3, open: 2 }),
+    ];
   return [outputWrite(key, 1, 180, false)];
 }
 

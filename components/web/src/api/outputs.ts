@@ -1,7 +1,8 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { appUrl } from "../base";
 import { request } from "./client";
 import { keys } from "./queries";
-import type { JsonValue, ManagedOutput } from "./types";
+import type { InputPlatform, JsonValue, ManagedOutput } from "./types";
 
 /**
  * The state and the write history of the managed outputs of an agent
@@ -19,7 +20,9 @@ export interface OutputWrite {
   key: string;
   invocation_id: string | null;
   written_at: string;
-  value: string | number | boolean | null;
+  /** The reduced form of the value for some kinds (TASK-272): a to-do list
+   * has only its counts, and a tracker has null. */
+  value: JsonValue;
   /** The state attributes of the write (TASK-152); empty for none. */
   attributes?: OutputAttributes;
   shadow: boolean;
@@ -64,13 +67,17 @@ export interface ManagedDevice {
 export interface InputState {
   key: string;
   name: string;
-  platform: "button" | "select" | "number" | "text" | "switch";
+  platform: InputPlatform;
   /** The key of its managed device, or null for the agent device. */
   device: string | null;
   unit: string | null;
   inbox: string;
-  /** null: a button, or an input with no value yet. */
-  value: string | number | boolean | null;
+  /** null: a button, a password, or an input with no value yet. */
+  value: JsonValue;
+  /** For a password only: it has a value. The app never sends the text. */
+  value_set?: boolean;
+  /** The spec field of a text (`text` or `password`) and of a number. */
+  mode?: string;
   /** The time of the last change or press, or null. */
   value_at: string | null;
   /** The HA user of the last change, or null when no user is known. */
@@ -88,6 +95,22 @@ export const HISTORY_PAGE = 100;
 
 function outputsPath(agentId: string): string {
   return `api/agents/${encodeURIComponent(agentId)}/outputs`;
+}
+
+const SHA256 = /^[0-9a-f]{64}$/;
+
+/** The address of the newest picture of an image output, or null when the
+ * hash is not a hash. */
+export function outputImageUrl(
+  agentId: string,
+  key: string,
+  sha256: string,
+): string | null {
+  return SHA256.test(sha256)
+    ? appUrl(
+        `${outputsPath(agentId)}/${encodeURIComponent(key)}/image?sha256=${sha256}`,
+      ).href
+    : null;
 }
 
 export const outputsApi = {

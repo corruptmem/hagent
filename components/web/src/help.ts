@@ -75,7 +75,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.max_outputs": {
     label: "Maximum managed outputs and inputs",
-    help: "The most managed outputs and inputs, counted together, that the agent defines itself. A managed output is an HA sensor or binary sensor of the agent. A managed input is an HA button, select, number, text or switch that a person changes. hagent refuses a new one past the limit. 0 refuses every new one. 0 to 500.",
+    help: "The most managed outputs and inputs, counted together, that the agent defines itself. A managed output is an HA entity that shows a value of the agent, for example a sensor or an image. A managed input is an HA entity that a person changes, for example a button or a thermostat. hagent refuses a new one past the limit. 0 refuses every new one. 0 to 500.",
   },
   "guardrails.max_output_changes": {
     label: "Maximum output and input value changes per minute",
@@ -88,7 +88,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.output_platforms": {
     label: "Allowed output platforms (JSON)",
-    help: 'The platforms that a new managed output or input may have, as a JSON list: "sensor" and "binary_sensor" for outputs, "button", "select", "number", "text" and "switch" for inputs. An empty list (the default) permits each platform. hagent refuses a new output on another platform, and refuses such an input.',
+    help: 'The platforms that a new managed output or input may have, as a JSON list: "sensor", "binary_sensor", "event", "image" and "device_tracker" for outputs, "button", "select", "number", "text", "switch", "date", "time", "datetime" and "climate" for inputs, "fan" and "todo" for both. An empty list (the default) permits each platform. hagent refuses a new output on another platform, and refuses such an input.',
     example: '["sensor"]',
   },
   "guardrails.sub_agent_depth": {
