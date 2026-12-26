@@ -1,11 +1,11 @@
 ---
 id: TASK-274.4
 title: Propose changes to an agent repository with git
-status: In Progress
+status: Done
 assignee:
   - '@outside-git'
 created_date: '2026-12-26 03:26'
-updated_date: '2026-12-26 04:11'
+updated_date: '2026-12-26 04:19'
 labels: []
 dependencies: []
 parent_task_id: TASK-274
@@ -24,7 +24,7 @@ An outside program clones a registered repository and pushes a branch. The agent
 - [x] #1 git clone and git push of a proposal branch work with a token and with the sign-in
 - [x] #2 A push to main, another ref, a delete and a push over the limit are refused
 - [x] #3 The agent gets one message for each proposal and fetches it with hagent-cli
-- [ ] #4 The page and the program see if the proposal is merged
+- [x] #4 The page and the program see if the proposal is merged
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -48,4 +48,12 @@ outside-git: PLAN (I go on; answer only if something must change)
 
 <!-- SECTION:NOTES:BEGIN -->
 Verified at 5d220533: 81 tests in test_outside_git.py with real git, mypy, ruff; the real hagent_remote.py on the rig (login, clone, push, proposals, decline, fetch). AC 4 is open: list_proposals shows the state to the program, but the contract has no management route or page for proposals.
+
+AC 4: GET api/programs/proposals and the card Proposed changes, seen on the rig with a proposal in each state (390 and 1440 px, light and dark).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Connected programs clone main and push a branch as a proposal. The agent gets one message for each commit, and merges or declines it with hagent-cli. The program (list_proposals) and the settings show the state. Verified with real git tests, the real hagent-remote and the UI on the rig. Not deployed.
+<!-- SECTION:FINAL_SUMMARY:END -->
