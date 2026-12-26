@@ -4,7 +4,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MachineEntry, MachineMessageEntry } from "./api/machineChat";
-import type { ConnectedProgram } from "./api/programs";
+import type { ConnectedProgram, Proposal } from "./api/programs";
 import { activityOf, blocksOf } from "./harnesses/machine/entries";
 import { AGENT_ID, fakeApi, makeAgent } from "./test/fakeApi";
 import { renderApp } from "./test/render";
@@ -243,6 +243,108 @@ describe("Settings > Connected programs", () => {
       await screen.findByRole("button", { name: "Copy: Login command" }),
     );
     expect(await screen.findByText(/did not copy it/)).toBeVisible();
+  });
+});
+
+const proposal = (more: Partial<Proposal> = {}): Proposal => ({
+  id: `prop-${"1".repeat(32)}`,
+  program: "Claude Code",
+  user_name: "Ann",
+  agent_id: AGENT_ID,
+  repository: "garden",
+  branch: "fix/water",
+  commit: "c".repeat(40),
+  title: "Water later",
+  state: "open",
+  note: null,
+  created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+  updated_at: new Date().toISOString(),
+  ...more,
+});
+
+describe("Settings > Connected programs > Proposed changes", () => {
+  function proposed(first: Proposal[], programs = [program()]) {
+    const state = { proposals: first };
+    fakeApi((call) => {
+      if (call.path === "/api/settings")
+        return { status: 200, body: settingsBody({}) };
+      if (call.path === "/api/programs")
+        return { status: 200, body: { available: true, programs } };
+      if (call.path === "/api/programs/proposals")
+        return { status: 200, body: state };
+      return undefined;
+    });
+    return state;
+  }
+  const rows = async () =>
+    within(
+      await screen.findByRole("list", { name: "Proposed changes" }),
+    ).getAllByRole("listitem");
+
+  it("shows the state of each one, and an event loads them again", async () => {
+    // Also when the access of the program ended.
+    const state = proposed(
+      [
+        proposal(),
+        proposal({ id: "b", state: "merged", title: "Second" }),
+        proposal({ id: "c", state: "declined", note: "The tests\nfail" }),
+        proposal({ id: "d", state: "withdrawn", agent_id: GONE }),
+      ],
+      [],
+    );
+    renderApp(PAGE);
+    const found = await rows();
+    await waitFor(() => {
+      expect(found[0]).toHaveTextContent(
+        `Water laterOpenClaude Code → ${makeAgent().name} / garden5 min ago`,
+      );
+    });
+    expect(found[1]).toHaveTextContent(/^SecondMerged/);
+    expect(found[2]).toHaveTextContent(/Declined.*The tests fail/);
+    expect(found[3]).toHaveTextContent(/Withdrawn.*→ No agent \/ garden/);
+    const list = screen.getByRole("list", { name: "Proposed changes" });
+    expect(within(list).queryByRole("button")).toBeNull();
+    expect(within(list).queryByRole("link")).toBeNull();
+    expect(list).not.toHaveTextContent("cccc");
+
+    state.proposals = [proposal({ state: "merged" })];
+    act(() => {
+      FakeWebSocket.instances.at(-1)?.emit({
+        topic: "programs",
+        action: "updated",
+        id: "programs",
+      });
+    });
+    await waitFor(async () => {
+      expect(await rows()).toHaveLength(1);
+    });
+    expect((await rows())[0]).toHaveTextContent("Merged");
+  });
+
+  it("shows each text as plain text", async () => {
+    proposed([
+      proposal({
+        title: "<img src=x> \u202e[a](https://evil.example)",
+        program: "Bot\u202e",
+        state: "declined",
+        note: "**no** \u200b<b>x</b>",
+      }),
+    ]);
+    renderApp(PAGE);
+    const [row] = await rows();
+    expect(row).toHaveTextContent(
+      "<img src=x> ⟨U+202E⟩[a](https://evil.example)",
+    );
+    expect(row).toHaveTextContent("Bot⟨U+202E⟩ →");
+    expect(row).toHaveTextContent("**no** ⟨U+200B⟩<b>x</b>");
+    expect(row?.querySelector("img, a, b")).toBeNull();
+  });
+
+  it("shows no card without a proposal", async () => {
+    proposed([]);
+    renderApp(PAGE);
+    expect(await screen.findByText("Claude Code")).toBeVisible();
+    expect(screen.queryByText("Proposed changes")).toBeNull();
   });
 });
 

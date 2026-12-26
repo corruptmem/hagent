@@ -95,6 +95,8 @@ class GitEndpoint:
         self._proposals = proposals
         self._open: Counter[str] = Counter()
         self._transfers = asyncio.Semaphore(MAX_TRANSFERS)
+        # The bytes of all bodies on the disk.
+        self._held = 0
 
     def routes(self) -> list[web.RouteDef]:
         refs, upload, receive = OPEN_ROUTES
@@ -180,6 +182,12 @@ class GitEndpoint:
             if not self._open[access.id]:
                 del self._open[access.id]
 
+    def _room(self) -> None:
+        """Refuse a push while the bodies of others leave no room for a full one."""
+        limits = self._proposals.limits
+        if self._held + limits.body_bytes > limits.bodies_bytes:
+            raise _full()
+
     @asynccontextmanager
     async def _transfer(self) -> AsyncIterator[None]:
         """One of the places for a pack. It is not held while a push uploads."""
@@ -201,6 +209,8 @@ class GitEndpoint:
         service = request.query.get("service")
         if service == RECEIVE:
             access, agent_id, name = self._check(request, PROPOSE)
+            # git shows the text of this answer, and not the one of the push itself.
+            self._room()
             with self._count(access):
                 found = await self._proposals.advertise(access, agent_id, name)
             data = packet(b"# service=git-receive-pack\n") + b"0000" + found
@@ -265,6 +275,7 @@ class GitEndpoint:
     async def _receive(self, request: web.Request) -> web.StreamResponse:
         access, agent_id, name = self._check(request, PROPOSE)
         _content_type(request, RECEIVE)
+        self._room()
         kind = f"{RECEIVE}-result"
         with self._count(access):
             async with self._body(request, self._proposals.limits.body_bytes) as (
@@ -294,14 +305,15 @@ class GitEndpoint:
         self, request: web.Request, limit: int
     ) -> AsyncIterator[tuple[IO[bytes], int]]:
         """The body in a file with no name, and its size. aiohttp unpacked it: the
-        limit counts the unpacked bytes."""
+        limit counts the unpacked bytes. All bodies together have a limit too, so many
+        accesses cannot fill the disk."""
         length = request.content_length
         too_large = _RefusedError(413, f"the request is larger than {limit} bytes")
         if length is not None and length > limit:
             raise too_large
         body = await run_to_end(_open, self._proposals.work)
+        size = held = 0
         try:
-            size = 0
             async with asyncio.timeout(self._proposals.limits.fetch_seconds):
                 while True:
                     async with asyncio.timeout(STALL_SECONDS):
@@ -311,11 +323,24 @@ class GitEndpoint:
                     size += len(chunk)
                     if size > limit:
                         raise too_large
+                    if self._held + len(chunk) > self._proposals.limits.bodies_bytes:
+                        raise _full()
+                    self._held += len(chunk)
+                    held += len(chunk)
                     await run_to_end(body.write, chunk)
             await run_to_end(body.seek, 0)
             yield body, size
         finally:
-            await run_to_end(body.close)
+            try:
+                await run_to_end(body.close)
+            finally:
+                self._held -= held
+
+
+def _full() -> _RefusedError:
+    return _RefusedError(
+        503, "hagent gets many pushes now; try again in a minute", Retry_After="60"
+    )
 
 
 def _open(folder: Path) -> IO[bytes]:

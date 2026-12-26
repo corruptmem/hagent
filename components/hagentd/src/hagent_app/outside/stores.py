@@ -81,6 +81,8 @@ class StoreLimits:
 
     # One push: its bytes on the wire and its objects.
     body_bytes: int = 256 * MIB
+    # All bodies in upload together, also of many accesses.
+    bodies_bytes: int = 1024 * MIB
     objects: int = 200_000
     push_seconds: float = 300.0
     # The body of a fetch: the commits that the client has.

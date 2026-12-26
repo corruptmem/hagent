@@ -18,7 +18,7 @@ import struct
 import subprocess
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -168,6 +168,8 @@ class Git:
     api: TestClient[Any, Any]
     root: Path
     clones: int = 0
+    # The events of the UI topic.
+    events: list[str] = field(default_factory=list)
 
     async def program(
         self, *agents: Agent, permissions: Sequence[str] = PERMISSIONS
@@ -297,7 +299,8 @@ class Channel:
 @pytest.fixture
 async def out(env: Env, tmp_path: Path) -> AsyncIterator[Git]:
     accesses = Accesses(env.h.db)
-    proposals = Proposals(env.machine)
+    events: list[str] = []
+    proposals = Proposals(env.machine, changed=lambda: events.append("programs"))
     service = OutsideService(
         env.h.db,
         accesses,
@@ -317,7 +320,7 @@ async def out(env: Env, tmp_path: Path) -> AsyncIterator[Git]:
     await api.start_server()
     root = tmp_path / "git"
     root.mkdir()
-    found = Git(env, accesses, service, proposals, api, root)
+    found = Git(env, accesses, service, proposals, api, root, events=events)
     await found.start()
     try:
         yield found
@@ -1141,6 +1144,144 @@ async def test_a_full_inbox_gets_the_message_later(
     await out.proposals.tell_agents()
     await out.messages(agent, 1)
     assert calls == [row.notice_id, now.notice_id]
+
+
+# ------------------------------------------------------- the page
+
+
+async def test_the_page_lists_the_proposals_of_all_programs(
+    out: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await out.agent()
+    one, two = await out.program(agent), await out.program(agent)
+    first, second = await one.clone(agent), await two.clone(agent)
+    await commit(first, "a.txt", "1", "Old")
+    await git(first, "push", "-q", "origin", "HEAD:old")
+    await commit(second, "b.txt", "2", "New")
+    await git(second, "push", "-q", "origin", "HEAD:new")
+    assert [p["title"] for p in await out.proposals.recent()] == ["New", "Old"]
+    seen = len(out.events)
+    newest = (await out.rows(agent))[0]
+    secret = "hagent_pat_" + "x" * 43
+    await out.proposals.decline(
+        agent.id, newest.id, {"note": "no sk-secret-of-the-app"}
+    )
+    assert len(out.events) == seen + 1
+    # A text from before the app knew the secret.
+    await out.env.db(
+        "UPDATE outside_proposals SET title = ?, program = ? WHERE id = ?",
+        f"T {secret}",
+        f"P {secret}",
+        newest.id,
+    )
+    # The end of the access changes nothing here.
+    await out.accesses.end([one.access.id, two.access.id])
+    found = await out.proposals.recent()
+    # The open one is first, though it is older.
+    assert [(p["branch"], p["state"]) for p in found] == [
+        ("old", "open"),
+        ("new", "declined"),
+    ]
+    assert set(found[1]) == {
+        *("id", "program", "user_name", "agent_id", "repository", "branch"),
+        *("commit", "title", "state", "note", "created_at", "updated_at"),
+    }
+    assert found[1]["note"] == "no [redacted]"
+    assert secret not in json.dumps(found)
+    monkeypatch.setattr("hagent_app.outside.proposals.MAX_RECENT", 1)
+    assert [p["branch"] for p in await out.proposals.recent()] == ["old"]
+
+
+async def test_a_push_and_a_merge_send_an_event(out: Git) -> None:
+    agent = await out.agent()
+    out.events.clear()
+    _program, clone, _row = await _proposed(out, agent)
+    assert out.events == ["programs"]
+    await git(out.source(agent), "pull", "-q", "--no-rebase", str(clone), "main")
+    await out.mirror(agent)
+    assert out.events == ["programs", "programs"]
+    # No change, no event: else the pages load the list each ten minutes.
+    await out.proposals.tidy()
+    assert out.events == ["programs", "programs"]
+
+
+async def test_the_bodies_of_all_programs_have_a_limit(out: Git) -> None:
+    """Three accesses upload at a time. The disk has room for two."""
+    agent = await out.agent()
+    programs = [await out.program(agent) for _ in range(3)]
+    clone = await programs[2].clone(agent)
+    await commit(clone, "c.txt")
+    _limit(out, body_bytes=100_000, bodies_bytes=250_000)
+    gate = asyncio.Event()
+
+    async def slow() -> AsyncIterator[bytes]:
+        yield b"0000" + bytes(89_996)
+        await gate.wait()
+
+    async def send(program: Program) -> int:
+        response = await out.api.post(
+            f"/git/{agent.id}/{REPO}.git/git-receive-pack",
+            data=slow(),
+            headers={
+                "Authorization": f"Bearer {program.value}",
+                "Content-Type": "application/x-git-receive-pack-request",
+            },
+        )
+        return response.status
+
+    tasks = [asyncio.create_task(send(p)) for p in programs[:2]]
+    path = "info/refs?service=git-receive-pack"
+    for _ in range(200):
+        if (await programs[2].raw(agent.id, path)).status == 503:
+            break
+        await asyncio.sleep(0.02)
+    # git shows the text.
+    with pytest.raises(GitError, match="hagent gets many pushes now"):
+        await git(clone, "push", "origin", "HEAD:fix")
+    refused = await programs[2].raw(agent.id, "git-receive-pack", b"0000")
+    assert (refused.status, refused.headers["Retry-After"]) == (503, "60")
+    # A fetch needs little room.
+    await git(clone, "fetch", "-q", "origin")
+    gate.set()
+    await asyncio.gather(*tasks)
+    await git(clone, "push", "-q", "origin", "HEAD:fix")
+    assert len(await out.rows(agent)) == 1
+
+
+async def test_a_body_stops_at_the_limit_of_all(out: Git) -> None:
+    """Two uploads start with room for both, and then grow."""
+    agent = await out.agent()
+    program = await out.program(agent)
+    _limit(out, body_bytes=100_000, bodies_bytes=150_000)
+    gate = asyncio.Event()
+
+    async def slow() -> AsyncIterator[bytes]:
+        yield b"0"
+        await gate.wait()
+        yield bytes(80_000)
+        await asyncio.sleep(0.3)
+
+    async def send() -> int:
+        try:
+            response = await out.api.post(
+                f"/git/{agent.id}/{REPO}.git/git-receive-pack",
+                data=slow(),
+                headers={
+                    "Authorization": f"Bearer {program.value}",
+                    "Content-Type": "application/x-git-receive-pack-request",
+                },
+            )
+        except aiohttp.ClientConnectionError:
+            return 503
+        return response.status
+
+    tasks = [asyncio.create_task(send()) for _ in range(2)]
+    await asyncio.sleep(0.2)
+    gate.set()
+    assert 503 in await asyncio.gather(*tasks)
+    # Each body gives its room back.
+    path = "info/refs?service=git-receive-pack"
+    assert (await program.raw(agent.id, path)).status == 200
 
 
 # ------------------------------------------------------- faults

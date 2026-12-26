@@ -6,3 +6,4 @@
   app never writes into the machine.
 - MCP has the new tool `list_proposals`, and `list_agents` gives `git_urls`.
 - New routes with no session, each with its own check: `/git/<agent ID>/<repository>.git/...`.
+- Settings > Connected programs shows the proposed changes and their state.

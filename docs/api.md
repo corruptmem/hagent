@@ -189,6 +189,23 @@ There are at most 200 programs (409 `too_many`).
 `DELETE api/programs/{program_id}` ends it at once. Both give 404 `not_found` for an unknown
 ID. Each change sends the event topic `programs`.
 
+`GET api/programs/proposals` lists the changes that the programs proposed
+(`design-machine.md` section 21.10): the open ones first, then the newest, at most 50. It
+also lists the ones of an ended access. With the login off, the list is empty.
+
+```json
+{"proposals": [{"id": "prop-<32 hex>", "program": "Claude Code",
+   "user_name": "Person A", "agent_id": "<agent ID>", "repository": "garden",
+   "branch": "fix/water", "commit": "<40 hex>", "title": "Water later",
+   "state": "declined", "note": "The tests fail",
+   "created_at": "...", "updated_at": "..."}]}
+```
+
+- `state` is `open`, `merged`, `declined` or `withdrawn`. `note` is the reason of the
+  agent for `declined`, else `null`.
+- `title`, `branch`, `program` and the names are data of the program. Each change of a
+  proposal sends the event topic `programs`.
+
 **The sign-in of a program.** These routes follow OAuth 2.1. The app answers each other
 path of `.well-known/{tail}` with 404:
 
@@ -239,11 +256,12 @@ their handshake. It holds no state between requests.
 
 | Route | Permission |
 |---|---|
-| `GET /git/{agent}/{repository}.git/info/refs?service=git-upload-pack` | `read` |
-| `POST /git/{agent}/{repository}.git/git-upload-pack` | `read` |
-| `GET /git/{agent}/{repository}.git/info/refs?service=git-receive-pack` | `propose` |
-| `POST /git/{agent}/{repository}.git/git-receive-pack` | `propose` |
+| `GET /git/{agent}/{repository}/info/refs?service=git-upload-pack` | `read` |
+| `POST /git/{agent}/{repository}/git-upload-pack` | `read` |
+| `GET /git/{agent}/{repository}/info/refs?service=git-receive-pack` | `propose` |
+| `POST /git/{agent}/{repository}/git-receive-pack` | `propose` |
 
+`{repository}` is the name of the repository with `.git` at its end.
 A clone gives `main` only. A push takes one branch that is not `main`, and it makes or
 updates a **proposal**: a change that the agent can merge or decline.
 `design-machine.md` section 21.10 gives the rules, the limits and the errors.

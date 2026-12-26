@@ -6994,6 +6994,7 @@ gives `conflict`.
 | Limit | Value |
 | --- | --- |
 | The body of one push | 256 MiB |
+| All bodies in upload together (503 above it) | 1 GiB |
 | Objects of one push | 200 000 |
 | The git process of a push | 300 s |
 | One fetch | 900 s |
@@ -7009,4 +7010,5 @@ gives `conflict`.
 
 - A squash or a rebase makes a new commit, so the app does not see the merge. The
   proposal stays open until the agent declines it.
-- The UI shows no proposals. The agent and the program see them.
+- git shows the reason of a refused push only when hagent refuses it before the upload.
+  A limit that a push reaches during the upload gives a plain HTTP error.

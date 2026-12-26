@@ -65,6 +65,8 @@ STATES: Final = (OPEN, MERGED, DECLINED, WITHDRAWN)
 MAX_NOTE: Final = 2000
 MAX_TITLE: Final = 200
 MAX_LIST: Final = 200
+# The proposals on the page of the settings.
+MAX_RECENT: Final = 50
 # A closed proposal stays in the table for this time.
 KEEP_SECONDS: Final = 180 * DAY
 TICK_SECONDS: Final = 60.0
@@ -263,8 +265,11 @@ class Proposals:
         *,
         limits: StoreLimits | None = None,
         clock: Callable[[], float] = time.time,
+        changed: Callable[[], None] = lambda: None,
     ) -> None:
         self._machine = machine
+        # A proposal changed: the UI reads the list again.
+        self._changed = changed
         self.limits = limits or StoreLimits()
         self._clock = clock
         self._db: Database | None = None
@@ -334,6 +339,9 @@ class Proposals:
         if self._task is not None:
             self._dirty.add((agent_id, repository))
             self._wake.set()
+        if repository is None:
+            # The rows of a deleted agent are gone already.
+            self._changed()
 
     def accesses_changed(self) -> None:
         """A person changed or ended an access."""
@@ -481,13 +489,17 @@ class Proposals:
                     _close(conn, row.id, WITHDRAWN, now)
 
         await db.run(close)
+        self._changed()
 
     async def _shut(
         self, proposal_id: str, state: str, note: str | None = None
     ) -> bool:
         db, _stores = self._parts()
         now = self._clock()
-        return await db.run(lambda c: _close(c, proposal_id, state, now, note))
+        closed = await db.run(lambda c: _close(c, proposal_id, state, now, note))
+        if closed:
+            self._changed()
+        return closed
 
     async def _withdraw_lost(self, agent_id: str, name: str) -> None:
         """End each open proposal whose store is gone (a restore of an export)."""
@@ -664,6 +676,7 @@ class Proposals:
             "user_name": access.person.name,
         }
         await db.run(lambda c: _save(c, old, values, now))
+        self._changed()
         return None
 
     # ------------------------------------------------------------ a push
@@ -791,6 +804,38 @@ class Proposals:
             lambda c: _select(c, "access_id = ?", access.id, limit=MAX_LIST)
         )
         return [r.for_program() for r in rows if r.agent_id in access.agents]
+
+    async def recent(self) -> list[dict[str, Any]]:
+        """The proposals of all programs for the page of the settings: the open ones
+        first, then the newest. Also the ones of an ended access."""
+        db, _stores = self._parts()
+        if self._service is None:
+            return []
+        clean = self._service.clean
+        rows = await db.run(
+            lambda c: c.execute(
+                "SELECT * FROM outside_proposals"
+                " ORDER BY state = 'open' DESC, created_at DESC, rowid DESC LIMIT ?",
+                (MAX_RECENT,),
+            ).fetchall()
+        )
+        return [
+            {
+                "id": r.id,
+                "program": clean(r.program),
+                "user_name": clean(r.user_name),
+                "agent_id": r.agent_id,
+                "repository": r.repository,
+                "branch": clean(r.branch),
+                "commit": r.commit,
+                "title": clean(r.title),
+                "state": r.state,
+                "note": None if r.note is None else clean(r.note),
+                "created_at": _time(r.created_at),
+                "updated_at": _time(r.updated_at),
+            }
+            for r in map(_row, rows)
+        ]
 
     # ------------------------------------------------------------ the agent
 

@@ -9204,6 +9204,17 @@ button.ghost.room-members {
   min-width: 0;
 }
 
+.proposal-way {
+  font-size: var(--hg-font-size-s);
+}
+
+.proposal-note {
+  margin: 0;
+  padding-left: var(--hg-space-3);
+  border-left: 2px solid var(--hg-color-divider);
+  font-size: var(--hg-font-size-s);
+}
+
 .program-said:empty {
   display: none;
 }

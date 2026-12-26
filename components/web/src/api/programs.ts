@@ -41,12 +41,37 @@ export interface NewToken extends ProgramRights {
   days: number | null;
 }
 
+/** A change that a program proposed with git. The texts are data of the program. */
+export interface Proposal {
+  id: string;
+  program: string;
+  user_name: string;
+  agent_id: string;
+  repository: string;
+  branch: string;
+  commit: string;
+  title: string;
+  state: "open" | "merged" | "declined" | "withdrawn";
+  /** The reason of the agent for `declined`. */
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export const programsKey = ["programs"] as const;
 
 export const programsQuery = () =>
   queryOptions({
     queryKey: programsKey,
     queryFn: () => request<ProgramList>("GET", "api/programs"),
+  });
+
+/** The key starts with `programsKey`, so the event of the programs loads it too. */
+export const proposalsQuery = () =>
+  queryOptions({
+    queryKey: [...programsKey, "proposals"],
+    queryFn: () =>
+      request<{ proposals: Proposal[] }>("GET", "api/programs/proposals"),
   });
 
 const one = (id: string) => `api/programs/${encodeURIComponent(id)}`;

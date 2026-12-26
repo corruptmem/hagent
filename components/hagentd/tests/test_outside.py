@@ -690,6 +690,13 @@ async def _token(browser: Browser, **changes: Any) -> Any:
     return await browser.send("POST", "/api/programs/tokens", ORIGIN, json=body)
 
 
+async def test_the_page_reads_the_proposals(out: Outside) -> None:
+    browser = await out.env.signed_in()
+    answer = await browser.send("GET", "/api/programs/proposals")
+    assert (answer.status, await answer.json()) == (200, {"proposals": []})
+    assert answer.headers["Cache-Control"] == "no-store"
+
+
 async def test_a_person_makes_changes_and_ends_a_token(out: Outside) -> None:
     browser = await out.env.signed_in()
     made = await _token(browser)

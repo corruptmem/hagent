@@ -15,7 +15,7 @@ import type { Agent } from "../src/api/types";
 import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
 import { pushState } from "./push";
 import { chatSummaries } from "./seed/chats";
-import { programList } from "./seed/programs";
+import { programList, proposalList } from "./seed/programs";
 import { ROOMS, roomPage } from "./seed/rooms";
 import {
   machineAnswer,
@@ -136,6 +136,7 @@ const GET: Route[] = [
   ],
   [/^api\/push$/, () => ok(pushState())],
   [/^api\/programs$/, () => ok(programList())],
+  [/^api\/programs\/proposals$/, () => ok(proposalList())],
   [/^api\/agents$/, () => ok({ agents: EMPTY ? [] : AGENT_SUMMARIES })],
   [/^api\/agents\/defaults$/, () => ok(defaults)],
   [

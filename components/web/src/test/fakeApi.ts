@@ -260,6 +260,8 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
       // The login is off, so no program connects (TASK-274).
       case "GET /api/programs":
         return { status: 200, body: { available: false, programs: [] } };
+      case "GET /api/programs/proposals":
+        return { status: 200, body: { proposals: [] } };
       // No GitHub connection (TASK-66.11.1).
       case "GET /api/github":
         return { status: 200, body: GITHUB_OFF };

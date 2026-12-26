@@ -73,10 +73,12 @@ class OutsideComponent:
             self._live, self._origin_for, self._agent_names, clients
         )
         # It also serves the agents, so it runs with the login off.
-        self.proposals = Proposals(machine)
+        self.proposals = Proposals(machine, changed=self._publish)
         self._mcp = McpEndpoint(self._parts, self._origin_for, __version__)
         self._git = GitEndpoint(lambda: self.accesses, self._origin_for, self.proposals)
-        self._api = ProgramsApi(self._live, self._agent_names, self._on)
+        self._api = ProgramsApi(
+            self._live, self._agent_names, self._on, self.proposals.recent
+        )
 
     def routes(self) -> list[web.RouteDef]:
         parts = (self.oauth, self._mcp, self._git, self._api)
@@ -138,6 +140,9 @@ class OutsideComponent:
 
     def _changed(self) -> None:
         self.proposals.accesses_changed()
+        self._publish()
+
+    def _publish(self) -> None:
         self._events.publish(TOPIC, "updated", TOPIC)
 
     def _on(self) -> bool:
