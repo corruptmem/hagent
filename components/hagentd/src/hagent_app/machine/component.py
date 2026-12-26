@@ -764,11 +764,11 @@ class MachineComponent:
     # ------------------------------------------------- MachineRuntime
 
     async def ensure(self, agent_id: str) -> None:
-        """Make the machine run: an invocation needs it. The agent is on,
-        else the router does not invoke it. A machine that the operator
-        stopped stays off: its inbox items wait (TASK-210.25)."""
+        """Make the machine run: an invocation or news needs it. The machine of
+        an agent that a person turned off a moment ago stays off, and so does a
+        machine that the operator stopped: its inbox items wait (TASK-210.25)."""
         async with self._agent_lock(agent_id):
-            if await self.held(agent_id):
+            if not await self._may_run(agent_id):
                 return
             with caused("app", "The agent has work"):
                 await self._run_machine(agent_id)

@@ -128,8 +128,16 @@ def set_hears(
         start_at_newest(conn, room_id, agent_id)
 
 
+def can_hear(conn: sqlite3.Connection, agent_id: str) -> bool:
+    """The program of the agent said that it knows news."""
+    row = conn.execute(
+        "SELECT hears FROM room_hearing WHERE agent_id = ?", (agent_id,)
+    ).fetchone()
+    return row is not None and bool(row["hears"])
+
+
 def set_hearing(
-    conn: sqlite3.Connection, agent_id: str, *, hears: bool
+    conn: sqlite3.Connection, agent_id: str, *, hears: bool, starting: bool = False
 ) -> tuple[bool, list[str]]:
     """The program of the agent says if it knows news. Return if this changed, and
     the rooms of the agent that it changed.
@@ -137,7 +145,11 @@ def set_hearing(
     The first ``True`` starts each room at the newest message: old messages are
     no news. ``False`` takes back the items that no read took, so that their
     messages are in the news after the next ``True``. The item that the agent has
-    stays."""
+    stays.
+
+    ``starting``: the app says it, before a start of the machine. The start of an
+    agent that could hear is unconfirmed until the machine runs (``news.woke``) or
+    its program calls."""
     with transaction(conn):
         rooms = [
             str(r[0])
@@ -148,6 +160,12 @@ def set_hearing(
         row = conn.execute(
             "SELECT hears FROM room_hearing WHERE agent_id = ?", (agent_id,)
         ).fetchone()
+        if row is not None:
+            conn.execute(
+                "UPDATE room_hearing SET unconfirmed = ? AND (hears OR unconfirmed)"
+                " WHERE agent_id = ?",
+                (int(starting), agent_id),
+            )
         if (row is not None and bool(row["hears"])) == hears:
             return False, []
         if row is None:

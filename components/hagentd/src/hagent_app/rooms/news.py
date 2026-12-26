@@ -6,14 +6,16 @@ the time of the hand-over, so nothing else must stay across a restart.
 
 The agent can need a start of its machine to read the news. ``room_wakes`` holds
 this wish until the machine runs, because a start can fail. A failed start also
-leaves ``room_hearing`` false, so the wish does not depend on it.
+leaves ``room_hearing.hears`` false, whoever asked for the start. So the new messages
+of an agent with an ``unconfirmed`` start also make a wish.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
@@ -28,7 +30,7 @@ _LOG = logging.getLogger(__name__)
 # The time after the last new message, and the longest time after the first one.
 SETTLE: Final = timedelta(seconds=5)
 LONGEST: Final = timedelta(seconds=30)
-# The time to the next try when the inbox of an agent is full.
+# The time to the next try after a full inbox or a fault.
 RETRY_SECONDS: Final = 30.0
 # The time to the next start of a machine that did not start. It doubles.
 FIRST_WAKE: Final = timedelta(minutes=1)
@@ -79,6 +81,19 @@ def repair(conn: sqlite3.Connection) -> None:
         )
 
 
+@contextlib.contextmanager
+def _alone(conn: sqlite3.Connection) -> Iterator[None]:
+    """The work for one member in a transaction: a fault undoes only this."""
+    conn.execute("SAVEPOINT member")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK TO member")
+        raise
+    finally:
+        conn.execute("RELEASE member")
+
+
 def behind(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     """The members (room ID, agent ID) that can have news."""
     rows = conn.execute(f"SELECT m.room_id, m.agent_id{_BEHIND} AND h.hears = 1")
@@ -93,16 +108,20 @@ def hand_over(
 ) -> tuple[list[Handed], float | None]:
     """Put the news of ``members`` that is due into the inboxes. Return it, and
     the seconds to the next news, or ``None`` when no message waits. The members
-    are one transaction, because each commit waits for the disk. A full inbox
-    refuses an item before the first write for its member."""
+    are one transaction, because each commit waits for the disk. A fault of one
+    member does not stop the others."""
     handed: list[Handed] = []
     waits: list[float] = []
     with transaction(conn):
         for room_id, agent_id in members:
             try:
-                found = _hand_over(conn, room_id, agent_id, known, now)
+                with _alone(conn):
+                    found = _hand_over(conn, room_id, agent_id, known, now)
             except InboxError as err:
                 _LOG.warning("no room news for agent %s: %s", agent_id, err)
+                found = RETRY_SECONDS
+            except Exception:
+                _LOG.exception("no news of %s for agent %s", room_id, agent_id)
                 found = RETRY_SECONDS
             if isinstance(found, Handed):
                 handed.append(found)
@@ -180,15 +199,26 @@ def wakes(
     start: list[str] = []
     waits: list[float] = []
     with transaction(conn):
+        # The first try is at the due time of the messages, not at ``next_at``.
+        conn.execute(
+            "INSERT OR IGNORE INTO room_wakes (agent_id, tries, next_at)"
+            f" SELECT DISTINCT m.agent_id, 0, ?{_BEHIND} AND h.unconfirmed = 1",
+            ((now + FIRST_WAKE).isoformat(),),
+        )
         for row in conn.execute(
             "SELECT w.* FROM room_wakes w JOIN agents a ON a.id = w.agent_id"
             " WHERE a.enabled = 1 AND NOT EXISTS"
             " (SELECT 1 FROM machine_holds o WHERE o.agent_id = w.agent_id)"
         ).fetchall():
             agent_id = str(row["agent_id"])
-            wait = _next_wake(conn, row, known, now)
+            try:
+                with _alone(conn):
+                    wait = _next_wake(conn, row, known, now)
+            except Exception:
+                _LOG.exception("cannot start agent %s for its news", agent_id)
+                wait = RETRY_SECONDS
             if wait is None:
-                woke(conn, agent_id)
+                _end_wish(conn, agent_id)
             elif wait > 0:
                 waits.append(wait)
             else:
@@ -251,9 +281,18 @@ def _has_news(conn: sqlite3.Connection, agent_id: str) -> bool:
     return row is not None
 
 
-def woke(conn: sqlite3.Connection, agent_id: str) -> None:
-    """The machine runs, or no news waits: the news wants no start any more."""
+def _end_wish(conn: sqlite3.Connection, agent_id: str) -> None:
     conn.execute("DELETE FROM room_wakes WHERE agent_id = ?", (agent_id,))
+
+
+def woke(conn: sqlite3.Connection, agent_id: str) -> None:
+    """The machine runs: the news wants no start any more. A program that never
+    says that it can hear then causes no more starts."""
+    with transaction(conn):
+        _end_wish(conn, agent_id)
+        conn.execute(
+            "UPDATE room_hearing SET unconfirmed = 0 WHERE agent_id = ?", (agent_id,)
+        )
 
 
 def _wait(found: list[Heard], now: datetime) -> float:

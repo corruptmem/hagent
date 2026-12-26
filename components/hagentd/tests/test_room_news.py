@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -560,8 +560,7 @@ async def test_the_item_and_the_cursor_are_one_step(
         "CREATE TRIGGER broken BEFORE UPDATE OF heard ON room_members"
         " BEGIN SELECT RAISE(ABORT, 'crash'); END"
     )
-    with pytest.raises(sqlite3.IntegrityError):
-        await talk.later()
+    assert await talk.later() == news.RETRY_SECONDS
     assert await talk.env.db(NEWS) == []
     await talk.env.db("DROP TRIGGER broken")
     # A full inbox also keeps the messages for the next try.
@@ -702,6 +701,73 @@ async def test_a_machine_that_the_operator_stopped_stays_off(broken: Broken) -> 
     assert broken.status == "Running"
 
 
+async def _app_start(broken: Broken) -> None:
+    """The host restarted, and Incus is not ready."""
+    with pytest.raises(IncusError):
+        await broken.talk.env.machine.converge(broken.agent.id)
+
+
+async def _two_app_starts(broken: Broken) -> None:
+    await _app_start(broken)
+    await _app_start(broken)
+
+
+async def _operator_restart(broken: Broken) -> None:
+    await _reboot(broken.talk, broken.agent)
+
+
+async def _mention(broken: Broken) -> None:
+    await broken.talk.rooms.say(broken.room, broken.agent)
+    await wait_until(lambda: len(broken.starts) == 1)
+
+
+async def _news_then_pause(broken: Broken) -> None:
+    await broken.talk.rooms.say(broken.room)
+    assert await broken.later(5) == 1
+    await broken.talk.pause(broken.room, on=True)
+    assert await broken.later(3600) == 0
+    assert await broken.wakes() == []
+    await broken.talk.pause(broken.room, on=False)
+
+
+@pytest.mark.parametrize(
+    "way", [_app_start, _two_app_starts, _operator_restart, _mention, _news_then_pause]
+)
+async def test_each_failed_start_lets_the_next_message_start(
+    broken: Broken, way: Callable[[Broken], Awaitable[None]]
+) -> None:
+    await way(broken)
+    await broken.later(0)
+    assert broken.status == "Stopped"
+    # No message waits, so nothing starts the machine.
+    before = len(broken.starts)
+    assert await broken.later(3600) == 0
+    await broken.talk.rooms.say(broken.room)
+    assert await broken.later(4) == 0
+    assert await broken.later(1) == 1
+    broken.broken = False
+    assert await broken.later(60) == 1
+    assert broken.status == "Running"
+    assert len(broken.starts) == before + 2
+    # The program of now never says that it can hear: no more starts.
+    name = machine_name(broken.talk.env.machine._machines().config, broken.agent.id)
+    broken.talk.env.fake.instances[name]["status"] = "Stopped"
+    await broken.talk.rooms.say(broken.room)
+    assert await broken.later(3600) == 0
+    assert await broken.wakes() == []
+
+
+async def test_an_agent_that_is_off_does_not_start(broken: Broken) -> None:
+    """A person turns the agent off after the hand-over looked at it."""
+    broken.broken = False
+    await _set(broken.talk, "UPDATE agents SET enabled = 0")
+    await broken.talk.env.machine.ensure(broken.agent.id)
+    assert (broken.starts, broken.status) == ([], "Stopped")
+    await _set(broken.talk, "UPDATE agents SET enabled = 1")
+    await broken.talk.env.machine.ensure(broken.agent.id)
+    assert broken.status == "Running"
+
+
 async def test_a_wish_ends_with_its_news(broken: Broken) -> None:
     await broken.talk.rooms.say(broken.room)
     assert await broken.later(5) == 1
@@ -815,6 +881,49 @@ async def test_a_run_reads_each_agent_once_in_small_groups(
     assert len(await talk.env.db(NEWS)) == 6
 
 
+async def test_a_fault_of_one_member_does_not_stop_the_others(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b, c = await _linked(talk.env, "Ada", "Ben", "Cid")
+    room = await talk.rooms.room(a, b, c)
+    await talk.hear(a, b, c)
+    put, next_wake = inbox_rows.put_news, news._next_wake
+    service = talk.env.rooms.service
+    started: list[str] = []
+    # The machines can still start after the change of their links, and the end
+    # of a start ends a wish.
+    talk.env.machine._machines().started = None
+    # Only this test runs the hand-over.
+    task = service._news
+    assert task is not None
+    task.cancel()
+    await asyncio.wait([task])
+
+    def bad_put(conn: sqlite3.Connection, agent_id: str, *args: Any, **kw: Any) -> Any:
+        found = put(conn, agent_id, *args, **kw)
+        if agent_id == a.id:
+            raise ValueError
+        return found
+
+    def bad_wake(conn: sqlite3.Connection, row: sqlite3.Row, *args: Any) -> Any:
+        if row["agent_id"] == b.id:
+            raise ValueError
+        return next_wake(conn, row, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(news, "put_news", bad_put)
+        patch.setattr(news, "_next_wake", bad_wake)
+        patch.setattr(service, "wake", started.append)
+        await talk.rooms.say(room)
+        assert await talk.later() == news.RETRY_SECONDS
+        assert started == [c.id]
+        # The item of the member with the fault went back too.
+        assert {r["agent_id"] for r in await talk.env.db(NEWS)} == {b.id, c.id}
+    await talk.later(30)
+    for agent in (a, b, c):
+        assert await talk.spans(agent) == [(1, 1, 1)]
+
+
 async def test_the_app_repairs_the_state_of_an_older_release(talk: Talk) -> None:
     """The older release makes a member with no cursor, and a message of a person
     does not end the quiet state."""
@@ -856,6 +965,8 @@ async def test_the_changes_of_hearing_have_a_limit(
         await talk.hear(b, on=on)
     refused = await talk.rooms.agent(b, "PUT", "/hearing", {"hears": False}, 429)
     assert refused["error"]["code"] == "rate_limited"
+    # A repeat changes nothing, so it is always good.
+    await talk.hear(b)
     # The limit is of one agent, and the reset of the app has none.
     await talk.hear(a)
     await talk.env.rooms.service.forget_hearing(talk.env.ctx.db, b.id)

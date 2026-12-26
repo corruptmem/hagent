@@ -68,6 +68,11 @@ def invocation_of(mention: Pending) -> InvocationRequest:
     )
 
 
+def _too_many(what: str) -> RoomError:
+    msg = f"you made {MAX_CHANGES} changes of {what} in the last hour, the limit"
+    return RoomError("rate_limited", msg)
+
+
 class RoomService:
     """The rooms of the installation. Each caller names who acts: the agent of
     the socket, or the person of the session."""
@@ -170,20 +175,29 @@ class RoomService:
 
     def _check_changes(self, what: str, agent_id: str) -> deque[float]:
         """The times of the last changes. At the runaway limit, refuse."""
+        times = self._change_times(what, agent_id)
+        if len(times) >= MAX_CHANGES:
+            raise _too_many(what)
+        return times
+
+    def _change_times(self, what: str, agent_id: str) -> deque[float]:
         times = self._changes.setdefault((what, agent_id), deque())
         while times and times[0] <= time.monotonic() - CHANGE_SECONDS:
             times.popleft()
-        if len(times) >= MAX_CHANGES:
-            msg = f"you made {len(times)} changes of {what} in the last hour, the limit"
-            raise RoomError("rate_limited", msg)
         return times
 
     async def set_hearing(self, agent_id: str, *, hears: bool) -> None:
         """The program of the agent says if it knows news."""
-        times = self._check_changes("hearing", agent_id)
-        changed, rooms = await self._run(
-            lambda c: hearing.set_hearing(c, agent_id, hears=hears)
-        )
+        times = self._change_times("hearing", agent_id)
+        full = len(times) >= MAX_CHANGES
+
+        def run(conn: sqlite3.Connection) -> tuple[bool, list[str]]:
+            # A program says it at each start: a repeat is always good.
+            if full and hearing.can_hear(conn, agent_id) != hears:
+                raise _too_many("hearing")
+            return hearing.set_hearing(conn, agent_id, hears=hears)
+
+        changed, rooms = await self._run(run)
         if changed:
             times.append(time.monotonic())
         self._heard_changed(rooms)
@@ -191,7 +205,9 @@ class RoomService:
     async def forget_hearing(self, db: Database, agent_id: str) -> None:
         """The machine of the agent starts now. It can start before the service, so
         the caller gives the database."""
-        _, rooms = await db.run(lambda c: hearing.set_hearing(c, agent_id, hears=False))
+        _, rooms = await db.run(
+            lambda c: hearing.set_hearing(c, agent_id, hears=False, starting=True)
+        )
         self._heard_changed(rooms)
 
     def _heard_changed(self, rooms: Sequence[str]) -> None:

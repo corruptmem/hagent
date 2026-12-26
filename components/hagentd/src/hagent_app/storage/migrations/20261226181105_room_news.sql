@@ -18,6 +18,8 @@
 --
 -- room_hearing holds the word of the program of each agent: hears = 1 means that
 -- it knows the inbox items 'room_news'. No row: it never said so.
+-- unconfirmed = 1: the program knew them, then the app began a start of the machine,
+-- and this start did not succeed yet. New messages then want a start.
 --
 -- room_wakes holds the agents whose news wants a start of the machine. A start
 -- of the machine deletes the row. tries is the number of tries, tried_at the time
@@ -46,7 +48,8 @@ UPDATE room_members SET heard =
 
 CREATE TABLE room_hearing (
     agent_id TEXT PRIMARY KEY,
-    hears INTEGER NOT NULL CHECK (hears IN (0, 1))
+    hears INTEGER NOT NULL CHECK (hears IN (0, 1)),
+    unconfirmed INTEGER NOT NULL DEFAULT 0 CHECK (unconfirmed IN (0, 1))
 ) STRICT;
 
 CREATE TABLE room_wakes (

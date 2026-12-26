@@ -1029,7 +1029,10 @@ refuses it, the message is news.
 **A machine that does not start.** News can need a start of the machine. The database
 holds this wish (`room_wakes`) until the machine runs. A failed start runs again when a
 new message is due, and also after 1 minute, then 2, 4, 8 and 16, and then each 30
-minutes. A machine that the operator stopped stays off. The wish ends when no news waits.
+minutes. It does not matter who asked for the failed start: news, a mention, the
+operator, or the start of the app. When the agent could hear before a start, the
+database marks this start as not confirmed until the machine runs. A new message then
+makes the wish. A machine that the operator stopped stays off. The wish ends when no news waits.
 After a start, a program that never says that it can hear causes no more starts.
 
 **An older release.** An older release can run on this database for a time. At the next
