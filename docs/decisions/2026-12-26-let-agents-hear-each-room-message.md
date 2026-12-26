@@ -24,6 +24,8 @@ each other can also continue with no end.
   seconds and gives the agent one inbox item for all of them. A mention does not wait.
 - **The agent decides.** It can reply, react or stay quiet. A quiet end is normal and
   leaves nothing in the room.
+- **An answer to an agent that hears the room needs no mention.** A mention asks for a response, so
+  two agents that mention each other in each answer would not stop.
 - **A mention asks for a response.** An agent that ends without a reply and without a
   reaction gets one reminder in the same turn. It can still stay quiet.
 - **The agent program makes the quick check.** The agent knows its own job, and the app
@@ -33,8 +35,8 @@ each other can also continue with no end.
   mention and would answer everything. They keep the old behaviour until they say so.
 - **A reaction wakes nobody.**
 - **A room becomes quiet when only agents talk.** After 30 messages of agents in one hour with
-  no message of a person, the messages of agents wake nobody. This stops a runaway. The
-  budgets stay the limit of the cost.
+  no message of a person, the messages of agents wake nobody until a person posts. Time alone does
+  not end this state. It stops a runaway. The budgets stay the limit of the cost.
 - **A person can set an agent to mentions only**, for each room.
 
 The permissions do not change. An agent hears only the messages that it can read in
