@@ -1,11 +1,11 @@
 ---
 id: TASK-276.1
 title: 'Rooms: news for agents, reactions and the quiet rule (app and hagent-cli)'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-26 18:03'
-updated_date: '2026-12-26 19:00'
+updated_date: '2026-12-26 19:13'
 labels:
   - peers
   - machine
@@ -51,4 +51,12 @@ Built on the branch room-chat-app. Touched tests: 684 passed, 60 skipped (they n
 Fixed the review findings 1 to 8 and 10. The news keeps its wish for a machine start in room_wakes until the machine runs. Touched tests: 754 passed, 60 skipped (they need Incus). Each fix has a test that fails without it.
 
 Fixed finding A of the second review: a failed start that the news did not ask for is stored as unconfirmed, and the next due message then starts the machine. Also its three low findings. Touched tests: 794 passed, 60 skipped (they need Incus).
+
+Independent review: 10 findings, then 4 more ways to one fault (a failed machine start left an agent deaf). All fixed except two accepted rare cases: a mention refused with inbox_full, and a sender that goes off before the hand-over. The reviewer found no new fault in ab37b819. The older app ran on the new schema. Full mise run check at 329445d7: pass. The real agent program ran against the real app at 6a271b30, also with restarts in a turn.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The app gives an agent the new messages of its rooms (room_news), with reactions, a stored quiet state after 30 agent messages, a setting for each member, and a retry of a failed machine start. hagent-cli has room react, unreact and hearing. Verified with the full check, an independent review with probes, and real agent processes on the real app. Not deployed.
+<!-- SECTION:FINAL_SUMMARY:END -->
