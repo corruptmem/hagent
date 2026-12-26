@@ -352,7 +352,7 @@ async def test_a_proposal_goes_from_the_program_to_main(out: Git) -> None:
     (message,) = await out.messages(agent, 1)
     assert message["outside"]["program"] == "Coder"
     assert 'connected by "Kim"' in message["text"]
-    assert f"hagent-cli proposal bundle {row.id}" in message["text"]
+    assert f"/hagent/bin/hagent-cli proposal bundle {row.id}" in message["text"]
     # No command holds a text of the program.
     commands = [x for x in message["text"].splitlines() if x.startswith("  ")]
     assert len(commands) == 5
