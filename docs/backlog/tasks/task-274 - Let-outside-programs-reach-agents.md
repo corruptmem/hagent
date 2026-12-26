@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-26 03:26'
-updated_date: '2026-12-26 04:57'
+updated_date: '2026-12-26 16:20'
 labels: []
 dependencies: []
 priority: high
@@ -28,6 +28,8 @@ Programs outside hagent (Claude Code, scripts, other agents) have no good way in
 
 <!-- SECTION:NOTES:BEGIN -->
 Security review by an independent reviewer: two rounds for the core and two for git. No serious fault was found. All medium faults are fixed, each with a test. Accepted: a push can make the agent wait at most 30 s for a bundle, two slow fetches of approved programs can hold the git places for 15 minutes, and the two limits in design.md 6.1.
+
+Deployed on 2026-12-26: the HA integration at 16:13 UTC, the app at 16:17 UTC (commit d215b161). The app was down for 106 seconds. The link, the migrations and the entities are good after the change. No light and no connected program exists on the live system yet.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

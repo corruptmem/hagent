@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-26 03:09'
-updated_date: '2026-12-26 03:16'
+updated_date: '2026-12-26 16:20'
 labels: []
 dependencies: []
 priority: high
@@ -37,6 +37,8 @@ On 2026-12-26 two connections hung after a deployment. Podman holds each publish
 
 <!-- SECTION:NOTES:BEGIN -->
 Trial on a real host with Podman 5.4.2, 1,001 published ports and a systemd unit: without the step 24 and 23 connections hung, with the step 0 and 0. Each run had 997 or 998 answered connections. The full check passed. Not deployed.
+
+Deployed on 2026-12-26: the HA integration at 16:13 UTC, the app at 16:17 UTC (commit d215b161). The app was down for 106 seconds. The link, the migrations and the entities are good after the change. No light and no connected program exists on the live system yet.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -4,7 +4,7 @@ title: Agents define light entities
 status: Done
 assignee: []
 created_date: '2026-12-26 04:16'
-updated_date: '2026-12-26 05:04'
+updated_date: '2026-12-26 16:20'
 labels:
   - machine
   - integration
@@ -59,6 +59,8 @@ The new integration with the app of main (revision 21): 13 checks passed in the 
 Fixed after the independent review: no effect shows as off when effects has off, so a scene can end an effect; the transition of a flash does not replace the one of a waiting change; the room of a light and of a fan counts the bytes of JSON; a new kelvin range moves the colour temperature to the nearest limit. The documents and the CLI help say that the agent writes a brightness and a colour after it makes a light.
 
 Independent review: no fault that blocks. Its findings are fixed with tests or documented. The full mise run check passed at 54a54d8c, together with TASK-273 and TASK-274. Not checked: a real agent, a real lamp and the HA frontend.
+
+Deployed on 2026-12-26: the HA integration at 16:13 UTC, the app at 16:17 UTC (commit d215b161). The app was down for 106 seconds. The link, the migrations and the entities are good after the change. No light and no connected program exists on the live system yet.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
