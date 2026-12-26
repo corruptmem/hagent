@@ -36,7 +36,7 @@ from hagent_app.inspection.api import REDACTED
 from hagent_app.logredact import PROGRAM_SECRET
 from hagent_app.machine.mirror import MirrorError, TreeEntry
 from hagent_app.machine.repos import MachineRepos, list_repos
-from hagent_app.outside.access import MESSAGE, READ, Access, Accesses
+from hagent_app.outside.access import MESSAGE, PROPOSE, READ, Access, Accesses
 from hagent_app.router.models import OUTSIDE_KEY, OUTSIDE_SOURCE, InvocationRequest
 
 if TYPE_CHECKING:
@@ -75,8 +75,14 @@ class OutsideError(Exception):
         self.message = message
 
 
+# The proposals of an access (``Proposals.of_program``).
+type ProposalsOf = Callable[[Access], Awaitable[list[dict[str, Any]]]]
+
+
 class Submit(Protocol):
-    async def __call__(self, request: InvocationRequest) -> Any: ...
+    async def __call__(
+        self, request: InvocationRequest, *, invocation_id: str | None = None
+    ) -> Any: ...
 
 
 class Machine(Protocol):
@@ -108,8 +114,10 @@ class OutsideService:
         cancel: Callable[[str], Awaitable[object]],
         machine: Machine,
         secrets: Callable[[], Sequence[str]],
+        proposals: ProposalsOf | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._proposals = proposals
         self._db = db
         self._accesses = accesses
         self._submit = submit
@@ -168,6 +176,9 @@ class OutsideService:
     # ------------------------------------------------------------ the agents
 
     async def list_agents(self, access: Access) -> list[dict[str, Any]]:
+        """The agents of the access. ``access.origin`` is the origin of the request
+        (``McpEndpoint``): the git addresses start with it."""
+        origin = access.origin
         current = self._accesses.live(access.id)
         if current is None:
             raise OutsideError("access_ended", "the person ended this access")
@@ -181,9 +192,25 @@ class OutsideService:
                 "name": a.definition.name,
                 "enabled": a.enabled,
                 "repositories": repos[a.id],
+                **(
+                    {"git_urls": {n: git_url(origin, a.id, n) for n in repos[a.id]}}
+                    if origin is not None and READ in current.permissions
+                    else {}
+                ),
             }
             for a in agents
         ]
+
+    # ------------------------------------------------------------ proposals
+
+    async def proposals_of(self, access: Access) -> list[dict[str, Any]]:
+        """What this access proposed with git (``proposals.py``)."""
+        now = self._check(access, PROPOSE)
+        if self._proposals is None:
+            raise OutsideError("not_ready", "the app is starting or stopping")
+        found = await self._proposals(now)
+        self._check(access, PROPOSE)
+        return found
 
     # ------------------------------------------------------------ messages
 
@@ -198,16 +225,29 @@ class OutsideService:
             raise OutsideError("agent_off", "the agent is turned off")
         if not has(agent.definition, Feature.INBOX):
             raise OutsideError("not_supported", "this agent takes no messages")
-        self._count(access.id)
+        self.count(access.id)
         # The live record: the names can be newer than the request.
         sender = self._check(access, MESSAGE)
+        item = await self.deliver(sender, agent.id, text)
+        return {"message_id": item, "agent_id": agent.id, "status": "waiting"}
+
+    async def deliver(
+        self,
+        sender: Access,
+        agent_id: str,
+        text: str,
+        invocation_id: str | None = None,
+    ) -> str:
+        """Put a message of ``sender`` into the inbox of the agent. Return the ID
+        of the item. The caller checked the access. ``invocation_id``: a new ID that
+        the caller stored (``proposals.py``)."""
         handle = await self._submit(
             InvocationRequest(
-                agent.id,
+                agent_id,
                 OUTSIDE_SOURCE,
                 text=text,
                 # A queue for each access: one program cannot fill it for the others.
-                conversation_id=access.id,
+                conversation_id=sender.id,
                 caller={
                     OUTSIDE_KEY: {
                         "access_id": sender.id,
@@ -215,7 +255,8 @@ class OutsideService:
                         **person_fields(sender.person),
                     }
                 },
-            )
+            ),
+            invocation_id=invocation_id,
         )
         item = await self._machine.chat_item(str(handle.invocation_id), handle.done)
         if item is None:
@@ -226,7 +267,7 @@ class OutsideService:
                 )
             msg = "the agent has many messages that wait; try again later"
             raise OutsideError("busy", msg)
-        return {"message_id": item, "agent_id": agent.id, "status": "waiting"}
+        return item
 
     async def drop_waiting(self, ended: Collection[str]) -> None:
         """Take back the messages of ended accesses that no agent read yet."""
@@ -236,7 +277,8 @@ class OutsideService:
         for invocation_id in waiting:
             await self._cancel(invocation_id)
 
-    def _count(self, access_id: str) -> None:
+    def count(self, access_id: str) -> None:
+        """Count one message or one push. Raise ``OutsideError`` at the limit."""
         now = self._clock()
         sent = self._sent.setdefault(access_id, deque())
         while sent and sent[0] <= now - WINDOW_SECONDS:
@@ -379,6 +421,11 @@ class OutsideService:
         if entry is None or entry.kind != kind:
             raise OutsideError("not_found", f"the commit has no {kind} at this path")
         return entry
+
+
+def git_url(origin: str, agent_id: str, repository: str) -> str:
+    """The address of a repository for ``git clone`` (``git_http.py``)."""
+    return f"{origin}/git/{agent_id}/{repository}.git"
 
 
 def _waiting(conn: sqlite3.Connection, ended: Collection[str]) -> list[str]:

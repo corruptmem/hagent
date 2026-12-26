@@ -857,12 +857,13 @@ class GitFetcher:
         env: dict[str, str],
         *,
         stdout: Any = asyncio.subprocess.PIPE,
+        stdin: Any = asyncio.subprocess.DEVNULL,
     ) -> asyncio.subprocess.Process:
         """Start one git command with the memory limit of the fetcher."""
         return await asyncio.create_subprocess_exec(
             *limited(command, self._memory_bytes),
             env=env,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=stdin,
             stdout=stdout,
             stderr=asyncio.subprocess.PIPE,
             # A group of its own: a kill stops the children of git too
@@ -883,6 +884,7 @@ class GitFetcher:
         watch: bool = False,
         max_output: int = GIT_OUTPUT_BYTES,
         max_records: int | None = None,
+        stdin: Any = asyncio.subprocess.DEVNULL,
     ) -> bytes:
         """Run git and return its output. The output is read as a stream:
         past ``max_output`` bytes, or past ``max_records`` NUL-ended records,
@@ -890,7 +892,7 @@ class GitFetcher:
         also a cancel, kills git and waits for it."""
         if repo is not None:
             command = [command[0], "-C", str(repo), *command[1:]]
-        process = await self.spawn(command, env)
+        process = await self.spawn(command, env, stdin=stdin)
         watcher = (
             asyncio.create_task(self._watch(process, repo))
             if watch and repo is not None

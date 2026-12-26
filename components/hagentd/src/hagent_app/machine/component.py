@@ -26,7 +26,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import aiohttp
 from aiohttp import web
@@ -105,6 +105,7 @@ from hagent_app.machine.problems import (
     limit_problems,
     refused_call,
 )
+from hagent_app.machine.proposal_routes import AgentProposals
 from hagent_app.machine.radio_routes import RadioChannel
 from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
@@ -178,6 +179,12 @@ CHAT_TOPIC = "machine_chat"
 # The wait of Stop, Start and Restart for another step of the same machine (a
 # version, a revert or a start). After it, the operator gets ``busy``.
 STEP_WAIT_SECONDS = 5.0
+
+
+class OutsideProposals(AgentProposals, Protocol):
+    """``outside.proposals.Proposals``."""
+
+    def nudge(self, agent_id: str, repository: str | None = None) -> None: ...
 
 
 class MachineComponent:
@@ -259,6 +266,9 @@ class MachineComponent:
         # binds the GitHub App. Without it no mirror is pushed.
         self.repos: MachineRepos | None = None
         self.repo_secret: SecretFor | None = None
+        # The changes that connected programs propose (TASK-274.4). The app binds
+        # them.
+        self.proposals: OutsideProposals | None = None
         self._trace_limits = trace_limits
         # The refused networks of the egress proxy (TASK-210.40).
         self._refused_networks = refused_networks
@@ -445,6 +455,7 @@ class MachineComponent:
             Mirror(data_dir / MIRROR_DIR),
             self.browse.reader,
             secret_for=self._repo_secret,
+            moved=self._repo_moved,
         )
         self.versions = MachineVersions(
             ctx.db,
@@ -484,6 +495,7 @@ class MachineComponent:
                 outputs=self.outputs,
                 inputs=self.inputs,
                 repos=self.repos,
+                proposals=self.proposals,
                 radio=(
                     RadioChannel(self._reader, self._executor)
                     if self._tools is not None
@@ -625,6 +637,10 @@ class MachineComponent:
         if self._reader is None or self.repos is None:
             return None
         return self._reader, self.repos
+
+    def _repo_moved(self, agent_id: str, name: str | None) -> None:
+        if self.proposals is not None:
+            self.proposals.nudge(agent_id, name)
 
     def _repo_secret(self) -> SecretFor:
         """The push secret source of the mirrors (TASK-241.7)."""

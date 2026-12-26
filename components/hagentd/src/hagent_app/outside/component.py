@@ -7,6 +7,8 @@ program. The parts:
 - ``clients.py``, ``oauth.py``, ``pages.py``: how a person gives access.
 - ``service.py``: what a program can do. Each call checks the access.
 - ``mcp.py``: the way to the service for a coding agent.
+- ``git_http.py``, ``push.py``, ``proposals.py``, ``stores.py``: clone a repository
+  and propose a change with git.
 - ``remote/``: the command-line program for a person or a script.
 - ``api.py``: the page "Connected programs" of the settings.
 """
@@ -25,8 +27,11 @@ from hagent_app.login.config import LoginOptions, login_options
 from hagent_app.outside.access import Accesses
 from hagent_app.outside.api import ProgramsApi
 from hagent_app.outside.clients import Clients
+from hagent_app.outside.git_http import OPEN_ROUTES as GIT_ROUTES
+from hagent_app.outside.git_http import GitEndpoint
 from hagent_app.outside.mcp import McpEndpoint
 from hagent_app.outside.oauth import MCP_PATH, OPEN_ROUTES, OAuthServer
+from hagent_app.outside.proposals import Proposals
 from hagent_app.outside.remote import REMOTE_PATH, remote_routes
 from hagent_app.outside.service import Machine, OutsideService, Submit
 
@@ -43,7 +48,7 @@ class OutsideComponent:
 
     name = "outside"
     # The routes that check their caller themselves.
-    open_routes: Final = (*OPEN_ROUTES, MCP_PATH, REMOTE_PATH)
+    open_routes: Final = (*OPEN_ROUTES, MCP_PATH, REMOTE_PATH, *GIT_ROUTES)
 
     def __init__(  # noqa: PLR0913 - keyword-only parts
         self,
@@ -67,16 +72,16 @@ class OutsideComponent:
         self.oauth = OAuthServer(
             self._live, self._origin_for, self._agent_names, clients
         )
+        # It also serves the agents, so it runs with the login off.
+        self.proposals = Proposals(machine)
         self._mcp = McpEndpoint(self._parts, self._origin_for, __version__)
+        self._git = GitEndpoint(lambda: self.accesses, self._origin_for, self.proposals)
         self._api = ProgramsApi(self._live, self._agent_names, self._on)
 
     def routes(self) -> list[web.RouteDef]:
-        return [
-            *self.oauth.routes(),
-            *self._mcp.routes(),
-            *self._api.routes(),
-            *remote_routes(self._live),
-        ]
+        parts = (self.oauth, self._mcp, self._git, self._api)
+        found = [route for part in parts for route in part.routes()]
+        return [*found, *remote_routes(self._live)]
 
     async def start(self, ctx: AppContext) -> None:
         self._reader = AgentReader(ctx.db)
@@ -91,12 +96,17 @@ class OutsideComponent:
                 cancel=self._cancel,
                 machine=self._machine,
                 secrets=self._secrets,
+                proposals=self.proposals.of_program,
             )
             accesses.on_end = self.service.drop_waiting
             self.accesses = accesses
+        await self.proposals.start(
+            ctx.db, ctx.config.data_dir, self.accesses, self.service
+        )
         self._options = options
 
     async def stop(self) -> None:
+        await self.proposals.stop()
         self._options = self.service = self._reader = None
         self.oauth.forget()
         accesses, self.accesses = self.accesses, None
@@ -125,6 +135,7 @@ class OutsideComponent:
     # ------------------------------------------------------ parts
 
     def _changed(self) -> None:
+        self.proposals.accesses_changed()
         self._events.publish(TOPIC, "updated", TOPIC)
 
     def _on(self) -> bool:

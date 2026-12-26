@@ -209,6 +209,7 @@ def _paths(http: HttpServer) -> list[tuple[str, str, str]]:
             "tail": "agents",
             "version": "1",
             "file_id": "file-" + "0" * 32,
+            "repository": "work.git",
         }.items():
             path = path.replace("{" + name + "}", value)
         method = "POST" if route.method == "*" else route.method
@@ -227,6 +228,10 @@ OPEN = {
     "/oauth/revoke",
     "/oauth/device_authorization",
     "/mcp",
+    # Git for these programs (TASK-274.4): test_outside_git.py.
+    "/git/{agent}/{repository}/info/refs",
+    "/git/{agent}/{repository}/git-upload-pack",
+    "/git/{agent}/{repository}/git-receive-pack",
     # The command-line program, a file with no secret: test_hagent_remote.py.
     "/hagent-remote",
 }
