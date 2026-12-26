@@ -26,8 +26,8 @@ from agentd.turns import Turns
 
 MINUTE = 60
 KINDS = ("message", "message", "trigger", "peer", "wake", "message", "trigger")
-# A mention of an agent and of a person.
-ROOM_KINDS = ("agent", "person")
+# A mention of an agent and of a person, and other new messages.
+ROOM_KINDS = ("agent", "person", "news")
 
 
 @pytest.fixture
@@ -56,7 +56,11 @@ class Chat:
         before = len(self.provider.used)
         channel = self.fake.channel()
         later = (datetime.now(UTC) + timedelta(seconds=600)).isoformat()
-        if kind in ROOM_KINDS:
+        if kind == "news":
+            sender = {"kind": "person", "id": "u1"}
+            number = self.fake.write("room-1", sender, "It is warm.")["id"]
+            self.fake.news(number, number)
+        elif kind in ROOM_KINDS:
             self.fake.mention({"kind": kind, "id": "b4d5e6"}, "How warm is it?")
         else:
             self.fake.put(kind, {"text": "How warm is it?"}, deadline=later)
@@ -130,7 +134,8 @@ async def test_each_kind_of_turn_continues_the_same_prompt(
     for kind in kinds:
         await chat.turn(kind)
     bodies = chat.provider.bodies(path)
-    assert len(bodies) == 2 * len(kinds)
+    # The mention of the agent gets one reminder: its turn posted nothing.
+    assert len(bodies) == 2 * len(kinds) + 1
     quiet = [NOBODY_WAITS in json.dumps(b, ensure_ascii=False) for b in bodies]
     assert quiet.index(True) == 4  # the first background turn
     prompts = [_prompt(body) for body in bodies]

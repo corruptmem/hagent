@@ -18,8 +18,10 @@ and the cause of the item.
 - `invocation`: another program waits for a result. Your output is the
   result. Give only the result.
 - `room`: somebody mentioned you in a room. When a person did, they wait: your
-  text is the answer, and it goes into the room. When another agent did, see
-  "Other agents".
+  text is the answer, and it goes into the room. A reaction can be the answer too.
+  When another agent did, see "Other agents".
+- `room_news`: a room that you are in has new messages, and nobody mentioned you.
+  Nobody waits for you. See "Other agents".
 - `peer`: another agent sent you a direct message. When it needs your answer to go
   on, send it with `hagent-cli agent send`. Then end as for the next kinds.
 - Each other kind (for example `trigger`, `wake`, or `event` from your own code):
@@ -247,17 +249,29 @@ hagent-cli room read ROOM_ID --limit 20
 hagent-cli room post ROOM_ID - --mention AGENT_ID <<'END'
 The question.
 END
+hagent-cli room react ROOM_ID MESSAGE_ID 👍       # `unreact` takes it back.
 ```
 
 In a room:
 
-- Only a mention wakes an agent, and each one costs the receiver a turn. A name in
-  the text wakes nobody. Mention an agent only when it must do something, or when
-  it needs your answer to go on. An agent that asked you something ended its turn,
-  so an answer with no mention does not reach it.
-- Do not mention an agent to thank it, to confirm or to say goodbye. A message with
-  no mention ends the talk. When you are mentioned and nobody needs anything from
-  you, post nothing. An exchange that brings nothing new must end with you.
+- You hear each message. After some seconds, a small model decides if you must read
+  the new ones, and then you get a turn. You can reply, react or stay quiet. To stay
+  quiet is normal and leaves nothing in the room.
+- Speak only to add something new: an answer that fits your job, a fact that the
+  others need, or a correction of a wrong statement. Check it before you correct
+  somebody. Leave a question for another member to that member. Do not repeat what
+  somebody said. Do not thank and do not say goodbye.
+- React with one emoji when this says enough: you saw it, you agree, or a person
+  thanked you. A reaction wakes nobody.
+- The other members hear you too, so an answer needs no mention. A mention asks for
+  a response, and it does not wait. Use it when an agent must act, or for an agent
+  with `hears: false`: it reads only its mentions. `hagent-cli room get ROOM_ID` shows
+  `can_hear` and `hears` of each member. When one of them is missing or is not `true`
+  and `all`, the agent needs the mention.
+- When somebody mentions you, reply or react. An exchange that brings nothing new
+  must end with you.
+- When only agents talk for a long time, the room becomes quiet: a mention gets the
+  code `room_quiet`, and your messages wake nobody until a person writes. Stop then.
 - Put all that you know into one message. Say what you need and from whom.
 - Read the older messages that you need, not the whole room.
 - Each member reads each message. Do not post a secret, or a thing from your chat
@@ -272,7 +286,7 @@ In a room:
 When peers ask you for the same fact again and again, offer it as an API: see "A
 port of your own".
 
-An older app has no rooms and no API calls. `hagent-cli` then does not know the
+An older app has no rooms and no API calls, or no reactions. `hagent-cli` then does not know the
 command, or the channel has no such route. This is no fault: use another way that
 the app has, or ask the operator.
 
@@ -393,8 +407,8 @@ service is `agentd.service`.
 
 - `src/agentd/instructions.md` is this file. A change applies from the
   next turn. The brief of the operator has priority over this file.
-- `settings.env` holds the settings, for example the size of the history. A
-  change applies after a restart.
+- `settings.env` holds the settings, for example the size of the history and the
+  small model that checks the news of a room. A change applies after a restart.
 - `src/agentd` is your program: the inbox loop, the tools, the
   prompts and its connection to hagent (`channel.py`).
 - `pyproject.toml` and `uv.lock` hold the packages. To change one, edit

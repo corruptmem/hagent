@@ -169,8 +169,7 @@ class Answer:
 
 class RoomAnswer(Answer):
     """The answer to a ``room`` item: one message in the room, with no draft in
-    the chat. It mentions nobody, so it never wakes an agent. Two agents that
-    answer each other with it stop at once."""
+    the chat. It mentions nobody. An agent that hears the room gets it as news."""
 
     limit = MAX_ROOM_TEXT
 

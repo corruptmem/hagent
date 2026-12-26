@@ -31,12 +31,20 @@ from pydantic_ai_harness.compaction import (
 
 from agentd import metadata
 from agentd.answer import Answer, RoomAnswer, must_arrive
-from agentd.channel import Channel, ChannelError, ChannelUnavailableError, Item
+from agentd.channel import (
+    ROOM_KINDS,
+    Channel,
+    ChannelError,
+    ChannelUnavailableError,
+    Item,
+)
+from agentd.check import must_read
 from agentd.files import attach_file
 from agentd.history import (
     Briefs,
     History,
     ReadyAnswers,
+    RoomReads,
     after_failure,
     smaller,
 )
@@ -52,7 +60,8 @@ from agentd.models import (
     reasoning_effort,
     run_settings,
 )
-from agentd.prompts import TALK_MESSAGES, prompt
+from agentd.prompts import prompt
+from agentd.rooms import RoomView, look
 from agentd.settings import Settings
 from agentd.tools import (
     QUIET_OUTPUT,
@@ -220,6 +229,7 @@ class Turns:
         self._history = History(settings.state)
         self._ready = ReadyAnswers(settings.state)
         self._briefs = Briefs(settings.state)
+        self._reads = RoomReads(settings.state)
         # The runs that ended well. A higher number proves that the model
         # takes calls again.
         self.worked = 0
@@ -339,9 +349,10 @@ class Turns:
         """A turn of the chat. With ``reply``, the operator waits: the whole
         text of the model is the answer, and a failure is an answer too.
         Without it, the model sends each message with ``hagent-cli`` and ends
-        with nothing, and a failure raises. The answer to a ``room`` item goes
-        into its room."""
-        room = item.kind == "room"
+        with nothing, and a failure raises. The answer to a room item goes into
+        its room. The new messages of a room (``room_news``) get a turn only when
+        the quick check says so. Else nothing of them gets into the history."""
+        room = item.kind in ROOM_KINDS
         answer = (
             RoomAnswer(self._channel, item)
             if room
@@ -349,18 +360,27 @@ class Turns:
         )
         if await self._answered(answer, item):
             return
-        turn = Turn(self._channel, item, answer, reply=reply)
+        basis = await self._basis()
+        view = None
+        if room:
+            if await self._acted_before(item):
+                return
+            view = await self._view(item, basis)
+            wakes = item.kind == "room" or await self._must_read(item, basis, view)
+            if view is not None:
+                await asyncio.to_thread(self._reads.show, item.id, view.mark)
+            if not wakes:
+                return
+        turn = Turn(self._channel, item, answer, reply=reply, view=view)
         history = await asyncio.to_thread(self._history.load)
         question = await self._question(item)
-        basis = await self._basis()
         before = self._briefs.last
         text = prompt(
             item,
             question=question,
             before=before,
             brief=basis.brief,
-            talk=await self._talk(item),
-            own=basis.facts.get("agent_id"),
+            view=view,
         )
         if item.kind == "wake" or before is None:
             # Another turn can use a new brief before its wake, but it does not
@@ -381,6 +401,9 @@ class Turns:
             if said is None and not lost:
                 return
             answer.take(said or "")
+        elif room and not answer.text:
+            # A reaction can be the whole answer, and a room needs no filler.
+            return
         await self._finish(answer, item, answer.whole(note, lost))
 
     async def _tries(
@@ -427,6 +450,9 @@ class Turns:
         err = run.error
         assert err is not None  # noqa: S101 - only such a run comes here
         unused = _unused(turn, run.messages)
+        if unused:
+            # The agent did not read the room and did nothing there.
+            await asyncio.to_thread(self._reads.forget, turn.item.id)
         if not run.messages and isinstance(err, ChannelError):
             # Nothing happened yet, and the item comes back.
             raise err
@@ -457,6 +483,7 @@ class Turns:
         answer cannot post again."""
         await asyncio.to_thread(self._ready.remove, item.id)
         await asyncio.to_thread(self._briefs.settle, item.id)
+        await asyncio.to_thread(self._reads.settle, item.id)
 
     async def _answered(self, answer: Answer, item: Item) -> bool:
         """End the work of an earlier attempt. True when its answer is in the
@@ -515,20 +542,51 @@ class Turns:
             return None
         return found.raw
 
-    async def _talk(self, item: Item) -> Mapping[str, Any] | None:
-        """The newest messages of the room of a ``room`` item. The turn also runs
-        without them."""
-        if item.kind != "room":
-            return None
+    async def _acted_before(self, item: Item) -> bool:
+        """True when an earlier attempt of ``item`` did its work in the room: a post
+        through the shell must not come a second time. The rest of the news is still
+        new then. A person who gets only a reaction can still wait for a text."""
+        mark = self._reads.shown(item.id) if item.attempt > 1 else None
+        if mark is None:
+            return False
+        reactions = not item.from_person
         try:
-            return await asyncio.to_thread(
-                self._channel.room_messages, item.room, limit=TALK_MESSAGES
+            acted = await asyncio.to_thread(
+                mark.acted, self._channel, reactions=reactions
             )
         except ChannelUnavailableError:
             raise
         except ChannelError as err:
-            log.warning("no messages of the room %s: %s", item.room, err)
-            return None
+            log.warning("no messages of the room %s: %s", mark.room, err)
+            return False
+        if acted and item.kind == "room_news":
+            # The item can name messages that came after the first attempt.
+            await asyncio.to_thread(self._reads.settle, item.id)
+            return False
+        return acted
+
+    async def _view(self, item: Item, basis: Basis) -> RoomView | None:
+        """The room of ``item``. The turn also runs without it."""
+        # The messages before the news, and before the first mention, are old.
+        start = item.data.get("from") or item.data.get("message_id") or 1
+        read = self._reads.read(item.room)
+        if read is None or item.kind == "room_news":
+            read = max(read or 0, int(start) - 1)
+        own = str(basis.facts.get("agent_id") or "")
+        return await look(self._channel, item, own, read)
+
+    async def _must_read(self, item: Item, basis: Basis, view: RoomView | None) -> bool:
+        """True when the chat model must read the news of a room."""
+        if view is None or not view.news:
+            return False
+        return await must_read(
+            self._settings,
+            self._models,
+            facts=basis.facts,
+            brief=basis.brief,
+            view=view,
+            item_data=item.data,
+        )
 
     async def invocation(self, item: Item) -> None:
         """Post the result of an invocation. It runs beside the chat and does

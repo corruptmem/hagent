@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -40,6 +41,15 @@ BUDGET_SPENT = "daily budget of "
 # 403 of the provider, also in an older app. The status of this
 # reply is 502.
 KEY_REFUSED = "the provider refused the key "
+# The small models of each provider, for the quick check of a room. The groups are
+# the version: the highest one wins. ``GET /self`` has the keys but no prices.
+SMALL_MODELS = (
+    re.compile(r"(?:openrouter/)?openai/gpt-(\d{1,2})(?:\.(\d{1,2}))?-luna"),
+    re.compile(r"(?:openrouter/)?anthropic/claude-haiku-(\d{1,2})(?:[.-](\d{1,2}))?"),
+)
+SMALL_EFFORT = "low"
+# The statuses that can be the fault of one model or of the content of one call.
+ONE_MODEL = frozenset({400, 403, 404, 413, 422})
 
 
 class NoModelError(Exception):
@@ -172,6 +182,51 @@ def model_key(settings: Settings, facts: Mapping[str, Any]) -> str:
         msg = f"the chat model {key} is not callable: {problem}"
         raise NoModelError(msg)
     return key
+
+
+def small_model(settings: Settings, facts: Mapping[str, Any]) -> str | None:
+    """The model key of the quick check, or ``None`` for no check.
+
+    ``AGENTD_SMALL_MODEL`` wins. Else it is a small model of ``GET /self``, which
+    lists only callable models. It has the provider of the chat model, so no other
+    company gets the texts of a room."""
+    if settings.small_model:
+        return None if settings.small_model == "off" else settings.small_model
+    try:
+        provider = model_key(settings, facts).partition("/")[0]
+    except NoModelError:
+        return None
+    offered = facts.get("models")
+    keys = [str(k) for k in offered] if isinstance(offered, list) else []
+    for form in SMALL_MODELS:
+        found = [
+            ((int(match[1]), int(match[2] or 0)), key)
+            for key in keys
+            if key.startswith(f"{provider}/") and (match := form.fullmatch(key))
+        ]
+        if found:
+            return max(found)[1]
+    return None
+
+
+def all_blocked(err: ModelHTTPError) -> bool:
+    """True when a call of another model fails for the same reason: a spent budget,
+    a refused key or an account with no credit."""
+    return budget_spent(err) or (
+        call_refused(err)
+        and (
+            err.status_code not in ONE_MODEL or error_text(err).startswith(KEY_REFUSED)
+        )
+    )
+
+
+def check_settings(key: str, model: Model, settings: Settings) -> ModelSettings:
+    """The settings of a quick check. No later call has the same start, so
+    Anthropic must not write a cache."""
+    found = effort_settings(key, model, SMALL_EFFORT, settings) or ModelSettings()
+    if isinstance(model, AnthropicModel):
+        found["cache"] = False
+    return found
 
 
 def reasoning_effort(settings: Settings, facts: Mapping[str, Any]) -> str | None:

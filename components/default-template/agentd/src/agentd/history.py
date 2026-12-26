@@ -25,6 +25,7 @@ from pydantic_ai.messages import (
 )
 
 from agentd.files import without_files
+from agentd.rooms import Mark
 
 log = logging.getLogger(__name__)
 # The ended items that the agent remembers.
@@ -303,6 +304,68 @@ class Briefs:
     def _save(self) -> None:
         item, shown = self._shown or (None, None)
         _try_write(self._path, {"last": self.last, "item": item, "shown": shown})
+
+
+class RoomReads:
+    """The newest message that the agent read in each room.
+
+    ``show`` notes what a running turn shows. ``settle`` moves the cursor of the room
+    when the item ended. So a second attempt gets the same messages as new, and it
+    finds out what the first one did in the room (``Mark.acted``)."""
+
+    def __init__(self, folder: Path) -> None:
+        self._path = folder / "room-reads.json"
+        found = _read_json(self._path)
+        data = found if isinstance(found, dict) else {}
+        self._read: dict[str, int] = {}
+        self._open: dict[str, Mark] = {}
+        try:
+            self._read = {str(k): int(v) for k, v in data.get("read", {}).items()}
+            for item, m in data.get("open", {}).items():
+                mine = frozenset((int(n), str(emoji)) for n, emoji in m["mine"])
+                self._open[item] = Mark(
+                    m["room"], m["own"], m["first"], m["last"], mine
+                )
+        except (AttributeError, KeyError, TypeError, ValueError) as err:
+            log.warning("%s has a wrong form: %r", self._path, err)
+
+    def read(self, room: str) -> int | None:
+        """The newest read message, or ``None`` for an unknown room."""
+        return self._read.get(room)
+
+    def shown(self, item_id: str) -> Mark | None:
+        """What an earlier attempt of the item showed."""
+        return self._open.get(item_id)
+
+    def show(self, item_id: str, mark: Mark) -> None:
+        # An item that the app gave up never comes back: drop the oldest.
+        kept = list(self._open.items())[-(MAX_READY - 1) :]
+        self._open = {**dict(kept), item_id: mark}
+        self._save()
+
+    def forget(self, item_id: str) -> None:
+        """No model call of the turn worked, so it did nothing in the room."""
+        if self._open.pop(item_id, None) is not None:
+            self._save()
+
+    def settle(self, item_id: str) -> None:
+        mark = self._open.pop(item_id, None)
+        if mark is not None:
+            self._read[mark.room] = max(self.read(mark.room) or 0, mark.last)
+            self._save()
+
+    def _save(self) -> None:
+        opened = {
+            item: {
+                "room": m.room,
+                "own": m.own,
+                "first": m.first,
+                "last": m.last,
+                "mine": sorted(m.mine),
+            }
+            for item, m in self._open.items()
+        }
+        _try_write(self._path, {"read": self._read, "open": opened})
 
 
 class ReadyAnswers:

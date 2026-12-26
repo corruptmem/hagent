@@ -35,7 +35,8 @@ from pydantic_ai_harness import Shell
 
 from agentd.answer import Answer
 from agentd.channel import Channel, ChannelError, Item
-from agentd.prompts import room_post
+from agentd.prompts import room_post, room_react
+from agentd.rooms import RoomView
 from agentd.trace import traceparent
 
 log = logging.getLogger(__name__)
@@ -46,13 +47,27 @@ class Turn:
     """The dependencies of a run: the channel and the inbox item. ``answer``
     is the text for the operator in a turn of the chat. ``reply`` is true when
     the operator waits for it. ``called`` is true after the first model call
-    that worked."""
+    that worked. ``view`` is the room of a room item. ``reminded`` is true after the
+    one reminder for a turn that wants to end with nothing."""
 
     channel: Channel
     item: Item
     answer: Answer | None = None
     reply: bool = False
     called: bool = False
+    view: RoomView | None = None
+    reminded: bool = False
+
+    def acted(self) -> bool:
+        """True when the agent posted or reacted in the room in this turn. When the
+        app does not tell it, the turn must not go on for that."""
+        if self.view is None:
+            return False
+        try:
+            return self.view.mark.acted(self.channel)
+        except ChannelError as err:
+            log.info("cannot read what this turn did in the room: %s", err)
+            return True
 
     @property
     def quiet(self) -> bool:
@@ -134,7 +149,8 @@ def forget_jobs(folder: Path) -> None:
 def end_silently(ctx: RunContext[Turn]) -> None:
     """End the turn with no more text. Use it when the operator needs to know
     nothing new: nothing changed for them, or you sent it already with
-    `hagent-cli message post`. When nobody waits for an answer, the chat shows
+    `hagent-cli message post`. In a room, use it after a post or a reaction, or
+    when you have nothing to add. When nobody waits for an answer, the chat shows
     nothing, also not a text that you write beside this call. When the operator
     waits for an answer, write the answer first: the text of the turn is the
     answer.
@@ -142,24 +158,56 @@ def end_silently(ctx: RunContext[Turn]) -> None:
     turn = ctx.deps
     # A text that is there is the answer. A refusal makes the model write it
     # a second time.
-    if turn.reply and not (turn.answer and turn.answer.text):
-        who = "A person in the room" if turn.item.kind == "room" else "The operator"
-        msg = f"{who} waits for an answer. End the turn with a text."
+    if turn.reply and turn.answer and turn.answer.text:
+        return
+    if turn.item.kind == "room":
+        # A mention asks for a response. One reminder is enough: the agent can
+        # still have a reason to stay quiet.
+        if turn.reminded or turn.acted():
+            return
+        turn.reminded = True
+        raise ModelRetry(_reminder(turn))
+    if turn.reply:
+        msg = "The operator waits for an answer. End the turn with a text."
         raise ModelRetry(msg)
 
 
-def _plain_text(ctx: RunContext[Turn], text: str) -> str:
+def _reminder(turn: Turn) -> str:
+    answer = (
+        "answer with a text"
+        if turn.reply
+        else f"answer with `{room_post(turn.item, turn.view)}` in the shell"
+    )
+    return (
+        "You were mentioned, and the room shows no reply and no reaction from you."
+        f" Now {answer}, or react with `{room_react(turn.item)}`. When there is a good"
+        " reason to stay quiet, call `end_silently` again."
+    )
+
+
+def _plain_text(ctx: RunContext[Turn], text: str) -> str | None:
     """A plain text in a turn that nobody waits for. A model writes one by
     habit, so the model must first choose an end. The text of the last try
-    goes to the chat, or to the room of the item: a lost message is worse than
-    one too many."""
+    goes to the chat, or to the room of a mention: a lost message is worse than
+    one too many. After news of a room, it goes nowhere: a remark that nobody asked
+    for is worse there."""
     item = ctx.deps.item
+    if item.kind == "room_news":
+        if ctx.deps.reminded:
+            log.info("%s: a plain text goes nowhere", item.id)
+            return None
+        ctx.deps.reminded = True
+        msg = (
+            "This text did not get into the room. When it adds something new that the"
+            f" others need, send it now with `{room_post(item)}` in the shell. Then,"
+            " or when it does not, call `end_silently`."
+        )
+        raise ModelRetry(msg)
     if ctx.retry < ctx.max_retries and item.kind == "room":
         msg = (
             "This text did not get into the room. When the sender needs it to go on,"
-            f" send it now with `{room_post(item)}` in the shell. When the others can"
-            " read it later, leave out `--mention`. Then, or when nobody needs it,"
-            " call `end_silently`."
+            f" send it now with `{room_post(item, ctx.deps.view)}` in the shell. Then,"
+            " or when nobody needs it, call `end_silently`."
         )
         raise ModelRetry(msg)
     if ctx.retry < ctx.max_retries:
@@ -201,9 +249,9 @@ def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
 @dataclass
 class EmptyEnd(AbstractCapability[Turn]):
     """Make an empty response a silent end in a chat turn that nobody waits
-    for. Without it, the run asks for a text again, fails and comes back.
-    Pydantic AI can take ``None`` as an output, but then the model gets a
-    second tool for the same end."""
+    for, and in a turn of a room. Without it, the run asks for a text again, fails
+    and comes back. Pydantic AI can take ``None`` as an output, but then the model
+    gets a second tool for the same end."""
 
     async def after_model_request(
         self,
@@ -215,7 +263,7 @@ class EmptyEnd(AbstractCapability[Turn]):
         del request_context
         ctx.deps.called = True
         if (
-            not ctx.deps.quiet
+            not (ctx.deps.quiet or ctx.deps.item.kind == "room")
             # A cut or refused response is a failure, not an end.
             or response.finish_reason in {"length", "content_filter", "error"}
             or response.state != "complete"

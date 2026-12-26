@@ -22,6 +22,9 @@ class Settings:
 
     - ``model``: a model key, or empty for the chat model of ``/self``
       (``AGENTD_MODEL``).
+    - ``small_model``: the model key of the quick check of a room
+      (``AGENTD_SMALL_MODEL``). Empty: ``models.small_model`` finds one. ``off``:
+      no check, so the chat model reads all new messages.
     - ``instructions``: the file of the starter instructions
       (``AGENTD_INSTRUCTIONS``). The default is ``instructions.md`` in
       this package. The agent can change it.
@@ -44,6 +47,7 @@ class Settings:
     """
 
     model: str = ""
+    small_model: str = ""
     instructions: Path = INSTRUCTIONS
     state: Path = Path("/var/lib/agentd")
     metadata: Path = METADATA
@@ -63,6 +67,7 @@ class Settings:
         known = cache in get_args(CacheLifetime)
         return cls(
             model=env.get("AGENTD_MODEL", "").strip(),
+            small_model=env.get("AGENTD_SMALL_MODEL", "").strip(),
             instructions=Path(env.get("AGENTD_INSTRUCTIONS", base.instructions)),
             state=Path(env.get("AGENTD_STATE", base.state)),
             metadata=Path(env.get("AGENTD_METADATA") or base.metadata),

@@ -11,7 +11,7 @@ The client is synchronous and safe for threads. Async code runs a call with
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,6 +25,8 @@ MAX_STEP = 200
 DEFAULT_LEASE = 600
 _TIMEOUT = 30.0
 _SERVER_ERROR = 500
+# The items of a room: a mention of this agent, and other new messages.
+ROOM_KINDS = frozenset({"room", "room_news"})
 
 
 class ChannelError(Exception):
@@ -75,8 +77,8 @@ class Item:
 
     @property
     def room(self) -> str:
-        """The room of a ``room`` item, else an empty text."""
-        room = self.data.get("room") if self.kind == "room" else None
+        """The room of an item of ``ROOM_KINDS``, else an empty text."""
+        room = self.data.get("room") if self.kind in ROOM_KINDS else None
         return str(room.get("id") or "") if isinstance(room, Mapping) else ""
 
     @property
@@ -271,6 +273,22 @@ class Channel:
 
     # ------------------------------------------------------------- rooms
 
+    def hear_rooms(self) -> None:
+        """Say that this program knows the item ``room_news``."""
+        self.call("PUT", "/rooms/hearing", {"hears": True})
+
+    def room(self, room_id: str) -> dict[str, Any]:
+        """One room with its members."""
+        return dict(self.call("GET", f"/rooms/{room_id}"))
+
+    def room_after(self, room_id: str, after: int) -> Iterator[Mapping[str, Any]]:
+        """Each message of a room after the message ``after``, oldest first."""
+        start: int | None = after
+        while start is not None:
+            page = self.room_messages(room_id, after=start)
+            yield from page["messages"]
+            start = page.get("after")
+
     def room_messages(
         self, room_id: str, *, after: int | None = None, limit: int = 200
     ) -> dict[str, Any]:
@@ -281,23 +299,16 @@ class Channel:
         return dict(data)
 
     def room_post(self, room_id: str, text: str) -> None:
-        """Post a message that mentions nobody, so it wakes no agent."""
+        """Post a message that mentions nobody."""
         self.call("POST", f"/rooms/{room_id}/messages", {"text": text})
 
     def in_room(self, room_id: str, after: int, text: str) -> bool:
         """True when this agent posted ``text`` after the message ``after``."""
         own = self.facts().get("agent_id")
-        start: int | None = after
-        while start is not None:
-            page = self.room_messages(room_id, after=start)
-            for message in page["messages"]:
-                sender = message["sender"]
-                if (sender["kind"], sender["id"]) == ("agent", own) and (
-                    message["text"] == text
-                ):
-                    return True
-            start = page.get("after")
-        return False
+        return any(
+            (m["sender"]["kind"], m["sender"]["id"], m["text"]) == ("agent", own, text)
+            for m in self.room_after(room_id, after)
+        )
 
     # ------------------------------------------------------------- inbox
 

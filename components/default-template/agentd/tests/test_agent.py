@@ -72,6 +72,7 @@ from agentd.prompts import (
     brief_change,
     prompt,
 )
+from agentd.rooms import look
 from agentd.settings import Settings
 from agentd.tools import JOBS, forget_jobs
 from agentd.turns import Turns, starter_instructions
@@ -2467,8 +2468,8 @@ def test_a_room_prompt_holds_a_limited_part_of_the_history() -> None:
     fake.mention(ANN, "And now?")
     channel = fake.channel()
     (item,) = channel.read()
-    talk = channel.room_messages("room-1", limit=20)
-    text = prompt(item, talk=talk, own=ME)
+    view = asyncio.run(look(channel, item, ME, 30))
+    text = prompt(item, view=view)
     shown = _frame(text)["messages"]
     assert [m["id"] for m in shown] == [28, 29, 30]
     assert shown[-1]["withheld"] is True
@@ -2588,14 +2589,17 @@ async def test_an_app_with_no_rooms_gets_no_new_call(settings: Settings) -> None
     await _do(settings, fake, script, *items)
     assert [m["text"] for m in fake.posted()] == ["Hello."]
     paths = {c.path for c in fake.calls}
-    assert not [p for p in paths if p.startswith(("/rooms", "/apis", "/agents"))]
+    # The one new call asks for the messages of the rooms, and it fails.
+    new = [p for p in paths if p.startswith(("/rooms", "/apis", "/agents"))]
+    assert new == ["/rooms/hearing"]
 
 
 def test_the_instructions_name_the_commands_of_the_other_agents() -> None:
     text = starter_instructions(Path("/none"))
-    for command in ("agent list-ports", "agent call", "agent send", "room post"):
+    commands = ("agent list-ports", "agent call", "agent send", "room post")
+    for command in (*commands, "room react"):
         assert f"hagent-cli {command}" in text
-    assert "An older app has no rooms and no API calls." in text
+    assert "An older app has no rooms and no API calls" in text
     assert "hagent-cli person list" in text
     assert "An older app does not know `--to`" in text
 
@@ -2637,6 +2641,7 @@ def test_settings_from_the_environment() -> None:
     settings = Settings.from_env(
         {
             "AGENTD_MODEL": " openai/gpt-5.2 ",
+            "AGENTD_SMALL_MODEL": " off ",
             "OPENAI_BASE_URL": "http://o",
             "ANTHROPIC_BASE_URL": "http://a",
             "AGENTD_MAX_TOKENS": "1024",
@@ -2645,6 +2650,7 @@ def test_settings_from_the_environment() -> None:
         }
     )
     assert settings.model == "openai/gpt-5.2"
+    assert settings.small_model == "off"
     assert settings.openai_base_url == "http://o"
     assert settings.anthropic_base_url == "http://a"
     assert settings.max_tokens == 1024

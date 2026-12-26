@@ -36,8 +36,9 @@ class FakeChannel:
     ``refuse`` maps ``"METHOD /path"`` to a status and a code. ``lost_posts``
     final messages arrive, but their responses get lost. ``page`` is the size
     of a page of ``GET /messages`` and of a room. ``rooms`` has the messages of each
-    room; an app with no rooms has none. A lease of ``ends`` seconds ends at once:
-    the item comes back, or it is failed after 5 attempts."""
+    room; an app with no rooms has none. ``members`` are the members of each room,
+    and ``hears`` is what the agent program said. A lease of ``ends`` seconds ends
+    at once: the item comes back, or it is failed after 5 attempts."""
 
     facts: dict[str, Any] = field(
         default_factory=lambda: {
@@ -56,6 +57,8 @@ class FakeChannel:
     lost_posts: int = 0
     lost_room_posts: int = 0
     rooms: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    members: list[dict[str, Any]] = field(default_factory=list)
+    hears: list[bool] = field(default_factory=list)
     page: int = 200
     ends: int = 0
 
@@ -92,6 +95,22 @@ class FakeChannel:
             "text": text,
         }
         return self.put("room", data, cause="room", cause_text="A mention")
+
+    def news(self, first: int, last: int, room: str = "room-1") -> str:
+        """The inbox item for the messages ``first`` to ``last``."""
+        data = {
+            "room": {"id": room, "name": "Heating plan"},
+            "from": first,
+            "to": last,
+            "count": last - first + 1,
+        }
+        return self.put("room_news", data, cause="room", cause_text="New messages")
+
+    def react(self, room: str, number: int, emoji: str) -> None:
+        """A reaction of the agent."""
+        me = {"kind": "agent", "id": self.facts["agent_id"], "name": "Me"}
+        found = self.rooms[room][number - 1].setdefault("reactions", [])
+        found.append({"emoji": emoji, "by": [me]})
 
     def write(self, room: str, sender: Mapping[str, Any], text: str) -> dict[str, Any]:
         written = self.rooms.setdefault(room, [])
@@ -142,6 +161,9 @@ class FakeChannel:
                 found = self._read(int(request.url.params["limit"]))
             elif (request.method, path) == ("GET", "/messages"):
                 return self._chat(request.url.params.get("after"))
+            elif path == "/rooms/hearing" and self.members:
+                self.hears.append(body["hears"])
+                return _json(body)
             elif path.startswith("/rooms/"):
                 return self._room(request, path.split("/")[2], body)
             else:
@@ -176,6 +198,8 @@ class FakeChannel:
     def _room(self, request: httpx2.Request, room: str, body: Any) -> httpx2.Response:
         if room not in self.rooms:
             return _error(404, "not_found")
+        if request.method == "GET" and not request.url.path.endswith("/messages"):
+            return _json({"id": room, "members": self.members})
         if request.method == "POST":
             if len(body["text"]) > 8000:
                 return _error(400, "bad_request")

@@ -7,11 +7,14 @@
   them.
 - The agent renews the leases of the items that it holds. After a stop or a
   crash, the items come back soon.
-- An operator message, an answer, a decision on a request and the message of a
-  person in a room always get an answer, also after a failure. Another
+- An operator message, an answer and a decision on a request always get an answer,
+  also after a failure. So does the mention of a person in a room, but there a
+  reaction can be the answer. Another
   item that fails goes back to the inbox. After 5 attempts the app marks it
   as failed, and Report shows it. So a failure that repeats never fills the
   chat.
+- The agent tells the app that it hears its rooms. The app then collects the new
+  messages of a room into an item ``room_news``. An older app does not know this.
 - When no model call works, such an item waits here. The agent renews its
   lease, so the wait costs no attempt. The causes are a spent budget, no
   callable model, and a run whose first call the provider refuses. The items go
@@ -87,8 +90,11 @@ TRIGGER_KEYS = ("trigger_id", "schedule_id", "subscription_id", "review", "input
 
 
 def _trigger_of(item: Item) -> tuple[str, str, str] | None:
-    """The name of the trigger of ``item``, or ``None``."""
+    """What ``item`` has in common with the items that can merge with it: its
+    trigger, or the room of its news. Else ``None``."""
     trigger = item.data.get("trigger") if item.kind == "trigger" else None
+    if item.kind == "room_news":
+        return item.cause, "room", item.room
     if not isinstance(trigger, dict):
         return None
     for key in TRIGGER_KEYS:
@@ -148,6 +154,8 @@ class Worker:
         # change first. ``_told``: the operator knows about them.
         self._stopped: dict[str, CallState] = {}
         self._told = False
+        # True after the app knows that this program hears its rooms.
+        self._hears = False
         self._freed = asyncio.Event()
         self._chat: asyncio.Queue[Item] = asyncio.Queue()
 
@@ -175,8 +183,13 @@ class Worker:
                 await self._freed.wait()
             room = MAX_HELD - len(self._held)
             try:
+                if not self._hears:
+                    await self._hear()
                 items = await asyncio.to_thread(self._channel.read, WAIT, room, LEASE)
             except ChannelError as err:
+                if isinstance(err, ChannelUnavailableError):
+                    # The app can be another one now.
+                    self._hears = False
                 log.warning("cannot read the inbox: %s; retry in %.0f s", err, wait)
                 await asyncio.sleep(wait)
                 wait = min(wait * 2, LAST_WAIT)
@@ -184,6 +197,18 @@ class Worker:
             wait = FIRST_WAIT
             for item in items:
                 self._take(item, group)
+
+    async def _hear(self) -> None:
+        """Ask the app for the new messages of the rooms."""
+        try:
+            await asyncio.to_thread(self._channel.hear_rooms)
+        except ChannelUnavailableError:
+            raise
+        except ChannelError as err:
+            if err.code == "rate_limited":
+                raise
+            log.info("this app sends only the mentions of a room: %s", err)
+        self._hears = True
 
     def _take(self, item: Item, group: asyncio.TaskGroup) -> None:
         if item.id in self._held and item.id not in self._ended:
@@ -236,6 +261,8 @@ class Worker:
         # of a schedule would be one turn at the start of the next budget day.
         for old in older:
             data: dict[str, Any] = {**item.data, "count": _count(old) + _count(item)}
+            if "from" in old.data:
+                data["from"] = old.data["from"]
             item = replace(item, data=data, attempt=max(old.attempt, item.attempt))
             del self._parked[old.id]
             if old.id in self._refused:
