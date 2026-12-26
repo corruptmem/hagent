@@ -260,6 +260,31 @@ async def test_a_withheld_message_does_not_count(talk: Talk) -> None:
     assert await talk.spans(b) == [(2, 4, 2)]
 
 
+async def test_a_withheld_message_is_no_news_after_a_new_permission(talk: Talk) -> None:
+    """The agent cannot read the old message, so the news does not name it."""
+    a, b = await _linked(talk.env, "Ada", "Ben")
+    made = {"name": "W", "agents": [b.id]}
+    room = (await talk.rooms.agent(a, "POST", "", made, 201))["id"]
+    await talk.hear(b)
+    # A message that waits keeps the cursor before the withheld one.
+    await talk.rooms.say(room)
+    await _peers(talk.env, b, accept_from=[])
+    await talk.rooms.post(a, room)
+    await _peers(talk.env, b, send_to=[a.id], accept_from=[a.id])
+    await talk.later()
+    assert await talk.spans(b) == [(1, 1, 1)]
+
+
+async def test_the_own_messages_are_no_news(talk: Talk) -> None:
+    a, b = await _linked(talk.env, "Ada", "Ben")
+    room = await talk.rooms.room(a, b)
+    await talk.hear(a, b)
+    await talk.rooms.post(b, room)
+    await talk.later()
+    assert await talk.spans(b) == []
+    assert await talk.spans(a) == [(1, 1, 1)]
+
+
 async def test_an_agent_outside_the_room_learns_nothing(talk: Talk) -> None:
     a, b, out = await _linked(talk.env, "Ada", "Ben", "Out")
     room = await talk.rooms.room(a, b)
