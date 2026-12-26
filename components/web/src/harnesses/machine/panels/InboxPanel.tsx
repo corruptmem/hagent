@@ -79,6 +79,11 @@ function senderOf(item: MachineInboxItem): string {
   return "hagent";
 }
 
+/** The program that sent the item, and the person who connected it. */
+const ProgramSenderName = ({ item }: { item: MachineInboxItem }) => (
+  <ProgramName of={item.data.outside as ProgramSender | undefined} />
+);
+
 /** The room of a mention, with a link to it (TASK-268.3). */
 function RoomLink({ item }: { item: MachineInboxItem }) {
   if (item.kind !== "room") return null;
@@ -229,9 +234,7 @@ export default function InboxPanel({ agentId }: PanelProps) {
                 </span>
                 <span className="meta">
                   {isProgram(item) ? (
-                    <ProgramName
-                      of={item.data.outside as ProgramSender | undefined}
-                    />
+                    <ProgramSenderName item={item} />
                   ) : (
                     nameText(senderOf(item), 80)
                   )}
@@ -307,6 +310,12 @@ export default function InboxPanel({ agentId }: PanelProps) {
                   {`${kindOf(item)} · ${endOf(item)}${
                     counts ? ` · in ${inboxOf(item)}` : ""
                   }`}
+                  {isProgram(item) ? (
+                    <>
+                      {" · "}
+                      <ProgramSenderName item={item} />
+                    </>
+                  ) : null}
                 </span>
                 <RoomLink item={item} />
                 <p className="machine-rows-muted">{textOf(item)}</p>

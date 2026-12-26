@@ -205,6 +205,33 @@ describe("Settings > Connected programs", () => {
     expect(JSON.stringify(queries)).not.toContain(TOKEN);
   });
 
+  it("does not close while the app makes the token", async () => {
+    app([]);
+    renderApp(PAGE);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "New token" }));
+    const dialog = within(screen.getByRole("dialog"));
+    await user.type(dialog.getByLabelText("Name"), "Job");
+    await user.click(
+      await dialog.findByRole("checkbox", { name: makeAgent().name }),
+    );
+    const answer = globalThis.fetch;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+      if (args[1]?.method === "POST") await gate;
+      return answer(...args);
+    });
+    await user.click(dialog.getByRole("button", { name: "Create token" }));
+    expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeVisible();
+    release();
+    expect(await screen.findByText(TOKEN)).toBeVisible();
+  });
+
   it("keeps the token selectable when the browser does not copy", async () => {
     app([]);
     renderApp(PAGE);
@@ -234,7 +261,11 @@ const message = (
 
 describe("a message of a connected program", () => {
   const BASE = `/api/agents/${AGENT_ID}`;
-  function chat(entries: MachineEntry[], items: unknown[] = []) {
+  function chat(
+    entries: MachineEntry[],
+    items: unknown[] = [],
+    ended: unknown[] = [],
+  ) {
     const agent = makeAgent();
     fakeApi((call) => {
       if (call.method !== "GET") return undefined;
@@ -250,7 +281,7 @@ describe("a message of a connected program", () => {
           next_cursor: null,
         },
         [`${BASE}/machine/inbox`]: {
-          items: query.includes("state=waiting") ? items : [],
+          items: query.includes("state=waiting") ? items : ended,
           next_cursor: null,
         },
       };
@@ -313,6 +344,16 @@ describe("a message of a connected program", () => {
         // A record with no sender.
         item(1, { text: "Bare text" }),
       ],
+      [
+        {
+          ...item(0, {
+            text: `${note}Old text`,
+            outside: { program: "Job]", user_id: "u1", user_name: "Ann" },
+          }),
+          state: "acked",
+          removable: false,
+        },
+      ],
     );
     renderApp(`/agents/${AGENT_ID}/chat?view=inbox`);
     const list = await screen.findByRole("list", { name: "Waiting items" });
@@ -320,6 +361,12 @@ describe("a message of a connected program", () => {
     expect(first).toHaveTextContent(/^ProgramJob\]\s*connected by Ann/);
     expect(first).toHaveTextContent("Water it. [a] End");
     expect(first).not.toHaveTextContent("This message comes from");
+    const previous = await screen.findByRole("list", {
+      name: "Previous items",
+    });
+    expect(previous).toHaveTextContent(
+      /^Program · read · Job\]\s*connected by AnnOld text$/,
+    );
     expect(second).toHaveTextContent("(no name)");
     expect(second).toHaveTextContent("Bare text");
     expect(list).not.toHaveTextContent("You");

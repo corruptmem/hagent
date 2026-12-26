@@ -118,6 +118,7 @@ function FormDialog({
   busy,
   onSubmit,
   onClose,
+  held = false,
   children,
 }: {
   label: string;
@@ -126,16 +127,20 @@ function FormDialog({
   busy: boolean;
   onSubmit: () => void;
   onClose: () => void;
+  /** The dialog cannot close now. */
+  held?: boolean;
   children: ReactNode;
 }) {
   const form = useId();
   return (
     <Dialog
       label={label}
-      onClose={onClose}
+      onClose={() => {
+        if (!held) onClose();
+      }}
       actions={
         <>
-          <button type="button" onClick={onClose}>
+          <button type="button" disabled={held} onClick={onClose}>
             Cancel
           </button>
           <button
@@ -227,6 +232,8 @@ export function TokenDialog({ onClose }: { onClose: () => void }) {
       ready={complete && name.trim() !== ""}
       busy={make.isPending}
       onSubmit={make.mutate}
+      // The app can have the token already: a close would lose its value.
+      held={make.isPending}
       onClose={onClose}
     >
       <p className="meta">{PROGRAMS.tokenHelp}</p>
