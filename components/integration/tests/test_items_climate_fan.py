@@ -327,6 +327,7 @@ async def test_a_read_only_fan(world: World) -> None:
         "datetime",
         "event",
         "device_tracker",
+        "image",
     ],
 )
 def test_a_platform_uses_nothing_deprecated(

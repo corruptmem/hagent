@@ -68,6 +68,7 @@ PLATFORMS = [
     "todo",
     "event",
     "device_tracker",
+    "image",
     "ai_task",
     "conversation",
 ]

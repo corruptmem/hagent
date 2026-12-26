@@ -146,6 +146,7 @@ from .const import (
     DEVICE_MODEL,
     DOMAIN,
     EVENT_RESULT,
+    IMAGE_TIMEOUT,
     INPUTS_REVISION,
     INSTALLATION_BUDGETS,
     ISSUE_AGENT_BUDGET,
@@ -187,6 +188,7 @@ OUTPUT_PLATFORMS = (
     "todo",
     "event",
     "device_tracker",
+    "image",
 )
 INPUT_PLATFORMS = (
     "button",
@@ -1374,6 +1376,14 @@ class HagentRuntime:
         """Turn an agent on or off in the app."""
         await self._client().call(
             "set_enabled", {"agent_id": agent_id, "enabled": enabled}, COMMAND_TIMEOUT
+        )
+
+    async def output_image(self, agent_id: str, key: str, sha256: str) -> Any:
+        """Ask the app for the bytes of an image output (revision 21)."""
+        return await self._client().call(
+            "output_image",
+            {"agent_id": agent_id, "key": key, "sha256": sha256},
+            IMAGE_TIMEOUT,
         )
 
     async def set_input(

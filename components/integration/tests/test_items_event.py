@@ -205,6 +205,7 @@ async def test_a_key_changes_its_platform(world: World) -> None:
     values: dict[str, Json] = {
         "event": BELL,
         "device_tracker": item("bell", "device_tracker", value={"in_zones": []}),
+        "image": item("bell", "image"),
         "fan": item("bell", "fan", value={"on": True}),
         "todo": item("bell", "todo", value=[]),
         "sensor": item("bell", "sensor", value="a"),

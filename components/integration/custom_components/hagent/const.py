@@ -179,3 +179,7 @@ def signal_agent(entry_id: str, agent_id: str) -> str:
 def signal_connection(entry_id: str) -> str:
     """The dispatcher signal for a change of the link state."""
     return f"{DOMAIN}_connection_{entry_id}"
+
+
+# The time for the bytes of an image, in seconds. HA itself waits 10 s.
+IMAGE_TIMEOUT: Final = 9

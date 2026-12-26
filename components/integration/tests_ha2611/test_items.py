@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 from tests.test_items_climate_fan import *  # noqa: F403
 from tests.test_items_dates import *  # noqa: F403
 from tests.test_items_event import *  # noqa: F403
+from tests.test_items_image import *  # noqa: F403
 from tests.test_items_options import *  # noqa: F403
 from tests.test_items_todo import *  # noqa: F403
 from tests.test_items_tracker import *  # noqa: F403
