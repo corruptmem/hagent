@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-26 00:55'
-updated_date: '2026-12-26 02:14'
+updated_date: '2026-12-26 02:45'
 labels:
   - machine
   - integration
@@ -69,6 +69,8 @@ Correction and more evidence (2026-12-26):
 - The option table: each supported option has a test in the app or in the integration (a search by option name), and the 93 checks in a real HA use most of them.
 - The panel with the real app from main, the login on, and Chrome at 390 and 1440 px: each new kind shows, the picture loads through its management route, no sideways scroll, and no API answer to the page had the password text.
 - Own writes: the channel does not register the context of an output write. An agent that subscribes to its own output can wake itself. This is older than this task.
+
+Deployed on 2026-12-26: the integration at 02:34 UTC, the app at 02:38 UTC. The app was down 72 s. The link of HA came back at 02:43 UTC: HA connected while podman held the port before it forwarded it, and that connection hung until the client timeout of 5 minutes. After that, all entities of the agents updated.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
