@@ -6,6 +6,7 @@ uses the task of the service.
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -15,9 +16,13 @@ from typing import Any, cast
 
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.agents import store as agent_store
 from hagent_app.machine import inbox as inbox_rows
+from hagent_app.machine import lifecycle
+from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.rooms import news, store
+from hagent_app.rooms import service as service_module
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.wait import wait_until
@@ -337,10 +342,6 @@ async def _raw_mentions(talk: Talk, room: str, _a: Agent, b: Agent) -> None:
     await _set(talk, sql, room, b.id)
 
 
-async def _raw_off(talk: Talk, _room: str, _a: Agent, b: Agent) -> None:
-    await _set(talk, "UPDATE agents SET enabled = 0 WHERE id = ?", b.id)
-
-
 @pytest.mark.parametrize(
     ("change", "code"),
     [
@@ -352,7 +353,6 @@ async def _raw_off(talk: Talk, _room: str, _a: Agent, b: Agent) -> None:
         (_sender_off, "no_message"),
         (_raw_leave, "not_member"),
         (_raw_mentions, "mentions_only"),
-        (_raw_off, "peer_off"),
     ],
 )
 async def test_a_change_applies_to_news_that_waits(
@@ -571,6 +571,296 @@ async def test_the_item_and_the_cursor_are_one_step(
     assert await talk.env.db(NEWS) == []
     await talk.later(0)
     assert await talk.spans(b) == [(1, 1, 1)]
+
+
+# -------------------------------------------- a machine that does not start
+
+
+@pytest.fixture
+def no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed start does not wait for the clean-up of Incus."""
+    monkeypatch.setattr(lifecycle, "BUSY_WAIT_SECONDS", 0.001)
+
+
+@dataclass
+class Broken:
+    """An agent whose machine is off. The start fails until ``mend``."""
+
+    talk: Talk
+    agent: Agent
+    room: str
+    starts: list[str] = field(default_factory=list)
+    broken: bool = True
+
+    @property
+    def status(self) -> str:
+        name = machine_name(self.talk.env.machine._machines().config, self.agent.id)
+        return str(self.talk.env.fake.instances[name]["status"])
+
+    async def later(self, seconds: float) -> int:
+        """Move the clock. Return the number of starts that ran then."""
+        before = len(self.starts)
+        await self.talk.later(seconds)
+        harness = self.talk.env.machine._harness
+        assert harness is not None
+        await wait_until(lambda: not harness._starts)
+        return len(self.starts) - before
+
+    async def wakes(self) -> list[Any]:
+        return await self.talk.env.db("SELECT * FROM room_wakes")
+
+
+@pytest.fixture(params=["provision", "start"])
+async def broken(
+    talk: Talk,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    no_wait: None,
+) -> Broken:
+    """The start fails before the app resets ``can_hear`` (``provision``), or
+    after it (``start``)."""
+    (b,) = await _linked(talk.env, "Ben")
+    room = await talk.rooms.room(b)
+    await talk.hear(b)
+    found = Broken(talk, b, room)
+    machines = talk.env.machine._machines()
+    name = machine_name(machines.config, b.id)
+    talk.env.fake.instances[name]["status"] = "Stopped"
+    provision, start = machines.provision, machines._start_machine
+
+    async def count(agent_id: str) -> Any:
+        found.starts.append(agent_id)
+        if found.broken and request.param == "provision":
+            raise IncusError(500, "down")
+        return await provision(agent_id)
+
+    async def fail(agent_id: str) -> Any:
+        talk.env.fake.failing_starts = 1000 if found.broken else 0
+        return await start(agent_id)
+
+    monkeypatch.setattr(machines, "provision", count)
+    monkeypatch.setattr(machines, "_start_machine", fail)
+    return found
+
+
+async def test_a_failed_start_runs_again_after_a_time(broken: Broken) -> None:
+    await broken.talk.rooms.say(broken.room)
+    assert await broken.later(5) == 1
+    # 1, 2, 4, 8 and 16 minutes, then each 30 minutes.
+    for minutes in (1, 2, 4, 8, 16, 30, 30):
+        assert await broken.later(minutes * 60 - 1) == 0
+        assert await broken.later(1) == 1
+    broken.broken = False
+    assert await broken.later(30 * 60) == 1
+    assert broken.status == "Running"
+    assert await broken.wakes() == []
+    # A program that never says that it can hear makes no more starts.
+    await broken.talk.rooms.say(broken.room)
+    assert await broken.later(3600) == 0
+    await broken.talk.hear(broken.agent)
+    await broken.talk.later(0)
+    assert await broken.talk.spans(broken.agent) == [(1, 2, 2)]
+
+
+async def test_a_failed_start_runs_again_for_a_new_message(broken: Broken) -> None:
+    await broken.talk.rooms.say(broken.room)
+    assert await broken.later(5) == 1
+    broken.broken = False
+    await broken.talk.rooms.say(broken.room)
+    assert await broken.later(5) == 1
+    assert broken.status == "Running"
+
+
+async def test_a_failed_start_runs_again_after_an_app_restart(broken: Broken) -> None:
+    await broken.talk.rooms.say(broken.room)
+    assert await broken.later(5) == 1
+    await _restart(broken.talk.rooms)
+    broken.broken = False
+    assert await broken.later(60) == 1
+    assert broken.status == "Running"
+
+
+async def test_a_machine_that_the_operator_stopped_stays_off(broken: Broken) -> None:
+    env = broken.talk.env
+    await broken.talk.rooms.say(broken.room)
+    assert await broken.later(5) == 1
+    await env.machine.step(broken.agent.id, "stop")
+    await wait_until(lambda: broken.agent.id not in env.machine._steps)
+    await broken.talk.rooms.say(broken.room)
+    # The task has no time to wait for either.
+    assert await broken.talk.later(3600) is None
+    assert await broken.later(3600) == 0
+    # The start of the operator fails: the hold is over, so the news tries.
+    await env.machine.step(broken.agent.id, "start")
+    await wait_until(lambda: broken.agent.id not in env.machine._steps)
+    await wait_until(lambda: len(broken.starts) >= 3)
+    harness = env.machine._harness
+    assert harness is not None
+    await wait_until(lambda: not harness._starts)
+    broken.broken = False
+    assert await broken.later(3600) >= 1
+    assert broken.status == "Running"
+
+
+async def test_a_wish_ends_with_its_news(broken: Broken) -> None:
+    await broken.talk.rooms.say(broken.room)
+    assert await broken.later(5) == 1
+    path = f"/{broken.room}/members/{broken.agent.id}"
+    await broken.talk.rooms.person("DELETE", path)
+    assert await broken.later(3600) == 0
+    assert await broken.wakes() == []
+
+
+# ------------------------------------------ what the hand-over waits for
+
+
+async def test_the_hand_over_waits_for_a_pending_mention(talk: Talk) -> None:
+    """The router can still refuse it, and then its message is news."""
+    a, b = await _linked(talk.env, "Ada", "Ben")
+    room = await talk.rooms.room(a, b)
+    await talk.hear(b)
+    service = talk.env.rooms.service
+    submit = service._submit
+
+    async def busy(*_args: Any, **_kw: Any) -> Any:
+        raise RuntimeError
+
+    service._submit = busy
+    await talk.rooms.post(a, room)
+    await talk.rooms.post(a, room, b)
+    await talk.rooms.post(a, room)
+    await talk.later()
+    assert await talk.spans(b) == [(1, 1, 1)]
+    await talk.later(3600)
+    assert await talk.spans(b) == []
+    (mention,) = await service._run(store.pending)
+    await service._run(lambda c: store.settle(c, mention, "peer_off"))
+    service._submit = submit
+    await talk.later(0)
+    assert await talk.spans(b) == [(2, 3, 2)]
+
+
+async def test_news_waits_for_an_agent_that_is_off(talk: Talk) -> None:
+    (b,) = await _linked(talk.env, "Ben")
+    room = await talk.rooms.room(b)
+    await talk.hear(b)
+    await talk.rooms.say(room)
+    await talk.later()
+    # A step of the machine holds the lock, so the machine does not stop.
+    async with talk.env.machine._agent_lock(b.id):
+        await talk.env.h.agents.set_enabled(b.id, enabled=False)
+        assert await talk.news(b) == []
+        (row,) = await talk.env.db(NEWS)
+        assert (row["state"], row["attempt"]) == ("queued", 0)
+        await talk.env.h.agents.set_enabled(b.id, enabled=True)
+        assert await talk.spans(b) == [(1, 1, 1)]
+
+
+async def test_an_agent_that_is_on_again_gets_its_news(talk: Talk) -> None:
+    (b,) = await _linked(talk.env, "Ben")
+    room = await talk.rooms.room(b)
+    await talk.hear(b)
+    async with talk.env.machine._agent_lock(b.id):
+        await talk.env.h.agents.set_enabled(b.id, enabled=False)
+        await talk.rooms.say(room)
+        assert await talk.later(60) is None
+        assert await talk.env.db(NEWS) == []
+        # Let the task of the service end its look.
+        await asyncio.sleep(0.2)
+        await talk.env.h.agents.set_enabled(b.id, enabled=True)
+
+        async def there() -> bool:
+            return len(await talk.env.db(NEWS)) == 1
+
+        await _until(there)
+
+
+async def test_a_run_reads_each_agent_once_in_small_groups(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(news, "GROUP", 2)
+    agents = await _linked(talk.env, "Ada", "Ben", "Cid")
+    rooms = [await talk.rooms.room(*agents) for _ in range(3)]
+    await talk.hear(*agents)
+    service = talk.env.rooms.service
+    await service.stop()
+    for room in rooms:
+        await talk.env.db(
+            "INSERT INTO room_messages (room_id, id, sender_kind, sender_id, at, text)"
+            " VALUES (?, 1, 'agent', ?, ?, 'x')",
+            room,
+            agents[0].id,
+            talk.clock().isoformat(),
+        )
+        await talk.env.db("UPDATE rooms SET last_message = 1 WHERE id = ?", room)
+    service._db = talk.env.ctx.db
+    read: list[str] = []
+    groups: list[int] = []
+    find, hand_over = agent_store.find_agent, news.hand_over
+
+    def counted(conn: sqlite3.Connection, agent_id: str) -> Any:
+        read.append(agent_id)
+        return find(conn, agent_id)
+
+    def grouped(conn: sqlite3.Connection, members: Any, **kw: Any) -> Any:
+        groups.append(len(members))
+        return hand_over(conn, members, **kw)
+
+    monkeypatch.setattr(service, "wake", None)
+    monkeypatch.setattr(agent_store, "find_agent", counted)
+    monkeypatch.setattr(news, "hand_over", grouped)
+    await talk.later()
+    assert sorted(read) == sorted(a.id for a in agents)
+    assert groups == [2, 2, 2, 2, 1]
+    assert len(await talk.env.db(NEWS)) == 6
+
+
+async def test_the_app_repairs_the_state_of_an_older_release(talk: Talk) -> None:
+    """The older release makes a member with no cursor, and a message of a person
+    does not end the quiet state."""
+    a, b = await _linked(talk.env, "Ada", "Ben")
+    room, quiet = await talk.rooms.room(a, b), await talk.rooms.room(a, b)
+    await talk.hear(b)
+    await _fill(talk, room, a, 3)
+    await _fill(talk, quiet, a, 30)
+    await talk.later()
+    await talk.spans(b)
+    await talk.rooms.say(quiet)
+    await talk.env.db("UPDATE rooms SET quiet_after = 30 WHERE id = ?", quiet)
+    await talk.rooms.person("DELETE", f"/{room}/members/{b.id}")
+    await talk.env.db(
+        "INSERT INTO room_members (room_id, agent_id, joined, granted, added_at)"
+        " VALUES (?, ?, 9, 1, 't')",
+        room,
+        b.id,
+    )
+    await talk.later(60)
+    assert await talk.spans(b) == []
+    await _restart(talk.rooms)
+    assert (await talk.rooms.person("GET", f"/{quiet}"))["quiet"] is False
+    await talk.rooms.say(room)
+    await talk.later(60)
+    assert await talk.spans(b) == [(31, 31, 1), (4, 4, 1)]
+    # A quiet room with no person stays quiet.
+    await _fill(talk, quiet, a, 31)
+    await _restart(talk.rooms)
+    assert (await talk.rooms.person("GET", f"/{quiet}"))["quiet"] is True
+
+
+async def test_the_changes_of_hearing_have_a_limit(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service_module, "MAX_CHANGES", 3)
+    a, b = await _linked(talk.env, "Ada", "Ben")
+    for on in (True, False, True):
+        await talk.hear(b, on=on)
+    refused = await talk.rooms.agent(b, "PUT", "/hearing", {"hears": False}, 429)
+    assert refused["error"]["code"] == "rate_limited"
+    # The limit is of one agent, and the reset of the app has none.
+    await talk.hear(a)
+    await talk.env.rooms.service.forget_hearing(talk.env.ctx.db, b.id)
+    monkeypatch.setattr(service_module, "CHANGE_SECONDS", 0.0)
+    await talk.hear(b)
 
 
 # ---------------------------------------------------- the quiet state

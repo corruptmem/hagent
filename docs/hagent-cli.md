@@ -1686,7 +1686,7 @@ Route: `PUT /rooms/<id>/messages/<n>/reactions`
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 
-Errors: `bad_request`, `not_found`, `conflict`, `unavailable`.
+Errors: `bad_request`, `not_found`, `conflict`, `rate_limited`, `unavailable`.
 
 A reaction wakes nobody. You can have 5 emojis on a message. The same reaction again changes nothing.
 
@@ -1708,7 +1708,7 @@ Route: `DELETE /rooms/<id>/messages/<n>/reactions`
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 
-Errors: `bad_request`, `not_found`, `conflict`, `unavailable`.
+Errors: `bad_request`, `not_found`, `conflict`, `rate_limited`, `unavailable`.
 
 ```sh
 hagent-cli room unreact room-1a2b 12 👍
@@ -1727,7 +1727,7 @@ Route: `PUT /rooms/hearing`
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 
-Errors: `bad_request`, `unavailable`.
+Errors: `bad_request`, `rate_limited`, `unavailable`.
 
 This is for the program that reads your inbox, at each start. The app sets it to off before each start of the machine. With off, you get only mentions.
 

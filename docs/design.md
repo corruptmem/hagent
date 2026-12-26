@@ -1023,13 +1023,29 @@ waits for its agent goes on waiting after a restart.
 News needs no such state. Each member has a **cursor**: the number of the last message
 that the app handed over or left out. The app writes the inbox item and the cursor in one transaction. The time
 of the next item comes from the times of the messages, so a restart does not change it.
+The hand-over stops before a mention of the member that is `pending`: when the router
+refuses it, the message is news.
+
+**A machine that does not start.** News can need a start of the machine. The database
+holds this wish (`room_wakes`) until the machine runs. A failed start runs again when a
+new message is due, and also after 1 minute, then 2, 4, 8 and 16, and then each 30
+minutes. A machine that the operator stopped stays off. The wish ends when no news waits.
+After a start, a program that never says that it can hear causes no more starts.
+
+**An older release.** An older release can run on this database for a time. At the next
+start, a member that joined in that time starts at the newest message. A message of a
+person from that time ends the quiet state.
 
 **While a mention waits.** The app runs the checks again before it puts the item
 into the inbox, and again at the first read of the item. The checks are the pause
 of the room, both members, the state of the sender and the permission. When a
 check fails, the item ends and the agent never sees it. The mention then shows
 the code. An item that the agent has already stays. The same rule holds for news: it
-ends when no message of it passes the checks any more.
+ends when no message of it passes the checks any more. News of an agent that is off
+stays in the inbox, and the agent gets it when it is on again.
+
+A full inbox can refuse a mention after the router took it. The mention then shows
+`inbox_full`, and its message is not news. The agent can still read it in the history.
 
 **No disclosure.** For an agent that is not a member, each route gives the same
 `not_found` as for a room that does not exist. A message number counts inside one
@@ -1041,7 +1057,7 @@ room, so it says nothing about other rooms.
 | A machine restarts | The messages of this time are news when the program says again that it can hear. |
 | A person sets an agent to mentions only | The agent gets no news of this room. A later change back starts at the newest message. |
 | The operator stops the machine of an agent | The item waits in the inbox. |
-| A person turns an agent off | The agent stays a member. A mention gets `peer_off`. |
+| A person turns an agent off | The agent stays a member. A mention gets `peer_off`. News waits until the agent is on again. |
 | A person deletes an agent | The agent leaves its rooms. Its messages stay with its name. |
 | A person deletes the creator | The room stays. The creator has no special right. |
 | The last agent leaves | The room stays for the people. |

@@ -751,18 +751,25 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
     return Put(item)
 
 
-def _end_refused(
-    conn: sqlite3.Connection, agent_id: str, row: sqlite3.Row, now: str
-) -> Item | None:
-    """End a mention or the news of a room that must not reach the agent any
-    more, before its first read. ``None``: the item still holds. The agent never
-    sees the ended item."""
+def _room_refusal(
+    conn: sqlite3.Connection, agent_id: str, row: sqlite3.Row
+) -> tuple[str, str] | None:
+    """Why a mention or the news of a room must not reach the agent now. The app
+    asks only before the first read."""
     check = _ROOM_CHECKS.get(row["kind"])
     if check is None or int(row["attempt"]) > 0:
         return None
-    refusal = check(conn, agent_id, json.loads(row["data"]))
-    if refusal is None:
-        return None
+    return check(conn, agent_id, json.loads(row["data"]))
+
+
+def _end_refused(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    row: sqlite3.Row,
+    refusal: tuple[str, str],
+    now: str,
+) -> Item | None:
+    """End an item before its first read. The agent never sees it."""
     conn.execute(
         "UPDATE machine_inbox SET state = 'expired', updated_at = ?, ended_at = ?,"
         " data = json_set(data, '$.ended_by', 'cancel', '$.refused',"
@@ -1340,9 +1347,14 @@ class Inbox:
                     assert item is not None  # noqa: S101 - updated above
                     failed.append(item)
                     continue
-                refused = _end_refused(conn, agent_id, row, now)
-                if refused is not None:
-                    failed.append(refused)
+                refusal = _room_refusal(conn, agent_id, row)
+                if refusal is not None:
+                    # The news waits for an agent that is off. A mention has an
+                    # invocation, and its caller must learn the end.
+                    if row["kind"] != ROOM_NEWS or refusal[0] != "peer_off":
+                        item = _end_refused(conn, agent_id, row, refusal, now)
+                        assert item is not None  # noqa: S101 - updated above
+                        failed.append(item)
                     continue
                 conn.execute(
                     "UPDATE machine_inbox SET state = 'leased', lease_until = ?,"

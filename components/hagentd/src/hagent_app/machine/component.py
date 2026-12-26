@@ -556,13 +556,9 @@ class MachineComponent:
         # The program of the next start can be an older one, so it must say again
         # that it can hear.
         self._machines().starting = functools.partial(rooms.forget_hearing, db)
-
-        def news(agent_id: str, merged: bool) -> None:
-            inbox.added(agent_id)
-            if not merged:
-                harness.wake(agent_id)
-
-        rooms.deliver = news
+        self._machines().started = functools.partial(rooms.woke, db)
+        rooms.deliver = inbox.added
+        rooms.wake = harness.wake
 
     def _make_egress(
         self,
@@ -976,6 +972,9 @@ class MachineComponent:
         # The next run of the app then knows who caused the change.
         if self._db is not None:
             await self._db.run(lambda c: states.end_step(c, agent_id))
+        if self.rooms is not None:
+            # A failed start of the operator ended the hold: the news tries again.
+            self.rooms.poke()
 
     @contextlib.contextmanager
     def _moving(self, agent_id: str, move: str) -> Iterator[None]:
@@ -1222,6 +1221,9 @@ class MachineComponent:
         if self.radio_streams is not None:
             # And the radio scope: end the streams that it no longer permits.
             self.radio_streams.recheck(agent_id)
+        if self.rooms is not None:
+            # The agent can be on again: its news waited.
+            self.rooms.poke()
         if self.egress is not None:
             # Before the lock: a step of the machine can hold it for minutes.
             await self.egress.apply(agent_id)

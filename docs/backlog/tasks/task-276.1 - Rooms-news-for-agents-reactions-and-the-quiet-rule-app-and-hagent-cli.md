@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-26 18:03'
-updated_date: '2026-12-26 18:26'
+updated_date: '2026-12-26 18:48'
 labels:
   - peers
   - machine
@@ -47,4 +47,6 @@ The app gives each member that can hear one inbox item for the new messages of a
 
 <!-- SECTION:NOTES:BEGIN -->
 Built on the branch room-chat-app. Touched tests: 684 passed, 60 skipped (they need Incus). mypy, ruff and the checks of hagent-cli pass. 40 rules removed one at a time: a test failed for each. Not done: the full check, a run on a real machine, the merge. A mention that the app refused is news, because the agent gets no room item for it.
+
+Fixed the review findings 1 to 8 and 10. The news keeps its wish for a machine start in room_wakes until the machine runs. Touched tests: 754 passed, 60 skipped (they need Incus). Each fix has a test that fails without it.
 <!-- SECTION:NOTES:END -->

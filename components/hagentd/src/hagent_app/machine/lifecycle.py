@@ -292,6 +292,8 @@ class Machines:
         )
         # Runs before a machine that is off starts (``RoomService.forget_hearing``).
         self.starting: Callable[[str], Awaitable[None]] | None = None
+        # Runs when the machine runs after a start (``RoomService.woke``).
+        self.started: Callable[[str], Awaitable[None]] | None = None
         # The limits of the machine of an agent (TASK-210.30): the definition
         # field ``machine.limits`` under the settings. The app binds it; the
         # default gives the settings.
@@ -450,6 +452,8 @@ class Machines:
             result = await self._start_machine(agent_id)
             if result.started:
                 await self._look(agent_id, "start")
+        if self.started is not None:
+            await self.started(agent_id)
         return result
 
     async def _start_machine(  # noqa: PLR0912 - one branch for each fault
