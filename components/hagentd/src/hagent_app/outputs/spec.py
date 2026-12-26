@@ -48,8 +48,8 @@ from pydantic import (
     model_validator,
 )
 
-from hagent_app.entities import fan, times, todo, units
-from hagent_app.entities.fields import FieldError, is_text
+from hagent_app.entities import fan, location, times, todo, units
+from hagent_app.entities.fields import FieldError, is_text, one_of
 
 KEY_PATTERN = r"^[a-z][a-z0-9_]{0,47}$"
 # HA limits a state to 255 characters.
@@ -118,6 +118,17 @@ VALUE_ROOM_BYTES = 1600
 LAST_RESET_ROOM_BYTES = 60
 # The attributes that HA sets for one platform only.
 _PLATFORM_ATTRIBUTES: Mapping[str, frozenset[str]] = {
+    "event": frozenset({"event_type", "event_types"}),
+    "device_tracker": frozenset(
+        {
+            "gps_accuracy",
+            "in_zones",
+            "latitude",
+            "longitude",
+            "source_type",
+            "tracking_type",
+        }
+    ),
     "fan": frozenset(
         {
             "direction",
@@ -402,13 +413,37 @@ class TodoOutputSpec(OutputBase):
     platform: Literal["todo"]
 
 
-type OutputSpec = SensorSpec | FanOutputSpec | TodoOutputSpec
+class EventSpec(OutputBase):
+    """An event entity. A value write fires the event ``value``."""
+
+    platform: Literal["event"]
+    event_types: Modes
+    device_class: Literal["button", "doorbell", "motion"] | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.device_class == "doorbell" and "ring" not in self.event_types:
+            msg = "the device_class doorbell needs the event type ring"
+            raise ValueError(msg)
+        return self
+
+
+class TrackerSpec(OutputBase):
+    """A device tracker (``hagent_app.entities.location``)."""
+
+    platform: Literal["device_tracker"]
+    source_type: Literal["gps", "router", "bluetooth", "bluetooth_le"] = "gps"
+
+
+type OutputSpec = SensorSpec | FanOutputSpec | TodoOutputSpec | EventSpec | TrackerSpec
 # The model of each platform.
 _MODELS: Mapping[str, type[OutputSpec]] = {
     "sensor": SensorSpec,
     "binary_sensor": SensorSpec,
     "fan": FanOutputSpec,
     "todo": TodoOutputSpec,
+    "event": EventSpec,
+    "device_tracker": TrackerSpec,
 }
 
 
@@ -544,8 +579,14 @@ def _check_number(spec: OutputSpec, value: int | float) -> None:
         raise OutputValueError(msg)
 
 
-def _object_value(spec: FanOutputSpec | TodoOutputSpec, value: Any) -> Any:
+def _object_value(
+    spec: FanOutputSpec | TodoOutputSpec | EventSpec | TrackerSpec, value: Any
+) -> Any:
     try:
+        if isinstance(spec, EventSpec):
+            return one_of("the value", value, spec.event_types)
+        if isinstance(spec, TrackerSpec):
+            return location.value(value)
         if isinstance(spec, TodoOutputSpec):
             return todo.full(value)
         # The value is always the full one: a field that is not there is unknown.
@@ -565,13 +606,19 @@ def value_room(spec: OutputSpec) -> int:
         return VALUE_ROOM_BYTES + todo.MAX_BYTES
     if isinstance(spec, FanOutputSpec):
         return VALUE_ROOM_BYTES + len(json.dumps(fan.widest(spec)))
-    total = spec.state_class == "total"
+    if isinstance(spec, TrackerSpec):
+        zones = {"in_zones": ["z" * 105] * location.MAX_ZONES}
+        return VALUE_ROOM_BYTES + len(json.dumps(zones))
+    # A type of an event is shorter than the longest text.
+    total = isinstance(spec, SensorSpec) and spec.state_class == "total"
     return VALUE_ROOM_BYTES + (LAST_RESET_ROOM_BYTES if total else 0)
 
 
 def history_value(platform: str, value: Any) -> Any:
     """The value for the write history. A list has a short form, so that the
-    history of a large list stays small."""
+    history of a large list stays small. A position never goes there."""
+    if platform == "device_tracker":
+        return None
     return todo.summary(value) if platform == "todo" else value
 
 
@@ -727,6 +774,7 @@ __all__ = [
     "MAX_OPTIONS_BYTES",
     "RESERVED_ATTRIBUTES",
     "DeviceSpec",
+    "EventSpec",
     "FanFields",
     "FanOutputSpec",
     "Modes",
@@ -735,6 +783,7 @@ __all__ = [
     "OutputValueError",
     "SensorSpec",
     "TodoOutputSpec",
+    "TrackerSpec",
     "ValidationError",
     "attributes_size",
     "check_attributes",

@@ -48,6 +48,8 @@ output of another agent.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import sqlite3
 import time
@@ -56,6 +58,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from aiohttp import web
 
@@ -93,6 +96,11 @@ _ID = "{agent_id:[a-f0-9]{32}}"
 _KEY = "{key:" + KEY_PATTERN.strip("^$") + "}"
 _BASE = f"/api/agents/{_ID}/outputs"
 RATE_WINDOW_SECONDS = 60.0
+# The platforms whose value does not go through ``set_values``, with the reason.
+_OWN_WAY = {
+    "event": "an event fires alone, with POST /outputs/<key>/value "
+    "(hagent-cli output set-value)",
+}
 
 
 def _now() -> str:
@@ -224,6 +232,16 @@ class _Write:
         )
 
 
+def _event_row(conn: sqlite3.Connection, agent_id: str, key: str) -> OutputRow:
+    """The event output of the agent with the key ``key``."""
+    row = next((r for r in store.list_for(conn, agent_id) if r.key == key), None)
+    if row is None:
+        raise StoreError("unknown_output", f"you have no output {key!r}")
+    if row.spec["platform"] != "event":
+        raise StoreError("invalid_value", f"{key} is not an event output")
+    return row
+
+
 class OutputsComponent:
     """The store of managed outputs. List it before ``tools`` users start."""
 
@@ -258,6 +276,10 @@ class OutputsComponent:
         # gives its required outputs (TASK-220). With none, no output is
         # required.
         self.harnesses: HarnessRuntimes | None = None
+        # Fires an event in HA (the app sets it from the link): agent ID and the
+        # fields of the event.
+        self.send_event: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def bind(self, database: Database | None) -> None:
         """Use ``database``, or none."""
@@ -663,6 +685,9 @@ class OutputsComponent:
                         raise StoreError(
                             "unknown_output", f"you have no output {key!r}"
                         )
+                    way = _OWN_WAY.get(row.spec["platform"])
+                    if way is not None:
+                        raise StoreError("invalid_value", f"{key}: {way}")
                     try:
                         spec = row.parsed()
                         checked.append(
@@ -754,6 +779,132 @@ class OutputsComponent:
                 del self._changes[other]
         if count:
             self._changes.setdefault(agent_id, deque()).extend([now] * count)
+
+    async def make_unavailable(self, agent_id: str, key: str) -> dict[str, Any]:
+        """Show an output that keeps its value as unavailable. Return as
+        ``set_values``."""
+        now = _now()
+
+        def write(conn: sqlite3.Connection) -> bool:
+            at = self._clock()
+            with transaction(conn):
+                agent = check_agent(conn, agent_id)
+                row = next(
+                    (r for r in store.list_for(conn, agent_id) if r.key == key), None
+                )
+                if row is None:
+                    raise StoreError("unknown_output", f"you have no output {key!r}")
+                if row.state.get("available") is False:
+                    return False
+                limit = agent.definition.guardrails.max_output_changes
+                self._check_rate(agent_id, limit, 1, at)
+                store.set_unavailable(conn, row.id, now)
+            self._count(agent_id, 1, at)
+            return True
+
+        changed = await self._db().run(write)
+        if changed:
+            self._publish("value", agent_id, key)
+        return {"changed": [key] if changed else [], "confirmed": [], "at": now}
+
+    async def fire(
+        self,
+        agent_id: str,
+        key: str,
+        value: Any,
+        *,
+        context_id: str,
+        attributes: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Fire the event ``value`` of an event output in HA one time (TASK-272).
+
+        Two equal events are two events. The app sends an event only to an
+        integration that is connected now, and never a second time. It stores the
+        event as the last one only after HA took it. Raise ``StoreError`` when HA
+        did not take it: ``delivery_unknown`` when nobody knows."""
+        # The agent can end its request. The steps still end, so the store and HA
+        # agree.
+        return await asyncio.shield(
+            asyncio.create_task(
+                self._fire(agent_id, key, value, context_id, attributes)
+            )
+        )
+
+    async def _fire(
+        self,
+        agent_id: str,
+        key: str,
+        value: Any,
+        context_id: str,
+        attributes: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        def check(conn: sqlite3.Connection) -> dict[str, Any]:
+            at = self._clock()
+            agent = check_agent(conn, agent_id)
+            row = _event_row(conn, agent_id, key)
+            spec = row.parsed()
+            try:
+                # ``null`` is no event type.
+                check_value(spec, "" if value is None else value)
+                attrs = check_attributes(key, attributes)
+                check_platform_attributes(spec, attrs)
+            except OutputValueError as err:
+                raise StoreError("invalid_value", str(err)) from None
+            _check_attributes_size(store.list_for(conn, agent_id), {key: attrs})
+            limit = agent.definition.guardrails.max_output_changes
+            self._check_rate(agent_id, limit, 1, at)
+            # A refused event counts too: it also makes work in HA.
+            self._count(agent_id, 1, at)
+            return attrs
+
+        def keep(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = _event_row(conn, agent_id, key)
+                store.set_value(
+                    conn,
+                    row.id,
+                    value,
+                    context_id=context_id,
+                    now=now,
+                    attributes=attrs,
+                )
+                history.record(
+                    conn,
+                    agent_id=agent_id,
+                    writes=[(key, value, True, attrs)],
+                    invocation_id=None,
+                    written_at=now,
+                    shadow=False,
+                )
+
+        # One event at a time for each agent keeps the order.
+        async with self._lock(agent_id):
+            attrs = await self._db().run(check)
+            if self.send_event is None:
+                raise StoreError("ha_unavailable", "the link to HA is not ready")
+            now = _now()
+            await self.send_event(
+                agent_id,
+                {
+                    "key": key,
+                    "event_type": value,
+                    "attributes": attrs,
+                    "context_id": context_id,
+                    "at": now,
+                },
+            )
+            # The event is in HA. An output that went away since then has no last
+            # event.
+            with contextlib.suppress(StoreError):
+                await self._db().run(keep)
+        self._publish("value", agent_id, key)
+        return {"changed": [key], "confirmed": [], "at": now}
+
+    def _lock(self, agent_id: str) -> asyncio.Lock:
+        lock = self._locks.get(agent_id)
+        if lock is None:
+            lock = self._locks[agent_id] = asyncio.Lock()
+        return lock
 
     async def link_outputs(self, agent_id: str) -> list[dict[str, Any]]:
         """The outputs of the agent for the agent snapshot of the link."""

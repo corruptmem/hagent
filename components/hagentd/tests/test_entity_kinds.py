@@ -1057,6 +1057,100 @@ async def test_a_read_only_to_do_list(env: Env) -> None:
     assert len(item["value"]) == 3
 
 
+# ------------------------------------------------ events and trackers
+
+BELL = {"name": "Bell", "platform": "event", "event_types": ["ring"]}
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "found"),
+    [
+        (None, 200, None),
+        ("ha_unavailable", 503, "ha_unavailable"),
+        ("not_ready", 503, "not_ready"),
+        ("delivery_unknown", 504, "delivery_unknown"),
+        ("entity_disabled", 409, "entity_disabled"),
+        ("unknown_output", 404, "not_found"),
+        ("invalid_event", 400, "bad_request"),
+    ],
+)
+async def test_the_route_of_an_event(
+    env: Env, code: str | None, status: int, found: str | None
+) -> None:
+    agent = await env.machine_agent()
+    await _output(env, agent.id, "bell", **BELL)
+    sent: list[dict[str, Any]] = []
+
+    async def send(_agent_id: str, event: dict[str, Any]) -> None:
+        sent.append(event)
+        if code is not None:
+            raise StoreError(code, "no")
+
+    _outputs(env).send_event = send
+    for _ in range(2):
+        got, answer = await env.call(
+            agent.id, "POST", "/outputs/bell/value", {"value": "ring"}
+        )
+        assert got == status
+        assert (answer["changed"] if found is None else answer["error"]["code"]) == (
+            found or True
+        )
+    assert len(sent) == 2
+    # The bulk route fires nothing.
+    body = {"values": {"bell": "ring"}}
+    assert (await env.call(agent.id, "POST", "/outputs/values", body))[0] == 400
+    assert (await _publish(env, agent.id, "bell", available=False))[0] == 200
+    assert len(sent) == 2
+
+
+async def test_a_device_tracker(env: Env, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("DEBUG")
+    agent = await env.machine_agent()
+    tracker = {"name": "Van", "platform": "device_tracker"}
+    row = await _output(env, agent.id, "van", **tracker)
+    assert row["source_type"] == "gps"
+    position = {"latitude": 12.345678, "longitude": -98.765432}
+    status, row = await _publish(env, agent.id, "van", value=position)
+    assert (status, row["value"]) == (200, {**position, "accuracy": 0})
+    good: list[Any] = [{"in_zones": ["zone.home"]}, {"in_zones": []}, None]
+    for value in good:
+        status, row = await _publish(env, agent.id, "van", value=value)
+        assert (status, row["value"]) == (200, value)
+    bad: list[Any] = [
+        {},
+        {"latitude": 1},
+        {"latitude": 91, "longitude": 0},
+        {"latitude": 1, "longitude": 181},
+        {"latitude": 1, "longitude": 1, "accuracy": -1},
+        {"latitude": 1, "longitude": True},
+        {**position, "in_zones": []},
+        {"in_zones": ["home"]},
+        {"in_zones": ["zone.a", "zone.a"]},
+        {"in_zones": [1]},
+        {"in_zones": [f"zone.z{n}" for n in range(21)]},
+        "home",
+    ]
+    for value in bad:
+        assert (await _publish(env, agent.id, "van", value=value))[0] == 400, value
+    attributes = {"latitude": 1}
+    status, _ = await _publish(env, agent.id, "van", value=None, attributes=attributes)
+    assert status == 400
+    # The position is in no log and in no history.
+    await _publish(env, agent.id, "van", value=position)
+    history = await env.db("SELECT value FROM output_writes")
+    assert {r[0] for r in history} == {None}
+    assert "12.345678" not in caplog.text
+    [item] = await _outputs(env).overview(agent.id)
+    assert (item["last"]["value"], item["value"]) == (
+        None,
+        {**position, "accuracy": 0},
+    )
+    status, _ = await env.call(
+        agent.id, "PUT", "/outputs/van", {**tracker, "source_type": "wifi"}
+    )
+    assert status == 400
+
+
 # ------------------------------------------------------- half characters
 
 

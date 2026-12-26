@@ -127,10 +127,16 @@ STATUS: Mapping[str, int] = {
     "device_in_use": 409,
     "upstream_error": 502,
     "ha_unavailable": 503,
+    # The errors of an event output (TASK-272).
+    "delivery_unknown": 504,
+    "entity_disabled": 409,
+    "not_ready": 503,
     "radio_unavailable": 503,
 }
 NO_RETRY = frozenset(
     {
+        "delivery_unknown",
+        "entity_disabled",
         "scope_denied",
         "model_not_allowed",
         "budget_spent",

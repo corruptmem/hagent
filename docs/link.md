@@ -653,6 +653,79 @@ the integration sets no feature flags.
   can give a `uid` of at most 64 characters. An item with no `uid` gets one from its
   summary.
 
+### Event outputs
+
+The spec of an `event` has `event_types` (1 to 50 texts) and the optional
+`device_class`: `button`, `doorbell` or `motion`. A `doorbell` needs the type `ring`.
+
+In a snapshot, `value` is the type of the last event, `attributes` are its
+attributes and `value_at` is its time. **A snapshot never fires an event.** The
+snapshots coalesce, so each event has its own message.
+
+App to integration:
+
+```json
+{
+  "type": "output_event",
+  "id": "01KBZ6V6Q0T0N8K8M9G5J5W3XD",
+  "agent_id": "…",
+  "key": "bell",
+  "event_type": "ring",
+  "attributes": {"door": "front"},
+  "context_id": "01KBZ6V6PZ3D1X3Y3V7N8K2M4F",
+  "at": "2026-01-31T07:30:00.000000+00:00"
+}
+```
+
+Integration to app, one time for each event:
+
+```json
+{"type": "output_event_result", "id": "01KBZ6V6Q0T0N8K8M9G5J5W3XD", "ok": true}
+```
+
+```json
+{
+  "type": "output_event_result",
+  "id": "01KBZ6V6Q0T0N8K8M9G5J5W3XD",
+  "ok": false,
+  "error": {"code": "entity_disabled", "message": "…"}
+}
+```
+
+| Code | Meaning |
+|---|---|
+| `unknown_output` | The integration has no such output. |
+| `entity_disabled` | A person disabled the entity in HA. |
+| `not_ready` | HA has not added the entity in time. |
+| `invalid_event` | The event type is not one of the entity. |
+
+- The answer is not a command: the app sends no `response` to it.
+- The app sends a snapshot of the agent on the same connection just before the
+  event, so the integration knows the entity.
+- The app sends the events of one agent one after the other, and waits for each
+  answer. Two equal events are two events with two IDs.
+- The integration fires the event at most 3 s after it got the message, never later.
+  It ignores an ID that it handled.
+- The app waits at most 5 s. Then the agent gets the error `delivery_unknown`. The app
+  never sends an event again, also not after a restart or a new connection.
+- The app stores an event only after `ok` `true`.
+- With no connected integration of revision 21, the agent gets `ha_unavailable`.
+- With more than one connection, only the newest one gets the event.
+
+### Device tracker outputs
+
+The spec of a `device_tracker` has `source_type`: `gps`, `router`, `bluetooth` or
+`bluetooth_le`. It is always in the snapshot. The value is one of:
+
+- `{"latitude": 1.5, "longitude": 2.5, "accuracy": 10}`: a position. `accuracy` is in
+  metres and is always there.
+- `{"in_zones": ["zone.home"]}`: at most 20 zones of HA. An empty list means away.
+- `null`: not known.
+
+A position is sensitive. No log and no write history of the app holds it, and the
+integration must not log it. A person in HA uses a tracker only when the user links
+the tracker to the person.
+
 ### New options of the existing kinds
 
 Each output and each input can have these fields:
@@ -668,7 +741,7 @@ Some kinds have more fields:
 
 | Item | Field | Value |
 |---|---|---|
-| output | `available` | `false`: the entity is unavailable, and `value` is `null`. Without the field, the entity is available. |
+| output | `available` | `false`: the entity is unavailable. `value` is then `null`, but an `event` and an `image` keep their last value. Without the field, the entity is available. |
 | `sensor` | `suggested_display_precision` | A whole number from 0 to 15. |
 | `sensor` | `suggested_unit` | A unit into which HA can convert `unit`. |
 | `sensor` | `state_class` | Also `measurement_angle`, with the unit `°`. |

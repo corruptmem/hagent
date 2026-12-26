@@ -63,6 +63,7 @@ from hagent_app.link.protocol import (
     APPROVAL_DELIVERY,
     CREDIT,
     DATABASE,
+    EVENT_SECONDS,
     INSTALLATION_BUDGETS,
     INVALID_MESSAGE,
     KINDS_REVISION,
@@ -71,6 +72,8 @@ from hagent_app.link.protocol import (
     MAX_MESSAGE_BYTES,
     MAX_OUTPUTS_BYTES,
     NOT_FOUND,
+    OUTPUT_EVENT,
+    OUTPUT_EVENT_RESULT,
     OUTPUTS_WITHHELD,
     PROTOCOL_REVISION,
     PROTOCOL_VERSION,
@@ -90,6 +93,7 @@ from hagent_app.link.protocol import (
     agent_snapshot,
     credit_state,
     error_response,
+    event_error,
     for_revision,
     integration_revision,
     last_result_data,
@@ -98,6 +102,7 @@ from hagent_app.link.protocol import (
     response,
 )
 from hagent_app.link.secret import load_or_create_secret, secret_matches
+from hagent_app.outputs.store import new_context_id
 from hagent_app.radio import (
     RadioConfig,
     RadioSink,
@@ -184,6 +189,9 @@ class _Connection:
             SEND_QUEUE_SIZE
         )
         self.tasks: set[asyncio.Task[None]] = set()
+        # The events that wait for their answer, by event ID (TASK-272).
+        self.fired: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self.opened = 0
 
     def send(self, message: dict[str, Any]) -> None:
         try:
@@ -197,6 +205,9 @@ class _Connection:
             while True:
                 self.queue.get_nowait()
         self.queue.put_nowait(None)
+        # No answer comes on a closed connection.
+        for answer in self.fired.values():
+            answer.cancel()
 
 
 class LinkComponent:
@@ -242,6 +253,8 @@ class LinkComponent:
         self._outputs = outputs
         # The managed inputs of each agent (TASK-271): ``InputsComponent``.
         self._inputs = inputs
+        # The longest wait for the answer to an event (the tests shorten it).
+        self.event_seconds = EVENT_SECONDS
         self._ctx: AppContext | None = None
         self._config = LinkConfig()
         # The radio tap (TASK-254.1): its settings and the sink of the
@@ -255,6 +268,10 @@ class LinkComponent:
         # Only the on/off switch: the link changes no definition.
         self._service: AgentSwitch | None = None
         self._connections: set[_Connection] = set()
+        # A snapshot leaves in the order in which the app read it.
+        self._sending = asyncio.Lock()
+        # Counts the connections: the newest one gets the events.
+        self._count = 0
         self._dirty: set[str] = set()
         # The agents with a chat event, and the harness status of each agent that
         # the link sent last. The events are many, so the link sends a snapshot
@@ -384,6 +401,8 @@ class LinkComponent:
         sender = asyncio.create_task(self._sender(conn))
         try:
             conn.send(await self._hello(revision))
+            self._count += 1
+            conn.opened = self._count
             self._connections.add(conn)
             if len(self._connections) == 1 and self.radio_sink is not None:
                 self.radio_sink.link_state(True)
@@ -424,6 +443,12 @@ class LinkComponent:
             msg = json.loads(text)
         except ValueError:
             conn.send(error_response(None, INVALID_MESSAGE, "the message is not JSON"))
+            return
+        if isinstance(msg, dict) and msg.get("type") == OUTPUT_EVENT_RESULT:
+            ident = msg.get("id")
+            answer = conn.fired.get(ident) if isinstance(ident, str) else None
+            if answer is not None and not answer.done():
+                answer.set_result(msg)
             return
         msg_id = msg.get("id") if isinstance(msg, dict) else None
         if not isinstance(msg, dict) or not isinstance(msg_id, int):
@@ -562,6 +587,49 @@ class LinkComponent:
             raise LinkError(err.code, err.message) from err
         except RouterNotRunningError as err:
             raise LinkError(NOT_RUNNING, str(err)) from err
+
+    async def send_event(self, agent_id: str, event: dict[str, Any]) -> None:
+        """Fire an event of an event output in HA (TASK-272). Raise ``StoreError``
+        when HA did not take it.
+
+        First goes a new snapshot of the agent on the same connection, so that HA
+        knows the entity. The app sends the event one time: an answer that does not
+        come is ``delivery_unknown``, because HA can have the event."""
+        able = [c for c in self._connections if c.revision >= KINDS_REVISION]
+        if not able:
+            why = "is too old for events" if self._connections else "is not connected"
+            msg = f"the hagent integration in HA {why}: the event did not fire"
+            raise StoreError("ha_unavailable", msg)
+        conn = max(able, key=lambda c: c.opened)
+        agent = await self._agents().get(agent_id)
+        if agent is None:
+            raise StoreError("agent_not_found", "the agent is gone")
+        ident = new_context_id()
+        async with self._sending:
+            snapshot = await self._snapshot(agent, {})
+            if snapshot.get(OUTPUTS_WITHHELD) or conn not in self._connections:
+                msg = "HA does not get the outputs now: the event did not fire"
+                raise StoreError("ha_unavailable", msg)
+            answer = conn.fired[ident] = asyncio.get_running_loop().create_future()
+            conn.send({"type": "agent", "agent": snapshot})
+            conn.send(
+                {"type": OUTPUT_EVENT, "agent_id": agent_id, "id": ident, **event}
+            )
+        try:
+            # ``wait`` does not mix the end of the connection, which cancels the
+            # answer, with a cancel of this task.
+            await asyncio.wait({answer}, timeout=self.event_seconds)
+            if not answer.done() or answer.cancelled():
+                msg = (
+                    "HA gave no answer: the event can have fired or not. Do not "
+                    "send it again when a second event does harm"
+                )
+                raise StoreError("delivery_unknown", msg)
+        finally:
+            del conn.fired[ident]
+        error = event_error(answer.result())
+        if error is not None:
+            raise StoreError(*error)
 
     async def _default_on_timeout(self, agent_id: str) -> str:
         """``cancel`` for agents with control entities (the old outputs,
@@ -1011,9 +1079,10 @@ class LinkComponent:
                         self._broadcast({"type": "agent_removed", "agent_id": agent_id})
                     else:
                         own: dict[str, str | None] = {}
-                        snapshot = await self._snapshot(agent, own)
-                        self._own_sent.update(own)
-                        self._broadcast({"type": "agent", "agent": snapshot})
+                        async with self._sending:
+                            snapshot = await self._snapshot(agent, own)
+                            self._own_sent.update(own)
+                            self._broadcast({"type": "agent", "agent": snapshot})
                 except Exception:
                     _LOG.exception("could not send the snapshot of %s", agent_id)
             if self._installation_due:

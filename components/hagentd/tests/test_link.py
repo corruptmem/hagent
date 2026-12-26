@@ -114,12 +114,13 @@ class Env:
         return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
 
     async def connect(
-        self, secret: str | None = None
+        self, secret: str | None = None, *, revision: int | None = None
     ) -> aiohttp.ClientWebSocketResponse:
         token = self.link.secret if secret is None else secret
-        return await self.session.ws_connect(
-            self.base + LINK_PATH, headers={"Authorization": f"Bearer {token}"}
-        )
+        headers = {"Authorization": f"Bearer {token}"}
+        if revision is not None:
+            headers["X-Hagent-Integration-Revision"] = str(revision)
+        return await self.session.ws_connect(self.base + LINK_PATH, headers=headers)
 
 
 @pytest.fixture
@@ -172,6 +173,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             return []
 
         link.installation_budgets = no_installation_budgets
+        outputs.send_event = link.send_event
         http.add_routes(link.routes())
         components: list[Component] = [guard, outputs, inputs, router, link, http]
         for component in components:

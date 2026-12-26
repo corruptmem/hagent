@@ -68,6 +68,11 @@ CODES: Mapping[str, str] = {
     "unknown_input": "not_found",
     "unknown_item": "not_found",
     "conflict": "conflict",
+    "ha_unavailable": "ha_unavailable",
+    "delivery_unknown": "delivery_unknown",
+    "entity_disabled": "entity_disabled",
+    "not_ready": "not_ready",
+    "invalid_event": "bad_request",
     "not_owner": "not_found",
     "agent_not_found": "not_found",
     "invalid_value": "bad_request",
@@ -258,13 +263,26 @@ class OutputRoutes:
         # The store checks the value and the attributes against the spec,
         # the rate bound and the link bound, in one transaction.
         context_id = new_context_id()
-        result = await self._outputs.set_values(
-            agent_id,
-            {key: body.get("value")},
-            context_id=context_id,
-            attributes={key: attributes} if attributes else None,
-            states={key: {f: body[f] for f in _STATE_FIELDS if f in body}},
-        )
+        row = (await self._outputs.specs(agent_id)).get(key)
+        platform = None if row is None else row.spec["platform"]
+        if off and platform in {"event", "image"} and set(body) == {"available"}:
+            result = await self._outputs.make_unavailable(agent_id, key)
+        elif platform == "event" and not set(body) & set(_STATE_FIELDS):
+            result = await self._outputs.fire(
+                agent_id,
+                key,
+                body["value"],
+                context_id=context_id,
+                attributes=attributes,
+            )
+        else:
+            result = await self._outputs.set_values(
+                agent_id,
+                {key: body.get("value")},
+                context_id=context_id,
+                attributes={key: attributes} if attributes else None,
+                states={key: {f: body[f] for f in _STATE_FIELDS if f in body}},
+            )
         return json_response(
             {
                 "changed": key in result["changed"],

@@ -53,6 +53,7 @@ TEXTS: Mapping[str, str] = {
     "DELETE /outputs/<key>": "Delete an output and its HA entity.",
     "POST /outputs/<key>/value": (
         "Publish a value: {value, attributes, last_reset}, or {available: false}."
+        " Each write of an event output fires the event."
         " At most"
         " guardrails.max_output_changes changes in 60 s (default 120)."
     ),

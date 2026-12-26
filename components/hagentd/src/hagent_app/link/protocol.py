@@ -19,6 +19,7 @@ from hagent_app.agents import Agent
 from hagent_app.common.attachments import Attachment
 from hagent_app.common.inboxes import checked_inbox
 from hagent_app.common.people import clean_name
+from hagent_app.entities.fields import shown
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.router.models import InvocationRequest, InvocationResult
 
@@ -58,6 +59,16 @@ PROTOCOL_REVISION = 21
 # (``for_revision``).
 REVISION_HEADER = "X-Hagent-Integration-Revision"
 KINDS_REVISION = 21
+# The message that fires one event of an event output, and the answer to it. The
+# answer is no command: it has the ID of the event and gets no response.
+OUTPUT_EVENT = "output_event"
+OUTPUT_EVENT_RESULT = "output_event_result"
+# The longest wait for the answer. The integration fires at most 3 s after it got the
+# message, so an answer that is not here then does not come.
+EVENT_SECONDS = 5.0
+_EVENT_ERRORS = frozenset(
+    {"unknown_output", "entity_disabled", "not_ready", "invalid_event"}
+)
 _REVISION = re.compile(r"[0-9]{1,6}")
 _OLD_OUTPUTS = frozenset({"sensor", "binary_sensor"})
 _OLD_INPUTS = frozenset({"button", "select", "number", "text", "switch"})
@@ -72,6 +83,18 @@ def integration_revision(header: str | None) -> int:
     if header is None or not _REVISION.fullmatch(header):
         return 0
     return int(header)
+
+
+def event_error(message: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The code and the text of a refused event, or ``None`` when HA took it. The app
+    does not trust the integration: another code is ``not_ready``."""
+    if message.get("ok") is True:
+        return None
+    error = message.get("error")
+    found = error if isinstance(error, Mapping) else {}
+    code, text = found.get("code"), found.get("message")
+    known = code if isinstance(code, str) and code in _EVENT_ERRORS else "not_ready"
+    return known, shown(text) if isinstance(text, str) else "HA did not take the event"
 
 
 def old_can_show(kind: str, item: Mapping[str, Any]) -> bool:

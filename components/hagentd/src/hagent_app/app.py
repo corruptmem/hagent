@@ -325,6 +325,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # TASK-254.4: the live radio streams of the machine channel.
     machine.radio = radio
     outputs.link_state = link.output_state
+    outputs.send_event = link.send_event
     outputs.integration_too_old = link.integration_too_old
     inputs.integration_too_old = link.integration_too_old
     # TASK-186: the low credit balance of OpenRouter goes to HA as a repair

@@ -263,6 +263,15 @@ def set_value(  # noqa: PLR0913 - the columns of one write
     )
 
 
+def set_unavailable(conn: sqlite3.Connection, item_id: str, now: str) -> None:
+    """Say that HA must show the output as unavailable, and keep the value: the last
+    event of an event output is still its last event."""
+    conn.execute(
+        "UPDATE managed_outputs SET state = ?, updated_at = ? WHERE id = ?",
+        (_attributes_json({"available": False}), now, item_id),
+    )
+
+
 def confirm(conn: sqlite3.Connection, item_id: str, now: str) -> None:
     """Record an unchanged value: only ``last_confirmed`` changes."""
     conn.execute(

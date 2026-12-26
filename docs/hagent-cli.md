@@ -23,8 +23,8 @@ The channel decides what is allowed. The program adds no rule of its own.
 | 6 | Not allowed. | `scope_denied`, `model_not_allowed`, `request_not_allowed`, `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent`, `mention_all_not_allowed`, `port_closed`, `unauthorized` |
 | 7 | The budget is spent. | `budget_spent` |
 | 8 | Too many calls: wait, then try again. | `rate_limited`, `peer_rate_limit` |
-| 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `room_full`, `peer_off` |
-| 10 | A part behind the channel failed: HA, a provider or a peer. | `ha_unavailable`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `port_down`, `port_timeout`, `home_assistant_error` |
+| 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `entity_disabled`, `room_full`, `peer_off` |
+| 10 | A part behind the channel failed: HA, a provider or a peer. | `ha_unavailable`, `delivery_unknown`, `not_ready`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `port_down`, `port_timeout`, `home_assistant_error` |
 | 11 | The other agent answered with an HTTP error. | `peer_error` |
 | 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |
 
@@ -937,13 +937,15 @@ Route: `PUT /outputs/<key>`
 |---|---|
 | `KEY` | a-z, 0-9 and _, a letter first, at most 48. |
 | `--name TEXT` | The name in HA. Required. |
-| `--platform PLATFORM` | sensor, binary_sensor, fan or todo. It cannot change later. Required. |
+| `--platform PLATFORM` | sensor, binary_sensor, fan, todo, event or device_tracker. It cannot change later. Required. |
 | `--unit UNIT` | The unit of a number. |
 | `--device-class CLASS` | The HA device class. |
 | `--state-class CLASS` | measurement, measurement_angle, total or total_increasing. |
 | `--option TEXT` | A permitted value of an enum sensor. Repeat the flag for more. |
 | `--icon ICON` | For example mdi:water. |
 | `--device KEY` | The device of the output. |
+| `--event-type TEXT` | A type that an event can have. Repeat the flag for more. |
+| `--source-type TYPE` | How a device_tracker finds the position: gps, router, bluetooth or bluetooth_le. Default: gps. |
 | `--speed-count N` | How many speeds a fan has: 1 to 100. |
 | `--preset-mode TEXT` | A preset of a fan. Repeat the flag for more. |
 | `--oscillate` | The fan can oscillate. |
@@ -958,7 +960,7 @@ Route: `PUT /outputs/<key>`
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 
-Body fields with another name: `option` sets `options`, `preset-mode` sets `preset_modes`, `precision` sets `suggested_display_precision`, `category` sets `entity_category`.
+Body fields with another name: `option` sets `options`, `event-type` sets `event_types`, `preset-mode` sets `preset_modes`, `precision` sets `suggested_display_precision`, `category` sets `entity_category`.
 
 Errors: `bad_request`, `not_found`, `outputs_too_large`.
 
@@ -995,7 +997,7 @@ Route: `POST /outputs/<key>/value`
 | Argument | Meaning |
 |---|---|
 | `KEY` | The output. |
-| `VALUE` | A number, true, false, null or a text. A date is YYYY-MM-DD, a timestamp ISO 8601 with an offset. A fan takes a JSON object, and a todo the full list as a JSON array. - reads stdin. |
+| `VALUE` | A number, true, false, null or a text. A date is YYYY-MM-DD, a timestamp ISO 8601 with an offset. A fan takes a JSON object, and a todo the full list as a JSON array. An event takes its type, and each call fires it. A device_tracker takes {"latitude", "longitude", "accuracy"} or {"in_zones": ["zone.home"]}. - reads stdin. |
 | `--attributes JSON` | The attributes. Without them, the old ones go. - reads stdin. |
 | `--available true|false` | false, with no VALUE: HA shows the output as unavailable until the next value. |
 | `--last-reset TIME` | When a sensor with the state class total started again: ISO 8601 with an offset. |
@@ -1004,7 +1006,7 @@ Route: `POST /outputs/<key>/value`
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 
-Errors: `bad_request`, `not_found`, `rate_limited`, `outputs_too_large`.
+Errors: `bad_request`, `not_found`, `rate_limited`, `outputs_too_large`, `ha_unavailable`, `not_ready`, `entity_disabled`, `delivery_unknown`.
 
 ```sh
 hagent-cli output set-value tank_level 73.5
