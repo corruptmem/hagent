@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@outside-git'
 created_date: '2026-12-26 03:26'
-updated_date: '2026-12-26 04:19'
+updated_date: '2026-12-26 04:41'
 labels: []
 dependencies: []
 parent_task_id: TASK-274
@@ -50,6 +50,8 @@ outside-git: PLAN (I go on; answer only if something must change)
 Verified at 5d220533: 81 tests in test_outside_git.py with real git, mypy, ruff; the real hagent_remote.py on the rig (login, clone, push, proposals, decline, fetch). AC 4 is open: list_proposals shows the state to the program, but the contract has no management route or page for proposals.
 
 AC 4: GET api/programs/proposals and the card Proposed changes, seen on the rig with a proposal in each state (390 and 1440 px, light and dark).
+
+Security review: G1, G2 and G4 to G10 are fixed in 98e5eb29 and 2cd592ad, each with a test that failed before. The limits are in design-machine section 21.10. The lead did G3. Not deployed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
