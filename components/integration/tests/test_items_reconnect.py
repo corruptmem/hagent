@@ -24,6 +24,7 @@ VALUES: dict[str, Json] = {
     "datetime": {"value": AT},
     "climate": {"hvac_modes": ["heat"], "value": {"hvac_mode": "heat"}},
     "fan": {"value": {"on": True}},
+    "light": {"value": {"on": True}},
     "todo": {"value": []},
     "event": {"event_types": ["ring"], "value": "ring"},
     "device_tracker": {"value": {"in_zones": []}},
