@@ -41,6 +41,7 @@ from pydantic import (
 from hagent_app.common.inboxes import DEFAULT_INBOX, checked_inbox
 from hagent_app.entities import climate, fan, times, units
 from hagent_app.entities.climate import TEMP_LIMIT
+from hagent_app.entities.fields import is_text
 from hagent_app.entities.pattern import check_pattern, matches
 from hagent_app.outputs.spec import (
     MAX_OPTIONS,
@@ -71,6 +72,7 @@ type InputPlatform = Literal[
     "datetime",
     "climate",
     "fan",
+    "todo",
 ]
 INPUT_PLATFORMS: tuple[InputPlatform, ...] = (
     "button",
@@ -83,12 +85,16 @@ INPUT_PLATFORMS: tuple[InputPlatform, ...] = (
     "datetime",
     "climate",
     "fan",
+    "todo",
 )
 # The largest absolute bound of a number input. HA shows the state as text,
 # so a bound keeps each value short.
 NUMBER_LIMIT = 1e15
 Temperature = Annotated[
     float, Field(ge=-TEMP_LIMIT, le=TEMP_LIMIT, allow_inf_nan=False)
+]
+TodoFeature = Literal[
+    "create", "update", "delete", "move", "due_date", "due_datetime", "description"
 ]
 HvacMode = Literal["off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"]
 # HA has the same classes for a number as for a sensor with a number.
@@ -341,6 +347,32 @@ class ClimateSpec(_Spec):
         return self
 
 
+_ALL_FEATURES: list[TodoFeature] = [
+    "create",
+    "update",
+    "delete",
+    "move",
+    "due_date",
+    "due_datetime",
+    "description",
+]
+
+
+class TodoSpec(_Spec):
+    """A to-do list (``hagent_app.entities.todo``). ``features`` says what a person
+    can do. The agent can do everything."""
+
+    platform: Literal["todo"]
+    features: Annotated[list[TodoFeature], Field(max_length=7)] = _ALL_FEATURES
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if len(set(self.features)) != len(self.features):
+            msg = "features must be unique"
+            raise ValueError(msg)
+        return self
+
+
 type InputSpec = Annotated[
     ButtonSpec
     | SelectSpec
@@ -351,7 +383,8 @@ type InputSpec = Annotated[
     | TimeSpec
     | DateTimeSpec
     | ClimateSpec
-    | FanSpec,
+    | FanSpec
+    | TodoSpec,
     Field(discriminator="platform"),
 ]
 _ADAPTER: TypeAdapter[InputSpec] = TypeAdapter(InputSpec)
@@ -406,7 +439,7 @@ def check_value(  # noqa: PLR0911, PLR0912 - one case for each kind
                 raise InputValueError(msg)
             return int(number) if number.is_integer() else number
         case TextSpec():
-            if not isinstance(value, str) or not spec.min <= len(value) <= spec.max:
+            if not is_text(value) or not spec.min <= len(value) <= spec.max:
                 msg = (
                     f"{spec.key}: the text must have from {spec.min} to "
                     f"{spec.max} characters"
@@ -422,8 +455,8 @@ def check_value(  # noqa: PLR0911, PLR0912 - one case for each kind
             return _time_value(spec.key, times.parse_time(value), times.TIME_FORM)
         case DateTimeSpec():
             return _time_value(spec.key, times.parse_moment(value), times.MOMENT_FORM)
-        case ClimateSpec() | FanSpec():
-            msg = f"{spec.key}: this input takes a patch"  # ``changes.apply``
+        case ClimateSpec() | FanSpec() | TodoSpec():
+            msg = f"{spec.key}: this input has no simple value"  # ``changes.apply``
             raise InputValueError(msg)
 
 
@@ -441,6 +474,8 @@ def initial_value(spec: InputSpec) -> Any:
         return climate.fit(spec, {})
     if isinstance(spec, FanSpec):
         return fan.fit(spec, {})
+    if isinstance(spec, TodoSpec):
+        return []
     initial = getattr(spec, "initial", None)
     return None if initial is None else check_value(spec, initial)
 
@@ -460,6 +495,7 @@ __all__ = [
     "SwitchSpec",
     "TextSpec",
     "TimeSpec",
+    "TodoSpec",
     "check_value",
     "initial_value",
     "parse_spec",

@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 from pydantic import ValidationError
 
+from hagent_app.entities.fields import shown
 from hagent_app.http.errors import json_response
 from hagent_app.link.protocol import old_warning
 from hagent_app.machine.bodies import read_json
@@ -65,6 +66,8 @@ _VALUE_FIELDS = {"value", "attributes", *_STATE_FIELDS}
 CODES: Mapping[str, str] = {
     "unknown_output": "not_found",
     "unknown_input": "not_found",
+    "unknown_item": "not_found",
+    "conflict": "conflict",
     "not_owner": "not_found",
     "agent_not_found": "not_found",
     "invalid_value": "bad_request",
@@ -121,7 +124,7 @@ def spec_problem(err: ValidationError) -> RefusedError:
         f"{'.'.join(str(p) for p in e['loc']) or 'spec'}: {e['msg']}"
         for e in err.errors(include_url=False, include_context=False)[:5]
     ]
-    return RefusedError("bad_request", "; ".join(parts))
+    return RefusedError("bad_request", "; ".join(shown(p) for p in parts))
 
 
 def wrapped(

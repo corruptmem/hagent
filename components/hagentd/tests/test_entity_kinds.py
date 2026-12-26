@@ -625,6 +625,24 @@ async def test_a_new_climate_spec_keeps_the_fields_that_fit(env: Env) -> None:
     assert (await _value(env, agent.id, "c"))["hvac_mode"] == "heat"
 
 
+async def test_a_new_unit_clears_each_temperature(env: Env) -> None:
+    agent = await env.machine_agent()
+    spec = {**CLIMATE, "target": "both", "min_temp": 5, "max_temp": 80}
+    await _put(env, agent.id, "c", spec)
+    temperatures = {
+        "target_temperature": 21,
+        "target_temperature_low": 20,
+        "target_temperature_high": 22,
+    }
+    await _change(env, agent.id, "c", {**temperatures, "hvac_mode": "heat"})
+    report = {"current_temperature": 20, "current_humidity": 40}
+    await _set(env, agent.id, "c", report)
+    made = await _put(env, agent.id, "c", {**spec, "unit": "°F"})
+    value = made["value"]
+    assert {value[k] for k in (*temperatures, "current_temperature")} == {None}
+    assert (value["hvac_mode"], value["current_humidity"]) == ("heat", 40)
+
+
 def _fan(value: Any, *patches: dict[str, Any], spec: Any = FAN) -> dict[str, Any]:
     parsed = parse_spec({**spec, "key": "f"})
     memory: Any = {}
@@ -741,6 +759,356 @@ def test_the_room_of_an_object_value_is_its_worst_case() -> None:
     small = parse_spec({**FAN, "key": "x", "preset_modes": [wild]})
     value = changes.apply(small, None, {}, {"preset_mode": wild}, "agent").value
     assert len(json.dumps(value)) <= changes.value_room(small)
+
+
+# ----------------------------------------------------------- to-do lists
+
+TODO = {"name": "Chores", "platform": "todo"}
+
+
+async def _items(env: Env, agent_id: str, key: str = "t") -> list[dict[str, Any]]:
+    return list(await _value(env, agent_id, key))
+
+
+async def _names(env: Env, agent_id: str) -> list[str]:
+    return [i["summary"] for i in await _items(env, agent_id)]
+
+
+async def _created(env: Env, agent_id: str, *names: str) -> list[str]:
+    """The uids of new items that a person adds."""
+    for name in names:
+        operation = {"op": "create", "item": {"summary": name}}
+        await _change(env, agent_id, "t", operation)
+    return [i["uid"] for i in await _items(env, agent_id)]
+
+
+async def test_each_to_do_change_reaches_the_agent(env: Env) -> None:
+    agent = await env.machine_agent()
+    made = await _put(env, agent.id, "t", TODO)
+    assert (made["value"], len(made["features"])) == ([], 7)
+    a, b, c = await _created(env, agent.id, "a", "b", "c")
+    due = {"due": "2026-02-01T08:00:00+01:00", "description": "x\ny"}
+    operations: list[dict[str, Any]] = [
+        {"op": "update", "uid": a, "changes": {**due, "status": "completed"}},
+        {"op": "move", "uid": c, "previous_uid": None},
+        {"op": "move", "uid": c, "previous_uid": a},
+        {"op": "delete", "uids": [a, b]},
+    ]
+    for operation in operations:
+        await _change(env, agent.id, "t", operation)
+    items = [i["data"]["data"] for i in await _waiting(env, agent.id, 7)]
+    # Seven changes are seven items, in order, each with its person.
+    assert [i["op"] for i in items] == [
+        *["create"] * 3,
+        "update",
+        "move",
+        "move",
+        "delete",
+    ]
+    assert {i["user_name"] for i in items} == {"Ann"}
+    assert all("value" not in i for i in items)
+    changed = items[3]
+    assert (changed["item"]["uid"], changed["item"]["summary"]) == (a, "a")
+    assert changed["item"]["due"] == "2026-02-01T07:00:00+00:00"
+    assert set(changed["changes"]) == {"due", "description", "status", "completed"}
+    assert (items[5]["item"]["uid"], items[5]["previous_uid"]) == (c, a)
+    assert [i["uid"] for i in items[6]["items"]] == [a, b]
+    assert await _names(env, agent.id) == ["c"]
+
+
+async def test_the_order_of_a_move(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "t", TODO)
+    a, b, c = await _created(env, agent.id, "a", "b", "c")
+    move = {"op": "move", "uid": a, "previous_uid": b}
+    await _change(env, agent.id, "t", move)
+    assert await _names(env, agent.id) == ["b", "a", "c"]
+    assert await _change(env, agent.id, "t", move) == {"status": "unchanged"}
+    await _change(env, agent.id, "t", {"op": "move", "uid": c, "previous_uid": None})
+    assert await _names(env, agent.id) == ["c", "b", "a"]
+
+
+async def test_a_bad_operation_changes_nothing(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "t", TODO)
+    [a] = await _created(env, agent.id, "a")
+    before = await _items(env, agent.id)
+    bad: list[Any] = [
+        None,
+        [],
+        {"op": "replace", "items": []},
+        {"op": "clear"},
+        {"op": ["create"]},
+        {"op": "create"},
+        {"op": "create", "item": {}},
+        {"op": "create", "item": {"summary": ""}},
+        {"op": "create", "item": {"summary": "x" * 256}},
+        {"op": "create", "item": {"summary": "\ud800"}},
+        {"op": "create", "item": {"summary": "x", "uid": "mine"}},
+        {"op": "create", "item": {"summary": "x", "due": "2026-02-01T08:00:00"}},
+        {"op": "create", "item": {"summary": "x", "description": "x" * 1001}},
+        {"op": "create", "item": {"summary": "x", "status": "done"}},
+        {"op": "update", "uid": a, "changes": {}},
+        {"op": "update", "uid": a, "changes": {"summary": None}},
+        {"op": "update", "uid": a, "changes": {"completed": None}},
+        {"op": "update", "uid": "none", "changes": {"summary": "b"}},
+        {"op": "delete", "uids": []},
+        {"op": "delete", "uids": [a, "none"]},
+        {"op": "delete", "uids": [[a]]},
+        {"op": "move", "uid": a, "previous_uid": a},
+        {"op": "move", "uid": a, "previous_uid": "none"},
+        {"op": "delete", "uids": [a], "more": 1},
+    ]
+    for operation in bad:
+        code = await _refused(env, agent.id, "t", operation)
+        assert code == "invalid_value", operation
+    assert await _items(env, agent.id) == before
+
+
+@pytest.mark.parametrize("feature", ["create", "update", "delete", "move"])
+async def test_a_person_has_only_the_features(env: Env, feature: str) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "t", TODO)
+    a, _ = await _created(env, agent.id, "a", "b")
+    operation = {
+        "create": {"op": "create", "item": {"summary": "x"}},
+        "update": {"op": "update", "uid": a, "changes": {"summary": "x"}},
+        "delete": {"op": "delete", "uids": [a]},
+        "move": {"op": "move", "uid": a, "previous_uid": None},
+    }[feature]
+    left = [f for f in ("create", "update", "delete", "move") if f != feature]
+    await _put(env, agent.id, "t", {**TODO, "features": left})
+    assert await _refused(env, agent.id, "t", operation) == "invalid_value"
+    if feature == "update":
+        return
+    for field in (
+        {"due": "2026-02-01"},
+        {"due": "2026-02-01T00:00:00Z"},
+        {"description": "x"},
+    ):
+        change = {"op": "update", "uid": a, "changes": field}
+        assert await _refused(env, agent.id, "t", change) == "invalid_value"
+
+
+async def test_the_agent_changes_single_items(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "t", {**TODO, "features": []})
+    url = "/inputs/t/items"
+    status, made = await env.call(agent.id, "POST", url, {"summary": "a"})
+    assert (status, made["item"]["status"]) == (201, "needs_action")
+    uid = made["item"]["uid"]
+    done = {"status": "completed", "due": "2026-02-01"}
+    status, body = await env.call(agent.id, "PATCH", f"{url}/{uid}", done)
+    assert (status, body["item"]["due"]) == (200, "2026-02-01")
+    assert times.parse_moment(body["item"]["completed"]) is not None
+    open_again = {"status": "needs_action", "due": None}
+    _, body = await env.call(agent.id, "PATCH", f"{url}/{uid}", open_again)
+    assert body["item"] == made["item"]
+    assert (await env.call(agent.id, "PATCH", f"{url}/{uid}", {"uid": "x"}))[0] == 400
+    assert (await env.call(agent.id, "PATCH", f"{url}/{uid}", [1]))[0] == 400
+    assert (await env.call(agent.id, "PATCH", f"{url}/x", {"summary": "b"}))[0] == 404
+    assert (await env.call(agent.id, "DELETE", f"{url}/x"))[0] == 404
+    assert (await env.call(agent.id, "DELETE", f"{url}/{uid}"))[0] == 204
+    assert await _items(env, agent.id) == []
+    await _put(env, agent.id, "n", NUMBER)
+    status, _ = await env.call(agent.id, "POST", "/inputs/n/items", {"summary": "a"})
+    assert status == 400
+    # The agent gets no item for its own changes.
+    assert await env.read(agent.id) == []
+
+
+async def test_a_full_write_never_removes_a_new_item(env: Env) -> None:
+    agent = await env.machine_agent()
+    url = "/inputs/t/value"
+    await _put(env, agent.id, "t", TODO)
+    assert (await _set(env, agent.id, "t", [{"summary": "a"}]))[0] == 400
+    body: dict[str, Any] = {"value": [{"summary": "a"}], "expected_value_at": None}
+    status, first = await env.call(agent.id, "POST", url, body)
+    assert status == 200
+    # A person adds an item after the read of the agent.
+    await _created(env, agent.id, "of the person")
+    body = {"value": first["value"], "expected_value_at": first["value_at"]}
+    status, answer = await env.call(agent.id, "POST", url, body)
+    assert (status, answer["error"]["code"]) == (409, "conflict")
+    assert await _names(env, agent.id) == ["a", "of the person"]
+    # With a new read the write is good. A known uid keeps its item.
+    _, read = await env.call(agent.id, "GET", "/inputs")
+    row = read["inputs"][0]
+    a, person = row["value"]
+    body = {
+        "value": [person, {"summary": "new"}, {**a, "status": "completed"}],
+        "expected_value_at": row["value_at"],
+    }
+    status, answer = await env.call(agent.id, "POST", url, body)
+    assert (status, [i["summary"] for i in answer["value"]]) == (
+        200,
+        ["of the person", "new", "a"],
+    )
+    assert answer["value"][0] == person
+    assert answer["value"][2]["completed"] is not None
+    body["expected_value_at"] = answer["value_at"]
+    wrong: list[Any] = [[person] * 2, [{**person, "uid": "x"}], ["a"], None, [{}]]
+    for bad in wrong:
+        status, _ = await env.call(agent.id, "POST", url, {**body, "value": bad})
+        assert status == 400, bad
+
+
+async def test_a_to_do_list_has_its_limits(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "t", TODO)
+    body: dict[str, Any] = {"expected_value_at": None}
+    many = [{"summary": "x"}] * 201
+    large = [{"summary": "é" * 250, "description": "é" * 1000}] * 30
+    for value in (many, large):
+        status, _ = await env.call(
+            agent.id, "POST", "/inputs/t/value", {**body, "value": value}
+        )
+        assert status == 400
+    status, _ = await env.call(
+        agent.id, "POST", "/inputs/t/value", {**body, "value": many[:200]}
+    )
+    assert status == 200
+    create = {"op": "create", "item": {"summary": "y"}}
+    assert await _refused(env, agent.id, "t", create) == "invalid_value"
+    # Each list counts at its largest size, so the lists always fit the link.
+    codes = []
+    for n in range(17):
+        status, answer = await env.call(agent.id, "PUT", f"/inputs/l{n}", TODO)
+        codes.append(answer["error"]["code"] if status == 413 else status)
+    assert codes[0] == 201
+    assert codes[-1] == "outputs_too_large"
+
+
+async def test_a_new_to_do_spec_keeps_each_item(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "t", TODO)
+    await _created(env, agent.id, "a", "b")
+    made = await _put(env, agent.id, "t", {**TODO, "name": "New", "features": []})
+    assert [i["summary"] for i in made["value"]] == ["a", "b"]
+
+
+# ---------------------------------------------- read-only fan and to-do
+
+
+async def test_a_read_only_fan(env: Env) -> None:
+    agent = await env.machine_agent()
+    row = await _output(env, agent.id, "f", **FAN)
+    assert (row["speed_count"], row["value"]) == (4, None)
+    status, row = await _publish(env, agent.id, "f", value={"percentage": 30})
+    assert (status, row["value"]) == (
+        200,
+        {
+            "on": True,
+            "percentage": 30,
+            "preset_mode": None,
+            "oscillating": None,
+            "direction": None,
+        },
+    )
+    # A write gives the full value.
+    status, row = await _publish(env, agent.id, "f", value={"on": False})
+    assert (row["value"]["on"], row["value"]["percentage"]) == (False, 0)
+    status, answer = await env.call(
+        agent.id, "POST", "/outputs/f/value", {"value": row["value"]}
+    )
+    assert (status, answer["changed"]) == (200, False)
+    refused: list[Any] = [{"on": True, "percentage": 0}, {"speed": 1}, {}, "on"]
+    for bad in refused:
+        assert (await _publish(env, agent.id, "f", value=bad))[0] == 400
+    attributes = {"percentage": 1}
+    status, _ = await _publish(
+        env, agent.id, "f", value={"on": True}, attributes=attributes
+    )
+    assert status == 400
+    # A sensor of an existing agent can have this attribute.
+    await _output(env, agent.id, "s", **SENSOR)
+    status, _ = await _publish(env, agent.id, "s", value="x", attributes=attributes)
+    assert status == 200
+
+
+async def test_a_read_only_to_do_list(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _output(env, agent.id, "t", **TODO)
+    items = [
+        {"summary": "a"},
+        {"summary": "a", "due": "2026-02-01"},
+        {"summary": "b", "uid": "mine", "status": "completed"},
+    ]
+    status, row = await _publish(env, agent.id, "t", value=items)
+    uids = [i["uid"] for i in row["value"]]
+    assert (status, len(set(uids)), uids[2]) == (200, 3, "mine")
+    # The same list is a confirmation: the uids are the same.
+    body = {"value": items}
+    status, answer = await env.call(agent.id, "POST", "/outputs/t/value", body)
+    assert (status, answer["changed"]) == (200, False)
+    bad: list[Any] = [
+        [{"summary": "a", "uid": "x"}] * 2,
+        [{"summary": "a", "uid": ""}],
+        [{"summary": "a", "completed": "2026-02-01T00:00:00Z"}],
+        [{"summary": "a"}] * 201,
+        [1],
+        {"summary": "a"},
+    ]
+    for value in bad:
+        assert (await _publish(env, agent.id, "t", value=value))[0] == 400
+    # The history has the short form. The page still knows that HA has a value.
+    [item] = await _outputs(env).overview(agent.id)
+    assert item["last"]["value"] == {"items": 3, "open": 2}
+    assert len(item["value"]) == 3
+
+
+# ------------------------------------------------------- half characters
+
+
+@pytest.mark.parametrize("half", ["a\ud800b", "\udfff", "\ud83d"])
+async def test_a_text_with_half_a_character_is_refused(env: Env, half: str) -> None:
+    """Each text of the agent and of HA. Never an HTTP 500."""
+    agent = await env.machine_agent()
+
+    async def no(method: str, path: str, body: Any) -> None:
+        status, answer = await env.call(agent.id, method, path, body)
+        assert (status, answer["error"]["code"]) == (400, "bad_request"), body
+
+    await _output(env, agent.id, "s", **SENSOR)
+    await _output(env, agent.id, "d", **SENSOR, device_class="date")
+    await _output(env, agent.id, "l", **TODO)
+    await _output(env, agent.id, "f", **FAN)
+    for key, value in {
+        "s": half,
+        "d": half,
+        "l": [{"summary": half}],
+        "f": {"preset_mode": half},
+    }.items():
+        await no("POST", f"/outputs/{key}/value", {"value": value})
+        await no("POST", "/outputs/values", {"values": {key: value}})
+    for attributes in ({"a": half}, {"a": [{"b": half}]}, {"a": {half: 1}}, {half: 1}):
+        await no("POST", "/outputs/s/value", {"value": "x", "attributes": attributes})
+    for more in ({"name": half}, {"unit": half}, {"attribution": half}, {half: 1}):
+        await no("PUT", "/outputs/s", {**SENSOR, **more})
+    enum = {**SENSOR, "device_class": "enum", "options": [half]}
+    await no("PUT", "/outputs/e", enum)
+    device = {"name": "D", "manufacturer": half}
+    await no("PUT", "/outputs/devices/d", device)
+    specs: dict[str, tuple[dict[str, Any], Any]] = {
+        "text": (TEXT, half),
+        "select": ({"name": "S", "platform": "select", "options": ["a"]}, half),
+        "date": (DATE, half),
+        "datetime": (MOMENT, half),
+        "climate": (CLIMATE, {"preset_mode": half}),
+        "fan": (FAN, {half: 1}),
+        "todo": (TODO, {"op": "create", "item": {"summary": half}}),
+        "number": (NUMBER, half),
+    }
+    for key, (spec, value) in specs.items():
+        await no("PUT", f"/inputs/{key}", {**spec, "name": half})
+        await _put(env, agent.id, key, spec)
+        assert await _refused(env, agent.id, key, value) == "invalid_value", key
+        await no("POST", f"/inputs/{key}/value", {"value": value})
+    await no("PUT", "/inputs/text", {**TEXT, "pattern": half})
+    for item in ({"summary": half}, {"summary": "a", "description": half}, {half: 1}):
+        await no("POST", "/inputs/todo/items", item)
+    uid = {"op": "delete", "uids": [half]}
+    assert await _refused(env, agent.id, "todo", uid) == "invalid_value"
 
 
 # --------------------------------------------------- an older integration

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -115,7 +116,8 @@ def overview(  # noqa: PLR0913 - the parts of one state
                 "last": None if last is None else last.public(),
                 "changed_at": changed_at,
                 "freshness": freshness(
-                    last,
+                    # The history can hold a short form of the value.
+                    None if last is None else replace(last, value=row.value),
                     stale_after=stale_after,
                     now=now,
                     link=link,

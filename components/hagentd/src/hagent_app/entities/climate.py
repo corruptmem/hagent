@@ -137,6 +137,15 @@ def apply(
     return value, {"hvac_mode": mode} if mode not in {None, OFF} else dict(memory)
 
 
+def without_temperatures(current: Mapping[str, Any]) -> dict[str, Any]:
+    """The value after a change of the unit: each temperature has another meaning."""
+    return {
+        k: v
+        for k, v in current.items()
+        if k not in {"current_temperature", "target_temperature", *_RANGE}
+    }
+
+
 def fit(spec: ClimateLike, current: Mapping[str, Any]) -> dict[str, Any]:
     """The value for a changed spec. Only a refused field gets lost."""
     value: dict[str, Any] = {}

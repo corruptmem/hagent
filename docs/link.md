@@ -606,6 +606,53 @@ a `fan`:
 - The app refuses a patch with a contradiction, for example
   `{"on": false, "percentage": 50}`.
 
+When the agent changes the `unit` of a climate, the app sets each temperature of
+the value to `null`.
+
+### To-do list inputs
+
+The spec of a `todo` has the field `features`: the things that a person can do. It
+is always in the snapshot. The names are `create`, `update`, `delete`, `move`,
+`due_date`, `due_datetime` and `description`.
+
+The value is the full list. It has at most 200 items and 64 KiB as JSON. Each item
+has these fields:
+
+| Field | Value |
+|---|---|
+| `uid` | The ID of the item. The app makes it. |
+| `summary` | A text of 1 to 255 characters. |
+| `status` | `needs_action` or `completed`. |
+| `due` | `null`, `YYYY-MM-DD`, or UTC time with whole seconds. |
+| `description` | `null` or a text of at most 1000 characters. |
+| `completed` | `null`, or the UTC time when the item became `completed`. |
+
+The command `input` holds one **operation** in `value`:
+
+| Operation | Meaning |
+|---|---|
+| `{"op": "create", "item": {"summary", "due", "description"}}` | Adds an item at the end. `status` is also permitted. |
+| `{"op": "update", "uid", "changes": {}}` | Changes the named fields of one item. `null` clears `due` and `description`. |
+| `{"op": "delete", "uids": []}` | Deletes one or more items. |
+| `{"op": "move", "uid", "previous_uid"}` | Moves an item after another one. `previous_uid` `null`: to the start. |
+
+- The app refuses the full operation with `invalid_value` when one `uid` is not in
+  the list, or when `features` does not permit the operation.
+- Each operation is one inbox item of the agent. It holds the operation and its
+  items, never the full list. Operations never merge.
+- HA gives a move no user, so its `user_id` and `context_id` are `null`.
+
+### Read-only fan and to-do outputs
+
+An output can have the platform `fan` or `todo`. HA shows it and offers no control:
+the integration sets no feature flags.
+
+- `fan`: the spec has the same fields as the `fan` input. The value is the same
+  object, or `null`.
+- `todo`: the value is the full list of items, as for the input, or `null`. The agent
+  can give a `uid` of at most 64 characters. An item with no `uid` gets one from its
+  summary.
+
 ### New options of the existing kinds
 
 Each output and each input can have these fields:

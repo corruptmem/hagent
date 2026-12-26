@@ -71,9 +71,12 @@ from hagent_app.outputs.spec import (
     OutputSpec,
     OutputValueError,
     check_attributes,
+    check_platform_attributes,
     check_state,
     check_value,
+    history_value,
     same_write,
+    value_room,
 )
 from hagent_app.outputs.store import DeviceRow, OutputRow
 from hagent_app.storage import transaction
@@ -90,15 +93,6 @@ _ID = "{agent_id:[a-f0-9]{32}}"
 _KEY = "{key:" + KEY_PATTERN.strip("^$") + "}"
 _BASE = f"/api/agents/{_ID}/outputs"
 RATE_WINDOW_SECONDS = 60.0
-# The room for the value of one output in the link form (review R2): a text
-# of 255 characters is at most 1530 bytes as JSON (``\\u`` escapes), and
-# ``value_at`` adds about 30 bytes. The room does not hold the attributes
-# (TASK-152): the size check counts them at their actual size, and a write
-# with attributes that do not fit fails (``_link_size``).
-VALUE_ROOM_BYTES = 1600
-# ``"last_reset": "<time>", `` of a sensor with the state class ``total``, the
-# only state that a value of the largest size can have.
-LAST_RESET_ROOM_BYTES = 60
 
 
 def _now() -> str:
@@ -122,7 +116,7 @@ def _link_size(
 ) -> int:
     """The largest size of the outputs in the link, in bytes.
 
-    Each value counts at its largest size (``VALUE_ROOM_BYTES``). The
+    Each value counts at its largest size (``value_room``). The
     attributes count at their actual size. ``attributes`` replaces the
     attributes of the outputs that it names.
     """
@@ -136,8 +130,7 @@ def _link_size(
         for r in rows
     ]
     size = len(json.dumps(specs, ensure_ascii=False).encode())
-    totals: int = sum(r.spec.get("state_class") == "total" for r in rows)
-    return size + len(rows) * VALUE_ROOM_BYTES + totals * LAST_RESET_ROOM_BYTES
+    return size + sum(value_room(r.parsed()) for r in rows)
 
 
 def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
@@ -413,7 +406,7 @@ class OutputsComponent:
                 if spec.get("state_class") != "total":
                     state.pop("last_reset", None)
                 try:
-                    check_value(new.parsed(), current.value)
+                    value = check_value(new.parsed(), current.value)
                 except OutputValueError:
                     # The new spec refuses the old value: HA shows unknown.
                     value, value_at, context_id = None, now, store.new_context_id()
@@ -680,6 +673,7 @@ class OutputsComponent:
                                 check_state(spec, **more.get(key, {})),
                             )
                         )
+                        check_platform_attributes(spec, checked[-1].attributes)
                     except OutputValueError as err:
                         raise StoreError("invalid_value", str(err)) from None
                 _check_attributes_size(
@@ -711,7 +705,12 @@ class OutputsComponent:
                     conn,
                     agent_id=agent_id,
                     writes=[
-                        (w.row.key, w.value, w.row.key in changed, w.attributes)
+                        (
+                            w.row.key,
+                            history_value(w.row.spec["platform"], w.value),
+                            w.row.key in changed,
+                            w.attributes,
+                        )
                         for w in checked
                     ],
                     invocation_id=invocation_id,

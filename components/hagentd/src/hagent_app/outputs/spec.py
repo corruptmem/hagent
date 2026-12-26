@@ -48,7 +48,8 @@ from pydantic import (
     model_validator,
 )
 
-from hagent_app.entities import times, units
+from hagent_app.entities import fan, times, todo, units
+from hagent_app.entities.fields import FieldError, is_text
 
 KEY_PATTERN = r"^[a-z][a-z0-9_]{0,47}$"
 # HA limits a state to 255 characters.
@@ -106,6 +107,28 @@ RESERVED_ATTRIBUTES = frozenset(
         "unit_of_measurement",
     }
 )
+# The room for the value of one output in the link form (review R2): a text
+# of 255 characters is at most 1530 bytes as JSON (``\\u`` escapes), and
+# ``value_at`` adds about 30 bytes. The room does not hold the attributes
+# (TASK-152): the size check counts them at their actual size, and a write
+# with attributes that do not fit fails (``outputs.component._link_size``).
+VALUE_ROOM_BYTES = 1600
+# ``"last_reset": "<time>", `` of a sensor with the state class ``total``, the
+# only state that a value of the largest size can have.
+LAST_RESET_ROOM_BYTES = 60
+# The attributes that HA sets for one platform only.
+_PLATFORM_ATTRIBUTES: Mapping[str, frozenset[str]] = {
+    "fan": frozenset(
+        {
+            "direction",
+            "oscillating",
+            "percentage",
+            "percentage_step",
+            "preset_mode",
+            "preset_modes",
+        }
+    ),
+}
 # A cheap bound before ``str(int)``: 850 bits are more than 255 digits.
 _MAX_INT_BITS = 850
 
@@ -117,6 +140,9 @@ def _safe_text(value: str) -> str:
     the format characters, for example bidi overrides and zero-width
     characters. A name with them can look like another name in HA.
     """
+    if not is_text(value):
+        msg = "the text has half of a character (a lone surrogate)"
+        raise ValueError(msg)
     for char in value:
         if unicodedata.category(char) in {"Cc", "Cf"}:
             msg = f"the text has a control or format character U+{ord(char):04X}"
@@ -364,11 +390,25 @@ class SensorSpec(OutputBase):
         return data
 
 
-type OutputSpec = SensorSpec
+class FanOutputSpec(OutputBase, FanFields):
+    """A read-only fan: HA shows it and offers no control."""
+
+    platform: Literal["fan"]
+
+
+class TodoOutputSpec(OutputBase):
+    """A read-only to-do list."""
+
+    platform: Literal["todo"]
+
+
+type OutputSpec = SensorSpec | FanOutputSpec | TodoOutputSpec
 # The model of each platform.
-_MODELS: Mapping[str, type[SensorSpec]] = {
+_MODELS: Mapping[str, type[OutputSpec]] = {
     "sensor": SensorSpec,
     "binary_sensor": SensorSpec,
+    "fan": FanOutputSpec,
+    "todo": TodoOutputSpec,
 }
 
 
@@ -438,10 +478,14 @@ class OutputValueError(ValueError):
     """A value does not fit its output."""
 
 
-def check_value(spec: OutputSpec, value: Any) -> Any:
+def check_value(  # noqa: PLR0911 - one return for each kind
+    spec: OutputSpec, value: Any
+) -> Any:
     """Return ``value`` in its stored form. Raise ``OutputValueError``."""
     if value is None:
         return None
+    if not isinstance(spec, SensorSpec):
+        return _object_value(spec, value)
     kind = spec.value_kind
     if kind == "bool":
         if not isinstance(value, bool):
@@ -465,8 +509,8 @@ def check_value(spec: OutputSpec, value: Any) -> Any:
             msg = f"{spec.key}: the device_class {spec.device_class} takes {form}"
             raise OutputValueError(msg)
         return parsed
-    if not isinstance(value, str):
-        msg = f"{spec.key}: this sensor takes a text"
+    if not is_text(value):
+        msg = f"{spec.key}: this sensor takes a text of whole characters"
         raise OutputValueError(msg)
     if kind == "enum":
         assert spec.options is not None  # noqa: S101 - the kind says so
@@ -497,6 +541,45 @@ def _check_number(spec: OutputSpec, value: int | float) -> None:
         finite = False
     if not finite:
         msg = f"{spec.key}: the number must be finite"
+        raise OutputValueError(msg)
+
+
+def _object_value(spec: FanOutputSpec | TodoOutputSpec, value: Any) -> Any:
+    try:
+        if isinstance(spec, TodoOutputSpec):
+            return todo.full(value)
+        # The value is always the full one: a field that is not there is unknown.
+        given = value
+        if isinstance(value, dict):
+            given = {k: v for k, v in value.items() if v is not None} or value
+        return fan.apply(spec, {}, {}, given)[0]
+    except FieldError as err:
+        msg = f"{spec.key}: {err}"
+        raise OutputValueError(msg) from None
+
+
+def value_room(spec: OutputSpec) -> int:
+    """The most bytes of a value of the output with its times and its context ID in
+    the snapshot of the link."""
+    if isinstance(spec, TodoOutputSpec):
+        return VALUE_ROOM_BYTES + todo.MAX_BYTES
+    if isinstance(spec, FanOutputSpec):
+        return VALUE_ROOM_BYTES + len(json.dumps(fan.widest(spec)))
+    total = spec.state_class == "total"
+    return VALUE_ROOM_BYTES + (LAST_RESET_ROOM_BYTES if total else 0)
+
+
+def history_value(platform: str, value: Any) -> Any:
+    """The value for the write history. A list has a short form, so that the
+    history of a large list stays small."""
+    return todo.summary(value) if platform == "todo" else value
+
+
+def check_platform_attributes(spec: OutputSpec, attributes: Mapping[str, Any]) -> None:
+    """Refuse an attribute that HA itself sets for the platform."""
+    names = _PLATFORM_ATTRIBUTES.get(spec.platform, frozenset())
+    for name in sorted(names & set(attributes)):
+        msg = f"{spec.key}: HA sets the attribute {name!r}; use another name"
         raise OutputValueError(msg)
 
 
@@ -540,7 +623,7 @@ def attributes_size(attributes: Mapping[str, Any]) -> int:
 def _check_attribute_value(key: str, name: str, value: Any, depth: int) -> None:
     """An attribute value is a JSON value: a text, a finite number in the
     orjson range, a bool, null, a list or an object with text keys."""
-    if value is None or isinstance(value, bool | str):
+    if value is None or isinstance(value, bool) or is_text(value):
         return
     if isinstance(value, int):
         if not ATTRIBUTE_INT_MIN <= value <= ATTRIBUTE_INT_MAX:
@@ -564,7 +647,7 @@ def _check_attribute_value(key: str, name: str, value: Any, depth: int) -> None:
             raise OutputValueError(msg)
         if isinstance(value, dict):
             for item_key, item in value.items():
-                if not isinstance(item_key, str):
+                if not is_text(item_key):
                     msg = (
                         f"{key}: an object in the attribute {name!r} has a "
                         "key that is not a text"
@@ -610,7 +693,7 @@ def check_state(
         raise OutputValueError(msg)
     if last_reset is None:
         return {} if available in {None, True} else {"available": False}
-    if spec.state_class != "total":
+    if not isinstance(spec, SensorSpec) or spec.state_class != "total":
         msg = f"{spec.key}: last_reset is only for a sensor with the state_class total"
         raise OutputValueError(msg)
     moment = times.parse_moment(last_reset)
@@ -645,16 +728,21 @@ __all__ = [
     "RESERVED_ATTRIBUTES",
     "DeviceSpec",
     "FanFields",
+    "FanOutputSpec",
     "Modes",
     "OutputBase",
     "OutputSpec",
     "OutputValueError",
     "SensorSpec",
+    "TodoOutputSpec",
     "ValidationError",
     "attributes_size",
     "check_attributes",
+    "check_platform_attributes",
     "check_state",
     "check_value",
+    "history_value",
     "parse_spec",
     "same_write",
+    "value_room",
 ]

@@ -10,7 +10,8 @@ agent. The routes use ``InputsComponent``. The rules:
 - the limits of the outputs also bound the inputs (``output_routes``);
 - ``PUT`` with the same body changes nothing and keeps the value, so an agent
   can send its specs at each start;
-- ``POST /inputs/<key>/value`` sets a value with no inbox item.
+- ``POST /inputs/<key>/value`` sets a value with no inbox item;
+- ``/inputs/<key>/items`` changes one item of a to-do list (TASK-272).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from hagent_app.http.errors import json_response
+from hagent_app.inputs.component import ANY_TIME
 from hagent_app.inputs.spec import InputSpec, parse_spec
 from hagent_app.machine.bodies import read_json
 from hagent_app.machine.output_routes import (
@@ -72,6 +74,9 @@ class InputRoutes:
         app.router.add_put("/inputs/{key}", wrap(self._put))
         app.router.add_delete("/inputs/{key}", wrap(self._delete))
         app.router.add_post("/inputs/{key}/value", wrap(self._value))
+        app.router.add_post("/inputs/{key}/items", wrap(self._add_item))
+        app.router.add_patch("/inputs/{key}/items/{uid}", wrap(self._change_item))
+        app.router.add_delete("/inputs/{key}/items/{uid}", wrap(self._delete_item))
 
     async def _list(self, request: web.Request) -> web.Response:
         rows = await self._inputs.rows(self._agent_of(request))
@@ -93,10 +98,19 @@ class InputRoutes:
     async def _value(self, request: web.Request) -> web.Response:
         key = checked_key(request)
         body = await read_json(request)
-        if not isinstance(body, dict) or set(body) != {"value"}:
-            raise RefusedError("bad_request", 'the body is {"value": ...}')
+        if (
+            not isinstance(body, dict)
+            or "value" not in body
+            or set(body) - {"value", "expected_value_at"}
+        ):
+            raise RefusedError(
+                "bad_request", 'the body is {"value": ..., "expected_value_at": ...}'
+            )
         row, changed = await self._inputs.set_value(
-            self._agent_of(request), key, body["value"]
+            self._agent_of(request),
+            key,
+            body["value"],
+            expected=body.get("expected_value_at", ANY_TIME),
         )
         return json_response(
             {
@@ -106,3 +120,31 @@ class InputRoutes:
                 "context_id": row.context_id,
             }
         )
+
+    async def _edit(
+        self, request: web.Request, operation: dict[str, Any], status: int = 200
+    ) -> web.Response:
+        row, done = await self._inputs.edit_items(
+            self._agent_of(request), checked_key(request), operation
+        )
+        return json_response(
+            {"item": done["item"], "value_at": row.value_at}, status=status
+        )
+
+    async def _add_item(self, request: web.Request) -> web.Response:
+        operation = {"op": "create", "item": await read_json(request)}
+        return await self._edit(request, operation, 201)
+
+    async def _change_item(self, request: web.Request) -> web.Response:
+        uid, changes = request.match_info["uid"], await read_json(request)
+        return await self._edit(
+            request, {"op": "update", "uid": uid, "changes": changes}
+        )
+
+    async def _delete_item(self, request: web.Request) -> web.Response:
+        await self._inputs.edit_items(
+            self._agent_of(request),
+            checked_key(request),
+            {"op": "delete", "uids": [request.match_info["uid"]]},
+        )
+        return web.Response(status=204)

@@ -49,7 +49,7 @@ import json
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
@@ -89,6 +89,8 @@ META_ROOM_BYTES = 270
 # integration. After it, the change waits in the queue of the router, which
 # also survives a restart of the app.
 TAKEN_SECONDS = 5.0
+# ``set_value`` with no ``expected`` time.
+ANY_TIME: Any = object()
 _ROUTE = (
     "/api/agents/{agent_id:[a-f0-9]{32}}/inputs/{key:" + KEY_PATTERN.strip("^$") + "}"
 )
@@ -124,6 +126,17 @@ def _applied(row: InputRow, change: Any, writer: Writer) -> Change:
         return apply(row.parsed(), row.value, row.memory, change, writer)
     except InputValueError as err:
         raise StoreError("invalid_value", str(err)) from None
+
+
+def _item_value(row: InputRow, change: Change) -> dict[str, Any]:
+    """The value field of the inbox item of a change."""
+    if row.spec["platform"] == "todo":
+        return {}  # ``change.item`` holds the operation
+    if row.secret:
+        # A password stays out of the inbox and of each record. The channel adds
+        # it when the agent reads the item (``reveal``).
+        return {"value": None, "value_set": bool(change.value)}
+    return {"value": change.value}
 
 
 def _need(conn: sqlite3.Connection, agent_id: str, key: str) -> InputRow:
@@ -255,7 +268,7 @@ class InputsComponent:
         the new spec refuses the value."""
         if isinstance(spec, ButtonSpec):
             return
-        new = fit(spec, old.value, old.memory)
+        new = fit(spec, old.parsed(), old.value, old.memory)
         value, kept = new.value, new.kept
         if old.secret and not store.is_secret(spec.to_data()):
             # The management API would show the old password.
@@ -320,22 +333,68 @@ class InputsComponent:
     # ------------------------------------------------------------- values
 
     async def set_value(
-        self, agent_id: str, key: str, value: Any
+        self, agent_id: str, key: str, value: Any, *, expected: Any = ANY_TIME
     ) -> tuple[InputRow, bool]:
         """Store a value that the agent sets itself. It makes no inbox item.
-        Return the input, and true when the value changed."""
+        Return the input, and true when the value changed.
+
+        ``expected`` is the ``value_at`` that the agent read. The app refuses the
+        write with ``conflict`` when the input has another one now. A to-do list
+        needs it, because the write replaces the full list."""
+
+        def change(row: InputRow) -> Any:
+            if expected is not ANY_TIME and expected != row.value_at:
+                raise StoreError(
+                    "conflict",
+                    f"{key} changed after your read: value_at is {row.value_at}, "
+                    "not expected_value_at; read the input again",
+                )
+            if row.spec["platform"] != "todo":
+                return value
+            if expected is ANY_TIME:
+                raise StoreError(
+                    "invalid_value",
+                    f"{key}: a write of the full list needs expected_value_at, the "
+                    "value_at of your last read (null for none)",
+                )
+            return {"op": "replace", "items": value}
+
+        row, done = await self._write(agent_id, key, change)
+        return row, done.changed
+
+    async def edit_items(
+        self, agent_id: str, key: str, operation: Mapping[str, Any]
+    ) -> tuple[InputRow, Mapping[str, Any]]:
+        """Change the items of a to-do list for the agent. It makes no inbox item.
+        Return the input and the result of the operation."""
+
+        def change(row: InputRow) -> Any:
+            if row.spec["platform"] != "todo":
+                raise StoreError("invalid_value", f"{key} is not a to-do list")
+            uid = operation.get("uid", *operation.get("uids", [None]))
+            if uid is not None and all(i["uid"] != uid for i in row.value or []):
+                raise StoreError("unknown_item", f"{key} has no item {uid!r}")
+            return operation
+
+        row, done = await self._write(agent_id, key, change)
+        return row, done.item
+
+    async def _write(
+        self, agent_id: str, key: str, make: Callable[[InputRow], Any]
+    ) -> tuple[InputRow, Change]:
+        """Store the change of the agent that ``make`` gives for the input."""
         now = _now()
 
-        def write(conn: sqlite3.Connection) -> tuple[InputRow, bool]:
+        def write(conn: sqlite3.Connection) -> tuple[InputRow, Change]:
             with transaction(conn):
                 agent = check_agent(conn, agent_id)
                 row = _need(conn, agent_id, key)
                 spec = row.parsed()
                 if isinstance(spec, ButtonSpec):
                     raise StoreError("invalid_value", f"{key}: a button has no value")
-                change = _applied(row, value, "agent")
+                change = _applied(row, make(row), "agent")
                 if not change.changed:
-                    return row, False
+                    return row, change
                 limit = agent.definition.guardrails.max_output_changes
                 at = self._check_rate(agent_id, "agent", limit)
                 context_id = output_store.new_context_id()
@@ -350,13 +409,13 @@ class InputsComponent:
                 )
                 got = _need(conn, agent_id, key)
             self._count(agent_id, "agent", at)
-            return got, True
+            return got, change
 
         async with self._lock(agent_id):
-            row, changed = await self._db().run(write)
-        if changed:
+            row, change = await self._db().run(write)
+        if change.changed:
             self._publish("value", agent_id, key)
-        return row, changed
+        return row, change
 
     async def change(  # noqa: PLR0913 - one value for each field of the command
         self,
@@ -446,13 +505,7 @@ class InputsComponent:
                     "key": key,
                     "name": row.spec["name"],
                     "platform": row.spec["platform"],
-                    # A password stays out of the inbox and of each record. The
-                    # channel adds it when the agent reads the item (``reveal``).
-                    **(
-                        {"value": None, "value_set": bool(change.value)}
-                        if row.secret
-                        else {"value": change.value}
-                    ),
+                    **_item_value(row, change),
                     **change.item,
                     "changed_at": now,
                     "user_id": user_id,
