@@ -266,7 +266,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "concurrency.queue_size": {
     label: "Maximum waiting calls",
-    help: "The number of calls that can wait in the queued mode. When the queue is full, a new call fails. 1 to 100.",
+    help: "The number of calls that can wait in the queued mode. When the queue is full, a new call fails. 1 to 100. Changes that people make in Home Assistant do not count here: they have their own limit of 200.",
   },
   "concurrency.coalesce": {
     label: "Merge waiting events and schedules",
