@@ -110,8 +110,8 @@ gives one item for each part, with the `type` `exceeds_parent`. A change of
 With the login on, a person signs in with HA. The app then sets the cookie
 `__Host-Http-hagent_session`. `design.md` section 6.1 gives the rules.
 
-These paths need no session: `api/login`, `api/login/callback`, `api/link/ws`
-and the webhooks (`hooks/...`). Each other path needs one, also a file of the UI
+These paths need no session: `api/login`, `api/login/callback`, `api/link/ws`,
+the webhooks (`hooks/...`) and the paths of connected programs (below). Each other path needs one, also a file of the UI
 and each path of a sandbox origin. With no session, the app sends a page load to
 `api/login`. It answers 401 `login_required` to each other request.
 
@@ -156,6 +156,77 @@ The person who signed in:
 ```
 
 With the login off, `login` is `false` and `person` is `null`.
+
+### Connected programs
+
+A **connected program** is a program outside hagent that a person gave access to
+agents (`design.md` section 6.1). An access has `permissions`: `message`,
+`read` and `propose`. All of this needs the login.
+
+**The page in the settings.** These routes need a session.
+
+`GET api/programs` lists each access, the newest first. `available` is `false`
+when the login is off.
+
+```json
+{"available": true,
+ "programs": [{"id": "<32 hex>", "kind": "oauth", "name": "Claude Code",
+   "client_id": "https://vendor.example/client.json",
+   "user_id": "<HA user ID>", "user_name": "Person A",
+   "agents": ["<agent ID>"], "permissions": ["message", "read"],
+   "created_at": "...", "expires_at": "...", "used_at": null}]}
+```
+
+- `kind` is `oauth` or `token`. A token has the `client_id` `null`.
+- `expires_at` is `null` for a token with no end.
+
+`POST api/programs/tokens` with `{"name", "agents", "permissions", "days"}` makes an
+access token. `days` is 1 to 3650, or `null` for no end. The answer is 201 with
+`{"program": {...}, "token": "hagent_pat_..."}`. The app shows the token only here.
+There are at most 200 programs (409 `too_many`).
+
+`PATCH api/programs/{program_id}` with `{"agents", "permissions"}` changes an access.
+`DELETE api/programs/{program_id}` ends it at once. Both give 404 `not_found` for an unknown
+ID. Each change sends the event topic `programs`.
+
+**The sign-in of a program.** These routes follow OAuth 2.1. The app answers each other
+path of `.well-known/{tail}` with 404:
+
+| Route | Content |
+|---|---|
+| `GET /.well-known/oauth-protected-resource/mcp` | The resource and its authorisation server (RFC 9728) |
+| `GET /.well-known/oauth-authorization-server` | The addresses and the methods of the server (RFC 8414) |
+| `GET /oauth/authorize` | The consent page. It needs a session, and it sends the browser to the login first |
+| `POST /api/oauth/consent` | The form of the consent page. It needs a session |
+| `POST /oauth/token` | The grants `authorization_code`, `refresh_token` and `urn:ietf:params:oauth:grant-type:device_code` |
+| `POST /oauth/revoke` | Ends the access of the token |
+| `POST /oauth/device_authorization`, `GET /oauth/device` | The short code for a computer with no browser. Only for the client `hagent-remote` |
+
+- `client_id` is the HTTPS address of a **client ID metadata document**: a public
+  JSON file of the program with its name and its return addresses. The app reads it from
+  a public address only. The app has no registration of clients.
+- PKCE with `S256` is necessary. `resource` must be `<address of the UI>/mcp`.
+
+**The tools.** `POST /mcp` takes MCP requests with `Authorization: Bearer <token>`.
+It knows the revision 2026-07-28, and 2025-11-25, 2025-06-18 and 2025-03-26 with
+their handshake. It holds no state between requests.
+
+| Tool | Permission | Arguments |
+|---|---|---|
+| `list_agents` | none | none |
+| `send_message` | `message` | `agent`, `text` (1 to 8000 characters), `wait_seconds` (0 to 50) |
+| `get_reply` | `message` | `message_id`, `wait_seconds` |
+| `list_files` | `read` | `agent`, `repository`, `path` |
+| `read_file` | `read` | `agent`, `repository`, `path` |
+
+- `agent` is the ID or the name of an agent of the access.
+- `send_message` and `get_reply` give `{"message_id", "agent_id", "status", "replies"}`.
+  `status` is `waiting`, `working`, `done`, `expired` or `failed`.
+- A program can send 120 messages in an hour.
+- A file can have at most 512 KiB, and it must be UTF-8 text.
+- A tool that fails gives `isError: true` with the text `<code>: <message>`. The codes
+  include `agent_not_found`, `no_permission`, `access_ended`, `agent_off`,
+  `rate_limited`, `not_found`, `not_ready`, `not_text` and `too_large`.
 
 ### The person of a record
 
@@ -1176,6 +1247,9 @@ messages").
 - `to` names the people for whom the message is (TASK-267.5): a list of
   `{"id", "name"}`, or null for everyone. Only they get the notice. It is no
   permission: each person can read the message and answer the question.
+- A message of a connected program has `role` `program`. `program` holds `program`
+  (the name), `user_id` and `user_name` (the person who connected it). The other
+  fields are the same as for an operator message.
 - An operator message has `role` `operator` and `kind` `message` or
   `answer`. `failed` is true when its item failed (the agent did not
   take it).
@@ -1213,7 +1287,7 @@ off, all requests are one reader. A request cannot name a reader.
 - `unread` counts the messages of the agent and the cards of harness requests. A
   draft counts from its end. A step and an operator message do not count. The app
   counts to 100, so 100 means "100 or more".
-- `newest` is the newest message, or null. `role` is `agent`, `operator` or
+- `newest` is the newest message, or null. `role` is `agent`, `operator`, `program` or
   `app` (the card of a harness request). `text` is the start of the text in one
   line, at most 200 characters. The app removes its secrets before it cuts the
   text.

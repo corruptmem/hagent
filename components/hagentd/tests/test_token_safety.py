@@ -68,6 +68,16 @@ def test_a_second_redaction_keeps_the_first_secret() -> None:
     assert "another-secret-value" not in out.getvalue()
 
 
+def test_the_log_output_never_holds_a_secret_of_a_program() -> None:
+    parent, out = _captured_logger()
+    redact_logs([], logger=parent)
+    for kind in ("at", "rt", "pat"):
+        parent.info("Bearer hagent_%s_Ab-_%s.", kind, "x" * 40)
+    text = out.getvalue()
+    assert "xxx" not in text
+    assert text.count(REDACTED) == 3
+
+
 def test_a_short_value_is_not_redacted() -> None:
     parent, out = _captured_logger()
     redact_logs(["x"], logger=parent)

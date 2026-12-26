@@ -8,24 +8,29 @@ administrator access to HA.
   its arguments and a traceback are all covered. A filter on the root
   logger would not see the records of child loggers, so the wrapper works
   on the handler.
+- The wrapper also replaces each secret of a connected program
+  (``outside/access.py``). The app makes these at run time and stores only
+  their hashes, so a pattern of the prefixes finds them.
 - ``scrub_environment`` removes the token variable from the process
   environment after ``load_config`` read them. A child process that the
   app starts with the inherited environment then does not get the token.
 
 Limits: output that does not go through the logging handlers (for example
 ``sys.excepthook`` or ``warnings`` on stderr) is not redacted, and only
-the full token is matched. No code puts the token in such output today.
+the full HA token is matched. No code puts the token in such output today.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable, MutableMapping
 
 REDACTED = "[redacted]"
 TOKEN_VARIABLE = "HAGENT_HA_TOKEN"  # noqa: S105 - a name, not a secret
 # A shorter value can occur in normal text, and it is not a token.
 MIN_SECRET_LENGTH = 8
+PROGRAM_SECRET = re.compile(r"hagent_(?:at|rt|pat)_[A-Za-z0-9_-]+")
 
 
 class RedactingFormatter(logging.Formatter):
@@ -41,7 +46,7 @@ class RedactingFormatter(logging.Formatter):
         text = self.inner.format(record)
         for secret in self.secrets:
             text = text.replace(secret, REDACTED)
-        return text
+        return PROGRAM_SECRET.sub(REDACTED, text)
 
 
 def redact_logs(secrets: Iterable[str], logger: logging.Logger | None = None) -> None:
@@ -52,8 +57,6 @@ def redact_logs(secrets: Iterable[str], logger: logging.Logger | None = None) ->
     """
     target = logging.getLogger() if logger is None else logger
     values = [s for s in secrets if len(s) >= MIN_SECRET_LENGTH]
-    if not values:
-        return
     for handler in target.handlers:
         current = handler.formatter or logging.Formatter()
         if isinstance(current, RedactingFormatter):

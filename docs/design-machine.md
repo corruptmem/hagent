@@ -1477,7 +1477,7 @@ the management routes and what the UI shows.
 | Field | Meaning |
 |---|---|
 | `id` | `post-<32 hex>`. An agent message is a post of the pin store (`code_chat_posts`, `pins/store.py`), so the pin functions of code agents work on it unchanged. |
-| `role` | `agent` for a message of the agent. `operator` for an operator message in a chat read (`GET /messages`); such a message has the ID of its inbox item. `app` for the card of a harness request (section 5.10); such a message also has `request_id`. |
+| `role` | `agent` for a message of the agent. `operator` for an operator message in a chat read (`GET /messages`); such a message has the ID of its inbox item. `program` for a message of a connected program; it also has `program` (`program`, `user_id`, `user_name`). `app` for the card of a harness request (section 5.10); such a message also has `request_id`. |
 | `kind` | `text` (the default) or `step` (section 5.7.3). |
 | `text` | Model text. The UI shows it as text of the agent, never as text of the operator or the app. |
 | `state` | `draft`, `final` or `cut` (a draft that the app closed, section 5.7.2). |
@@ -1736,6 +1736,7 @@ always uses `default`. With no name, the item goes to `default`.
 | A message of the operator, also a reply that closes no question | `default` | The operator talks to the model. |
 | `reverted`, `definition_changed` and the router source `system` | `default` | The app tells the model that its limits or its files changed. |
 | A peer message | `default` | The inboxes are internal to the agent. A sender does not know them, and it must not choose who in the machine reads its message. |
+| A message of a connected program | `default` | The same reason as for a peer message. |
 | A mention in a room | `default` | The same reason as for a peer message. |
 | AI Task (`ai_task`, `ai_task_evaluate`) and the router source `parent` | `default` | The caller waits for an answer of the model. The AI Task actions of HA have no field for a name. |
 | A change of a managed input in HA (the router source `input`) | takes a name | The field `inbox` of the input (section 5.3.1). |
@@ -1800,6 +1801,7 @@ Kinds:
 | Kind | Cause | `data` | Made by |
 |---|---|---|---|
 | `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `attachments` (section 5.7.8), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id` and `user_name` (below, "The person"), and `answers_question` (the ID of the question, only when the message closed one) | an operator message in the chat (section 18) |
+| `message` | `outside` | `text`, which starts with a line of the app about the sender, and `outside` (`access_id`, `program`, `user_id` and `user_name`: the program and the person who connected it). `user_id` and `user_name` of the item are `null`, because no person wrote the message | a message of a connected program (`design.md` section 6.1) |
 | `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` and `user_name` | an answer to a question |
 | `question_expired` | `question` | `message_id`, `title` | the expiry of a question |
 | `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
@@ -3300,6 +3302,7 @@ table gives the item for each router source.
 | Router source | Inbox item | The invocation ends | Result |
 |---|---|---|---|
 | `chat` | `message` or `answer`, cause `operator` | when the agent acks the item | `reply`: the text of the first final agent message with `in_reply_to` the item, posted before the ack, else `null` |
+| `outside` | `message`, cause `outside` | when the agent acks the item | `reply`, as for `chat`. The program reads each final message with `in_reply_to` the item |
 | `schedule`, `event`, `review`, `input` | `trigger` (merges, but not for a press of a button, section 5.7.6) | when the agent acks the item | `null` |
 | `peer` (no `a2a` port) | `peer` | when the agent acks the item | `null` |
 | `room` | `room`, also when the agent has an `a2a` port | when the agent acks the item | `null` |
