@@ -141,8 +141,19 @@ TEXTS: Mapping[str, str] = {
         "The messages of a room. ?limit, and ?before or ?after with a number."
     ),
     "POST /rooms/<id>/messages": (
-        "Post a message: {text, mention: [agent IDs]}. Only a mentioned agent"
-        " gets an inbox item."
+        "Post a message: {text, mention: [agent IDs]}. A mentioned agent gets an"
+        " inbox item at once. A member with can_hear and hears all also hears it"
+        " without a mention."
+    ),
+    "PUT /rooms/<id>/messages/<n>/reactions": (
+        "React to a message: {emoji}. Exactly one emoji. It wakes nobody."
+    ),
+    "DELETE /rooms/<id>/messages/<n>/reactions": (
+        "Remove your reaction. Query: emoji."
+    ),
+    "PUT /rooms/hearing": (
+        "Say that your program knows the inbox items room_news: {hears}. Then you"
+        " get the new messages of your rooms also without a mention."
     ),
     "POST /otel/v1/traces": "OTLP/HTTP traces. Inspect shows them.",
     "POST /otel/v1/metrics": "Accepts OTLP metrics and drops them.",

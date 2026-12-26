@@ -531,6 +531,7 @@ class MachineComponent:
         await self.origins.start()
         self._harness = MachineHarness(self)
         self._harnesses.bind(self._harness)
+        self._bind_rooms(ctx.db)
         self._tasks = [
             asyncio.create_task(self._reconcile(managed), name="machine-reconcile"),
             asyncio.create_task(self._pool_watch(), name="machine-pool"),
@@ -544,6 +545,24 @@ class MachineComponent:
             asyncio.create_task(self.repos.run(), name="machine-repos"),
         ]
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
+
+    def _bind_rooms(self, db: Database) -> None:
+        """Connect the news of the rooms with the inbox and the machines
+        (TASK-276)."""
+        rooms, inbox, harness = self.rooms, self.inbox, self._harness
+        if rooms is None or inbox is None or harness is None:
+            return
+        inbox.room_changed = rooms.activity
+        # The program of the next start can be an older one, so it must say again
+        # that it can hear.
+        self._machines().starting = functools.partial(rooms.forget_hearing, db)
+
+        def news(agent_id: str, merged: bool) -> None:
+            inbox.added(agent_id)
+            if not merged:
+                harness.wake(agent_id)
+
+        rooms.deliver = news
 
     def _make_egress(
         self,

@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -25,6 +25,7 @@ dev = [
     { name = "types-jsonschema", specifier = ">=4.26" },
     { name = "types-protobuf", specifier = ">=7.35.1.20261122" },
     { name = "types-pyyaml", specifier = ">=6.0" },
+    { name = "types-regex", specifier = ">=2026.11" },
 ]
 
 [[package]]
@@ -288,7 +289,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
+    { name = "pycparser", marker = "(python_full_version < '3.15' and implementation_name != 'PyPy') or (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -634,6 +635,7 @@ dependencies = [
     { name = "pydantic-ai-slim", extra = ["anthropic", "openai", "openrouter"] },
     { name = "python-slugify" },
     { name = "pyyaml" },
+    { name = "regex" },
     { name = "tzlocal" },
 ]
 
@@ -655,6 +657,7 @@ requires-dist = [
     { name = "pydantic-ai-slim", extras = ["anthropic", "openai", "openrouter"], specifier = ">=2.79,<2.80" },
     { name = "python-slugify", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6.0.3" },
+    { name = "regex", specifier = ">=2026.11" },
     { name = "tzlocal", specifier = "==5.4.5" },
 ]
 
@@ -1801,6 +1804,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/4d/8b/ba599d956693dbc98e170f32097128bdea0a17f9d42b0b490fa749c12b1a/types_pyyaml-6.0.12.20261113.tar.gz", hash = "sha256:0828be2580fd94151182364f4d0158e4de62fdbeeb8d4296f7f7d2b6c22bb640", size = 19017, upload-time = "2026-11-13T08:51:21.488Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fd/2e/36fc0941a40ef066dbc8abac41bbbefb41389f547c779aef832aea6b873d/types_pyyaml-6.0.12.20261113-py3-none-any.whl", hash = "sha256:3600749e613748afdc4327f0b17c3296cf880cdbc7335f320007abd9dd815f67", size = 21321, upload-time = "2026-11-13T08:51:20.417Z" },
+]
+
+[[package]]
+name = "types-regex"
+version = "2026.12.25.20261226"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/6f/52/ba67663b05388e25ad25a38f18fb893fbff00fb1170845f9f76314fb154a/types_regex-2026.12.25.20261226.tar.gz", hash = "sha256:6965a0960b9c122a6cb98ee2f7e540049e6bab5a74ee0c81582b7a18a0530fd3", size = 15123, upload-time = "2026-12-26T07:55:57.465Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/73/74/39d4ca72483789502d9a7cb88bf2bffbbc9c00f41b91d868702572602838/types_regex-2026.12.25.20261226-py3-none-any.whl", hash = "sha256:9afb54ac8d13aaee62c23055649ea1d8385a9913eb9454b8ca8d42769e2493d5", size = 11275, upload-time = "2026-12-26T07:55:56.74Z" },
 ]
 
 [[package]]

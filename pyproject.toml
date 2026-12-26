@@ -25,6 +25,7 @@ dev = [
     "types-jsonschema>=4.26",
     "types-protobuf>=7.35.1.20261122",
     "types-pyyaml>=6.0",
+    "types-regex>=2026.11",
 ]
 
 [tool.ruff]

@@ -329,6 +329,25 @@ async def test_a_question_and_a_request_name_the_inbox(
     assert made["inbox"] == "sensors"
 
 
+async def test_an_agent_hears_a_room_and_reacts(chat_env: ChatEnv) -> None:  # noqa: F811
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    room = (await cli(sock, "room", "create", "Plan", "--json")).json["id"]
+    for word, hears in (("on", True), ("off", False)):
+        done = await cli(sock, "room", "hearing", word, "--json")
+        assert done.json == {"hears": hears}
+        (one,) = (await cli(sock, "room", "get", room, "--json")).json["members"]
+        assert one["can_hear"] is hears
+    assert (await cli(sock, "room", "hearing", "true")).code == 2
+    assert (await cli(sock, "room", "post", room, "Hello")).code == 0
+    found = (await cli(sock, "room", "react", room, "1", "👍", "--json")).json
+    assert [r["emoji"] for r in found["reactions"]] == ["👍"]
+    found = (await cli(sock, "room", "unreact", room, "1", "👍", "--json")).json
+    assert found["reactions"] == []
+    refused(await cli(sock, "room", "react", room, "2", "👍"), "not_found", 5)
+    refused(await cli(sock, "room", "react", room, "1", "ok"), "bad_request", 4)
+
+
 async def test_an_agent_call_and_its_refusal(
     chat_env: ChatEnv,  # noqa: F811
     a2a_port: Port,

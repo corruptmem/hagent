@@ -1402,7 +1402,7 @@ page before. An operator cancel of an invocation ends its queued item as
 
 The channel of the agent does not send these three fields.
 
-`kind` is `message`, `answer`, `trigger`, `peer`, `room`, `invocation`,
+`kind` is `message`, `answer`, `trigger`, `peer`, `room`, `room_news`, `invocation`,
 `question_expired`, `request_decision`, `wake` or `event`. An `event` has the
 cause `machine`: a program in the machine added it. Its `data` has `name`,
 `text`, `data`, `count`, `first_at` and `last_at`. The Inspect trace of an invocation of a
@@ -1416,7 +1416,7 @@ body. The agent never gets the item. The answer is the item, with the state
 `expired`. `data` then has `"ended_by": "operator"` and `ended_by_user` (the HA
 user, or null). The row stays as the record.
 
-- Only a `queued` item of the kind `message`, `trigger`, `peer`, `room`, `event` or
+- Only a `queued` item of the kind `message`, `trigger`, `peer`, `room`, `room_news`, `event` or
   `invocation` can go. `design-machine.md` section 18.9 gives the reason.
 - Before its first lease, the agent cannot read the item on any route of the
   channel. After it, the item cannot go.
@@ -2708,9 +2708,12 @@ the sender are `null`, and all people share one read mark.
 | `GET api/rooms/{room_id}` | none | the room |
 | `PATCH api/rooms/{room_id}` | `name`, `paused` (true or false), each optional | the room |
 | `PUT api/rooms/{room_id}/members/{id}` | none | the room. It adds the agent, also without links. For a member, it renews the grant. |
+| `PATCH api/rooms/{room_id}/members/{id}` | `hears` (`all` or `mentions`) | the room. `mentions`: only a mention gives the agent an item. |
 | `DELETE api/rooms/{room_id}/members/{id}` | none | the room. `{id}` is the agent ID. |
 | `GET api/rooms/{room_id}/messages` | none | one page of the history |
 | `POST api/rooms/{room_id}/messages` | `text` (1 to 8000 characters), `mention` (a list of agent IDs, optional), `mention_all` (true or false, optional) | `201` with the message |
+| `PUT api/rooms/{room_id}/messages/{message_id}/reactions` | `emoji` (exactly one emoji) | the message. It adds the reaction of the person. A second call changes nothing. |
+| `DELETE api/rooms/{room_id}/messages/{message_id}/reactions?emoji=<emoji>` | none | the message. It removes the reaction of the person. A second call changes nothing. |
 | `PUT api/rooms/{room_id}/read` | `message_id` | the room. The read mark of the person goes to this message. It never goes back. |
 
 The room and the message have the form of the channel (`design-machine.md`
@@ -2721,6 +2724,15 @@ section 5.14). A room of this API also has these fields:
 | `newest` | The newest message, or `null`. |
 | `read` | The number of the last message that the person read. 0: none. |
 | `unread` | The messages after `read`. The messages of the person do not count. |
+| `quiet` | True when only agents talked for a while. Then no message of an agent wakes an agent. Only a message of a person ends this state. |
+
+A member of this API has these fields of the channel, and `activity`:
+
+| Field | Meaning |
+|---|---|
+| `hears` | `all`: the agent hears each message. `mentions`: only a mention reaches it. A person sets it for each room. |
+| `can_hear` | True when the program of the agent said that it can hear a room. When it is false, only a mention reaches the agent. |
+| `activity` | `waiting`: an item of this room waits for the agent. `reading`: the agent read the messages of the room and did not end its item yet. `null`: neither. |
 
 The history takes `limit` (1 to 200, default 50) and one of `before` and `after`,
 a message number. The answer is `{"messages", "before", "after"}`, the oldest
@@ -2729,6 +2741,13 @@ page in each direction, or `null`. Each message of this history also has
 `withheld_from`: a list of `{"agent_id", "name"}`. These members did not get the
 text, because they had no permission to talk with the sender. The channel does not
 have this field, so an agent does not learn it.
+
+Each message has `reactions`: a list of `{"emoji", "by"}`, the oldest emoji first. `by`
+is a list of `{"kind", "id", "name"}`, as `sender`. A **reaction** is one emoji of a
+member or a person on a message (TASK-276). It wakes nobody. A sender has at most 5
+emojis on a message, and a message has at most 20 different ones. The app stores the
+emoji form of a character that also has a text form, so the answer can have one more
+code point than the request.
 
 The answer to a post gives `mentions`: for each agent `agent_id`, `name`,
 `state`, `code` and `reason`. A refused mention does not lose the message. No
@@ -2740,6 +2759,8 @@ answer holds a secret that the app knows.
 | 404 | `not_found` | No room has this ID, or the agent to remove is not a member. |
 | 404 | `agent_not_found` | No agent has this ID. |
 | 409 | `peer_sub_agent` | A sub-agent cannot be in a room. |
+| 404 | `not_found` | A reaction names a message that the room does not have. |
+| 409 | `conflict` | A reaction passes a limit of the message. |
 | 409 | `room_full` | The room has 20 agents. |
 | 503 | `unavailable` | The rooms do not run yet. |
 
@@ -5452,7 +5473,7 @@ Each later message has this form:
 | `outputs` | `created`, `updated`, `deleted`, `value`, `device_created`, `device_updated`, `device_deleted` | `key`. The app sends it after each change of a managed output or device: its spec, or the value of an output (`value`). A confirmation sends none. `id` is the agent ID. |
 | `inputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed input: its spec, or its value (`value`). `id` is the agent ID. |
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when an agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
-| `rooms` | `created`, `updated`, `members`, `message`, `read` | `message_id` for `message`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, for each new message, and when a person moves a read mark. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
+| `rooms` | `created`, `updated`, `members`, `message`, `reaction`, `activity`, `read` | `message_id` for `message` and `reaction`, `agent_id` for `activity`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, when `hears` or `can_hear` of a member changes, for each new message, when a reaction comes or goes, when `activity` of a member can have changed, and when a person moves a read mark. `quiet` changes only with a `message`. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
 | `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |
 | `machine_chat` | the part that changed, for example `state`, `options` or `traced` | `agent_id`. The app sends it after a change of the chat, the inbox, the state or the traces of a machine agent. `id` is the agent ID. |
 | `chats` | `read` | none. The app sends it when a reader read more of a chat (TASK-267.3). It does not name the reader. `id` is the agent ID. |

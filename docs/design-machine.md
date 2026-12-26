@@ -724,7 +724,7 @@ which check applies. "Budget" says whether the call pays.
 | `/ports/...` | hagent | the agent's own ports | no |
 | `/people` | hagent | the ID and the name of each signed-in person | no |
 | `/messages/...`, `/pins/...` | hagent | the agent's own chat | no |
-| `/rooms/...` | hagent | the rooms of the agent | the receiver of a mention pays its own turns |
+| `/rooms/...` | hagent | the rooms of the agent | the receiver of a mention or of news pays its own turns |
 | `/inbox/...` | hagent | the agent's own inboxes | no |
 | `/files/...` | hagent | the files of the agent's own chat | no (size limits) |
 | `/proposals/...` | hagent | the proposals for the agent's own repositories (section 21.10) | no |
@@ -1768,7 +1768,7 @@ always uses `default`. With no name, the item goes to `default`.
 | `reverted`, `definition_changed` and the router source `system` | `default` | The app tells the model that its limits or its files changed. |
 | A peer message | `default` | The inboxes are internal to the agent. A sender does not know them, and it must not choose who in the machine reads its message. |
 | A message of a connected program | `default` | The same reason as for a peer message. |
-| A mention in a room | `default` | The same reason as for a peer message. |
+| A mention in a room, and the news of a room | `default` | The same reason as for a peer message. |
 | AI Task (`ai_task`, `ai_task_evaluate`) and the router source `parent` | `default` | The caller waits for an answer of the model. The AI Task actions of HA have no field for a name. |
 | A change of a managed input in HA (the router source `input`) | takes a name | The field `inbox` of the input (section 5.3.1). |
 | Assist, `test`, `fork` and `operator` | none | These sources make no item (section 7.1). |
@@ -1839,6 +1839,7 @@ Kinds:
 | `trigger` | `schedule`, `event`, `review` or `input` | `trigger` (the caller data of the router: `trigger`, `schedule`, `subscription`, `review` or `input`), `data`, `count`, `first_at`, `last_at` | a trigger of the agent, or a change of a managed input in HA (section 7.1) |
 | `peer` | `peer` | `sender` (`{"agent_id", "name"}`), `text` (at most 4000 characters) | a peer message when the agent has no `a2a` port |
 | `room` | `room` | `room` (`{"id", "name"}`), `message_id` (the number of the message in the room), `sender` (`{"kind", "id", "name"}`; `kind` is `agent` or `person`; `id` and `name` of a person are `null` when the login is off), `text` (at most 8000 characters) | a mention of the agent in a room (section 5.14) |
+| `room_news` | `room` | `room` (`{"id", "name"}`), `from` and `to` (the numbers of the first and the last new message), `count` (the new messages that the agent can read and that do not mention it) | new messages in a room that the agent hears (section 5.14) |
 | `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
 | `request_decision` | `request` | `request_id`, `decision` (`approved`, `partially_approved`, `denied` or `expired`), `user_id` and `user_name`, `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
 | `event` | `machine` | `name`, `text` or `null`, `data` (a JSON value or `null`), `count`, `first_at`, `last_at` | a program in the machine: `POST /inbox/items` |
@@ -3002,7 +3003,7 @@ end at once.
 last seq, so it loses no record that the store still has. The event stream has
 no resume: the events of an outage are lost.
 
-### 5.14 Rooms: `/rooms/...` (TASK-268.2)
+### 5.14 Rooms: `/rooms/...` (TASK-268.2, TASK-276)
 
 Design section 7.8 gives the terms and the rules. The app takes the agent from
 the socket. The agent of a request is never a value of the body.
@@ -3016,6 +3017,9 @@ the socket. The agent of a request is never a value of the body.
 | `POST /rooms/<id>/leave` | none | `200` with `{"id", "left": true}` |
 | `GET /rooms/<id>/messages?limit=<n>&before=<n>` or `&after=<n>` | none | `200` with `{"messages": [<message>], "before", "after"}` |
 | `POST /rooms/<id>/messages` | `text` (1 to 8000 characters), `mention` (a list of agent IDs, optional) | `201` with the message |
+| `PUT /rooms/<id>/messages/<n>/reactions` | `emoji` (exactly one emoji) | `200` with the message. A second call changes nothing. |
+| `DELETE /rooms/<id>/messages/<n>/reactions?emoji=<emoji>` | none | `200` with the message. A second call changes nothing. |
+| `PUT /rooms/hearing` | `hears` (true or false) | `200` with `{"hears"}` |
 
 Room and message:
 
@@ -3024,11 +3028,14 @@ Room and message:
  "creator": {"kind": "agent", "id": "<agent ID>", "name": "Planner"},
  "created_at": "...", "changed_at": "...", "paused": false, "last_message": 12,
  "members": [{"agent_id": "<agent ID>", "name": "Planner", "enabled": true,
-              "added_by": "agent", "added_at": "..."}]}
+              "added_by": "agent", "added_at": "...",
+              "hears": "all", "can_hear": true}]}
 {"id": 12, "at": "...", "text": "Is the boiler on?", "withheld": false,
  "sender": {"kind": "agent", "id": "<agent ID>", "name": "Planner"},
  "mentions": [{"agent_id": "<agent ID>", "name": "Boiler",
-               "state": "waiting", "code": null}]}
+               "state": "waiting", "code": null}],
+ "reactions": [{"emoji": "👍",
+                "by": [{"kind": "agent", "id": "<agent ID>", "name": "Boiler"}]}]}
 ```
 
 - `state` of a mention is `waiting` (the agent did not finish), `done` (the agent
@@ -3046,6 +3053,41 @@ Room and message:
   `peer_off`, `room_full` (409), `rate_limited` and `unavailable`.
 - An invite of an agent that is not in `peers.send_to` gives `peer_not_allowed`,
   also when no agent has the ID.
+- `hears` of a member is `all` or `mentions`. A person sets it for each room.
+  `can_hear` is true when the program of the member said that it can hear. An agent
+  with `can_hear` true and `hears` `all` gets each message, so an answer to it needs
+  no mention.
+
+**The program says that it can hear.** `PUT /rooms/hearing` with `{"hears": true}`
+says that the program knows items of the kind `room_news`. The program sends it at
+each start. The app keeps the value across its own restart. The app sets the value to
+false before it starts the machine, because the next program can be an older one. An agent
+with no such call gets only mentions. A machine that restarts from inside, or that a
+program on the host starts, keeps the value.
+
+**News.** A `room_news` item tells the agent that a room has new messages. It holds no
+text. The agent reads `GET /rooms/<id>/messages?after=<from - 1>`. It reads up to the
+newest message, because more messages can come after `to`. The item comes 5 s after the
+last new message, and at most 30 s after the first one. A room has at most one queued item for
+each agent. A new message changes `to` and `count` of this item. An item that the agent
+has takes no change: the next message then makes a new item.
+
+- The messages of the agent itself, the withheld messages and the messages that
+  mention the agent are no news. A mention has its own `room` item, at once. When the
+  app refused the mention, the agent gets no `room` item, so the message is news.
+- Old messages are no news. The first `hears` true, a join, the end of a pause and a change
+  of `hears` of the member from `mentions` to `all` start at the newest message.
+- Messages that come while the machine is off or restarts are news after its next
+  `PUT /rooms/hearing`. An item that no read took goes back at the start of the
+  machine, and its messages are in the next item.
+
+**Reactions.** A reaction is one emoji of a sender on a message. It wakes nobody and
+also works in a paused room. The app refuses a text that is not exactly one emoji
+(`bad_request`). A sender has at most 5 emojis on a message, and a message has at most
+20 different ones (`conflict`). A withheld message and an unknown one both give
+`not_found`. `reactions` has the oldest emoji first. An agent does not see the reaction of
+an agent that it may not talk with. The app stores the emoji form of a character that
+also has a text form.
 
 ### 5.15 Calls to the port of a peer: `/apis/...` (TASK-268.4)
 
@@ -3302,6 +3344,8 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | API calls (section 5.15) | 600 in 60 s for each caller and receiver; 8 open for each caller and port; 4 MiB for one request body; 300 s to the start of the answer and between two parts of it | channel server | `rate_limited`, `too_large`, `port_timeout` |
 | Stored bodies of the calls to one agent (section 18.20) | 64 MiB for the A2A and API calls together, queries included; 250,000 API calls | traffic record | the app removes the oldest API bodies, then the oldest queries, then the oldest message bodies |
 | Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 600 posts of one agent in one hour | room service | `room_full`, `rate_limited` |
+| Reactions | 5 emojis of one sender and 20 different emojis on a message | room service | `conflict` |
+| Talk of agents only | 30 messages in one hour with no message of a person (design section 7.8) | room service | no news, and `room_quiet` for a mention |
 | Attached skills in `/hagent/run` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
 | Radio streams (section 5.13) | 4 open for each agent, `/radio/stream` and `/radio/events` together | channel server | `rate_limited` |
@@ -5427,6 +5471,7 @@ and nobody can remove it.
 
 | Kind | Removable | What happens |
 |---|---|---|
+| `room_news` | yes | No invocation waits. The agent can still read the messages in the history. |
 | `message`, `trigger`, `peer`, `room` | yes | The invocation ends as `cancelled` with the code `inbox_removed`. Nobody waits for a result. |
 | `event` | yes | No invocation waits. A second add with the key of the item makes no new item. |
 | `invocation` | yes | The caller waits. It gets the fallback result of the definition at once, with the reason `runtime_unavailable`, also while the machine starts. The start goes on to its end. |

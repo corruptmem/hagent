@@ -582,6 +582,10 @@ class MachineHarness(BaseHarness):
         task.add_done_callback(done)
         return task
 
+    def wake(self, agent_id: str) -> None:
+        """Start the machine for an item that has no invocation."""
+        self._start(agent_id)
+
     async def close(self) -> None:
         """Cancel the starts that run: the app stops. The next start of the
         app makes each machine match its agent again."""
