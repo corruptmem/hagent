@@ -15,7 +15,10 @@ from hagent_app.outside.access import MESSAGE, PERMISSIONS, PROPOSE, READ
 
 LABELS: Final = {
     MESSAGE: ("Send messages", "It can write to the agents and read their replies."),
-    READ: ("Read repositories", "It can read the committed files of the agents."),
+    READ: (
+        "Read repositories",
+        "It can read each committed file and the full history, also a secret in them.",
+    ),
     PROPOSE: (
         "Propose changes",
         "It can send a branch. The agent decides if it uses the change.",

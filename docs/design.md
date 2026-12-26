@@ -387,6 +387,9 @@ a program finds and calls tools. `api.md` ("Connected programs") lists the tools
 - A file comes from the mirror of the repository, not from the machine. So a
   program sees only the committed files, and a symbolic link leads to nothing. The
   app replaces each secret that it knows in a text with `[redacted]`.
+- The filter for secrets works only in the MCP tools. `git clone` gives the exact objects
+  and the full history of `main`, also a secret that a later commit removed. The consent
+  page says so. A secret does not belong in a repository.
 - No program writes a file of an agent directly. It clones a repository with git and
   pushes a branch. The branch becomes a **proposal**: the agent gets a message, and it merges
   or declines the change (`design-machine.md` section 21.10).

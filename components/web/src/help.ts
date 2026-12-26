@@ -506,7 +506,7 @@ export const PROGRAMS = {
     },
     read: {
       label: "Read repositories",
-      help: "It can read the committed files of the agents.",
+      help: "It can read each committed file and the full history, also a secret in them.",
     },
     propose: {
       label: "Propose changes",
