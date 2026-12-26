@@ -32,6 +32,11 @@ line-length = 88
 target-version = "py314"
 extend-exclude = ["components/web"]
 
+# A person runs this file with the Python of a laptop. Without this line, the
+# formatter writes syntax that only Python 3.14 reads.
+[tool.ruff.per-file-target-version]
+"components/hagentd/src/hagent_app/outside/remote/hagent_remote.py" = "py39"
+
 [tool.ruff.lint]
 # Static analysis: pyflakes, pycodestyle, isort, naming, pyupgrade, bugbear,
 # bandit (security), simplify, comprehensions, pathlib, return checks,

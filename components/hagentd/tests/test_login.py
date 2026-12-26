@@ -227,6 +227,8 @@ OPEN = {
     "/oauth/revoke",
     "/oauth/device_authorization",
     "/mcp",
+    # The command-line program, a file with no secret: test_hagent_remote.py.
+    "/hagent-remote",
 }
 
 
