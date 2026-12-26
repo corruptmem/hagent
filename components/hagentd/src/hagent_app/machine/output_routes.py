@@ -162,10 +162,12 @@ def _retry(err: StoreError) -> float:
     return float(max(1, math.ceil(err.retry_after)))
 
 
-def with_warning(kind: str, item: dict[str, Any], *, old: bool) -> dict[str, Any]:
+def with_warning(
+    kind: str, item: dict[str, Any], revision: int | None
+) -> dict[str, Any]:
     """The answer of a ``PUT``. With an integration that is too old for the
     entity, it has the field ``warning`` (TASK-272)."""
-    warning = old_warning(kind, item) if old else None
+    warning = None if revision is None else old_warning(kind, item, revision)
     return item if warning is None else {**item, "warning": warning}
 
 
@@ -242,9 +244,9 @@ class OutputRoutes:
         if current is not None:
             await self._outputs.update(agent_id, "output", current.id, spec)
         row = await self._row(agent_id, key)
-        old = self._outputs.integration_too_old()
+        revision = self._outputs.integration_revision()
         return json_response(
-            with_warning("outputs", row.link(), old=old), status=status
+            with_warning("outputs", row.link(), revision), status=status
         )
 
     async def _delete(self, request: web.Request) -> web.Response:

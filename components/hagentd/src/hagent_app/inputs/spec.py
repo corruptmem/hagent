@@ -39,7 +39,7 @@ from pydantic import (
 )
 
 from hagent_app.common.inboxes import DEFAULT_INBOX, checked_inbox
-from hagent_app.entities import climate, fan, times, units
+from hagent_app.entities import climate, fan, light, times, units
 from hagent_app.entities.climate import TEMP_LIMIT
 from hagent_app.entities.fields import is_text
 from hagent_app.entities.pattern import check_pattern, matches
@@ -72,6 +72,7 @@ type InputPlatform = Literal[
     "datetime",
     "climate",
     "fan",
+    "light",
     "todo",
 ]
 INPUT_PLATFORMS: tuple[InputPlatform, ...] = (
@@ -85,6 +86,7 @@ INPUT_PLATFORMS: tuple[InputPlatform, ...] = (
     "datetime",
     "climate",
     "fan",
+    "light",
     "todo",
 )
 # The largest absolute bound of a number input. HA shows the state as text,
@@ -290,6 +292,66 @@ class FanSpec(_Spec, FanFields):
     platform: Literal["fan"]
 
 
+ColorModeName = Literal[
+    "onoff",
+    "brightness",
+    "color_temp",
+    "hs",
+    "xy",
+    "rgb",
+    "rgbw",
+    "rgbww",
+    "white",
+]
+Kelvin = Annotated[int, Field(ge=light.KELVIN_LIMITS[0], le=light.KELVIN_LIMITS[1])]
+
+
+class LightSpec(_Spec):
+    """A light (``hagent_app.entities.light``)."""
+
+    platform: Literal["light"]
+    color_modes: Annotated[list[ColorModeName], Field(min_length=1, max_length=7)] = [
+        "onoff"
+    ]
+    min_color_temp_kelvin: Kelvin | None = None
+    max_color_temp_kelvin: Kelvin | None = None
+    effects: Modes | None = None
+    # A person can give a transition time or a flash with a change.
+    transition: bool | None = None
+    flash: bool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _range(cls, data: Any) -> Any:
+        """The stored spec of a light with a colour temperature always has its range,
+        so the integration and the app use the same one."""
+        if not isinstance(data, dict):
+            return data
+        modes = data.get("color_modes")
+        if not isinstance(modes, list) or not any(
+            m in modes for m in light.KELVIN_MODES
+        ):
+            return data
+        low, high = light.DEFAULT_KELVIN
+        return {"min_color_temp_kelvin": low, "max_color_temp_kelvin": high, **data}
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        light.check_modes(self.color_modes)
+        low, high = self.min_color_temp_kelvin, self.max_color_temp_kelvin
+        if light.KELVIN_MODES.isdisjoint(self.color_modes):
+            if low is not None or high is not None:
+                msg = (
+                    "min_color_temp_kelvin and max_color_temp_kelvin need the color "
+                    "mode color_temp or rgbww"
+                )
+                raise ValueError(msg)
+        elif low is None or high is None or low >= high:
+            msg = "min_color_temp_kelvin must be less than max_color_temp_kelvin"
+            raise ValueError(msg)
+        return self
+
+
 # The limits of HA for a thermostat with none, in each unit.
 _TEMP_LIMITS = {"°C": (7.0, 35.0), "°F": (45.0, 95.0)}
 
@@ -384,6 +446,7 @@ type InputSpec = Annotated[
     | DateTimeSpec
     | ClimateSpec
     | FanSpec
+    | LightSpec
     | TodoSpec,
     Field(discriminator="platform"),
 ]
@@ -455,7 +518,7 @@ def check_value(  # noqa: PLR0911, PLR0912 - one case for each kind
             return _time_value(spec.key, times.parse_time(value), times.TIME_FORM)
         case DateTimeSpec():
             return _time_value(spec.key, times.parse_moment(value), times.MOMENT_FORM)
-        case ClimateSpec() | FanSpec() | TodoSpec():
+        case ClimateSpec() | FanSpec() | LightSpec() | TodoSpec():
             msg = f"{spec.key}: this input has no simple value"  # ``changes.apply``
             raise InputValueError(msg)
 
@@ -474,6 +537,8 @@ def initial_value(spec: InputSpec) -> Any:
         return climate.fit(spec, {})
     if isinstance(spec, FanSpec):
         return fan.fit(spec, {})
+    if isinstance(spec, LightSpec):
+        return light.fit(spec, {})
     if isinstance(spec, TodoSpec):
         return []
     initial = getattr(spec, "initial", None)
@@ -490,6 +555,7 @@ __all__ = [
     "InputPlatform",
     "InputSpec",
     "InputValueError",
+    "LightSpec",
     "NumberSpec",
     "SelectSpec",
     "SwitchSpec",

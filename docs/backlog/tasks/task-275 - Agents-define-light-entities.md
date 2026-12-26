@@ -1,9 +1,10 @@
 ---
 id: TASK-275
 title: Agents define light entities
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26 04:16'
+updated_date: '2026-12-26 04:21'
 labels:
   - machine
   - integration
@@ -36,3 +37,14 @@ There is no light output. HA has no feature gate for light.turn_on, so a read-on
 - [ ] #6 The outputs panel shows a light on a phone, and docs/ha-entities.md, link.md, api.md, design-machine.md and hagent-cli.md describe it
 - [ ] #7 A real HA server with the real app and integration proves the light from the action to the inbox item and back
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. App: entities/light.py (value, patch, action), LightSpec, item field action, merge rule, revision 22 for each item.
+2. Integration: light.py, revision 22, tests on HA 2026.10.4, 2026.11.1 and 2026.12.3.
+3. hagent-cli: flags of input set, help, tests, docs/hagent-cli.md.
+4. Web: types, row, fixtures, help, screenshots.
+5. Documents and docs/changes/TASK-275.md.
+6. A real HA 2026.12.3 with the real app and integration; also the integration of main (revision 21).
+<!-- SECTION:PLAN:END -->

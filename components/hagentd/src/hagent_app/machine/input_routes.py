@@ -85,9 +85,9 @@ class InputRoutes:
     async def _put(self, request: web.Request) -> web.Response:
         spec = _spec(checked_key(request), await read_json(request))
         row, created = await self._inputs.put(self._agent_of(request), spec)
-        old = self._inputs.integration_too_old()
+        revision = self._inputs.integration_revision()
         return json_response(
-            with_warning("inputs", row.public(), old=old),
+            with_warning("inputs", row.public(), revision),
             status=201 if created else 200,
         )
 

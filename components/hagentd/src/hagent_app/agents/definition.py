@@ -712,6 +712,7 @@ class Guardrails(_Model):
                 "datetime",
                 "climate",
                 "fan",
+                "light",
                 "todo",
                 "event",
                 "image",
@@ -719,7 +720,7 @@ class Guardrails(_Model):
             ],
             ...,
         ],
-        Field(max_length=16),
+        Field(max_length=17),
         AfterValidator(_no_duplicates),
     ] = ()
 

@@ -186,9 +186,9 @@ class InputsComponent:
         self.submit: Submit | None = None
         self.room: RoomCheck | None = None
         self.entity_id: Callable[[str], str | None] | None = None
-        # True when the connected integration does not know the kinds of link
-        # revision 21 (the app sets it from the link).
-        self.integration_too_old: Callable[[], bool] = lambda: False
+        # The link revision of the connected integration, or ``None`` with no
+        # integration (the app sets it from the link).
+        self.integration_revision: Callable[[], int | None] = lambda: None
 
     def bind(self, database: Database | None) -> None:
         """Use ``database``, or none."""
@@ -494,6 +494,8 @@ class InputsComponent:
                 )
 
         async def undo() -> None:
+            if not change.stored:
+                return
             await db.run(put_back)
             # Another event of the agent can have sent the new value to HA.
             self._publish("value", agent_id, key)
@@ -524,7 +526,8 @@ class InputsComponent:
             refused = await self.room(request)
             if refused is not None:
                 raise StoreError(*refused)
-            await db.run(write)
+            if change.stored:
+                await db.run(write)
             try:
                 handle = await self.submit(request)
                 result = await _ended_early(handle)

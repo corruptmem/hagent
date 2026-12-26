@@ -389,12 +389,10 @@ class LinkComponent:
             return "withheld"
         return None
 
-    def integration_too_old(self) -> bool:
-        """True when an integration is connected, and none knows the kinds of
-        revision 21 (TASK-272)."""
-        return bool(self._connections) and all(
-            c.revision < KINDS_REVISION for c in self._connections
-        )
+    def integration_revision(self) -> int | None:
+        """The newest revision of the connected integrations (TASK-272), or
+        ``None`` with no integration."""
+        return max((c.revision for c in self._connections), default=None)
 
     async def _link_ws(self, request: web.Request) -> web.StreamResponse:
         if self._ctx is None:

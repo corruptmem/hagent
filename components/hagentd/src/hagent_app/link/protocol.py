@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 21. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 22. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -52,13 +52,15 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # field ``device`` and the field ``user_name`` of the command ``input``. The
 # managed inputs of machine agents use the messages of revision 4.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 21
+PROTOCOL_REVISION = 22
 # TASK-272: revision 21 adds more kinds of outputs and inputs. The integration
 # sends its own revision in this header of the upgrade request. No header means
 # an older integration: the app then leaves out what it cannot handle
 # (``for_revision``).
 REVISION_HEADER = "X-Hagent-Integration-Revision"
 KINDS_REVISION = 21
+# TASK-275: revision 22 adds the input ``light``.
+LIGHT_REVISION = 22
 # The message that fires one event of an event output, and the answer to it. The
 # answer is no command: it has the ID of the event and gets no response.
 OUTPUT_EVENT = "output_event"
@@ -99,9 +101,15 @@ def event_error(message: Mapping[str, Any]) -> tuple[str, str] | None:
     return known, shown(text) if isinstance(text, str) else "HA did not take the event"
 
 
-def old_can_show(kind: str, item: Mapping[str, Any]) -> bool:
-    """True when an integration below revision 21 can handle ``item``, one
-    entry of the snapshot list ``kind`` (``outputs`` or ``inputs``)."""
+def needed_revision(kind: str, item: Mapping[str, Any]) -> int:
+    """The first revision of an integration that can handle ``item``, one entry of
+    the snapshot list ``kind`` (``outputs`` or ``inputs``). 0: each one."""
+    if kind == "inputs" and item.get("platform") == "light":
+        return LIGHT_REVISION
+    return 0 if _known_before_kinds(kind, item) else KINDS_REVISION
+
+
+def _known_before_kinds(kind: str, item: Mapping[str, Any]) -> bool:
     platform = item.get("platform")
     if kind == "inputs":
         return platform in _OLD_INPUTS
@@ -116,10 +124,15 @@ def old_can_show(kind: str, item: Mapping[str, Any]) -> bool:
     )
 
 
-def old_warning(kind: str, item: Mapping[str, Any]) -> dict[str, str] | None:
-    """The warning of a ``PUT`` for an output or an input that the connected
-    integration is too old for, or ``None`` when it shows it as asked."""
-    if not old_can_show(kind, item) or item.get("device_class") == "uptime":
+def old_warning(
+    kind: str, item: Mapping[str, Any], revision: int
+) -> dict[str, str] | None:
+    """The warning of a ``PUT`` for an output or an input that an integration of
+    ``revision`` is too old for, or ``None`` when it shows it as asked."""
+    needed = needed_revision(kind, item) or KINDS_REVISION
+    if revision >= needed:
+        return None
+    if needed_revision(kind, item) or item.get("device_class") == "uptime":
         text = "HA does not show this entity"
     elif kind == "inputs" and item.get("mode") == "password":
         text = "HA shows the text of this password"
@@ -128,13 +141,13 @@ def old_warning(kind: str, item: Mapping[str, Any]) -> dict[str, str] | None:
     return {
         "code": "integration_too_old",
         "message": f"{text}: the hagent integration in HA is older than link "
-        f"revision {KINDS_REVISION}; the operator must update it",
+        f"revision {needed}; the operator must update it",
     }
 
 
-def _old_agent(agent: Mapping[str, Any]) -> dict[str, Any]:
+def _old_agent(agent: Mapping[str, Any], revision: int) -> dict[str, Any]:
     kept = {
-        kind: [item for item in agent[kind] if old_can_show(kind, item)]
+        kind: [i for i in agent[kind] if needed_revision(kind, i) <= revision]
         for kind in ("outputs", "inputs")
         if kind in agent
     }
@@ -144,12 +157,15 @@ def _old_agent(agent: Mapping[str, Any]) -> dict[str, Any]:
 def for_revision(message: dict[str, Any], revision: int) -> dict[str, Any]:
     """``message`` without the outputs and the inputs that an integration of
     ``revision`` cannot handle. The other entities of the agent stay."""
-    if revision >= KINDS_REVISION:
+    if revision >= PROTOCOL_REVISION:
         return message
     if message.get("type") == "agent":
-        return {**message, "agent": _old_agent(message["agent"])}
+        return {**message, "agent": _old_agent(message["agent"], revision)}
     if message.get("type") == "hello":
-        return {**message, "agents": [_old_agent(a) for a in message["agents"]]}
+        return {
+            **message,
+            "agents": [_old_agent(a, revision) for a in message["agents"]],
+        }
     return message
 
 
