@@ -128,6 +128,16 @@ def test_podman_waits_longer_than_the_watchdog() -> None:
     assert "S6_SERVICES_GRACETIME" not in (DEPLOY / "Dockerfile").read_text()
 
 
+def test_the_unit_closes_the_connections_that_podman_accepted() -> None:
+    """TASK-273: only sockets of the cgroup of the unit, and an error of the
+    step does not stop the app."""
+    [step] = _unit("ExecStartPost")
+    assert step.startswith("-/usr/bin/ss -K ")
+    assert step.endswith(" cgroup /system.slice/%n")
+    # With the network of the host, the step would see the sockets of the app.
+    assert _unit("Network") == []
+
+
 @pytest.mark.parametrize(("code", "halts"), [(0, False), (1, True), (256, False)])
 def test_the_finish_script_stops_the_container_after_an_error(
     code: int, halts: bool, tmp_path: Path

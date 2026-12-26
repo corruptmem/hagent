@@ -191,9 +191,12 @@ export function useChangeEvents(): void {
     };
     // An app with a fault that closes each socket keeps its delay: the watch
     // looks only at a socket that is there.
+    // A socket that does not open counts also on a hidden page: a browser opens
+    // the sockets to one address one at a time, so it blocks the other tabs
+    // (TASK-273).
     const watch = setInterval(() => {
-      if (document.visibilityState === "visible" && timer === undefined)
-        revive(SILENT_MS);
+      if (timer !== undefined) return;
+      if (document.visibilityState === "visible" || !open) revive(SILENT_MS);
     }, WATCH_MS);
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onOnline);

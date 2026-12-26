@@ -57,6 +57,9 @@ default port is 8099.
   with an encoded separator (`%2F` or `%5C`) is never exempt.
 - Each frame holds one JSON object. The largest frame is 16 MiB.
 - Both sides send WebSocket pings every 30 seconds.
+- The app must answer the upgrade request in 10 seconds and send the `hello`
+  in 10 more seconds. Else the integration closes the connection and tries
+  again (TASK-273).
 
 The app keeps the secret in the file `link_secret` in its data directory.
 Only the owner can read the file (mode 0600). The user reads the host, the

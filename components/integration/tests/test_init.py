@@ -16,6 +16,7 @@ from typing import Any
 import probatio
 import pytest
 from custom_components.hagent import const
+from custom_components.hagent import link as link_module
 from custom_components.hagent.ai_task import (
     EVALUATE,
     HagentAITaskEntity,
@@ -135,6 +136,32 @@ async def test_link_recovers_after_a_drop(
     await wait_for(hass, lambda: state(hass, link) == STATE_ON)
     await wait_for(hass, lambda: state(hass, status) == "idle")
     assert fake_app.connects == 2
+
+
+async def test_link_recovers_from_a_connection_with_no_answer(
+    hass: HomeAssistant, fake_app: FakeApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-273: something accepts the connection and never answers."""
+    monkeypatch.setattr(link_module, "CONNECT_TIMEOUT", 0.2)
+    port = fake_app.port
+    await fake_app.stop()
+    accepted: list[asyncio.StreamWriter] = []
+
+    async def accept(
+        _reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        accepted.append(writer)
+
+    silent = await asyncio.start_server(accept, "127.0.0.1", port)
+    entry = await setup_entry(hass, fake_app)
+    link = link_entity(hass, entry.entry_id)
+    await wait_for(hass, lambda: len(accepted) > 1)
+    assert state(hass, link) == STATE_OFF
+    silent.close()
+    for writer in accepted:
+        writer.close()
+    await fake_app.start()  # the same port
+    await wait_for(hass, lambda: state(hass, link) == STATE_ON)
 
 
 async def test_app_down_at_start_loads_the_entry_with_the_link_off(
