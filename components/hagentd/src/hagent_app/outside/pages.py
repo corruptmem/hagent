@@ -87,8 +87,8 @@ def consent_page(ask: Ask, *, error: str | None = None) -> web.Response:
         place = escape(ask.place)
         if ask.local:
             place = (
-                f"a program on this computer<small>{place}. Each program here can "
-                "use this name.</small>"
+                f"a program on this computer<small>{place}. hagent cannot check "
+                "which program it is.</small>"
             )
         facts.append(("Goes to", place))
     facts.append(("Signed in as", escape(ask.person)))
