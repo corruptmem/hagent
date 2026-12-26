@@ -422,6 +422,11 @@ fn convert(arg: &Arg, raw: &str, stdin: &mut Stdin) -> Result<Value> {
             let number = raw.parse::<f64>().ok().filter(|n| n.is_finite());
             Value::from(number.ok_or_else(|| bad("a number"))?)
         }
+        Ty::OnOff => match raw {
+            "on" => Value::Bool(true),
+            "off" => Value::Bool(false),
+            _ => return Err(bad("on or off")),
+        },
         Ty::Bool => Value::Bool(raw.parse().map_err(|_| bad("true or false"))?),
         Ty::Value => {
             let text = if raw == "-" {

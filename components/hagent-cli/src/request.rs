@@ -42,9 +42,9 @@ pub fn build(args: &Args) -> Result<Built> {
         }
         match arg.to {
             To::Path => {
-                let value = args.text(arg.name).unwrap_or_default();
+                let value = values.first().map_or_else(String::new, |v| plain(v));
                 let name = format!("<{}>", arg.name);
-                path = path.replace(&name, &segment(arg.value, value)?);
+                path = path.replace(&name, &segment(arg.value, &value)?);
             }
             To::Query(key) => {
                 let texts: Vec<String> = values.iter().map(|v| plain(v)).collect();

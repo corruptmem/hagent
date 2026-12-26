@@ -531,6 +531,7 @@ class MachineComponent:
         await self.origins.start()
         self._harness = MachineHarness(self)
         self._harnesses.bind(self._harness)
+        self._bind_rooms(ctx.db)
         self._tasks = [
             asyncio.create_task(self._reconcile(managed), name="machine-reconcile"),
             asyncio.create_task(self._pool_watch(), name="machine-pool"),
@@ -544,6 +545,20 @@ class MachineComponent:
             asyncio.create_task(self.repos.run(), name="machine-repos"),
         ]
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
+
+    def _bind_rooms(self, db: Database) -> None:
+        """Connect the news of the rooms with the inbox and the machines
+        (TASK-276)."""
+        rooms, inbox, harness = self.rooms, self.inbox, self._harness
+        if rooms is None or inbox is None or harness is None:
+            return
+        inbox.room_changed = rooms.activity
+        # The program of the next start can be an older one, so it must say again
+        # that it can hear.
+        self._machines().starting = functools.partial(rooms.forget_hearing, db)
+        self._machines().started = functools.partial(rooms.woke, db)
+        rooms.deliver = inbox.added
+        rooms.wake = harness.wake
 
     def _make_egress(
         self,
@@ -749,11 +764,11 @@ class MachineComponent:
     # ------------------------------------------------- MachineRuntime
 
     async def ensure(self, agent_id: str) -> None:
-        """Make the machine run: an invocation needs it. The agent is on,
-        else the router does not invoke it. A machine that the operator
-        stopped stays off: its inbox items wait (TASK-210.25)."""
+        """Make the machine run: an invocation or news needs it. The machine of
+        an agent that a person turned off a moment ago stays off, and so does a
+        machine that the operator stopped: its inbox items wait (TASK-210.25)."""
         async with self._agent_lock(agent_id):
-            if await self.held(agent_id):
+            if not await self._may_run(agent_id):
                 return
             with caused("app", "The agent has work"):
                 await self._run_machine(agent_id)
@@ -957,6 +972,9 @@ class MachineComponent:
         # The next run of the app then knows who caused the change.
         if self._db is not None:
             await self._db.run(lambda c: states.end_step(c, agent_id))
+        if self.rooms is not None:
+            # A failed start of the operator ended the hold: the news tries again.
+            self.rooms.poke()
 
     @contextlib.contextmanager
     def _moving(self, agent_id: str, move: str) -> Iterator[None]:
@@ -1203,6 +1221,9 @@ class MachineComponent:
         if self.radio_streams is not None:
             # And the radio scope: end the streams that it no longer permits.
             self.radio_streams.recheck(agent_id)
+        if self.rooms is not None:
+            # The agent can be on again: its news waited.
+            self.rooms.poke()
         if self.egress is not None:
             # Before the lock: a step of the machine can hold it for minutes.
             await self.egress.apply(agent_id)

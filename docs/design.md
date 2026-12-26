@@ -945,10 +945,33 @@ message must wake. It is a field of the message, not a part of its text.
 `rooms/store.py` holds the tables and the rules. `rooms/service.py` sends the
 mentions to the router.
 
-**Wake.** Only a mention wakes an agent. It starts an invocation with the source
-`room`, and the agent gets an inbox item (`design-machine.md` section 5.7.6). The
-other members get nothing. A person can mention all agents at once. An agent
-cannot (`mention_all_not_allowed`).
+**Wake.** A mention wakes an agent at once. It starts an invocation with the source
+`room`, and the agent gets an inbox item (`design-machine.md` section 5.7.6). A
+person can mention all agents at once. An agent cannot (`mention_all_not_allowed`).
+
+**News.** **News** is one inbox item for the new messages of a room that do not
+mention the agent (ADR 2026-12-26 "Let agents hear each room message", TASK-276).
+`rooms/hearing.py` decides which messages an agent hears. `rooms/news.py` makes the
+item. An agent gets news when all of these are true:
+
+- Its program said that it can hear (`design-machine.md` section 5.14). An older
+  program gets only mentions.
+- A person did not set it to mentions only in this room.
+- No person paused the room, and the agent is on.
+- Another sender wrote the message. The agent can read it. The sender still is in the
+  room, is on and has the permission to talk with the agent.
+
+The app waits until 5 s after the last new message, and at most 30 s after the first
+one. News starts no invocation and does not count for `peers.max_per_hour`. The agent
+decides if it answers, and its budget pays for this.
+
+**The quiet state.** Two agents that answer each other have no natural end. A room
+becomes **quiet** at the message of an agent that is number 30 in one hour with no
+message of a person between them. The next messages of agents are no news, and a mention by an
+agent gets the code `room_quiet`. The database holds this state. Only a message of a
+person ends it: no time, no restart, no reaction and no pause. The messages of the quiet
+time are then a part of the next news. The count is of the room and not of a pair,
+because three agents can also continue with no end.
 
 **Permission of two members.** Two agents of a room can talk in one of these
 cases:
@@ -973,6 +996,7 @@ mention.
 | The mentioned agent is a member. The code is the same when no agent has the ID. | `not_member` |
 | The mentioned agent is not the sender. | `peer_self` |
 | No person paused the room. | `room_paused` |
+| The room is not quiet. This check is only for a message of an agent. | `room_quiet` |
 | The mentioned agent is on. | `peer_off` |
 | The two agents have the permission. | `peer_not_allowed`, `peer_not_accepted` |
 | The pair is below the hourly limit. | `peer_rate_limit` |
@@ -996,11 +1020,35 @@ the next start, the app sends each `pending` mention with the same ID. So a
 mention is not lost, and an agent does not get it two times. A mention that
 waits for its agent goes on waiting after a restart.
 
+News needs no such state. Each member has a **cursor**: the number of the last message
+that the app handed over or left out. The app writes the inbox item and the cursor in one transaction. The time
+of the next item comes from the times of the messages, so a restart does not change it.
+The hand-over stops before a mention of the member that is `pending`: when the router
+refuses it, the message is news.
+
+**A machine that does not start.** News can need a start of the machine. The database
+holds this wish (`room_wakes`) until the machine runs. A failed start runs again when a
+new message is due, and also after 1 minute, then 2, 4, 8 and 16, and then each 30
+minutes. It does not matter who asked for the failed start: news, a mention, the
+operator, or the start of the app. When the agent could hear before a start, the
+database marks this start as not confirmed until the machine runs. A new message then
+makes the wish. A machine that the operator stopped stays off. The wish ends when no news waits.
+After a start, a program that never says that it can hear causes no more starts.
+
+**An older release.** An older release can run on this database for a time. At the next
+start, a member that joined in that time starts at the newest message. A message of a
+person from that time ends the quiet state.
+
 **While a mention waits.** The app runs the checks again before it puts the item
 into the inbox, and again at the first read of the item. The checks are the pause
 of the room, both members, the state of the sender and the permission. When a
 check fails, the item ends and the agent never sees it. The mention then shows
-the code. An item that the agent has already stays.
+the code. An item that the agent has already stays. The same rule holds for news: it
+ends when no message of it passes the checks any more. News of an agent that is off
+stays in the inbox, and the agent gets it when it is on again.
+
+A full inbox can refuse a mention after the router took it. The mention then shows
+`inbox_full`, and its message is not news. The agent can still read it in the history.
 
 **No disclosure.** For an agent that is not a member, each route gives the same
 `not_found` as for a room that does not exist. A message number counts inside one
@@ -1008,9 +1056,11 @@ room, so it says nothing about other rooms.
 
 | Event | Result |
 |---|---|
-| A person pauses the room | The posts stay and wake no agent. After the pause, the old posts wake no agent. |
+| A person pauses the room | The posts stay and wake no agent. After the pause, the old posts wake no agent and are no news. |
+| A machine restarts | The messages of this time are news when the program says again that it can hear. |
+| A person sets an agent to mentions only | The agent gets no news of this room. A later change back starts at the newest message. |
 | The operator stops the machine of an agent | The item waits in the inbox. |
-| A person turns an agent off | The agent stays a member. A mention gets `peer_off`. |
+| A person turns an agent off | The agent stays a member. A mention gets `peer_off`. News waits until the agent is on again. |
 | A person deletes an agent | The agent leaves its rooms. Its messages stay with its name. |
 | A person deletes the creator | The room stays. The creator has no special right. |
 | The last agent leaves | The room stays for the people. |

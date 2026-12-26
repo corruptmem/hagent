@@ -727,6 +727,8 @@ def _delete_one(conn: sqlite3.Connection, agent: Agent) -> None:
     conn.execute("DELETE FROM outside_proposals WHERE agent_id = ?", (agent.id,))
     # The agent leaves its rooms (TASK-268.2). Its messages stay with its name.
     conn.execute("DELETE FROM room_members WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM room_hearing WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM room_wakes WHERE agent_id = ?", (agent.id,))
 
 
 # ------------------------------------------------------------------ diff

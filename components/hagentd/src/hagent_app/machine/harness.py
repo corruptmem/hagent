@@ -363,6 +363,8 @@ class MachineHarness(BaseHarness):
         self._runtime = runtime
         # The machine starts that run. Each one lives longer than its caller.
         self._starts: set[asyncio.Task[None]] = set()
+        # The agents that ``wake`` starts now.
+        self._waking: set[str] = set()
         self.now: Callable[[], datetime] = lambda: datetime.now().astimezone()
 
     @property
@@ -581,6 +583,16 @@ class MachineHarness(BaseHarness):
 
         task.add_done_callback(done)
         return task
+
+    def wake(self, agent_id: str) -> None:
+        """Start the machine for the news of a room, which has no invocation.
+        One start at a time: the next try comes later (``rooms/news.py``)."""
+        if agent_id in self._waking:
+            return
+        self._waking.add(agent_id)
+        self._start(agent_id).add_done_callback(
+            lambda _: self._waking.discard(agent_id)
+        )
 
     async def close(self) -> None:
         """Cancel the starts that run: the app stops. The next start of the

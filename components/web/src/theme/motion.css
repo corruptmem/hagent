@@ -112,6 +112,12 @@ table.data tbody tr:active {
   animation: hg-pop var(--hg-duration-fast) var(--hg-easing) backwards;
 }
 
+/* The picker scrolls into view when it opens, so it has its full size at once
+ * (TASK-276.2). */
+.menu-popover.room-picker {
+  animation-name: hg-fade;
+}
+
 /* The slash palette opens above the message box. */
 .slash-palette {
   transform-origin: bottom left;

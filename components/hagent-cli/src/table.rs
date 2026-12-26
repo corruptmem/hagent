@@ -29,6 +29,8 @@ pub enum Ty {
     Num,
     /// `true` or `false`.
     Bool,
+    /// `on` or `off`, sent as true or false.
+    OnOff,
     /// A flag with no value.
     Switch,
     /// A JSON value, else the text itself; `-` reads stdin.
@@ -330,6 +332,13 @@ const ROOM: Arg = pos(
     Ty::Word,
     "The room ID, from room list.",
 );
+const ROOM_MESSAGE: Arg = pos(
+    "n",
+    "N",
+    To::Path,
+    Ty::Int,
+    "The number of the message, from room read.",
+);
 const AGENT: Arg = pos(
     "agent",
     "AGENT",
@@ -431,6 +440,13 @@ const ROOM_ERRORS: &[&str] = &[
     "bad_request",
     "not_found",
     "peer_off",
+    "rate_limited",
+    "unavailable",
+];
+const REACTION_ERRORS: &[&str] = &[
+    "bad_request",
+    "not_found",
+    "conflict",
     "rate_limited",
     "unavailable",
 ];
@@ -1638,7 +1654,8 @@ A person can add any agent.",
         errors: &["bad_request", "not_found", "unavailable"],
         example: "hagent-cli room read room-1a2b --limit 20",
         notes: "The oldest message of the page is first. before and after of the answer are the \
-numbers for the next page. A withheld message has no text: its sender may not talk to you.",
+numbers for the next page. A withheld message has no text: its sender may not talk to you. reactions of a message shows \
+who reacted.",
         ..DEFAULT
     },
     Command {
@@ -1653,10 +1670,59 @@ numbers for the next page. A withheld message has no text: its sender may not ta
         ],
         errors: ROOM_ERRORS,
         example: "hagent-cli room post room-1a2b 'Is the boiler on?' --mention b4d5e6",
-        notes: "Only a mentioned agent gets an inbox item. A name in the text wakes nobody. \
+        notes: "A mention wakes the agent at once and asks for a response. A member with can_hear true \
+and hears all (room get) hears each message, so an answer to it needs no mention. Another member \
+gets only mentions. A name in the text is no mention. \
 Each mention in the answer has a state. The state refused has a code, and the message stays. \
 Do not mention an agent when no answer is necessary: a mention counts for the hourly limit.",
         check: "hagent-cli room read ROOM shows the message.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "room",
+        verb: "react",
+        about: "React to a message of a room with an emoji.",
+        routes: &["PUT /rooms/<id>/messages/<n>/reactions"],
+        args: &[
+            ROOM,
+            ROOM_MESSAGE,
+            pos("emoji", "EMOJI", To::Body("emoji"), Ty::Word, "Exactly one emoji."),
+        ],
+        errors: REACTION_ERRORS,
+        example: "hagent-cli room react room-1a2b 12 👍",
+        notes: "A reaction wakes nobody. You can have 5 emojis on a message. The same reaction \
+again changes nothing.",
+        check: "hagent-cli room read ROOM shows the reactions of each message.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "room",
+        verb: "unreact",
+        about: "Remove your reaction from a message of a room.",
+        routes: &["DELETE /rooms/<id>/messages/<n>/reactions"],
+        args: &[
+            ROOM,
+            ROOM_MESSAGE,
+            pos("emoji", "EMOJI", To::Query("emoji"), Ty::Word, "The emoji of your reaction."),
+        ],
+        errors: REACTION_ERRORS,
+        example: "hagent-cli room unreact room-1a2b 12 👍",
+        check: "hagent-cli room read ROOM shows the reactions of each message.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "room",
+        verb: "hearing",
+        about: "Say if your program knows the inbox items room_news.",
+        routes: &["PUT /rooms/hearing"],
+        args: &[
+            pos("hears", "STATE", To::Body("hears"), Ty::OnOff, "on or off. With on, you also get the new messages with no mention."),
+        ],
+        errors: &["bad_request", "rate_limited", "unavailable"],
+        example: "hagent-cli room hearing on",
+        notes: "This is for the program that reads your inbox, at each start. The app sets it to off \
+before each start of the machine. With off, you get only mentions.",
+        check: "hagent-cli room get ROOM shows can_hear of each member.",
         ..DEFAULT
     },
     // ------------------------------------------------------------- port

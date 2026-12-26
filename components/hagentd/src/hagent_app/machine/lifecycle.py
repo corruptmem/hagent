@@ -290,6 +290,10 @@ class Machines:
         self.stopping: Callable[[str], AbstractContextManager[None]] = lambda _id: (
             contextlib.nullcontext()
         )
+        # Runs before a machine that is off starts (``RoomService.forget_hearing``).
+        self.starting: Callable[[str], Awaitable[None]] | None = None
+        # Runs when the machine runs after a start (``RoomService.woke``).
+        self.started: Callable[[str], Awaitable[None]] | None = None
         # The limits of the machine of an agent (TASK-210.30): the definition
         # field ``machine.limits`` under the settings. The app binds it; the
         # default gives the settings.
@@ -448,9 +452,13 @@ class Machines:
             result = await self._start_machine(agent_id)
             if result.started:
                 await self._look(agent_id, "start")
+        if self.started is not None:
+            await self.started(agent_id)
         return result
 
-    async def _start_machine(self, agent_id: str) -> StartResult:
+    async def _start_machine(  # noqa: PLR0912 - one branch for each fault
+        self, agent_id: str
+    ) -> StartResult:
         """Start the machine. With the host switch ``quota_override``, Incus
         starts a machine with a full disk as each other machine. Without it,
         Incus can refuse the start: the root disk then gets the reserve, and
@@ -483,6 +491,8 @@ class Machines:
             # without it restarts.
             if await self._add_filter(paths) and await self._runs(paths.machine):
                 await self._restart_for_filter(agent_id, paths)
+            if self.starting is not None and await self._is_off(paths.machine):
+                await self.starting(agent_id)
             self.start_disk_full.discard(agent_id)
             try:
                 return await self._start(agent_id, paths)
@@ -615,6 +625,14 @@ class Machines:
         except IncusError:
             return False
         return state.get("status") in {"Running", "Frozen"}
+
+    async def _is_off(self, name: str) -> bool:
+        """True only when Incus says so: not after an error."""
+        try:
+            state = await self._incus.state(name)
+        except IncusError:
+            return False
+        return state.get("status") not in {"Running", "Frozen"}
 
     async def _start(self, agent_id: str, paths: MachinePaths) -> StartResult:
         try:

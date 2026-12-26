@@ -9037,6 +9037,160 @@ button.ghost.room-members {
   overflow-wrap: anywhere;
 }
 
+/* The reactions (TASK-276.2). */
+.room-react {
+  /* Not the parent of the picker for its place: the message is. */
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  height: 0;
+}
+
+.room-list .traffic-message {
+  position: relative;
+}
+
+.room-react-button.ghost.icon-only {
+  position: relative;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  color: var(--hg-color-text-muted);
+}
+
+.room-emoji {
+  font-size: 16px;
+  line-height: 1.2;
+}
+
+.room-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.is-own > .room-reactions {
+  justify-content: flex-end;
+}
+
+.room-reactions button.room-reaction {
+  gap: 4px;
+  max-width: 100%;
+  min-height: var(--hg-control-height-s);
+  padding: 0 var(--hg-space-2);
+  border-radius: var(--hg-radius-pill);
+  box-shadow: none;
+  color: var(--hg-color-text);
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-normal);
+}
+
+.room-reactions button.room-reaction[aria-pressed="true"],
+.room-picker-grid button[aria-pressed="true"] {
+  border-color: var(--hg-color-primary-text);
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+}
+
+.room-picker {
+  position: absolute;
+  z-index: 3;
+  top: 24px;
+  left: 0;
+  box-sizing: border-box;
+  width: min(336px, calc(100vw - 32px));
+  padding: var(--hg-space-2);
+  border-radius: 12px;
+  background: var(--hg-menu-fill);
+  box-shadow: var(--hg-elevation-menu);
+  color: var(--hg-color-text);
+  font-size: var(--hg-font-size-s);
+}
+
+.is-own .room-picker {
+  right: 0;
+  left: auto;
+}
+
+.room-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+.room-picker-grid button.room-emoji {
+  min-width: 0;
+  height: 40px;
+  padding: 0;
+  font-size: 20px;
+}
+
+.room-picker-other {
+  display: flex;
+  gap: var(--hg-space-2);
+  margin-top: var(--hg-space-2);
+}
+
+.room-picker-other input {
+  flex: 1;
+  min-width: 0;
+}
+
+.room-picker .error {
+  margin: var(--hg-space-1) 0 0;
+}
+
+.room-picker-who {
+  max-height: 120px;
+  margin: var(--hg-space-2) 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.room-activity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--hg-space-3);
+  margin: 0;
+  padding: 4px 14px 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
+}
+
+.room-activity:empty {
+  padding: 0;
+}
+
+.room-reading {
+  color: var(--hg-color-text);
+}
+
+.tag-name {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-agents .room-agent-name {
+  flex: 1;
+}
+
+.room-agents select {
+  width: auto;
+}
+
+.room-agents .error {
+  flex-basis: 100%;
+}
+
 .machine-rows .meta + .machine-room-link {
   margin-left: 6px;
   font-size: var(--hg-font-size-s);
@@ -9057,28 +9211,58 @@ button.ghost.room-members {
   margin-top: 2px;
 }
 
-.room-wake {
-  padding: 10px 14px 0;
-}
-
-/* Many agents scroll in their own box: the messages keep their room. */
-.room-wake-agents {
+/* The tags above the text (TASK-276.2). */
+.room-tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  /* Many tags scroll in their own box: the messages keep their room. */
   max-height: 104px;
+  padding: 10px 14px 0;
   overflow-y: auto;
 }
 
-.room-wake-agents .filter-chip {
+/* The button is the tap area, and the chip in it is what shows. */
+button.ghost.room-tag {
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-height: 0;
+  padding: 0;
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-normal);
 }
 
-.room-wake-line {
-  margin: 6px 0 0;
+.room-tag-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+}
+
+.room-tag-chip .icon {
+  flex: none;
+}
+
+.room-tag-line {
+  margin: 0;
+  padding: 10px 14px 0;
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
   overflow-wrap: anywhere;
+}
+
+.room-tag-line:empty {
+  display: none;
+}
+
+.slash-item[aria-disabled="true"] {
+  background: none;
+  color: var(--hg-color-text-muted);
+  cursor: default;
 }
 
 .room-agents {
@@ -9128,8 +9312,14 @@ button.ghost.room-members {
 }
 
 @media (max-width: 720px) {
-  .room-wake {
-    padding: 8px 10px 0;
+  .room-tag-chips {
+    gap: 0 6px;
+    padding: 4px 10px 0;
+  }
+
+  button.ghost.room-tag {
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .room-head {
@@ -9140,9 +9330,43 @@ button.ghost.room-members {
     margin-inline: var(--hg-space-2);
   }
 
-  .room-wake-agents .filter-chip,
   button.ghost.room-members {
     min-height: 44px;
+  }
+
+  .room-reactions button.room-reaction {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* The box of the tap around the small button. */
+  .room-react-button.ghost.icon-only::after {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 46px;
+    height: 46px;
+    content: "";
+    transform: translate(-50%, -50%);
+  }
+
+  .room-picker-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .room-picker-grid button.room-emoji {
+    height: 44px;
+  }
+
+  /* The name of the agent has its own line. */
+  .room-agents li:has(select) {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    padding: var(--hg-space-2) 0;
+  }
+
+  .room-agents li:has(select) .room-agent-name {
+    flex-basis: 100%;
   }
 }
 

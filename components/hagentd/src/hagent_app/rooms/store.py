@@ -8,6 +8,8 @@ Terms:
   each member that joined before it.
 - **Withheld message**: a message that a member must not read, because the
   sender and the member had no permission to talk.
+- **Quiet**: only agents talked for a while (``QUIET_POSTS``). Then no message of
+  an agent wakes an agent, until a person posts.
 
 Two members have the **permission** to talk when the one that joined last has a
 grant, or when the links between them hold in both directions.
@@ -30,6 +32,7 @@ from typing import Any, Final, Literal
 
 from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent
+from hagent_app.common.traces import utc_text
 from hagent_app.peers.rules import list_refusal, sender_refusal
 from hagent_app.peers.service import RATE_WINDOW, pair_count
 from hagent_app.storage.database import transaction
@@ -48,11 +51,17 @@ MAX_POSTS: Final = 600
 # message goes before its hour ends.
 MAX_MESSAGES: Final = 10_000
 RETENTION_DAYS: Final = 90
+# The messages of agents in ``QUIET_WINDOW``, with no message of a person between
+# them, that make a room quiet.
+QUIET_POSTS: Final = 30
+QUIET_WINDOW: Final = timedelta(hours=1)
 DEFAULT_LIMIT: Final = 50
 MAX_LIMIT: Final = 200
 
 NOT_FOUND: Final = "no room of yours has this ID"
 
+# The agents that one run read already: an agent has a large definition.
+type Known = dict[str, Agent | None]
 type Refusal = tuple[str, str]
 
 
@@ -167,6 +176,19 @@ def checked_agents(value: Any, what: str) -> list[str]:
     return found
 
 
+def checked_hears(value: Any) -> str:
+    if value not in ("all", "mentions"):
+        raise RoomError("bad_request", "hears must be all or mentions")
+    return str(value)
+
+
+def checked_number(value: str) -> int:
+    """The number of a message in a path."""
+    if _NUMBER.fullmatch(value) is None:
+        raise RoomError("not_found", "the room has no message with this number")
+    return int(value)
+
+
 def checked_flag(value: Any, what: str) -> bool:
     if value is not None and not isinstance(value, bool):
         raise RoomError("bad_request", f"{what} must be true or false")
@@ -205,16 +227,24 @@ def checked_fields(body: Any, *names: str) -> dict[str, Any]:
 
 
 def _members(
-    conn: sqlite3.Connection, room_id: str, only: Sequence[str] | None = None
+    conn: sqlite3.Connection,
+    room_id: str,
+    only: Iterable[str] | None = None,
+    known: Known | None = None,
 ) -> dict[str, Member]:
-    """The members in the order of their joins: all, or the ones of ``only``."""
+    """The members in the order of their joins: all, or the ones of ``only``. An
+    agent that is in ``known`` is not read again."""
+    known = {} if known is None else known
     found = {}
     for row in conn.execute(
         "SELECT * FROM room_members WHERE room_id = ? AND (? IS NULL"
         " OR agent_id IN (SELECT value FROM json_each(?))) ORDER BY joined",
-        (room_id, *[None if only is None else json.dumps(only)] * 2),
+        (room_id, *[None if only is None else json.dumps(list(only))] * 2),
     ).fetchall():
-        agent = agent_store.find_agent(conn, row["agent_id"])
+        agent_id = str(row["agent_id"])
+        if agent_id not in known:
+            known[agent_id] = agent_store.find_agent(conn, agent_id)
+        agent = known[agent_id]
         if agent is not None:
             found[agent.id] = Member(agent, int(row["joined"]), bool(row["granted"]))
     return found
@@ -347,10 +377,42 @@ def _join(
         (now, room_id),
     ).fetchone()[0]
     conn.execute(
-        "INSERT INTO room_members (room_id, agent_id, joined, granted, added_at)"
-        " VALUES (?, ?, ?, ?, ?) ON CONFLICT (room_id, agent_id) DO UPDATE SET"
+        "INSERT INTO room_members (room_id, agent_id, joined, granted, added_at,"
+        " heard) VALUES (?, ?, ?, ?, ?, (SELECT last_message FROM rooms WHERE id = ?))"
+        " ON CONFLICT (room_id, agent_id) DO UPDATE SET"
         " joined = excluded.joined, granted = excluded.granted",
-        (room_id, agent_id, joined, int(granted), now),
+        (room_id, agent_id, joined, int(granted), now, room_id),
+    )
+
+
+def end_news(
+    conn: sqlite3.Connection, agent_id: str, room_id: str | None = None
+) -> list[dict[str, Any]]:
+    """End the news of the agent that no read took, of one room or of all. Return
+    the data of the items."""
+    now = utc_text(datetime.now(UTC))
+    return [
+        json.loads(r[0])
+        for r in conn.execute(
+            "UPDATE machine_inbox INDEXED BY machine_inbox_rooms SET state = 'expired',"
+            " updated_at = ?, ended_at = ?,"
+            " data = json_set(data, '$.ended_by', 'cancel') WHERE agent_id = ?"
+            " AND kind IN ('room', 'room_news') AND state IN ('queued', 'leased')"
+            " AND kind = 'room_news' AND state = 'queued'"
+            " AND (? IS NULL OR json_extract(data, '$.room.id') = ?) RETURNING data",
+            (now, now, agent_id, room_id, room_id),
+        ).fetchall()
+    ]
+
+
+def start_at_newest(conn: sqlite3.Connection, room_id: str, agent_id: str) -> None:
+    """The messages up to now are no news for the member any more."""
+    end_news(conn, agent_id, room_id)
+    conn.execute(
+        "UPDATE room_members SET heard ="
+        " (SELECT last_message FROM rooms WHERE id = room_id)"
+        " WHERE room_id = ? AND agent_id = ?",
+        (room_id, agent_id),
     )
 
 
@@ -445,6 +507,7 @@ def remove_member(conn: sqlite3.Connection, room_id: str, agent_id: str) -> None
             "DELETE FROM room_members WHERE room_id = ? AND agent_id = ?",
             (room_id, agent_id),
         )
+        end_news(conn, agent_id, room_id)
         conn.execute("UPDATE rooms SET changed_at = ? WHERE id = ?", (_now(), room_id))
 
 
@@ -453,9 +516,12 @@ def change(
 ) -> None:
     now = _now()
     with transaction(conn):
-        _room(conn, room_id)
+        room = _room(conn, room_id)
         if name is not None:
             conn.execute("UPDATE rooms SET name = ? WHERE id = ?", (name, room_id))
+        if paused is False and room["paused_at"] is not None:
+            for agent_id in _members(conn, room_id):
+                start_at_newest(conn, room_id, agent_id)
         if paused is not None:
             conn.execute(
                 "UPDATE rooms SET paused_at = CASE WHEN ? THEN COALESCE(paused_at, ?)"
@@ -476,11 +542,12 @@ def post(  # noqa: PLR0913 - the message and who sends it
     mention: Sequence[str],
     *,
     mention_all: bool = False,
+    now: datetime | None = None,
 ) -> Posted:
     """Store a message with its mentions. Each accepted mention is ``pending``
     and has the ID of its invocation. A refused mention does not lose the
     message."""
-    now = datetime.now(UTC)
+    now = now or datetime.now(UTC)
     at = now.isoformat()
     with transaction(conn):
         author = by.id if by.kind == "agent" else None
@@ -552,6 +619,7 @@ def post(  # noqa: PLR0913 - the message and who sends it
                     if other is not me and pair_refusal(me, other) is not None
                 ],
             )
+        _set_quiet(conn, room, message_id, by, now)
         conn.execute(
             "DELETE FROM room_messages WHERE room_id = ? AND id <= ? AND at < ?",
             (room_id, message_id - MAX_MESSAGES, since),
@@ -559,7 +627,31 @@ def post(  # noqa: PLR0913 - the message and who sends it
     return posted
 
 
-def _mention_refusal(
+def _set_quiet(
+    conn: sqlite3.Connection,
+    room: sqlite3.Row,
+    message_id: int,
+    by: Sender,
+    now: datetime,
+) -> None:
+    """Set or end the quiet state after the message ``message_id``. Only a message
+    of a person ends it."""
+    after = room["quiet_after"]
+    if by.kind == "person":
+        after = None
+    elif after is None:
+        since = (now - QUIET_WINDOW).isoformat()
+        posts = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT sender_kind, at FROM room_messages"
+            " WHERE room_id = ? ORDER BY id DESC LIMIT ?)"
+            " WHERE sender_kind = 'agent' AND at >= ?",
+            (room["id"], QUIET_POSTS, since),
+        ).fetchone()[0]
+        after = message_id if posts >= QUIET_POSTS else None
+    conn.execute("UPDATE rooms SET quiet_after = ? WHERE id = ?", (after, room["id"]))
+
+
+def _mention_refusal(  # noqa: PLR0911 - one return for each check
     conn: sqlite3.Connection,
     room: sqlite3.Row,
     me: Member | None,
@@ -570,6 +662,9 @@ def _mention_refusal(
     person: a person needs no link and has no hourly limit."""
     if room["paused_at"] is not None:
         return "room_paused", "a person paused the room"
+    if me is not None and room["quiet_after"] is not None:
+        msg = "only agents talked for a while: agents wake again after a person posts"
+        return "room_quiet", msg
     peer = target.agent
     if not peer.enabled:
         return "peer_off", f"the agent {peer.name!r} is turned off"
@@ -678,6 +773,57 @@ def _mentions(
     return found
 
 
+def _reactions(
+    conn: sqlite3.Connection, room_id: str, reader: str | None, ids: Iterable[int]
+) -> dict[int, list[dict[str, Any]]]:
+    """The reactions on each message, the oldest emoji first. An agent does not
+    get a reaction of an agent that it may not talk with, as it does not get the
+    text of its messages."""
+    rows = conn.execute(
+        "SELECT * FROM room_reactions WHERE room_id = ?"
+        " AND message_id IN (SELECT value FROM json_each(?)) ORDER BY id",
+        (room_id, json.dumps(list(ids))),
+    ).fetchall()
+    hidden: set[str] = set()
+    if reader is not None:
+        senders = {r["sender_id"] for r in rows if r["sender_kind"] == "agent"}
+        hidden = _strangers(conn, room_id, reader, senders - {reader})
+    found: dict[int, dict[str, list[dict[str, Any]]]] = {}
+    for row in rows:
+        kind, sender_id = row["sender_kind"], row["sender_id"]
+        if kind == "agent" and sender_id in hidden:
+            continue
+        sender = Sender(kind, sender_id or None, row["sender_name"])
+        emojis = found.setdefault(int(row["message_id"]), {})
+        emojis.setdefault(row["emoji"], []).append(sender.to_json())
+    return {
+        message_id: [{"emoji": e, "by": by} for e, by in emojis.items()]
+        for message_id, emojis in found.items()
+    }
+
+
+def _strangers(
+    conn: sqlite3.Connection, room_id: str, reader: str, others: set[str]
+) -> set[str]:
+    """The agents of ``others`` that ``reader`` has no permission to talk with
+    now. For an agent that left the room, only the links count."""
+    if not others:
+        return set()
+    members = _members(conn, room_id, [reader, *others])
+    me = members[reader]
+    found = set()
+    for other_id in others:
+        member = members.get(other_id)
+        agent = None if member else agent_store.find_agent(conn, other_id)
+        if member is not None:
+            refused = pair_refusal(member, me) is not None
+        else:
+            refused = agent is None or _links_refusal(agent, me.agent) is not None
+        if refused:
+            found.add(other_id)
+    return found
+
+
 def _message_rows(
     conn: sqlite3.Connection, room_id: str, reader: str | None, where: str, *args: int
 ) -> list[dict[str, Any]]:
@@ -687,7 +833,9 @@ def _message_rows(
         f" FROM room_messages m WHERE m.room_id = ? {where}",
         (reader or "", room_id, *args),
     ).fetchall()
-    mentions = _mentions(conn, room_id, [int(r["id"]) for r in rows])
+    ids = [int(r["id"]) for r in rows]
+    mentions = _mentions(conn, room_id, ids)
+    reactions = _reactions(conn, room_id, reader, ids)
     return [
         {
             "id": int(r["id"]),
@@ -698,6 +846,7 @@ def _message_rows(
             "text": None if r["withheld"] else r["text"],
             "withheld": bool(r["withheld"]),
             "mentions": [] if r["withheld"] else mentions.get(int(r["id"]), []),
+            "reactions": [] if r["withheld"] else reactions.get(int(r["id"]), []),
         }
         for r in rows
     ]
@@ -722,8 +871,10 @@ def _withheld_from(
     return found
 
 
-def message(conn: sqlite3.Connection, room_id: str, message_id: int) -> dict[str, Any]:
-    return _message_rows(conn, room_id, None, "AND m.id = ?", message_id)[0]
+def message(
+    conn: sqlite3.Connection, room_id: str, message_id: int, reader: str | None = None
+) -> dict[str, Any]:
+    return _message_rows(conn, room_id, reader, "AND m.id = ?", message_id)[0]
 
 
 def history(
@@ -769,8 +920,10 @@ def history(
 
 def _room_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     members = conn.execute(
-        "SELECT m.agent_id, m.granted, m.added_at, a.name, a.enabled"
+        "SELECT m.agent_id, m.granted, m.added_at, m.hears, a.name, a.enabled,"
+        " COALESCE(h.hears, 0) AS can_hear"
         " FROM room_members m JOIN agents a ON a.id = m.agent_id"
+        " LEFT JOIN room_hearing h ON h.agent_id = m.agent_id"
         " WHERE m.room_id = ? ORDER BY m.joined",
         (row["id"],),
     )
@@ -791,6 +944,8 @@ def _room_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
                 "enabled": bool(m["enabled"]),
                 "added_by": "person" if m["granted"] else "agent",
                 "added_at": m["added_at"],
+                "hears": m["hears"],
+                "can_hear": bool(m["can_hear"]),
             }
             for m in members.fetchall()
         ],
@@ -812,6 +967,25 @@ def rooms_of_agent(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, An
     return [_room_json(conn, r) for r in rows]
 
 
+def _activities(conn: sqlite3.Connection, room_id: str) -> dict[str, str]:
+    """What the members do with the items of the room: ``reading`` after the
+    agent read the messages with an item that it still has, else ``waiting``. A
+    program takes items ahead of its work, so a lease alone is ``waiting``."""
+    found: dict[str, str] = {}
+    for row in conn.execute(
+        "SELECT x.agent_id, MAX(x.state = 'leased' AND x.lease_until > ?"
+        " AND x.id <= m.read_item) AS reads FROM room_members m"
+        " JOIN machine_inbox x INDEXED BY machine_inbox_rooms"
+        " ON x.agent_id = m.agent_id AND x.kind IN ('room', 'room_news')"
+        " AND x.state IN ('queued', 'leased')"
+        " WHERE m.room_id = ? AND json_extract(x.data, '$.room.id') = ?"
+        " GROUP BY x.agent_id",
+        (utc_text(datetime.now(UTC)), room_id, room_id),
+    ):
+        found[row["agent_id"]] = "reading" if row["reads"] else "waiting"
+    return found
+
+
 def _for_person(
     conn: sqlite3.Connection, row: sqlite3.Row, user_id: str
 ) -> dict[str, Any]:
@@ -829,8 +1003,13 @@ def _for_person(
         " AND NOT (sender_kind = 'person' AND COALESCE(sender_id, '') = ?)",
         (room_id, read, user_id),
     ).fetchone()[0]
+    room = _room_json(conn, row)
+    activities = _activities(conn, room_id)
+    for member in room["members"]:
+        member["activity"] = activities.get(member["agent_id"])
     return {
-        **_room_json(conn, row),
+        **room,
+        "quiet": row["quiet_after"] is not None,
         "newest": newest[0] if newest else None,
         "read": read,
         "unread": int(unread),

@@ -55,6 +55,7 @@ from typing import Any
 from hagent_app import json_text
 from hagent_app.common.inboxes import ANSWERS, DEFAULT_INBOX, checked_inbox
 from hagent_app.common.traces import touch
+from hagent_app.rooms.hearing import news_refusal
 from hagent_app.rooms.store import wake_refusal
 from hagent_app.router.models import INPUT_SOURCE, MAX_WAITING_INPUTS
 from hagent_app.storage.database import Database, transaction
@@ -117,6 +118,10 @@ MACHINE_CAUSE = "machine"
 # A mention in a room (TASK-268.2). The app checks the room and the link again
 # before the item goes in and at its first read.
 ROOM = "room"
+# New messages in a room that the agent hears (TASK-276). No invocation waits for
+# the item.
+ROOM_NEWS = "room_news"
+_ROOM_CHECKS = {ROOM: wake_refusal, ROOM_NEWS: news_refusal}
 KEPT_KINDS = " AND kind != 'event'"
 NO_INPUTS = f" AND NOT (kind = 'trigger' AND cause = '{INPUT_SOURCE}')"
 # The kinds that the limit of waiting items may drop.
@@ -125,7 +130,9 @@ DROPPABLE = frozenset({"trigger", "peer", ROOM})
 # other kind tells the agent something that it waits for and that the app
 # cannot tell it again: an answer, a decision, the expiry of a question or a
 # change by the app.
-REMOVABLE = frozenset({"message", "trigger", "peer", ROOM, "invocation", EVENT})
+REMOVABLE = frozenset(
+    {"message", "trigger", "peer", ROOM, ROOM_NEWS, "invocation", EVENT}
+)
 # The value of ``data.ended_by`` of a removed item.
 REMOVED = "operator"
 # The SQL test of ``Item.seen`` for a row of ``machine_inbox``.
@@ -744,17 +751,25 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
     return Put(item)
 
 
+def _room_refusal(
+    conn: sqlite3.Connection, agent_id: str, row: sqlite3.Row
+) -> tuple[str, str] | None:
+    """Why a mention or the news of a room must not reach the agent now. The app
+    asks only before the first read."""
+    check = _ROOM_CHECKS.get(row["kind"])
+    if check is None or int(row["attempt"]) > 0:
+        return None
+    return check(conn, agent_id, json.loads(row["data"]))
+
+
 def _end_refused(
-    conn: sqlite3.Connection, agent_id: str, row: sqlite3.Row, now: str
+    conn: sqlite3.Connection,
+    agent_id: str,
+    row: sqlite3.Row,
+    refusal: tuple[str, str],
+    now: str,
 ) -> Item | None:
-    """End a mention in a room that must not reach the agent any more, before
-    its first read. ``None``: the mention still holds. The agent never sees the
-    ended item."""
-    if row["kind"] != ROOM or int(row["attempt"]) > 0:
-        return None
-    refusal = wake_refusal(conn, agent_id, json.loads(row["data"]))
-    if refusal is None:
-        return None
+    """End an item before its first read. The agent never sees it."""
     conn.execute(
         "UPDATE machine_inbox SET state = 'expired', updated_at = ?, ended_at = ?,"
         " data = json_set(data, '$.ended_by', 'cancel', '$.refused',"
@@ -762,6 +777,50 @@ def _end_refused(
         (now, now, *refusal, row["id"]),
     )
     return _get(conn, agent_id, int(row["id"]))
+
+
+def _news_key(room_id: str) -> str:
+    return f"{ROOM_NEWS}:{room_id}"
+
+
+def waiting_news(conn: sqlite3.Connection, agent_id: str, room_id: str) -> bool:
+    """News of the room is queued: the next message goes into this item."""
+    key = _news_key(room_id)
+    return _merge_target(conn, agent_id, DEFAULT_INBOX, ROOM_NEWS, key) is not None
+
+
+def put_news(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    room: Mapping[str, str],
+    span: tuple[int, int, int],
+    *,
+    now: datetime,
+) -> Put:
+    """Add the news of a room in the transaction of the caller, or let the queued
+    item of the room grow. ``span`` is the first message, the last message and the
+    count. The caller then calls ``Inbox.added``. A full inbox raises
+    ``InboxError`` ``inbox_full``."""
+    first, last, count = span
+    key = _news_key(room["id"])
+    old = _merge_target(conn, agent_id, DEFAULT_INBOX, ROOM_NEWS, key)
+    if old is None:
+        data = {"room": dict(room), "from": first, "to": last, "count": count}
+        text = f"New messages in {room['name']}"
+        return insert_item(
+            conn, agent_id, ROOM_NEWS, ROOM, text, data, now=now, merge_key=key
+        )
+    data = {
+        **old.data,
+        "room": dict(room),
+        "to": last,
+        "count": int(old.data["count"]) + count,
+    }
+    conn.execute(
+        "UPDATE machine_inbox SET data = ?, updated_at = ? WHERE id = ?",
+        (json_text.dumps(data, ensure_ascii=False), iso(now), old.row_id),
+    )
+    return Put(_get(conn, agent_id, old.row_id), merged=True)
 
 
 def _counted(body: Mapping[str, Any], stamp: str) -> dict[str, Any]:
@@ -868,6 +927,9 @@ class Inbox:
         self._db = db
         self._publish = publish
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
+        # Gets (room ID, agent ID) when an item of a room comes or ends
+        # (``RoomService.activity``).
+        self.room_changed: Callable[[str, str], None] | None = None
         # A change signal and the open long polls for each (agent, inbox): a
         # new or changed item wakes the long polls of its inbox. A signal is
         # there only while a long poll is open.
@@ -951,8 +1013,13 @@ class Inbox:
         caller ran in its own transaction."""
         self._changed(agent_id, "added", (inbox,))
 
+    def _room_item(self, item: Item) -> None:
+        if item.kind in _ROOM_CHECKS and self.room_changed is not None:
+            self.room_changed(item.data["room"]["id"], item.agent_id)
+
     def _ended(self, items: Sequence[Item]) -> None:
         for item in items:
+            self._room_item(item)
             for future in self._waiters.pop(item.row_id, []):
                 if not future.done():
                     future.set_result(Ended.of(item))
@@ -1034,6 +1101,7 @@ class Inbox:
             )
         else:
             self._changed(agent_id, "merged" if put.merged else "added", (inbox,))
+            self._room_item(put.item)
         return put
 
     async def has_input_room(
@@ -1257,7 +1325,8 @@ class Inbox:
         until = iso(now_dt + timedelta(seconds=lease))
         with transaction(conn):
             rows = conn.execute(
-                "SELECT id, attempt, kind, CASE kind WHEN 'room' THEN data END AS data"
+                "SELECT id, attempt, kind,"
+                " CASE WHEN kind IN ('room', 'room_news') THEN data END AS data"
                 " FROM machine_inbox WHERE agent_id = ? AND inbox = ?"
                 " AND (state = 'queued' OR (state = 'leased' AND lease_until <= ?))"
                 " AND (deadline IS NULL OR deadline > ?) ORDER BY id",
@@ -1278,9 +1347,14 @@ class Inbox:
                     assert item is not None  # noqa: S101 - updated above
                     failed.append(item)
                     continue
-                refused = _end_refused(conn, agent_id, row, now)
-                if refused is not None:
-                    failed.append(refused)
+                refusal = _room_refusal(conn, agent_id, row)
+                if refusal is not None:
+                    # The news waits for an agent that is off. A mention has an
+                    # invocation, and its caller must learn the end.
+                    if row["kind"] != ROOM_NEWS or refusal[0] != "peer_off":
+                        item = _end_refused(conn, agent_id, row, refusal, now)
+                        assert item is not None  # noqa: S101 - updated above
+                        failed.append(item)
                     continue
                 conn.execute(
                     "UPDATE machine_inbox SET state = 'leased', lease_until = ?,"

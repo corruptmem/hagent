@@ -18,6 +18,7 @@ from hagent_app.common.people import person_of
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.machine.traffic_text import forms, scrub
 from hagent_app.rooms import store
+from hagent_app.rooms.reactions import checked_emoji
 from hagent_app.rooms.service import RoomService
 from hagent_app.rooms.store import RoomError, Sender
 
@@ -27,6 +28,7 @@ STATUS: Final[Mapping[str, int]] = {
     "not_found": 404,
     "agent_not_found": 404,
     "peer_sub_agent": 409,
+    "conflict": 409,
     "room_full": 409,
     "unavailable": 503,
 }
@@ -69,6 +71,7 @@ class RoomsApi:
         base = "/api/rooms"
         one = f"{base}/{{room_id}}"
         member = f"{one}/members/{{agent_id}}"
+        reactions = f"{one}/messages/{{message_id}}/reactions"
         return [
             web.get(base, self._list),
             web.post(base, self._create),
@@ -76,8 +79,11 @@ class RoomsApi:
             web.patch(one, self._change),
             web.put(member, self._add),
             web.delete(member, self._remove),
+            web.patch(member, self._hears),
             web.get(f"{one}/messages", self._read),
             web.post(f"{one}/messages", self._post),
+            web.put(reactions, self._react),
+            web.delete(reactions, self._unreact),
             web.put(f"{one}/read", self._mark),
         ]
 
@@ -142,6 +148,40 @@ class RoomsApi:
         room_id = request.match_info["room_id"]
         await self._rooms.remove_member(room_id, request.match_info["agent_id"])
         found: web.Response = await self._room(request, room_id)
+        return found
+
+    @_guarded
+    async def _hears(self, request: web.Request) -> web.Response:
+        body = store.checked_fields(await read_json(request), "hears")
+        room_id = request.match_info["room_id"]
+        await self._rooms.set_hears(
+            room_id,
+            request.match_info["agent_id"],
+            store.checked_hears(body.get("hears")),
+        )
+        found: web.Response = await self._room(request, room_id)
+        return found
+
+    async def _reaction(self, request: web.Request, emoji: Any, *, on: bool) -> Any:
+        found = await self._rooms.react(
+            request.match_info["room_id"],
+            store.checked_number(request.match_info["message_id"]),
+            _person(request),
+            checked_emoji(emoji),
+            on=on,
+        )
+        return await self._json(found)
+
+    @_guarded
+    async def _react(self, request: web.Request) -> web.Response:
+        body = store.checked_fields(await read_json(request), "emoji")
+        found: web.Response = await self._reaction(request, body.get("emoji"), on=True)
+        return found
+
+    @_guarded
+    async def _unreact(self, request: web.Request) -> web.Response:
+        emoji = request.query.get("emoji")
+        found: web.Response = await self._reaction(request, emoji, on=False)
         return found
 
     @_guarded
