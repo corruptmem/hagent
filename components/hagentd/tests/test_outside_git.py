@@ -1626,6 +1626,37 @@ async def test_the_end_of_an_access_frees_its_places(
         response.close()
 
 
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_reader_that_stops_at_the_end(
+    out: Git, monkeypatch: pytest.MonkeyPatch, ended: bool
+) -> None:
+    """git is done, and the last bytes wait for the client."""
+    monkeypatch.setattr(git_http, "WAIT_SECONDS", 4.0)
+    monkeypatch.setattr(git_http, "SLOW_SECONDS", 60.0 if ended else 1.0)
+    agent, other = await out.agent(), await out.agent("Other")
+    first, second = await out.program(agent), await out.program(agent)
+    real = web.StreamResponse.write_eof
+
+    async def stuck(self: web.StreamResponse, data: bytes = b"") -> None:
+        request = self._req
+        if (
+            type(self) is web.StreamResponse
+            and request is not None
+            and agent.id in request.path
+            and not git_http._gone(request)
+        ):
+            await asyncio.sleep(30)
+        await real(self, data)
+
+    monkeypatch.setattr(web.StreamResponse, "write_eof", stuck)
+    opened = [await _open_fetch(out, p, agent) for p in (first, first, first, second)]
+    if ended:
+        await out.accesses.end([first.access.id, second.access.id])
+    await (await out.program(other)).clone(other)
+    for response in opened:
+        response.close()
+
+
 async def test_a_push_that_waits_for_its_repository_takes_no_place(
     out: Git, monkeypatch: pytest.MonkeyPatch
 ) -> None:

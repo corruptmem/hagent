@@ -337,6 +337,9 @@ class GitEndpoint:
                     left = min(SLOW_SECONDS, left + len(chunk) / MIN_SPEED)
                 if not response.prepared:
                     await response.prepare(request)
+                # It waits until the client took the last bytes.
+                async with asyncio.timeout(left):
+                    await response.write_eof()
         except (MirrorError, TimeoutError, ConnectionError, _RefusedError) as err:
             if not response.prepared:
                 raise
@@ -347,8 +350,6 @@ class GitEndpoint:
             if request.transport is not None:
                 # A close would first wait for the client to take the buffer.
                 request.transport.abort()
-            return response
-        await response.write_eof()
         return response
 
     async def _receive(self, request: web.Request) -> web.StreamResponse:
@@ -457,7 +458,7 @@ async def _head(request: web.Request) -> bytes:
     return data
 
 
-def _gone(request: web.Request) -> bool:
+def _gone(request: web.BaseRequest) -> bool:
     transport = request.transport
     return transport is None or transport.is_closing()
 

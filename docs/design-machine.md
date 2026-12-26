@@ -7007,7 +7007,7 @@ gives `conflict`.
 | All bodies in upload together (503 above it) | 1 GiB |
 | The bodies of one access in upload together (429 above it) | 256 MiB |
 | Objects of one push | 200 000 |
-| The git process of a push | 60 s |
+| Each git process of a push that depends on the pack or the store | 60 s |
 | The git processes for the pushes of one access | 300 s in an hour |
 | One fetch | 900 s |
 | The average speed of a fetch | 32 KiB/s, with 20 s of delay |
@@ -7028,4 +7028,8 @@ uploads, fetches and pushes, and frees their places.
 - A squash or a rebase makes a new commit, so the app does not see the merge. The
   proposal stays open until the agent declines it.
 - git shows the reason of a refused push only when hagent refuses it before the upload.
-  A limit that a push reaches during the upload gives a plain HTTP error.
+  A limit that a push reaches during the upload gives a plain HTTP error. A push that
+  hagent refuses at its command list shows its reason when the rest of the upload ends in
+  about 10 s.
+- Two accesses that read a large repository just above the smallest speed can hold all
+  places for 900 s.

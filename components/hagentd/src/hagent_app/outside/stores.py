@@ -428,7 +428,7 @@ class Stores:
         borrowed objects of ``main`` does not."""
         try:
             with self._timed(store):
-                await self._git.run(
+                await self._push_git.run(
                     _home(store), store, "rev-list", "--objects", "--quiet", "--all"
                 )
         except MirrorError as err:
@@ -491,7 +491,9 @@ class Stores:
                         ("repack", "-a", "-d", "-l", "-q"),
                         ("prune", "--expire=now"),
                     ):
-                        await self._git.run(_home(store), store, *step, borrow=borrow)
+                        await self._push_git.run(
+                            _home(store), store, *step, borrow=borrow
+                        )
             if await asyncio.to_thread(_size, store) + more > self.limits.store_bytes:
                 return False
         total = await asyncio.to_thread(self._agent_size, agent_id)
