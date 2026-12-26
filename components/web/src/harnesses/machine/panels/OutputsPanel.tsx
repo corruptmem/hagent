@@ -44,6 +44,7 @@ import {
   inputsOn,
   inputText,
   outputText,
+  outputTime,
   timeTitle,
   unitOf,
 } from "../../../screens/outputs/format";
@@ -295,11 +296,7 @@ function OutputRow({
   onToggle: () => void;
   children: ReactNode;
 }) {
-  // Two equal events are two events: the time is the time of the newest one.
-  const at =
-    output.platform === "event"
-      ? (output.value_at ?? output.last?.written_at ?? null)
-      : (output.changed_at ?? output.last?.written_at ?? null);
+  const at = outputTime(output);
   return (
     <li className="machine-output-row">
       <button

@@ -184,7 +184,8 @@ export function positionText(value: unknown): string | null {
   const { latitude, longitude, accuracy } = record(value);
   const [north, east] = [numberText(latitude), numberText(longitude)];
   if (north === null || east === null) return null;
-  const metres = numberText(accuracy);
+  // The app stores 0 when the agent gave no accuracy.
+  const metres = accuracy === 0 ? null : numberText(accuracy);
   return `${north}, ${east}${metres === null ? "" : ` (± ${metres} m)`}`;
 }
 

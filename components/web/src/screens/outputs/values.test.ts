@@ -6,6 +6,7 @@ import {
   inputText,
   isNumeric,
   outputText,
+  outputTime,
   timeTitle,
   valueText,
 } from "./format";
@@ -148,6 +149,7 @@ describe("the values of the entity kinds (TASK-272)", () => {
     const position = { latitude: 10.5, longitude: -20.25, accuracy: 8 };
     expect(entityText("device_tracker", position)).toBe("has a position");
     expect(positionText(position)).toBe("10.5, -20.25 (± 8 m)");
+    expect(positionText({ ...position, accuracy: 0 })).toBe("10.5, -20.25");
     expect(positionText(zones)).toBeNull();
     expect(entityText("device_tracker", null)).toBe("unknown");
   });
@@ -172,6 +174,16 @@ describe("the values of the entity kinds (TASK-272)", () => {
     expect(outputText({ ...todo, available: false })).toBe("unavailable");
     // An event or image that the agent made unavailable has a write of null.
     expect(valueText(null, out({ platform: "event" }))).toBe("unknown");
+  });
+
+  it("shows no event time beside unavailable", () => {
+    const at = "2026-12-26T10:00:00+00:00";
+    const event = out({ platform: "event", value: "ring", value_at: at });
+    expect(outputTime(event)).toBe(at);
+    expect(outputTime({ ...event, available: false })).toBeNull();
+    expect(outputText({ ...event, available: false })).toBe("unavailable");
+    const sensor = out({ changed_at: at, available: false });
+    expect(outputTime(sensor)).toBe(at);
   });
 
   it("never shows a password", () => {
