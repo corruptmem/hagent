@@ -4,7 +4,7 @@ title: Agents define light entities
 status: In Progress
 assignee: []
 created_date: '2026-12-26 04:16'
-updated_date: '2026-12-26 04:38'
+updated_date: '2026-12-26 04:42'
 labels:
   - machine
   - integration
@@ -29,13 +29,13 @@ There is no light output. HA has no feature gate for light.turn_on, so a read-on
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An agent makes, changes, reads and removes a light through the channel and hagent-cli, on its own device or on a managed device
-- [ ] #2 Each colour mode of HA, brightness, the colour temperature range, effects, transition and flash work, or the option table gives the reason why not
-- [ ] #3 A change of one field keeps the other fields; waiting changes merge with no lost field; a light that goes on again gets its last brightness and colour
-- [ ] #4 The app checks each value and each option and does not trust the integration or the agent
-- [ ] #5 An older integration and an older app keep the existing entities working
-- [ ] #6 The outputs panel shows a light on a phone, and docs/ha-entities.md, link.md, api.md, design-machine.md and hagent-cli.md describe it
-- [ ] #7 A real HA server with the real app and integration proves the light from the action to the inbox item and back
+- [x] #1 An agent makes, changes, reads and removes a light through the channel and hagent-cli, on its own device or on a managed device
+- [x] #2 Each colour mode of HA, brightness, the colour temperature range, effects, transition and flash work, or the option table gives the reason why not
+- [x] #3 A change of one field keeps the other fields; waiting changes merge with no lost field; a light that goes on again gets its last brightness and colour
+- [x] #4 The app checks each value and each option and does not trust the integration or the agent
+- [x] #5 An older integration and an older app keep the existing entities working
+- [x] #6 The outputs panel shows a light on a phone, and docs/ha-entities.md, link.md, api.md, design-machine.md and hagent-cli.md describe it
+- [x] #7 A real HA server with the real app and integration proves the light from the action to the inbox item and back
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,4 +53,6 @@ There is no light output. HA has no feature gate for light.turn_on, so a read-on
 
 <!-- SECTION:NOTES:BEGIN -->
 Built on the branch light-entities, not merged and not deployed. A real HA server 2026.12.3 with the real app and a simulated agent: 55 checks passed (each action, each color mode, a group of two lights, the write of the agent, a restart of HA). The integration of main (revision 21) with the new app: 12 checks passed; the climate, fan, switch and event stay, the light is absent, and the PUT warns with revision 22. Integration tests pass on HA 2026.10.4 (445), 2026.11.1 (303) and 2026.12.3 (303).
+
+The new integration with the app of main (revision 21): 13 checks passed in the real HA. Fixed after a review: HA 2026.10.4 gives a negative white for a colour temperature out of the range of an rgbww light. The task stays In Progress until the merge, the full check and the deployment.
 <!-- SECTION:NOTES:END -->
