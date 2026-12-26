@@ -4,7 +4,7 @@ title: Agents define light entities
 status: In Progress
 assignee: []
 created_date: '2026-12-26 04:16'
-updated_date: '2026-12-26 04:21'
+updated_date: '2026-12-26 04:38'
 labels:
   - machine
   - integration
@@ -48,3 +48,9 @@ There is no light output. HA has no feature gate for light.turn_on, so a read-on
 5. Documents and docs/changes/TASK-275.md.
 6. A real HA 2026.12.3 with the real app and integration; also the integration of main (revision 21).
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on the branch light-entities, not merged and not deployed. A real HA server 2026.12.3 with the real app and a simulated agent: 55 checks passed (each action, each color mode, a group of two lights, the write of the agent, a restart of HA). The integration of main (revision 21) with the new app: 12 checks passed; the climate, fan, switch and event stay, the light is absent, and the PUT warns with revision 22. Integration tests pass on HA 2026.10.4 (445), 2026.11.1 (303) and 2026.12.3 (303).
+<!-- SECTION:NOTES:END -->

@@ -239,7 +239,7 @@ const SCREENS = [
       await page.locator("summary", { hasText: "Garden" }).click();
       await page
         .getByText("Path lights")
-        .evaluate((node) => node.scrollIntoView({ block: "start" }));
+        .evaluate((node) => node.scrollIntoView({ block: "center" }));
     },
   ],
   ...[
