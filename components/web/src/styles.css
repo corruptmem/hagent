@@ -9256,7 +9256,16 @@ button.ghost.room-members {
 }
 
 .program-rights .field {
+  gap: 6px;
   margin: 0;
+}
+
+.program-rights label > input {
+  flex: none;
+}
+
+.program-rights label:has(small) {
+  padding: 6px 0;
 }
 
 .program-rights label small {

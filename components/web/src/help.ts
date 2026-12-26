@@ -479,7 +479,7 @@ export const PROGRAMS = {
   none: "No program is connected.",
   command: "Connect Claude Code",
   commandHelp:
-    "Run this command on the computer of the program. The program opens this site, and you pick its agents and permissions there. Another MCP program takes only the address at the end of the command.",
+    "Run this command on the computer of the program, then claude mcp login hagent. The program opens this site, and you pick its agents and permissions here. Another MCP program takes only the address at the end of the command.",
   newToken: "New token",
   tokenHelp:
     "A token is a secret for a program that runs with no person, for example a nightly job.",
