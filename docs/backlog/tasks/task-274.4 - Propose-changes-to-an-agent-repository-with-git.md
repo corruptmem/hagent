@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@outside-git'
 created_date: '2026-12-26 03:26'
-updated_date: '2026-12-26 03:47'
+updated_date: '2026-12-26 04:11'
 labels: []
 dependencies: []
 parent_task_id: TASK-274
@@ -21,9 +21,9 @@ An outside program clones a registered repository and pushes a branch. The agent
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 git clone and git push of a proposal branch work with a token and with the sign-in
-- [ ] #2 A push to main, another ref, a delete and a push over the limit are refused
-- [ ] #3 The agent gets one message for each proposal and fetches it with hagent-cli
+- [x] #1 git clone and git push of a proposal branch work with a token and with the sign-in
+- [x] #2 A push to main, another ref, a delete and a push over the limit are refused
+- [x] #3 The agent gets one message for each proposal and fetches it with hagent-cli
 - [ ] #4 The page and the program see if the proposal is merged
 <!-- AC:END -->
 
@@ -43,3 +43,9 @@ outside-git: PLAN (I go on; answer only if something must change)
 10 list_agents: `repositories` stays a list of names; NEW field `git_urls` {name: url} with `read`. Tell cli if you want another form.
 11 Export: folder left out and the rows dropped from the copy. `outside/access.py` and `oauth.py` stay as they are.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Verified at 5d220533: 81 tests in test_outside_git.py with real git, mypy, ruff; the real hagent_remote.py on the rig (login, clone, push, proposals, decline, fetch). AC 4 is open: list_proposals shows the state to the program, but the contract has no management route or page for proposals.
+<!-- SECTION:NOTES:END -->
