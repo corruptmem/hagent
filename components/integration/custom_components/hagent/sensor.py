@@ -4,9 +4,13 @@ output sensors (task-64)."""
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
+    NON_NUMERIC_DEVICE_CLASSES,
+    STATE_CLASS_UNITS,
+    UNIT_CONVERTERS,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
@@ -15,6 +19,7 @@ from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.typing import StateType
 
 from .const import (
     LAST_INVOCATION,
@@ -34,11 +39,15 @@ from .entity import (
     short,
 )
 from .runtime import HagentRuntime
+from .values import number, parse_date, parse_datetime, text, texts, whole
 
 # ``stopped`` is the state of a machine agent only (link revision 16).
 STATUS_OPTIONS = ["idle", "running", "budget_spent", "off", "error", "stopped"]
 # The harness of the agent does not run: the sensor has no state then.
 STATUS_UNAVAILABLE = "unavailable"
+# The device classes whose value is a time with an offset.
+TIME_CLASSES = {SensorDeviceClass.TIMESTAMP, SensorDeviceClass.UPTIME}
+MAX_PRECISION = 15
 
 
 async def async_setup_entry(
@@ -249,42 +258,129 @@ class AgentPinsSensor(HagentAgentEntity, SensorEntity):
 
 
 class HagentOutputSensor(HagentOutputEntity, SensorEntity):
-    """A managed output sensor: numeric, text or enum.
+    """A managed output sensor: numeric, text, enum, date or time.
 
     The app database holds the value. The entity exists only after the
     first agent snapshot, so it never needs an HA restore. A restore could
     show the value of a deleted output with the same entity ID (review L2).
+
+    HA raises from the state write for a value or an option that does not fit
+    the others. Each property therefore gives ``None`` for such a value.
     """
 
+    item_platform = "sensor"
+    _precision: int | None = None
+
     @property
-    def native_value(self) -> Any:
+    def native_value(self) -> StateType | date | datetime:
         """The app value, or ``None`` (unknown) before the first value."""
-        output = self.output
-        if output is not None and output.get("value_at") is not None:
-            value = output.get("value")
-            if isinstance(value, str):
-                return short(value, STATE_MAX_CHARS)
-            return value
-        return None
+        value = self.output_value
+        device_class = self.device_class
+        if device_class is SensorDeviceClass.DATE:
+            return parse_date(value)
+        if device_class in TIME_CLASSES:
+            return parse_datetime(value)
+        if device_class is SensorDeviceClass.ENUM:
+            options = self.options
+            known = isinstance(value, str) and (not options or value in options)
+            return short(value, STATE_MAX_CHARS) if known else None
+        if (
+            device_class is not None
+            or self.state_class is not None
+            or self.native_unit_of_measurement is not None
+            or self.suggested_display_precision is not None
+        ):
+            return _numeric(value)
+        if isinstance(value, str):
+            return short(value, STATE_MAX_CHARS)
+        return str(value) if isinstance(value, bool) else number(value)
 
     @property
     def device_class(self) -> SensorDeviceClass | None:
         """The device class of the output."""
-        return ha_enum(SensorDeviceClass, (self.output or {}).get("device_class"))
+        return ha_enum(SensorDeviceClass, self.option("device_class"))
+
+    @property
+    def _is_text(self) -> bool:
+        """True for a device class whose value is not a number."""
+        return self.device_class in NON_NUMERIC_DEVICE_CLASSES
 
     @property
     def state_class(self) -> SensorStateClass | None:
-        """The state class of the output."""
-        return ha_enum(SensorStateClass, (self.output or {}).get("state_class"))
+        """The state class of the output, if HA permits it with the unit."""
+        found = ha_enum(SensorStateClass, self.option("state_class"))
+        if found is None or self._is_text:
+            return None
+        units = STATE_CLASS_UNITS.get(found)
+        if units is not None and self.native_unit_of_measurement not in units:
+            return None
+        return found
 
     @property
     def native_unit_of_measurement(self) -> str | None:
-        """The unit of the output."""
-        unit = (self.output or {}).get("unit")
-        return str(unit) if unit else None
+        """The unit of the output. A date, a time and an enum have none."""
+        return None if self._is_text else text(self.option("unit"))
+
+    @property
+    def suggested_unit_of_measurement(self) -> str | None:
+        """The unit that HA shows, if HA can convert the unit to it. HA reads
+        this only when it registers the entity for the first time."""
+        found = text(self.option("suggested_unit"))
+        unit = self.native_unit_of_measurement
+        if found is None or found == unit:
+            return found
+        converter = UNIT_CONVERTERS.get(self.device_class)
+        if converter is None or not {unit, found} <= converter.VALID_UNITS:
+            return None
+        return found
+
+    @property
+    def suggested_display_precision(self) -> int | None:
+        """The number of decimal digits that HA shows."""
+        if self._is_text:
+            return None
+        return whole(self.option("suggested_display_precision"), 0, MAX_PRECISION)
+
+    @property
+    def last_reset(self) -> datetime | None:
+        """The start of the period of a total."""
+        if self.state_class is not SensorStateClass.TOTAL or not self.has_value:
+            return None
+        return parse_datetime(self.option("last_reset"))
 
     @property
     def options(self) -> list[str] | None:
         """The options of an enum output."""
-        options = (self.output or {}).get("options")
-        return [str(o) for o in options] if isinstance(options, list) else None
+        if self.device_class is not SensorDeviceClass.ENUM:
+            return None
+        return texts(self.option("options")) or None
+
+    def _after_write(self) -> None:
+        """HA stores the precision when it adds the entity. A later change of
+        the option needs an update of the registry."""
+        super()._after_write()
+        entry = self.registry_entry
+        if entry is None or self.item is None:
+            return
+        precision = self.suggested_display_precision
+        if precision != self._precision:
+            self._precision = precision
+            # HA has no public method for it.
+            update = getattr(self, "_update_suggested_precision", None)
+            if update is not None:
+                update()
+
+    def _sync_value_at(self) -> None:
+        super()._sync_value_at()
+        self._precision = self.suggested_display_precision
+
+
+def _numeric(value: Any) -> int | float | None:
+    """The number of a value of a numeric sensor. A text with a number
+    counts, as in HA."""
+    if isinstance(value, str) and len(value) <= STATE_MAX_CHARS:
+        try:
+            return number(float(value) if "." in value or "e" in value else int(value))
+        except ValueError:
+            return None
+    return number(value)

@@ -286,14 +286,12 @@ async def test_attributes_that_do_not_fit_the_link_fail_at_write(
     attributes that make the outputs too large for the link fails and
     stores nothing. A write without attributes still passes."""
     from hagent_app.link import protocol  # noqa: PLC0415 - patched below
-    from hagent_app.outputs import component  # noqa: PLC0415 - read below
+    from hagent_app.outputs.spec import VALUE_ROOM_BYTES  # noqa: PLC0415 - as above
 
     agent = await env.agent()
     await _create(env, agent, ROOM)
     one = len(json.dumps(await env.outputs.link_outputs(agent.id)))
-    monkeypatch.setattr(
-        protocol, "MAX_OUTPUTS_BYTES", one + component.VALUE_ROOM_BYTES + 20
-    )
+    monkeypatch.setattr(protocol, "MAX_OUTPUTS_BYTES", one + VALUE_ROOM_BYTES + 20)
     small = {"values": {"room": "Hall"}, "attributes": {"room": {"a": 1}}}
     result = await _tool(env, agent, small)
     assert result.ok, result.error
@@ -301,7 +299,7 @@ async def test_attributes_that_do_not_fit_the_link_fail_at_write(
     result = await _tool(env, agent, big)
     assert result.error_code == "outputs_too_large"
     assert (await _rows(env, agent))["room"]["attributes"] == {"a": 1}
-    monkeypatch.setattr(protocol, "MAX_OUTPUTS_BYTES", one + component.VALUE_ROOM_BYTES)
+    monkeypatch.setattr(protocol, "MAX_OUTPUTS_BYTES", one + VALUE_ROOM_BYTES)
     result = await _tool(env, agent, {"values": {"room": "x" * 255}})
     assert result.ok, result.error
     assert result.data["changed"] == ["room"]

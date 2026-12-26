@@ -221,6 +221,17 @@ const SCREENS = [
     `machine-panel-${name}`,
     `agents/${MACHINE}/chat?view=${name}`,
   ]),
+  [
+    "machine-panel-outputs-kinds",
+    `agents/${MACHINE}/chat?view=outputs`,
+    async (page) => {
+      await page.locator("summary", { hasText: "Garden" }).click();
+      await page.getByRole("button", { name: /^Show 3 more/ }).click();
+      await page.getByRole("button", { name: "Show the position" }).click();
+      await page.getByRole("button", { name: /^Gate bell/ }).click();
+      await page.getByRole("img", { name: "Vegetable bed" }).waitFor();
+    },
+  ],
   ...[
     ["file", /^main\.py/],
     ["binary", /^data/, /^history\.db/],

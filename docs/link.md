@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 20.
+integration. It describes the link protocol, version 1, revision 21.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -40,6 +40,10 @@ The integration opens a WebSocket to `ws://<host>:<port>/api/link/ws`. The
 default port is 8099.
 
 - The upgrade request must carry `Authorization: Bearer <secret>`.
+- Since revision 21, the upgrade request carries the header
+  `X-Hagent-Integration-Revision` with the revision of the integration, for
+  example `21`. A missing or bad header means an older integration (see
+  "Kinds of revision 21").
 - If the secret is wrong or missing, the app answers HTTP 401 with the
   error code `unauthorized`. The app does not open the WebSocket.
 - The app compares the secret in constant time.
@@ -66,7 +70,7 @@ integration.
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 19, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 21, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...],
  "credit": {"low": false, "balance_usd": 42.5, "threshold_usd": 5.0},
  "database": {"large": false, "used_mb": 1800.0, "file_mb": 2400.0,
@@ -293,7 +297,7 @@ Each item of `outputs` has these fields:
 |---|---|
 | `key` | The key of the output inside its agent. |
 | `name` | The entity name. HA shows it after the device name. |
-| `platform` | `sensor` or `binary_sensor`. |
+| `platform` | `sensor` or `binary_sensor`. Revision 21 adds more (see "Kinds of revision 21"). |
 | `unit` | The unit of a numeric sensor, or `null`. |
 | `device_class` | An HA device class, or `null`. An enum sensor has `enum`. |
 | `state_class` | `measurement`, `total`, `total_increasing` or `null`. |
@@ -456,7 +460,7 @@ Each item of `inputs` has these fields:
 |---|---|
 | `key` | The key of the input inside its agent. |
 | `name` | The entity name. HA shows it after the device name. |
-| `platform` | `button`, `select`, `number`, `text` or `switch`. |
+| `platform` | `button`, `select`, `number`, `text` or `switch`. Revision 21 adds more (see "Kinds of revision 21"). |
 | `icon` | An `mdi:` icon, or `null`. |
 | `device_class` | `identify`, `restart` or `update` for a button, `outlet` or `switch` for a switch, else `null`. |
 | `options` | The options of a select, else `null`. |
@@ -512,6 +516,291 @@ platforms (`guardrails.max_outputs`, `guardrails.output_keys`,
 `guardrails.output_platforms`). The link form of the inputs of one agent
 has at most 1 MiB. The app refuses an input past one of these limits. When a `hello` is still larger than 16 MiB after the app left out
 the outputs, the app also leaves out `inputs` of the largest agents.
+
+## Kinds of revision 21
+
+Revision 21 (TASK-272) adds kinds of outputs and inputs, and more options of
+each kind.
+
+- **An older integration**: the app leaves out of its snapshots each output and
+  input that it cannot handle: the new platforms, and a sensor with the
+  `device_class` `date` or `timestamp`, a sensor with the `device_class` `uptime` that
+  has a value, or a sensor with the `state_class`
+  `measurement_angle`. The other entities of the agent stay. The `PUT` of the
+  agent then answers with the field `warning` with the code
+  `integration_too_old`.
+- **An older app** sends none of the new fields and kinds.
+- **New fields**: a new field of an item is in the snapshot only when the agent
+  set it. The tables above list the fields that each item has, with `null` for
+  no value.
+
+### Date, time and datetime inputs
+
+| `platform` | `value` |
+|---|---|
+| `date` | `YYYY-MM-DD`. |
+| `time` | `HH:MM:SS`. |
+| `datetime` | ISO 8601 with an offset. The app takes each offset and `Z`. It stores and sends UTC with whole seconds, for example `2026-01-31T07:30:00+00:00`. |
+
+The command `input` takes the same forms.
+
+### Climate and fan inputs
+
+The value of a `climate` and of a `fan` is an object. It has each field that the
+spec permits, with `null` for a field that nobody set yet.
+
+**The patch**: the command `input` holds a patch in `value`: an object with only
+the settable fields that change. The app applies it to the current value, so two
+changes of different fields both stay. The app refuses an unknown field and a
+reported field with `invalid_value`. A patch that changes nothing gives
+`{"status": "unchanged"}`.
+
+The spec of a `climate`:
+
+| Field | Value |
+|---|---|
+| `hvac_modes` | 1 to 7 of `off`, `heat`, `cool`, `heat_cool`, `auto`, `dry`, `fan_only`. |
+| `unit` | `°C` or `°F`: the unit of each temperature. |
+| `target` | `single`, `range`, `both` or `none`: the target temperatures. |
+| `min_temp`, `max_temp` | Numbers. Always in the snapshot. |
+| `target_temp_step`, `precision` | Numbers. `precision` is 0.1, 0.5 or 1. Optional. |
+| `target_humidity` | `true`: a person can set a target humidity. Optional. |
+| `min_humidity`, `max_humidity` | Whole numbers from 0 to 100. Always in the snapshot. |
+| `target_humidity_step` | A whole number. Optional. |
+| `preset_modes`, `fan_modes`, `swing_modes`, `swing_horizontal_modes` | Lists of 1 to 50 texts. Optional. |
+
+The value of a `climate`:
+
+| Field | In the value when | Settable |
+|---|---|---|
+| `hvac_mode` | always | yes |
+| `target_temperature` | `target` is `single` or `both` | yes |
+| `target_temperature_low`, `target_temperature_high` | `target` is `range` or `both` | yes |
+| `target_humidity` | the spec has `target_humidity` | yes |
+| `preset_mode`, `fan_mode`, `swing_mode`, `swing_horizontal_mode` | the spec has the list | yes |
+| `current_temperature`, `current_humidity`, `hvac_action` | always | no: only the agent reports them |
+
+- `null` in a patch clears a target.
+- The app checks a temperature against `min_temp` and `max_temp`, not against the
+  step.
+- `{"on": true}` sets the last mode that was not `off`, or the first such mode of
+  the spec. `{"on": false}` sets `off`. `on` stands alone in its patch and is not a
+  field of the value.
+
+The spec of a `fan` has the optional fields `speed_count` (1 to 100),
+`preset_modes`, `oscillate` and `direction` (`true`: the fan can do it). The value of
+a `fan`:
+
+| Field | In the value when | Value |
+|---|---|---|
+| `on` | always | A boolean. |
+| `percentage` | the spec has `speed_count` | A whole number from 0 to 100. |
+| `preset_mode` | the spec has `preset_modes` | One of them. |
+| `oscillating` | the spec has `oscillate` | A boolean. |
+| `direction` | the spec has `direction` | `forward` or `reverse`. |
+
+- The percentage 0 means off. A percentage above 0 or a preset means on.
+- A preset sets the percentage to `null`, and a percentage sets the preset to
+  `null`.
+- `{"on": true}` goes back to the last percentage or preset. When there is none, the
+  speed is `null`.
+- The app refuses a patch with a contradiction, for example
+  `{"on": false, "percentage": 50}`.
+
+When the agent changes the `unit` of a climate, the app sets each temperature of
+the value to `null`.
+
+### To-do list inputs
+
+The spec of a `todo` has the field `features`: the things that a person can do. It
+is always in the snapshot. The names are `create`, `update`, `delete`, `move`,
+`due_date`, `due_datetime` and `description`.
+
+The value is the full list. It has at most 200 items and 64 KiB as JSON. Each item
+has these fields:
+
+| Field | Value |
+|---|---|
+| `uid` | The ID of the item. The app makes it. |
+| `summary` | A text of 1 to 255 characters. |
+| `status` | `needs_action` or `completed`. |
+| `due` | `null`, `YYYY-MM-DD`, or UTC time with whole seconds. |
+| `description` | `null` or a text of at most 1000 characters. |
+| `completed` | `null`, or the UTC time when the item became `completed`. |
+
+The command `input` holds one **operation** in `value`:
+
+| Operation | Meaning |
+|---|---|
+| `{"op": "create", "item": {"summary", "due", "description"}}` | Adds an item at the end. `status` is also permitted. |
+| `{"op": "update", "uid", "changes": {}}` | Changes the named fields of one item. `null` clears `due` and `description`. |
+| `{"op": "delete", "uids": []}` | Deletes one or more items. |
+| `{"op": "move", "uid", "previous_uid"}` | Moves an item after another one. `previous_uid` `null`: to the start. |
+
+- The app refuses the full operation with `invalid_value` when one `uid` is not in
+  the list, or when `features` does not permit the operation.
+- Each operation is one inbox item of the agent. It holds the operation and its
+  items, never the full list. Operations never merge.
+- HA gives a move no user, so its `user_id` and `context_id` are `null`.
+
+### Read-only fan and to-do outputs
+
+An output can have the platform `fan` or `todo`. HA shows it and offers no control:
+the integration sets no feature flags.
+
+- `fan`: the spec has the same fields as the `fan` input. The value is the same
+  object, or `null`.
+- `todo`: the value is the full list of items, as for the input, or `null`. The agent
+  can give a `uid` of at most 64 characters. An item with no `uid` gets one from its
+  summary.
+
+### Event outputs
+
+The spec of an `event` has `event_types` (1 to 50 texts) and the optional
+`device_class`: `button`, `doorbell` or `motion`. A `doorbell` needs the type `ring`.
+
+In a snapshot, `value` is the type of the last event, `attributes` are its
+attributes and `value_at` is its time. **A snapshot never fires an event.** The
+snapshots coalesce, so each event has its own message.
+
+App to integration:
+
+```json
+{
+  "type": "output_event",
+  "id": "01KBZ6V6Q0T0N8K8M9G5J5W3XD",
+  "agent_id": "…",
+  "key": "bell",
+  "event_type": "ring",
+  "attributes": {"door": "front"},
+  "context_id": "01KBZ6V6PZ3D1X3Y3V7N8K2M4F",
+  "at": "2026-01-31T07:30:00.000000+00:00"
+}
+```
+
+Integration to app, one time for each event:
+
+```json
+{"type": "output_event_result", "id": "01KBZ6V6Q0T0N8K8M9G5J5W3XD", "ok": true}
+```
+
+```json
+{
+  "type": "output_event_result",
+  "id": "01KBZ6V6Q0T0N8K8M9G5J5W3XD",
+  "ok": false,
+  "error": {"code": "entity_disabled", "message": "…"}
+}
+```
+
+| Code | Meaning |
+|---|---|
+| `unknown_output` | The integration has no such output. |
+| `entity_disabled` | A person disabled the entity in HA. |
+| `not_ready` | HA has not added the entity in time. |
+| `invalid_event` | The event type is not one of the entity. |
+
+- The answer is not a command: the app sends no `response` to it.
+- The app sends a snapshot of the agent on the same connection just before the
+  event, so the integration knows the entity.
+- That snapshot makes an unavailable event output available. It stays
+  available when HA does not take the event. HA shows two state changes: first the
+  old event, then the new one.
+- The app sends the events of one agent one after the other, and waits for each
+  answer. Two equal events are two events with two IDs.
+- The integration fires the event at most 3 s after it got the message, never later.
+  It ignores an ID that it handled.
+- The app waits at most 5 s. Then the agent gets the error `delivery_unknown`. The app
+  never sends an event again, also not after a restart or a new connection.
+- The app stores an event only after `ok` `true`.
+- With no connected integration of revision 21, the agent gets `ha_unavailable`.
+- With more than one connection, only the newest one gets the event.
+
+### Image outputs
+
+An `image` has no more spec fields. The value is `null` or this object:
+
+| Field | Value |
+|---|---|
+| `sha256` | The hash of the bytes, 64 hex digits. |
+| `content_type` | `image/png`, `image/jpeg`, `image/webp` or `image/gif`. The app reads it from the first bytes. |
+| `size` | The bytes, at most 4 MiB. |
+
+`value_at` is the time of the image. A snapshot never holds the bytes. The integration
+asks for them with a command, for example when HA opens the image:
+
+```json
+{"id": 7, "type": "output_image", "agent_id": "…", "key": "plot", "sha256": "…"}
+```
+
+The `data` of the response:
+
+```json
+{"sha256": "…", "content_type": "image/png", "data": "<base64>"}
+```
+
+The app keeps only the newest image. It answers `not_found` for another `sha256`: a new
+snapshot is then on its way. The integration checks the hash, the size and the first
+bytes, and keeps the bytes of the newest image.
+
+### Device tracker outputs
+
+The spec of a `device_tracker` has `source_type`: `gps`, `router`, `bluetooth` or
+`bluetooth_le`. It is always in the snapshot. The value is one of:
+
+- `{"latitude": 1.5, "longitude": 2.5, "accuracy": 10}`: a position. `accuracy` is in
+  metres and is always there.
+- `{"in_zones": ["zone.home"]}`: at most 20 zones of HA. An empty list means away.
+- `null`: not known.
+
+A position is sensitive. No log and no write history of the app holds it, and the
+integration must not log it. A person in HA uses a tracker only when the user links
+the tracker to the person.
+
+### New options of the existing kinds
+
+Each output and each input can have these fields:
+
+| Field | Value |
+|---|---|
+| `entity_category` | `diagnostic`. An input can also have `config`. |
+| `enabled_default`, `visible_default` | A boolean. HA reads them only when it first registers the entity. |
+| `attribution` | A text of 1 to 255 characters. |
+| `assumed_state` | A boolean. Only an input has it. |
+
+Some kinds have more fields:
+
+| Item | Field | Value |
+|---|---|---|
+| output | `available` | `false`: the entity is unavailable. `value` is then `null`, but an `event` and an `image` keep their last value. Without the field, the entity is available. |
+| `sensor` | `suggested_display_precision` | A whole number from 0 to 15. |
+| `sensor` | `suggested_unit` | A unit into which HA can convert `unit`. |
+| `sensor` | `state_class` | Also `measurement_angle`, with the unit `°`. |
+| `sensor` | `last_reset` | UTC time, next to `value`. Only with the `state_class` `total`. |
+| `number` | `device_class` | An HA number class that permits `unit`. |
+| `text` | `mode` | `text` or `password`. |
+| `text` | `pattern` | A pattern that must cover the full text. See below. |
+| device | `manufacturer`, `model_id`, `sw_version`, `hw_version`, `serial_number` | A text of at most 80 characters. |
+| device | `configuration_url` | An `http` or `https` URL of at most 500 characters, with no user name. |
+
+The value of a sensor with these device classes is a time:
+
+- `date`: `YYYY-MM-DD`.
+- `timestamp` and `uptime`: UTC with whole seconds, for example
+  `2026-01-31T07:30:00+00:00`. For `uptime` it is the time of the start.
+
+**The pattern**: HA Core runs the pattern in its event loop, so the app permits
+only a small grammar. An item is a character, `.`, a character class or one of
+`\d`, `\w`, `\s` and escaped punctuation. One of `?`, `*`, `+`, `{m}` and `{m,n}`
+can follow an item. At most two of them can permit more than one count. The
+pattern has no groups, no alternatives and no anchors, and at most 100
+characters. The text of a character class must not contain `--`, `&&`, `||` or `~~`, also
+not after a backslash. The integration checks the text too, with a match of the full text.
+
+**The password**: the link and the database hold the value as plain text. The app
+gives it to the agent only. The management API sends `value: null` and
+`value_set`. HA hides only the characters in the text field: the state and the history
+in HA hold the text. An error message of HA 2026.10 about a refused text holds it too.
 
 ## Approval delivery
 
@@ -754,6 +1043,7 @@ settings; the app does not send them to the integration. The option
 | `hello` | Once, after the upgrade. | See above. |
 | `agent` | An agent is created or changed, an invocation starts or ends, a managed output of the agent changes, the status of a machine agent gets a new value (a chat event alone sends nothing), or the periodic refresh runs (every 300 seconds by default). Revision 10: one more message can follow the end of an invocation, at most 10 seconds later, with fresh durations (see below). | `agent`: the agent snapshot. |
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
+| `output_event` | Revision 21. An agent wrote an event output. | See "Event outputs". |
 | `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
 | `credit` | Revision 12. The low state of the credit balance changed. | `credit`: the credit object (see "Credit balance"). |
 | `database` | Revision 13. The large state of the database size changed. | `database`: the database object (see "Database size"). |
@@ -787,7 +1077,8 @@ The app can send the `result` message of an invocation before the
 
 Each command has `type` and an integer `id`. The integration chooses the
 `id`. The app runs the commands at the same time, so the responses can
-arrive in another order.
+arrive in another order. `output_event_result` is no command: it answers an
+`output_event`, its `id` is a text, and it gets no response (see "Event outputs").
 
 ### invoke
 
@@ -883,7 +1174,7 @@ Revision 4. A managed input changed in HA.
 |---|---|
 | `agent_id` | Required. The agent. |
 | `key` | Required. The key of the input. |
-| `value` | The new value: `null` for a button, an option for a select, a number for a number, a text for a text, `true` or `false` for a switch. |
+| `value` | The new value: `null` for a button, an option for a select, a number for a number, a text for a text, `true` or `false` for a switch. Revision 21 adds more forms (see "Kinds of revision 21"). An object has at most 64 KiB as JSON. |
 | `user_id` | The HA user who acted, or `null` for a change without a user (an automation). |
 | `user_name` | Revision 20. The name of this user in HA, or `null`. An older integration does not send it. The app makes it one line of at most 100 characters. It drops a name with no `user_id`. |
 | `context_id` | The HA context ID of the change, or `null`. |
@@ -911,6 +1202,10 @@ An app before TASK-255.4 answers differently when the router refuses the
 invocation at once: the data is the result, and the value stays stored. The
 integration raises an HA error for a result with the status `error` or
 `cancelled`.
+
+### output_image
+
+Revision 21. The integration asks for the bytes of an image output. See "Image outputs".
 
 ### radio_records
 
@@ -945,7 +1240,7 @@ Error codes of the link:
 | `invalid_value` | `input` sent a value that the spec of the input does not permit. |
 | `agent_off` | `input` named an agent that is off. |
 | `rate_limited` | `input` passed the limit of changes in 60 s (`guardrails.max_output_changes`). |
-| `inbox_full`, `queue_full` | `input` found no room in the inbox of the agent. |
+| `inbox_full`, `queue_full` | 200 changes of inputs wait for the agent, so `input` found no room. |
 | `harness_unavailable`, `runtime_unavailable`, `unavailable` | `input` came while the machine harness or the input store does not run, or the item did not get into the inbox. |
 | `not_running` | The router is not running, for example while the app stops. |
 | `internal_error` | An unexpected error. The app log has the details. |
@@ -1144,3 +1439,4 @@ knows. A new protocol number therefore stops every older integration.
 | 18 | Radio tap: the `hello` field and the message `radio`, and the command `radio_records` (TASK-254.1). |
 | 19 | The inbox of an invocation: the field `inbox` of the command `invoke` (TASK-266.2). |
 | 20 | Inputs of machine agents: the input field `device`, the field `user_name` of the command `input`, and its error codes `agent_off`, `rate_limited`, `inbox_full`, `queue_full`, `harness_unavailable`, `runtime_unavailable` and `unavailable` (TASK-271). |
+| 21 | More kinds of outputs and inputs, and more options of each kind: the header `X-Hagent-Integration-Revision` (TASK-272). See "Kinds of revision 21". |

@@ -108,6 +108,10 @@ sends. It keeps HA in step with the app:
   runtime starts, changes or stops the tap with them. A ``hello`` without
   the field stops it, and so does a link drop: the app sends the settings
   again after each connect.
+- More kinds (link revision 21, TASK-272): more platforms and options of the
+  outputs and inputs. An item with a new platform under an old key is a new
+  item: the runtime removes the old entity. The message ``output_event`` fires
+  the entity of an event output (``events.py``). A snapshot never fires.
 - State writes (TASK-179): a dispatcher signal is an HA event inside one
   process that the runtime sends to its entities. The signal
   ``signal_agents`` tells the platforms to add the entities of new agents,
@@ -123,7 +127,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Context, HomeAssistant, callback
@@ -142,6 +146,7 @@ from .const import (
     DEVICE_MODEL,
     DOMAIN,
     EVENT_RESULT,
+    IMAGE_TIMEOUT,
     INPUTS_REVISION,
     INSTALLATION_BUDGETS,
     ISSUE_AGENT_BUDGET,
@@ -165,15 +170,42 @@ from .const import (
     signal_agents,
     signal_connection,
 )
+from .events import EventInbox
 from .link import LinkClient
 from .radio import RadioTap, tap_settings
+from .values import text, web_url
 
 _LOGGER = logging.getLogger(__name__)
 
 type Agent = dict[str, Any]
 
-OUTPUT_PLATFORMS = ("sensor", "binary_sensor")
-INPUT_PLATFORMS = ("button", "select", "number", "text", "switch")
+# The HA platforms of the managed outputs and inputs. ``fan`` and ``todo``
+# are in both lists: the unique ID tells an output from an input.
+OUTPUT_PLATFORMS = (
+    "sensor",
+    "binary_sensor",
+    "fan",
+    "todo",
+    "event",
+    "device_tracker",
+    "image",
+)
+INPUT_PLATFORMS = (
+    "button",
+    "select",
+    "number",
+    "text",
+    "switch",
+    "date",
+    "time",
+    "datetime",
+    "climate",
+    "fan",
+    "todo",
+)
+
+OUTPUT_PART = "output_"
+INPUT_PART = "input_"
 
 
 def output_unique_id(agent_id: str, key: str) -> str:
@@ -189,6 +221,31 @@ def device_identifier(agent_id: str, key: str) -> str:
     return f"{agent_id}{DEVICE_PART}{key}"
 
 
+def item_part(unique_id: str) -> str:
+    """The part of an entity unique ID after the agent ID. An agent ID has no
+    underscore, and a key can hold ``_output_`` or ``_input_``, so only the
+    start of this part tells an output from an input."""
+    return unique_id.partition("_")[2]
+
+
+def device_fields(item: Mapping[str, Any]) -> DeviceFields:
+    """The registry fields of a managed device, except its name.
+
+    The runtime and the entities give HA the same fields, so that they never
+    flip. A field that the agent does not set is ``None``, so that HA clears
+    the old text. An app before revision 21 sends only ``model``.
+    """
+    return {
+        "manufacturer": text(item.get("manufacturer")) or MANUFACTURER,
+        "model": text(item.get("model")) or DEVICE_MODEL,
+        "model_id": text(item.get("model_id")),
+        "sw_version": text(item.get("sw_version")),
+        "hw_version": text(item.get("hw_version")),
+        "serial_number": text(item.get("serial_number")),
+        "configuration_url": web_url(item.get("configuration_url")),
+    }
+
+
 def agent_of(ident: str) -> str:
     """The agent ID of an agent device or a managed device identifier. An
     agent ID is 32 hex characters, so it never holds ``_device_``."""
@@ -196,6 +253,18 @@ def agent_of(ident: str) -> str:
 
 
 type Item = Mapping[str, Any]
+
+
+class DeviceFields(TypedDict):
+    """The device registry fields that an agent can set."""
+
+    manufacturer: str
+    model: str
+    model_id: str | None
+    sw_version: str | None
+    hw_version: str | None
+    serial_number: str | None
+    configuration_url: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,7 +288,7 @@ def _by_key(items: Any) -> dict[str, Item]:
     """The mappings of ``items`` by their text key. The first item of a key
     wins."""
     found: dict[str, Item] = {}
-    for item in items or ():
+    for item in items if isinstance(items, list) else ():
         if isinstance(item, Mapping):
             key = item.get("key")
             if isinstance(key, str):
@@ -455,6 +524,7 @@ class HagentRuntime:
         # The index of the last snapshot of each agent, with that snapshot.
         # The cache holds the snapshot, so its identity stays unique.
         self._indexes: dict[str, tuple[Mapping[str, Any], AgentIndex]] = {}
+        self.events = EventInbox(self)
 
     # ------------------------------------------------------------ state
 
@@ -486,6 +556,16 @@ class HagentRuntime:
         self._indexes[key] = (agent, index)
         return index
 
+    def event_output(self, agent_id: Any, key: Any) -> str | None:
+        """The unique ID of an event output that the snapshot of the agent
+        lists, or ``None``."""
+        if not isinstance(agent_id, str) or not isinstance(key, str):
+            return None
+        found = self.index(self.agents.get(agent_id, {})).outputs.get(key)
+        if found is None or found.get("platform") != "event":
+            return None
+        return output_unique_id(agent_id, key)
+
     @callback
     def _signal_agent(self, agent_id: str) -> None:
         """Tell the entities of one agent that its snapshot changed."""
@@ -500,6 +580,8 @@ class HagentRuntime:
         """The link opened or closed."""
         if not connected and self.radio is not None:
             self.radio.apply(None)
+        if not connected:
+            self.events.drop()
         async_dispatcher_send(
             self.hass, signal_connection(self.entry.entry_id), connected
         )
@@ -560,7 +642,7 @@ class HagentRuntime:
 
     @callback
     def on_message(self, msg: Mapping[str, Any]) -> None:
-        """Handle an ``agent``, ``agent_removed``, ``result``,
+        """Handle an ``agent``, ``agent_removed``, ``output_event``, ``result``,
         ``approval_delivery``, ``credit``, ``database``,
         ``installation_budgets`` or ``radio`` message."""
         kind = msg.get("type")
@@ -592,6 +674,8 @@ class HagentRuntime:
             self._sync_installation_issue()
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
             self._signal_agent(agent_id)
+        elif kind == "output_event":
+            self.events.receive(msg)
         elif kind == "result" and not msg.get("delivered"):
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
         elif kind == ISSUE_APPROVAL_DELIVERY and isinstance(msg.get("problems"), list):
@@ -986,9 +1070,8 @@ class HagentRuntime:
                 config_entry_id=self.entry.entry_id,
                 identifiers=identifiers,
                 name=self.managed_device_name(agent, key),
-                manufacturer=MANUFACTURER,
-                model=str(item.get("model") or DEVICE_MODEL),
                 via_device_id=parent.id,
+                **device_fields(item),
             )
             area_id = self._area_id(item.get("suggested_area"))
             if not existed and device.area_id is None and area_id is not None:
@@ -1097,10 +1180,8 @@ class HagentRuntime:
         """
         agent_id = str(agent["id"])
         entities = er.async_get(self.hass)
-        for output in agent.get("outputs") or ():
-            if not isinstance(output, Mapping):
-                continue
-            unique_id = output_unique_id(agent_id, str(output.get("key")))
+        for output_key, output in self.index(agent).outputs.items():
+            unique_id = output_unique_id(agent_id, output_key)
             entity_id = entities.async_get_entity_id(
                 str(output.get("platform")), DOMAIN, unique_id
             )
@@ -1155,15 +1236,15 @@ class HagentRuntime:
         removes the entities of a removed device, so the move comes first."""
         agent_id = str(agent["id"])
         entities = er.async_get(self.hass)
-        devices = self.index(agent).devices
+        index = self.index(agent)
+        devices = index.devices
         items = [
-            (item, unique_id(agent_id, str(item.get("key"))))
-            for field, unique_id in (
-                ("outputs", output_unique_id),
-                ("inputs", input_unique_id),
+            (item, unique_id(agent_id, key))
+            for found, unique_id in (
+                (index.outputs, output_unique_id),
+                (index.inputs, input_unique_id),
             )
-            for item in agent.get(field) or ()
-            if isinstance(item, Mapping)
+            for key, item in found.items()
         ]
         for item, unique_id in items:
             entity_id = entities.async_get_entity_id(
@@ -1210,7 +1291,7 @@ class HagentRuntime:
             wanted |= ids
         entities = er.async_get(self.hass)
         for entry in er.async_entries_for_config_entry(entities, self.entry.entry_id):
-            if "_output_" not in (entry.unique_id or ""):
+            if not item_part(entry.unique_id or "").startswith(OUTPUT_PART):
                 continue
             if entry.domain not in OUTPUT_PLATFORMS:
                 continue
@@ -1250,7 +1331,9 @@ class HagentRuntime:
         entities = er.async_get(self.hass)
         for entry in er.async_entries_for_config_entry(entities, self.entry.entry_id):
             unique_id = entry.unique_id or ""
-            if "_input_" not in unique_id or entry.domain not in INPUT_PLATFORMS:
+            if not item_part(unique_id).startswith(INPUT_PART):
+                continue
+            if entry.domain not in INPUT_PLATFORMS:
                 continue
             if unique_id.startswith(tuple(kept)):
                 continue
@@ -1293,6 +1376,14 @@ class HagentRuntime:
         """Turn an agent on or off in the app."""
         await self._client().call(
             "set_enabled", {"agent_id": agent_id, "enabled": enabled}, COMMAND_TIMEOUT
+        )
+
+    async def output_image(self, agent_id: str, key: str, sha256: str) -> Any:
+        """Ask the app for the bytes of an image output (revision 21)."""
+        return await self._client().call(
+            "output_image",
+            {"agent_id": agent_id, "key": key, "sha256": sha256},
+            IMAGE_TIMEOUT,
         )
 
     async def set_input(

@@ -6162,7 +6162,7 @@ button.traffic-raw {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 4px 12px;
   padding: 8px 0;
   border-top: 1px solid var(--hg-color-divider);
   font-size: 13px;
@@ -6181,6 +6181,7 @@ button.machine-output-open {
   padding: 0;
   border: 0;
   background: transparent;
+  box-shadow: none;
   color: inherit;
   text-align: left;
 }
@@ -6216,6 +6217,7 @@ button.machine-output-open {
   max-width: 45%;
   overflow-wrap: anywhere;
   text-align: right;
+  white-space: normal;
 }
 
 .machine-output-value {
@@ -6225,6 +6227,67 @@ button.machine-output-open {
 .machine-output-time {
   color: var(--hg-color-text-muted);
   font-size: 11px;
+}
+
+/* The tap area of Close must not reach the button of the row. */
+.machine-output-row > .inline-history {
+  margin-top: 8px;
+}
+
+/* What a row shows below its value (TASK-272): full width. */
+.entity-more {
+  flex-basis: 100%;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.machine-output-section .entity-todo {
+  display: grid;
+  gap: 4px;
+}
+
+.entity-todo > li {
+  display: flex;
+  gap: 8px;
+}
+
+.entity-todo-mark {
+  flex: none;
+  width: 12px;
+  color: var(--hg-color-text-muted);
+}
+
+.entity-todo-text {
+  min-width: 0;
+}
+
+.entity-todo > .done .entity-todo-summary {
+  color: var(--hg-color-text-muted);
+  text-decoration: line-through;
+}
+
+.entity-todo-note {
+  display: block;
+  color: var(--hg-color-text-muted);
+}
+
+.entity-picture {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  border-radius: var(--hg-radius-m);
+}
+
+.entity-position {
+  margin: 0;
+  font-family: var(--hg-font-family-code);
+}
+
+button.link.entity-more-button {
+  min-height: 28px;
+  color: var(--hg-color-primary-text);
 }
 
 /* The inline history of a row (TASK-245): below the row, full width. */
@@ -6282,6 +6345,10 @@ button.machine-output-open {
 
 /* A phone: each control of the panels takes a tap of 44 px. */
 @media (max-width: 720px) {
+  button.link.entity-more-button {
+    min-height: 44px;
+  }
+
   .machine-access > button {
     min-width: 52px;
     min-height: 44px;

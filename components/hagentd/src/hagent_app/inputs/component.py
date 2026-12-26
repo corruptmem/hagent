@@ -49,9 +49,9 @@ import json
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
 from aiohttp import web
@@ -59,18 +59,23 @@ from aiohttp import web
 from hagent_app.agents.store import find_agent
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inputs import store
+from hagent_app.inputs.changes import Change, Writer, apply, fit, value_room
 from hagent_app.inputs.spec import (
     ButtonSpec,
     InputSpec,
     InputValueError,
-    check_value,
     initial_value,
 )
 from hagent_app.inputs.store import InputRow
 from hagent_app.outputs import store as output_store
 from hagent_app.outputs.component import RATE_WINDOW_SECONDS, check_agent, check_device
 from hagent_app.outputs.spec import KEY_PATTERN
-from hagent_app.router.models import AGENT_OFF, INPUT_SOURCE, InvocationRequest
+from hagent_app.router.models import (
+    AGENT_OFF,
+    INPUT_MADE_KEY,
+    INPUT_SOURCE,
+    InvocationRequest,
+)
 from hagent_app.storage import transaction
 from hagent_app.tools.stores import StoreError
 
@@ -82,14 +87,15 @@ if TYPE_CHECKING:
     from hagent_app.storage import Database
 
 TOPIC = "inputs"
-# The room for the value of one input in the link form: a text of 255
-# characters is at most 1530 bytes as JSON (``\\u`` escapes). The time, the
-# user ID and the context ID add about 200 bytes.
-VALUE_ROOM_BYTES = 1800
+# The room for the time, the user ID and the context ID of the value of one input
+# in the link form. ``changes.value_room`` gives the room of the value itself.
+META_ROOM_BYTES = 270
 # The longest wait for the item of a change. It is far below the timeout of the
 # integration. After it, the change waits in the queue of the router, which
 # also survives a restart of the app.
 TAKEN_SECONDS = 5.0
+# ``set_value`` with no ``expected`` time.
+ANY_TIME: Any = object()
 _ROUTE = (
     "/api/agents/{agent_id:[a-f0-9]{32}}/inputs/{key:" + KEY_PATTERN.strip("^$") + "}"
 )
@@ -97,8 +103,6 @@ _ROUTE = (
 # The refusal of the harness for a new item (code, message), or ``None``.
 type RoomCheck = Callable[[InvocationRequest], Awaitable[tuple[str, str] | None]]
 type Submit = Callable[[InvocationRequest], Awaitable[InvocationHandle]]
-# Who changes the value: a person or an automation in HA, or the agent.
-type Writer = Literal["ha", "agent"]
 
 
 def _now() -> str:
@@ -113,7 +117,7 @@ def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
     rows = store.list_for(conn, agent_id)
     specs = [{**r.link(), "value": None} for r in rows]
     size = len(json.dumps(specs, ensure_ascii=False).encode())
-    size += len(rows) * VALUE_ROOM_BYTES
+    size += sum(META_ROOM_BYTES + value_room(r.parsed()) for r in rows)
     if size > MAX_OUTPUTS_BYTES:
         raise StoreError(
             "outputs_too_large",
@@ -122,11 +126,22 @@ def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
         )
 
 
-def _checked(spec: InputSpec, value: Any) -> Any:
+def _applied(row: InputRow, change: Any, writer: Writer) -> Change:
     try:
-        return check_value(spec, value)
+        return apply(row.parsed(), row.value, row.memory, change, writer)
     except InputValueError as err:
         raise StoreError("invalid_value", str(err)) from None
+
+
+def _item_value(row: InputRow, change: Change) -> dict[str, Any]:
+    """The value field of the inbox item of a change."""
+    if row.spec["platform"] == "todo":
+        return {}  # ``change.item`` holds the operation
+    if row.secret:
+        # A password stays out of the inbox and of each record. The channel adds
+        # it when the agent reads the item (``reveal``).
+        return {"value": None, "value_set": bool(change.value)}
+    return {"value": change.value}
 
 
 def _need(conn: sqlite3.Connection, agent_id: str, key: str) -> InputRow:
@@ -134,12 +149,6 @@ def _need(conn: sqlite3.Connection, agent_id: str, key: str) -> InputRow:
     if row is None:
         raise StoreError("unknown_input", f"the agent has no input {key!r}")
     return row
-
-
-def _same(row: InputRow, value: Any) -> bool:
-    """True when ``value`` is the value that the input has. A press is never
-    the same."""
-    return value is not None and bool(value == row.value)
 
 
 async def _ended_early(handle: InvocationHandle) -> InvocationResult | None:
@@ -177,6 +186,9 @@ class InputsComponent:
         self.submit: Submit | None = None
         self.room: RoomCheck | None = None
         self.entity_id: Callable[[str], str | None] | None = None
+        # True when the connected integration does not know the kinds of link
+        # revision 21 (the app sets it from the link).
+        self.integration_too_old: Callable[[], bool] = lambda: False
 
     def bind(self, database: Database | None) -> None:
         """Use ``database``, or none."""
@@ -261,14 +273,24 @@ class InputsComponent:
         the new spec refuses the value."""
         if isinstance(spec, ButtonSpec):
             return
-        if old.value_at is not None:
-            try:
-                check_value(spec, old.value)
-            except InputValueError:
-                pass
-            else:
-                return
-        store.set_value(conn, old.agent_id, old.key, initial_value(spec), value_at=None)
+        new = fit(spec, old.parsed(), old.value, old.memory)
+        value, kept = new.value, new.kept
+        if old.secret and not store.is_secret(spec.to_data()):
+            # The management API would show the old password.
+            value, kept = initial_value(spec), False
+        if old.value_at is None:
+            value, kept = initial_value(spec), False
+        store.set_value(
+            conn,
+            old.agent_id,
+            old.key,
+            value,
+            value_at=old.value_at if kept else None,
+            user_id=old.user_id if kept else None,
+            user_name=old.user_name if kept else None,
+            context_id=old.context_id if kept else None,
+            memory=new.memory if kept else None,
+        )
 
     async def delete(self, agent_id: str, key: str) -> None:
         """Delete an input. The integration then removes its entity. An item
@@ -294,45 +316,111 @@ class InputsComponent:
     async def overview(self, agent_id: str) -> list[dict[str, Any]]:
         """The inputs of the agent for the management API."""
         find = self.entity_id
-        items = [r.public() for r in await self.rows(agent_id)]
+        items = [r.for_operator() for r in await self.rows(agent_id)]
         for item in items:
             item["entity_id"] = None if find is None else find(item["unique_id"])
         return items
 
+    async def reveal(self, agent_id: str, item: dict[str, Any]) -> dict[str, Any]:
+        """The inbox item ``item`` for the agent. An item of a password input gets
+        the password that the input holds now, or ``null`` when the input is gone
+        or is no password now."""
+        data = item["data"].get("data")
+        if item["cause"] != INPUT_SOURCE or not isinstance(data, dict):
+            return item
+        if "value_set" not in data:
+            return item
+        row = await self._db().run(lambda c: store.get(c, agent_id, data["key"]))
+        value = row.value if row is not None and row.secret else None
+        shown = {k: v for k, v in data.items() if k != "value_set"} | {"value": value}
+        return {**item, "data": {**item["data"], "data": shown}}
+
     # ------------------------------------------------------------- values
 
     async def set_value(
-        self, agent_id: str, key: str, value: Any
+        self, agent_id: str, key: str, value: Any, *, expected: Any = ANY_TIME
     ) -> tuple[InputRow, bool]:
         """Store a value that the agent sets itself. It makes no inbox item.
-        Return the input, and true when the value changed."""
+        Return the input, and true when the value changed.
+
+        ``expected`` is the ``value_at`` that the agent read. The app refuses the
+        write with ``conflict`` when the input has another one now. A to-do list
+        needs it, because the write replaces the full list."""
+
+        def change(row: InputRow) -> Any:
+            if expected is not ANY_TIME and expected != row.value_at:
+                raise StoreError(
+                    "conflict",
+                    f"{key} changed after your read: value_at is {row.value_at}, "
+                    "not expected_value_at; read the input again",
+                )
+            if row.spec["platform"] != "todo":
+                return value
+            if expected is ANY_TIME:
+                raise StoreError(
+                    "invalid_value",
+                    f"{key}: a write of the full list needs expected_value_at, the "
+                    "value_at of your last read (null for none)",
+                )
+            return {"op": "replace", "items": value}
+
+        row, done = await self._write(agent_id, key, change)
+        return row, done.changed
+
+    async def edit_items(
+        self, agent_id: str, key: str, operation: Mapping[str, Any]
+    ) -> tuple[InputRow, Mapping[str, Any]]:
+        """Change the items of a to-do list for the agent. It makes no inbox item.
+        Return the input and the result of the operation."""
+
+        def change(row: InputRow) -> Any:
+            if row.spec["platform"] != "todo":
+                raise StoreError("invalid_value", f"{key} is not a to-do list")
+            uid = operation.get("uid", *operation.get("uids", [None]))
+            if uid is not None and all(i["uid"] != uid for i in row.value or []):
+                raise StoreError("unknown_item", f"{key} has no item {uid!r}")
+            return operation
+
+        row, done = await self._write(agent_id, key, change)
+        return row, done.item
+
+    async def _write(
+        self, agent_id: str, key: str, make: Callable[[InputRow], Any]
+    ) -> tuple[InputRow, Change]:
+        """Store the change of the agent that ``make`` gives for the input."""
         now = _now()
 
-        def write(conn: sqlite3.Connection) -> tuple[InputRow, bool]:
+        def write(conn: sqlite3.Connection) -> tuple[InputRow, Change]:
             with transaction(conn):
                 agent = check_agent(conn, agent_id)
                 row = _need(conn, agent_id, key)
                 spec = row.parsed()
                 if isinstance(spec, ButtonSpec):
                     raise StoreError("invalid_value", f"{key}: a button has no value")
-                checked = _checked(spec, value)
-                if _same(row, checked):
-                    return row, False
+                change = _applied(row, make(row), "agent")
+                if not change.changed:
+                    return row, change
                 limit = agent.definition.guardrails.max_output_changes
                 at = self._check_rate(agent_id, "agent", limit)
                 context_id = output_store.new_context_id()
                 store.set_value(
-                    conn, agent_id, key, checked, value_at=now, context_id=context_id
+                    conn,
+                    agent_id,
+                    key,
+                    change.value,
+                    value_at=now,
+                    context_id=context_id,
+                    memory=change.memory,
                 )
                 got = _need(conn, agent_id, key)
             self._count(agent_id, "agent", at)
-            return got, True
+            return got, change
 
         async with self._lock(agent_id):
-            row, changed = await self._db().run(write)
-        if changed:
+            row, change = await self._db().run(write)
+        if change.changed:
             self._publish("value", agent_id, key)
-        return row, changed
+        return row, change
 
     async def change(  # noqa: PLR0913 - one value for each field of the command
         self,
@@ -366,16 +454,16 @@ class InputsComponent:
     ) -> dict[str, Any]:
         now = _now()
 
-        def check(conn: sqlite3.Connection) -> tuple[InputRow, Any]:
+        def check(conn: sqlite3.Connection) -> tuple[InputRow, Change]:
             agent = check_agent(conn, agent_id)
             row = _need(conn, agent_id, key)
             if not agent.enabled:
                 raise StoreError(AGENT_OFF, "the agent is off")
-            checked = _checked(row.parsed(), value)
-            if not _same(row, checked):
+            change = _applied(row, value, "ha")
+            if change.changed:
                 limit = agent.definition.guardrails.max_output_changes
                 self._check_rate(agent_id, "ha", limit)
-            return row, checked
+            return row, change
 
         def write(conn: sqlite3.Connection) -> None:
             with transaction(conn):
@@ -383,11 +471,12 @@ class InputsComponent:
                     conn,
                     agent_id,
                     key,
-                    checked,
+                    change.value,
                     value_at=now,
                     user_id=user_id,
                     user_name=user_name,
                     context_id=context_id,
+                    memory=change.memory,
                 )
 
         def put_back(conn: sqlite3.Connection) -> None:
@@ -401,6 +490,7 @@ class InputsComponent:
                     user_id=row.user_id,
                     user_name=row.user_name,
                     context_id=row.context_id,
+                    memory=row.memory,
                 )
 
         async def undo() -> None:
@@ -410,8 +500,8 @@ class InputsComponent:
 
         async with self._lock(agent_id):
             db = self._db()
-            row, checked = await db.run(check)
-            if _same(row, checked):
+            row, change = await db.run(check)
+            if not change.changed:
                 return {"status": "unchanged"}
             request = InvocationRequest(
                 agent_id=agent_id,
@@ -420,12 +510,13 @@ class InputsComponent:
                     "key": key,
                     "name": row.spec["name"],
                     "platform": row.spec["platform"],
-                    "value": checked,
+                    **_item_value(row, change),
+                    **change.item,
                     "changed_at": now,
                     "user_id": user_id,
                     "user_name": user_name,
                 },
-                caller={"input": key},
+                caller={"input": key, INPUT_MADE_KEY: row.created_at},
                 inbox=row.spec["inbox"],
             )
             if self.submit is None or self.room is None:

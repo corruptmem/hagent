@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
@@ -15,7 +17,6 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.json import json_bytes
 
 from .const import (
-    DEVICE_MODEL,
     DOMAIN,
     MANUFACTURER,
     OUTPUTS_WITHHELD,
@@ -29,12 +30,14 @@ from .link import LinkCommandError, LinkError
 from .runtime import (
     Agent,
     HagentRuntime,
+    device_fields,
     device_identifier,
     device_version,
     input_unique_id,
     output_device,
     output_unique_id,
 )
+from .values import number, text
 
 type HagentConfigEntry = ConfigEntry[HagentRuntime]
 
@@ -79,8 +82,7 @@ class HagentAgentEntity(Entity):
         return DeviceInfo(
             identifiers={(DOMAIN, device_identifier(self.agent_id, device))},
             name=self.runtime.managed_device_name(agent, device),
-            manufacturer=MANUFACTURER,
-            model=str(found.get("model") or DEVICE_MODEL),
+            **device_fields(found),
         )
 
     @property
@@ -129,9 +131,13 @@ class HagentAgentEntity(Entity):
         self._seen = source
         self._before_write()
         self.async_write_ha_state()
+        self._after_write()
 
     def _before_write(self) -> None:
         """Prepare a state write after an agent change."""
+
+    def _after_write(self) -> None:
+        """Follow a state write after an agent change."""
 
     def _sync_value_at(self) -> None:
         """Store the ``value_at`` of the current snapshot as seen.
@@ -176,7 +182,135 @@ def setup_agent_platform(  # noqa: PLR0913, PLR0917
     add_new()
 
 
-class HagentOutputEntity(HagentAgentEntity):
+class HagentItemEntity(HagentAgentEntity):
+    """An output or an input of an agent: the entity follows one item of the
+    agent snapshot.
+
+    The integration does not trust the app. Each option passes a check of
+    ``values.py``, and an option that HA would refuse counts as not set.
+    """
+
+    # The platform of the item. An item with the same key and another
+    # platform is not the item of this entity: the runtime removes the entity
+    # and another platform adds the new one.
+    item_platform: ClassVar[str]
+    # The categories that HA accepts for this kind of item.
+    categories: ClassVar[frozenset[EntityCategory]] = frozenset(EntityCategory)
+
+    key: str
+    item_unique_id: str
+    _value_at: Any = None
+
+    @property
+    def item(self) -> Mapping[str, Any] | None:
+        """The item in the agent snapshot, or ``None`` if it is gone. The
+        mapping belongs to the snapshot: do not change it."""
+        found = self._items().get(self.key)
+        if found is None or found.get("platform") != self.item_platform:
+            return None
+        return found
+
+    def _items(self) -> Mapping[str, Mapping[str, Any]]:
+        """The items of the agent snapshot, by key."""
+        raise NotImplementedError
+
+    def option(self, name: str) -> Any:
+        """The raw option ``name`` of the item. The reader checks it."""
+        return (self.item or {}).get(name)
+
+    @property
+    def device_info(self) -> DeviceInfo | None:
+        """The device of the item, from the current agent snapshot.
+
+        A managed device (TASK-137): the runtime made it, below the agent
+        device, before the platform adds the entity, and it moves the
+        entity when its device changes. HA reads this again when it adds
+        the same entity object again (for example after an entity ID
+        change), so it must follow the snapshot, not the state at
+        construction (review S1). An app before revision 20 names no device
+        for an input.
+        """
+        return self._device_info_of(self.item or {})
+
+    def _source(self) -> Any:
+        """The item, the name and the availability. The name also reads
+        the registries, so a new area or device name writes too."""
+        return (self.available, self.item, self.name)
+
+    @property
+    def available(self) -> bool:
+        """Available while the link is open and the agent has the item."""
+        return super().available and self.item is not None
+
+    @property
+    def name(self) -> str | None:
+        """The name that the agent gave the item, without a leading area
+        name or device name (TASK-154)."""
+        item = self.item
+        if item is None:
+            return self.key
+        return self.runtime.output_name(self.agent, item, self.item_unique_id)
+
+    @property
+    def icon(self) -> str | None:
+        """The icon of the item, if the agent set one."""
+        icon = self.option("icon")
+        return str(icon) if icon else None
+
+    @property
+    def entity_category(self) -> EntityCategory | None:
+        """The category of the item, if HA accepts it for this kind."""
+        found = ha_enum(EntityCategory, self.option("entity_category"))
+        return found if found in self.categories else None
+
+    @property
+    def entity_registry_enabled_default(self) -> bool:
+        """False: HA adds the entity as disabled. HA reads this only when it
+        registers the entity for the first time."""
+        return self.option("enabled_default") is not False
+
+    @property
+    def entity_registry_visible_default(self) -> bool:
+        """False: HA adds the entity as hidden, as for the enabled state."""
+        return self.option("visible_default") is not False
+
+    @property
+    def attribution(self) -> str | None:
+        """The source of the data, as a text."""
+        return text(self.option("attribution"))
+
+    def _sync_value_at(self) -> None:
+        self._value_at = self.option("value_at")
+
+    def _before_write(self) -> None:
+        item = self.item
+        if item is not None and item.get("value_at") != self._value_at:
+            self._value_at = item.get("value_at")
+            context_id = item.get("context_id")
+            if context_id:
+                user_id = item.get("user_id")
+                self.async_set_context(
+                    Context(
+                        id=str(context_id), user_id=str(user_id) if user_id else None
+                    )
+                )
+
+    def _after_write(self) -> None:
+        """HA stores the category when it adds the entity, and a state write
+        does not change it. The registry change comes after the write, so that
+        the write has the context of the change."""
+        entry = self.registry_entry
+        if (
+            entry is not None
+            and self.item is not None
+            and entry.entity_category != self.entity_category
+        ):
+            er.async_get(self.hass).async_update_entity(
+                entry.entity_id, entity_category=self.entity_category
+            )
+
+
+class HagentOutputEntity(HagentItemEntity):
     """A managed output of an agent (link revision 2, task-64).
 
     The agent defines it and sets its value. Only the app writes it: the
@@ -189,40 +323,35 @@ class HagentOutputEntity(HagentAgentEntity):
     app knows the change as a write of the agent (design section 12).
     """
 
+    # HA refuses a sensor with the category ``config``: an output is no
+    # setting.
+    categories = frozenset({EntityCategory.DIAGNOSTIC})
+    # The attribute names that the HA platform sets itself, on top of
+    # ``RESERVED_ATTRIBUTES``.
+    platform_attributes: ClassVar[frozenset[str]] = frozenset()
+
     def __init__(self, runtime: HagentRuntime, agent_id: str, key: str) -> None:
         super().__init__(runtime, agent_id, f"output_{key}")
         self.key = key
-        self._value_at: Any = None
+        self.item_unique_id = output_unique_id(agent_id, key)
 
-    @property
-    def device_info(self) -> DeviceInfo | None:
-        """The device of the output, from the current agent snapshot.
-
-        A managed device (TASK-137): the runtime made it, below the agent
-        device, before the platform adds the entity, and it moves the
-        entity when its device changes. HA reads this again when it adds
-        the same entity object again (for example after an entity ID
-        change), so it must follow the snapshot, not the state at
-        construction (review S1).
-        """
-        return self._device_info_of(self.output or {})
+    def _items(self) -> Mapping[str, Mapping[str, Any]]:
+        return self.runtime.index(self.agent).outputs
 
     @property
     def output(self) -> Mapping[str, Any] | None:
-        """The output in the agent snapshot, or ``None`` if it is gone. The
-        mapping belongs to the snapshot: do not change it."""
-        return self.runtime.index(self.agent).outputs.get(self.key)
-
-    def _source(self) -> Any:
-        """The output, the name and the availability. The name also reads
-        the registries, so a new area or device name writes too."""
-        return (self.available, self.output, self.name)
+        """The output in the agent snapshot, or ``None`` if it is gone."""
+        return self.item
 
     @property
     def has_value(self) -> bool:
         """True if the app has a value for the output."""
-        output = self.output
-        return output is not None and output.get("value_at") is not None
+        return self.option("value_at") is not None
+
+    @property
+    def output_value(self) -> Any:
+        """The value from the app, or ``None`` before the first value."""
+        return self.option("value") if self.has_value else None
 
     @property
     def available(self) -> bool:
@@ -230,31 +359,14 @@ class HagentOutputEntity(HagentAgentEntity):
 
         When the app leaves out the outputs for their size, the entity keeps
         its last spec but shows unavailable, so that no automation acts on
-        a frozen value (review R2).
+        a frozen value (review R2). Since revision 21, the agent can set the
+        output to not available.
         """
         return (
             super().available
-            and self.output is not None
             and not self.agent.get(OUTPUTS_WITHHELD)
+            and self.option("available") is not False
         )
-
-    @property
-    def name(self) -> str | None:
-        """The name that the agent gave the output, without a leading area
-        name or device name (TASK-154)."""
-        output = self.output
-        if output is None:
-            return self.key
-        return self.runtime.output_name(
-            self.agent, output, output_unique_id(self.agent_id, self.key)
-        )
-
-    @property
-    def icon(self) -> str | None:
-        """The icon of the output, if the agent set one."""
-        output = self.output or {}
-        icon = output.get("icon")
-        return str(icon) if icon else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
@@ -264,29 +376,27 @@ class HagentOutputEntity(HagentAgentEntity):
         that HA sets itself. Since revision 17 (TASK-253) a value can be any
         JSON value. The entity drops a value that HA cannot encode.
         """
-        return output_attributes(self.output)
-
-    def _sync_value_at(self) -> None:
-        self._value_at = (self.output or {}).get("value_at")
-
-    def _before_write(self) -> None:
-        output = self.output
-        if output is not None and output.get("value_at") != self._value_at:
-            self._value_at = output.get("value_at")
-            context_id = output.get("context_id")
-            if context_id:
-                self.async_set_context(Context(id=str(context_id)))
+        return output_attributes(self.item, self.platform_attributes)
 
 
-def output_attributes(output: Mapping[str, Any] | None) -> dict[str, Any] | None:
+def output_attributes(
+    output: Mapping[str, Any] | None, reserved: frozenset[str] = frozenset()
+) -> dict[str, Any] | None:
     """The extra state attributes of an output entity, or ``None``."""
-    found = (output or {}).get("attributes")
+    return safe_attributes((output or {}).get("attributes"), reserved)
+
+
+def safe_attributes(
+    found: Any, reserved: frozenset[str] = frozenset()
+) -> dict[str, Any] | None:
+    """The attributes of ``found`` that HA can show. A name in ``reserved``
+    or in ``RESERVED_ATTRIBUTES`` belongs to HA."""
     if not isinstance(found, dict):
         return None
     attributes: dict[str, Any] = {}
-    for name in sorted(found):
+    for name in sorted(n for n in found if isinstance(n, str)):
         value = found[name]
-        if not isinstance(name, str) or name in RESERVED_ATTRIBUTES:
+        if name in RESERVED_ATTRIBUTES or name in reserved:
             continue
         try:
             # An HA message holds an attribute value 6 levels deep, and
@@ -313,10 +423,9 @@ def setup_output_platform(
         tracked = runtime.tracked(f"output_{platform}")
         new: list[Entity] = []
         for agent_id, agent in runtime.agents.items():
-            for output in agent.get("outputs") or ():
-                if not isinstance(output, dict) or output.get("platform") != platform:
+            for key, item in runtime.index(agent).outputs.items():
+                if item.get("platform") != platform:
                     continue
-                key = str(output.get("key"))
                 unique_id = output_unique_id(agent_id, key)
                 if unique_id not in tracked:
                     tracked.add(unique_id)
@@ -330,7 +439,7 @@ def setup_output_platform(
     add_new()
 
 
-class HagentInputEntity(HagentAgentEntity):
+class HagentInputEntity(HagentItemEntity):
     """A managed input of an agent (link revision 4, TASK-83, TASK-271).
 
     The agent defines it. A person, an automation or a dashboard changes it.
@@ -346,56 +455,36 @@ class HagentInputEntity(HagentAgentEntity):
     def __init__(self, runtime: HagentRuntime, agent_id: str, key: str) -> None:
         super().__init__(runtime, agent_id, f"input_{key}")
         self.key = key
+        self.item_unique_id = input_unique_id(agent_id, key)
         # The snapshot that adds the entity gives its first state. That state
         # is no new action, so it gets no context: after an HA restart, the
         # logbook must not name the user of the last change again.
-        self._value_at: Any = (self.spec or {}).get("value_at")
+        self._sync_value_at()
+
+    def _items(self) -> Mapping[str, Mapping[str, Any]]:
+        return self.runtime.index(self.agent).inputs
 
     @property
     def spec(self) -> Mapping[str, Any] | None:
-        """The input in the agent snapshot, or ``None`` if it is gone. The
-        mapping belongs to the snapshot: do not change it."""
-        return self.runtime.index(self.agent).inputs.get(self.key)
-
-    @property
-    def device_info(self) -> DeviceInfo | None:
-        """The device of the input, from the current agent snapshot, as for an
-        output. An app before revision 20 names no device."""
-        return self._device_info_of(self.spec or {})
-
-    def _source(self) -> Any:
-        """The input, the name and the availability, as for an output."""
-        return (self.available, self.spec, self.name)
+        """The input in the agent snapshot, or ``None`` if it is gone."""
+        return self.item
 
     @property
     def input_value(self) -> Any:
         """The value of the input from the app."""
-        return (self.spec or {}).get("value")
+        return self.option("value")
 
     @property
-    def available(self) -> bool:
-        """Available while the link is open and the agent has the input."""
-        return super().available and self.spec is not None
-
-    @property
-    def name(self) -> str | None:
-        """The name that the agent gave the input, without a leading area
-        name or device name, as for an output."""
-        spec = self.spec
-        if spec is None:
-            return self.key
-        return self.runtime.output_name(
-            self.agent, spec, input_unique_id(self.agent_id, self.key)
-        )
-
-    @property
-    def icon(self) -> str | None:
-        """The icon of the input, if the agent set one."""
-        icon = (self.spec or {}).get("icon")
-        return str(icon) if icon else None
+    def assumed_state(self) -> bool:
+        """True if the agent cannot read back the real state."""
+        return self.option("assumed_state") is True
 
     async def _send(self, value: Any) -> None:
-        """Send the change with the context of the action that made it.
+        """Send the change with the context of the action that made it."""
+        await self._send_as(value, self._context)
+
+    async def _send_as(self, value: Any, context: Context | None) -> None:
+        """Send the change with ``context``.
 
         Raise ``HomeAssistantError`` when the app refuses the change (for
         example ``agent_off``, ``queue_full`` or ``inbox_full``), so HA shows
@@ -403,9 +492,7 @@ class HagentInputEntity(HagentAgentEntity):
         refused invocation instead.
         """
         try:
-            data = await self.runtime.set_input(
-                self.agent_id, self.key, value, self._context
-            )
+            data = await self.runtime.set_input(self.agent_id, self.key, value, context)
         except LinkCommandError as err:
             msg = f"hagent: {err.message}"
             raise HomeAssistantError(msg) from err
@@ -415,21 +502,21 @@ class HagentInputEntity(HagentAgentEntity):
         if isinstance(data, dict):
             result_data(data)
 
-    def _sync_value_at(self) -> None:
-        self._value_at = (self.spec or {}).get("value_at")
 
-    def _before_write(self) -> None:
-        spec = self.spec
-        if spec is not None and spec.get("value_at") != self._value_at:
-            self._value_at = spec.get("value_at")
-            context_id = spec.get("context_id")
-            if context_id:
-                user_id = spec.get("user_id")
-                self.async_set_context(
-                    Context(
-                        id=str(context_id), user_id=str(user_id) if user_id else None
-                    )
-                )
+class HagentObjectInput(HagentInputEntity):
+    """An input whose value is an object: climate and fan."""
+
+    def field(self, name: str) -> Any:
+        """The raw field ``name`` of the value. The reader checks it."""
+        value = self.input_value
+        return value.get(name) if isinstance(value, dict) else None
+
+    def _number(self, name: str) -> float | None:
+        found = number(self.field(name))
+        return None if found is None else float(found)
+
+    def _text(self, name: str) -> str | None:
+        return text(self.field(name))
 
 
 def setup_input_platform(
@@ -447,10 +534,9 @@ def setup_input_platform(
         tracked = runtime.tracked(f"input_{platform}")
         new: list[Entity] = []
         for agent_id, agent in runtime.agents.items():
-            for item in agent.get("inputs") or ():
-                if not isinstance(item, dict) or item.get("platform") != platform:
+            for key, item in runtime.index(agent).inputs.items():
+                if item.get("platform") != platform:
                     continue
-                key = str(item.get("key"))
                 unique_id = input_unique_id(agent_id, key)
                 if unique_id not in tracked:
                     tracked.add(unique_id)
@@ -470,7 +556,7 @@ def ha_enum[T](kind: type[T], value: Any) -> T | None:
         return None
     try:
         return kind(value)  # type: ignore[call-arg]
-    except ValueError:
+    except ValueError, TypeError:
         return None
 
 

@@ -38,6 +38,7 @@ Terms:
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -63,18 +64,24 @@ from hagent_app.link.protocol import (
     APPROVAL_DELIVERY,
     CREDIT,
     DATABASE,
+    EVENT_SECONDS,
     INSTALLATION_BUDGETS,
     INVALID_MESSAGE,
+    KINDS_REVISION,
     LAST_INVOCATION,
     LINK_PATH,
     MAX_MESSAGE_BYTES,
     MAX_OUTPUTS_BYTES,
     NOT_FOUND,
+    OUTPUT_EVENT,
+    OUTPUT_EVENT_RESULT,
+    OUTPUT_IMAGE,
     OUTPUTS_WITHHELD,
     PROTOCOL_REVISION,
     PROTOCOL_VERSION,
     RADIO,
     RADIO_RECORDS,
+    REVISION_HEADER,
     STATUS_BUDGET,
     STATUS_ERROR,
     STATUS_IDLE,
@@ -88,12 +95,16 @@ from hagent_app.link.protocol import (
     agent_snapshot,
     credit_state,
     error_response,
+    event_error,
+    for_revision,
+    integration_revision,
     last_result_data,
     parse_input,
     parse_invoke,
     response,
 )
 from hagent_app.link.secret import load_or_create_secret, secret_matches
+from hagent_app.outputs.store import new_context_id
 from hagent_app.radio import (
     RadioConfig,
     RadioSink,
@@ -147,6 +158,12 @@ class OutputSource(Protocol):
         """The managed devices (TASK-137), in the link form."""
         ...
 
+    async def image(
+        self, agent_id: str, key: str, sha256: str
+    ) -> tuple[str, bytes] | None:
+        """The type and the bytes of an image, or ``None``."""
+        ...
+
 
 class InputPort(Protocol):
     """The managed inputs of an agent (TASK-271): ``InputsComponent``."""
@@ -172,12 +189,17 @@ class InputPort(Protocol):
 class _Connection:
     """One authenticated integration connection."""
 
-    def __init__(self, ws: web.WebSocketResponse) -> None:
+    def __init__(self, ws: web.WebSocketResponse, revision: int) -> None:
         self.ws = ws
+        # The link revision of the integration (``REVISION_HEADER``).
+        self.revision = revision
         self.queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(
             SEND_QUEUE_SIZE
         )
         self.tasks: set[asyncio.Task[None]] = set()
+        # The events that wait for their answer, by event ID (TASK-272).
+        self.fired: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self.opened = 0
 
     def send(self, message: dict[str, Any]) -> None:
         try:
@@ -191,6 +213,9 @@ class _Connection:
             while True:
                 self.queue.get_nowait()
         self.queue.put_nowait(None)
+        # No answer comes on a closed connection.
+        for answer in self.fired.values():
+            answer.cancel()
 
 
 class LinkComponent:
@@ -236,6 +261,8 @@ class LinkComponent:
         self._outputs = outputs
         # The managed inputs of each agent (TASK-271): ``InputsComponent``.
         self._inputs = inputs
+        # The longest wait for the answer to an event (the tests shorten it).
+        self.event_seconds = EVENT_SECONDS
         self._ctx: AppContext | None = None
         self._config = LinkConfig()
         # The radio tap (TASK-254.1): its settings and the sink of the
@@ -249,6 +276,10 @@ class LinkComponent:
         # Only the on/off switch: the link changes no definition.
         self._service: AgentSwitch | None = None
         self._connections: set[_Connection] = set()
+        # A snapshot leaves in the order in which the app read it.
+        self._sending = asyncio.Lock()
+        # Counts the connections: the newest one gets the events.
+        self._count = 0
         self._dirty: set[str] = set()
         # The agents with a chat event, and the harness status of each agent that
         # the link sent last. The events are many, so the link sends a snapshot
@@ -358,6 +389,13 @@ class LinkComponent:
             return "withheld"
         return None
 
+    def integration_too_old(self) -> bool:
+        """True when an integration is connected, and none knows the kinds of
+        revision 21 (TASK-272)."""
+        return bool(self._connections) and all(
+            c.revision < KINDS_REVISION for c in self._connections
+        )
+
     async def _link_ws(self, request: web.Request) -> web.StreamResponse:
         if self._ctx is None:
             raise ApiError(503, "not_ready", "the link is not running")
@@ -366,10 +404,13 @@ class LinkComponent:
             raise ApiError(401, "unauthorized", "the link secret is not valid")
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_MESSAGE_BYTES)
         await ws.prepare(request)
-        conn = _Connection(ws)
+        revision = integration_revision(request.headers.get(REVISION_HEADER))
+        conn = _Connection(ws, revision)
         sender = asyncio.create_task(self._sender(conn))
         try:
-            conn.send(await self._hello())
+            conn.send(await self._hello(revision))
+            self._count += 1
+            conn.opened = self._count
             self._connections.add(conn)
             if len(self._connections) == 1 and self.radio_sink is not None:
                 self.radio_sink.link_state(True)
@@ -411,6 +452,12 @@ class LinkComponent:
         except ValueError:
             conn.send(error_response(None, INVALID_MESSAGE, "the message is not JSON"))
             return
+        if isinstance(msg, dict) and msg.get("type") == OUTPUT_EVENT_RESULT:
+            ident = msg.get("id")
+            answer = conn.fired.get(ident) if isinstance(ident, str) else None
+            if answer is not None and not answer.done():
+                answer.set_result(msg)
+            return
         msg_id = msg.get("id") if isinstance(msg, dict) else None
         if not isinstance(msg, dict) or not isinstance(msg_id, int):
             conn.send(
@@ -434,6 +481,8 @@ class LinkComponent:
                 data = await self._set_enabled(msg)
             elif kind == "input":
                 data = await self._input(msg)
+            elif kind == OUTPUT_IMAGE:
+                data = await self._output_image(msg)
             elif kind == RADIO_RECORDS:
                 data = self._radio_records(msg)
             elif kind == "ping":
@@ -549,6 +598,79 @@ class LinkComponent:
         except RouterNotRunningError as err:
             raise LinkError(NOT_RUNNING, str(err)) from err
 
+    async def _output_image(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """The bytes of the newest image of an image output (TASK-272)."""
+        names = ("agent_id", "key", "sha256")
+        agent_id, key, sha256 = (msg.get(n) for n in names)
+        if not (
+            isinstance(agent_id, str)
+            and isinstance(key, str)
+            and isinstance(sha256, str)
+        ):
+            raise LinkError(INVALID_MESSAGE, f"output_image needs {', '.join(names)}")
+        await self._refuse_sub_agent(agent_id)
+        found = None
+        if self._outputs is not None:
+            try:
+                found = await self._outputs.image(agent_id, key, sha256)
+            except StoreError as err:
+                raise LinkError(err.code, err.message) from err
+        if found is None:
+            raise LinkError(NOT_FOUND, "the output has no image with this sha256")
+        kind, data = found
+        text = await asyncio.to_thread(lambda: base64.b64encode(data).decode())
+        return {"sha256": sha256, "content_type": kind, "data": text}
+
+    async def send_event(
+        self,
+        agent_id: str,
+        event: dict[str, Any],
+        prepare: Callable[[], Awaitable[None]],
+    ) -> None:
+        """Fire an event of an event output in HA (TASK-272). Raise ``StoreError``
+        when HA did not take it.
+
+        First goes a new snapshot of the agent on the same connection, so that HA
+        knows the entity. ``prepare`` runs before it, and only when a connected
+        integration can take the event. The app sends the event one time: an answer
+        that does not come is ``delivery_unknown``, because HA can have the event."""
+        able = [c for c in self._connections if c.revision >= KINDS_REVISION]
+        if not able:
+            why = "is too old for events" if self._connections else "is not connected"
+            msg = f"the hagent integration in HA {why}: the event did not fire"
+            raise StoreError("ha_unavailable", msg)
+        conn = max(able, key=lambda c: c.opened)
+        agent = await self._agents().get(agent_id)
+        if agent is None:
+            raise StoreError("agent_not_found", "the agent is gone")
+        await prepare()
+        ident = new_context_id()
+        async with self._sending:
+            snapshot = await self._snapshot(agent, {})
+            if snapshot.get(OUTPUTS_WITHHELD) or conn not in self._connections:
+                msg = "HA does not get the outputs now: the event did not fire"
+                raise StoreError("ha_unavailable", msg)
+            answer = conn.fired[ident] = asyncio.get_running_loop().create_future()
+            conn.send({"type": "agent", "agent": snapshot})
+            conn.send(
+                {"type": OUTPUT_EVENT, "agent_id": agent_id, "id": ident, **event}
+            )
+        try:
+            # ``wait`` does not mix the end of the connection, which cancels the
+            # answer, with a cancel of this task.
+            await asyncio.wait({answer}, timeout=self.event_seconds)
+            if not answer.done() or answer.cancelled():
+                msg = (
+                    "HA gave no answer: the event can have fired or not. Do not "
+                    "send it again when a second event does harm"
+                )
+                raise StoreError("delivery_unknown", msg)
+        finally:
+            del conn.fired[ident]
+        error = event_error(answer.result())
+        if error is not None:
+            raise StoreError(*error)
+
     async def _default_on_timeout(self, agent_id: str) -> str:
         """``cancel`` for agents with control entities (the old outputs,
         TASK-248.1), ``continue`` for others (9.2)."""
@@ -586,7 +708,7 @@ class LinkComponent:
             raise LinkError(NOT_RUNNING, "the link is not running")
         return self._reader
 
-    async def _hello(self) -> dict[str, Any]:
+    async def _hello(self, revision: int = PROTOCOL_REVISION) -> dict[str, Any]:
         assert self._ctx is not None  # noqa: S101 - checked by the caller
         agents = []
         own: dict[str, str | None] = {}
@@ -628,6 +750,7 @@ class LinkComponent:
             self._installation_sent = None
             if self.installation_budgets is not None:
                 self._check_installation_soon()
+        hello = for_revision(hello, revision)
         for agent_id, size in _fit_hello(hello):
             self._note_withheld(agent_id, withheld=True, size=size)
         for agent_id, value in own.items():
@@ -894,7 +1017,7 @@ class LinkComponent:
 
     def _broadcast(self, message: dict[str, Any]) -> None:
         for conn in list(self._connections):
-            conn.send(message)
+            conn.send(for_revision(message, conn.revision))
 
     def _mark(self, agent_id: str) -> None:
         """Send the snapshot of the agent at once."""
@@ -996,9 +1119,10 @@ class LinkComponent:
                         self._broadcast({"type": "agent_removed", "agent_id": agent_id})
                     else:
                         own: dict[str, str | None] = {}
-                        snapshot = await self._snapshot(agent, own)
-                        self._own_sent.update(own)
-                        self._broadcast({"type": "agent", "agent": snapshot})
+                        async with self._sending:
+                            snapshot = await self._snapshot(agent, own)
+                            self._own_sent.update(own)
+                            self._broadcast({"type": "agent", "agent": snapshot})
                 except Exception:
                     _LOG.exception("could not send the snapshot of %s", agent_id)
             if self._installation_due:

@@ -1391,11 +1391,12 @@ const WAKE_SOURCES: MachineSubscriptions = {
 function output(
   key: string,
   name: string,
-  platform: "sensor" | "binary_sensor",
-  value: string | number | boolean,
+  platform: OutputState["platform"],
+  value: OutputState["value"],
   device: string | null,
   age: number,
   unit?: string,
+  change: Partial<OutputState> = {},
 ): OutputState {
   const at = ago(age);
   const write = {
@@ -1429,6 +1430,7 @@ function output(
     changed_at: at,
     freshness: null,
     entity_id: `${platform}.house_watch_${key}`,
+    ...change,
   };
 }
 
@@ -1451,6 +1453,7 @@ function input(
   device: string | null,
   age: number | null,
   unit: string | null = null,
+  change: Partial<InputState> = {},
 ): InputState {
   return {
     key,
@@ -1463,11 +1466,22 @@ function input(
     value_at: age === null ? null : ago(age),
     user_name: age === null ? null : "Sam",
     entity_id: `${platform}.house_watch_${key}`,
+    ...change,
   };
 }
 
-/** The outputs of the /outputs panel (TASK-210.28): two devices and one
- * output without a device. */
+/** A to-do item (TASK-272). */
+function todo(
+  uid: number,
+  summary: string,
+  change: { status?: string; due?: string; description?: string } = {},
+) {
+  return { uid: String(uid), summary, status: "needs_action", ...change };
+}
+
+/** The outputs of the /outputs panel (TASK-210.28): three devices and some
+ * entities without a device. The device "Garden" has one entity of each
+ * newer kind (TASK-272). */
 export function machineOutputs(): {
   items: OutputState[];
   devices: ManagedDevice[];
@@ -1516,16 +1530,135 @@ export function machineOutputs(): {
         10 * MINUTE,
         "°",
       ),
+      output(
+        "next_watering",
+        "Next watering",
+        "sensor",
+        "2026-12-01T06:30:00+00:00",
+        "garden",
+        HOUR,
+        undefined,
+        { spec: { device: "garden", device_class: "timestamp" } },
+      ),
+      output("doorbell", "Gate bell", "event", "ring", "garden", 12 * MINUTE),
+      output(
+        "bed_picture",
+        "Vegetable bed",
+        "image",
+        { sha256: "ab".repeat(32), content_type: "image/png", size: 48_213 },
+        "garden",
+        20 * MINUTE,
+      ),
+      output(
+        "mower",
+        "Mower",
+        "device_tracker",
+        { latitude: 10.12345, longitude: -20.54321, accuracy: 8 },
+        "garden",
+        5 * MINUTE,
+      ),
+      output(
+        "barrow",
+        "Wheelbarrow",
+        "device_tracker",
+        { in_zones: ["zone.home", "zone.tool_shed"] },
+        "garden",
+        3 * DAY,
+      ),
+      output(
+        "vent",
+        "Greenhouse vent fan",
+        "fan",
+        {
+          on: true,
+          percentage: 40,
+          preset_mode: null,
+          oscillating: true,
+          direction: "reverse",
+        },
+        "garden",
+        2 * HOUR,
+      ),
+      output(
+        "jobs",
+        "Jobs that the agent found",
+        "todo",
+        [todo(1, "Empty the water butt before the frost")],
+        "garden",
+        4 * HOUR,
+      ),
+      output("soil", "Soil moisture", "sensor", 31, "garden", 6 * HOUR, "%", {
+        available: false,
+      }),
     ],
     devices: [
       device("presence", "Presence", "Home"),
       device("boiler", "Boiler watch", "Utility room"),
+      device("garden", "Garden", "Garden"),
     ],
     inputs: [
       input("too_cold", "Too cold", "button", null, "presence", 25 * MINUTE),
       input("mode", "Mode", "select", "comfort", "presence", 3 * HOUR),
       input("target", "Target", "number", 20.5, null, 2 * DAY, "°C"),
       input("quiet", "Quiet", "switch", false, null, null),
+      input("sowing", "Sowing day", "date", "2027-03-14", "garden", DAY),
+      input("start", "Watering start", "time", "06:30:00", "garden", DAY),
+      input(
+        "pause",
+        "Pause until",
+        "datetime",
+        "2026-12-02T18:00:00+00:00",
+        "garden",
+        2 * HOUR,
+      ),
+      input(
+        "greenhouse",
+        "Greenhouse",
+        "climate",
+        {
+          hvac_mode: "heat",
+          target_temperature: 12.5,
+          current_temperature: 10.8,
+          hvac_action: "heating",
+          preset_mode: "frost guard",
+        },
+        "garden",
+        35 * MINUTE,
+        "°C",
+      ),
+      input(
+        "bench_fan",
+        "Bench fan",
+        "fan",
+        { on: false, percentage: 0 },
+        "garden",
+        5 * HOUR,
+      ),
+      input(
+        "garden_jobs",
+        "Garden jobs",
+        "todo",
+        [
+          todo(1, "Order seed potatoes", { due: "2026-12-05" }),
+          todo(2, "Clean the greenhouse glass", {
+            description: "Use the soft brush. The hose is in the shed.",
+          }),
+          todo(3, "Prune the apple tree", {
+            due: "2026-12-12T10:00:00+00:00",
+          }),
+          todo(4, "Buy fleece", { status: "completed" }),
+          todo(5, "Repair the cold frame hinge"),
+          todo(6, "Move the pots with the tender plants to the shed"),
+          todo(7, "Sharpen the secateurs"),
+          todo(8, "Label the dahlia tubers"),
+        ],
+        "garden",
+        HOUR,
+      ),
+      input("gate_code", "Gate code", "text", null, "garden", DAY, null, {
+        mode: "password",
+        value_set: true,
+      }),
     ],
   };
 }

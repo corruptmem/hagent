@@ -26,7 +26,8 @@ from pydantic import (
 
 from hagent_app.agents.definition import Cron
 from hagent_app.common.inboxes import DEFAULT_INBOX, checked_inbox
-from hagent_app.outputs.spec import DeviceSpec, OutputSpec
+from hagent_app.outputs.spec import DeviceSpec
+from hagent_app.outputs.spec import parse_spec as parse_output
 from hagent_app.tools.base import ToolContext, ToolEnv
 from hagent_app.tools.ha_tools import EntityIds, scope_of
 from hagent_app.tools.scope import ScopeDeniedError, check_read
@@ -442,7 +443,7 @@ def _output_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
             "sub_agent", "a sub-agent has no HA entities, so it has no outputs"
         )
     try:
-        checked = OutputSpec.model_validate(spec)
+        checked = parse_output(spec)
     except ValidationError as err:
         raise ScopeDeniedError("invalid_spec", _spec_message(err)) from err
     return checked.to_data()

@@ -1,0 +1,128 @@
+# HA entities of an agent
+
+An agent can make its own entities in Home Assistant (HA). This document lists each
+kind of entity and each option of HA. For each option it says if hagent supports it,
+or why not (TASK-272).
+
+`docs/design-machine.md` sections 5.3 to 5.3.2 give the routes and the rules.
+`docs/link.md`, "Kinds of revision 21", gives the exact values.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Output | An HA entity that shows a value of the agent. A person cannot change it. |
+| Input | An HA entity that a person or an automation changes. The agent gets each change. |
+| Option | A property that the code of an HA entity can set. In HA Core it is an attribute with the prefix `_attr_`. |
+| Field | The name of an option in the spec or in the value of hagent. |
+
+The options come from HA Core 2026.10.4 and 2026.11.1.
+
+## Kinds
+
+| HA kind | Output | Input |
+|---|---|---|
+| `sensor` | yes | no: HA has no control for it |
+| `binary_sensor` | yes | no: HA has no control for it |
+| `event` | yes | no: a `button` input gives a press to the agent |
+| `image` | yes | no: HA has no control for it |
+| `device_tracker` | yes | no: HA has no control for it |
+| `fan` | yes, read-only | yes |
+| `todo` | yes, read-only | yes |
+| `climate` | no: a `sensor` shows a temperature with no control that does nothing | yes |
+| `date`, `time`, `datetime` | no: a `sensor` with the device class `date` or `timestamp` shows them. For a time of day, use a text `sensor` | yes |
+| `button`, `select`, `number`, `text`, `switch` | no: a `sensor` or a `binary_sensor` shows the value | yes |
+
+## Options of each entity
+
+| HA option | hagent | Field or reason |
+|---|---|---|
+| `name`, `icon` | supported | `name`, `icon`. |
+| `device_info` | supported | `device`. See "Options of a device". |
+| `available` | supported for an output | `{"available": false}` in place of a value. An input is available while the link is up. |
+| `extra_state_attributes` | supported for an output | `attributes` next to the value. An input has none: a person changes the value only. |
+| `entity_category` | supported | `entity_category`: `diagnostic`, and `config` for an input. HA permits no `config` for an entity with no control. |
+| `entity_registry_enabled_default` | supported | `enabled_default`. |
+| `entity_registry_visible_default` | supported | `visible_default`. |
+| `attribution` | supported | `attribution`. |
+| `assumed_state` | supported for an input | `assumed_state`. HA uses it only for the control of an entity, and an output has none. |
+| `state`, `is_on`, `unique_id`, `has_entity_name`, `supported_features`, `capability_attributes` | not a field | hagent makes them from the key, the spec and the value. |
+| `should_poll` | left out | The link sends each change, so HA never polls. |
+| `force_update` | left out | It writes the same state again. The app sends no confirmation to HA. An `event` output is the way to report the same thing two times. |
+| `entity_picture` | left out | The browser of each person would load a URL that the agent chose. An `image` output shows a picture with a check of its content. |
+| `translation_key`, `translation_placeholders` | left out | They name texts in the files of an integration. An agent has no such files. |
+
+## Options of one kind
+
+### Outputs
+
+| Kind | HA option | hagent | Field or reason |
+|---|---|---|---|
+| `sensor` | `native_value` | supported | `value`: a number, a text, one of `options`, a date or a time. |
+| `sensor` | `native_unit_of_measurement` | supported | `unit`. |
+| `sensor` | `device_class` | supported | `device_class`, also `date`, `timestamp` and `uptime`. |
+| `sensor` | `state_class` | supported | `state_class`, also `measurement_angle`. |
+| `sensor` | `options` | supported | `options`. |
+| `sensor` | `last_reset` | supported | `last_reset` next to the value, for the state class `total`. |
+| `sensor` | `suggested_display_precision` | supported | `suggested_display_precision`. |
+| `sensor` | `suggested_unit_of_measurement` | supported | `suggested_unit`. |
+| `sensor` | `unit_of_measurement` | not a field | HA makes it from the other units. |
+| `sensor` | `uptime_drift_tolerance` | left out | HA ignores small changes of the start time with its default value. |
+| `binary_sensor` | `is_on` | supported | `value`. |
+| `binary_sensor` | `device_class` | supported | `device_class`. |
+| `event` | `event_types` | supported | `event_types`. |
+| `event` | `device_class` | supported | `device_class`. |
+| `event` | the attributes of an event | supported | `attributes` next to the value. |
+| `image` | `content_type`, `image_last_updated` | supported | The app reads the type from the bytes and stores the time. |
+| `image` | `image_url` | left out | HA would load a URL that the agent chose. The agent sends the bytes. |
+| `image` | an SVG image | left out | An SVG image can hold a program. |
+| `device_tracker` | `latitude`, `longitude`, `location_accuracy` | supported | `latitude`, `longitude` and `accuracy` of the value. |
+| `device_tracker` | `in_zones` | supported | `in_zones` of the value. |
+| `device_tracker` | `source_type` | supported | `source_type`. |
+| `device_tracker` | `location_name` | left out | HA deprecated it. Use `in_zones`. |
+| `device_tracker` | `battery_level` | left out | HA deprecated it. Use a `sensor` with the device class `battery`. |
+| `device_tracker` | `hostname`, `ip_address`, `mac_address` | left out | They belong to a network scanner. HA would join the entity to the device of another integration with the same address. |
+| `fan` | the options of the `fan` input | supported | The same fields, with no control. |
+| `todo` | `todo_items` | supported | `value`: the full list, with no control. |
+
+### Inputs
+
+| Kind | HA option | hagent | Field or reason |
+|---|---|---|---|
+| each but `button` | the value (`native_value`, `is_on`) | supported | `initial` for the first value. `climate`, `fan` and `todo` have no `initial`: the agent sets the value with a write. |
+| `button` | `device_class` | supported | `device_class`. |
+| `switch` | `device_class` | supported | `device_class`. |
+| `select` | `options`, `current_option` | supported | `options` and the value. |
+| `number` | `native_min_value`, `native_max_value`, `native_step` | supported | `min`, `max`, `step`. |
+| `number` | `native_unit_of_measurement`, `device_class`, `mode` | supported | `unit`, `device_class`, `mode`. |
+| `number` | `min_value`, `max_value`, `step`, `value`, `unit_of_measurement` | not a field | HA makes them from the native options. |
+| `text` | `native_min`, `native_max`, `mode`, `pattern` | supported | `min`, `max`, `mode`, `pattern`. The mode `password` hides only the text field: the state and the history in HA hold the text. |
+| `date`, `time`, `datetime` | `device_class` | left out | HA has no device class for them. |
+| `climate` | `hvac_modes`, `hvac_mode` | supported | `hvac_modes`. |
+| `climate` | `native_temperature_unit` | supported | `unit`. |
+| `climate` | `temperature_unit`, `current_temperature`, `target_temperature`, `target_temperature_low`, `target_temperature_high` | not a field | HA makes them from the native options, in the unit of the HA system. Older versions of HA have only these names. |
+| `climate` | `min_temp`, `max_temp`, `target_temperature_step`, `precision` | supported | `min_temp`, `max_temp`, `target_temp_step`, `precision`. |
+| `climate` | `native_target_temperature`, `native_target_temperature_low`, `native_target_temperature_high` | supported | `target` chooses them. |
+| `climate` | `target_humidity`, `min_humidity`, `max_humidity`, `target_humidity_step` | supported | The same names. |
+| `climate` | `preset_modes`, `fan_modes`, `swing_modes`, `swing_horizontal_modes` | supported | The same names. |
+| `climate` | `preset_mode`, `fan_mode`, `swing_mode`, `swing_horizontal_mode` | supported | The same names in the value. |
+| `climate` | `native_current_temperature`, `current_humidity`, `hvac_action` | supported | The agent reports them in the value. |
+| `fan` | `speed_count`, `percentage` | supported | `speed_count`. |
+| `fan` | `preset_modes`, `preset_mode` | supported | `preset_modes`. |
+| `fan` | `oscillating`, `current_direction` | supported | `oscillate`, `direction`. |
+| `todo` | `todo_items` | supported | The value. |
+| `todo` | the features of a list | supported | `features`. |
+
+## Options of a device
+
+| HA option | hagent | Field or reason |
+|---|---|---|
+| `name`, `suggested_area` | supported | `name`, `suggested_area`. |
+| `manufacturer`, `model`, `model_id` | supported | The same names. |
+| `sw_version`, `hw_version`, `serial_number` | supported | The same names. |
+| `configuration_url` | supported | `configuration_url`: only `http` and `https`, with no user name. |
+| `identifiers`, `via_device`, `via_device_id` | not a field | hagent makes them, so that a device stays below its agent. |
+| `default_name`, `default_model`, `default_manufacturer` | not a field | HA uses them for a device that has no name, model or maker of its own. An agent gives the real ones. |
+| `connections` | left out | An address would join the device to a device of another integration. |
+| `entry_type` | left out | It marks a device that is a service. An agent device is a normal device. |
+| `translation_key`, `translation_placeholders` | left out | An agent has no translation files. |

@@ -37,20 +37,27 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 from pydantic import ValidationError
 
+from hagent_app.entities.fields import shown
 from hagent_app.http.errors import json_response
-from hagent_app.machine.bodies import read_json
-from hagent_app.outputs.spec import KEY_PATTERN, DeviceSpec, OutputSpec
+from hagent_app.link.protocol import old_warning
+from hagent_app.machine.bodies import Bodies, BodyError, read_body, read_json
+from hagent_app.outputs.images import MAX_IMAGE_BYTES
+from hagent_app.outputs.spec import KEY_PATTERN, DeviceSpec, parse_spec
 from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.outputs.component import OutputsComponent
+    from hagent_app.outputs.spec import OutputBase
     from hagent_app.outputs.store import DeviceRow, OutputRow
 
 _KEY = re.compile(KEY_PATTERN)
 # The wait after ``rate_limited`` when the store gives none: the window of
 # the value bound.
 RETRY_SECONDS = 60.0
+# What goes with a value in ``POST /outputs/<key>/value`` (TASK-272).
+_STATE_FIELDS = ("available", "last_reset")
+_VALUE_FIELDS = {"value", "attributes", *_STATE_FIELDS}
 
 # The channel code (section 4.2) of each code of the output store. Section
 # 5.3 keeps the codes of the output tools. ``limit_reached``
@@ -60,6 +67,14 @@ RETRY_SECONDS = 60.0
 CODES: Mapping[str, str] = {
     "unknown_output": "not_found",
     "unknown_input": "not_found",
+    "unknown_item": "not_found",
+    "conflict": "conflict",
+    "too_large": "too_large",
+    "ha_unavailable": "ha_unavailable",
+    "delivery_unknown": "delivery_unknown",
+    "entity_disabled": "entity_disabled",
+    "not_ready": "not_ready",
+    "invalid_event": "bad_request",
     "not_owner": "not_found",
     "agent_not_found": "not_found",
     "invalid_value": "bad_request",
@@ -73,6 +88,8 @@ CODES: Mapping[str, str] = {
     "not_allowed": "bad_request",
     "rate_limited": "rate_limited",
     "outputs_too_large": "outputs_too_large",
+    # The disk of the app did not take an image.
+    "storage_failed": "upstream_error",
     "device_in_use": "device_in_use",
 }
 
@@ -92,7 +109,9 @@ def checked_key(request: web.Request) -> str:
     return key
 
 
-def _spec(model: type[OutputSpec | DeviceSpec], key: str, body: Any) -> dict[str, Any]:
+def _spec(
+    parse: Callable[[dict[str, Any]], OutputBase | DeviceSpec], key: str, body: Any
+) -> dict[str, Any]:
     """The checked spec of a ``PUT`` body, in the form that the store keeps.
     The store compares this form, so a ``PUT`` with the same body changes
     nothing."""
@@ -103,7 +122,7 @@ def _spec(model: type[OutputSpec | DeviceSpec], key: str, body: Any) -> dict[str
             "bad_request", "the key of the body is not the key of the path"
         )
     try:
-        return model.model_validate({**body, "key": key}).to_data()
+        return parse({**body, "key": key}).to_data()
     except ValidationError as err:
         raise spec_problem(err) from None
 
@@ -114,7 +133,7 @@ def spec_problem(err: ValidationError) -> RefusedError:
         f"{'.'.join(str(p) for p in e['loc']) or 'spec'}: {e['msg']}"
         for e in err.errors(include_url=False, include_context=False)[:5]
     ]
-    return RefusedError("bad_request", "; ".join(parts))
+    return RefusedError("bad_request", "; ".join(shown(p) for p in parts))
 
 
 def wrapped(
@@ -143,6 +162,13 @@ def _retry(err: StoreError) -> float:
     return float(max(1, math.ceil(err.retry_after)))
 
 
+def with_warning(kind: str, item: dict[str, Any], *, old: bool) -> dict[str, Any]:
+    """The answer of a ``PUT``. With an integration that is too old for the
+    entity, it has the field ``warning`` (TASK-272)."""
+    warning = old_warning(kind, item) if old else None
+    return item if warning is None else {**item, "warning": warning}
+
+
 def _attributes(value: Any) -> dict[str, Any] | None:
     if value is not None and not isinstance(value, dict):
         raise RefusedError("bad_request", "attributes is a JSON object")
@@ -158,8 +184,10 @@ class OutputRoutes:
         outputs: OutputsComponent,
         error: Callable[..., web.Response],
         agent_of: Callable[[web.Request], str],
+        bodies: Bodies,
     ) -> None:
         self._outputs = outputs
+        self._bodies = bodies
         self._error = error
         self._agent_of = agent_of
 
@@ -172,6 +200,7 @@ class OutputRoutes:
         app.router.add_put("/outputs/{key}", self._wrap(self._put))
         app.router.add_delete("/outputs/{key}", self._wrap(self._delete))
         app.router.add_post("/outputs/{key}/value", self._wrap(self._value))
+        app.router.add_put("/outputs/{key}/image", self._wrap(self._image))
 
     def _wrap(
         self, handler: Callable[[web.Request], Any]
@@ -198,7 +227,7 @@ class OutputRoutes:
     async def _put(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
         key = checked_key(request)
-        spec = _spec(OutputSpec, key, await read_json(request))
+        spec = _spec(parse_spec, key, await read_json(request))
         status = 200
         current = (await self._outputs.specs(agent_id)).get(key)
         if current is None:
@@ -213,7 +242,10 @@ class OutputRoutes:
         if current is not None:
             await self._outputs.update(agent_id, "output", current.id, spec)
         row = await self._row(agent_id, key)
-        return json_response(row.link(), status=status)
+        old = self._outputs.integration_too_old()
+        return json_response(
+            with_warning("outputs", row.link(), old=old), status=status
+        )
 
     async def _delete(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
@@ -225,26 +257,68 @@ class OutputRoutes:
         agent_id = self._agent_of(request)
         key = checked_key(request)
         body = await read_json(request)
-        if not isinstance(body, dict) or "value" not in body:
+        row = (await self._outputs.specs(agent_id)).get(key)
+        platform = None if row is None else row.spec["platform"]
+        # These keep their value, so the agent also needs a way back without one.
+        keeps = platform in {"event", "image"}
+        shown = body.get("available") if isinstance(body, dict) else None
+        off = shown is False or (shown is True and keeps and "value" not in body)
+        if not isinstance(body, dict) or ("value" in body) is off:
             raise RefusedError(
-                "bad_request", 'the body is {"value": ..., "attributes": {}}'
+                "bad_request",
+                'the body is {"value": ..., "attributes": {}} or {"available": false}',
             )
-        stray = sorted(set(body) - {"value", "attributes"})
+        stray = sorted(set(body) - _VALUE_FIELDS)
         if stray:
             raise RefusedError("bad_request", f"unknown fields: {', '.join(stray)}")
         attributes = _attributes(body.get("attributes"))
         # The store checks the value and the attributes against the spec,
         # the rate bound and the link bound, in one transaction.
         context_id = new_context_id()
-        result = await self._outputs.set_values(
-            agent_id,
-            {key: body["value"]},
-            context_id=context_id,
-            attributes={key: attributes} if attributes else None,
-        )
+        if keeps and set(body) == {"available"}:
+            result = await self._outputs.set_available(
+                agent_id, key, available=bool(shown)
+            )
+        elif platform == "event" and not set(body) & set(_STATE_FIELDS):
+            result = await self._outputs.fire(
+                agent_id,
+                key,
+                body["value"],
+                context_id=context_id,
+                attributes=attributes,
+            )
+        else:
+            result = await self._outputs.set_values(
+                agent_id,
+                {key: body.get("value")},
+                context_id=context_id,
+                attributes={key: attributes} if attributes else None,
+                states={key: {f: body[f] for f in _STATE_FIELDS if f in body}},
+            )
         return json_response(
             {
                 "changed": key in result["changed"],
+                "value_at": result["at"],
+                "context_id": context_id,
+            }
+        )
+
+    async def _image(self, request: web.Request) -> web.Response:
+        """Store the image of an image output. The body is the bytes."""
+        key = checked_key(request)
+        with self._bodies.hold() as hold:
+            try:
+                data = bytes(await read_body(request, hold, MAX_IMAGE_BYTES))
+            except BodyError as err:
+                raise RefusedError(err.code, err.message) from None
+            context_id = new_context_id()
+            result = await self._outputs.set_image(
+                self._agent_of(request), key, data, context_id=context_id
+            )
+        return json_response(
+            {
+                "changed": key in result["changed"],
+                "value": result["value"],
                 "value_at": result["at"],
                 "context_id": context_id,
             }
@@ -299,7 +373,7 @@ class OutputRoutes:
     async def _put_device(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
         key = checked_key(request)
-        spec = _spec(DeviceSpec, key, await read_json(request))
+        spec = _spec(DeviceSpec.model_validate, key, await read_json(request))
         status = 200
         current = (await self._outputs.device_specs(agent_id)).get(key)
         if current is None:

@@ -219,13 +219,16 @@ fn upload(args: &Args) -> Result<()> {
     } else {
         fs::read(path).map_err(|e| Failure::local(format!("{path}: {e}")))?
     };
-    if args.text("name").is_none() {
+    // An image output has neither flag: the app reads the type from the bytes.
+    let has = |name: &str| args.cmd.args.iter().any(|a| a.name == name);
+    if has("name") && args.text("name").is_none() {
         let name = Path::new(path).file_name().filter(|_| path != "-");
         let name = name.ok_or_else(|| Failure::usage("stdin needs --name"))?;
         let name = http::quote(&name.to_string_lossy());
         built.target = format!("{}?name={name}", built.target);
     }
-    let kind = args.text("type").unwrap_or("application/octet-stream");
+    let kind = if has("type") { args.text("type") } else { None };
+    let kind = kind.unwrap_or("application/octet-stream");
     let request = Request {
         method: built.method,
         target: &built.target,

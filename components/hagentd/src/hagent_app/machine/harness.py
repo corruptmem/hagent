@@ -40,7 +40,13 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
 from hagent_app.machine.inbox import Inbox, InboxError, Item
-from hagent_app.router.models import INPUT_SOURCE, PEER_KEY, PERSON_KEY, ROOM_KEY
+from hagent_app.router.models import (
+    INPUT_MADE_KEY,
+    INPUT_SOURCE,
+    PEER_KEY,
+    PERSON_KEY,
+    ROOM_KEY,
+)
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
@@ -81,7 +87,7 @@ _TRIGGER_KEYS = (
     "input",
 )
 # Keys of the caller data that only the router reads.
-_INTERNAL_KEYS = frozenset({"after_invocation", "chat", "draft"})
+_INTERNAL_KEYS = frozenset({"after_invocation", "chat", "draft", INPUT_MADE_KEY})
 MAX_PEER_TEXT = 4000
 DEFAULT_INVOCATION_SECONDS = 60
 
@@ -184,7 +190,8 @@ def _merge_key(request: InvocationRequest) -> str | None:
     The changes of one managed input merge (TASK-271): a select, a number, a
     text and a switch hold a state, so only the newest value matters, and a
     slider sends many values. A press of a button is an event: two presses can
-    come from two persons, so each one stays an item of its own."""
+    come from two persons, so each one stays an item of its own. So does each
+    operation of a to-do list (TASK-272)."""
     caller = request.caller
     for key in ("trigger_id", "schedule_id", "subscription_id"):
         value = caller.get(key)
@@ -192,8 +199,10 @@ def _merge_key(request: InvocationRequest) -> str | None:
             return f"{request.source}:{key}:{value}"
     if "review" in caller:
         return f"{request.source}:review:{json.dumps(caller['review'], sort_keys=True)}"
-    if "input" in caller and request.data.get("platform") != "button":
-        return f"{request.source}:input:{json.dumps(caller['input'], sort_keys=True)}"
+    if "input" in caller and request.data.get("platform") not in {"button", "todo"}:
+        # An input that the agent deleted and made again is another input.
+        made = [caller["input"], caller.get(INPUT_MADE_KEY)]
+        return f"{request.source}:input:{json.dumps(made)}"
     return None
 
 

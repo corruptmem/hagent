@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 20. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 21. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -19,6 +19,7 @@ from hagent_app.agents import Agent
 from hagent_app.common.attachments import Attachment
 from hagent_app.common.inboxes import checked_inbox
 from hagent_app.common.people import clean_name
+from hagent_app.entities.fields import shown
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.router.models import InvocationRequest, InvocationResult
 
@@ -51,7 +52,107 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # field ``device`` and the field ``user_name`` of the command ``input``. The
 # managed inputs of machine agents use the messages of revision 4.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 20
+PROTOCOL_REVISION = 21
+# TASK-272: revision 21 adds more kinds of outputs and inputs. The integration
+# sends its own revision in this header of the upgrade request. No header means
+# an older integration: the app then leaves out what it cannot handle
+# (``for_revision``).
+REVISION_HEADER = "X-Hagent-Integration-Revision"
+KINDS_REVISION = 21
+# The message that fires one event of an event output, and the answer to it. The
+# answer is no command: it has the ID of the event and gets no response.
+OUTPUT_EVENT = "output_event"
+OUTPUT_EVENT_RESULT = "output_event_result"
+# The longest wait for the answer. The integration fires at most 3 s after it got the
+# message, so an answer that is not here then does not come.
+EVENT_SECONDS = 5.0
+# The command of the integration for the bytes of an image output.
+OUTPUT_IMAGE = "output_image"
+_EVENT_ERRORS = frozenset(
+    {"unknown_output", "entity_disabled", "not_ready", "invalid_event"}
+)
+_REVISION = re.compile(r"[0-9]{1,6}")
+_OLD_OUTPUTS = frozenset({"sensor", "binary_sensor"})
+_OLD_INPUTS = frozenset({"button", "select", "number", "text", "switch"})
+# The new sensor device classes whose value is a date or a time.
+_TIME_CLASSES = frozenset({"date", "timestamp"})
+# The most bytes of the value of one ``input`` command as JSON.
+MAX_INPUT_BYTES = 64 * 1024
+
+
+def integration_revision(header: str | None) -> int:
+    """The revision of the integration, or 0 for an older one with no header."""
+    if header is None or not _REVISION.fullmatch(header):
+        return 0
+    return int(header)
+
+
+def event_error(message: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The code and the text of a refused event, or ``None`` when HA took it. The app
+    does not trust the integration: another code is ``not_ready``."""
+    if message.get("ok") is True:
+        return None
+    error = message.get("error")
+    found = error if isinstance(error, Mapping) else {}
+    code, text = found.get("code"), found.get("message")
+    known = code if isinstance(code, str) and code in _EVENT_ERRORS else "not_ready"
+    return known, shown(text) if isinstance(text, str) else "HA did not take the event"
+
+
+def old_can_show(kind: str, item: Mapping[str, Any]) -> bool:
+    """True when an integration below revision 21 can handle ``item``, one
+    entry of the snapshot list ``kind`` (``outputs`` or ``inputs``)."""
+    platform = item.get("platform")
+    if kind == "inputs":
+        return platform in _OLD_INPUTS
+    if platform == "sensor" and item.get("device_class") == "uptime":
+        # It existed before revision 21, but only a time makes it work. An old
+        # integration keeps the entity as long as it has no value.
+        return item.get("value") is None
+    return (
+        platform in _OLD_OUTPUTS
+        and item.get("state_class") != "measurement_angle"
+        and not (platform == "sensor" and item.get("device_class") in _TIME_CLASSES)
+    )
+
+
+def old_warning(kind: str, item: Mapping[str, Any]) -> dict[str, str] | None:
+    """The warning of a ``PUT`` for an output or an input that the connected
+    integration is too old for, or ``None`` when it shows it as asked."""
+    if not old_can_show(kind, item) or item.get("device_class") == "uptime":
+        text = "HA does not show this entity"
+    elif kind == "inputs" and item.get("mode") == "password":
+        text = "HA shows the text of this password"
+    else:
+        return None
+    return {
+        "code": "integration_too_old",
+        "message": f"{text}: the hagent integration in HA is older than link "
+        f"revision {KINDS_REVISION}; the operator must update it",
+    }
+
+
+def _old_agent(agent: Mapping[str, Any]) -> dict[str, Any]:
+    kept = {
+        kind: [item for item in agent[kind] if old_can_show(kind, item)]
+        for kind in ("outputs", "inputs")
+        if kind in agent
+    }
+    return {**agent, **kept}
+
+
+def for_revision(message: dict[str, Any], revision: int) -> dict[str, Any]:
+    """``message`` without the outputs and the inputs that an integration of
+    ``revision`` cannot handle. The other entities of the agent stay."""
+    if revision >= KINDS_REVISION:
+        return message
+    if message.get("type") == "agent":
+        return {**message, "agent": _old_agent(message["agent"])}
+    if message.get("type") == "hello":
+        return {**message, "agents": [_old_agent(a) for a in message["agents"]]}
+    return message
+
+
 # The ``hello`` field and the message type of the radio tap settings, and the
 # command of the radio records (revision 18, TASK-254.1). The objects are in
 # ``hagent_app.radio``.
@@ -398,9 +499,14 @@ def parse_input(msg: Mapping[str, Any]) -> InputCommand:
     if not isinstance(key, str) or not _INPUT_KEY.fullmatch(key):
         raise LinkError(INVALID_MESSAGE, "'key' must be an input key")
     value = msg.get("value")
-    if value is not None and not isinstance(value, bool | int | float | str):
+    if value is not None and not isinstance(value, bool | int | float | str | dict):
         raise LinkError(
-            INVALID_MESSAGE, "'value' must be null, a bool, a number or a text"
+            INVALID_MESSAGE,
+            "'value' must be null, a bool, a number, a text or an object",
+        )
+    if isinstance(value, dict) and len(json.dumps(value)) > MAX_INPUT_BYTES:
+        raise LinkError(
+            INVALID_MESSAGE, f"'value' has at most {MAX_INPUT_BYTES} bytes as JSON"
         )
     user_id = _ha_id(msg, "user_id")
     name = msg.get("user_name")

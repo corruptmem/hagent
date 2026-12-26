@@ -89,8 +89,11 @@ export function InlineOutputHistory({
       ) : changes.length === 0 ? (
         <EmptyState>
           No change in the last {String(writes.length)} writes. The agent
-          confirmed the value{" "}
-          {nameText(valueText(writes[0]?.value ?? null, output), 80)}.
+          confirmed the value
+          {output.platform === "device_tracker"
+            ? null
+            : ` ${nameText(valueText(writes[0]?.value ?? null, output), 80)}`}
+          .
         </EmptyState>
       ) : (
         <ol className="inline-timeline" aria-label="Last changes">

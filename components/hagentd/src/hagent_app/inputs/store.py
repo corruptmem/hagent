@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from hagent_app import json_text
@@ -13,9 +13,10 @@ from hagent_app.inputs.spec import InputSpec, initial_value, parse_spec
 
 _COLUMNS = (
     "agent_id, key, spec, value, value_at, user_id, user_name, context_id,"
-    " created_at, updated_at"
+    " created_at, updated_at, memory"
 )
-# The optional fields of the spec in the link form.
+# The fields of the spec that each link form has, ``null`` for none. A later field
+# is in the form only when the spec has it.
 _LINK_FIELDS = (
     "icon",
     "device_class",
@@ -27,11 +28,18 @@ _LINK_FIELDS = (
     "mode",
     "device",
 )
+# The fields of the spec that only the agent and the user see.
+_OWN_FIELDS = frozenset({"inbox", "initial"})
 
 
 def unique_id(agent_id: str, key: str) -> str:
     """The HA unique ID of a managed input."""
     return f"{agent_id}_input_{key}"
+
+
+def is_secret(spec: Mapping[str, Any]) -> bool:
+    """True when the value of an input with this spec is a password."""
+    return spec.get("platform") == "text" and spec.get("mode") == "password"
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +59,23 @@ class InputRow:
     context_id: str | None
     created_at: str
     updated_at: str
+    # What the app remembers and nobody sees (``changes.Change``).
+    memory: dict[str, Any] = field(default_factory=dict)
 
     def parsed(self) -> InputSpec:
         """The spec as a model."""
         return parse_spec(self.spec)
+
+    def more_fields(self) -> dict[str, Any]:
+        """The fields of the spec that are not in each link form."""
+        known = {"key", "name", "platform", *_LINK_FIELDS, *_OWN_FIELDS}
+        return {k: v for k, v in self.spec.items() if k not in known}
+
+    @property
+    def secret(self) -> bool:
+        """True for a text input with the mode ``password``: only the agent and HA
+        see its value."""
+        return is_secret(self.spec)
 
     def link(self) -> dict[str, Any]:
         """The JSON form of the agent snapshot of the link."""
@@ -63,6 +84,7 @@ class InputRow:
             "name": self.spec.get("name"),
             "platform": self.spec.get("platform"),
             **{f: self.spec.get(f) for f in _LINK_FIELDS},
+            **self.more_fields(),
             "value": self.value,
             "value_at": self.value_at,
             "user_id": self.user_id,
@@ -81,11 +103,31 @@ class InputRow:
             "updated_at": self.updated_at,
         }
 
+    def for_operator(self) -> dict[str, Any]:
+        """The JSON form of the management API. It never holds a password."""
+        data = self.public()
+        if self.secret:
+            data |= {"value": None, "value_set": bool(self.value)}
+        return data
+
 
 def _row(row: sqlite3.Row | tuple[Any, ...]) -> InputRow:
-    agent_id, key, spec, value, *rest = tuple(row)
+    agent_id, key, spec, value, at, user, name, context, made, changed, memory = row
     parsed = None if value is None else json.loads(value)
-    return InputRow(agent_id, key, json.loads(spec), parsed, *rest)
+    remembered = {} if memory is None else json.loads(memory)
+    return InputRow(
+        agent_id,
+        key,
+        json.loads(spec),
+        parsed,
+        at,
+        user,
+        name,
+        context,
+        made,
+        changed,
+        remembered,
+    )
 
 
 def get(conn: sqlite3.Connection, agent_id: str, key: str) -> InputRow | None:
@@ -169,12 +211,22 @@ def set_value(  # noqa: PLR0913 - one value for each column
     user_id: str | None = None,
     user_name: str | None = None,
     context_id: str | None = None,
+    memory: Mapping[str, Any] | None = None,
 ) -> None:
-    """Store a value with its time and its person."""
+    """Store a value with its time, its person and its memory."""
     conn.execute(
         "UPDATE managed_inputs SET value = ?, value_at = ?, user_id = ?,"
-        " user_name = ?, context_id = ? WHERE agent_id = ? AND key = ?",
-        (_json(value), value_at, user_id, user_name, context_id, agent_id, key),
+        " user_name = ?, context_id = ?, memory = ? WHERE agent_id = ? AND key = ?",
+        (
+            _json(value),
+            value_at,
+            user_id,
+            user_name,
+            context_id,
+            _json(dict(memory)) if memory else None,
+            agent_id,
+            key,
+        ),
     )
 
 

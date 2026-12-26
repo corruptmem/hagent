@@ -109,7 +109,6 @@ _INPUT_FIELDS = (
     "inbox",
     "initial",
 )
-_DEVICE_FIELDS = ("key", "name", "suggested_area", "model")
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,9 +298,13 @@ class Metadata:
             for i in items
         ]
         managed = {
-            "outputs": [_pick(o.link(), _OUTPUT_FIELDS) for o in outputs],
-            "devices": [_pick(d.link(), _DEVICE_FIELDS) for d in devices],
-            "inputs": [_pick(i.public(), _INPUT_FIELDS) for i in inputs],
+            "outputs": [
+                {**_pick(o.link(), _OUTPUT_FIELDS), **o.more_fields()} for o in outputs
+            ],
+            "devices": [d.link() for d in devices],
+            "inputs": [
+                {**_pick(i.public(), _INPUT_FIELDS), **i.more_fields()} for i in inputs
+            ],
         }
         contents: dict[str, dict[str, Any]] = {
             "permissions.json": permissions(definition, names),

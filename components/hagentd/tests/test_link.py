@@ -114,12 +114,13 @@ class Env:
         return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
 
     async def connect(
-        self, secret: str | None = None
+        self, secret: str | None = None, *, revision: int | None = None
     ) -> aiohttp.ClientWebSocketResponse:
         token = self.link.secret if secret is None else secret
-        return await self.session.ws_connect(
-            self.base + LINK_PATH, headers={"Authorization": f"Bearer {token}"}
-        )
+        headers = {"Authorization": f"Bearer {token}"}
+        if revision is not None:
+            headers["X-Hagent-Integration-Revision"] = str(revision)
+        return await self.session.ws_connect(self.base + LINK_PATH, headers=headers)
 
 
 @pytest.fixture
@@ -172,6 +173,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             return []
 
         link.installation_budgets = no_installation_budgets
+        outputs.send_event = link.send_event
         http.add_routes(link.routes())
         components: list[Component] = [guard, outputs, inputs, router, link, http]
         for component in components:
@@ -910,14 +912,14 @@ async def test_a_second_connection_does_not_hide_a_new_status(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_20(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_21(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 20)
+    assert (hello["protocol"], hello["revision"]) == (1, 21)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (

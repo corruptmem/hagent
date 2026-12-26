@@ -45,3 +45,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Let agents talk in rooms and call the APIs of their peers](2026-12-25-let-agents-talk-in-rooms.md) (2026-12-25)
 - [Show agent panels in the chat with A2UI](2026-12-25-show-agent-panels-in-the-chat-with-a2ui.md) (2026-12-25)
 - [Start machine agents from published images](2026-12-25-start-machine-agents-from-published-images.md) (2026-12-25)
+- [Let agents define each useful kind of HA entity](2026-12-26-let-agents-define-each-useful-kind-of-ha-entity.md) (2026-12-26)

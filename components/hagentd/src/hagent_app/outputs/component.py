@@ -48,20 +48,29 @@ output of another agent.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import errno
+import hashlib
 import json
+import logging
 import sqlite3
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inputs import store as input_store
-from hagent_app.outputs import changed, history, store
+from hagent_app.outputs import changed, history, images, store
+from hagent_app.outputs.images import ImageFiles
 from hagent_app.outputs.overview import LinkState
 from hagent_app.outputs.overview import overview as output_overview
 from hagent_app.outputs.spec import (
@@ -70,8 +79,12 @@ from hagent_app.outputs.spec import (
     OutputSpec,
     OutputValueError,
     check_attributes,
+    check_platform_attributes,
+    check_state,
     check_value,
+    history_value,
     same_write,
+    value_room,
 )
 from hagent_app.outputs.store import DeviceRow, OutputRow
 from hagent_app.storage import transaction
@@ -80,20 +93,31 @@ from hagent_app.tools.stores import Guard, StateKind, StoreError
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.harness.interface import HarnessRuntimes
-    from hagent_app.http.events import ChangeEvents
+    from hagent_app.http.events import ChangeEvent, ChangeEvents
     from hagent_app.storage import Database
 
+_LOG = logging.getLogger(__name__)
+
 TOPIC = "outputs"
+_DISK_FULL = {errno.ENOSPC, errno.EDQUOT}
 _ID = "{agent_id:[a-f0-9]{32}}"
 _KEY = "{key:" + KEY_PATTERN.strip("^$") + "}"
 _BASE = f"/api/agents/{_ID}/outputs"
 RATE_WINDOW_SECONDS = 60.0
-# The room for the value of one output in the link form (review R2): a text
-# of 255 characters is at most 1530 bytes as JSON (``\\u`` escapes), and
-# ``value_at`` adds about 30 bytes. The room does not hold the attributes
-# (TASK-152): the size check counts them at their actual size, and a write
-# with attributes that do not fit fails (``_link_size``).
-VALUE_ROOM_BYTES = 1600
+# The platforms whose value does not go through ``set_values``, with the reason.
+_OWN_WAY = {
+    "event": "an event fires alone, with POST /outputs/<key>/value "
+    "(hagent-cli output set-value)",
+    "image": "an image comes with PUT /outputs/<key>/image "
+    "(hagent-cli output set-image)",
+}
+
+
+# Sends one event of an agent to HA (``LinkComponent.send_event``). The third argument
+# runs before the snapshot, and only when an integration can take the event.
+type SendEvent = Callable[
+    [str, dict[str, Any], Callable[[], Awaitable[None]]], Awaitable[None]
+]
 
 
 def _now() -> str:
@@ -117,7 +141,7 @@ def _link_size(
 ) -> int:
     """The largest size of the outputs in the link, in bytes.
 
-    Each value counts at its largest size (``VALUE_ROOM_BYTES``). The
+    Each value counts at its largest size (``value_room``). The
     attributes count at their actual size. ``attributes`` replaces the
     attributes of the outputs that it names.
     """
@@ -131,7 +155,7 @@ def _link_size(
         for r in rows
     ]
     size = len(json.dumps(specs, ensure_ascii=False).encode())
-    return size + len(rows) * VALUE_ROOM_BYTES
+    return size + sum(value_room(r.parsed()) for r in rows)
 
 
 def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
@@ -205,6 +229,40 @@ def check_device(
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _Write:
+    """One checked value write of ``set_values``."""
+
+    row: OutputRow
+    value: Any
+    attributes: dict[str, Any]
+    state: dict[str, Any]
+
+    def same(self) -> bool:
+        """True for a confirmation. The attributes (TASK-152) and the state are
+        part of the value: a write with others is a change."""
+        row = self.row
+        return (
+            row.value_at is not None
+            and self.state == row.state
+            and same_write(self.value, self.attributes, row.value, row.attributes)
+        )
+
+
+def _own_row(
+    conn: sqlite3.Connection, agent_id: str, key: str, platform: str
+) -> OutputRow:
+    """The output of the agent with the key ``key`` and with ``platform``."""
+    row = next((r for r in store.list_for(conn, agent_id) if r.key == key), None)
+    if row is None:
+        raise StoreError("unknown_output", f"you have no output {key!r}")
+    if row.spec["platform"] != platform:
+        raise StoreError(
+            "invalid_value", f"{key} is no output of the platform {platform}"
+        )
+    return row
+
+
 class OutputsComponent:
     """The store of managed outputs. List it before ``tools`` users start."""
 
@@ -230,24 +288,43 @@ class OutputsComponent:
         # The HA entity ID of an output unique ID (the app sets it from the
         # HA entity registry), or ``None`` when HA has no such entity.
         self.entity_id: Callable[[str], str | None] | None = None
+        # True when the connected integration does not know the kinds of link
+        # revision 21 (the app sets it from the link).
+        self.integration_too_old: Callable[[], bool] = lambda: False
         # The managed inputs for the list route (TASK-271): the app sets it.
         self.inputs: Callable[[str], Awaitable[list[dict[str, Any]]]] | None = None
         # The harness runtimes (the app sets them). The harness of an agent
         # gives its required outputs (TASK-220). With none, no output is
         # required.
         self.harnesses: HarnessRuntimes | None = None
+        # Fires an event in HA (the app sets it from the link): agent ID and the
+        # fields of the event.
+        self.send_event: SendEvent | None = None
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._images: ImageFiles | None = None
+        self._sweeps: set[asyncio.Task[None]] = set()
+        self._unsubscribe: Callable[[], None] | None = None
 
-    def bind(self, database: Database | None) -> None:
-        """Use ``database``, or none."""
+    def bind(self, database: Database | None, data_dir: Path | None = None) -> None:
+        """Use ``database``, or none, and the images in ``data_dir``."""
         self._database = database
+        self._images = None if data_dir is None else ImageFiles(data_dir)
 
     async def start(self, ctx: AppContext) -> None:
-        """Bind the database."""
-        self.bind(ctx.db)
+        """Bind the database and delete the images that no output names."""
+        self.bind(ctx.db, Path(ctx.config.data_dir))
+        for agent_id in await asyncio.to_thread(self._image_files().agents):
+            await self._sweep_agent(agent_id)
+        if self._events is not None:
+            self._unsubscribe = self._events.subscribe(self._on_event)
 
     async def stop(self) -> None:
         """Release the database."""
-        self._database = None
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        await asyncio.gather(*self._sweeps)
+        self.bind(None)
 
     def _db(self) -> Database:
         if self._database is None:
@@ -380,12 +457,16 @@ class OutputsComponent:
                     current.context_id,
                 )
                 cleared = False
+                state = dict(current.state)
+                if spec.get("state_class") != "total":
+                    state.pop("last_reset", None)
                 try:
-                    check_value(new.parsed(), current.value)
+                    value = check_value(new.parsed(), current.value)
                 except OutputValueError:
                     # The new spec refuses the old value: HA shows unknown.
                     value, value_at, context_id = None, now, store.new_context_id()
                     cleared = True
+                    state.pop("last_reset", None)
                 store.replace_spec(
                     conn,
                     item_id,
@@ -395,6 +476,7 @@ class OutputsComponent:
                     context_id=context_id,
                     now=now,
                     clear_attributes=cleared,
+                    state=state,
                 )
                 if cleared:
                     # The new spec cleared the value: HA shows unknown, and
@@ -460,6 +542,7 @@ class OutputsComponent:
                 return current.key
 
         key = await self._db().run(delete)
+        await self._sweep_agent(agent_id)
         self._publish("deleted", agent_id, key)
 
     # ------------------------------------------------------------ devices
@@ -584,7 +667,7 @@ class OutputsComponent:
         """The spec of each output of the agent, by key (``OutputAccess``)."""
         return {key: row.parsed() for key, row in (await self.specs(agent_id)).items()}
 
-    async def set_values(
+    async def set_values(  # noqa: PLR0913 - one value for each part of a write
         self,
         agent_id: str,
         values: Mapping[str, Any],
@@ -592,6 +675,7 @@ class OutputsComponent:
         context_id: str,
         invocation_id: str | None = None,
         attributes: Mapping[str, Mapping[str, Any] | None] | None = None,
+        states: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Store the values of the agent's outputs in one transaction.
 
@@ -599,6 +683,8 @@ class OutputsComponent:
         (TASK-152). Each key needs a value in ``values``. The attributes
         are part of the value: a key without attributes clears them, and a
         write with the same value but other attributes is a change.
+        ``states`` maps an output key to its ``available`` and ``last_reset``
+        (TASK-272, ``check_state``), which are part of the value too.
 
         Each value passes the check of its spec again, inside the
         transaction, so that a parallel spec change cannot slip a bad value
@@ -608,6 +694,7 @@ class OutputsComponent:
         """
         now = _now()
         extra = attributes or {}
+        more = states or {}
         stray = sorted(set(extra) - set(values))
         if stray:
             raise StoreError(
@@ -625,64 +712,65 @@ class OutputsComponent:
                     raise StoreError("agent_not_found", "the agent is gone")
                 limit = agent.definition.guardrails.max_output_changes
                 rows = {r.key: r for r in store.list_for(conn, agent_id)}
-                checked: list[tuple[OutputRow, Any, dict[str, Any]]] = []
+                checked: list[_Write] = []
                 for key, raw in values.items():
                     row = rows.get(key)
                     if row is None:
                         raise StoreError(
                             "unknown_output", f"you have no output {key!r}"
                         )
+                    way = _OWN_WAY.get(row.spec["platform"])
+                    if way is not None:
+                        raise StoreError("invalid_value", f"{key}: {way}")
                     try:
+                        spec = row.parsed()
                         checked.append(
-                            (
+                            _Write(
                                 row,
-                                check_value(row.parsed(), raw),
+                                check_value(spec, raw),
                                 check_attributes(key, extra.get(key)),
+                                check_state(spec, **more.get(key, {})),
                             )
                         )
+                        check_platform_attributes(spec, checked[-1].attributes)
                     except OutputValueError as err:
                         raise StoreError("invalid_value", str(err)) from None
                 _check_attributes_size(
-                    list(rows.values()), {row.key: a for row, _, a in checked}
+                    list(rows.values()), {w.row.key: w.attributes for w in checked}
                 )
-
-                def same(row: OutputRow, value: Any, attrs: dict[str, Any]) -> bool:
-                    # The attributes are part of the value (TASK-152): a
-                    # write with other attributes is a change.
-                    return row.value_at is not None and same_write(
-                        value, attrs, row.value, row.attributes
-                    )
 
                 self._check_rate(
                     agent_id,
                     limit,
-                    sum(
-                        1
-                        for row, value, attrs in checked
-                        if not same(row, value, attrs)
-                    ),
+                    sum(1 for w in checked if not w.same()),
                     at,
                 )
-                for row, value, attrs in checked:
-                    if same(row, value, attrs):
-                        store.confirm(conn, row.id, now)
-                        confirmed.append(row.key)
+                for w in checked:
+                    if w.same():
+                        store.confirm(conn, w.row.id, now)
+                        confirmed.append(w.row.key)
                     else:
                         store.set_value(
                             conn,
-                            row.id,
-                            value,
+                            w.row.id,
+                            w.value,
                             context_id=context_id,
                             now=now,
-                            attributes=attrs,
+                            attributes=w.attributes,
+                            state=w.state,
                         )
-                        changed.append(row.key)
+                        changed.append(w.row.key)
                 history.record(
                     conn,
                     agent_id=agent_id,
                     writes=[
-                        (row.key, value, row.key in changed, attrs)
-                        for row, value, attrs in checked
+                        (
+                            w.row.key,
+                            history_value(w.row.spec["platform"], w.value),
+                            w.row.key in changed,
+                            w.attributes,
+                        )
+                        for w in checked
                     ],
                     invocation_id=invocation_id,
                     written_at=now,
@@ -726,6 +814,285 @@ class OutputsComponent:
         if count:
             self._changes.setdefault(agent_id, deque()).extend([now] * count)
 
+    async def set_available(
+        self, agent_id: str, key: str, *, available: bool
+    ) -> dict[str, Any]:
+        """Show an event or image output as available or not. It keeps its value.
+        Return as ``set_values``."""
+        now = _now()
+
+        def write(conn: sqlite3.Connection) -> bool:
+            at = self._clock()
+            with transaction(conn):
+                agent = check_agent(conn, agent_id)
+                row = next(
+                    (r for r in store.list_for(conn, agent_id) if r.key == key), None
+                )
+                if row is None:
+                    raise StoreError("unknown_output", f"you have no output {key!r}")
+                if row.state.get("available", True) is available:
+                    return False
+                limit = agent.definition.guardrails.max_output_changes
+                self._check_rate(agent_id, limit, 1, at)
+                put = store.set_available if available else store.set_unavailable
+                put(conn, row.id, now)
+            self._count(agent_id, 1, at)
+            return True
+
+        # After an event that waits for its answer: the event makes the output
+        # available when it ends.
+        async with self._lock(agent_id):
+            changed = await self._db().run(write)
+        if changed:
+            self._publish("value", agent_id, key)
+        return {"changed": [key] if changed else [], "confirmed": [], "at": now}
+
+    async def fire(
+        self,
+        agent_id: str,
+        key: str,
+        value: Any,
+        *,
+        context_id: str,
+        attributes: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Fire the event ``value`` of an event output in HA one time (TASK-272).
+
+        Two equal events are two events. The app sends an event only to an
+        integration that is connected now, and never a second time. It stores the
+        event as the last one only after HA took it. Raise ``StoreError`` when HA
+        did not take it: ``delivery_unknown`` when nobody knows."""
+        # The agent can end its request. The steps still end, so the store and HA
+        # agree.
+        return await asyncio.shield(
+            asyncio.create_task(
+                self._fire(agent_id, key, value, context_id, attributes)
+            )
+        )
+
+    async def _fire(
+        self,
+        agent_id: str,
+        key: str,
+        value: Any,
+        context_id: str,
+        attributes: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        def check(conn: sqlite3.Connection) -> tuple[dict[str, Any], bool]:
+            at = self._clock()
+            agent = check_agent(conn, agent_id)
+            row = _own_row(conn, agent_id, key, "event")
+            spec = row.parsed()
+            try:
+                # ``null`` is no event type.
+                check_value(spec, "" if value is None else value)
+                attrs = check_attributes(key, attributes)
+                check_platform_attributes(spec, attrs)
+            except OutputValueError as err:
+                raise StoreError("invalid_value", str(err)) from None
+            _check_attributes_size(store.list_for(conn, agent_id), {key: attrs})
+            limit = agent.definition.guardrails.max_output_changes
+            self._check_rate(agent_id, limit, 1, at)
+            # A refused event counts too: it also makes work in HA.
+            self._count(agent_id, 1, at)
+            return attrs, bool(row.state)
+
+        def show(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = _own_row(conn, agent_id, key, "event")
+                store.set_available(conn, row.id, now)
+
+        async def prepare() -> None:
+            # HA fires no event of an unavailable entity. So the snapshot before the
+            # event must make it available. It stays so when HA refuses the event.
+            if hidden:
+                await self._db().run(show)
+                self._publish("value", agent_id, key)
+
+        def keep(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = _own_row(conn, agent_id, key, "event")
+                store.set_value(
+                    conn,
+                    row.id,
+                    value,
+                    context_id=context_id,
+                    now=now,
+                    attributes=attrs,
+                )
+                history.record(
+                    conn,
+                    agent_id=agent_id,
+                    writes=[(key, value, True, attrs)],
+                    invocation_id=None,
+                    written_at=now,
+                    shadow=False,
+                )
+
+        # One event at a time for each agent keeps the order.
+        async with self._lock(agent_id):
+            attrs, hidden = await self._db().run(check)
+            if self.send_event is None:
+                raise StoreError("ha_unavailable", "the link to HA is not ready")
+            now = _now()
+            event = {
+                "key": key,
+                "event_type": value,
+                "attributes": attrs,
+                "context_id": context_id,
+                "at": now,
+            }
+            await self.send_event(agent_id, event, prepare)
+            # The event is in HA. An output that went away since then has no last
+            # event.
+            with contextlib.suppress(StoreError):
+                await self._db().run(keep)
+        self._publish("value", agent_id, key)
+        return {"changed": [key], "confirmed": [], "at": now}
+
+    # ------------------------------------------------------------- images
+
+    def _image_files(self) -> ImageFiles:
+        if self._images is None:
+            raise StoreError("unavailable", "the images are not available yet")
+        return self._images
+
+    async def set_image(
+        self, agent_id: str, key: str, data: bytes, *, context_id: str
+    ) -> dict[str, Any]:
+        """Store the new image of an image output (TASK-272). The type comes from the
+        bytes, never from the agent. Equal bytes are a confirmation."""
+        kind = images.content_type(data)
+        if len(data) > images.MAX_IMAGE_BYTES:
+            limit = images.MAX_IMAGE_BYTES // 1024**2
+            raise StoreError("too_large", f"an image has at most {limit} MiB")
+        if kind is None:
+            raise StoreError(
+                "invalid_value", f"{key}: the image must be PNG, JPEG, WebP or GIF"
+            )
+        # The agent can end its request. The file and the row still agree.
+        return await asyncio.shield(
+            asyncio.create_task(self._set_image(agent_id, key, data, kind, context_id))
+        )
+
+    async def _set_image(
+        self, agent_id: str, key: str, data: bytes, kind: str, context_id: str
+    ) -> dict[str, Any]:
+        files = self._image_files()
+        sha256 = await asyncio.to_thread(lambda: hashlib.sha256(data).hexdigest())
+        value = {"sha256": sha256, "content_type": kind, "size": len(data)}
+        now = _now()
+
+        def check(conn: sqlite3.Connection) -> bool:
+            """True when the image is the one that the output has."""
+            agent = check_agent(conn, agent_id)
+            row = _own_row(conn, agent_id, key, "image")
+            if row.value == value and not row.state:
+                return True
+            limit = agent.definition.guardrails.max_output_changes
+            self._check_rate(agent_id, limit, 1, self._clock())
+            others = sum(
+                r.value["size"]
+                for r in store.list_for(conn, agent_id)
+                if r.spec["platform"] == "image" and r.value and r.key != key
+            )
+            if others + len(data) > images.MAX_AGENT_BYTES:
+                most = images.MAX_AGENT_BYTES // 1024**2
+                raise StoreError(
+                    "too_large", f"all your images have at most {most} MiB together"
+                )
+            return False
+
+        def keep(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = _own_row(conn, agent_id, key, "image")
+                if same:
+                    store.confirm(conn, row.id, now)
+                else:
+                    store.set_value(conn, row.id, value, context_id=context_id, now=now)
+                history.record(
+                    conn,
+                    agent_id=agent_id,
+                    writes=[(key, value, not same)],
+                    invocation_id=None,
+                    written_at=now,
+                    shadow=False,
+                )
+            if not same:
+                self._count(agent_id, 1, self._clock())
+
+        async with self._lock(agent_id):
+            same = await self._db().run(check)
+            name = images.file_name(key, sha256)
+            try:
+                if not (same and await asyncio.to_thread(files.exists, agent_id, name)):
+                    await asyncio.to_thread(files.write, agent_id, name, data)
+                await self._db().run(keep)
+            except OSError as err:
+                _LOG.exception("cannot store an image of agent %s", agent_id)
+                why = "the disk of the app"
+                why += " is full" if err.errno in _DISK_FULL else " does not take it"
+                msg = (
+                    f"{key}: the app cannot store the image: {why}. The old image stays"
+                )
+                raise StoreError("storage_failed", msg) from err
+            finally:
+                await self._sweep(agent_id)
+        if not same:
+            self._publish("value", agent_id, key)
+        return {
+            "changed": [] if same else [key],
+            "confirmed": [key] if same else [],
+            "at": now,
+            "value": value,
+        }
+
+    async def image(
+        self, agent_id: str, key: str, sha256: str
+    ) -> tuple[str, bytes] | None:
+        """The type and the bytes of the image, or ``None`` when the output has no
+        image or another one now."""
+        row = (await self.specs(agent_id)).get(key)
+        if row is None or row.spec["platform"] != "image" or not row.value:
+            return None
+        if row.value["sha256"] != sha256:
+            return None
+        name = images.file_name(key, sha256)
+        data = await asyncio.to_thread(self._image_files().read, agent_id, name)
+        return None if data is None else (row.value["content_type"], data)
+
+    async def _sweep(self, agent_id: str) -> None:
+        """Delete the files that no output names. The caller has the lock."""
+        if self._images is None:
+            return
+        rows = await self.specs(agent_id)
+        names = {
+            images.file_name(key, row.value["sha256"])
+            for key, row in rows.items()
+            if row.spec["platform"] == "image" and row.value
+        }
+        try:
+            await asyncio.to_thread(self._images.sweep, agent_id, names)
+        except OSError:
+            # The next change or the next start tries again.
+            _LOG.exception("cannot delete old images of agent %s", agent_id)
+
+    async def _sweep_agent(self, agent_id: str) -> None:
+        async with self._lock(agent_id):
+            await self._sweep(agent_id)
+
+    def _on_event(self, event: ChangeEvent) -> None:
+        if event.topic == "agents" and event.action == "deleted":
+            task = asyncio.create_task(self._sweep_agent(event.id))
+            self._sweeps.add(task)
+            task.add_done_callback(self._sweeps.discard)
+
+    def _lock(self, agent_id: str) -> asyncio.Lock:
+        lock = self._locks.get(agent_id)
+        if lock is None:
+            lock = self._locks[agent_id] = asyncio.Lock()
+        return lock
+
     async def link_outputs(self, agent_id: str) -> list[dict[str, Any]]:
         """The outputs of the agent for the agent snapshot of the link."""
         rows = await self._db().run(lambda c: store.list_for(c, agent_id))
@@ -740,6 +1107,7 @@ class OutputsComponent:
             web.get(f"{_BASE}/changed", self._changed),
             web.get(f"{_BASE}/changed/calls", self._changed_history),
             web.get(f"{_BASE}/{_KEY}/history", self._history),
+            web.get(f"{_BASE}/{_KEY}/image", self._image),
             web.delete(f"{_BASE}/{_KEY}", self._delete),
         ]
 
@@ -872,6 +1240,29 @@ class OutputsComponent:
             raise ApiError(503, err.code, err.message) from err
         return json_response(
             {"items": [c.public() for c in calls], "next_before": next_before}
+        )
+
+    async def _image(self, request: web.Request) -> web.Response:
+        """The newest image of an image output, by its hash. It never runs as a page
+        on the origin of the UI."""
+        key = request.match_info["key"]
+        try:
+            agent_id = await self._agent(request)
+            found = await self.image(agent_id, key, request.query.get("sha256", ""))
+        except StoreError as err:
+            raise ApiError(503, err.code, err.message) from err
+        if found is None:
+            raise ApiError(404, "not_found", f"{key!r} has no image with this sha256")
+        kind, data = found
+        return web.Response(
+            body=data,
+            headers={
+                "Content-Type": kind,
+                "Content-Disposition": "inline",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+                "Cache-Control": "private, no-cache",
+            },
         )
 
     async def _delete(self, request: web.Request) -> web.Response:

@@ -46,11 +46,18 @@ TEXTS: Mapping[str, str] = {
     "GET /outputs": "Your managed outputs (HA entities) and devices.",
     "PUT /outputs/<key>": (
         "Make or change an output: {name, platform, unit, device_class,"
-        " state_class, options, icon, device}. key and platform stay."
+        " state_class, options, icon, device, suggested_display_precision,"
+        " suggested_unit, entity_category, enabled_default, visible_default,"
+        " attribution}. key and platform stay. platform: sensor, binary_sensor, fan,"
+        " todo, event, image or device_tracker. The last five have fields of their"
+        " own: see hagent-cli output set --help."
     ),
     "DELETE /outputs/<key>": "Delete an output and its HA entity.",
     "POST /outputs/<key>/value": (
-        "Publish a value: {value, attributes}. At most"
+        "Publish a value: {value, attributes, last_reset}, or {available: false}."
+        " An event and an image also take {available: true}."
+        " Each write of an event output fires the event. An image has its own route."
+        " At most"
         " guardrails.max_output_changes changes in 60 s (default 120)."
     ),
     "POST /outputs/values": (
@@ -58,20 +65,41 @@ TEXTS: Mapping[str, str] = {
         " stores nothing."
     ),
     "PUT /outputs/devices/<key>": (
-        "Make or change a device: {name, suggested_area, model}."
+        "Make or change a device: {name, suggested_area, model, manufacturer,"
+        " model_id, sw_version, hw_version, serial_number, configuration_url}."
     ),
     "DELETE /outputs/devices/<key>": (
         "Delete a device that no output and no input names."
     ),
+    "PUT /outputs/<key>/image": (
+        "Set the image of an image output. The body is the bytes: PNG, JPEG, WebP or"
+        " GIF, at most 4 MiB, and 32 MiB for all your images."
+    ),
     "GET /inputs": "Your managed inputs: HA entities that a person changes.",
     "PUT /inputs/<key>": (
         "Make or change an input: {name, platform, inbox, device, icon,"
-        " device_class, options, min, max, step, unit, mode, initial}. platform:"
-        " button, select, number, text or switch. Each change in HA is an item"
-        " of the inbox. The same body changes nothing."
+        " device_class, options, min, max, step, unit, mode, pattern, initial,"
+        " entity_category, enabled_default, visible_default, attribution,"
+        " assumed_state}. platform:"
+        " button, select, number, text, switch, date, time, datetime, climate,"
+        " fan or todo. The last three have more fields: see"
+        " hagent-cli input set --help."
+        " Each change in HA is an item of the inbox. The same body changes nothing."
     ),
     "DELETE /inputs/<key>": "Delete an input and its HA entity.",
-    "POST /inputs/<key>/value": "Set the value yourself: {value}. No inbox item.",
+    "POST /inputs/<key>/value": (
+        "Set the value yourself: {value}. No inbox item. A climate or a fan takes"
+        " an object with the fields to change. A to-do list takes the full list"
+        " and needs expected_value_at, the value_at of your last read."
+    ),
+    "POST /inputs/<key>/items": (
+        "Add an item to your to-do list: {summary, status, due, description}."
+    ),
+    "PATCH /inputs/<key>/items/<uid>": (
+        "Change an item of your to-do list: the fields that change. null clears"
+        " due and description."
+    ),
+    "DELETE /inputs/<key>/items/<uid>": "Delete an item of your to-do list.",
     "GET /ports": "Your declared ports.",
     "PUT /ports/<name>": (
         "Declare a port: {port, mode, title, path, methods, peers}. Mode: ui,"

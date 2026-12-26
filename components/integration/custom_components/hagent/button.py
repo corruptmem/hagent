@@ -21,6 +21,8 @@ async def async_setup_entry(
 class HagentInputButton(HagentInputEntity, ButtonEntity):
     """A button. Each press becomes an inbox item of the agent."""
 
+    item_platform = "button"
+
     @property
     def device_class(self) -> ButtonDeviceClass | None:
         """The device class of the input."""
