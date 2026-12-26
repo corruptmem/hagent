@@ -93,6 +93,8 @@ PUSH_DEVICES = "push_devices"
 # The connected programs and their secrets (TASK-274).
 OUTSIDE_TOKENS = "outside_tokens"
 OUTSIDE_ACCESS = "outside_access"
+# The changes that they propose (TASK-274.4): the export leaves out the commits.
+OUTSIDE_PROPOSALS = "outside_proposals"
 # The export ends with an error when the pause of the git writes is this
 # close to its end (``PAUSE_MAX_SECONDS``): the app could then commit
 # during the copy of the repositories.
@@ -125,6 +127,8 @@ LEFT_OUT: Mapping[str, str] = {
     "machine-templates-known_hosts": "a file of the removed machine templates",
     "machine-repos": "the mirrors of the git repositories of machines "
     "(TASK-241.7); the app copies them again from the machines",
+    "machine-proposals": "the changes that connected programs propose "
+    "(TASK-274.4); a program pushes again after a restore",
     "sandbox-probe": "a work folder of the removed code harness",
     "sandbox-rules": "a work folder of the removed code harness",
     # The name is text here, as TEMPLATE_KEYS: github/store.py GITHUB_FILE.
@@ -300,8 +304,8 @@ def _write_tar(
 def _drop_keys(database: Path) -> None:
     """Remove the provider API keys, the deploy keys of the machine templates
     (TASK-210.30), the login sessions (TASK-267.1), the devices of Web Push
-    (TASK-267.4) and the connected programs (TASK-274) from the copy, and their
-    bytes."""
+    (TASK-267.4) and the connected programs with their proposals (TASK-274) from
+    the copy, and their bytes."""
     conn = sqlite3.connect(database, autocommit=True)
     try:
         conn.execute("PRAGMA secure_delete = ON")
@@ -315,6 +319,7 @@ def _drop_keys(database: Path) -> None:
             SESSIONS,
             OUTSIDE_TOKENS,
             OUTSIDE_ACCESS,
+            OUTSIDE_PROPOSALS,
         ):
             found = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",

@@ -25,14 +25,14 @@ import binascii
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from aiohttp import web
 
 from hagent_app import json_text
 from hagent_app.http.errors import json_response
-from hagent_app.outside.access import MESSAGE, READ, Access, Accesses
+from hagent_app.outside.access import MESSAGE, PROPOSE, READ, Access, Accesses
 from hagent_app.outside.oauth import MCP_PATH, RESOURCE_TAIL
 from hagent_app.outside.service import MAX_WAIT, OutsideError, OutsideService
 
@@ -127,11 +127,17 @@ async def _read(s: OutsideService, a: Access, args: Mapping[str, Any]) -> Any:
     return await s.read(a, args["agent"], args["repository"], args["path"])
 
 
+async def _proposals(s: OutsideService, a: Access, _args: Mapping[str, Any]) -> Any:
+    return {"proposals": await s.proposals_of(a)}
+
+
 TOOLS: Final = (
     Tool(
         "list_agents",
         "List agents",
-        "List the agents that you can reach, with their repositories.",
+        "List the agents that you can reach, with their repositories. git_urls has the "
+        "address of each repository for git clone. With the permission propose you can "
+        "push a branch there: it becomes a proposal for the agent.",
         _schema(()),
         _list_agents,
     ),
@@ -190,6 +196,15 @@ TOOLS: Final = (
         _read,
         READ,
     ),
+    Tool(
+        "list_proposals",
+        "List your proposals",
+        "List the changes that you proposed with git push, newest first. state is "
+        "open, merged, declined (note has the reason) or withdrawn.",
+        _schema(()),
+        _proposals,
+        PROPOSE,
+    ),
 )
 _BY_NAME: Final = {t.name: t for t in TOOLS}
 
@@ -239,6 +254,8 @@ class McpEndpoint:
         access = _access(request, accesses, origin)
         if access is None:
             return _http_error(401, "sign in", _challenge(request, origin))
+        # A token works at each address. The answers name the one of this request.
+        access = replace(access, origin=origin)
         if request.method != "POST":
             return _http_error(405, "use POST", {"Allow": "POST"})
         ident: Any = None

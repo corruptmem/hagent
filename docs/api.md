@@ -218,15 +218,35 @@ their handshake. It holds no state between requests.
 | `get_reply` | `message` | `message_id`, `wait_seconds` |
 | `list_files` | `read` | `agent`, `repository`, `path` |
 | `read_file` | `read` | `agent`, `repository`, `path` |
+| `list_proposals` | `propose` | none |
 
 - `agent` is the ID or the name of an agent of the access.
+- `list_agents` gives `git_urls` for each agent when the access has `read`: the name of each
+  repository and its address for `git clone`.
+- `list_proposals` gives the proposals of this access: `id`, `agent_id`, `repository`,
+  `branch`, `commit`, `title`, `state` (`open`, `merged`, `declined` or `withdrawn`),
+  `note`, `created_at`, `updated_at` and `ended_at`.
 - `send_message` and `get_reply` give `{"message_id", "agent_id", "status", "replies"}`.
   `status` is `waiting`, `working`, `done`, `expired` or `failed`.
-- A program can send 120 messages in an hour.
+- A program can send 120 messages in an hour. A git push counts as one.
 - A file can have at most 512 KiB, and it must be UTF-8 text.
 - A tool that fails gives `isError: true` with the text `<code>: <message>`. The codes
   include `agent_not_found`, `no_permission`, `access_ended`, `agent_off`,
   `rate_limited`, `not_found`, `not_ready`, `not_text` and `too_large`.
+
+**Git.** `https://<host>/git/<agent ID>/<repository>.git` works with `git clone`,
+`git fetch` and `git push`. The password is the token of the program, with any user name.
+
+| Route | Permission |
+|---|---|
+| `GET /git/{agent}/{repository}.git/info/refs?service=git-upload-pack` | `read` |
+| `POST /git/{agent}/{repository}.git/git-upload-pack` | `read` |
+| `GET /git/{agent}/{repository}.git/info/refs?service=git-receive-pack` | `propose` |
+| `POST /git/{agent}/{repository}.git/git-receive-pack` | `propose` |
+
+A clone gives `main` only. A push takes one branch that is not `main`, and it makes or
+updates a **proposal**: a change that the agent can merge or decline.
+`design-machine.md` section 21.10 gives the rules, the limits and the errors.
 
 ### The person of a record
 

@@ -727,6 +727,7 @@ which check applies. "Budget" says whether the call pays.
 | `/rooms/...` | hagent | the rooms of the agent | the receiver of a mention pays its own turns |
 | `/inbox/...` | hagent | the agent's own inboxes | no |
 | `/files/...` | hagent | the files of the agent's own chat | no (size limits) |
+| `/proposals/...` | hagent | the proposals for the agent's own repositories (section 21.10) | no |
 | `/versions/...`, `/backup` | hagent | the agent's own machine | no (disk cap) |
 | `/requests/...` | hagent | the agent's own harness requests | no |
 | `/otel/v1/traces` | native (OTLP/HTTP) | the agent's own traces | no (size and rate limits) |
@@ -6888,3 +6889,118 @@ machine").
   branch by hand.
 - A save of a remote is a definition change. So, as for each definition
   change, the app saves a machine version first (section 11).
+
+### 21.10 Proposals of connected programs (TASK-274.4)
+
+A **connected program** is a program outside hagent that a person gave access to
+agents (`design.md` section 6.1). It can clone a repository of an agent and propose a
+change with git. The app never writes into the machine: the agent takes the change, or
+it does not.
+
+**Terms.**
+
+- **Proposal**: a branch that a program pushed for a repository. Its ID is
+  `prop-<32 hex>`.
+- **Clean copy**: a bare repository (`main.git`) with `main` of the mirror and nothing
+  else.
+- **Store**: a bare repository (`<access ID>.git`) with the branches that one access
+  pushed.
+- **Bundle**: one file with git commits. `git fetch` reads it as a repository.
+
+The clean copy and the stores are in `machine-proposals/<agent>/<repository>/` of the
+data folder. The export leaves this folder out, and it drops the proposals from its
+copy of the database.
+
+**The address.** `https://<host>/git/<agent ID>/<repository>.git` takes the smart HTTP
+protocol of git. The routes need no session. Each request brings the secret of the
+access, as the password of `Basic` or as `Bearer`.
+
+| Answer | Reason |
+| --- | --- |
+| 401 | No secret, or one that is not valid |
+| 404 | An agent or a repository outside the access, or one that does not exist |
+| 403 | A missing permission, another host, or a page of another origin |
+| 400 | A fetch without version 2 of the git protocol |
+| 413, 429, 503 | A too large body, too many requests, no mirror yet |
+
+**Fetch** (permission `read`). It gives `main` only. With version 2 of the protocol, a
+client can ask for each object by its ID, also for one that no ref reaches. The mirror
+keeps such objects: a commit that did not fast-forward stays in `refs/hagent/incoming`.
+So no program reads the mirror. The clean copy holds only what `main` reaches. When `main`
+moves without fast-forward, the app makes the clean copy again from nothing. Then an old
+commit, for example one with a key, is gone for each program.
+
+**Push** (permission `propose`). The app does these steps:
+
+1. It writes the body to a file, with a limit for its size and its time.
+2. It reads the command list itself. It takes one branch with a safe name. It refuses
+   `main`, a tag, another ref, a delete, a second branch, a shallow push and SHA-256.
+3. It checks the access again, because an upload can take minutes.
+4. It gives the file to `git receive-pack` on the store of the access. The options are
+   those of the mirror: `fsck`, no hooks, no inherited settings, a memory limit and a
+   time limit.
+5. It reads the ref of the store. Only this decides if the push worked.
+6. It writes the answer itself. No text of git goes out.
+
+A push of the same branch updates the open proposal. A declined commit cannot come again.
+A new commit on the branch then makes a new proposal.
+
+A store has no `alternates` file. The app lends the objects of the clean copy to a push
+only when the access has `read`. A program with `propose` and no `read` must push the
+whole history. It gets one answer for each commit that the app does not take, so it
+learns nothing about `main`.
+
+**States.**
+
+| State | Reason |
+| --- | --- |
+| `open` | The agent did not decide yet |
+| `merged` | `main` of the mirror holds the commit |
+| `declined` | The agent refused it, with a note for the program |
+| `withdrawn` | The program moved the branch back to `main`, the repository went, or `main` got a new history |
+
+A proposal outlives its access. The store of an ended access stays until its last open
+proposal closes. The app deletes a closed proposal after 180 days.
+
+**The message.** The agent gets one inbox message for each new commit, with the source
+`outside`. It holds the commands to use. A command holds only the ID of the proposal and
+the path that the agent registered, and no text of the program.
+
+**Restarts.** git moves the ref first, and the row follows. One step, `_settle`, makes the
+rows and the refs of a store equal. It runs after a push, before git shows the refs, and
+at start. The row holds the ID of the invocation before the app sends the message, and a
+mark after it. So no proposal is lost, and no message comes two times.
+
+**The channel.**
+
+| Route | Command | Result |
+| --- | --- | --- |
+| `GET /proposals` | `hagent-cli proposal list` | The open ones. `?state=all` gives each one |
+| `GET /proposals/<id>` | `hagent-cli proposal get` | One proposal |
+| `GET /proposals/<id>/bundle` | `hagent-cli proposal bundle` | The commits that `main` does not have |
+| `POST /proposals/<id>/decline` | `hagent-cli proposal decline` | `{"note": "..."}`, 1 to 2000 characters |
+
+A proposal of another agent gives `not_found`. A bundle or a decline of a closed proposal
+gives `conflict`.
+
+**Limits.** They are runaway bounds.
+
+| Limit | Value |
+| --- | --- |
+| The body of one push | 256 MiB |
+| Objects of one push | 200 000 |
+| The git process of a push | 300 s |
+| One fetch | 900 s |
+| One store | 512 MiB |
+| All stores of one agent | 4 GiB |
+| Open proposals of one access | 20 |
+| Open proposals of one agent | 100 |
+| Open git requests of one access | 4 |
+| Pushes and fetches of all programs at a time | 6 |
+| Messages and pushes of one access | 120 in an hour |
+
+**Known gaps.**
+
+- A squash or a rebase makes a new commit, so the app does not see the merge. The
+  proposal stays open until the agent declines it.
+- The UI shows no proposals. The agent and the program see them.

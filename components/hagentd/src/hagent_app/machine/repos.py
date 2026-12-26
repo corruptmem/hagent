@@ -275,9 +275,13 @@ class MachineRepos:
         poll_seconds: float = POLL_SECONDS,
         maintain_seconds: float = MAINTAIN_SECONDS,
         clock: Callable[[], datetime] = _now,
+        moved: Callable[[str, str | None], None] = lambda _agent, _name: None,
     ) -> None:
         self._db = db
         self.mirror = mirror
+        # ``main`` of a mirror moved, or a registration went (``None``: all of the
+        # agent). It must not block.
+        self._moved = moved
         self._connect = connect
         self._secret_for = secret_for
         self._poll_seconds = poll_seconds
@@ -360,6 +364,7 @@ class MachineRepos:
                 await held.enter_async_context(self._sync_lock(key))
                 await held.enter_async_context(self._ref_lock(key))
             await asyncio.to_thread(self.mirror.remove_agent, agent_id)
+        self._moved(agent_id, None)
         for key in keys:
             self._sync_locks.pop(key, None)
             self._ref_locks.pop(key, None)
@@ -432,6 +437,7 @@ class MachineRepos:
             if not removed:
                 raise RepoError("not_found", "no repository with this name")
             await asyncio.to_thread(self.mirror.remove, agent_id, name)
+        self._moved(agent_id, name)
 
     async def channel_list(self, agent_id: str) -> list[dict[str, Any]]:
         found = await self._db.run(lambda c: list_repos(c, agent_id))
@@ -550,6 +556,8 @@ class MachineRepos:
             state = await self._failed(
                 agent_id, name, "timeout: the sync took longer than its limit"
             )
+        if state.commit != before:
+            self._moved(agent_id, name)
         if state.commit is not None and (state.commit != before or state.error is None):
             # The pusher does nothing when the remote has the commit.
             self.pusher.nudge(key)

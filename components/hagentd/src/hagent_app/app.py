@@ -388,6 +388,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         http.events, submit=router.submit, machine=machine, secrets=inspect_secrets
     )
     login.followers.append(outside)
+    # The agents read the proposals of the programs (TASK-274.4).
+    machine.proposals = outside.proposals
     http.add_routes(outside.routes())
 
     # The inspect views of the harnesses (TASK-243): the inbox items of

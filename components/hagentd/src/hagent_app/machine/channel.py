@@ -53,6 +53,7 @@ from hagent_app.machine.input_routes import InputRoutes
 from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
 from hagent_app.machine.output_routes import OutputRoutes
+from hagent_app.machine.proposal_routes import AgentProposals, ProposalRoutes
 from hagent_app.machine.radio_routes import RadioChannel, RadioRoutes
 from hagent_app.machine.radio_stream import RadioStreamRoutes, RadioStreams
 from hagent_app.machine.repo_routes import RepoRoutes
@@ -204,6 +205,8 @@ class ChannelServices:
     inputs: InputsComponent | None = None
     # The registered git repositories (TASK-241.7).
     repos: MachineRepos | None = None
+    # The changes that connected programs propose (TASK-274.4).
+    proposals: AgentProposals | None = None
     # The reads of the radio store (TASK-254.3).
     radio: RadioChannel | None = None
     # The live radio streams (TASK-254.4).
@@ -328,7 +331,7 @@ class ChannelServer:
             if agent_id not in self._sites:
                 await self._open(agent_id, path, owner)
 
-    async def _open(  # noqa: PLR0912 - one branch for each service
+    async def _open(  # noqa: PLR0912, PLR0915 - one branch for each service
         self, agent_id: str, path: Path, owner: int | None
     ) -> None:
         app = web.Application(
@@ -385,6 +388,10 @@ class ChannelServer:
             InputRoutes(services.inputs, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.repos is not None:
             RepoRoutes(services.repos, channel_error, lambda r: r.app[AGENT]).add(app)
+        if services.proposals is not None:
+            ProposalRoutes(
+                services.proposals, channel_error, lambda r: r.app[AGENT]
+            ).add(app)
         if services.radio is not None:
             RadioRoutes(services.radio, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.radio_streams is not None:
