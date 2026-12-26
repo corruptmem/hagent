@@ -27,12 +27,14 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, store
+from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.common.people import Person
 from hagent_app.http.server import _error_middleware
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.mirror import INCOMING, MIB
 from hagent_app.machine.repos import delete_repo, put_repo
-from hagent_app.outside.access import PERMISSIONS, Access, Accesses
+from hagent_app.outside import git_http
+from hagent_app.outside.access import PERMISSIONS, PROPOSE, Access, Accesses
 from hagent_app.outside.git_http import MAX_OF_ACCESS, GitEndpoint
 from hagent_app.outside.mcp import McpEndpoint
 from hagent_app.outside.proposals import (
@@ -45,8 +47,9 @@ from hagent_app.outside.proposals import (
 from hagent_app.outside.push import branch_problem, packet, read_push
 from hagent_app.outside.service import OutsideService
 from hagent_app.outside.stores import StoreLimits
+from hagent_app.skills import fetch
 from helpers.fake_incus import short_dir
-from helpers.git_bombs import delta_bomb
+from helpers.git_bombs import busy_pack, delta_bomb
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 
@@ -94,6 +97,12 @@ def _git(folder: Path, *args: str, data: bytes | None = None) -> bytes:
 async def git(folder: Path, *args: str, data: bytes | None = None) -> str:
     out = await asyncio.to_thread(_git, folder, *args, data=data)
     return out.decode().strip()
+
+
+def _start(branch: str = "fix") -> bytes:
+    """The start of a push that the app takes: the rest is the pack."""
+    command = f"{ZERO} {'1' * 40} refs/heads/{branch}".encode() + b"\0" + CAPS.encode()
+    return packet(command) + b"0000PACK" + struct.pack(">II", 2, 1)
 
 
 def _rmtree(path: Path) -> Callable[[], None]:
@@ -296,6 +305,14 @@ class Channel:
             return response.status, data
 
 
+class Server(TestServer):
+    """The test server of aiohttp cancels a handler when its client goes away. The
+    server of the app does not."""
+
+    async def _make_runner(self, **more: Any) -> web.AppRunner:
+        return web.AppRunner(self.app, **(more | {"handler_cancellation": False}))
+
+
 @pytest.fixture
 async def out(env: Env, tmp_path: Path) -> AsyncIterator[Git]:
     accesses = Accesses(env.h.db)
@@ -316,7 +333,7 @@ async def out(env: Env, tmp_path: Path) -> AsyncIterator[Git]:
     app.add_routes(
         McpEndpoint(lambda: (accesses, service), lambda _r: ORIGIN, "1").routes()
     )
-    api: TestClient[Any, Any] = TestClient(TestServer(app))
+    api: TestClient[Any, Any] = TestClient(Server(app))
     await api.start_server()
     root = tmp_path / "git"
     root.mkdir()
@@ -597,7 +614,7 @@ async def test_an_unpacked_body_counts(out: Git) -> None:
     agent = await out.agent()
     program = await out.program(agent)
     _limit(out, body_bytes=MIB)
-    body = gzip.compress(bytes(20 * MIB))
+    body = gzip.compress(_start() + bytes(20 * MIB))
     assert len(body) < MIB
     response = await program.raw(
         agent.id, "git-receive-pack", body, Content_Encoding="gzip"
@@ -1125,7 +1142,7 @@ async def test_a_full_inbox_gets_the_message_later(
     await out.messages(agent, 1)
     assert calls == [row.notice_id]
     # From here only the test sends: two passes at a time would race.
-    task = out.proposals._task
+    task = out.proposals._teller
     assert task is not None
     task.cancel()
     await asyncio.wait([task])
@@ -1215,7 +1232,7 @@ async def test_the_bodies_of_all_programs_have_a_limit(out: Git) -> None:
     gate = asyncio.Event()
 
     async def slow() -> AsyncIterator[bytes]:
-        yield b"0000" + bytes(89_996)
+        yield _start() + bytes(89_000)
         await gate.wait()
 
     async def send(program: Program) -> int:
@@ -1256,7 +1273,7 @@ async def test_a_body_stops_at_the_limit_of_all(out: Git) -> None:
     gate = asyncio.Event()
 
     async def slow() -> AsyncIterator[bytes]:
-        yield b"0"
+        yield _start()
         await gate.wait()
         yield bytes(80_000)
         await asyncio.sleep(0.3)
@@ -1453,3 +1470,400 @@ def test_the_probe_is_no_push(tmp_path: Path) -> None:
     path.write_bytes(b"0000")
     with path.open("rb") as body:
         assert read_push(body, 10) is None
+
+
+# ------------------------------------------------------- the security review
+
+
+async def _until(ready: Callable[[], bool], seconds: float = 5) -> None:
+    for _ in range(int(seconds / 0.02)):
+        if ready():
+            return
+        await asyncio.sleep(0.02)
+    pytest.fail("it did not come")
+
+
+async def _large_agent(out: Git) -> Agent:
+    """An agent with more data in ``main`` than the buffers of a connection take."""
+    agent = await out.agent()
+    await commit(out.source(agent), "large", os.urandom(32 * MIB))
+    await out.mirror(agent)
+    return agent
+
+
+async def _open_fetch(
+    out: Git, program: Program, agent: Agent
+) -> aiohttp.ClientResponse:
+    """A fetch of ``main`` that nobody reads yet."""
+    head = await git(out.source(agent), "rev-parse", "main")
+    body = (
+        packet(b"command=fetch")
+        + b"0001"
+        + packet(b"no-progress\n")
+        + packet(f"want {head}\n".encode())
+        + packet(b"done\n")
+        + b"0000"
+    )
+    response = await program.raw(
+        agent.id, "git-upload-pack", body, Git_Protocol="version=2"
+    )
+    assert response.status == 200
+    return response
+
+
+async def test_the_check_of_a_push_ends_with_its_client(out: Git) -> None:
+    """A pack that only computes: git would use its whole time."""
+    agent = await out.agent()
+    program = await out.program(agent)
+    pack = await asyncio.to_thread(busy_pack, 4000)
+    command = f"{ZERO} {'1' * 40} refs/heads/busy"
+    task = asyncio.create_task(program.raw_push(agent, command, pack=pack))
+    await _until(lambda: GIT_WRITES.active > 0)
+    await asyncio.sleep(0.3)
+    task.cancel()
+    await _until(lambda: GIT_WRITES.active == 0)
+    # The time counts, also for a push that did not end.
+    await _until(lambda: out.proposals.git_seconds(program.access.id) > 0.2)
+    clone = await (await out.program(agent)).clone(agent)
+    await commit(clone, "c.txt")
+    await git(clone, "push", "-q", "origin", "HEAD:fix")
+
+
+async def test_a_push_that_waits_starts_no_git_without_its_client(
+    out: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await out.agent()
+    program = await out.program(agent)
+    clone = await program.clone(agent)
+    change = await commit(clone, "c.txt")
+    pack = await _pack(clone, change, "^origin/main")
+    stores = out.proposals._stores
+    assert stores is not None
+    calls: list[str] = []
+    real = stores.receive
+
+    async def counted(*args: Any) -> None:
+        calls.append("git")
+        await real(*args)
+
+    monkeypatch.setattr(stores, "receive", counted)
+    async with out.proposals._lock(agent.id, REPO):
+        command = f"{ZERO} {change} refs/heads/fix"
+        task = asyncio.create_task(program.raw_push(agent, command, pack=pack))
+        await asyncio.sleep(0.5)
+        task.cancel()
+        await asyncio.sleep(0.2)
+    # The next holder of the lock comes after the push.
+    await out.proposals._refresh(agent.id, REPO)
+    assert (calls, await out.rows(agent)) == ([], [])
+
+
+async def test_the_git_seconds_of_a_program_have_a_limit(out: Git) -> None:
+    assert LIMITS.push_seconds == 60
+    agent = await out.agent()
+    program, clone, _row = await _proposed(out, agent)
+    _limit(out, push_hour_seconds=0.001)
+    await commit(clone, "d.txt")
+    with pytest.raises(GitError, match="used its time for pushes"):
+        await git(clone, "push", "origin", "HEAD:fix")
+    # Another program has its own time.
+    other = await out.program(agent)
+    await git(clone, "push", "-q", other.url(agent), "HEAD:fix")
+    assert program.access.id != other.access.id
+
+
+async def test_git_runs_with_a_low_priority(
+    out: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+    real = fetch.limited
+
+    def seen(command: list[str], limit: int) -> list[str]:
+        commands.append(command)
+        return real(command, limit)
+
+    monkeypatch.setattr(fetch, "limited", seen)
+    await _proposed(out, await out.agent())
+    of_stores = [c for c in commands if any("machine-proposals" in a for a in c)]
+    assert any("receive-pack" in c for c in of_stores)
+    assert any("upload-pack" in c for c in of_stores)
+    assert all(c[:3] == ["nice", "-n", "10"] for c in of_stores)
+
+
+async def test_a_reader_that_stops_gives_its_place_back(
+    out: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(git_http, "WAIT_SECONDS", 4.0)
+    monkeypatch.setattr(git_http, "SLOW_SECONDS", 1.0, raising=False)
+    agent, other = await _large_agent(out), await out.agent("Other")
+    first, second = await out.program(agent), await out.program(agent)
+    opened = [await _open_fetch(out, p, agent) for p in (first, first, first, second)]
+
+    async def drip(response: aiohttp.ClientResponse) -> None:
+        """A little data all the time, so a limit for one write is not enough."""
+        while await response.content.read(1024):  # noqa: ASYNC110
+            await asyncio.sleep(0.1)
+
+    tasks = [asyncio.create_task(drip(r)) for r in opened]
+    await (await out.program(other)).clone(other)
+    for task in tasks:
+        task.cancel()
+    await asyncio.wait(tasks)
+    for response in opened:
+        response.close()
+
+
+async def test_the_end_of_an_access_frees_its_places(
+    out: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(git_http, "WAIT_SECONDS", 4.0)
+    agent, other = await _large_agent(out), await out.agent("Other")
+    first, second = await out.program(agent), await out.program(agent)
+    opened = [await _open_fetch(out, p, agent) for p in (first, first, first, second)]
+    await out.accesses.end([first.access.id, second.access.id])
+    await (await out.program(other)).clone(other)
+    for response in opened:
+        response.close()
+
+
+async def test_a_push_that_waits_for_its_repository_takes_no_place(
+    out: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(git_http, "WAIT_SECONDS", 2.0)
+    agent, other = await out.agent(), await out.agent("Other")
+    clone = await (await out.program(agent)).clone(agent)
+    change = await commit(clone, "c.txt")
+    pack = await _pack(clone, change, "^origin/main")
+    free = await (await out.program(other)).clone(other)
+    await commit(free, "c.txt")
+    command = f"{ZERO} {change} refs/heads/fix"
+    async with out.proposals._lock(agent.id, REPO):
+        tasks = [
+            asyncio.create_task(
+                (await out.program(agent)).raw_push(agent, command, pack=pack)
+            )
+            for _ in range(git_http.MAX_TRANSFERS)
+        ]
+        await asyncio.sleep(0.5)
+        await git(free, "push", "-q", "origin", "HEAD:fix")
+    for answer in await asyncio.gather(*tasks):
+        assert "ok refs/heads/fix" in answer
+
+
+@pytest.mark.parametrize("change", ["end", "less"])
+async def test_a_fetch_stops_when_its_access_changes(out: Git, change: str) -> None:
+    agent = await _large_agent(out)
+    program = await out.program(agent)
+    response = await _open_fetch(out, program, agent)
+    if change == "end":
+        await out.accesses.end([program.access.id])
+    else:
+        await out.accesses.change(program.access.id, [agent.id], [PROPOSE])
+    got = 0
+    with pytest.raises(aiohttp.ClientError):
+        while chunk := await response.content.read(MIB):
+            got += len(chunk)
+    # Only what the buffers of the connection held.
+    assert got < 16 * MIB
+
+
+async def test_a_message_does_not_wait_for_another_repository(out: Git) -> None:
+    agent, other = await out.agent(), await out.agent("Other")
+    await _proposed(out, agent)
+    async with out.proposals._lock(agent.id, REPO):
+        out.proposals.accesses_changed()
+        await asyncio.sleep(0.2)
+        await _proposed(out, other)
+        query = "SELECT 1 FROM machine_inbox WHERE agent_id = ?"
+        for _ in range(150):
+            if found := await out.env.db(query, other.id):
+                break
+            await asyncio.sleep(0.02)
+        assert len(found) == 1
+
+
+async def test_the_first_look_comes_before_the_first_message(out: Git) -> None:
+    """A proposal that the agent merged while the app was off gets no message."""
+    agent = await out.agent()
+    await out.env.db("UPDATE agents SET enabled = 1 WHERE id = ?", agent.id)
+    _program, clone, row = await _proposed(out, agent)
+    await out.messages(agent, 1)
+    await out.proposals.stop()
+    await out.env.db("DELETE FROM machine_inbox")
+    await out.env.db("DELETE FROM invocations")
+    await out.env.db("UPDATE outside_proposals SET notified = 0")
+    await git(clone, "push", "-q", str(out.mirror_dir(agent)), f"{row.commit}:main")
+    await out.start()
+    for _ in range(250):
+        (now,) = await out.rows(agent)
+        if now.state == "merged":
+            break
+        await asyncio.sleep(0.02)
+    assert now.state == "merged"
+    await out.messages(agent, 0)
+
+
+async def test_a_refused_push_needs_no_upload(out: Git) -> None:
+    """The app reads the command list before the rest, and it stores no rest."""
+    agent = await out.agent()
+    program = await out.program(agent)
+    gate = asyncio.Event()
+
+    async def body(first: bytes) -> AsyncIterator[bytes]:
+        yield first
+        await gate.wait()
+
+    async def send(first: bytes) -> tuple[int, str]:
+        response = await out.api.post(
+            f"/git/{agent.id}/{REPO}.git/git-receive-pack",
+            data=body(first),
+            headers={
+                "Authorization": f"Bearer {program.value}",
+                "Content-Type": "application/x-git-receive-pack-request",
+            },
+        )
+        return response.status, await response.text()
+
+    async with asyncio.timeout(5):
+        status, text = await send(_start("main"))
+        assert (status, "only the agent changes main" in text) == (200, True)
+        # The try of the sign-in has nothing after it.
+        status, text = await send(b"0000" + bytes(1000))
+        assert (status, "no command list" in text) == (400, True)
+    gate.set()
+
+
+async def test_a_large_push_to_main_shows_the_reason(out: Git) -> None:
+    agent = await out.agent()
+    clone = await (await out.program(agent)).clone(agent)
+    await commit(clone, "large", os.urandom(6 * MIB))
+    with pytest.raises(GitError, match="only the agent changes main"):
+        await git(clone, "push", "origin", "HEAD:main")
+
+
+async def test_a_push_counts_before_its_upload(out: Git) -> None:
+    agent = await out.agent()
+    program = await out.program(agent)
+    _limit(out, body_bytes=100_000)
+    response = await program.raw(
+        agent.id, "git-receive-pack", _start() + bytes(200_000)
+    )
+    assert response.status == 413
+    assert len(out.service._sent[program.access.id]) == 1
+    _limit(out)
+    clone = await program.clone(agent)
+    await commit(clone, "large", os.urandom(3 * MIB))
+    await git(clone, "push", "-q", "origin", "HEAD:fix")
+    # git tried the sign-in first. That is no push.
+    assert len(out.service._sent[program.access.id]) == 2
+
+
+async def test_a_program_that_lost_read(out: Git) -> None:
+    """Its store needs main, and hagent does not lend it any more."""
+    agent = await out.agent()
+    program, clone, row = await _proposed(out, agent)
+    await out.accesses.change(program.access.id, [agent.id], [PROPOSE])
+    await commit(clone, "d.txt")
+    for limits in (LIMITS, replace(LIMITS, store_bytes=1)):
+        _limit(out, store_bytes=limits.store_bytes)
+        for branch in ("fix", "other"):
+            with pytest.raises(GitError, match="lost the permission 'read'"):
+                await git(clone, "push", "origin", f"HEAD:{branch}")
+    _limit(out)
+    # The agent still takes the proposal.
+    path = await out.proposals.bundle(agent.id, row.id)
+    path.unlink()
+    # With no open proposal, the program pushes the whole history.
+    await out.proposals.decline(agent.id, row.id, {"note": "No"})
+    await out.proposals._refresh(agent.id, REPO)
+    await git(clone, "push", "-q", "origin", "HEAD:fix")
+    assert [r.state for r in await out.rows(agent)] == ["open", "declined"]
+
+
+async def test_a_program_without_read_gets_room(out: Git) -> None:
+    """The old commits of its branch go, and its store stays whole."""
+    agent = await out.agent()
+    clone = await (await out.program(agent)).clone(agent)
+    program = await out.program(agent, permissions=[PROPOSE])
+    url = program.url(agent)
+    for number in range(3):
+        await git(clone, "reset", "-q", "--hard", "origin/main")
+        await commit(clone, "large", os.urandom(300_000), f"Try {number}")
+        _limit(out, store_bytes=800_000)
+        await git(clone, "push", "-q", "-f", url, "HEAD:fix")
+    await commit(clone, "small")
+    await git(clone, "push", "-q", url, "HEAD:fix")
+    await git(out.store(agent, program.access), "rev-list", "--objects", "--all")
+
+
+async def test_a_branch_with_the_name_of_a_folder_of_git(out: Git) -> None:
+    agent = await out.agent()
+    clone = await (await out.program(agent)).clone(agent)
+    await commit(clone, "c.txt")
+    await git(clone, "push", "-q", "origin", "HEAD:tmp_objdir-x/y")
+    await out.proposals._refresh(agent.id, REPO)
+    (row,) = await out.rows(agent)
+    assert (row.branch, row.state) == ("tmp_objdir-x/y", "open")
+    # An update needs the ref that the app kept.
+    await commit(clone, "d.txt")
+    await git(clone, "push", "-q", "origin", "HEAD:tmp_objdir-x/y")
+
+
+async def test_the_uploads_of_one_access(out: Git) -> None:
+    """One access holds only its part, and its end frees it."""
+    agent = await out.agent()
+    program, other = await out.program(agent), await out.program(agent)
+    clone = await other.clone(agent)
+    await commit(clone, "c.txt")
+    _limit(out, body_bytes=100_000, access_bodies_bytes=100_000, bodies_bytes=200_000)
+    gate = asyncio.Event()
+
+    async def body() -> AsyncIterator[bytes]:
+        yield _start() + bytes(60_000)
+        await gate.wait()
+
+    async def send() -> int:
+        response = await out.api.post(
+            f"/git/{agent.id}/{REPO}.git/git-receive-pack",
+            data=body(),
+            headers={
+                "Authorization": f"Bearer {program.value}",
+                "Content-Type": "application/x-git-receive-pack-request",
+            },
+        )
+        return response.status
+
+    tasks = [asyncio.create_task(send()) for _ in range(2)]
+    done, open_ = await asyncio.wait(
+        tasks, timeout=5, return_when=asyncio.FIRST_COMPLETED
+    )
+    assert [t.result() for t in done] == [429]
+    await git(clone, "push", "-q", "origin", "HEAD:fix")
+    await out.accesses.end([program.access.id])
+    async with asyncio.timeout(5):
+        assert await asyncio.gather(*open_) == [403]
+    gate.set()
+
+
+async def test_a_push_of_a_merged_commit_says_so(out: Git) -> None:
+    agent = await out.agent()
+    _program, clone, row = await _proposed(out, agent)
+    await git(out.source(agent), "pull", "-q", str(clone), "HEAD")
+    await out.mirror(agent)
+    answer = await git(clone, "push", "origin", "HEAD:fix")
+    assert f"The proposal {row.id} is merged" in answer
+    assert "gets a message" not in answer
+    assert [r.state for r in await out.rows(agent)] == ["merged"]
+
+
+async def test_a_declined_commit_does_not_come_under_another_name(out: Git) -> None:
+    agent = await out.agent()
+    _program, clone, row = await _proposed(out, agent)
+    await out.proposals.decline(agent.id, row.id, {"note": "Too large"})
+    # A newer proposal of the branch does not hide the declined one.
+    await commit(clone, "d.txt")
+    await git(clone, "push", "-q", "origin", "HEAD:fix")
+    for branch in ("other", "fix"):
+        with pytest.raises(GitError, match="declined this commit: Too large"):
+            await git(clone, "push", "-f", "origin", f"HEAD~1:refs/heads/{branch}")
+    assert [r.state for r in await out.rows(agent)] == ["open", "declined"]

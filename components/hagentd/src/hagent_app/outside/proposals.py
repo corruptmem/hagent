@@ -34,8 +34,9 @@ import sqlite3
 import time
 import unicodedata
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -71,6 +72,9 @@ MAX_RECENT: Final = 50
 KEEP_SECONDS: Final = 180 * DAY
 TICK_SECONDS: Final = 60.0
 TIDY_SECONDS: Final = 600.0
+# How often a push looks if its client is still there.
+GONE_SECONDS: Final = 0.5
+_HOUR: Final = 3600.0
 _FIRST_DELAY: Final = 60.0
 _MAX_DELAY: Final = 3600.0
 # One text for each commit that is no change of ``main``: a program with no
@@ -78,6 +82,11 @@ _MAX_DELAY: Final = 3600.0
 NO_CHANGE: Final = "hagent takes only new commits that build on main of the agent"
 _ENDED: Final = "a person ended or changed the access of this program"
 _FAULT: Final = "hagent could not check the push; try again later"
+_GONE: Final = "the client went away"
+_LOST_READ: Final = (
+    "this program lost the permission 'read', and its open proposals need it. A person "
+    "can give it back, or connect the program again"
+)
 
 
 class ProposalError(Exception):
@@ -286,7 +295,14 @@ class Proposals:
         self._tidy = True
         # The next try of a message that the inbox did not take.
         self._delays: dict[tuple[str, str], tuple[float, float]] = {}
+        # The messages have a task of their own: the upkeep can wait for the lock of a
+        # repository, and the other agents must not.
+        self._news = asyncio.Event()
+        self._looked = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._teller: asyncio.Task[None] | None = None
+        # The end and the git seconds of each push of an access.
+        self._spent: dict[str, deque[tuple[float, float]]] = {}
 
     @property
     def refusal(self) -> type[Exception]:
@@ -311,22 +327,26 @@ class Proposals:
         self._db, self._stores = db, stores
         self._reader = AgentReader(db)
         self._accesses, self._service = accesses, service
-        self._wake = asyncio.Event()
+        self._wake, self._news = asyncio.Event(), asyncio.Event()
+        self._looked = asyncio.Event()
         self._tidy = True
         self._task = asyncio.create_task(self._loop(), name="outside-proposals")
+        self._teller = asyncio.create_task(self._tell_loop(), name="outside-messages")
 
     async def stop(self) -> None:
-        task, self._task = self._task, None
-        if task is not None:
+        tasks = [t for t in (self._task, self._teller) if t is not None]
+        self._task = self._teller = None
+        for task in tasks:
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        if tasks:
+            await asyncio.wait(tasks)
         self._db = self._stores = self._reader = None
         self._accesses = self._service = None
         self._locks.clear()
         self._heads.clear()
         self._dirty.clear()
         self._delays.clear()
+        self._spent.clear()
 
     def _parts(self) -> tuple[Database, Stores]:
         if self._db is None or self._stores is None:
@@ -360,12 +380,26 @@ class Proposals:
                     await self.tidy()
                 while self._dirty:
                     await self._refresh_each(*self._dirty.pop())
-                await self.tell_agents()
             except Exception:
                 _LOG.exception("the upkeep of the proposals failed")
+            self._looked.set()
+            self._news.set()
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(TICK_SECONDS):
                     await self._wake.wait()
+
+    async def _tell_loop(self) -> None:
+        # The first look closes what the agents merged while the app was off.
+        await self._looked.wait()
+        while True:
+            self._news.clear()
+            try:
+                await self.tell_agents()
+            except Exception:
+                _LOG.exception("the messages of the proposals failed")
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(TICK_SECONDS):
+                    await self._news.wait()
 
     async def _refresh_each(self, agent_id: str, repository: str | None) -> None:
         _db, stores = self._parts()
@@ -393,6 +427,8 @@ class Proposals:
         found |= set(await asyncio.to_thread(stores.folders))
         for agent_id, name in sorted(found):
             await self._refresh(agent_id, name)
+        for access_id in list(self._spent):
+            self.git_seconds(access_id)
 
     async def _refresh(self, agent_id: str, name: str) -> None:
         """One repository: follow ``main``, settle each store. Never raises for a
@@ -676,6 +712,7 @@ class Proposals:
             "user_name": access.person.name,
         }
         await db.run(lambda c: _save(c, old, values, now))
+        self._news.set()
         self._changed()
         return None
 
@@ -700,6 +737,57 @@ class Proposals:
         await stores.init(store)
         return store
 
+    def git_seconds(self, access_id: str) -> float:
+        """The time of git for the pushes of an access in the last hour."""
+        spent = self._spent.get(access_id)
+        while spent and spent[0][0] <= time.monotonic() - _HOUR:
+            spent.popleft()
+        if not spent:
+            self._spent.pop(access_id, None)
+            return 0.0
+        return sum(seconds for _at, seconds in spent)
+
+    def _check_seconds(self, access_id: str, push: Push) -> None:
+        if self.git_seconds(access_id) >= self.limits.push_hour_seconds:
+            msg = "this program used its time for pushes; try again in an hour"
+            raise PushError(msg, push)
+
+    def admit(self, access: Access, push: Push) -> None:
+        """Count one push before its upload. Raise ``PushError`` at a limit."""
+        self._check_seconds(access.id, push)
+        if self._service is not None:
+            try:
+                self._service.count(access.id)
+            except OutsideError as err:
+                raise PushError(err.message, push) from None
+
+    async def _receive(
+        self,
+        store: Path,
+        body: IO[bytes],
+        borrow: Path | None,
+        stop: Callable[[], bool],
+    ) -> str | None:
+        """Give the push to git, and end git when ``stop`` says so. Return the code of
+        the fault. After each end, the ref says if the push worked."""
+        _db, stores = self._parts()
+        task = asyncio.create_task(stores.receive(store, body, borrow))
+        try:
+            while not (await asyncio.wait([task], timeout=GONE_SECONDS))[0]:
+                if stop():
+                    return "gone"
+            await task
+        except MirrorError as err:
+            return err.code
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.wait([task])
+                if not task.cancelled():
+                    # Read the fault, else asyncio logs it.
+                    task.exception()
+        return None
+
     async def push(  # noqa: PLR0913, PLR0917 - one push
         self,
         access: Access,
@@ -708,46 +796,85 @@ class Proposals:
         push: Push,
         body: IO[bytes],
         size: int,
+        *,
+        place: Callable[[], AbstractAsyncContextManager[None]],
+        gone: Callable[[], bool],
     ) -> Pushed:
-        """One checked push. ``body`` starts with the command list. Raise
+        """One checked push. ``body`` starts with the command list. ``place`` gives one
+        of the places for a transfer: the push takes it after the lock, so a wait for
+        one repository holds none. ``gone`` says if the client went away. Raise
         ``PushError`` for a refusal before git runs."""
         _db, stores = self._parts()
         await self._head(agent_id, name)
+
+        def stop() -> bool:
+            return gone() or self._may(access.id, agent_id) is None
+
         async with self._lock(agent_id, name):
+            if gone():
+                raise PushError(_GONE, push)
             store = await self._ready_store(access, agent_id, name)
-            # The upload and the wait for the lock can take minutes.
-            now = self._may(access.id, agent_id)
-            if now is None:
-                raise PushError(_ENDED, push)
-            borrow = _borrow(now, stores.main(agent_id, name))
-            await self._check(now, agent_id, name, push, store)
-            if not await stores.make_room(agent_id, store, size, borrow):
-                msg = "the proposals of this agent use too much disk space"
-                raise PushError(msg, push)
-            if self._service is not None:
-                try:
-                    self._service.count(access.id)
-                except OutsideError as err:
-                    raise PushError(err.message, push) from None
-            fault = None
             try:
-                await stores.receive(store, body, borrow)
-            except MirrorError as err:
-                fault = err.code
-            moved = current(await stores.refs(store, HEADS), push.ref) == push.new
-            head = self._heads[agent_id, name]
-            refused = await self._settle(agent_id, name, access.id, head)
-            if push.branch in refused:
-                return Pushed(refused[push.branch])
-            if not moved:
-                return Pushed(_reason(fault))
-            rows = await self._of_store(agent_id, name, access.id)
-            row = next(r for r in rows if r.branch == push.branch)
-        self._wake.set()
+                async with place():
+                    row = await self._push(
+                        access, agent_id, name, push, body, size, store, stop
+                    )
+            finally:
+                spent = stores.take_seconds(store)
+                if spent:
+                    self._spent.setdefault(access.id, deque()).append(
+                        (time.monotonic(), spent)
+                    )
+        if isinstance(row, Pushed):
+            return row
+        if row.state != OPEN:
+            return Pushed(
+                None, f"The proposal {row.id} is {row.state}. hagent made no new one."
+            )
         return Pushed(
             None,
             f"hagent made the proposal {row.id}. The agent gets a message about it.",
         )
+
+    async def _push(  # noqa: PLR0913, PLR0917 - one push
+        self,
+        access: Access,
+        agent_id: str,
+        name: str,
+        push: Push,
+        body: IO[bytes],
+        size: int,
+        store: Path,
+        stop: Callable[[], bool],
+    ) -> Pushed | Proposal:
+        """The part of ``push`` with the lock and a place: a refusal or the row."""
+        _db, stores = self._parts()
+        # The upload and the waits can take minutes.
+        now = self._may(access.id, agent_id)
+        if now is None:
+            raise PushError(_ENDED, push)
+        borrow = _borrow(now, stores.main(agent_id, name))
+        await self._check(now, agent_id, name, push, store)
+        self._check_seconds(access.id, push)
+        if borrow is None and not await stores.complete(store):
+            # git does not send what the refs of the store reach, and the store has not
+            # all of it. ``main`` stays closed for this program.
+            raise PushError(_LOST_READ, push)
+        if not await stores.make_room(agent_id, store, size, borrow):
+            msg = "the proposals of this agent use too much disk space"
+            raise PushError(msg, push)
+        if stop():
+            raise PushError(_GONE, push)
+        fault = await self._receive(store, body, borrow, stop)
+        moved = current(await stores.refs(store, HEADS), push.ref) == push.new
+        head = self._heads[agent_id, name]
+        refused = await self._settle(agent_id, name, access.id, head)
+        if push.branch in refused:
+            return Pushed(refused[push.branch])
+        if not moved:
+            return Pushed(_reason(fault))
+        rows = await self._of_store(agent_id, name, access.id)
+        return next(r for r in rows if r.branch == push.branch)
 
     async def _check(
         self, access: Access, agent_id: str, name: str, push: Push, store: Path
@@ -769,8 +896,12 @@ class Proposals:
             raise PushError(msg, push)
         rows = await self._of_store(agent_id, name, access.id)
         last = next((r for r in rows if r.branch == push.branch), None)
-        if last is not None and last.state == DECLINED and last.commit == push.new:
-            note = one_line(last.note or "", MAX_TITLE)
+        # Also under another name of the branch.
+        declined = next(
+            (r for r in rows if r.state == DECLINED and r.commit == push.new), None
+        )
+        if declined is not None:
+            note = one_line(declined.note or "", MAX_TITLE)
             msg = f"the agent declined this commit: {note}"
             raise PushError(msg, push)
         if last is not None and last.state == OPEN:
@@ -998,6 +1129,8 @@ def _borrow(access: Access, main: Path) -> Path | None:
 def _reason(fault: str | None) -> str:
     if fault == "too_large":
         return "the push needs more memory or disk space than hagent gives it"
+    if fault == "gone":
+        return "the push stopped"
     if fault == "timeout":
         return "the check of the push took too long"
     if fault not in {None, "git_failed"}:

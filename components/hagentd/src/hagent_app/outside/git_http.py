@@ -25,7 +25,9 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import io
 import logging
+import time
 import uuid
 from collections import Counter
 from collections.abc import (
@@ -35,7 +37,11 @@ from collections.abc import (
     Callable,
     Iterator,
 )
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    contextmanager,
+)
 from functools import partial
 from pathlib import Path
 from typing import IO, Final
@@ -47,7 +53,7 @@ from hagent_app.machine.bodies import packed
 from hagent_app.machine.mirror import MirrorError
 from hagent_app.outside.access import PROPOSE, READ, Access, Accesses
 from hagent_app.outside.proposals import ProposalError, Proposals
-from hagent_app.outside.push import PushError, packet, read_push, report
+from hagent_app.outside.push import PushError, head_size, packet, read_push, report
 
 _LOG = logging.getLogger(__name__)
 
@@ -66,6 +72,12 @@ MAX_TRANSFERS: Final = 4
 WAIT_SECONDS: Final = 30.0
 # A client that sends no byte for this time is gone.
 STALL_SECONDS: Final = 60.0
+# A fetch has this time in which its client can be slower than the smallest average
+# speed. It is shorter than the wait for a place, so a slow client stops nobody.
+SLOW_SECONDS: Final = 20.0
+MIN_SPEED: Final = 32 * 1024
+# How often a transfer looks if its access still allows it.
+LOOK_SECONDS: Final = 0.5
 _READ_BYTES: Final = 256 * 1024
 _HEADERS: Final = {
     "Cache-Control": "no-store",
@@ -97,6 +109,7 @@ class GitEndpoint:
         self._transfers = asyncio.Semaphore(MAX_TRANSFERS)
         # The bytes of all bodies on the disk.
         self._held = 0
+        self._held_of: Counter[str] = Counter()
 
     def routes(self) -> list[web.RouteDef]:
         refs, upload, receive = OPEN_ROUTES
@@ -112,8 +125,9 @@ class GitEndpoint:
         request: web.Request,
     ) -> web.StreamResponse:
         """Run one handler, with a plain text for each refusal: git shows it."""
+        response: web.StreamResponse
         try:
-            return await handler(request)
+            response = await handler(request)
         except _RefusedError as err:
             refusal = err
         except ProposalError as err:
@@ -124,13 +138,22 @@ class GitEndpoint:
             refusal = _RefusedError(503, "hagent could not read the repository")
         except TimeoutError:
             refusal = _RefusedError(408, "the request took too long")
+        else:
+            return await self._drop_rest(request, response)
         response = web.Response(
             status=refusal.status,
             text=refusal.text + "\n",
             headers=_HEADERS | refusal.headers,
         )
+        return await self._drop_rest(request, response)
+
+    @staticmethod
+    async def _drop_rest(
+        request: web.Request, response: web.StreamResponse
+    ) -> web.StreamResponse:
+        """aiohttp reads the rest of a refused body to drop it. It would also unpack
+        it, so a packed one ends the connection."""
         if packed(request) and not request.content.is_eof():
-            # aiohttp would unpack the rest of the body to drop it.
             await response.prepare(request)
             await response.write_eof()
             request.protocol.force_close()
@@ -181,6 +204,41 @@ class GitEndpoint:
             self._open[access.id] -= 1
             if not self._open[access.id]:
                 del self._open[access.id]
+
+    @asynccontextmanager
+    async def _while_allowed(
+        self, access: Access, agent_id: str, permission: str
+    ) -> AsyncIterator[None]:
+        """Stop the work inside when a person ends or narrows the access. The work can
+        wait for the client, so it cannot look itself."""
+
+        def allowed() -> bool:
+            accesses = self._accesses()
+            now = None if accesses is None else accesses.live(access.id)
+            return (
+                now is not None
+                and agent_id in now.agents
+                and permission in now.permissions
+            )
+
+        async def look(scope: asyncio.Timeout) -> None:
+            while allowed():  # noqa: ASYNC110 - no event for the end of the time
+                await asyncio.sleep(LOOK_SECONDS)
+            scope.reschedule(asyncio.get_running_loop().time())
+
+        try:
+            async with asyncio.timeout(None) as scope:
+                task = asyncio.create_task(look(scope))
+                try:
+                    yield
+                finally:
+                    task.cancel()
+        except TimeoutError:
+            if not scope.expired():
+                raise
+            raise _RefusedError(
+                403, "a person ended or changed the access of this program"
+            ) from None
 
     def _room(self) -> None:
         """Refuse a push while the bodies of others leave no room for a full one."""
@@ -233,41 +291,62 @@ class GitEndpoint:
         _version(request)
         _content_type(request, UPLOAD)
         with self._count(access):
-            async with self._body(request, self._proposals.limits.fetch_body_bytes) as (
-                body,
-                _,
-            ):
+            async with self._body(
+                request,
+                self._proposals.limits.fetch_body_bytes,
+                access.id,
+                self._while_allowed(access, agent_id, READ),
+            ) as (body, _):
                 # A client can start here, so this step follows the mirror too.
                 stores, main = await self._proposals.clean_copy(agent_id, name)
                 async with self._transfer():
                     # The upload of the body can take minutes.
                     self._check(request, READ)
-                    return await self._send(request, stores.upload(main, stdin=body))
+                    return await self._send(
+                        request,
+                        stores.upload(main, stdin=body),
+                        self._while_allowed(access, agent_id, READ),
+                    )
 
     async def _send(
-        self, request: web.Request, chunks: AsyncGenerator[bytes]
+        self,
+        request: web.Request,
+        chunks: AsyncGenerator[bytes],
+        allowed: AbstractAsyncContextManager[None],
     ) -> web.StreamResponse:
-        """The output of git as it comes."""
+        """The output of git as it comes. Only the time that the client takes counts
+        for its speed."""
         response = web.StreamResponse(headers=_HEADERS)
         response.content_type = f"application/x-{UPLOAD}-result"
+        left = SLOW_SECONDS
         try:
             async with (
+                allowed,
                 asyncio.timeout(self._proposals.limits.fetch_seconds),
                 contextlib.aclosing(chunks) as out,
             ):
                 async for chunk in out:
                     if not response.prepared:
                         await response.prepare(request)
-                    await response.write(chunk)
+                    start = time.monotonic()
+                    async with asyncio.timeout(left):
+                        await response.write(chunk)
+                    # A fast start earns no more time: the buffers of the connection
+                    # take some MB at once, also for a client that reads nothing.
+                    left -= time.monotonic() - start
+                    left = min(SLOW_SECONDS, left + len(chunk) / MIN_SPEED)
                 if not response.prepared:
                     await response.prepare(request)
-        except (MirrorError, TimeoutError) as err:
+        except (MirrorError, TimeoutError, ConnectionError, _RefusedError) as err:
             if not response.prepared:
                 raise
             # The client has a part. Only the end of the connection shows it that
             # the rest does not come.
             _LOG.warning("a fetch of a connected program stopped: %s", type(err))
             request.protocol.force_close()
+            if request.transport is not None:
+                # A close would first wait for the client to take the buffer.
+                request.transport.abort()
             return response
         await response.write_eof()
         return response
@@ -277,36 +356,50 @@ class GitEndpoint:
         _content_type(request, RECEIVE)
         self._room()
         kind = f"{RECEIVE}-result"
-        with self._count(access):
-            async with self._body(request, self._proposals.limits.body_bytes) as (
-                body,
-                size,
-            ):
-                try:
-                    push = await asyncio.to_thread(
-                        read_push, body, self._proposals.limits.objects
+        limits = self._proposals.limits
+        allowed = self._while_allowed(access, agent_id, PROPOSE)
+        try:
+            with self._count(access):
+                # Before the rest of the body: a refused push uses no disk space.
+                head = await _head(request)
+                push = read_push(io.BytesIO(head), limits.objects)
+                if push is None:
+                    # git tries the sign-in before it sends a large push.
+                    return _response(b"", kind)
+                self._proposals.admit(access, push)
+                async with self._body(
+                    request, limits.body_bytes, access.id, allowed, head
+                ) as (body, size):
+                    done = await self._proposals.push(
+                        access,
+                        agent_id,
+                        name,
+                        push,
+                        body,
+                        size,
+                        place=self._transfer,
+                        gone=lambda: _gone(request),
                     )
-                    if push is None:
-                        # git tries the sign-in before it sends a large push.
-                        return _response(b"", kind)
-                    await asyncio.to_thread(body.seek, 0)
-                    async with self._transfer():
-                        done = await self._proposals.push(
-                            access, agent_id, name, push, body, size
-                        )
-                except PushError as err:
-                    if err.push is None:
-                        raise _RefusedError(400, err.message) from None
-                    return _response(report(err.push, err.message), kind)
-                return _response(report(push, done.refusal, done.note), kind)
+        except PushError as err:
+            if err.push is None:
+                raise _RefusedError(400, err.message) from None
+            return _response(report(err.push, err.message), kind)
+        return _response(report(push, done.refusal, done.note), kind)
 
     @asynccontextmanager
     async def _body(
-        self, request: web.Request, limit: int
+        self,
+        request: web.Request,
+        limit: int,
+        access_id: str,
+        allowed: AbstractAsyncContextManager[None],
+        head: bytes = b"",
     ) -> AsyncIterator[tuple[IO[bytes], int]]:
         """The body in a file with no name, and its size. aiohttp unpacked it: the
-        limit counts the unpacked bytes. All bodies together have a limit too, so many
-        accesses cannot fill the disk."""
+        limit counts the unpacked bytes. ``head`` is what the caller read already.
+        ``allowed`` ends the upload with the access. The bodies of one access and all
+        bodies together have a limit too, so nobody fills the disk and no access
+        stops the pushes of the others."""
         length = request.content_length
         too_large = _RefusedError(413, f"the request is larger than {limit} bytes")
         if length is not None and length > limit:
@@ -314,20 +407,21 @@ class GitEndpoint:
         body = await run_to_end(_open, self._proposals.work)
         size = held = 0
         try:
-            async with asyncio.timeout(self._proposals.limits.fetch_seconds):
+            async with allowed, asyncio.timeout(self._proposals.limits.fetch_seconds):
+                chunk = head
                 while True:
-                    async with asyncio.timeout(STALL_SECONDS):
-                        chunk = await request.content.read(_READ_BYTES)
+                    if not chunk:
+                        async with asyncio.timeout(STALL_SECONDS):
+                            chunk = await request.content.read(_READ_BYTES)
                     if not chunk:
                         break
                     size += len(chunk)
                     if size > limit:
                         raise too_large
-                    if self._held + len(chunk) > self._proposals.limits.bodies_bytes:
-                        raise _full()
-                    self._held += len(chunk)
+                    self._hold(access_id, len(chunk))
                     held += len(chunk)
                     await run_to_end(body.write, chunk)
+                    chunk = b""
             await run_to_end(body.seek, 0)
             yield body, size
         finally:
@@ -335,6 +429,37 @@ class GitEndpoint:
                 await run_to_end(body.close)
             finally:
                 self._held -= held
+                self._held_of[access_id] -= held
+                if not self._held_of[access_id]:
+                    del self._held_of[access_id]
+
+    def _hold(self, access_id: str, more: int) -> None:
+        limits = self._proposals.limits
+        if self._held_of[access_id] + more > limits.access_bodies_bytes:
+            raise _RefusedError(
+                429, "this program uploads too much at a time", Retry_After="60"
+            )
+        if self._held + more > limits.bodies_bytes:
+            raise _full()
+        self._held += more
+        self._held_of[access_id] += more
+
+
+async def _head(request: web.Request) -> bytes:
+    """The start of a push: the command list and the header of the pack."""
+    data = b""
+    async with asyncio.timeout(STALL_SECONDS):
+        while len(data) < head_size(data):
+            chunk = await request.content.read(_READ_BYTES)
+            if not chunk:
+                break
+            data += chunk
+    return data
+
+
+def _gone(request: web.Request) -> bool:
+    transport = request.transport
+    return transport is None or transport.is_closing()
 
 
 def _full() -> _RefusedError:

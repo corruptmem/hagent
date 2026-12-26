@@ -6932,24 +6932,32 @@ commit, for example one with a key, is gone for each program.
 
 **Push** (permission `propose`). The app does these steps:
 
-1. It writes the body to a file, with a limit for its size and its time.
-2. It reads the command list itself. It takes one branch with a safe name. It refuses
-   `main`, a tag, another ref, a delete, a second branch, a shallow push and SHA-256.
-3. It checks the access again, because an upload can take minutes.
+1. It reads the command list itself, before the rest of the body. It takes one branch
+   with a safe name. It refuses `main`, a tag, another ref, a delete, a second branch, a
+   shallow push and SHA-256. It counts the push here, also one that fails later.
+2. It writes the body to a file, with a limit for its size and its time. The end of the
+   access stops the upload.
+3. It waits for the lock of the repository, and then for a place. It checks the access
+   again, because the waits can take minutes.
 4. It gives the file to `git receive-pack` on the store of the access. The options are
    those of the mirror: `fsck`, no hooks, no inherited settings, a memory limit and a
-   time limit.
+   time limit. git has a low priority. It stops when the client goes away or when the
+   access ends.
 5. It reads the ref of the store. Only this decides if the push worked.
 6. It writes the answer itself. No text of git goes out.
 
-A push of the same branch updates the open proposal. A declined commit cannot come again.
-A new commit on the branch then makes a new proposal.
+A push of the same branch updates the open proposal. A declined commit cannot come again,
+also not under another branch name. A new commit on the branch then makes a new proposal.
 
 A store has no `alternates` file. The app lends the objects of the clean copy to a push
 only when the access has `read`. A program with `propose` and no `read` must push the
 whole history. It gets one answer for each commit that the app does not take, so it
 cannot ask if `main` holds a commit. An accepted push still shows that the two share some
 history.
+
+A program that loses `read` can have a store that needs objects of `main`. The app does
+not lend them any more, so it refuses each push while such a proposal is open. The agent
+can still take the proposal. A person can give `read` back or connect the program again.
 
 **States.**
 
@@ -6975,7 +6983,9 @@ yet. The proposal stays `open`, and no message follows. The agent finds it with
 rows and the refs of a store equal. It runs after a push, before git shows the refs, and
 at start. The row holds the ID of the invocation before the app sends the message, and a
 mark after it. So no proposal is lost, and no message comes two times. `_settle` first removes
-the lock files of a killed git. A fault of one store stops no other store.
+the lock files of a killed git. A fault of one store stops no other store. The messages
+have a task of their own, so the message of one agent does not wait for the repository of
+another agent.
 
 **The channel.**
 
@@ -6995,9 +7005,12 @@ gives `conflict`.
 | --- | --- |
 | The body of one push | 256 MiB |
 | All bodies in upload together (503 above it) | 1 GiB |
+| The bodies of one access in upload together (429 above it) | 256 MiB |
 | Objects of one push | 200 000 |
-| The git process of a push | 300 s |
+| The git process of a push | 60 s |
+| The git processes for the pushes of one access | 300 s in an hour |
 | One fetch | 900 s |
+| The average speed of a fetch | 32 KiB/s, with 20 s of delay |
 | One store | 512 MiB |
 | All stores of one agent | 4 GiB |
 | Open proposals of one access | 20 |
@@ -7005,6 +7018,10 @@ gives `conflict`.
 | Open git requests of one access | 3 |
 | Pushes and fetches of all programs at a time | 4 |
 | Messages and pushes of one access | 120 in an hour |
+
+A small pack can make git compute until its time ends. So the time of git counts for each
+access, also when the push fails or its client goes away. The end of an access stops its
+uploads, fetches and pushes, and frees their places.
 
 **Known gaps.**
 

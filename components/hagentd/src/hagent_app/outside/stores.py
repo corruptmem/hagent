@@ -30,11 +30,14 @@ import contextlib
 import os
 import re
 import shutil
+import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections import defaultdict
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Final
+from typing import IO, Any, Final
 
 from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.common.threads import run_to_end
@@ -57,6 +60,8 @@ _STORE = re.compile(r"([0-9a-f]{32})\.git")
 _CHUNK: Final = 64 * 1024
 _REFS_BYTES: Final = 1 * MIB
 _TITLE_CHARS: Final = 300
+# A push can make git compute for long. The other work of the host goes first.
+_NICE: Final = ("nice", "-n", "10")
 
 _RECEIVE = (
     "receive.fsckObjects=true",
@@ -83,8 +88,13 @@ class StoreLimits:
     body_bytes: int = 256 * MIB
     # All bodies in upload together, also of many accesses.
     bodies_bytes: int = 1024 * MIB
+    # The part of one access, so one alone stops no other.
+    access_bodies_bytes: int = 256 * MIB
     objects: int = 200_000
-    push_seconds: float = 300.0
+    # git for one push, and for all pushes of one access in an hour. A pack of some KB
+    # can make git compute until its time ends.
+    push_seconds: float = 60.0
+    push_hour_seconds: float = 300.0
     # The body of a fetch: the commits that the client has.
     fetch_body_bytes: int = 8 * MIB
     fetch_seconds: float = 900.0
@@ -97,7 +107,18 @@ class StoreLimits:
 
 
 class StoreGit(MirrorGit):
-    """``MirrorGit`` with an input file, borrowed objects and an output stream."""
+    """``MirrorGit`` with an input file, borrowed objects and an output stream, at a
+    low priority."""
+
+    async def spawn(
+        self,
+        command: list[str],
+        env: dict[str, str],
+        *,
+        stdout: Any = asyncio.subprocess.PIPE,
+        stdin: Any = asyncio.subprocess.DEVNULL,
+    ) -> asyncio.subprocess.Process:
+        return await super().spawn([*_NICE, *command], env, stdout=stdout, stdin=stdin)
 
     async def run(  # noqa: PLR0913 - keyword-only options of one step
         self,
@@ -174,6 +195,7 @@ class Stores:
                 git_memory=self.limits.git.git_memory,
             )
         )
+        self._seconds: defaultdict[Path, float] = defaultdict(float)
 
     # ------------------------------------------------------------ folders
 
@@ -388,6 +410,33 @@ class Stores:
 
     # ------------------------------------------------------------ a push
 
+    @contextmanager
+    def _timed(self, store: Path) -> Iterator[None]:
+        """Count the time of git for the pushes to a store, also when git fails."""
+        start = time.monotonic()
+        try:
+            yield
+        finally:
+            self._seconds[store] += time.monotonic() - start
+
+    def take_seconds(self, store: Path) -> float:
+        """The time since the last call."""
+        return self._seconds.pop(store, 0.0)
+
+    async def complete(self, store: Path) -> bool:
+        """True when the store holds each object that its refs reach. A store that
+        borrowed objects of ``main`` does not."""
+        try:
+            with self._timed(store):
+                await self._git.run(
+                    _home(store), store, "rev-list", "--objects", "--quiet", "--all"
+                )
+        except MirrorError as err:
+            if err.code != "git_failed":
+                raise
+            return False
+        return True
+
     async def advertise(self, store: Path, borrow: Path | None) -> bytes:
         """The refs of a store for ``git push``. With ``borrow``, the commit of the
         clean copy too, so that git sends only the new objects."""
@@ -409,21 +458,23 @@ class Stores:
         the ref."""
         await self.unlock(store)
         try:
+            # A pause of the writes does not count as time of the program.
             async with GIT_WRITES.write():
-                await self._push_git.run(
-                    _home(store),
-                    store,
-                    "receive-pack",
-                    "--stateless-rpc",
-                    str(store),
-                    borrow=borrow,
-                    options=(
-                        *_RECEIVE,
-                        f"receive.maxInputSize={self.limits.body_bytes}",
-                    ),
-                    stdin=body,
-                    watch=True,
-                )
+                with self._timed(store):
+                    await self._push_git.run(
+                        _home(store),
+                        store,
+                        "receive-pack",
+                        "--stateless-rpc",
+                        str(store),
+                        borrow=borrow,
+                        options=(
+                            *_RECEIVE,
+                            f"receive.maxInputSize={self.limits.body_bytes}",
+                        ),
+                        stdin=body,
+                        watch=True,
+                    )
         finally:
             await self.unlock(store)
 
@@ -435,11 +486,12 @@ class Stores:
         if await asyncio.to_thread(_size, store) + more > self.limits.store_bytes:
             # The old commits of the branches are of no use.
             async with GIT_WRITES.write():
-                for step in (
-                    ("repack", "-a", "-d", "-l", "-q"),
-                    ("prune", "--expire=now"),
-                ):
-                    await self._git.run(_home(store), store, *step, borrow=borrow)
+                with self._timed(store):
+                    for step in (
+                        ("repack", "-a", "-d", "-l", "-q"),
+                        ("prune", "--expire=now"),
+                    ):
+                        await self._git.run(_home(store), store, *step, borrow=borrow)
             if await asyncio.to_thread(_size, store) + more > self.limits.store_bytes:
                 return False
         total = await asyncio.to_thread(self._agent_size, agent_id)
@@ -517,7 +569,7 @@ def _clean(store: Path) -> None:
     for root, folders, files in os.walk(store):
         # A branch can have a name such as "tmp_x".
         ours = Path(root).is_relative_to(objects)
-        for name in [n for n in folders if n.startswith("tmp_objdir-")]:
+        for name in [n for n in folders if ours and n.startswith("tmp_objdir-")]:
             shutil.rmtree(Path(root, name), ignore_errors=True)
             folders.remove(name)
         for name in files:

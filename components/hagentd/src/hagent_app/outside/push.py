@@ -102,12 +102,34 @@ def _read_packet(body: IO[bytes]) -> bytes | None:
     return data
 
 
+def head_size(data: bytes) -> int:
+    """How many bytes ``read_push`` needs, as far as ``data`` tells. The caller reads
+    more until it has them."""
+    size = 0
+    for packets in range(2):
+        length = data[size : size + 4]
+        if len(length) < 4 or not length.isalnum():  # noqa: PLR2004
+            return size + 4
+        try:
+            step = int(length, 16)
+        except ValueError:
+            return size + 4
+        if step == 0:
+            # A flush at the start is the try of the sign-in: nothing follows it.
+            return size + 4 + (_PACK_HEADER if packets else 1)
+        size += min(max(step, 4), _MAX_PACKET)
+    return size
+
+
 def read_push(body: IO[bytes], max_objects: int) -> Push | None:
     """Read and check the command list and the header of the pack. ``None``: the
     list is empty (git sends this first to try the sign-in). Raise
     ``PushError``."""
     first = _read_packet(body)
     if first is None:
+        if body.read(1):
+            msg = "the push has no command list"
+            raise PushError(msg)
         return None
     push = _command(first)
     if _read_packet(body) is not None:
