@@ -221,7 +221,7 @@ their handshake. It holds no state between requests.
 
 - `agent` is the ID or the name of an agent of the access.
 - `send_message` and `get_reply` give `{"message_id", "agent_id", "status", "replies"}`.
-  `status` is `waiting`, `working`, `done`, `expired` or `failed`.
+  `status` is `waiting`, `working`, `done` or `failed`.
 - A program can send 120 messages in an hour.
 - A file can have at most 512 KiB, and it must be UTF-8 text.
 - A tool that fails gives `isError: true` with the text `<code>: <message>`. The codes

@@ -75,7 +75,7 @@ NOT_FINISHED = 5
 AGENT_FAILED = 6
 STOPPED = 130
 
-# docs/api.md also names "expired".
+# "expired": a later hagent can name it apart from "failed".
 ENDS = frozenset({"done", "failed", "expired"})
 
 HTTP_SECONDS = 20.0
@@ -89,7 +89,6 @@ FRESH_SECONDS = 300.0
 # An app that starts again gives no answer for a short time.
 RETRIES = 20
 RETRY_SECONDS = 3.0
-_PAGE_POLICY = "default-src 'none'; style-src 'unsafe-inline'"
 MAX_ANSWER = 32 * 1024 * 1024
 UNAUTHORIZED = 401
 SERVER_FAULT = 500
