@@ -38,6 +38,9 @@ COLORS = (
     "rgbw_color",
     "rgbww_color",
 )
+FAN = {"name": "Fan", "platform": "fan"}
+# No colour, so nothing else in the room hides an error.
+PLAIN = {"name": "Lamp", "platform": "light"}
 EMPTY = dict.fromkeys(("on", "brightness", "color_mode", *COLORS, "effect"))
 
 
@@ -242,7 +245,12 @@ async def test_a_new_spec_keeps_the_fields_that_fit(env: Env) -> None:
     await _set(env, agent.id, {"effect": "candle"})
     narrow = {**LAMP, "max_color_temp_kelvin": 5000, "effects": ["off"]}
     value = (await _put(env, agent.id, "lamp", narrow))["value"]
-    assert value == EMPTY | {"on": True, "brightness": 9, "color_mode": "color_temp"}
+    # The colour temperature moves to the nearest limit.
+    white = {"on": True, "brightness": 9, "color_mode": "color_temp"}
+    assert value == EMPTY | white | {"color_temp_kelvin": 5000}
+    cold = {**narrow, "min_color_temp_kelvin": 5500, "max_color_temp_kelvin": 6500}
+    value = (await _put(env, agent.id, "lamp", cold))["value"]
+    assert value == EMPTY | white | {"color_temp_kelvin": 5500}
     dim = {"name": "Lamp", "platform": "light", "color_modes": ["brightness"]}
     assert (await _put(env, agent.id, "lamp", dim))["value"] == {
         "on": True,
@@ -262,6 +270,29 @@ def test_the_room_of_a_light_is_its_worst_case() -> None:
         patch = {"on": False, "brightness": 255, "effect": wild, **color}
         value = changes.apply(spec, None, {}, patch, "agent").value
         assert len(json.dumps(value)) <= changes.value_room(spec)
+
+
+@pytest.mark.parametrize(
+    ("spec", "patch"),
+    [
+        # Fewer characters, but more bytes: JSON writes each one with 6.
+        ({**PLAIN, "effects": ["a" * 64, "\u5b57" * 49]}, {"effect": "\u5b57" * 49}),
+        # ``null`` is longer than the value.
+        ({**PLAIN, "color_modes": ["brightness"]}, {"on": False}),
+        ({**PLAIN, "effects": ["a"]}, {"on": False}),
+        (
+            {**FAN, "preset_modes": ["a" * 64, "\u5b57" * 49]},
+            {"preset_mode": "\u5b57" * 49},
+        ),
+        ({**FAN, "preset_modes": ["a"]}, {"on": False}),
+    ],
+)
+def test_the_room_counts_the_bytes_of_json(
+    spec: dict[str, Any], patch: dict[str, Any]
+) -> None:
+    parsed = parse_spec({**spec, "key": "x"})
+    value = changes.apply(parsed, None, {}, patch, "agent").value
+    assert len(json.dumps(value)) <= changes.value_room(parsed)
 
 
 # --------------------------------------------- transition, flash and merge
@@ -371,6 +402,20 @@ async def test_an_action_needs_its_option(env: Env) -> None:
             [{"on": True, "transition": 6}, {"on": True, "flash": "long"}],
             {"on": True},
             {"transition": 6, "flash": "long"},
+        ),
+        # The transition of a flash is not the one of the change that waits.
+        (
+            [
+                {"on": True, "transition": 600},
+                {"on": True, "flash": "short", "transition": 1},
+            ],
+            {"on": True},
+            {"transition": 600, "flash": "short"},
+        ),
+        (
+            [{"on": True}, {"on": True, "flash": "short", "transition": 1}],
+            {"on": True},
+            {"flash": "short"},
         ),
         (
             [{"on": True, "flash": "long"}, {"on": True, "brightness": 9}],

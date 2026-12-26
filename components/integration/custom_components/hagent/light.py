@@ -16,6 +16,7 @@ import probatio
 from homeassistant.components.light import (
     DEFAULT_MAX_KELVIN,
     DEFAULT_MIN_KELVIN,
+    EFFECT_OFF,
     ColorMode,
     LightEntity,
     LightEntityFeature,
@@ -177,8 +178,12 @@ class HagentInputLight(HagentObjectInput, LightEntity):
 
     @property
     def effect(self) -> str | None:
-        """The effect that runs."""
-        return text(self.field("effect"))
+        """The effect that runs. With no effect, it is ``off`` when the light has
+        this effect: a scene leaves out ``None``, so it could not end an effect."""
+        effect = text(self.field("effect"))
+        if effect is None and EFFECT_OFF in (self.effect_list or ()):
+            return EFFECT_OFF
+        return effect
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the light on, with the fields of the action.

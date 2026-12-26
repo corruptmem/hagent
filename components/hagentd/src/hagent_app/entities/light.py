@@ -18,6 +18,7 @@ The value is an object with ``on`` and with each field that the spec has. A fiel
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
@@ -212,8 +213,15 @@ def apply(
 
 
 def fit(spec: LightLike, current: Mapping[str, Any]) -> dict[str, Any]:
-    """The value for a changed spec. Only a refused field gets lost."""
+    """The value for a changed spec. Only a refused field gets lost. A colour
+    temperature moves to the nearest limit: HA does not restore a light with a color
+    mode and no colour from a scene."""
     value: dict[str, Any] = {}
+    current = dict(current)
+    kelvin = current.get("color_temp_kelvin")
+    low, high = spec.min_color_temp_kelvin, spec.max_color_temp_kelvin
+    if kelvin is not None and low is not None and high is not None:
+        current["color_temp_kelvin"] = max(low, min(high, kelvin))
     for name in fields(spec):
         try:
             value[name] = _check(spec, name, current.get(name))
@@ -224,11 +232,12 @@ def fit(spec: LightLike, current: Mapping[str, Any]) -> dict[str, Any]:
 
 def widest(spec: LightLike) -> dict[str, Any]:
     """A value that is at least as long as each real one."""
-    longest = max(spec.effects or [""], key=lambda m: len(m.encode()) + len(m) * 6)
+    # ``null`` is longer than each brightness and than an effect of one letter.
+    longest = max([None, *(spec.effects or [])], key=lambda m: len(json.dumps(m)))
     # The longest number of a colour has 8 characters.
     wide: dict[str, Any] = {
         "on": False,
-        "brightness": 255,
+        "brightness": None,
         "color_mode": "brightness",
         "color_temp_kelvin": KELVIN_LIMITS[1],
         "effect": longest,

@@ -4,7 +4,7 @@ title: Agents define light entities
 status: In Progress
 assignee: []
 created_date: '2026-12-26 04:16'
-updated_date: '2026-12-26 04:42'
+updated_date: '2026-12-26 04:59'
 labels:
   - machine
   - integration
@@ -55,4 +55,6 @@ There is no light output. HA has no feature gate for light.turn_on, so a read-on
 Built on the branch light-entities, not merged and not deployed. A real HA server 2026.12.3 with the real app and a simulated agent: 55 checks passed (each action, each color mode, a group of two lights, the write of the agent, a restart of HA). The integration of main (revision 21) with the new app: 12 checks passed; the climate, fan, switch and event stay, the light is absent, and the PUT warns with revision 22. Integration tests pass on HA 2026.10.4 (445), 2026.11.1 (303) and 2026.12.3 (303).
 
 The new integration with the app of main (revision 21): 13 checks passed in the real HA. Fixed after a review: HA 2026.10.4 gives a negative white for a colour temperature out of the range of an rgbww light. The task stays In Progress until the merge, the full check and the deployment.
+
+Fixed after the independent review: no effect shows as off when effects has off, so a scene can end an effect; the transition of a flash does not replace the one of a waiting change; the room of a light and of a fan counts the bytes of JSON; a new kelvin range moves the colour temperature to the nearest limit. The documents and the CLI help say that the agent writes a brightness and a colour after it makes a light.
 <!-- SECTION:NOTES:END -->

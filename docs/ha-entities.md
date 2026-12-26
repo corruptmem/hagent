@@ -141,6 +141,14 @@ HA Core 2026.10.4, 2026.11.1 and 2026.12.3 do this:
   negative number for one of them. A group of two lights sends one value to both. So
   the integration sets the value to the nearest limit, as a lamp does. The app refuses a
   value out of the range.
+- **Kelvin with no brightness.** 2026.10.4 fails with a `TypeError` when an action gives
+  only a colour temperature to a light with `rgbww`, no `color_temp` and no known
+  brightness. The agent gets no change. 2026.11.1 and 2026.12.3 use the brightness 255.
+  The agent prevents the error when it writes a brightness after it makes the light.
+- **Scenes.** A scene leaves out an attribute with no value. So the integration shows
+  no effect as `off` when `effects` has `off`, and the scene can end an effect. A light
+  that was on with a color mode and no known colour gets no command from the scene. So the
+  agent writes a brightness and a colour after it makes the light.
 
 ## Options of a device
 

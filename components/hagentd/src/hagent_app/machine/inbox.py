@@ -1567,14 +1567,17 @@ def _with_changes(old: Any, new: Any) -> Any:
 
     The ``action`` of a light (TASK-275): the newest flash stays, because a person asked
     for it and nothing else shows it. The transition belongs to the newest change of the
-    value, so a slow change that waits does not slow down a later one."""
+    value, so a slow change that waits does not slow down a later one. The transition of
+    a flash with no change of the value does not replace it."""
     if not isinstance(new, Mapping) or "changes" not in new:
         return new
     before = old if isinstance(old, Mapping) else {}
     names = {**(before.get("changes") or {}), **new["changes"]}
     value = new.get("value") or {}
     merged = {**new, "changes": {k: value[k] for k in names if k in value}}
-    last = new.get("action") or {}
+    last = dict(new.get("action") or {})
+    if before.get("changes") and not new["changes"]:
+        last.pop("transition", None)
     action = {**(before.get("action") or {}), **last}
     if new["changes"] and "transition" not in last:
         action.pop("transition", None)

@@ -1252,7 +1252,14 @@ fan. `docs/link.md`, "The light of revision 22", has the fields. An example:
   or `long`). Do it one time. It is no state, so `GET /inputs` does not have it.
 - `changes` is empty for a flash with no other change.
 - When changes merge, the newest flash stays. The transition is the one of the newest
-  change of the value, or there is none.
+  change of the value, or there is none. The transition of a flash with no other change
+  counts only when no change of the value waits.
+- After the agent makes a light, it writes a brightness and a colour, for example
+  `{"value": {"on": false, "brightness": 255, "color_temp_kelvin": 2700}}`. A **scene** of HA
+  saves the states of entities and restores them later. It cannot restore a light that
+  was on with no known colour: HA then sends no command.
+- When a new spec has another range of the colour temperature, the value moves to the
+  nearest limit.
 - The agent writes what the lamp really does with `POST /inputs/<key>/value`, for example
   `{"value": {"on": false}}`. It gets no item for its own write.
 - There is no light output, because HA has no light without a control.

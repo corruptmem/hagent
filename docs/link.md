@@ -855,8 +855,9 @@ The command `input` holds a patch, as for a climate. The rules:
 - `white` has no field: its value is the brightness. The patch is
   `{"color_mode": "white", "brightness": 128}`.
 - A change of the colour keeps the effect. `{"effect": null}` ends it. An action of HA
-  cannot send `null`, so put `off` in `effects` when a person must be able to end an
-  effect.
+  cannot send `null`, so put `off` in `effects` when a person or a scene must be able to
+  end an effect. The integration then shows `null` as the effect `off`.
+- A new spec with another range moves the colour temperature to the nearest limit.
 
 **The action.** A patch from HA can also hold `transition` (0 to 6553 seconds) and
 `flash` (`short` or `long`), when the spec permits them. They tell the agent how to make
@@ -870,7 +871,8 @@ snapshot. The app refuses them in a write of the agent.
 - When changes merge in one item, `changes` names the fields of all of them. The newest
   flash stays, also when a later change has none. The transition is the one of the
   newest change of the value. When that change has none, the item has none. So a slow
-  sunrise that waits does not slow down a later "off".
+  sunrise that waits does not slow down a later "off". The transition of a flash with no
+  other change counts only when no change of the value waits.
 
 The integration sets a colour temperature that is out of the range to the nearest limit
 before it sends the patch, because HA does not check the range. The app refuses a value

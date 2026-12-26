@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.state import async_reproduce_state
 
 from .world import GARBAGE, Json, World, item, problems, survives_garbage
 
@@ -113,7 +114,7 @@ async def test_a_light_shows_the_value(world: World) -> None:
         "min_color_temp_kelvin": 2200,
         "max_color_temp_kelvin": 6000,
         "effect_list": ["off", "candle"],
-        "effect": None,
+        "effect": "off",
         "brightness": 128,
         "color_mode": "hs",
         "hs_color": (30, 80),
@@ -276,4 +277,19 @@ async def test_a_refused_change_shows_the_error(world: World) -> None:
     world.error = ("invalid_value", "effect must be one of: off, candle")
     with pytest.raises(HomeAssistantError, match="effect must be one of"):
         await world.call("light", "turn_on", "lamp", {"effect": "storm"})
-    assert world.state("input", "light", "lamp").attributes["effect"] is None
+    assert world.state("input", "light", "lamp").attributes["effect"] == "off"
+
+
+@pytest.mark.parametrize("effects", [["off", "candle"], ["candle"]])
+async def test_a_scene_ends_an_effect(world: World, effects: list[str]) -> None:
+    """A scene leaves out an attribute that is ``None``, so the state shows ``off``."""
+    red = LAMP | {"effects": effects}
+    await world.push(inputs=[red])
+    saved = world.state("input", "light", "lamp")
+    await world.push(inputs=[red | {"value": red["value"] | {"effect": "candle"}}])
+    assert world.state("input", "light", "lamp").attributes["effect"] == "candle"
+    await async_reproduce_state(world.hass, [saved])
+    sent = world.commands[-1]["value"]
+    # With no effect ``off``, HA has no way to end one.
+    assert sent.get("effect") == ("off" if "off" in effects else None)
+    assert sent["hs_color"] == [30, 80]
