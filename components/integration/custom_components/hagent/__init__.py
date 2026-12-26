@@ -65,6 +65,7 @@ PLATFORMS = [
     "datetime",
     "climate",
     "fan",
+    "light",
     "todo",
     "event",
     "device_tracker",

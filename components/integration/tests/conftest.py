@@ -279,7 +279,7 @@ class LinkWorld(World):
 
 @pytest.fixture
 async def world(hass: HomeAssistant, fake_app: FakeApp) -> LinkWorld:
-    """HA with the integration and a link of revision 21 to the fake app."""
+    """HA with the integration and a link of revision 22 to the fake app."""
     found = LinkWorld(hass, fake_app)
 
     async def answer(command: dict[str, Any]) -> dict[str, Any]:
@@ -290,7 +290,7 @@ async def world(hass: HomeAssistant, fake_app: FakeApp) -> LinkWorld:
             return {"type": "response", "success": False, "error": error}
         return {"type": "response", "success": True, "data": found.reply}
 
-    fake_app.revision = 21
+    fake_app.revision = 22
     fake_app.agents = [agent(outputs=[], inputs=[], devices=[])]
     for kind in ("input", "output_image"):
         fake_app.handlers[kind] = answer

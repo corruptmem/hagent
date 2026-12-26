@@ -102,10 +102,11 @@ RADIO_RECORDS: Final = "radio_records"
 # The link revision that added the field ``inbox`` of the command ``invoke``
 # (TASK-266.2). An app before it ignores the field, so the action refuses it.
 INBOX_REVISION: Final = 19
-# The link revision that added more kinds of entities and options (TASK-272).
+# The link revision that added the light inputs (TASK-275). Revision 21 added more
+# kinds of entities and options (TASK-272).
 # It is also the revision of this integration: the upgrade request of the link
 # names it, so that the app sends only what this integration can handle.
-PROTOCOL_REVISION: Final = 21
+PROTOCOL_REVISION: Final = 22
 REVISION_HEADER: Final = "X-Hagent-Integration-Revision"
 # The option of the config entry that allows the radio tap. True (the
 # default) lets the app start it. False keeps it off, also when the app asks.

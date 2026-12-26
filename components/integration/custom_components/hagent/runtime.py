@@ -112,6 +112,7 @@ sends. It keeps HA in step with the app:
   outputs and inputs. An item with a new platform under an old key is a new
   item: the runtime removes the old entity. The message ``output_event`` fires
   the entity of an event output (``events.py``). A snapshot never fires.
+- Light inputs (link revision 22, TASK-275): the platform ``light``.
 - State writes (TASK-179): a dispatcher signal is an HA event inside one
   process that the runtime sends to its entities. The signal
   ``signal_agents`` tells the platforms to add the entities of new agents,
@@ -201,6 +202,7 @@ INPUT_PLATFORMS = (
     "datetime",
     "climate",
     "fan",
+    "light",
     "todo",
 )
 

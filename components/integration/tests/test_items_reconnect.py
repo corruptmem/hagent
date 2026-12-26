@@ -30,7 +30,7 @@ VALUES: dict[str, Json] = {
     "image": {"value": {"sha256": "a" * 64}},
 }
 # Written out: a platform that is missing in the runtime must fail here.
-INPUTS = "button select number text switch date time datetime climate fan todo"
+INPUTS = "button select number text switch date time datetime climate fan light todo"
 OUTPUTS = "sensor binary_sensor event image device_tracker fan todo"
 KINDS = [("input", p) for p in INPUTS.split()] + [
     ("output", p) for p in OUTPUTS.split()
