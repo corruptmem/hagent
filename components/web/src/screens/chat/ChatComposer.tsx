@@ -21,6 +21,23 @@ export interface Tag {
   id: string;
   /** Checked text of one line. */
   name: string;
+  /** The list shows the agent, but nobody can pick it. */
+  off?: boolean;
+}
+
+/** Put a text into the box, with the caret after it. */
+function insert(
+  box: HTMLTextAreaElement,
+  text: string,
+  start: number,
+  end: number,
+): string {
+  box.setRangeText(text, start, end, "end");
+  const { value } = box;
+  // React sees only a write to `value`. Without it, React misses the next edit
+  // when that edit brings the old text back.
+  box.value = value;
+  return value;
 }
 
 /** The "@word" that ends at the caret, and the names that match it. */
@@ -32,7 +49,7 @@ function openTag(text: string, caret: number, tags: readonly Tag[]) {
     const full = name.toLowerCase();
     return full.startsWith(typed) || full.includes(` ${typed}`);
   });
-  return { at: caret - word.length - 1, found };
+  return { at: caret - word.length - 1, word, found };
 }
 
 /**
@@ -54,7 +71,7 @@ const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
  * sends, as in common phone chat apps: the on-screen keyboard has no
  * Shift+Enter. Ctrl+Enter (Cmd+Enter) sends everywhere.
  *
- * With `tags`, a "@" opens a list of their names (TASK-276.2).
+ * With `tags`, a "@" opens a list of their names (TASK-276.2). The @ button types it.
  */
 export function ChatComposer({
   boxRef,
@@ -118,12 +135,14 @@ export function ChatComposer({
   // The place of an "@" whose list the person closed.
   const [closedTag, setClosedTag] = useState<number | null>(null);
   const tag = openTag(text, caret, tags);
-  const names = tag && tag.at !== closedTag ? tag.found : [];
+  const listed = tag && tag.at !== closedTag ? tag.found : [];
+  const names = listed.filter((name) => !name.off);
   const count = found.length || names.length;
   const open = count > 0;
+  // A list with only agents that are off takes no Enter.
+  const shows = open || listed.length > 0;
   const at = Math.min(active, Math.max(count - 1, 0));
-  const optionId = (i: number) =>
-    `${listId}-${found[i]?.name ?? names[i]?.id ?? ""}`;
+  const optionId = (key: string) => `${listId}-${key}`;
   const blocked =
     (disabled && !commandOf(text)) || !text.trim() || pending || agentLoading;
 
@@ -144,12 +163,29 @@ export function ChatComposer({
     const box = boxRef.current;
     if (!box || !tag) return;
     const space = /^\s/.test(text.slice(caret)) ? "" : " ";
-    box.setRangeText(`@${name}${space}`, tag.at, caret, "end");
-    setText(box.value);
+    setText(insert(box, `@${name}${space}`, tag.at, caret));
     setCaret(box.selectionEnd);
     setClosedTag(tag.at);
     setActive(0);
     onTag?.(id);
+  };
+  /** The @ button: type "@" at the caret, or close the list. */
+  const startTag = () => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.focus();
+    if (listed.length > 0 && tag) {
+      setClosedTag(tag.at);
+      return;
+    }
+    const end = box.selectionEnd;
+    if (openTag(text, end, tags)?.word !== "") {
+      const space = /(?:^|[\s(])$/.test(text.slice(0, end)) ? "" : " ";
+      setText(insert(box, `${space}@`, end, end));
+    }
+    setCaret(box.selectionEnd);
+    setClosedTag(null);
+    setActive(0);
   };
   const pickActive = () => {
     const command = found[at];
@@ -186,30 +222,34 @@ export function ChatComposer({
           No command /{unknown}. Type / to see the commands.
         </p>
       ) : null}
-      {names.length > 0 ? (
+      {listed.length > 0 ? (
         <ul
           className="slash-palette"
           id={listId}
           role="listbox"
           aria-label={ROOMS_TEXT.tagList}
         >
-          {names.map((name, i) => (
+          {listed.map((name) => (
             <li key={name.id} role="presentation">
               <button
                 type="button"
                 role="option"
-                id={optionId(i)}
-                aria-selected={i === at}
+                id={optionId(name.id)}
+                aria-selected={name === names[at]}
+                aria-disabled={name.off}
                 className="slash-item"
                 tabIndex={-1}
                 onMouseDown={(e) => {
                   e.preventDefault();
                 }}
                 onClick={() => {
-                  pickTag(name);
+                  if (!name.off) pickTag(name);
                 }}
               >
                 <span className="tag-name">{name.name}</span>
+                {name.off ? (
+                  <span className="meta">{ROOMS_TEXT.off}</span>
+                ) : null}
               </button>
             </li>
           ))}
@@ -235,7 +275,7 @@ export function ChatComposer({
                 <button
                   type="button"
                   role="option"
-                  id={optionId(i)}
+                  id={optionId(c.name)}
                   aria-selected={i === at}
                   className="slash-item"
                   tabIndex={-1}
@@ -274,10 +314,12 @@ export function ChatComposer({
               : (placeholder ?? "Message the agent, or type / for commands")
           }
           aria-describedby="chat-text-help"
-          role={open ? "combobox" : undefined}
-          aria-expanded={open ? true : undefined}
-          aria-controls={open ? listId : undefined}
-          aria-activedescendant={open ? optionId(at) : undefined}
+          role={shows ? "combobox" : undefined}
+          aria-expanded={shows ? true : undefined}
+          aria-controls={shows ? listId : undefined}
+          aria-activedescendant={
+            open ? optionId(found[at]?.name ?? names[at]?.id ?? "") : undefined
+          }
           onSelect={(e) => {
             setCaret(e.currentTarget.selectionEnd);
           }}
@@ -312,7 +354,7 @@ export function ChatComposer({
               pickActive();
               return;
             }
-            if (open && e.key === "Escape") {
+            if (shows && e.key === "Escape") {
               e.preventDefault();
               if (tag) setClosedTag(tag.at);
               else setText("");
@@ -325,13 +367,9 @@ export function ChatComposer({
               if (e.altKey && !e.shiftKey) {
                 e.preventDefault();
                 const box = e.currentTarget;
-                box.setRangeText(
-                  "\n",
-                  box.selectionStart,
-                  box.selectionEnd,
-                  "end",
+                setText(
+                  insert(box, "\n", box.selectionStart, box.selectionEnd),
                 );
-                setText(box.value);
                 setUnknown(null);
               }
               return;
@@ -360,6 +398,21 @@ export function ChatComposer({
           {tools}
           <span className="spacer" />
           {gauge}
+          {tags.length > 0 ? (
+            <button
+              type="button"
+              className="ghost icon-only composer-slash"
+              aria-label={ROOMS_TEXT.tag}
+              title={ROOMS_TEXT.tag}
+              aria-expanded={listed.length > 0}
+              onMouseDown={(e) => {
+                e.preventDefault();
+              }}
+              onClick={startTag}
+            >
+              @
+            </button>
+          ) : null}
           <button
             type="submit"
             className="primary composer-send"

@@ -1,12 +1,22 @@
 import type { RoomMember } from "../../api/rooms";
+import { ROOMS_TEXT } from "../../help";
 import { agentName } from "./names";
 
+/** The entry of the list for each agent that is on. No agent has this ID. */
+export const ALL = "all";
+
 /** The members that the text names with "@name" (TASK-276.2). The longest name
- * wins. Two members with one name need a pick from the list. */
+ * wins. Two members with one name need a pick from the list. "@All" names each
+ * agent that is on, unless an agent has this name. */
 export function tagsIn(text: string, members: RoomMember[]): string[] {
-  const names = members
-    .map((m) => ({ id: m.agent_id, name: agentName(m.name).toLowerCase() }))
-    .sort((a, b) => b.name.length - a.name.length);
+  const own = members.map((m) => ({
+    id: m.agent_id,
+    name: agentName(m.name).toLowerCase(),
+  }));
+  const all = ROOMS_TEXT.all.toLowerCase();
+  const names = (
+    own.some((n) => n.name === all) ? own : [...own, { id: ALL, name: all }]
+  ).sort((a, b) => b.name.length - a.name.length);
   const found = new Set<string>();
   for (const { index } of text.matchAll(/(?<![^\s(])@/g)) {
     const rest = text.slice(index + 1).toLowerCase();
@@ -15,7 +25,13 @@ export function tagsIn(text: string, members: RoomMember[]): string[] {
         rest.startsWith(name) &&
         !/^[\p{L}\p{N}_]/u.test(rest.slice(name.length)),
     );
-    if (hit && names.filter((n) => n.name === hit.name).length === 1)
+    if (hit?.id === ALL)
+      for (const m of members) if (m.enabled) found.add(m.agent_id);
+    if (
+      hit &&
+      hit.id !== ALL &&
+      names.filter((n) => n.name === hit.name).length === 1
+    )
       found.add(hit.id);
   }
   return [...found];

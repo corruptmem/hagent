@@ -45,9 +45,9 @@ import { Activity } from "./Activity";
 import { MembersDialog } from "./MembersDialog";
 import { Message } from "./Message";
 import { agentName, listOf, senderName } from "./names";
-import { picksAfter, tagsIn } from "./tags";
+import { TagChips } from "./TagChips";
+import { ALL, picksAfter, tagsIn } from "./tags";
 import { usePlace } from "./usePlace";
-import { WakePicker } from "./WakePicker";
 
 /** Load the older page before the person reaches the top (px). */
 const NEAR_TOP = 400;
@@ -196,6 +196,17 @@ function Conversation({
   // An agent that left or that is off gets no tag.
   const ready = room.paused ? [] : room.members.filter((m) => m.enabled);
   const picked = ready.filter((m) => picks.includes(m.agent_id));
+  // The list of "@". One agent needs no "All".
+  const tags = room.paused
+    ? []
+    : [
+        ...(ready.length > 1 ? [{ id: ALL, name: ROOMS_TEXT.all }] : []),
+        ...room.members.map((m) => ({
+          id: m.agent_id,
+          name: agentName(m.name),
+          off: !m.enabled,
+        })),
+      ];
   const write = (next: string) => {
     setText(next);
     setPicks((now) => picksAfter(now, text, next, room.members));
@@ -328,9 +339,10 @@ function Conversation({
         text={text}
         setText={write}
         commands={[]}
-        tags={ready.map((m) => ({ id: m.agent_id, name: agentName(m.name) }))}
+        tags={tags}
         onTag={(id) => {
-          setPicks((now) => (now.includes(id) ? now : [...now, id]));
+          const more = id === ALL ? ready.map((m) => m.agent_id) : [id];
+          setPicks((now) => [...new Set([...now, ...more])]);
         }}
         disabled={false}
         pending={send.isPending}
@@ -340,11 +352,13 @@ function Conversation({
         placeholder={ROOMS_TEXT.placeholder}
         help={ROOMS_TEXT.composer}
         above={
-          <WakePicker
-            members={room.members}
-            paused={room.paused}
+          <TagChips
+            room={room}
             picked={picked}
-            onPick={setPicks}
+            onRemove={(id) => {
+              setPicks((now) => now.filter((one) => one !== id));
+            }}
+            boxRef={boxRef}
           />
         }
       />

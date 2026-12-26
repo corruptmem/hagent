@@ -293,6 +293,15 @@ function width(px: number) {
 const open = () => renderApp(`/rooms/${ROOM}`);
 const history = () => screen.findByRole("list", { name: "Messages" });
 const box = () => screen.findByRole("textbox", { name: "Message" });
+/** Tag an agent with the button and the list. */
+const tag = async (name: string) => {
+  await userEvent.click(
+    await screen.findByRole("button", { name: ROOMS_TEXT.tag }),
+  );
+  await userEvent.click(await screen.findByRole("option", { name }));
+};
+const chipOf = (name: string) =>
+  screen.getByRole("button", { name: ROOMS_TEXT.untag(name) });
 const many = (n: number, from = 1) =>
   Array.from({ length: n }, (_, i) => message(from + i));
 
@@ -426,35 +435,36 @@ describe("a room", () => {
     });
     open();
     await screen.findByText(ROOMS_TEXT.wakesNone);
-    const picker = within(
-      screen.getByRole("group", { name: ROOMS_TEXT.wakeGroup }),
-    );
-    // An agent that is off cannot wake.
-    expect(picker.getByRole("button", { name: /Cid/ })).toBeDisabled();
     await userEvent.type(await box(), "/status now{Enter}");
     await waitFor(() => {
       expect(sent("POST", "/messages")).toEqual([
         { text: "/status now", mention: [] },
       ]);
     });
-    await userEvent.click(picker.getByRole("button", { name: "Ben" }));
-    expect(screen.getByText("Tags Ben.")).toBeVisible();
-    await userEvent.click(picker.getByRole("button", { name: "All" }));
-    expect(screen.getByText("Tags Ada and Ben.")).toBeVisible();
     await waitFor(async () => {
       expect(await box()).toHaveValue("");
     });
+    await tag("Ben");
+    expect(screen.getByText("Tags Ben.")).toBeVisible();
+    // The sentence is only for a message that nobody reads.
+    expect(screen.queryByText(ROOMS_TEXT.wakesNone)).toBeNull();
+    await tag("All");
+    expect(screen.getByText("Tags Ada and Ben.")).toBeVisible();
+    // The tags go with their text.
+    await userEvent.clear(await box());
+    expect(screen.queryByText(/^Tags/)).toBeNull();
+    await tag("All");
     // One word that looks like a command goes to the room too.
     await userEvent.type(await box(), "/status{Enter}");
     await waitFor(() => {
       expect(sent("POST", "/messages")[1]).toEqual({
-        text: "/status",
+        text: "@All /status",
         mention: [ADA, BEN],
       });
     });
     // The next message wakes nobody again.
     expect(await screen.findByText(ROOMS_TEXT.wakesNone)).toBeVisible();
-    expect(await screen.findByText("/status")).toBeVisible();
+    expect(await screen.findByText("@All /status")).toBeVisible();
   });
 
   it("says all with many agents, and no agent that is off", async () => {
@@ -463,9 +473,11 @@ describe("a room", () => {
     );
     app({ rooms: [makeRoom({ members })] });
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "All" }));
-    expect(screen.getByText(ROOMS_TEXT.tagsAll(5))).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Agent 5" }));
+    await tag("All");
+    await userEvent.click(chipOf("Agent 5"));
+    expect(
+      screen.queryByRole("button", { name: ROOMS_TEXT.untag("Agent 0") }),
+    ).toBeNull();
     expect(
       screen.getByText("Tags Agent 1, Agent 2, Agent 3 and Agent 4."),
     ).toBeVisible();
@@ -474,14 +486,14 @@ describe("a room", () => {
   it("does not wake a picked agent that left, and says so", async () => {
     const { state, emit, sent } = app();
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "Ben" }));
+    await tag("Ben");
     // Ben leaves, and the page does not know it yet.
     state.rooms = [makeRoom({ members: [member(ADA, "Ada")] })];
     await userEvent.type(await box(), "hi{Enter}");
     expect(await screen.findByText(ROOMS_TEXT.notTagged("Ben"))).toBeVisible();
     emit("rooms", "members");
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Ben" })).toBeNull();
+      expect(screen.queryByText(/^Tags/)).toBeNull();
     });
     expect(sent("POST", "/messages")).toHaveLength(1);
   });
@@ -489,7 +501,7 @@ describe("a room", () => {
   it("does not wake a picked agent that is off now", async () => {
     const { state, emit, sent } = app();
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "Ben" }));
+    await tag("Ben");
     state.rooms = [
       makeRoom({ members: [member(ADA, "Ada"), member(BEN, "Ben", false)] }),
     ];
@@ -497,7 +509,9 @@ describe("a room", () => {
     expect(await screen.findByText(ROOMS_TEXT.wakesNone)).toBeVisible();
     await userEvent.type(await box(), "hi{Enter}");
     await waitFor(() => {
-      expect(sent("POST", "/messages")).toEqual([{ text: "hi", mention: [] }]);
+      expect(sent("POST", "/messages")).toEqual([
+        { text: "@Ben hi", mention: [] },
+      ]);
     });
   });
 
@@ -523,13 +537,16 @@ describe("a room", () => {
   it("shows the pause, and no agent wakes", async () => {
     const { sent } = app();
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "Ben" }));
+    await tag("Ben");
     await userEvent.click(screen.getByRole("button", { name: "Pause" }));
     expect(await screen.findByText(ROOMS_TEXT.pausedLine)).toBeVisible();
     expect(screen.getByText(ROOMS_TEXT.wakesPaused)).toBeVisible();
+    expect(screen.queryByRole("button", { name: ROOMS_TEXT.tag })).toBeNull();
     await userEvent.type(await box(), "hi{Enter}");
     await waitFor(() => {
-      expect(sent("POST", "/messages")).toEqual([{ text: "hi", mention: [] }]);
+      expect(sent("POST", "/messages")).toEqual([
+        { text: "@Ben hi", mention: [] },
+      ]);
     });
     await userEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(await screen.findByRole("button", { name: "Pause" })).toBeVisible();
@@ -935,25 +952,35 @@ describe("agents that hear the room (TASK-276.2)", () => {
     });
   });
 
-  it("names the agents that read a message with no tag", async () => {
+  it("warns only when nobody reads a message with no tag", async () => {
     const { state, emit } = app({
       rooms: [
         makeRoom({ members: [hearing(ADA, "Ada"), hearing(BEN, "Ben")] }),
       ],
     });
     open();
-    expect(await status(ROOMS_TEXT.readsAll)).toBeVisible();
+    await screen.findByRole("button", { name: ROOMS_TEXT.tag });
+    expect(screen.queryByText(/^No agent/)).toBeNull();
     state.rooms = [
       makeRoom({
         members: [
-          hearing(ADA, "Ada"),
+          hearing(ADA, "Ada", { enabled: false }),
           hearing(BEN, "Ben", { hears: "mentions" }),
           hearing(CID, "Cid", { can_hear: false }),
         ],
       }),
     ];
     emit("rooms", "members");
-    expect(await status(ROOMS_TEXT.reads("Ada", true))).toBeVisible();
+    expect(await status(ROOMS_TEXT.wakesNone)).toBeVisible();
+    state.rooms = [
+      makeRoom({ members: [hearing(ADA, "Ada", { enabled: false })] }),
+    ];
+    emit("agents", "updated", ADA);
+    expect(await status(ROOMS_TEXT.wakesOff)).toBeVisible();
+    state.rooms = [makeRoom({ members: [] })];
+    emit("rooms", "members");
+    expect(await status(ROOMS_TEXT.wakesNoMember)).toBeVisible();
+    expect(screen.queryByRole("button", { name: ROOMS_TEXT.tag })).toBeNull();
   });
 
   it("sets what a member reads", async () => {
@@ -1031,17 +1058,21 @@ describe("agents that hear the room (TASK-276.2)", () => {
     const list = within(
       await screen.findByRole("listbox", { name: ROOMS_TEXT.tagList }),
     );
-    // An agent that is off gets no tag.
     expect(list.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "All",
       "Ada",
       "Ben Two",
+      "Cidoff",
     ]);
-    await userEvent.keyboard("{ArrowDown}{Enter}");
+    // An agent that is off gets no tag: not with a tap, not with the arrows.
+    await userEvent.click(list.getByRole("option", { name: /Cid/ }));
+    expect(field).toHaveValue("Hi @");
+    await userEvent.keyboard("{ArrowUp}{Enter}");
     expect(field).toHaveValue("Hi @Ben Two ");
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(await status("Tags Ben Two.")).toBeVisible();
     await userEvent.keyboard("{Backspace}{Backspace}");
-    expect(await status(ROOMS_TEXT.readsAll)).toBeVisible();
+    expect(screen.queryByText(/^Tags/)).toBeNull();
     // Escape closes the list and keeps the text. A whole name needs no list.
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("listbox")).toBeNull();
@@ -1053,6 +1084,40 @@ describe("agents that hear the room (TASK-276.2)", () => {
     });
   });
 
+  it("opens and closes the list with the button, and removes a chip", async () => {
+    const { sent } = app({
+      rooms: [
+        makeRoom({ members: [hearing(ADA, "Ada"), hearing(BEN, "Ben")] }),
+      ],
+    });
+    open();
+    const field = await box();
+    await userEvent.type(field, "Hi");
+    const button = screen.getByRole("button", { name: ROOMS_TEXT.tag });
+    await userEvent.click(button);
+    expect(field).toHaveValue("Hi @");
+    expect(field).toHaveFocus();
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(button);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    // The "@" is there: it does not come two times.
+    await userEvent.click(button);
+    expect(field).toHaveValue("Hi @");
+    await userEvent.keyboard("{Enter}");
+    expect(await status("Tags Ada and Ben.")).toBeVisible();
+    chipOf("Ada").focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await status("Tags Ben.")).toBeVisible();
+    expect(field).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(sent("POST", "/messages")).toEqual([
+        { text: "Hi @All ", mention: [BEN] },
+      ]);
+    });
+    expect(screen.queryByRole("group", { name: ROOMS_TEXT.tagged })).toBeNull();
+  });
+
   it("finds the tags of a text", () => {
     const two = [
       member(ADA, "Heat"),
@@ -1062,6 +1127,10 @@ describe("agents that hear the room (TASK-276.2)", () => {
     ];
     expect(tagsIn("@heat, go", two)).toEqual([ADA]);
     expect(tagsIn("(@Heat plan)", two)).toEqual([BEN]);
+    expect(tagsIn("@all go", [...two, member("e", "Off", false)])).toEqual(
+      two.map((m) => m.agent_id),
+    );
+    expect(tagsIn("@all go", [...two, member("e", "All")])).toEqual(["e"]);
     expect(tagsIn("a@heat @heating @twin", two)).toEqual([]);
     // The tag of a chip stays, and the longer name takes the place.
     expect(picksAfter([CID, ADA], "@Heat", "@Heat plan", two)).toEqual([

@@ -9211,28 +9211,58 @@ button.ghost.room-members {
   margin-top: 2px;
 }
 
-.room-wake {
-  padding: 10px 14px 0;
-}
-
-/* Many agents scroll in their own box: the messages keep their room. */
-.room-wake-agents {
+/* The tags above the text (TASK-276.2). */
+.room-tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  /* Many tags scroll in their own box: the messages keep their room. */
   max-height: 104px;
+  padding: 10px 14px 0;
   overflow-y: auto;
 }
 
-.room-wake-agents .filter-chip {
+/* The button is the tap area, and the chip in it is what shows. */
+button.ghost.room-tag {
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-height: 0;
+  padding: 0;
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-normal);
 }
 
-.room-wake-line {
-  margin: 6px 0 0;
+.room-tag-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+}
+
+.room-tag-chip .icon {
+  flex: none;
+}
+
+.room-tag-line {
+  margin: 0;
+  padding: 10px 14px 0;
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
   overflow-wrap: anywhere;
+}
+
+.room-tag-line:empty {
+  display: none;
+}
+
+.slash-item[aria-disabled="true"] {
+  background: none;
+  color: var(--hg-color-text-muted);
+  cursor: default;
 }
 
 .room-agents {
@@ -9282,8 +9312,14 @@ button.ghost.room-members {
 }
 
 @media (max-width: 720px) {
-  .room-wake {
-    padding: 8px 10px 0;
+  .room-tag-chips {
+    gap: 0 6px;
+    padding: 4px 10px 0;
+  }
+
+  button.ghost.room-tag {
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .room-head {
@@ -9294,7 +9330,6 @@ button.ghost.room-members {
     margin-inline: var(--hg-space-2);
   }
 
-  .room-wake-agents .filter-chip,
   button.ghost.room-members {
     min-height: 44px;
   }

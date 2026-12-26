@@ -652,10 +652,14 @@ It is beside the agents, not in the chat of one agent. The code is in
 - Each agent reads each message, unless a person sets it to "Only when tagged" in
   the members dialog, or its program is older (`can_hear` is false). A tag asks the
   agent for a response (TASK-276).
-- The person tags agents with a chip (`WakePicker`) or with "@" in the text. A
-  sentence names them. The composer shows the list of names (`tags` of
-  `ChatComposer`), and `tags.ts` finds the names in the text. The UI sends the IDs
-  and never `mention_all`: an agent that joins at that moment gets no tag.
+- A tag is the exception, so the box looks like a normal chat box. The person types
+  "@" or presses the @ button next to Send. The composer shows the list of names
+  (`tags` of `ChatComposer`): "All" first, and an agent that is off as "off".
+  `tags.ts` finds the names in the text. The UI sends the IDs and never
+  `mention_all`: an agent that joins at that moment gets no tag.
+- `TagChips` shows a chip for each tagged agent above the text. A press removes the
+  tag. The box has a sentence only when a message with no tag reaches nobody: the
+  room is paused, it has no agent, each agent is off, or no agent reads each message.
 - `Reactions.tsx` has the chips below a message and the picker. `emoji.ts` checks
   that a text is one emoji. Show the emoji of a reaction with `emojiText`: another
   text then shows its hidden characters.

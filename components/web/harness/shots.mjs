@@ -87,16 +87,17 @@ const SCREENS = [
   ],
   ["room", room(1)],
   [
-    "room-wake",
+    "room-tagged",
     room(1),
     async (page) => {
-      await page
-        .getByRole("button", { name: "Hot water", exact: true })
-        .click();
-      await page
-        .getByRole("button", { name: "Tariff watcher", exact: true })
-        .click();
-      await page.getByRole("textbox", { name: "Message" }).fill("Go on.");
+      // Its role is "combobox" while the list is open.
+      const box = page.locator("#chat-text");
+      await box.fill("");
+      await box.pressSequentially("@hot");
+      await box.press("Enter");
+      await box.pressSequentially("and @tar");
+      await box.press("Enter");
+      await box.pressSequentially("go on.");
     },
   ],
   [
@@ -107,6 +108,7 @@ const SCREENS = [
   ],
   ["room-paused", room(2)],
   ["room-quiet", room(4)],
+  ["room-nobody-hears", room(5)],
   // TASK-276.2: the picker of the last message, and the list of "@".
   [
     "room-react",
@@ -120,13 +122,19 @@ const SCREENS = [
   [
     "room-tag",
     room(1),
-    (page) =>
-      page.getByRole("textbox", { name: "Message" }).pressSequentially("@h"),
+    async (page) => {
+      await page.getByRole("textbox", { name: "Message" }).fill("");
+      await page.getByRole("button", { name: "Tag an agent" }).click();
+      await page.getByRole("listbox").waitFor();
+    },
   ],
   [
     "room-many",
     room(3),
-    (page) => page.getByRole("button", { name: "All", exact: true }).click(),
+    async (page) => {
+      await page.getByRole("button", { name: "Tag an agent" }).click();
+      await page.getByRole("option", { name: "All", exact: true }).click();
+    },
   ],
   ["agent-new", "agents/new"],
   ["agent-new-machine", "agents/new/machine"],

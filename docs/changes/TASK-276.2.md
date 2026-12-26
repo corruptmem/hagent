@@ -4,4 +4,6 @@
   says when a room is quiet because only agents talked.
 - "Agents in this room" sets for each agent if it reads every message or only the
   messages that tag it.
-- Type @ in the message box of a room to tag an agent. The chips stay.
+- Type @ in the message box of a room, or press the @ button, to tag an agent or all
+  agents. The box shows the tagged agents only while there are some. The permanent row
+  of agent buttons is gone.

@@ -134,6 +134,7 @@ const HISTORY: Record<string, RoomMessage[]> = {
     return old;
   }),
   [roomId(4)]: messages(OLD.slice(0, 8)),
+  [roomId(5)]: messages(OLD.slice(0, 4)),
 };
 
 function room(
@@ -185,6 +186,14 @@ export const ROOMS: Room[] = [
     },
   ),
 ];
+
+ROOMS.push(
+  room(
+    5,
+    "Only tags",
+    [HEATING, WATER].map((m) => hears(m, { hears: "mentions" })),
+  ),
+);
 
 /** The change of a reaction, as the app does it. */
 export function react(
