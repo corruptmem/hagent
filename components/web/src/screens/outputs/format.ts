@@ -1,4 +1,11 @@
-import { dayText, entityText, momentText, plainText, record } from "./values";
+import {
+  dayText,
+  entityText,
+  momentText,
+  momentTitle,
+  plainText,
+  record,
+} from "./values";
 import type {
   InputState,
   ManagedDevice,
@@ -65,6 +72,18 @@ export function valueText(
     default:
       return value === null ? "unknown" : entityText(output.platform, value);
   }
+}
+
+/** The full time of an entity whose value is a time, for a `title`. */
+export function timeTitle(
+  entity: InputState | OutputState,
+): string | undefined {
+  if (entity.platform === "datetime") return momentTitle(entity.value);
+  if (entity.platform !== "sensor" || entity.available === false)
+    return undefined;
+  return MOMENT_CLASSES.includes(String(entity.spec.device_class))
+    ? momentTitle(entity.last ? entity.last.value : entity.value)
+    : undefined;
 }
 
 /** The value of an input as short text, with the unit. A button has no

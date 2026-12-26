@@ -87,7 +87,12 @@ function Todo({ name, items }: { name: string; items: TodoItem[] }) {
                 <span className="entity-todo-summary">
                   {nameText(i.summary, 255)}
                 </span>
-                {i.due ? <span className="muted"> · due {i.due}</span> : null}
+                {i.due ? (
+                  <span className="muted" title={i.dueTitle}>
+                    {" "}
+                    · due {i.due}
+                  </span>
+                ) : null}
                 {all && i.description ? (
                   <span className="entity-todo-note">
                     {nameText(i.description, 1000)}

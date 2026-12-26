@@ -41,8 +41,13 @@ export function plainText(value: unknown, unit: string | null): string {
 /** A date `YYYY-MM-DD`. It has no time zone, so it is the same day in each
  * browser: `new Date("2026-12-26")` is the day before, west of UTC. */
 export function dayText(value: unknown): string {
+  const date = dayOf(value);
+  return date ? formatDate(date, "date") : UNKNOWN;
+}
+
+function dayOf(value: unknown): Date | null {
   const parts = /^(\d{4})-(\d\d)-(\d\d)$/.exec(text(value) ?? "");
-  if (!parts) return UNKNOWN;
+  if (!parts) return null;
   const [year, month, day] = parts.slice(1).map(Number) as [
     number,
     number,
@@ -52,15 +57,31 @@ export function dayText(value: unknown): string {
   // The constructor reads the years 0 to 99 as 1900 to 1999.
   date.setFullYear(year, month - 1, day);
   // 31 February is no date.
-  return date.getMonth() === month - 1 && date.getDate() === day
-    ? formatDate(date, "date")
+  return date.getMonth() === month - 1 && date.getDate() === day ? date : null;
+}
+
+function thisYear(date: Date): boolean {
+  return date.getFullYear() === new Date().getFullYear();
+}
+
+function momentOf(value: unknown): Date | null {
+  const at = text(value);
+  return at?.includes("T") && validTime(at) ? new Date(at) : null;
+}
+
+/** A date with a time, in the local time of the browser: with no seconds,
+ * and with the year only when it is not this year. */
+export function momentText(value: unknown): string {
+  const date = momentOf(value);
+  return date
+    ? formatDate(date, thisYear(date) ? "moment" : "momentYear")
     : UNKNOWN;
 }
 
-/** A date with a time, in the local time of the browser. */
-export function momentText(value: unknown): string {
-  const at = text(value);
-  return at?.includes("T") && validTime(at) ? formatDate(at) : UNKNOWN;
+/** The full time of a moment for a `title`, or none for another value. */
+export function momentTitle(value: unknown): string | undefined {
+  const date = momentOf(value);
+  return date ? formatDate(date) : undefined;
 }
 
 /** A time of day. It is the time of the home, so it does not change. */
@@ -172,6 +193,8 @@ export interface TodoItem {
   summary: string;
   done: boolean;
   due: string | null;
+  /** The full date or time of `due`. */
+  dueTitle: string | undefined;
   description: string | null;
 }
 
@@ -182,14 +205,17 @@ export function todoItems(value: unknown): TodoItem[] {
     const item = record(entry);
     const summary = text(item.summary);
     if (summary === null) return [];
-    const day = dayText(item.due);
-    const due = day === UNKNOWN ? momentText(item.due) : day;
+    const day = dayOf(item.due);
+    const due = day
+      ? formatDate(day, thisYear(day) ? "dayMonth" : "date")
+      : momentText(item.due);
     return [
       {
         id: `${String(index)}-${text(item.uid) ?? ""}`,
         summary,
         done: item.status === "completed",
         due: due === UNKNOWN ? null : due,
+        dueTitle: day ? formatDate(day, "date") : momentTitle(item.due),
         description: text(item.description),
       },
     ];

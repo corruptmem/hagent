@@ -2,12 +2,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InputState, OutputState } from "../../api/outputs";
 import { outputImageUrl } from "../../api/outputs";
 import { formatDate } from "../../components/dateTime";
-import { inputText, isNumeric, outputText, valueText } from "./format";
+import {
+  inputText,
+  isNumeric,
+  outputText,
+  timeTitle,
+  valueText,
+} from "./format";
 import {
   dayText,
   detailText,
   entityText,
   momentText,
+  momentTitle,
   positionText,
   todoItems,
 } from "./values";
@@ -32,6 +39,7 @@ const inp = (change: Partial<InputState>) =>
 describe("the values of the entity kinds (TASK-272)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.useRealTimers();
   });
 
   it("shows the same day in each time zone", async () => {
@@ -48,7 +56,20 @@ describe("the values of the entity kinds (TASK-272)", () => {
 
   it("shows a moment in the local time, and a time of day as it is", () => {
     const at = "2026-12-26T10:00:00+00:00";
-    expect(momentText(at)).toBe(formatDate(at));
+    vi.useFakeTimers({ now: new Date("2026-12-26T12:00:00Z") });
+    expect(momentText(at)).toBe(formatDate(at, "moment"));
+    expect(momentText(at)).not.toMatch(/2026|:00:00/);
+    expect(momentText("2027-03-05T10:00:00Z")).toMatch(/2027/);
+    expect(momentTitle(at)).toBe(formatDate(at));
+    expect(momentTitle("never")).toBeUndefined();
+    const [day, time] = todoItems([
+      { summary: "a", due: "2026-12-28" },
+      { summary: "b", due: at },
+    ]);
+    expect(day?.due).not.toMatch(/2026/);
+    expect(day?.dueTitle).toMatch(/2026/);
+    expect(time?.due).toBe(momentText(at));
+    expect(time?.dueTitle).toBe(formatDate(at));
     for (const bad of ["never", 1234, "1", null, "2026-99-01T00:00:00Z"])
       expect(momentText(bad)).toBe("unknown");
     expect(entityText("time", "07:30:00")).toBe("07:30");
@@ -62,7 +83,9 @@ describe("the values of the entity kinds (TASK-272)", () => {
         spec: { device_class, state_class: "measurement" },
         value: "2026-12-26T10:00:00+00:00",
       });
-      expect(outputText(o)).toBe(formatDate("2026-12-26T10:00:00+00:00"));
+      expect(outputText(o)).toBe(momentText(o.value));
+      expect(timeTitle(o)).toBe(formatDate("2026-12-26T10:00:00+00:00"));
+      expect(timeTitle({ ...o, available: false })).toBeUndefined();
       expect(isNumeric(o)).toBe(false);
       // An old uptime output can hold a number.
       expect(outputText({ ...o, value: 5 })).toBe("unknown");
@@ -175,7 +198,14 @@ describe("the values of the entity kinds (TASK-272)", () => {
       }
     expect(inputText(inp({ value: { a: 1 } }))).toBe("unknown");
     expect(todoItems([null, 3, { summary: 5 }, { summary: "ok" }])).toEqual([
-      { id: "3-", summary: "ok", done: false, due: null, description: null },
+      {
+        id: "3-",
+        summary: "ok",
+        done: false,
+        due: null,
+        dueTitle: undefined,
+        description: null,
+      },
     ]);
   });
 

@@ -44,6 +44,7 @@ import {
   inputsOn,
   inputText,
   outputText,
+  timeTitle,
   unitOf,
 } from "../../../screens/outputs/format";
 import { EntityMore } from "../../../screens/outputs/EntityMore";
@@ -259,7 +260,7 @@ function Inputs({
               <code>{i.entity_id ?? `${i.platform} ${i.key}`}</code>
             </span>
             <span className="machine-output-state">
-              <span className="machine-output-value">
+              <span className="machine-output-value" title={timeTitle(i)}>
                 {nameText(inputText(i), 60)}
               </span>
               {i.value_at ? (
@@ -315,7 +316,7 @@ function OutputRow({
           <code>{output.entity_id ?? `${output.platform} ${output.key}`}</code>
         </span>
         <span className="machine-output-state">
-          <span className="machine-output-value">
+          <span className="machine-output-value" title={timeTitle(output)}>
             {nameText(outputText(output), 60)}
           </span>
           {at ? (
