@@ -65,6 +65,7 @@ PLATFORMS = [
     "datetime",
     "climate",
     "fan",
+    "todo",
     "ai_task",
     "conversation",
 ]

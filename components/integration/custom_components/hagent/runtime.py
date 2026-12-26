@@ -175,7 +175,7 @@ type Agent = dict[str, Any]
 
 # The HA platforms of the managed outputs and inputs. ``fan`` and ``todo``
 # are in both lists: the unique ID tells an output from an input.
-OUTPUT_PLATFORMS = ("sensor", "binary_sensor", "fan")
+OUTPUT_PLATFORMS = ("sensor", "binary_sensor", "fan", "todo")
 INPUT_PLATFORMS = (
     "button",
     "select",
@@ -187,6 +187,7 @@ INPUT_PLATFORMS = (
     "datetime",
     "climate",
     "fan",
+    "todo",
 )
 
 OUTPUT_PART = "output_"

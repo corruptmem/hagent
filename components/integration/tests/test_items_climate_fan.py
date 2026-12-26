@@ -314,7 +314,8 @@ async def test_a_read_only_fan(world: World) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["climate", "fan", "sensor", "number", "text", "date", "time", "datetime"]
+    "name",
+    ["climate", "fan", "todo", "sensor", "number", "text", "date", "time", "datetime"],
 )
 def test_a_platform_uses_nothing_deprecated(
     name: str, caplog: pytest.LogCaptureFixture
