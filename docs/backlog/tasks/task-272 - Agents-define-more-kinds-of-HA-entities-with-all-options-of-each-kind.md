@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-26 00:55'
-updated_date: '2026-12-26 02:10'
+updated_date: '2026-12-26 02:14'
 labels:
   - machine
   - integration
@@ -63,6 +63,12 @@ Verification:
 - The panel: screenshots at 390 and 1440 px with example data.
 Not checked: a real machine with a real agent, and the look of the entities on an HA dashboard.
 Known, minor: the warning for an uptime sensor says that an older integration does not show it, but it shows as unknown while it has no value.
+
+Correction and more evidence (2026-12-26):
+- The restart of the trial HA: 25 of 26 entities had the same state. The time of the event output moved by 0.02 s, because the entity then shows the time of the app. No trigger was active during this restart. The proof that no event fires again is the reload and reconnect probe of the reviewer and the tests of both parts.
+- The option table: each supported option has a test in the app or in the integration (a search by option name), and the 93 checks in a real HA use most of them.
+- The panel with the real app from main, the login on, and Chrome at 390 and 1440 px: each new kind shows, the picture loads through its management route, no sideways scroll, and no API answer to the page had the password text.
+- Own writes: the channel does not register the context of an output write. An agent that subscribes to its own output can wake itself. This is older than this task.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
