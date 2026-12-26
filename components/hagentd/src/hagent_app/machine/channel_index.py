@@ -46,11 +46,14 @@ TEXTS: Mapping[str, str] = {
     "GET /outputs": "Your managed outputs (HA entities) and devices.",
     "PUT /outputs/<key>": (
         "Make or change an output: {name, platform, unit, device_class,"
-        " state_class, options, icon, device}. key and platform stay."
+        " state_class, options, icon, device, suggested_display_precision,"
+        " suggested_unit, entity_category, enabled_default, visible_default,"
+        " attribution}. key and platform stay."
     ),
     "DELETE /outputs/<key>": "Delete an output and its HA entity.",
     "POST /outputs/<key>/value": (
-        "Publish a value: {value, attributes}. At most"
+        "Publish a value: {value, attributes, last_reset}, or {available: false}."
+        " At most"
         " guardrails.max_output_changes changes in 60 s (default 120)."
     ),
     "POST /outputs/values": (
@@ -66,7 +69,9 @@ TEXTS: Mapping[str, str] = {
     "GET /inputs": "Your managed inputs: HA entities that a person changes.",
     "PUT /inputs/<key>": (
         "Make or change an input: {name, platform, inbox, device, icon,"
-        " device_class, options, min, max, step, unit, mode, initial}. platform:"
+        " device_class, options, min, max, step, unit, mode, pattern, initial,"
+        " entity_category, enabled_default, visible_default, attribution,"
+        " assumed_state}. platform:"
         " button, select, number, text, switch, date, time or datetime."
         " Each change in HA is an item of the inbox. The same body changes nothing."
     ),

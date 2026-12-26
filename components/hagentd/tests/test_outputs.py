@@ -22,7 +22,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.agents.store import delete_agent
 from hagent_app.http import ChangeEvents, HttpServer
-from hagent_app.outputs import OutputsComponent, OutputSpec, check_value
+from hagent_app.outputs import OutputsComponent, SensorSpec, check_value
 from hagent_app.outputs import store as store_module
 from hagent_app.outputs.spec import OutputValueError
 from hagent_app.outputs.store import new_context_id
@@ -80,16 +80,16 @@ async def _values(env: Env, agent: Agent) -> dict[str, Any]:
 
 
 def test_the_spec_kinds_and_their_values() -> None:
-    assert OutputSpec.model_validate(ROOM).value_kind == "text"
-    assert OutputSpec.model_validate(ZONE).value_kind == "enum"
-    assert OutputSpec.model_validate(TEMP_OUT).value_kind == "number"
-    assert OutputSpec.model_validate(HOME).value_kind == "bool"
+    assert SensorSpec.model_validate(ROOM).value_kind == "text"
+    assert SensorSpec.model_validate(ZONE).value_kind == "enum"
+    assert SensorSpec.model_validate(TEMP_OUT).value_kind == "number"
+    assert SensorSpec.model_validate(HOME).value_kind == "bool"
     # options set the device class enum in the stored form.
-    assert OutputSpec.model_validate(ZONE).to_data()["device_class"] == "enum"
-    assert check_value(OutputSpec.model_validate(ZONE), "home") == "home"
-    assert check_value(OutputSpec.model_validate(TEMP_OUT), 21.5) == 21.5
-    assert check_value(OutputSpec.model_validate(HOME), True) is True
-    assert check_value(OutputSpec.model_validate(ROOM), None) is None
+    assert SensorSpec.model_validate(ZONE).to_data()["device_class"] == "enum"
+    assert check_value(SensorSpec.model_validate(ZONE), "home") == "home"
+    assert check_value(SensorSpec.model_validate(TEMP_OUT), 21.5) == 21.5
+    assert check_value(SensorSpec.model_validate(HOME), True) is True
+    assert check_value(SensorSpec.model_validate(ROOM), None) is None
     for spec, value in [
         (ZONE, "garden"),
         (TEMP_OUT, "warm"),
@@ -106,9 +106,9 @@ def test_the_spec_kinds_and_their_values() -> None:
         (TEMP_OUT, float("inf")),
     ]:
         with pytest.raises(OutputValueError):
-            check_value(OutputSpec.model_validate(spec), value)
+            check_value(SensorSpec.model_validate(spec), value)
     # The longest number that HA keeps as a state still passes.
-    assert check_value(OutputSpec.model_validate(TEMP_OUT), 10**254) == 10**254
+    assert check_value(SensorSpec.model_validate(TEMP_OUT), 10**254) == 10**254
 
 
 @pytest.mark.parametrize(
@@ -123,7 +123,7 @@ def test_the_spec_kinds_and_their_values() -> None:
         {**ZONE, "unit": "W"},
         {**ZONE, "options": ["home", "home"]},
         {**ROOM, "device_class": "enum"},
-        {**ROOM, "device_class": "timestamp"},
+        {**ROOM, "device_class": "timestamp", "unit": "s"},
         {**ROOM, "icon": "fa:house"},
         # Review N1: control and format characters (bidi, zero-width, C1).
         {**ROOM, "name": "Sta\u202etus"},
@@ -141,16 +141,16 @@ def test_the_spec_kinds_and_their_values() -> None:
 )
 def test_a_bad_spec_fails(spec: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
-        OutputSpec.model_validate(spec)
+        SensorSpec.model_validate(spec)
 
 
 def test_a_good_spec_with_unicode_text_passes() -> None:
-    spec = OutputSpec.model_validate(
+    spec = SensorSpec.model_validate(
         {**ZONE, "name": "Zône 😀", "options": ["à la maison", "away"]}
     )
     assert spec.name == "Zône 😀"
     big = [f"{i:02d}" + "x" * 38 for i in range(100)]
-    assert OutputSpec.model_validate({**ZONE, "options": big}).options == big
+    assert SensorSpec.model_validate({**ZONE, "options": big}).options == big
 
 
 def test_a_context_id_is_a_ulid() -> None:
@@ -245,8 +245,8 @@ async def test_the_change_events_skip_a_confirmation(tmp_path: Path) -> None:
         outputs.bind(env.h.db)
         first = await env.agent(name="First")
         second = await env.agent(name="Second")
-        await outputs.create(first.id, "output", OutputSpec(**ROOM).to_data())
-        await outputs.create(second.id, "output", OutputSpec(**ROOM).to_data())
+        await outputs.create(first.id, "output", SensorSpec(**ROOM).to_data())
+        await outputs.create(second.id, "output", SensorSpec(**ROOM).to_data())
         seen.clear()
         await outputs.set_values(first.id, {"room": "Hall"}, context_id="c1")
         await outputs.set_values(first.id, {"room": "Hall"}, context_id="c2")
@@ -270,7 +270,7 @@ async def test_an_update_with_the_same_spec_publishes_nothing(
         outputs = OutputsComponent(events)
         outputs.bind(env.h.db)
         agent = await env.agent()
-        spec = OutputSpec(**ROOM).to_data()
+        spec = SensorSpec(**ROOM).to_data()
         row = await outputs.create(agent.id, "output", spec)
         await outputs.set_values(agent.id, {"room": "Hall"}, context_id="c1")
         seen.clear()
@@ -294,7 +294,7 @@ async def test_value_changes_have_a_rate_bound_for_each_agent(
         other = await env.agent(name="Other", guardrails__max_output_changes=3)
         for owner in (agent, other):
             for spec in (ROOM, TEMP_OUT):
-                await outputs.create(owner.id, "output", OutputSpec(**spec).to_data())
+                await outputs.create(owner.id, "output", SensorSpec(**spec).to_data())
         await outputs.set_values(agent.id, {"room": "a", "temp": 1}, context_id="c")
         await outputs.set_values(agent.id, {"room": "a"}, context_id="c")  # confirm
         await outputs.set_values(agent.id, {"room": "b"}, context_id="c")
@@ -331,7 +331,7 @@ async def test_the_rate_bound_is_the_guardrail_of_each_agent(
         lowered = await env.agent(name="Lowered", guardrails__max_output_changes=2)
         assert default.definition.guardrails.max_output_changes == 120
         for owner in (default, raised, lowered):
-            await outputs.create(owner.id, "output", OutputSpec(**TEMP_OUT).to_data())
+            await outputs.create(owner.id, "output", SensorSpec(**TEMP_OUT).to_data())
 
         async def change(agent_id: str, times: int) -> None:
             for i in range(times):
@@ -367,7 +367,7 @@ async def test_a_failed_write_uses_no_quota_and_idle_agents_go(
         agent = await env.agent(name="Fast", guardrails__max_output_changes=1)
         other = await env.agent(name="Other", guardrails__max_output_changes=1)
         for owner in (agent, other):
-            await outputs.create(owner.id, "output", OutputSpec(**ROOM).to_data())
+            await outputs.create(owner.id, "output", SensorSpec(**ROOM).to_data())
         real = store_module.set_value
 
         def broken(*args: Any, **kwargs: Any) -> None:
@@ -394,13 +394,13 @@ async def test_an_update_with_the_same_spec_after_a_delete_is_not_found(
     agent = await env.agent()
     row = await _create(env, agent, ROOM)
     same = await env.outputs.update(
-        agent.id, "output", row["id"], OutputSpec(**ROOM).to_data()
+        agent.id, "output", row["id"], SensorSpec(**ROOM).to_data()
     )
     assert same["id"] == row["id"]
     await env.outputs.delete(agent.id, "output", row["id"])
     with pytest.raises(StoreError) as err:
         await env.outputs.update(
-            agent.id, "output", row["id"], OutputSpec(**ROOM).to_data()
+            agent.id, "output", row["id"], SensorSpec(**ROOM).to_data()
         )
     assert err.value.code == "not_owner"
 

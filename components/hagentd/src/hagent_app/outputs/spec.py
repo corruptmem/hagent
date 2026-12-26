@@ -13,6 +13,8 @@ Kinds of value:
 - An **enum sensor** (``options`` set): one of the options.
 - A **numeric sensor** (a ``unit``, a ``state_class`` or a numeric
   ``device_class``): a finite number.
+- A **time sensor** (the ``device_class`` ``date``, ``timestamp`` or ``uptime``): a
+  date, or a time with an offset (``hagent_app.entities.times``, TASK-272).
 - A **text sensor** (none of the above): a text of at most 255 characters.
 
 Each kind also takes ``null``: HA then shows the state ``unknown``.
@@ -31,16 +33,22 @@ import re
 import unicodedata
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
+    StrictInt,
     StringConstraints,
     ValidationError,
+    ValidationInfo,
     model_validator,
 )
+
+from hagent_app.entities import times, units
 
 KEY_PATTERN = r"^[a-z][a-z0-9_]{0,47}$"
 # HA limits a state to 255 characters.
@@ -128,12 +136,19 @@ Unit = Annotated[str, StringConstraints(min_length=1, max_length=32), SafeText]
 Icon = Annotated[str, StringConstraints(pattern=r"^mdi:[a-z0-9-]{1,60}$")]
 Option = Annotated[str, StringConstraints(min_length=1, max_length=100), SafeText]
 Platform = Literal["sensor", "binary_sensor"]
-StateClass = Literal["measurement", "total", "total_increasing"]
+StateClass = Literal["measurement", "measurement_angle", "total", "total_increasing"]
+Attribution = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
+    SafeText,
+]
 
-# HA sensor device classes whose state is not a number. hagent does not
-# support date and timestamp sensors: their HA value is a date object.
+# HA sensor device classes whose state is not a number.
 _TEXT_DEVICE_CLASSES = frozenset({"enum"})
-_DENIED_DEVICE_CLASSES = frozenset({"date", "timestamp"})
+_MOMENT_DEVICE_CLASSES = frozenset({"timestamp", "uptime"})
+TIME_DEVICE_CLASSES = _MOMENT_DEVICE_CLASSES | {"date"}
+# The validation context of a spec that the store holds already.
+_STORED = {"stored": True}
 
 # The device classes of HA Core 2026.10 (review N2). The integration drops a
 # device class that its HA Core does not know, so the app refuses it early.
@@ -142,14 +157,14 @@ SENSOR_DEVICE_CLASSES = frozenset(
         "absolute_humidity", "apparent_power", "aqi", "area",
         "atmospheric_pressure", "battery", "blood_glucose_concentration",
         "carbon_dioxide", "carbon_monoxide", "conductivity", "current",
-        "data_rate", "data_size", "distance", "duration", "energy",
+        "data_rate", "data_size", "date", "distance", "duration", "energy",
         "energy_distance", "energy_storage", "enum", "frequency", "gas",
         "humidity", "illuminance", "irradiance", "moisture", "monetary",
         "nitrogen_dioxide", "nitrogen_monoxide", "nitrous_oxide", "ozone", "ph",
         "pm1", "pm10", "pm25", "pm4", "power", "power_factor", "precipitation",
         "precipitation_intensity", "pressure", "radon", "reactive_energy",
         "reactive_power", "signal_strength", "sound_pressure", "speed",
-        "sulphur_dioxide", "temperature", "temperature_delta", "uptime",
+        "sulphur_dioxide", "temperature", "temperature_delta", "timestamp", "uptime",
         "volatile_organic_compounds", "volatile_organic_compounds_parts",
         "voltage", "volume", "volume_flow_rate", "volume_storage", "water",
         "weight", "wind_direction", "wind_speed",
@@ -165,20 +180,40 @@ BINARY_SENSOR_DEVICE_CLASSES = frozenset(
     }
 )  # fmt: skip
 
-type ValueKind = Literal["bool", "enum", "number", "text"]
+type ValueKind = Literal["bool", "enum", "number", "text", "date", "moment"]
 
 
-class OutputSpec(BaseModel):
-    """One managed output. Unknown keys fail.
+class OutputBase(BaseModel):
+    """The fields of each managed output. Unknown keys fail.
 
     ``key`` and ``platform`` are fixed after the create: the HA unique ID
-    depends on them.
+    depends on them. A field that the agent does not set stays out of the stored
+    form, so that a spec from before the field stays the same spec.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     key: Key
     name: OutputName
+    icon: Icon | None = None
+    # The key of one managed device of the agent (TASK-137). ``None`` keeps
+    # the output on the agent device.
+    device: Key | None = None
+    # HA refuses the category ``config`` for an entity with no control.
+    entity_category: Literal["diagnostic"] | None = None
+    # HA reads these two only when it first registers the entity.
+    enabled_default: StrictBool | None = None
+    visible_default: StrictBool | None = None
+    attribution: Attribution | None = None
+
+    def to_data(self) -> dict[str, Any]:
+        """The JSON form that the store keeps."""
+        return self.model_dump(mode="json", exclude_none=True)
+
+
+class SensorSpec(OutputBase):
+    """A ``sensor`` or a ``binary_sensor``."""
+
     platform: Platform
     unit: Unit | None = None
     device_class: Slug | None = None
@@ -186,15 +221,20 @@ class OutputSpec(BaseModel):
     options: (
         Annotated[list[Option], Field(min_length=1, max_length=MAX_OPTIONS)] | None
     ) = None
-    icon: Icon | None = None
-    # The key of one managed device of the agent (TASK-137). ``None`` keeps
-    # the output on the agent device.
-    device: Key | None = None
+    # How many decimals HA shows, and the unit in which HA shows the number.
+    suggested_display_precision: Annotated[StrictInt, Field(ge=0, le=15)] | None = None
+    suggested_unit: Unit | None = None
 
     @model_validator(mode="after")
-    def _check(self) -> Self:
+    def _check(self, info: ValidationInfo) -> Self:
         if self.platform == "binary_sensor":
-            for field in ("unit", "state_class", "options"):
+            for field in (
+                "unit",
+                "state_class",
+                "options",
+                "suggested_display_precision",
+                "suggested_unit",
+            ):
                 if getattr(self, field) is not None:
                     msg = f"a binary_sensor has no {field}"
                     raise ValueError(msg)
@@ -207,9 +247,6 @@ class OutputSpec(BaseModel):
                 )
                 raise ValueError(msg)
             return self
-        if self.device_class in _DENIED_DEVICE_CLASSES:
-            msg = f"device_class {self.device_class} is not supported"
-            raise ValueError(msg)
         if (
             self.device_class is not None
             and self.device_class not in SENSOR_DEVICE_CLASSES
@@ -233,7 +270,42 @@ class OutputSpec(BaseModel):
         elif self.device_class == "enum":
             msg = "the device_class enum needs options"
             raise ValueError(msg)
+        # Before TASK-272, an ``uptime`` sensor could have a unit.
+        if not (self.device_class == "uptime" and info.context == _STORED):
+            self._check_new()
         return self
+
+    def _check_new(self) -> None:
+        """The checks of the options that TASK-272 added. HA raises an error or
+        ignores the option when one of them fails."""
+        kind = self.value_kind
+        if kind in {"date", "moment"}:
+            for field in ("unit", "state_class"):
+                if getattr(self, field) is not None:
+                    msg = f"the device_class {self.device_class} has no {field}"
+                    raise ValueError(msg)
+        if self.state_class == "measurement_angle":
+            if units.canonical(self.unit) not in units.ANGLE_UNITS:
+                msg = "the state_class measurement_angle needs the unit °"
+                raise ValueError(msg)
+            if self.device_class not in {None, *units.ANGLE_DEVICE_CLASSES}:
+                msg = (
+                    "the state_class measurement_angle does not go with the "
+                    f"device_class {self.device_class}"
+                )
+                raise ValueError(msg)
+        for field in ("suggested_display_precision", "suggested_unit"):
+            if getattr(self, field) is not None and kind != "number":
+                msg = f"{field} is only for a sensor with a number"
+                raise ValueError(msg)
+        if self.suggested_unit is not None and not units.converts(
+            self.device_class, self.unit, self.suggested_unit
+        ):
+            msg = (
+                f"HA cannot convert {self.unit} to the suggested_unit "
+                f"{self.suggested_unit} for this device_class"
+            )
+            raise ValueError(msg)
 
     @property
     def value_kind(self) -> ValueKind:
@@ -242,6 +314,10 @@ class OutputSpec(BaseModel):
             return "bool"
         if self.options is not None:
             return "enum"
+        if self.device_class == "date":
+            return "date"
+        if self.device_class in _MOMENT_DEVICE_CLASSES:
+            return "moment"
         if (
             self.unit is not None
             or self.state_class is not None
@@ -255,11 +331,43 @@ class OutputSpec(BaseModel):
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form that the store keeps. ``enum`` is set for options."""
-        data = self.model_dump(mode="json", exclude_none=True)
+        data = super().to_data()
         if self.options is not None:
             data["device_class"] = "enum"
         return data
 
+
+type OutputSpec = SensorSpec
+# The model of each platform.
+_MODELS: Mapping[str, type[SensorSpec]] = {
+    "sensor": SensorSpec,
+    "binary_sensor": SensorSpec,
+}
+
+
+def _web_url(value: str) -> str:
+    """An ``http`` or ``https`` URL with a host and with no user name."""
+    try:
+        parts = urlsplit(value)
+        good = parts.scheme in {"http", "https"} and bool(parts.hostname)
+        good = good and (parts.port is None or parts.port > 0)
+    except ValueError:
+        good = False
+    if not good or any(c.isspace() for c in value) or "\\" in value:
+        msg = "the URL must be an http or https URL with a host"
+        raise ValueError(msg)
+    if "@" in parts.netloc:
+        msg = "the URL must have no user name and no password"
+        raise ValueError(msg)
+    return value
+
+
+WebUrl = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=500),
+    SafeText,
+    AfterValidator(_web_url),
+]
 
 AreaRef = Annotated[
     str,
@@ -286,6 +394,13 @@ class DeviceSpec(BaseModel):
     name: OutputName
     suggested_area: AreaRef | None = None
     model: OutputName | None = None
+    # More texts of the HA device page (TASK-272).
+    manufacturer: OutputName | None = None
+    model_id: OutputName | None = None
+    sw_version: OutputName | None = None
+    hw_version: OutputName | None = None
+    serial_number: OutputName | None = None
+    configuration_url: WebUrl | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form that the store keeps."""
@@ -312,6 +427,17 @@ def check_value(spec: OutputSpec, value: Any) -> Any:
             raise OutputValueError(msg)
         _check_number(spec, value)
         return value
+    if kind in {"date", "moment"}:
+        parse, form = (
+            (times.parse_date, times.DATE_FORM)
+            if kind == "date"
+            else (times.parse_moment, times.MOMENT_FORM)
+        )
+        parsed = parse(value)
+        if parsed is None:
+            msg = f"{spec.key}: the device_class {spec.device_class} takes {form}"
+            raise OutputValueError(msg)
+        return parsed
     if not isinstance(value, str):
         msg = f"{spec.key}: this sensor takes a text"
         raise OutputValueError(msg)
@@ -447,9 +573,34 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-def parse_spec(data: Any) -> OutputSpec:
-    """Validate a spec. Raise ``ValidationError``."""
-    return OutputSpec.model_validate(data)
+def check_state(
+    spec: OutputSpec, *, available: Any = None, last_reset: Any = None
+) -> dict[str, Any]:
+    """What goes with a value but is not the value, in its stored form
+    (TASK-272). Raise ``OutputValueError``."""
+    if available is not None and not isinstance(available, bool):
+        msg = f"{spec.key}: available is true or false"
+        raise OutputValueError(msg)
+    if last_reset is None:
+        return {} if available in {None, True} else {"available": False}
+    if spec.state_class != "total":
+        msg = f"{spec.key}: last_reset is only for a sensor with the state_class total"
+        raise OutputValueError(msg)
+    moment = times.parse_moment(last_reset)
+    if moment is None or available is False:
+        msg = f"{spec.key}: last_reset is {times.MOMENT_FORM}, and it goes with a value"
+        raise OutputValueError(msg)
+    return {"last_reset": moment}
+
+
+def parse_spec(data: Any, *, stored: bool = False) -> OutputSpec:
+    """Validate a spec. Raise ``ValidationError``. ``stored``: the store holds the
+    spec, so a rule that is newer than the spec must not refuse it."""
+    platform = data.get("platform") if isinstance(data, Mapping) else None
+    model = _MODELS.get(platform, SensorSpec) if isinstance(platform, str) else None
+    return (model or SensorSpec).model_validate(
+        data, context=_STORED if stored else None
+    )
 
 
 __all__ = [
@@ -466,11 +617,14 @@ __all__ = [
     "MAX_OPTIONS_BYTES",
     "RESERVED_ATTRIBUTES",
     "DeviceSpec",
+    "OutputBase",
     "OutputSpec",
     "OutputValueError",
+    "SensorSpec",
     "ValidationError",
     "attributes_size",
     "check_attributes",
+    "check_state",
     "check_value",
     "parse_spec",
     "same_write",

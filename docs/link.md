@@ -543,6 +543,49 @@ each kind.
 
 The command `input` takes the same forms.
 
+### New options of the existing kinds
+
+Each output and each input can have these fields:
+
+| Field | Value |
+|---|---|
+| `entity_category` | `diagnostic`. An input can also have `config`. |
+| `enabled_default`, `visible_default` | A boolean. HA reads them only when it first registers the entity. |
+| `attribution` | A text of 1 to 255 characters. |
+| `assumed_state` | A boolean. Only an input has it. |
+
+Some kinds have more fields:
+
+| Item | Field | Value |
+|---|---|---|
+| output | `available` | `false`: the entity is unavailable, and `value` is `null`. Without the field, the entity is available. |
+| `sensor` | `suggested_display_precision` | A whole number from 0 to 15. |
+| `sensor` | `suggested_unit` | A unit into which HA can convert `unit`. |
+| `sensor` | `state_class` | Also `measurement_angle`, with the unit `°`. |
+| `sensor` | `last_reset` | UTC time, next to `value`. Only with the `state_class` `total`. |
+| `number` | `device_class` | An HA number class that permits `unit`. |
+| `text` | `mode` | `text` or `password`. |
+| `text` | `pattern` | A pattern that must cover the full text. See below. |
+| device | `manufacturer`, `model_id`, `sw_version`, `hw_version`, `serial_number` | A text of at most 80 characters. |
+| device | `configuration_url` | An `http` or `https` URL of at most 500 characters, with no user name. |
+
+The value of a sensor with these device classes is a time:
+
+- `date`: `YYYY-MM-DD`.
+- `timestamp` and `uptime`: UTC with whole seconds, for example
+  `2026-01-31T07:30:00+00:00`. For `uptime` it is the time of the start.
+
+**The pattern**: HA Core runs the pattern in its event loop, so the app permits
+only a small grammar. An item is a character, `.`, a character class or one of
+`\d`, `\w`, `\s` and escaped punctuation. One of `?`, `*`, `+`, `{m}` and `{m,n}`
+can follow an item. At most two of them can permit more than one count. The
+pattern has no groups, no alternatives and no anchors, and at most 100
+characters. The integration checks the text too, with a match of the full text.
+
+**The password**: the link and the database hold the value as plain text. The app
+gives it to the agent only. The management API sends `value: null` and
+`value_set`.
+
 ## Approval delivery
 
 TASK-159 removed the approvals. The app now sends an empty

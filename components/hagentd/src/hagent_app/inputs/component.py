@@ -256,6 +256,9 @@ class InputsComponent:
         if isinstance(spec, ButtonSpec):
             return
         value, kept = fit(spec, old.value)
+        if old.secret and not store.is_secret(spec.to_data()):
+            # The management API would show the old password.
+            value, kept = initial_value(spec), False
         if old.value_at is not None and kept:
             return
         if old.value_at is None:
@@ -286,10 +289,24 @@ class InputsComponent:
     async def overview(self, agent_id: str) -> list[dict[str, Any]]:
         """The inputs of the agent for the management API."""
         find = self.entity_id
-        items = [r.public() for r in await self.rows(agent_id)]
+        items = [r.for_operator() for r in await self.rows(agent_id)]
         for item in items:
             item["entity_id"] = None if find is None else find(item["unique_id"])
         return items
+
+    async def reveal(self, agent_id: str, item: dict[str, Any]) -> dict[str, Any]:
+        """The inbox item ``item`` for the agent. An item of a password input gets
+        the password that the input holds now, or ``null`` when the input is gone
+        or is no password now."""
+        data = item["data"].get("data")
+        if item["cause"] != INPUT_SOURCE or not isinstance(data, dict):
+            return item
+        if "value_set" not in data:
+            return item
+        row = await self._db().run(lambda c: store.get(c, agent_id, data["key"]))
+        value = row.value if row is not None and row.secret else None
+        shown = {k: v for k, v in data.items() if k != "value_set"} | {"value": value}
+        return {**item, "data": {**item["data"], "data": shown}}
 
     # ------------------------------------------------------------- values
 
@@ -417,7 +434,13 @@ class InputsComponent:
                     "key": key,
                     "name": row.spec["name"],
                     "platform": row.spec["platform"],
-                    "value": change.value,
+                    # A password stays out of the inbox and of each record. The
+                    # channel adds it when the agent reads the item (``reveal``).
+                    **(
+                        {"value": None, "value_set": bool(change.value)}
+                        if row.secret
+                        else {"value": change.value}
+                    ),
                     **change.item,
                     "changed_at": now,
                     "user_id": user_id,

@@ -940,15 +940,21 @@ Route: `PUT /outputs/<key>`
 | `--platform PLATFORM` | sensor or binary_sensor. It cannot change later. Required. |
 | `--unit UNIT` | The unit of a number. |
 | `--device-class CLASS` | The HA device class. |
-| `--state-class CLASS` | measurement, total or total_increasing. |
+| `--state-class CLASS` | measurement, measurement_angle, total or total_increasing. |
 | `--option TEXT` | A permitted value of an enum sensor. Repeat the flag for more. |
 | `--icon ICON` | For example mdi:water. |
 | `--device KEY` | The device of the output. |
+| `--precision N` | How many decimals HA shows of a number: 0 to 15. |
+| `--suggested-unit UNIT` | The unit in which HA shows the number. HA must be able to convert to it. |
+| `--category CATEGORY` | diagnostic: HA shows the output apart from the main ones. |
+| `--enabled-default true|false` | false: HA adds the entity disabled. Only for the first time that HA sees it. |
+| `--visible-default true|false` | false: HA adds the entity hidden. Only for the first time that HA sees it. |
+| `--attribution TEXT` | Who made the data. HA shows it. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 
-Body fields with another name: `option` sets `options`.
+Body fields with another name: `option` sets `options`, `precision` sets `suggested_display_precision`, `category` sets `entity_category`.
 
 Errors: `bad_request`, `not_found`, `outputs_too_large`.
 
@@ -985,8 +991,10 @@ Route: `POST /outputs/<key>/value`
 | Argument | Meaning |
 |---|---|
 | `KEY` | The output. |
-| `VALUE` | A number, true, false, null or a text. - reads stdin. |
+| `VALUE` | A number, true, false, null or a text. A date is YYYY-MM-DD, a timestamp ISO 8601 with an offset. - reads stdin. |
 | `--attributes JSON` | The attributes. Without them, the old ones go. - reads stdin. |
+| `--available true|false` | false, with no VALUE: HA shows the output as unavailable until the next value. |
+| `--last-reset TIME` | When a sensor with the state class total started again: ISO 8601 with an offset. |
 | `--as-text` | Send the value as a text, for example 42 or true. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
@@ -1031,6 +1039,12 @@ Route: `PUT /outputs/devices/<key>`
 | `--name TEXT` | The name in HA. Required. |
 | `--suggested-area NAME` | The area that HA suggests. |
 | `--model TEXT` | The model name of the device. |
+| `--model-id TEXT` | The model number of the device. |
+| `--manufacturer TEXT` | Who made the device. |
+| `--sw-version TEXT` | The software version. |
+| `--hw-version TEXT` | The hardware version. |
+| `--serial-number TEXT` | The serial number. |
+| `--configuration-url URL` | An http or https page that HA links to. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
@@ -1096,15 +1110,21 @@ Route: `PUT /inputs/<key>`
 | `--max N` | The highest number, or the most characters of a text (at most 255). |
 | `--step N` | The step of a number. Default: 1. |
 | `--unit UNIT` | The unit of a number. |
-| `--mode MODE` | How HA shows a number: auto, box or slider. |
+| `--mode MODE` | How HA shows a number: auto, box or slider. Of a text: text or password. |
+| `--pattern PATTERN` | What a text must be: a small regular expression, for example [A-Z]{2}\d+. No groups, no alternatives, at most two of ?, *, + and {m,n}. |
 | `--initial VALUE` | The value before the first change. Not for a button. - reads stdin. |
-| `--device-class CLASS` | The HA device class of a button or a switch. |
+| `--device-class CLASS` | The HA device class of a button, a number or a switch. |
 | `--icon ICON` | For example mdi:snowflake. |
+| `--category CATEGORY` | config or diagnostic: HA shows the input apart from the main ones. |
+| `--assumed-state true|false` | true: you cannot read the real state. HA then shows both actions. |
+| `--enabled-default true|false` | false: HA adds the entity disabled. Only for the first time that HA sees it. |
+| `--visible-default true|false` | false: HA adds the entity hidden. Only for the first time that HA sees it. |
+| `--attribution TEXT` | Who made the data. HA shows it. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 
-Body fields with another name: `option` sets `options`.
+Body fields with another name: `option` sets `options`, `category` sets `entity_category`.
 
 Errors: `bad_request`, `not_found`, `outputs_too_large`.
 

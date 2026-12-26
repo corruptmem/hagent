@@ -357,6 +357,7 @@ class ChannelServer:
                 item_result_problem,
                 options=services.options,
                 files=services.files,
+                reveal=None if services.inputs is None else services.inputs.reveal,
             ).add(app)
         if services.requests is not None:
             RequestRoutes(services.requests, channel_error, lambda r: r.app[AGENT]).add(

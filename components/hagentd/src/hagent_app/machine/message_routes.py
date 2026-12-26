@@ -11,7 +11,7 @@ another agent is ``not_found``.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiohttp import web
@@ -21,13 +21,15 @@ from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine import messages as message_rows
 from hagent_app.machine.bodies import read_json
 from hagent_app.machine.files import FileError, Files, Stored
-from hagent_app.machine.inbox import Inbox, InboxError
+from hagent_app.machine.inbox import Inbox, InboxError, Item
 from hagent_app.machine.messages import MessageError, Messages
 from hagent_app.machine.options import Options, OptionsError
 
 type ErrorResponse = Callable[..., web.Response]
 type AgentOf = Callable[[web.Request], str]
 type ResultProblem = Callable[[inbox_rows.Item, Any], str | None]
+# Adds a password to the JSON form of an inbox item: agent ID and item.
+type Reveal = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 _INT = re.compile(r"[0-9]{1,6}")
 _PIN = re.compile(r"[0-9a-f]{32}")
@@ -64,6 +66,7 @@ class MessageRoutes:
         *,
         options: Options | None = None,
         files: Files | None = None,
+        reveal: Reveal | None = None,
     ) -> None:
         self._messages = messages
         self._inbox = inbox
@@ -72,6 +75,7 @@ class MessageRoutes:
         self._problem = problem
         self._options = options
         self._files = files
+        self._reveal = reveal
         self._closing = False
 
     async def _close(self, _app: web.Application) -> None:
@@ -250,11 +254,18 @@ class MessageRoutes:
             return self._refused(err)
         return json_response(
             {
-                "items": [i.to_json() for i in found.items],
+                "items": [await self._shown(request, i) for i in found.items],
                 "queued": found.queued,
                 "dropped": found.dropped,
             }
         )
+
+    async def _shown(self, request: web.Request, item: Item) -> dict[str, Any]:
+        """The item as the agent sees it, with the password of a password input."""
+        data = item.to_json()
+        if self._reveal is None:
+            return data
+        return await self._reveal(self._agent_of(request), data)
 
     async def _add_item(self, request: web.Request) -> web.Response:
         body = await read_json(request)
@@ -293,7 +304,7 @@ class MessageRoutes:
         )
         if item is None:
             return self._error("not_found", "no inbox item with this ID")
-        return json_response(item.to_json())
+        return json_response(await self._shown(request, item))
 
     async def _renew(self, request: web.Request) -> web.Response:
         body = await read_json(request)
@@ -311,7 +322,7 @@ class MessageRoutes:
             )
         except InboxError as err:
             return self._refused(err)
-        return json_response(item.to_json())
+        return json_response(await self._shown(request, item))
 
     async def _result(self, request: web.Request) -> web.Response:
         body = await read_json(request)
@@ -326,7 +337,7 @@ class MessageRoutes:
             )
         except InboxError as err:
             return self._refused(err)
-        return json_response(item.to_json())
+        return json_response(await self._shown(request, item))
 
     # ------------------------------------------------------------ options
 

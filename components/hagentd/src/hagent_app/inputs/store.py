@@ -37,6 +37,11 @@ def unique_id(agent_id: str, key: str) -> str:
     return f"{agent_id}_input_{key}"
 
 
+def is_secret(spec: Mapping[str, Any]) -> bool:
+    """True when the value of an input with this spec is a password."""
+    return spec.get("platform") == "text" and spec.get("mode") == "password"
+
+
 @dataclass(frozen=True, slots=True)
 class InputRow:
     """One managed input with its current value."""
@@ -64,6 +69,12 @@ class InputRow:
         known = {"key", "name", "platform", *_LINK_FIELDS, *_OWN_FIELDS}
         return {k: v for k, v in self.spec.items() if k not in known}
 
+    @property
+    def secret(self) -> bool:
+        """True for a text input with the mode ``password``: only the agent and HA
+        see its value."""
+        return is_secret(self.spec)
+
     def link(self) -> dict[str, Any]:
         """The JSON form of the agent snapshot of the link."""
         return {
@@ -89,6 +100,13 @@ class InputRow:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+
+    def for_operator(self) -> dict[str, Any]:
+        """The JSON form of the management API. It never holds a password."""
+        data = self.public()
+        if self.secret:
+            data |= {"value": None, "value_set": bool(self.value)}
+        return data
 
 
 def _row(row: sqlite3.Row | tuple[Any, ...]) -> InputRow:

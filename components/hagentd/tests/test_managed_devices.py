@@ -20,7 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.agents.store import delete_agent
 from hagent_app.http import ChangeEvents, HttpServer
-from hagent_app.outputs import OutputsComponent, OutputSpec
+from hagent_app.outputs import OutputsComponent, SensorSpec
 from hagent_app.outputs.spec import DeviceSpec
 from hagent_app.tools import ToolContext, ToolResult
 from hagent_app.tools.stores import StateKind
@@ -74,11 +74,11 @@ def test_the_device_spec() -> None:
         with pytest.raises(ValidationError):
             DeviceSpec.model_validate(bad)
     # The output field: a key, and absent from the stored form when unset.
-    assert OutputSpec.model_validate(ROOM).to_data() == ROOM
-    spec = OutputSpec.model_validate({**ROOM, "device": "bedroom"})
+    assert SensorSpec.model_validate(ROOM).to_data() == ROOM
+    spec = SensorSpec.model_validate({**ROOM, "device": "bedroom"})
     assert spec.to_data()["device"] == "bedroom"
     with pytest.raises(ValidationError):
-        OutputSpec.model_validate({**ROOM, "device": "Bed Room"})
+        SensorSpec.model_validate({**ROOM, "device": "Bed Room"})
 
 
 async def test_device_changes_publish_the_outputs_event(tmp_path: Path) -> None:

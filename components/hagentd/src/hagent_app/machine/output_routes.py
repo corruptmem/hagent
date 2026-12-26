@@ -40,18 +40,22 @@ from pydantic import ValidationError
 from hagent_app.http.errors import json_response
 from hagent_app.link.protocol import old_warning
 from hagent_app.machine.bodies import read_json
-from hagent_app.outputs.spec import KEY_PATTERN, DeviceSpec, OutputSpec
+from hagent_app.outputs.spec import KEY_PATTERN, DeviceSpec, parse_spec
 from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.outputs.component import OutputsComponent
+    from hagent_app.outputs.spec import OutputBase
     from hagent_app.outputs.store import DeviceRow, OutputRow
 
 _KEY = re.compile(KEY_PATTERN)
 # The wait after ``rate_limited`` when the store gives none: the window of
 # the value bound.
 RETRY_SECONDS = 60.0
+# What goes with a value in ``POST /outputs/<key>/value`` (TASK-272).
+_STATE_FIELDS = ("available", "last_reset")
+_VALUE_FIELDS = {"value", "attributes", *_STATE_FIELDS}
 
 # The channel code (section 4.2) of each code of the output store. Section
 # 5.3 keeps the codes of the output tools. ``limit_reached``
@@ -93,7 +97,9 @@ def checked_key(request: web.Request) -> str:
     return key
 
 
-def _spec(model: type[OutputSpec | DeviceSpec], key: str, body: Any) -> dict[str, Any]:
+def _spec(
+    parse: Callable[[dict[str, Any]], OutputBase | DeviceSpec], key: str, body: Any
+) -> dict[str, Any]:
     """The checked spec of a ``PUT`` body, in the form that the store keeps.
     The store compares this form, so a ``PUT`` with the same body changes
     nothing."""
@@ -104,7 +110,7 @@ def _spec(model: type[OutputSpec | DeviceSpec], key: str, body: Any) -> dict[str
             "bad_request", "the key of the body is not the key of the path"
         )
     try:
-        return model.model_validate({**body, "key": key}).to_data()
+        return parse({**body, "key": key}).to_data()
     except ValidationError as err:
         raise spec_problem(err) from None
 
@@ -206,7 +212,7 @@ class OutputRoutes:
     async def _put(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
         key = checked_key(request)
-        spec = _spec(OutputSpec, key, await read_json(request))
+        spec = _spec(parse_spec, key, await read_json(request))
         status = 200
         current = (await self._outputs.specs(agent_id)).get(key)
         if current is None:
@@ -236,11 +242,13 @@ class OutputRoutes:
         agent_id = self._agent_of(request)
         key = checked_key(request)
         body = await read_json(request)
-        if not isinstance(body, dict) or "value" not in body:
+        off = isinstance(body, dict) and body.get("available") is False
+        if not isinstance(body, dict) or ("value" in body) is off:
             raise RefusedError(
-                "bad_request", 'the body is {"value": ..., "attributes": {}}'
+                "bad_request",
+                'the body is {"value": ..., "attributes": {}} or {"available": false}',
             )
-        stray = sorted(set(body) - {"value", "attributes"})
+        stray = sorted(set(body) - _VALUE_FIELDS)
         if stray:
             raise RefusedError("bad_request", f"unknown fields: {', '.join(stray)}")
         attributes = _attributes(body.get("attributes"))
@@ -249,9 +257,10 @@ class OutputRoutes:
         context_id = new_context_id()
         result = await self._outputs.set_values(
             agent_id,
-            {key: body["value"]},
+            {key: body.get("value")},
             context_id=context_id,
             attributes={key: attributes} if attributes else None,
+            states={key: {f: body[f] for f in _STATE_FIELDS if f in body}},
         )
         return json_response(
             {
@@ -310,7 +319,7 @@ class OutputRoutes:
     async def _put_device(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
         key = checked_key(request)
-        spec = _spec(DeviceSpec, key, await read_json(request))
+        spec = _spec(DeviceSpec.model_validate, key, await read_json(request))
         status = 200
         current = (await self._outputs.device_specs(agent_id)).get(key)
         if current is None:

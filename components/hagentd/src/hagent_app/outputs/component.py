@@ -53,6 +53,7 @@ import sqlite3
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -70,6 +71,7 @@ from hagent_app.outputs.spec import (
     OutputSpec,
     OutputValueError,
     check_attributes,
+    check_state,
     check_value,
     same_write,
 )
@@ -94,6 +96,9 @@ RATE_WINDOW_SECONDS = 60.0
 # (TASK-152): the size check counts them at their actual size, and a write
 # with attributes that do not fit fails (``_link_size``).
 VALUE_ROOM_BYTES = 1600
+# ``"last_reset": "<time>", `` of a sensor with the state class ``total``, the
+# only state that a value of the largest size can have.
+LAST_RESET_ROOM_BYTES = 60
 
 
 def _now() -> str:
@@ -131,7 +136,8 @@ def _link_size(
         for r in rows
     ]
     size = len(json.dumps(specs, ensure_ascii=False).encode())
-    return size + len(rows) * VALUE_ROOM_BYTES
+    totals: int = sum(r.spec.get("state_class") == "total" for r in rows)
+    return size + len(rows) * VALUE_ROOM_BYTES + totals * LAST_RESET_ROOM_BYTES
 
 
 def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
@@ -202,6 +208,26 @@ def check_device(
             "unknown_device",
             f"you have no device {device!r}; create it with self.create "
             "(kind device) first",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Write:
+    """One checked value write of ``set_values``."""
+
+    row: OutputRow
+    value: Any
+    attributes: dict[str, Any]
+    state: dict[str, Any]
+
+    def same(self) -> bool:
+        """True for a confirmation. The attributes (TASK-152) and the state are
+        part of the value: a write with others is a change."""
+        row = self.row
+        return (
+            row.value_at is not None
+            and self.state == row.state
+            and same_write(self.value, self.attributes, row.value, row.attributes)
         )
 
 
@@ -383,12 +409,16 @@ class OutputsComponent:
                     current.context_id,
                 )
                 cleared = False
+                state = dict(current.state)
+                if spec.get("state_class") != "total":
+                    state.pop("last_reset", None)
                 try:
                     check_value(new.parsed(), current.value)
                 except OutputValueError:
                     # The new spec refuses the old value: HA shows unknown.
                     value, value_at, context_id = None, now, store.new_context_id()
                     cleared = True
+                    state.pop("last_reset", None)
                 store.replace_spec(
                     conn,
                     item_id,
@@ -398,6 +428,7 @@ class OutputsComponent:
                     context_id=context_id,
                     now=now,
                     clear_attributes=cleared,
+                    state=state,
                 )
                 if cleared:
                     # The new spec cleared the value: HA shows unknown, and
@@ -587,7 +618,7 @@ class OutputsComponent:
         """The spec of each output of the agent, by key (``OutputAccess``)."""
         return {key: row.parsed() for key, row in (await self.specs(agent_id)).items()}
 
-    async def set_values(
+    async def set_values(  # noqa: PLR0913 - one value for each part of a write
         self,
         agent_id: str,
         values: Mapping[str, Any],
@@ -595,6 +626,7 @@ class OutputsComponent:
         context_id: str,
         invocation_id: str | None = None,
         attributes: Mapping[str, Mapping[str, Any] | None] | None = None,
+        states: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Store the values of the agent's outputs in one transaction.
 
@@ -602,6 +634,8 @@ class OutputsComponent:
         (TASK-152). Each key needs a value in ``values``. The attributes
         are part of the value: a key without attributes clears them, and a
         write with the same value but other attributes is a change.
+        ``states`` maps an output key to its ``available`` and ``last_reset``
+        (TASK-272, ``check_state``), which are part of the value too.
 
         Each value passes the check of its spec again, inside the
         transaction, so that a parallel spec change cannot slip a bad value
@@ -611,6 +645,7 @@ class OutputsComponent:
         """
         now = _now()
         extra = attributes or {}
+        more = states or {}
         stray = sorted(set(extra) - set(values))
         if stray:
             raise StoreError(
@@ -628,7 +663,7 @@ class OutputsComponent:
                     raise StoreError("agent_not_found", "the agent is gone")
                 limit = agent.definition.guardrails.max_output_changes
                 rows = {r.key: r for r in store.list_for(conn, agent_id)}
-                checked: list[tuple[OutputRow, Any, dict[str, Any]]] = []
+                checked: list[_Write] = []
                 for key, raw in values.items():
                     row = rows.get(key)
                     if row is None:
@@ -636,56 +671,48 @@ class OutputsComponent:
                             "unknown_output", f"you have no output {key!r}"
                         )
                     try:
+                        spec = row.parsed()
                         checked.append(
-                            (
+                            _Write(
                                 row,
-                                check_value(row.parsed(), raw),
+                                check_value(spec, raw),
                                 check_attributes(key, extra.get(key)),
+                                check_state(spec, **more.get(key, {})),
                             )
                         )
                     except OutputValueError as err:
                         raise StoreError("invalid_value", str(err)) from None
                 _check_attributes_size(
-                    list(rows.values()), {row.key: a for row, _, a in checked}
+                    list(rows.values()), {w.row.key: w.attributes for w in checked}
                 )
-
-                def same(row: OutputRow, value: Any, attrs: dict[str, Any]) -> bool:
-                    # The attributes are part of the value (TASK-152): a
-                    # write with other attributes is a change.
-                    return row.value_at is not None and same_write(
-                        value, attrs, row.value, row.attributes
-                    )
 
                 self._check_rate(
                     agent_id,
                     limit,
-                    sum(
-                        1
-                        for row, value, attrs in checked
-                        if not same(row, value, attrs)
-                    ),
+                    sum(1 for w in checked if not w.same()),
                     at,
                 )
-                for row, value, attrs in checked:
-                    if same(row, value, attrs):
-                        store.confirm(conn, row.id, now)
-                        confirmed.append(row.key)
+                for w in checked:
+                    if w.same():
+                        store.confirm(conn, w.row.id, now)
+                        confirmed.append(w.row.key)
                     else:
                         store.set_value(
                             conn,
-                            row.id,
-                            value,
+                            w.row.id,
+                            w.value,
                             context_id=context_id,
                             now=now,
-                            attributes=attrs,
+                            attributes=w.attributes,
+                            state=w.state,
                         )
-                        changed.append(row.key)
+                        changed.append(w.row.key)
                 history.record(
                     conn,
                     agent_id=agent_id,
                     writes=[
-                        (row.key, value, row.key in changed, attrs)
-                        for row, value, attrs in checked
+                        (w.row.key, w.value, w.row.key in changed, w.attributes)
+                        for w in checked
                     ],
                     invocation_id=invocation_id,
                     written_at=now,

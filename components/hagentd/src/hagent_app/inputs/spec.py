@@ -12,8 +12,9 @@ Kinds (the ``platform`` field):
 - ``select``: one of ``options``.
 - ``number``: a finite number from ``min`` to ``max``.
 - ``text``: a text of ``min`` to ``max`` characters (at most 255, the HA
-  limit). The spec has no ``pattern``: HA Core would compile and run the
-  pattern of an untrusted agent.
+  limit), and with ``pattern`` a text that the pattern covers
+  (``hagent_app.entities.pattern``). With ``mode`` ``password`` HA hides the text
+  while a person types it. HA and the app still store it.
 - ``switch``: true or false.
 - ``date``, ``time``, ``datetime``: a date, a time of day, or both
   (``hagent_app.entities.times`` holds the forms).
@@ -38,16 +39,21 @@ from pydantic import (
 )
 
 from hagent_app.common.inboxes import DEFAULT_INBOX, checked_inbox
-from hagent_app.entities import times
+from hagent_app.entities import times, units
+from hagent_app.entities.pattern import check_pattern, matches
 from hagent_app.outputs.spec import (
     MAX_OPTIONS,
     MAX_OPTIONS_BYTES,
+    SENSOR_DEVICE_CLASSES,
     TEXT_MAX_CHARS,
+    TIME_DEVICE_CLASSES,
+    Attribution,
     Icon,
     Key,
     Option,
     OutputName,
     SafeText,
+    Slug,
     Unit,
 )
 
@@ -67,6 +73,8 @@ INPUT_PLATFORMS: tuple[InputPlatform, ...] = (
 # The largest absolute bound of a number input. HA shows the state as text,
 # so a bound keeps each value short.
 NUMBER_LIMIT = 1e15
+# HA has the same classes for a number as for a sensor with a number.
+NUMBER_DEVICE_CLASSES = SENSOR_DEVICE_CLASSES - TIME_DEVICE_CLASSES - {"enum"}
 
 
 class _Spec(BaseModel):
@@ -79,6 +87,14 @@ class _Spec(BaseModel):
     device: Key | None = None
     # The inbox that gets the item of each change.
     inbox: Annotated[str, AfterValidator(checked_inbox)] = DEFAULT_INBOX
+    # The options of TASK-272. An option that the agent does not set stays out of
+    # the stored form, so that an older spec stays the same spec.
+    entity_category: Literal["config", "diagnostic"] | None = None
+    # HA reads these two only when it first registers the entity.
+    enabled_default: bool | None = None
+    visible_default: bool | None = None
+    attribution: Attribution | None = None
+    assumed_state: bool | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form that the store keeps."""
@@ -129,6 +145,7 @@ class NumberSpec(_Spec):
     step: Annotated[float, Field(gt=0)] = 1.0
     unit: Unit | None = None
     mode: Literal["auto", "box", "slider"] = "auto"
+    device_class: Slug | None = None
     initial: float | None = None
 
     @model_validator(mode="after")
@@ -138,6 +155,16 @@ class NumberSpec(_Spec):
         if self.min >= self.max:
             msg = "min must be less than max"
             raise ValueError(msg)
+        if self.device_class is not None:
+            if self.device_class not in NUMBER_DEVICE_CLASSES:
+                msg = f"device_class {self.device_class} is not an HA number class"
+                raise ValueError(msg)
+            if not units.fits(self.device_class, self.unit):
+                msg = (
+                    f"the unit {self.unit or 'none'} does not go with the "
+                    f"device_class {self.device_class}"
+                )
+                raise ValueError(msg)
         if self.initial is not None and not self.min <= self.initial <= self.max:
             msg = "initial must be from min to max"
             raise ValueError(msg)
@@ -153,6 +180,8 @@ class TextSpec(_Spec):
     # The agent sets ``initial``, and HA shows it as the state: it must
     # hold no control or format character.
     initial: Annotated[str, SafeText] | None = None
+    mode: Literal["text", "password"] | None = None
+    pattern: Annotated[str, SafeText, AfterValidator(check_pattern)] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -161,6 +190,16 @@ class TextSpec(_Spec):
             raise ValueError(msg)
         if self.initial is not None and not self.min <= len(self.initial) <= self.max:
             msg = "initial must have from min to max characters"
+            raise ValueError(msg)
+        if self.initial is not None and self.mode == "password":
+            msg = "a password has no initial: the spec is not secret"
+            raise ValueError(msg)
+        if (
+            self.initial is not None
+            and self.pattern is not None
+            and not matches(self.pattern, self.initial)
+        ):
+            msg = "the pattern does not cover initial"
             raise ValueError(msg)
         return self
 
@@ -289,6 +328,9 @@ def check_value(  # noqa: PLR0911, PLR0912 - one case for each kind
                     f"{spec.key}: the text must have from {spec.min} to "
                     f"{spec.max} characters"
                 )
+                raise InputValueError(msg)
+            if spec.pattern is not None and not matches(spec.pattern, value):
+                msg = f"{spec.key}: the pattern {spec.pattern} must cover the text"
                 raise InputValueError(msg)
             return value
         case DateSpec():

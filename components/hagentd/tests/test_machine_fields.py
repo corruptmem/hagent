@@ -23,7 +23,7 @@ from hagent_app.harness.descriptor import DESCRIPTORS, HarnessDescriptor
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.machine.harness import MACHINE_ASSIST_UNSUPPORTED
 from hagent_app.outputs.component import OutputsComponent
-from hagent_app.outputs.spec import OutputSpec
+from hagent_app.outputs.spec import SensorSpec
 from hagent_app.peers.service import PeerError
 from hagent_app.pins.component import PinsComponent
 from hagent_app.providers import ConfigKeySource, Meter, PriceTable, ProvidersConfig
@@ -374,7 +374,7 @@ async def _output_changes(env: Env) -> Pair:
     (TASK-241.5)."""
     outputs = OutputsComponent()
     outputs.bind(env.h.db)
-    spec = OutputSpec(key="power", name="Power", platform="sensor", unit="kW")
+    spec = SensorSpec(key="power", name="Power", platform="sensor", unit="kW")
     found = []
     for bound in (1, 2):
         agent = await env.h.agent(kind="machine", guardrails__max_output_changes=bound)

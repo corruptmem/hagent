@@ -13,11 +13,21 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from hagent_app import json_text
-from hagent_app.outputs.spec import OutputSpec
+from hagent_app.outputs.spec import OutputSpec, parse_spec
 
 _COLUMNS = (
     "id, agent_id, key, spec, value, value_at, last_confirmed, context_id,"
-    " created_at, updated_at, attributes"
+    " created_at, updated_at, attributes, state"
+)
+# The fields of the spec that each link form has, ``null`` for none. A later field
+# is in the form only when the spec has it.
+_LINK_FIELDS = (
+    "unit",
+    "device_class",
+    "state_class",
+    "options",
+    "icon",
+    "device",
 )
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -55,10 +65,18 @@ class OutputRow:
     # The attributes of the current value (TASK-152): a flat object, empty
     # for none. They are part of the value.
     attributes: dict[str, Any] = field(default_factory=dict)
+    # ``available`` and ``last_reset`` of the current value (TASK-272), empty for
+    # none (``spec.check_state``).
+    state: dict[str, Any] = field(default_factory=dict)
 
     def parsed(self) -> OutputSpec:
         """The spec as a model."""
-        return OutputSpec.model_validate(self.spec)
+        return parse_spec(self.spec, stored=True)
+
+    def more_fields(self) -> dict[str, Any]:
+        """The fields of the spec that are not in each link form."""
+        known = {"key", "name", "platform", *_LINK_FIELDS}
+        return {k: v for k, v in self.spec.items() if k not in known}
 
     def public(self) -> dict[str, Any]:
         """The JSON form for the tools and the management API."""
@@ -71,6 +89,7 @@ class OutputRow:
             "spec": dict(self.spec),
             "value": self.value,
             "attributes": dict(self.attributes),
+            **self.state,
             "value_at": self.value_at,
             "last_confirmed": self.last_confirmed,
             "unique_id": unique_id(self.agent_id, self.key),
@@ -85,16 +104,13 @@ class OutputRow:
             "key": self.key,
             "name": spec.get("name"),
             "platform": spec.get("platform"),
-            "unit": spec.get("unit"),
-            "device_class": spec.get("device_class"),
-            "state_class": spec.get("state_class"),
-            "options": spec.get("options"),
-            "icon": spec.get("icon"),
-            "device": spec.get("device"),
+            **{f: spec.get(f) for f in _LINK_FIELDS},
+            **self.more_fields(),
             "value": self.value,
             # Link revision 9 (TASK-152). An integration before revision 9
             # ignores the field.
             "attributes": dict(self.attributes),
+            **self.state,
             "value_at": self.value_at,
             "context_id": self.context_id,
         }
@@ -113,19 +129,26 @@ def _row(row: sqlite3.Row | tuple[Any, ...]) -> OutputRow:
         created,
         updated,
         attributes,
+        state,
     ) = tuple(row)
+    parsed_spec = json.loads(spec)
+    parsed = None if value is None else json.loads(value)
+    if parsed_spec.get("device_class") == "uptime" and not isinstance(parsed, str):
+        # Before TASK-272 the app took a number here, and HA could not show it.
+        parsed = None
     return OutputRow(
         item_id,
         agent_id,
         key,
-        json.loads(spec),
-        None if value is None else json.loads(value),
+        parsed_spec,
+        parsed,
         value_at,
         confirmed,
         context_id,
         created,
         updated,
         {} if attributes is None else json.loads(attributes),
+        {} if state is None else json.loads(state),
     )
 
 
@@ -174,7 +197,7 @@ def insert(
     key = str(spec["key"])
     conn.execute(
         f"INSERT INTO managed_outputs ({_COLUMNS}) "  # noqa: S608
-        "VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, NULL)",
+        "VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, NULL, NULL)",
         (item_id, agent_id, key, _json(spec), now, now),
     )
     return OutputRow(
@@ -192,13 +215,14 @@ def replace_spec(  # noqa: PLR0913
     context_id: str | None,
     now: str,
     clear_attributes: bool = False,
+    state: Mapping[str, Any] | None = None,
 ) -> None:
     """Replace the spec, and the value when the new spec refuses it. A
     cleared value also clears its attributes (``clear_attributes``)."""
     conn.execute(
         "UPDATE managed_outputs SET spec = ?, value = ?, value_at = ?,"
         " context_id = ?, updated_at = ?,"
-        " attributes = CASE WHEN ? THEN attributes END WHERE id = ?",
+        " attributes = CASE WHEN ? THEN attributes END, state = ? WHERE id = ?",
         (
             _json(spec),
             None if value is None else _json(value),
@@ -206,6 +230,7 @@ def replace_spec(  # noqa: PLR0913
             context_id,
             now,
             int(not clear_attributes),
+            _attributes_json(state),
             item_id,
         ),
     )
@@ -219,17 +244,20 @@ def set_value(  # noqa: PLR0913 - the columns of one write
     context_id: str,
     now: str,
     attributes: Mapping[str, Any] | None = None,
+    state: Mapping[str, Any] | None = None,
 ) -> None:
-    """Store a changed value with its attributes (TASK-152)."""
+    """Store a changed value with its attributes (TASK-152) and its state
+    (TASK-272)."""
     conn.execute(
         "UPDATE managed_outputs SET value = ?, value_at = ?, last_confirmed = ?,"
-        " context_id = ?, attributes = ? WHERE id = ?",
+        " context_id = ?, attributes = ?, state = ? WHERE id = ?",
         (
             None if value is None else _json(value),
             now,
             now,
             context_id,
             _attributes_json(attributes),
+            _attributes_json(state),
             item_id,
         ),
     )
@@ -288,6 +316,12 @@ class DeviceRow:
             "name": self.spec.get("name"),
             "suggested_area": self.spec.get("suggested_area"),
             "model": self.spec.get("model"),
+            # The fields of TASK-272, when the agent set them.
+            **{
+                k: v
+                for k, v in self.spec.items()
+                if k not in {"key", "name", "suggested_area", "model"}
+            },
         }
 
 
