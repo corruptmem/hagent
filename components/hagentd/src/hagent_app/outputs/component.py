@@ -230,6 +230,9 @@ class OutputsComponent:
         # The HA entity ID of an output unique ID (the app sets it from the
         # HA entity registry), or ``None`` when HA has no such entity.
         self.entity_id: Callable[[str], str | None] | None = None
+        # True when the connected integration does not know the kinds of link
+        # revision 21 (the app sets it from the link).
+        self.integration_too_old: Callable[[], bool] = lambda: False
         # The managed inputs for the list route (TASK-271): the app sets it.
         self.inputs: Callable[[str], Awaitable[list[dict[str, Any]]]] | None = None
         # The harness runtimes (the app sets them). The harness of an agent

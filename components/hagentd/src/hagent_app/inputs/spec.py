@@ -15,6 +15,8 @@ Kinds (the ``platform`` field):
   limit). The spec has no ``pattern``: HA Core would compile and run the
   pattern of an untrusted agent.
 - ``switch``: true or false.
+- ``date``, ``time``, ``datetime``: a date, a time of day, or both
+  (``hagent_app.entities.times`` holds the forms).
 
 The spec model is strict: unknown keys fail. The key, the platform and the
 HA unique ID (``<agent ID>_input_<key>``) stay fixed for the life of the
@@ -36,6 +38,7 @@ from pydantic import (
 )
 
 from hagent_app.common.inboxes import DEFAULT_INBOX, checked_inbox
+from hagent_app.entities import times
 from hagent_app.outputs.spec import (
     MAX_OPTIONS,
     MAX_OPTIONS_BYTES,
@@ -48,13 +51,18 @@ from hagent_app.outputs.spec import (
     Unit,
 )
 
-type InputPlatform = Literal["button", "select", "number", "text", "switch"]
+type InputPlatform = Literal[
+    "button", "select", "number", "text", "switch", "date", "time", "datetime"
+]
 INPUT_PLATFORMS: tuple[InputPlatform, ...] = (
     "button",
     "select",
     "number",
     "text",
     "switch",
+    "date",
+    "time",
+    "datetime",
 )
 # The largest absolute bound of a number input. HA shows the state as text,
 # so a bound keeps each value short.
@@ -165,8 +173,63 @@ class SwitchSpec(_Spec):
     initial: bool | None = None
 
 
+def _initial(parsed: str | None, form: str) -> str:
+    if parsed is None:
+        msg = f"initial must be {form}"
+        raise ValueError(msg)
+    return parsed
+
+
+class DateSpec(_Spec):
+    """A date."""
+
+    platform: Literal["date"]
+    initial: (
+        Annotated[
+            str,
+            AfterValidator(lambda v: _initial(times.parse_date(v), times.DATE_FORM)),
+        ]
+        | None
+    ) = None
+
+
+class TimeSpec(_Spec):
+    """A time of day."""
+
+    platform: Literal["time"]
+    initial: (
+        Annotated[
+            str,
+            AfterValidator(lambda v: _initial(times.parse_time(v), times.TIME_FORM)),
+        ]
+        | None
+    ) = None
+
+
+class DateTimeSpec(_Spec):
+    """A date with a time. The app stores it in UTC."""
+
+    platform: Literal["datetime"]
+    initial: (
+        Annotated[
+            str,
+            AfterValidator(
+                lambda v: _initial(times.parse_moment(v), times.MOMENT_FORM)
+            ),
+        ]
+        | None
+    ) = None
+
+
 type InputSpec = Annotated[
-    ButtonSpec | SelectSpec | NumberSpec | TextSpec | SwitchSpec,
+    ButtonSpec
+    | SelectSpec
+    | NumberSpec
+    | TextSpec
+    | SwitchSpec
+    | DateSpec
+    | TimeSpec
+    | DateTimeSpec,
     Field(discriminator="platform"),
 ]
 _ADAPTER: TypeAdapter[InputSpec] = TypeAdapter(InputSpec)
@@ -181,7 +244,9 @@ class InputValueError(ValueError):
     """A value does not fit its input."""
 
 
-def check_value(spec: InputSpec, value: Any) -> Any:
+def check_value(  # noqa: PLR0911, PLR0912 - one case for each kind
+    spec: InputSpec, value: Any
+) -> Any:
     """Return ``value`` in its stored form. Raise ``InputValueError``.
 
     A button takes ``None`` only. Each other kind refuses ``None``: a
@@ -226,6 +291,19 @@ def check_value(spec: InputSpec, value: Any) -> Any:
                 )
                 raise InputValueError(msg)
             return value
+        case DateSpec():
+            return _time_value(spec.key, times.parse_date(value), times.DATE_FORM)
+        case TimeSpec():
+            return _time_value(spec.key, times.parse_time(value), times.TIME_FORM)
+        case DateTimeSpec():
+            return _time_value(spec.key, times.parse_moment(value), times.MOMENT_FORM)
+
+
+def _time_value(key: str, parsed: str | None, form: str) -> str:
+    if parsed is None:
+        msg = f"{key}: this input takes {form}"
+        raise InputValueError(msg)
+    return parsed
 
 
 def initial_value(spec: InputSpec) -> Any:
@@ -238,6 +316,8 @@ def initial_value(spec: InputSpec) -> Any:
 __all__ = [
     "INPUT_PLATFORMS",
     "ButtonSpec",
+    "DateSpec",
+    "DateTimeSpec",
     "InputPlatform",
     "InputSpec",
     "InputValueError",
@@ -245,6 +325,7 @@ __all__ = [
     "SelectSpec",
     "SwitchSpec",
     "TextSpec",
+    "TimeSpec",
     "check_value",
     "initial_value",
     "parse_spec",

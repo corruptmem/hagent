@@ -28,6 +28,7 @@ from hagent_app.machine.output_routes import (
     RefusedError,
     checked_key,
     spec_problem,
+    with_warning,
     wrapped,
 )
 
@@ -79,7 +80,11 @@ class InputRoutes:
     async def _put(self, request: web.Request) -> web.Response:
         spec = _spec(checked_key(request), await read_json(request))
         row, created = await self._inputs.put(self._agent_of(request), spec)
-        return json_response(row.public(), status=201 if created else 200)
+        old = self._inputs.integration_too_old()
+        return json_response(
+            with_warning("inputs", row.public(), old=old),
+            status=201 if created else 200,
+        )
 
     async def _delete(self, request: web.Request) -> web.Response:
         await self._inputs.delete(self._agent_of(request), checked_key(request))

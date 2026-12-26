@@ -67,8 +67,8 @@ TEXTS: Mapping[str, str] = {
     "PUT /inputs/<key>": (
         "Make or change an input: {name, platform, inbox, device, icon,"
         " device_class, options, min, max, step, unit, mode, initial}. platform:"
-        " button, select, number, text or switch. Each change in HA is an item"
-        " of the inbox. The same body changes nothing."
+        " button, select, number, text, switch, date, time or datetime."
+        " Each change in HA is an item of the inbox. The same body changes nothing."
     ),
     "DELETE /inputs/<key>": "Delete an input and its HA entity.",
     "POST /inputs/<key>/value": "Set the value yourself: {value}. No inbox item.",

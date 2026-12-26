@@ -301,7 +301,9 @@ class Metadata:
         managed = {
             "outputs": [_pick(o.link(), _OUTPUT_FIELDS) for o in outputs],
             "devices": [_pick(d.link(), _DEVICE_FIELDS) for d in devices],
-            "inputs": [_pick(i.public(), _INPUT_FIELDS) for i in inputs],
+            "inputs": [
+                {**_pick(i.public(), _INPUT_FIELDS), **i.more_fields()} for i in inputs
+            ],
         }
         contents: dict[str, dict[str, Any]] = {
             "permissions.json": permissions(definition, names),

@@ -15,7 +15,8 @@ _COLUMNS = (
     "agent_id, key, spec, value, value_at, user_id, user_name, context_id,"
     " created_at, updated_at"
 )
-# The optional fields of the spec in the link form.
+# The fields of the spec that each link form has, ``null`` for none. A later field
+# is in the form only when the spec has it.
 _LINK_FIELDS = (
     "icon",
     "device_class",
@@ -27,6 +28,8 @@ _LINK_FIELDS = (
     "mode",
     "device",
 )
+# The fields of the spec that only the agent and the user see.
+_OWN_FIELDS = frozenset({"inbox", "initial"})
 
 
 def unique_id(agent_id: str, key: str) -> str:
@@ -56,6 +59,11 @@ class InputRow:
         """The spec as a model."""
         return parse_spec(self.spec)
 
+    def more_fields(self) -> dict[str, Any]:
+        """The fields of the spec that are not in each link form."""
+        known = {"key", "name", "platform", *_LINK_FIELDS, *_OWN_FIELDS}
+        return {k: v for k, v in self.spec.items() if k not in known}
+
     def link(self) -> dict[str, Any]:
         """The JSON form of the agent snapshot of the link."""
         return {
@@ -63,6 +71,7 @@ class InputRow:
             "name": self.spec.get("name"),
             "platform": self.spec.get("platform"),
             **{f: self.spec.get(f) for f in _LINK_FIELDS},
+            **self.more_fields(),
             "value": self.value,
             "value_at": self.value_at,
             "user_id": self.user_id,

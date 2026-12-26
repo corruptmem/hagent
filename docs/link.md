@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 20.
+integration. It describes the link protocol, version 1, revision 21.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -40,6 +40,10 @@ The integration opens a WebSocket to `ws://<host>:<port>/api/link/ws`. The
 default port is 8099.
 
 - The upgrade request must carry `Authorization: Bearer <secret>`.
+- Since revision 21, the upgrade request carries the header
+  `X-Hagent-Integration-Revision` with the revision of the integration, for
+  example `21`. A missing or bad header means an older integration (see
+  "Kinds of revision 21").
 - If the secret is wrong or missing, the app answers HTTP 401 with the
   error code `unauthorized`. The app does not open the WebSocket.
 - The app compares the secret in constant time.
@@ -66,7 +70,7 @@ integration.
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 19, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 21, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...],
  "credit": {"low": false, "balance_usd": 42.5, "threshold_usd": 5.0},
  "database": {"large": false, "used_mb": 1800.0, "file_mb": 2400.0,
@@ -293,7 +297,7 @@ Each item of `outputs` has these fields:
 |---|---|
 | `key` | The key of the output inside its agent. |
 | `name` | The entity name. HA shows it after the device name. |
-| `platform` | `sensor` or `binary_sensor`. |
+| `platform` | `sensor` or `binary_sensor`. Revision 21 adds more (see "Kinds of revision 21"). |
 | `unit` | The unit of a numeric sensor, or `null`. |
 | `device_class` | An HA device class, or `null`. An enum sensor has `enum`. |
 | `state_class` | `measurement`, `total`, `total_increasing` or `null`. |
@@ -456,7 +460,7 @@ Each item of `inputs` has these fields:
 |---|---|
 | `key` | The key of the input inside its agent. |
 | `name` | The entity name. HA shows it after the device name. |
-| `platform` | `button`, `select`, `number`, `text` or `switch`. |
+| `platform` | `button`, `select`, `number`, `text` or `switch`. Revision 21 adds more (see "Kinds of revision 21"). |
 | `icon` | An `mdi:` icon, or `null`. |
 | `device_class` | `identify`, `restart` or `update` for a button, `outlet` or `switch` for a switch, else `null`. |
 | `options` | The options of a select, else `null`. |
@@ -512,6 +516,32 @@ platforms (`guardrails.max_outputs`, `guardrails.output_keys`,
 `guardrails.output_platforms`). The link form of the inputs of one agent
 has at most 1 MiB. The app refuses an input past one of these limits. When a `hello` is still larger than 16 MiB after the app left out
 the outputs, the app also leaves out `inputs` of the largest agents.
+
+## Kinds of revision 21
+
+Revision 21 (TASK-272) adds kinds of outputs and inputs, and more options of
+each kind.
+
+- **An older integration**: the app leaves out of its snapshots each output and
+  input that it cannot handle: the new platforms, and a sensor with the
+  `device_class` `date`, `timestamp` or `uptime`, or with the `state_class`
+  `measurement_angle`. The other entities of the agent stay. The `PUT` of the
+  agent then answers with the field `warning` with the code
+  `integration_too_old`.
+- **An older app** sends none of the new fields and kinds.
+- **New fields**: a new field of an item is in the snapshot only when the agent
+  set it. The tables above list the fields that each item has, with `null` for
+  no value.
+
+### Date, time and datetime inputs
+
+| `platform` | `value` |
+|---|---|
+| `date` | `YYYY-MM-DD`. |
+| `time` | `HH:MM:SS`. |
+| `datetime` | ISO 8601 with an offset. The app takes each offset and `Z`. It stores and sends UTC with whole seconds, for example `2026-01-31T07:30:00+00:00`. |
+
+The command `input` takes the same forms.
 
 ## Approval delivery
 
@@ -883,7 +913,7 @@ Revision 4. A managed input changed in HA.
 |---|---|
 | `agent_id` | Required. The agent. |
 | `key` | Required. The key of the input. |
-| `value` | The new value: `null` for a button, an option for a select, a number for a number, a text for a text, `true` or `false` for a switch. |
+| `value` | The new value: `null` for a button, an option for a select, a number for a number, a text for a text, `true` or `false` for a switch. Revision 21 adds more forms (see "Kinds of revision 21"). An object has at most 64 KiB as JSON. |
 | `user_id` | The HA user who acted, or `null` for a change without a user (an automation). |
 | `user_name` | Revision 20. The name of this user in HA, or `null`. An older integration does not send it. The app makes it one line of at most 100 characters. It drops a name with no `user_id`. |
 | `context_id` | The HA context ID of the change, or `null`. |
@@ -1144,3 +1174,4 @@ knows. A new protocol number therefore stops every older integration.
 | 18 | Radio tap: the `hello` field and the message `radio`, and the command `radio_records` (TASK-254.1). |
 | 19 | The inbox of an invocation: the field `inbox` of the command `invoke` (TASK-266.2). |
 | 20 | Inputs of machine agents: the input field `device`, the field `user_name` of the command `input`, and its error codes `agent_off`, `rate_limited`, `inbox_full`, `queue_full`, `harness_unavailable`, `runtime_unavailable` and `unavailable` (TASK-271). |
+| 21 | More kinds of outputs and inputs, and more options of each kind: the header `X-Hagent-Integration-Revision` (TASK-272). See "Kinds of revision 21". |

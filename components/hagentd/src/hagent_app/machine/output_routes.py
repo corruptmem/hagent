@@ -38,6 +38,7 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from hagent_app.http.errors import json_response
+from hagent_app.link.protocol import old_warning
 from hagent_app.machine.bodies import read_json
 from hagent_app.outputs.spec import KEY_PATTERN, DeviceSpec, OutputSpec
 from hagent_app.outputs.store import new_context_id
@@ -143,6 +144,13 @@ def _retry(err: StoreError) -> float:
     return float(max(1, math.ceil(err.retry_after)))
 
 
+def with_warning(kind: str, item: dict[str, Any], *, old: bool) -> dict[str, Any]:
+    """The answer of a ``PUT``. With an integration that is too old for the
+    entity, it has the field ``warning`` (TASK-272)."""
+    warning = old_warning(kind, item) if old else None
+    return item if warning is None else {**item, "warning": warning}
+
+
 def _attributes(value: Any) -> dict[str, Any] | None:
     if value is not None and not isinstance(value, dict):
         raise RefusedError("bad_request", "attributes is a JSON object")
@@ -213,7 +221,10 @@ class OutputRoutes:
         if current is not None:
             await self._outputs.update(agent_id, "output", current.id, spec)
         row = await self._row(agent_id, key)
-        return json_response(row.link(), status=status)
+        old = self._outputs.integration_too_old()
+        return json_response(
+            with_warning("outputs", row.link(), old=old), status=status
+        )
 
     async def _delete(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)

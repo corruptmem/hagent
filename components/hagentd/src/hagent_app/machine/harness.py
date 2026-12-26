@@ -184,7 +184,8 @@ def _merge_key(request: InvocationRequest) -> str | None:
     The changes of one managed input merge (TASK-271): a select, a number, a
     text and a switch hold a state, so only the newest value matters, and a
     slider sends many values. A press of a button is an event: two presses can
-    come from two persons, so each one stays an item of its own."""
+    come from two persons, so each one stays an item of its own. So does each
+    operation of a to-do list (TASK-272)."""
     caller = request.caller
     for key in ("trigger_id", "schedule_id", "subscription_id"):
         value = caller.get(key)
@@ -192,7 +193,7 @@ def _merge_key(request: InvocationRequest) -> str | None:
             return f"{request.source}:{key}:{value}"
     if "review" in caller:
         return f"{request.source}:review:{json.dumps(caller['review'], sort_keys=True)}"
-    if "input" in caller and request.data.get("platform") != "button":
+    if "input" in caller and request.data.get("platform") not in {"button", "todo"}:
         return f"{request.source}:input:{json.dumps(caller['input'], sort_keys=True)}"
     return None
 

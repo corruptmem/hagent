@@ -1088,7 +1088,7 @@ Route: `PUT /inputs/<key>`
 |---|---|
 | `KEY` | a-z, 0-9 and _, a letter first, at most 48. |
 | `--name TEXT` | The name in HA. Required. |
-| `--platform PLATFORM` | button, select, number, text or switch. It cannot change later. Required. |
+| `--platform PLATFORM` | button, select, number, text, switch, date, time or datetime. It cannot change later. Required. |
 | `--inbox NAME` | The inbox that gets each change. Default: default. |
 | `--device KEY` | The device of the input. hagent-cli output set-device makes one. |
 | `--option TEXT` | A choice of a select. Repeat the flag for more. |
@@ -1141,7 +1141,7 @@ Route: `POST /inputs/<key>/value`
 | Argument | Meaning |
 |---|---|
 | `KEY` | The input. A button has no value. |
-| `VALUE` | A number, true, false or a text. - reads stdin. |
+| `VALUE` | A number, true, false or a text. A date is YYYY-MM-DD, a time HH:MM:SS, and a datetime ISO 8601 with an offset. - reads stdin. |
 | `--as-text` | Send the value as a text, for example 42 or true. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |

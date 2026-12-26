@@ -65,6 +65,7 @@ from hagent_app.link.protocol import (
     DATABASE,
     INSTALLATION_BUDGETS,
     INVALID_MESSAGE,
+    KINDS_REVISION,
     LAST_INVOCATION,
     LINK_PATH,
     MAX_MESSAGE_BYTES,
@@ -75,6 +76,7 @@ from hagent_app.link.protocol import (
     PROTOCOL_VERSION,
     RADIO,
     RADIO_RECORDS,
+    REVISION_HEADER,
     STATUS_BUDGET,
     STATUS_ERROR,
     STATUS_IDLE,
@@ -88,6 +90,8 @@ from hagent_app.link.protocol import (
     agent_snapshot,
     credit_state,
     error_response,
+    for_revision,
+    integration_revision,
     last_result_data,
     parse_input,
     parse_invoke,
@@ -172,8 +176,10 @@ class InputPort(Protocol):
 class _Connection:
     """One authenticated integration connection."""
 
-    def __init__(self, ws: web.WebSocketResponse) -> None:
+    def __init__(self, ws: web.WebSocketResponse, revision: int) -> None:
         self.ws = ws
+        # The link revision of the integration (``REVISION_HEADER``).
+        self.revision = revision
         self.queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(
             SEND_QUEUE_SIZE
         )
@@ -358,6 +364,13 @@ class LinkComponent:
             return "withheld"
         return None
 
+    def integration_too_old(self) -> bool:
+        """True when an integration is connected, and none knows the kinds of
+        revision 21 (TASK-272)."""
+        return bool(self._connections) and all(
+            c.revision < KINDS_REVISION for c in self._connections
+        )
+
     async def _link_ws(self, request: web.Request) -> web.StreamResponse:
         if self._ctx is None:
             raise ApiError(503, "not_ready", "the link is not running")
@@ -366,10 +379,11 @@ class LinkComponent:
             raise ApiError(401, "unauthorized", "the link secret is not valid")
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_MESSAGE_BYTES)
         await ws.prepare(request)
-        conn = _Connection(ws)
+        revision = integration_revision(request.headers.get(REVISION_HEADER))
+        conn = _Connection(ws, revision)
         sender = asyncio.create_task(self._sender(conn))
         try:
-            conn.send(await self._hello())
+            conn.send(await self._hello(revision))
             self._connections.add(conn)
             if len(self._connections) == 1 and self.radio_sink is not None:
                 self.radio_sink.link_state(True)
@@ -586,7 +600,7 @@ class LinkComponent:
             raise LinkError(NOT_RUNNING, "the link is not running")
         return self._reader
 
-    async def _hello(self) -> dict[str, Any]:
+    async def _hello(self, revision: int = PROTOCOL_REVISION) -> dict[str, Any]:
         assert self._ctx is not None  # noqa: S101 - checked by the caller
         agents = []
         own: dict[str, str | None] = {}
@@ -628,6 +642,7 @@ class LinkComponent:
             self._installation_sent = None
             if self.installation_budgets is not None:
                 self._check_installation_soon()
+        hello = for_revision(hello, revision)
         for agent_id, size in _fit_hello(hello):
             self._note_withheld(agent_id, withheld=True, size=size)
         for agent_id, value in own.items():
@@ -894,7 +909,7 @@ class LinkComponent:
 
     def _broadcast(self, message: dict[str, Any]) -> None:
         for conn in list(self._connections):
-            conn.send(message)
+            conn.send(for_revision(message, conn.revision))
 
     def _mark(self, agent_id: str) -> None:
         """Send the snapshot of the agent at once."""

@@ -1544,6 +1544,16 @@ def _merge_target(
     return None if row is None else Item.from_row(row)
 
 
+def _with_changes(old: Any, new: Any) -> Any:
+    """The data of a merged input change (TASK-272). ``changes`` is the union
+    of both, with the newest value of each field, so no changed field gets
+    lost. Each other field, the person too, comes from the newest change."""
+    if not isinstance(new, Mapping) or "changes" not in new:
+        return new
+    before = old.get("changes") if isinstance(old, Mapping) else None
+    return {**new, "changes": {**(before or {}), **new["changes"]}}
+
+
 def _merge(  # noqa: PLR0913, PLR0917 - what names the waiting item
     conn: sqlite3.Connection,
     agent_id: str,
@@ -1562,6 +1572,8 @@ def _merge(  # noqa: PLR0913, PLR0917 - what names the waiting item
     data = dict(old.data)
     for field in ("trigger", "data") if kind == "trigger" else ("text", "data"):
         data[field] = body.get(field)
+    if kind == "trigger" and "input" in (body.get("trigger") or {}):
+        data["data"] = _with_changes(old.data.get("data"), data["data"])
     data["count"] = int(data.get("count") or 1) + 1
     data["last_at"] = now
     conn.execute(
