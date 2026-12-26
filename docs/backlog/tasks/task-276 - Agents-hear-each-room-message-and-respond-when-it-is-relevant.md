@@ -5,6 +5,7 @@ status: In Progress
 assignee:
   - '@lead'
 created_date: '2026-12-26 18:02'
+updated_date: '2026-12-26 19:21'
 labels:
   - peers
   - machine
@@ -24,8 +25,14 @@ Rooms wake an agent only for a mention. The operator expects a conversation: eac
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Two real agents in a room follow an untagged conversation: the relevant one replies, and the other stays quiet or reacts
-- [ ] #2 A mentioned agent replies or reacts in most tries, and nothing forces it
-- [ ] #3 Two agents that always answer each other stop at the quiet rule
-- [ ] #4 An agent program that does not say that it can hear keeps the old behaviour
+- [x] #1 Two real agents in a room follow an untagged conversation: the relevant one replies, and the other stays quiet or reacts
+- [x] #2 A mentioned agent replies or reacts in most tries, and nothing forces it
+- [x] #3 Two agents that always answer each other stop at the quiet rule
+- [x] #4 An agent program that does not say that it can hear keeps the old behaviour
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Full check at 329445d7: pass. Expected cost with the live agents (long history, about 0.09 to 0.15 USD for each model call): about 0.20 to 0.30 USD for a reply, 0.0001 USD for a message that the quick check drops. Not deployed. The deployment, the template release and the update of the agents wait for the OK of the operator.
+<!-- SECTION:NOTES:END -->
