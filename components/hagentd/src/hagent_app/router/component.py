@@ -76,7 +76,9 @@ from hagent_app.router.models import (
     EXCEEDS_PARENT,
     FALLBACK_ERROR,
     HARNESS_UNAVAILABLE,
+    INPUT_SOURCE,
     KEPT_SOURCES,
+    MAX_WAITING_INPUTS,
     NO_LAST_RESULT,
     NOT_RUNNING,
     PARENT_NOT_FOUND,
@@ -115,21 +117,34 @@ def _router_config(config: Config) -> RouterConfig:
 
 
 def _mode_refusal(
-    mode: Mode, size: int, lane: _Lane, *, operator: bool = False
+    mode: Mode, size: int, lane: _Lane, *, source: str, operator: bool = False
 ) -> tuple[str, str] | None:
     """The refusal of the concurrency mode for a new invocation, or None.
-    ``operator``: the typed operator flag of the invocation."""
-    if mode == "single" and lane.busy:
+    ``operator``: the typed operator flag of the invocation.
+
+    The changes of inputs have a limit of their own (TASK-272). The harness counts
+    the ones that it holds, because there a change can still merge."""
+    if source == INPUT_SOURCE:
+        if sum(_is_input(j) for j in lane.waiting) >= MAX_WAITING_INPUTS:
+            return QUEUE_FULL, f"{MAX_WAITING_INPUTS} changes wait for the agent"
+        return None
+    active = sum(not _is_input(j) for j in lane.active)
+    waiting = sum(not _is_input(j) for j in lane.waiting)
+    if mode == "single" and (active or waiting):
         return BUSY, "the agent is busy (mode single)"
     # An invocation that the harness holds still counts (TASK-151). A
     # flagged message counts only the held flagged messages, so held
     # unflagged messages never refuse it (TASK-142).
     held = lane.held(operator=operator)
-    if mode == "queued" and (lane.busy or held) and len(lane.waiting) + held >= size:
+    if mode == "queued" and (active or waiting or held) and waiting + held >= size:
         return QUEUE_FULL, f"the queue holds {size}"
-    if mode == "parallel" and len(lane.active) >= size:
+    if mode == "parallel" and active >= size:
         return QUEUE_FULL, f"{size} invocations run"
     return None
+
+
+def _is_input(job: _Job) -> bool:
+    return job.request.source == INPUT_SOURCE
 
 
 def _set_merge(
@@ -308,12 +323,14 @@ class _Lane:
         return [j for j in self.running if j.cancel_reason is None and not j.released]
 
     def held(self, *, operator: bool = False) -> int:
-        """The running invocations that the harness holds (TASK-151).
+        """The running invocations that the harness holds (TASK-151), but not the
+        changes of inputs: they have a limit of their own.
         ``operator``: count only the messages with the operator flag."""
         return sum(
             1
             for j in self.running
             if j.released
+            and not _is_input(j)
             and j.cancel_reason is None
             and (j.request.operator or not operator)
         )
@@ -608,7 +625,13 @@ class RouterComponent:
             refusal = (
                 None
                 if merges
-                else _mode_refusal(mode, size, lane, operator=request.operator)
+                else _mode_refusal(
+                    mode,
+                    size,
+                    lane,
+                    source=request.source,
+                    operator=request.operator,
+                )
             )
             if refusal is not None:
                 await self._refuse(job, *refusal)

@@ -291,7 +291,7 @@ every default value.
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
 | `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | |
-| `concurrency.queue_size` | integer | 10 | 1 to 100. |
+| `concurrency.queue_size` | integer | 10 | 1 to 100. The changes of managed inputs do not count: 200 of them can wait for each agent. |
 | `concurrency.coalesce` | true or false | `true` | Only for mode `queued`. Merge waiting invocations of `concurrency.coalesce_sources` into one invocation (see "Event and schedule data"). `false` turns the merge off. |
 | `concurrency.coalesce_sources` | list of `event` and `schedule` | `["event", "schedule"]` | The sources that merge. No other source is permitted. An empty list turns the merge off. |
 | `concurrency.coalesce_max_changes` | integer | 100 | 10 to 1000. The most `changes` (or `events`) entries of one merged invocation. |

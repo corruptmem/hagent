@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -98,6 +99,7 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 TOPIC = "outputs"
+_DISK_FULL = {errno.ENOSPC, errno.EDQUOT}
 _ID = "{agent_id:[a-f0-9]{32}}"
 _KEY = "{key:" + KEY_PATTERN.strip("^$") + "}"
 _BASE = f"/api/agents/{_ID}/outputs"
@@ -1026,6 +1028,14 @@ class OutputsComponent:
                 if not (same and await asyncio.to_thread(files.exists, agent_id, name)):
                     await asyncio.to_thread(files.write, agent_id, name, data)
                 await self._db().run(keep)
+            except OSError as err:
+                _LOG.exception("cannot store an image of agent %s", agent_id)
+                why = "the disk of the app"
+                why += " is full" if err.errno in _DISK_FULL else " does not take it"
+                msg = (
+                    f"{key}: the app cannot store the image: {why}. The old image stays"
+                )
+                raise StoreError("storage_failed", msg) from err
             finally:
                 await self._sweep(agent_id)
         if not same:

@@ -56,6 +56,7 @@ from hagent_app import json_text
 from hagent_app.common.inboxes import ANSWERS, DEFAULT_INBOX, checked_inbox
 from hagent_app.common.traces import touch
 from hagent_app.rooms.store import wake_refusal
+from hagent_app.router.models import INPUT_SOURCE, MAX_WAITING_INPUTS
 from hagent_app.storage.database import Database, transaction
 
 _LOG = logging.getLogger(__name__)
@@ -117,6 +118,7 @@ MACHINE_CAUSE = "machine"
 # before the item goes in and at its first read.
 ROOM = "room"
 KEPT_KINDS = " AND kind != 'event'"
+NO_INPUTS = f" AND NOT (kind = 'trigger' AND cause = '{INPUT_SOURCE}')"
 # The kinds that the limit of waiting items may drop.
 DROPPABLE = frozenset({"trigger", "peer", ROOM})
 # The kinds that the operator can remove from the inbox (TASK-210.26). Each
@@ -410,12 +412,23 @@ def waiting_count(
     events: bool = True,
 ) -> int:
     """The waiting items of one inbox. ``events`` false leaves out the items
-    that the machine added."""
+    that the machine added, and the changes of inputs: both have a limit of their
+    own."""
     # With events, the count reads only the index.
     row = conn.execute(
         "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = ? AND inbox = ?"  # noqa: S608 - fixed text
-        f" AND state IN ('queued', 'leased'){'' if events else KEPT_KINDS}",
+        f" AND state IN ('queued', 'leased'){'' if events else KEPT_KINDS + NO_INPUTS}",
         (agent_id, inbox),
+    ).fetchone()
+    return int(row[0])
+
+
+def waiting_inputs(conn: sqlite3.Connection, agent_id: str) -> int:
+    """The waiting changes of managed inputs of the agent in all its inboxes."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = ?"
+        " AND state IN ('queued', 'leased') AND kind = 'trigger' AND cause = ?",
+        (agent_id, INPUT_SOURCE),
     ).fetchone()
     return int(row[0])
 
@@ -1023,12 +1036,14 @@ class Inbox:
             self._changed(agent_id, "merged" if put.merged else "added", (inbox,))
         return put
 
-    async def has_room(self, agent_id: str, inbox: str, merge_key: str | None) -> bool:
-        """True when the inbox takes one more trigger item: it is below the
-        limit of waiting items, or the item merges into one that waits."""
+    async def has_input_room(
+        self, agent_id: str, inbox: str, merge_key: str | None
+    ) -> bool:
+        """True when the agent takes one more change of an input: it is below the
+        limit of the waiting ones, or the change merges into one that waits."""
 
         def run(conn: sqlite3.Connection) -> bool:
-            if waiting_count(conn, agent_id, inbox, events=False) < MAX_WAITING_ITEMS:
+            if waiting_inputs(conn, agent_id) < MAX_WAITING_INPUTS:
                 return True
             return (
                 merge_key is not None
@@ -1545,13 +1560,16 @@ def _merge_target(
 
 
 def _with_changes(old: Any, new: Any) -> Any:
-    """The data of a merged input change (TASK-272). ``changes`` is the union
-    of both, with the newest value of each field, so no changed field gets
-    lost. Each other field, the person too, comes from the newest change."""
+    """The data of a merged input change (TASK-272). ``changes`` names the fields
+    of both, so no changed field gets lost. Each value comes from the new ``value``:
+    the agent can have changed a field since then, or have a spec without it. Each
+    other field, the person too, comes from the newest change."""
     if not isinstance(new, Mapping) or "changes" not in new:
         return new
     before = old.get("changes") if isinstance(old, Mapping) else None
-    return {**new, "changes": {**(before or {}), **new["changes"]}}
+    names = {**(before or {}), **new["changes"]}
+    value = new.get("value") or {}
+    return {**new, "changes": {k: value[k] for k in names if k in value}}
 
 
 def _merge(  # noqa: PLR0913, PLR0917 - what names the waiting item

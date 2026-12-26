@@ -88,6 +88,8 @@ CODES: Mapping[str, str] = {
     "not_allowed": "bad_request",
     "rate_limited": "rate_limited",
     "outputs_too_large": "outputs_too_large",
+    # The disk of the app did not take an image.
+    "storage_failed": "upstream_error",
     "device_in_use": "device_in_use",
 }
 

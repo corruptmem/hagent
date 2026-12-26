@@ -70,7 +70,12 @@ from hagent_app.inputs.store import InputRow
 from hagent_app.outputs import store as output_store
 from hagent_app.outputs.component import RATE_WINDOW_SECONDS, check_agent, check_device
 from hagent_app.outputs.spec import KEY_PATTERN
-from hagent_app.router.models import AGENT_OFF, INPUT_SOURCE, InvocationRequest
+from hagent_app.router.models import (
+    AGENT_OFF,
+    INPUT_MADE_KEY,
+    INPUT_SOURCE,
+    InvocationRequest,
+)
 from hagent_app.storage import transaction
 from hagent_app.tools.stores import StoreError
 
@@ -511,7 +516,7 @@ class InputsComponent:
                     "user_id": user_id,
                     "user_name": user_name,
                 },
-                caller={"input": key},
+                caller={"input": key, INPUT_MADE_KEY: row.created_at},
                 inbox=row.spec["inbox"],
             )
             if self.submit is None or self.room is None:

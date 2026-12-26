@@ -74,8 +74,8 @@ _EVENT_ERRORS = frozenset(
 _REVISION = re.compile(r"[0-9]{1,6}")
 _OLD_OUTPUTS = frozenset({"sensor", "binary_sensor"})
 _OLD_INPUTS = frozenset({"button", "select", "number", "text", "switch"})
-# The sensor device classes whose value is a date or a time.
-_TIME_CLASSES = frozenset({"date", "timestamp", "uptime"})
+# The new sensor device classes whose value is a date or a time.
+_TIME_CLASSES = frozenset({"date", "timestamp"})
 # The most bytes of the value of one ``input`` command as JSON.
 MAX_INPUT_BYTES = 64 * 1024
 
@@ -105,6 +105,10 @@ def old_can_show(kind: str, item: Mapping[str, Any]) -> bool:
     platform = item.get("platform")
     if kind == "inputs":
         return platform in _OLD_INPUTS
+    if platform == "sensor" and item.get("device_class") == "uptime":
+        # It existed before revision 21, but only a time makes it work. An old
+        # integration keeps the entity as long as it has no value.
+        return item.get("value") is None
     return (
         platform in _OLD_OUTPUTS
         and item.get("state_class") != "measurement_angle"
@@ -115,7 +119,7 @@ def old_can_show(kind: str, item: Mapping[str, Any]) -> bool:
 def old_warning(kind: str, item: Mapping[str, Any]) -> dict[str, str] | None:
     """The warning of a ``PUT`` for an output or an input that the connected
     integration is too old for, or ``None`` when it shows it as asked."""
-    if not old_can_show(kind, item):
+    if not old_can_show(kind, item) or item.get("device_class") == "uptime":
         text = "HA does not show this entity"
     elif kind == "inputs" and item.get("mode") == "password":
         text = "HA shows the text of this password"

@@ -18,7 +18,12 @@ from hagent_app.entities import pattern, times, units
 from hagent_app.inputs import changes
 from hagent_app.inputs import spec as input_spec
 from hagent_app.inputs.spec import InputValueError, check_value, parse_spec
-from hagent_app.link.protocol import for_revision, integration_revision, parse_input
+from hagent_app.link.protocol import (
+    for_revision,
+    integration_revision,
+    old_warning,
+    parse_input,
+)
 from hagent_app.outputs import OutputsComponent
 from hagent_app.outputs import spec as output_spec
 from hagent_app.tools.stores import StoreError
@@ -325,6 +330,12 @@ def test_a_small_pattern(good: str) -> None:
         r"\Z",
         "(?i)a",
         "a{,5}",
+        "[--]",
+        "[a~~]",
+        "[a&&b]",
+        "[^a||b]",
+        r"[\&&]",
+        r"[\--]",
         "a{0}",
         "a{5,2}",
         "a{256}",
@@ -1228,7 +1239,7 @@ def test_an_older_integration_gets_no_new_kind_and_keeps_the_others() -> None:
         sensor,
         {**sensor, "device_class": "timestamp"},
         {**sensor, "device_class": "date"},
-        {**sensor, "device_class": "uptime"},
+        {**sensor, "device_class": "uptime", "value": "2026-01-01T00:00:00+00:00"},
         {**sensor, "state_class": "measurement_angle"},
         {"key": "e", "platform": "event"},
     ]
@@ -1304,6 +1315,102 @@ def test_the_command_takes_an_object_with_a_bound() -> None:
     for bad in ([1], {"a": "x" * 70_000}):
         with pytest.raises(LinkError):
             parse_input({**message, "value": bad})
+
+
+RECREATED = {
+    "platform": "climate",
+    "name": "It",
+    "hvac_modes": ["off", "heat"],
+    "preset_modes": ["a"],
+    "min_temp": 5,
+    "max_temp": 30,
+}
+
+
+async def _last(env: Env, agent_id: str) -> dict[str, Any]:
+    """The change in the newest item of the agent."""
+    data: dict[str, Any] = (await env.read(agent_id, limit=100))[-1]["data"]["data"]
+    return data
+
+
+async def test_an_input_that_was_made_again_does_not_merge(env: Env) -> None:
+    for spec, patch in (
+        ({"platform": "fan", "name": "It"}, {"on": True}),
+        (RECREATED, {"hvac_mode": "heat"}),
+    ):
+        agent = await env.machine_agent(name=spec["platform"])
+        await _put(env, agent.id, "it", RECREATED)
+        await _change(env, agent.id, "it", {"preset_mode": "a"})
+        await env.call(agent.id, "DELETE", "/inputs/it")
+        await _put(env, agent.id, "it", spec)
+        await _change(env, agent.id, "it", patch)
+        items = await env.read(agent.id, limit=100)
+        assert [i["data"]["data"]["changes"] for i in items] == [
+            {"preset_mode": "a"},
+            patch,
+        ]
+        # The agent sees the key only.
+        assert items[0]["data"]["trigger"] == {"input": "it"}
+
+
+async def test_the_changes_of_a_merged_item_have_the_values_of_now(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", RECREATED)
+    await _change(env, agent.id, "it", {"target_temperature": 20})
+    await _set(env, agent.id, "it", {"target_temperature": 25})
+    await _change(env, agent.id, "it", {"preset_mode": "a"})
+    # A field that the new spec does not have goes away.
+    await _put(env, agent.id, "it", {**RECREATED, "preset_modes": None})
+    await _change(env, agent.id, "it", {"hvac_mode": "heat"})
+    data = await _last(env, agent.id)
+    assert data["changes"] == {"target_temperature": 25, "hvac_mode": "heat"}
+    assert data["value"]["target_temperature"] == 25
+
+
+@pytest.mark.parametrize(
+    ("group", "spec", "field"),
+    [
+        ("outputs", {"platform": "event"}, "event_types"),
+        ("outputs", {"platform": "fan"}, "preset_modes"),
+        ("inputs", {"platform": "fan"}, "preset_modes"),
+        *(
+            ("inputs", RECREATED, field)
+            for field in (
+                "preset_modes",
+                "fan_modes",
+                "swing_modes",
+                "swing_horizontal_modes",
+            )
+        ),
+    ],
+)
+async def test_a_list_of_modes_has_at_most_50(
+    env: Env, group: str, spec: dict[str, Any], field: str
+) -> None:
+    agent = await env.machine_agent()
+    modes = [f"m{n}" for n in range(51)]
+    for count, status in ((51, 400), (50, 201)):
+        body = {**spec, "name": "It", field: modes[:count]}
+        got, answer = await env.call(agent.id, "PUT", f"/{group}/it", body)
+        assert got == status, answer
+
+
+async def test_a_link_with_no_valid_host_is_refused(env: Env) -> None:
+    agent = await env.machine_agent()
+    for host, status in (("xn--", 400), ("bücher.example", 201), ("[::1]:80", 200)):
+        body = {"name": "D", "configuration_url": f"https://{host}/"}
+        got, _ = await env.call(agent.id, "PUT", "/outputs/devices/d", body)
+        assert got == status, host
+
+
+def test_an_old_integration_keeps_an_uptime_sensor_with_no_value() -> None:
+    row = {"key": "up", "platform": "sensor", "device_class": "uptime", "value": None}
+    timed = {**row, "value": "2026-02-28T00:00:00+00:00"}
+    agent = {"outputs": [row, timed], "inputs": []}
+    sent = for_revision({"type": "agent", "agent": agent}, 0)
+    assert sent["agent"]["outputs"] == [row]
+    # The agent still learns that a value will not show.
+    assert old_warning("outputs", row) is not None
 
 
 async def test_a_password_has_no_first_value(env: Env) -> None:

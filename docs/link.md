@@ -524,7 +524,8 @@ each kind.
 
 - **An older integration**: the app leaves out of its snapshots each output and
   input that it cannot handle: the new platforms, and a sensor with the
-  `device_class` `date`, `timestamp` or `uptime`, or with the `state_class`
+  `device_class` `date` or `timestamp`, a sensor with the `device_class` `uptime` that
+  has a value, or a sensor with the `state_class`
   `measurement_angle`. The other entities of the agent stay. The `PUT` of the
   agent then answers with the field `warning` with the code
   `integration_too_old`.
@@ -703,7 +704,8 @@ Integration to app, one time for each event:
 - The app sends a snapshot of the agent on the same connection just before the
   event, so the integration knows the entity.
 - That snapshot makes an unavailable event output available. It stays
-  available when HA does not take the event.
+  available when HA does not take the event. HA shows two state changes: first the
+  old event, then the new one.
 - The app sends the events of one agent one after the other, and waits for each
   answer. Two equal events are two events with two IDs.
 - The integration fires the event at most 3 s after it got the message, never later.
@@ -792,7 +794,8 @@ only a small grammar. An item is a character, `.`, a character class or one of
 `\d`, `\w`, `\s` and escaped punctuation. One of `?`, `*`, `+`, `{m}` and `{m,n}`
 can follow an item. At most two of them can permit more than one count. The
 pattern has no groups, no alternatives and no anchors, and at most 100
-characters. The integration checks the text too, with a match of the full text.
+characters. The text of a character class must not contain `--`, `&&`, `||` or `~~`, also
+not after a backslash. The integration checks the text too, with a match of the full text.
 
 **The password**: the link and the database hold the value as plain text. The app
 gives it to the agent only. The management API sends `value: null` and
@@ -1237,7 +1240,7 @@ Error codes of the link:
 | `invalid_value` | `input` sent a value that the spec of the input does not permit. |
 | `agent_off` | `input` named an agent that is off. |
 | `rate_limited` | `input` passed the limit of changes in 60 s (`guardrails.max_output_changes`). |
-| `inbox_full`, `queue_full` | `input` found no room in the inbox of the agent. |
+| `inbox_full`, `queue_full` | 200 changes of inputs wait for the agent, so `input` found no room. |
 | `harness_unavailable`, `runtime_unavailable`, `unavailable` | `input` came while the machine harness or the input store does not run, or the item did not get into the inbox. |
 | `not_running` | The router is not running, for example while the app stops. |
 | `internal_error` | An unexpected error. The app log has the details. |

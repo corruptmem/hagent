@@ -4,7 +4,9 @@ from there to HA and to the management UI."""
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
+import os
 from pathlib import Path
 from typing import Any
 
@@ -161,6 +163,34 @@ async def test_a_failed_write_leaves_the_old_image(
         assert (await _send(env, agent, JPEG))[0] == 502
     assert (await _row(env, agent))["value"]["sha256"] == _sha(PNG)
     assert _files(tmp_path) == [f"plot-{_sha(PNG)}"]
+
+
+@pytest.mark.parametrize(
+    ("number", "text"),
+    [
+        (errno.ENOSPC, "the disk of the app is full"),
+        (errno.EIO, "the disk of the app does not take it"),
+    ],
+)
+async def test_a_disk_that_takes_no_image(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int, text: str
+) -> None:
+    agent = await _agent(env)
+    await _send(env, agent, PNG)
+    before = await _row(env, agent)
+
+    def broken(_handle: int) -> None:
+        raise OSError(number, "no")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", broken)
+        status, answer = await _send(env, agent, JPEG)
+    assert (status, answer["error"]["code"]) == (502, "upstream_error")
+    assert text in answer["error"]["message"]
+    assert "The old image stays" in answer["error"]["message"]
+    assert await _row(env, agent) == before
+    assert _files(tmp_path) == [f"plot-{_sha(PNG)}"]
+    assert (await _send(env, agent, JPEG))[0] == 200
 
 
 async def test_other_routes_do_not_take_an_image(env: Env) -> None:

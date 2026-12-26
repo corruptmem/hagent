@@ -40,7 +40,13 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
 from hagent_app.machine.inbox import Inbox, InboxError, Item
-from hagent_app.router.models import INPUT_SOURCE, PEER_KEY, PERSON_KEY, ROOM_KEY
+from hagent_app.router.models import (
+    INPUT_MADE_KEY,
+    INPUT_SOURCE,
+    PEER_KEY,
+    PERSON_KEY,
+    ROOM_KEY,
+)
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
@@ -81,7 +87,7 @@ _TRIGGER_KEYS = (
     "input",
 )
 # Keys of the caller data that only the router reads.
-_INTERNAL_KEYS = frozenset({"after_invocation", "chat", "draft"})
+_INTERNAL_KEYS = frozenset({"after_invocation", "chat", "draft", INPUT_MADE_KEY})
 MAX_PEER_TEXT = 4000
 DEFAULT_INVOCATION_SECONDS = 60
 
@@ -194,7 +200,9 @@ def _merge_key(request: InvocationRequest) -> str | None:
     if "review" in caller:
         return f"{request.source}:review:{json.dumps(caller['review'], sort_keys=True)}"
     if "input" in caller and request.data.get("platform") not in {"button", "todo"}:
-        return f"{request.source}:input:{json.dumps(caller['input'], sort_keys=True)}"
+        # An input that the agent deleted and made again is another input.
+        made = [caller["input"], caller.get(INPUT_MADE_KEY)]
+        return f"{request.source}:input:{json.dumps(made)}"
     return None
 
 

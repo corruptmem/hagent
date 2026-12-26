@@ -121,7 +121,8 @@ The options come from HA Core 2026.10.4 and 2026.11.1.
 | `manufacturer`, `model`, `model_id` | supported | The same names. |
 | `sw_version`, `hw_version`, `serial_number` | supported | The same names. |
 | `configuration_url` | supported | `configuration_url`: only `http` and `https`, with no user name. |
-| `identifiers`, `via_device_id` | not a field | hagent makes them, so that a device stays below its agent. |
+| `identifiers`, `via_device`, `via_device_id` | not a field | hagent makes them, so that a device stays below its agent. |
+| `default_name`, `default_model`, `default_manufacturer` | not a field | HA uses them for a device that has no name, model or maker of its own. An agent gives the real ones. |
 | `connections` | left out | An address would join the device to a device of another integration. |
 | `entry_type` | left out | It marks a device that is a service. An agent device is a normal device. |
 | `translation_key`, `translation_placeholders` | left out | An agent has no translation files. |

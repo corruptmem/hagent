@@ -15,7 +15,11 @@
   a link of a device. An output can be unavailable.
 - The management API never sends the text of a password input. It sends `value_set`.
 - A sensor with the device class `uptime` now takes the time of the start. It never
-  worked with a number. A stored number of such a sensor counts as no value.
+  worked with a number. A stored number of such a sensor counts as no value. The
+  app now refuses a `unit` or a `state_class` for this device class. An agent that sends
+  one gets an error (`bad_request`) and must leave it out.
+- 200 changes of inputs can wait for each agent. They do not count against
+  `concurrency.queue_size` any more.
 - The app refuses text with half of a character pair (a lone surrogate) in each value.
 - Link revision 21. Update the integration and restart HA to get the new kinds. An
   older integration keeps its entities, and the agent gets the warning

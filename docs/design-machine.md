@@ -1126,6 +1126,7 @@ The errors are the codes of the output tools, in the shape of section 4:
 | `not_found` | The agent has no output or no device with this key. |
 | `rate_limited` | The write passes the bound of `guardrails.max_output_changes` value changes in 60 s (default 120). It stores nothing. `retry_after` is the wait in whole seconds until the oldest change leaves the window (at least 1). It is 60 when the store gives no wait. |
 | `outputs_too_large` | The change makes the outputs list of the link larger than 1 MiB. |
+| `upstream_error` | The disk of the app did not take an image, for example because it is full. The old image stays. |
 | `device_in_use` | An output or an input still names the device. Move or delete them first. |
 | `too_large` | An image has more than 4 MiB, or all images of the agent have more than 32 MiB. |
 | `ha_unavailable`, `not_ready`, `entity_disabled`, `delivery_unknown` | HA did not take an event (section 5.3.2). |
@@ -1204,9 +1205,13 @@ the rate and the room of the inbox before it takes a change. It then waits until
 the item is in the inbox. When the item does not get there, the old value comes
 back and HA shows an error to the person. This wait is at most 5 s. After it, the
 change waits in the queue of the router, which survives a restart of the app.
-After the app took a change, the item goes into the inbox also at the limit of
-1000. The
-mode `restart` of `concurrency` cancels no such item.
+The mode `restart` of `concurrency` cancels no such item.
+
+The changes of inputs have a limit of their own: 200 changes wait for one agent, in all
+its inboxes together. They do not count against `concurrency.queue_size` or the limit
+of 1000 items of an inbox. So a person can tick many items of a list before the agent
+reads, and other work does not take this room. At the limit, HA shows an error and
+keeps the old value. A change that merges into a waiting item needs no room.
 
 The database backup of the app holds the inputs and their values. An export, a
 copy or a revert of the machine holds none, as for the outputs: the agent sends
@@ -1225,7 +1230,10 @@ one to the current value. So a change of the preset keeps the temperature. A rep
 the agent, for example `{"current_temperature": 20.5}`, never changes a target that a
 person set. Only the agent can write `current_temperature`, `current_humidity` and
 `hvac_action`. `value` of the inbox item is the full new value, and `changes` has the
-fields that changed. When items merge, `changes` has the fields of all of them.
+fields that changed. When items merge, `changes` names the fields of all of them. Each
+value in `changes` is the one in `value`, and a field that `value` does not have goes
+away. A change of an input that the agent deleted and made again never merges with a
+change of the old input.
 
 **To-do list inputs.** Each change of a person is one inbox item. It has `op`
 (`create`, `update`, `delete` or `move`) and the items of the change, and never the
@@ -1257,7 +1265,9 @@ before. The app waits for HA before it answers the agent. The answer is one of:
 | `delivery_unknown` | HA gave no answer in 5 s. The event can have fired or not. |
 
 A fire makes an unavailable event output available, also when HA then refuses the
-event. With `ha_unavailable` it stays unavailable.
+event. With `ha_unavailable` it stays unavailable. HA then shows two state changes: first the
+old event comes back, and then the new event shows. An automation that starts at each
+change of the state can run two times.
 
 The app never sends an event again. The app stores an event only after HA took it.
 `POST /outputs/values` refuses an event, because it writes all values or none.
@@ -1963,14 +1973,14 @@ Merges and limits:
   operator message past the limit fails in the UI with `inbox_full`, an
   invocation ends with the fallback result and the code `inbox_full`
   (section 18.4). A `question_expired` item and a `request_decision` item go
-  into the inbox also at the limit. A change of a managed input is never
-  dropped: the app refuses it before it takes it, and HA shows the error. When
-  the app took the change, its item goes into the inbox also at the limit.
+  into the inbox also at the limit. A change of a managed input does not count
+  against this limit. It has a limit of its own and is never dropped (section
+  5.3.1).
 - **Events never block the operator or the app.** For an event, the limit of
-  1000 counts each waiting item of the inbox. For each other item, it counts
-  only the items that are no events. So a loop that fills `default` with events
+  1000 counts each waiting item of the inbox, also the changes of inputs. For each
+  other item, it counts only the items that are no events and no changes of inputs. So a loop that fills `default` with events
   cannot stop an operator message or a trigger. One inbox can hold at most about
-  2000 items.
+  2200 items.
 - All inboxes of an agent hold at most 10,000 waiting events together. The add
   then gives `inbox_full`. An agent can add 600 events in 60 s
   (`rate_limited`). A merge counts, and a repeated key does not. The app keeps
@@ -3245,7 +3255,8 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Named people | 50 on one message | message service | `bad_request` |
 | Steps | 600 in one hour | message service | `rate_limited` |
 | Notices | 10 in one hour, all kinds together | pin notifier | the message posts; `notice` is `limited` |
-| Inbox items waiting | 1000 queued or leased for each inbox; events count only against events | inbox | trigger and peer items are dropped and counted; the app refuses a change of an input before it takes it; other kinds fail with `inbox_full` |
+| Inbox items waiting | 1000 queued or leased for each inbox; events count only against events; changes of inputs count only against events | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |
+| Changes of inputs waiting (section 5.3.1) | 200 in all inboxes of the agent | inbox | the app refuses the change before it takes it, and HA shows an error |
 | Events waiting | 10,000 in all inboxes of the agent | inbox | `inbox_full` |
 | Event adds | 600 in 60 s, merges included | inbox | `rate_limited` |
 | Stored ended events (section 5.7.6) | 1 GiB for each agent, 1 KiB for each row included | inbox | the app deletes the oldest ended events |
