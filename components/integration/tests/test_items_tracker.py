@@ -116,13 +116,18 @@ async def test_a_tracker_is_on_its_device(world: World) -> None:
 
 
 async def test_an_attribute_does_not_replace_the_position(world: World) -> None:
-    attributes: Json = {"latitude": 1, "gps_accuracy": 2, "in_zones": ["x"], "a": 1}
+    attributes: Json = {
+        "latitude": 1,
+        "gps_accuracy": 2,
+        "in_zones": ["x"],
+        "battery_level": 80,
+    }
     await world.push(outputs=[VAN | {"attributes": attributes}])
     state = world.state("output", "device_tracker", "van")
     assert state.attributes["latitude"] == 10.12345
     assert state.attributes["gps_accuracy"] == 12
     assert state.attributes["in_zones"] == []
-    assert state.attributes["a"] == 1
+    assert state.attributes["battery_level"] == 80
 
 
 async def test_no_log_of_the_integration_holds_a_position(

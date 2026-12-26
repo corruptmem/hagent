@@ -45,7 +45,6 @@ class HagentOutputTracker(HagentOutputEntity, TrackerEntity):
     item_platform = "device_tracker"
     platform_attributes = frozenset(
         {
-            "battery_level",
             "gps_accuracy",
             "in_zones",
             "latitude",

@@ -261,6 +261,8 @@ async def test_a_bad_password_value_reaches_no_log(
         r"\+\.\\",
         ".*",
         "é?",
+        r"\_a--b&&~~",
+        r"[\-\~]{1,255}",
     ],
 )
 def test_a_pattern_of_the_grammar_passes(pattern: str) -> None:
@@ -287,6 +289,8 @@ def test_a_pattern_of_the_grammar_passes(pattern: str) -> None:
         "[z-a]",
         "a{3,1}",
         "a{,3}",
+        "a{0}",
+        "a{256}",
         "\\",
         "*",
         "a" * 101,
