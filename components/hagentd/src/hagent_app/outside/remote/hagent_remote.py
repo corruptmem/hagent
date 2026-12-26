@@ -1042,7 +1042,9 @@ def cmd_git_credential(args: argparse.Namespace) -> int:
         return 0
     login = credential_login(asked["host"])
     if login is None:
-        # A repository of another host. Another helper can know it.
+        # Another helper can know this host. After an access ended, this is the hint.
+        if args.action == "get":
+            note(f"hagent-remote: no login for {line(asked['host'])}")
         return 0
     if args.action == "erase":
         forget_token(login, asked.get("password"))

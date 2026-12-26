@@ -228,6 +228,11 @@ their handshake. It holds no state between requests.
   include `agent_not_found`, `no_permission`, `access_ended`, `agent_off`,
   `rate_limited`, `not_found`, `not_ready`, `not_text` and `too_large`.
 
+**The command-line program.** `GET /hagent-remote` gives `hagent-remote` as plain text
+(TASK-274.3, `docs/hagent-remote.md`). The route needs no session, because the file holds
+no secret. The program uses the routes above. With the login off, the answer is 409
+`login_off`.
+
 ### The person of a record
 
 The app records the person of the session with each of these records
