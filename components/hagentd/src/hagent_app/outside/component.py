@@ -7,6 +7,7 @@ program. The parts:
 - ``clients.py``, ``oauth.py``, ``pages.py``: how a person gives access.
 - ``service.py``: what a program can do. Each call checks the access.
 - ``mcp.py``: the way to the service for a coding agent.
+- ``remote/``: the command-line program for a person or a script.
 - ``api.py``: the page "Connected programs" of the settings.
 """
 
@@ -26,6 +27,7 @@ from hagent_app.outside.api import ProgramsApi
 from hagent_app.outside.clients import Clients
 from hagent_app.outside.mcp import McpEndpoint
 from hagent_app.outside.oauth import MCP_PATH, OPEN_ROUTES, OAuthServer
+from hagent_app.outside.remote import REMOTE_PATH, remote_routes
 from hagent_app.outside.service import Machine, OutsideService, Submit
 
 if TYPE_CHECKING:
@@ -40,7 +42,7 @@ class OutsideComponent:
 
     name = "outside"
     # The routes that check their caller themselves.
-    open_routes: Final = (*OPEN_ROUTES, MCP_PATH)
+    open_routes: Final = (*OPEN_ROUTES, MCP_PATH, REMOTE_PATH)
 
     def __init__(
         self,
@@ -66,7 +68,12 @@ class OutsideComponent:
         self._api = ProgramsApi(self._live, self._agent_names, self._on)
 
     def routes(self) -> list[web.RouteDef]:
-        return [*self.oauth.routes(), *self._mcp.routes(), *self._api.routes()]
+        return [
+            *self.oauth.routes(),
+            *self._mcp.routes(),
+            *self._api.routes(),
+            *remote_routes(self._live),
+        ]
 
     async def start(self, ctx: AppContext) -> None:
         self._reader = AgentReader(ctx.db)
